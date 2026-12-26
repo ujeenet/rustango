@@ -303,7 +303,7 @@ fn register_in_crate_root(
             .unwrap_or(&urls_path)
             .display()
             .to_string();
-        match try_merge_app_into_urls(&urls_path, app)? {
+        match try_merge_into_urls(&urls_path, &format!("crate::{app}::urls::api()"))? {
             EntryEditOutcome::Patched => report.patched.push(rel),
             EntryEditOutcome::AlreadyRegistered => {}
             EntryEditOutcome::CouldNotFindAnchor => {
@@ -439,6 +439,77 @@ enum EntryEditOutcome {
     CouldNotFindAnchor,
 }
 
+/// Declare `module` in `src/lib.rs`, else `src/main.rs`. The file it is
+/// declared in, or `None` when neither exists or has a place for it.
+pub(crate) fn register_module(
+    project_root: &Path,
+    module: &str,
+) -> Result<Option<&'static str>, MigrateError> {
+    let Some(rel) = ["src/lib.rs", "src/main.rs"]
+        .into_iter()
+        .find(|f| project_root.join(f).exists())
+    else {
+        return Ok(None);
+    };
+    Ok(
+        match try_register_app_in_entry(&project_root.join(rel), module)? {
+            EntryEditOutcome::Patched | EntryEditOutcome::AlreadyRegistered => Some(rel),
+            EntryEditOutcome::CouldNotFindAnchor => None,
+        },
+    )
+}
+
+/// Merge `path` (`crate::x::router()`) into the router `src/urls.rs` builds.
+/// `false` when there is no such file or router.
+pub(crate) fn merge_into_urls(project_root: &Path, path: &str) -> Result<bool, MigrateError> {
+    let urls = project_root.join("src/urls.rs");
+    Ok(urls.exists()
+        && !matches!(
+            try_merge_into_urls(&urls, path)?,
+            EntryEditOutcome::CouldNotFindAnchor
+        ))
+}
+
+/// Add `call`, a `Cli` builder call, before `.with_health()` in
+/// `src/main.rs`. `false` when the file has no such line, or nests `prefix`
+/// already: a second nest of one prefix is the user's to join.
+pub(crate) fn add_cli_nest(
+    project_root: &Path,
+    prefix: &str,
+    call: &str,
+) -> Result<bool, MigrateError> {
+    let path = project_root.join("src/main.rs");
+    let Ok(body) = std::fs::read_to_string(&path) else {
+        return Ok(false);
+    };
+    let is_code = |l: &&str| !l.trim_start().starts_with("//");
+    let nested = format!("nest_with(\"{prefix}\"");
+    if body.lines().filter(is_code).any(|l| l.contains(&nested)) {
+        return Ok(false);
+    }
+    let Some(at) = body
+        .lines()
+        .position(|l| l.trim_start().starts_with(".with_health()"))
+    else {
+        return Ok(false);
+    };
+    let mut out = String::with_capacity(body.len() + call.len() + 64);
+    for (i, line) in body.lines().enumerate() {
+        if i == at {
+            let indent = &line[..line.len() - line.trim_start().len()];
+            for l in call.lines() {
+                out.push_str(indent);
+                out.push_str(l);
+                out.push('\n');
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    std::fs::write(path, out)?;
+    Ok(true)
+}
+
 /// Add `mod <app_name>;` to `src/main.rs` or `src/lib.rs`. Returns
 /// `AlreadyRegistered` and rewrites nothing if the line is there.
 ///
@@ -507,15 +578,15 @@ fn try_register_app_in_entry(
     Ok(EntryEditOutcome::Patched)
 }
 
-/// Add `.merge(crate::<app>::urls::api())` to the root router in
+/// Add `.merge(<router>)` to the root router in
 /// `src/urls.rs`, just after the `Router::new()` line. Safe to
 /// re-run.
 ///
 /// Without a `Router::new()` call, returns `CouldNotFindAnchor` and
 /// the caller prints a manual-step hint.
-fn try_merge_app_into_urls(path: &Path, app_name: &str) -> Result<EntryEditOutcome, MigrateError> {
+fn try_merge_into_urls(path: &Path, router: &str) -> Result<EntryEditOutcome, MigrateError> {
     let body = std::fs::read_to_string(path)?;
-    let merge_call = format!(".merge(crate::{app_name}::urls::api())");
+    let merge_call = format!(".merge({router})");
     if body.contains(&merge_call) {
         return Ok(EntryEditOutcome::AlreadyRegistered);
     }

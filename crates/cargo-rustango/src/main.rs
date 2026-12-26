@@ -1055,7 +1055,7 @@ fn write_project(root: &Path, args: &NewArgs) -> Result<(), String> {
     write(
         root,
         "src/views.rs",
-        &dep.apply(&templates::views_rs(template)),
+        &dep.apply(&templates::views_rs(template, backend)),
     )?;
     write(
         root,
@@ -2319,17 +2319,14 @@ mod tests {
     /// `main.rs` nests it under rather than a fixed `/admin`.
     #[test]
     fn only_fullstack_links_the_admin() {
-        let views = templates::views_rs(Template::Fullstack);
-        assert!(views.contains("href=\\\"{admin}\\\""), "{views}");
+        let views = templates::views_rs(Template::Fullstack, Backend::Sqlite);
+        assert!(views.contains(r#"href="{admin}""#), "{views}");
         assert!(views.contains("crate::urls::admin_prefix("), "{views}");
         assert!(!views.contains("\"/admin\""), "{views}");
         for template in [Template::Api, Template::Tenant] {
-            let views = templates::views_rs(template);
+            let views = templates::views_rs(template, Backend::Sqlite);
             assert!(!views.contains("/admin"), "{template:?}: {views}");
-            assert!(
-                views.contains("<h1>Hello from Rustango!</h1>\","),
-                "{views}"
-            );
+            assert!(views.contains("<h1>Hello from Rustango!</h1>"), "{views}");
         }
     }
 
@@ -2476,10 +2473,10 @@ mod tests {
         );
     }
 
-    /// A fresh project makes migrations before it applies them, with the
-    /// verbs of its engine: v2, or v1 on MariaDB, never the other's.
+    /// The steps use the verbs of the project's engine: v2, which ships its
+    /// first migration, or v1 on MariaDB, which makes it before applying it.
     #[test]
-    fn readme_makes_migrations_before_applying_them() {
+    fn readme_applies_migrations_with_its_engines_verbs() {
         for backend in [
             Backend::Postgres,
             Backend::Sqlite,
@@ -2500,8 +2497,15 @@ mod tests {
                         .filter(|l| l.contains(&format!("cargo run -- {apply}")))
                         .collect();
                     assert!(!applies.is_empty(), "{backend:?}: no `{apply}`:\n{text}");
+                    if backend.engine_v2() {
+                        let made = steps.contains(make);
+                        assert!(!made, "nothing to make yet:\n{steps}");
+                    }
                     // A prose line naming both, in order, counts.
-                    for line in applies.into_iter().filter(|l| !l.contains(make)) {
+                    for line in applies
+                        .into_iter()
+                        .filter(|l| !backend.engine_v2() && !l.contains(make))
+                    {
                         let at = text.find(line).unwrap();
                         assert!(
                             text[..at].lines().last().unwrap_or("").contains(make),

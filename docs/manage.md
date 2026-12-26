@@ -663,7 +663,10 @@ for `make:test`) and:
 - Converts it to snake_case for the filename (`PostViewSet` →
   `post_view_set.rs`).
 - Won't overwrite an existing file.
-- Reminds you to add `pub mod X;` to your `lib.rs`.
+- Adds `pub mod X;` to `src/lib.rs` (`mod X;` to `src/main.rs` when there is no
+  `lib.rs`). `make:viewset` and `make:serializer` do so only when the model is
+  already compiled in; otherwise they print the line, because the file would not
+  compile yet.
 
 ### `make:viewset <Name> [--model <Model>] [--tenant | --no-tenant] [--crate <path>]`
 
@@ -685,9 +688,13 @@ Pool template — generated `src/post_view_set.rs`:
 
 ```rust
 #[derive(ViewSet)]
-#[viewset(model = Post, fields = "id, ", filter_fields = "", search_fields = "", page_size = 20, read_only)]
+#[viewset(model = Post, fields = "id, title, body", filter_fields = "", search_fields = "", page_size = 20, read_only)]
 pub struct PostViewSet;
 ```
+
+`fields` lists the model's fields. Secrets (a sealed field, `#[rustango(secret)]`, or a
+name like `password_hash` or `api_token`) are left out, and the command names them. If the
+model is not compiled in yet, the list holds only `id`.
 
 It starts `read_only`. To serve writes, guard them first: with `tenancy`, add
 `permissions(create = "...", ...)` behind an auth layer and drop `read_only`; on
@@ -697,11 +704,14 @@ shows such a layer. `--model Post` finds
 `Post` in `src/models.rs` or an app's `models.rs` and imports it from there;
 `--model blog::models::Post` names the path outright.
 
-Mount it in `src/main.rs` with the server's pool:
-`.nest_with("/api", |pool| myapp::post_view_set::PostViewSet::router("/posts", pool))`. The path is the model's table (here `posts`); the model's snake name if it isn't compiled in yet.
+The command mounts it for you in `src/main.rs`, before `.with_health()`:
+`.nest_with("/api", |pool| myapp::post_view_set::PostViewSet::router("/posts", pool))`. The path is the model's table (here `posts`); the model's snake name if it isn't compiled in yet. **From then on anyone can read these
+fields**, so remove what should stay private. If `main.rs` already nests `/api`, or has no
+`.with_health()` line, nothing is changed and you add the line yourself: nest `/api` once
+and merge more ViewSets in the same closure.
 
 Tenant template — **not a derive**. It emits a `pub fn router() -> Router<()>`
-built from `ViewSet::for_model(Post::SCHEMA, &["id"])`, with
+built from `ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])`, with
 `.permissions_for_model::<Post>()` on and the rest of the builder chain
 (`filter_fields` / `search_fields` / `ordering` / `ordering_fields` /
 `page_size` / `read_only`) stubbed out as commented lines, ending in
@@ -709,7 +719,7 @@ built from `ViewSet::for_model(Post::SCHEMA, &["id"])`, with
 through the `Tenant` extractor rather than captured once at mount time, so one
 `router()` serves every tenant.
 
-Mount with: `.merge(crate::post_view_set::router())` — **not** the
+The command adds the mount to `src/urls.rs`: `.merge(crate::post_view_set::router())` — **not** the
 `PostViewSet::router(path, pool)` line above.
 
 `--crate <path>` renames the framework crate in the generated `use` lines, for
@@ -2205,10 +2215,8 @@ cargo run -- dbmigrate apply      # engine v1: migrate
 
 ```bash
 cargo run -- make:viewset PostViewSet --model Post
-# Edit src/post_view_set.rs — fill in field lists
-# Add `pub mod post_view_set;` to src/lib.rs
-# Mount it in src/main.rs, as the end of src/post_view_set.rs shows:
-#   .nest_with("/api", |pool| myapp::post_view_set::PostViewSet::router("/posts", pool))
+# It lists the model's fields and mounts itself in src/main.rs.
+# Anyone can read them now: edit `fields` in src/post_view_set.rs.
 cargo run                        # GET /api/posts now works
 ```
 

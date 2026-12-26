@@ -177,7 +177,7 @@ fn a_generated_worker_compiles_against_a_generated_job() {
     );
     assert!(
         job_out.contains("pub mod welcome_email;") && job_out.contains("src/lib.rs"),
-        "with a library target present, make:job must advise `pub mod ...;` in \
+        "with a library target present, make:job must add `pub mod ...;` in \
          src/lib.rs — `mod` in main.rs would hide the job from src/bin/. Got:\n{job_out}"
     );
 
@@ -195,11 +195,8 @@ fn a_generated_worker_compiles_against_a_generated_job() {
          inside src/bin/ is the worker's own crate and can never resolve. Got:\n{worker_src}"
     );
 
-    // Now follow the printed advice, which is all a user has to go on.
-    // Appended, not prepended: `lib.rs` opens with `//!` docs and an
-    // inner doc comment has to be the first thing in the file.
     let lib_src = std::fs::read_to_string(&lib_rs).expect("read lib.rs");
-    std::fs::write(&lib_rs, format!("{lib_src}\npub mod welcome_email;\n")).expect("patch lib.rs");
+    assert!(lib_src.contains("pub mod welcome_email;"), "{lib_src}");
     std::fs::write(&worker_path, uncomment_register(&worker_src)).expect("patch the worker");
 
     let (ok, warnings, log) = check(&root);
@@ -286,10 +283,8 @@ fn generator_hints_compile_as_printed() {
     std::fs::write(&main, src).expect("main.rs");
 
     manage(&root, &["make:form", "PostForm"]);
-    append("src/lib.rs", "pub mod post_form;");
 
     manage(&root, &["make:scheduled", "Tick"]);
-    append("src/lib.rs", "pub mod tick;");
     // Last: a second binary makes plain `cargo run` ambiguous.
     manage(&root, &["make:worker", "Drain"]);
     let tick = std::fs::read_to_string(root.join("src/tick.rs")).expect("tick.rs");
@@ -318,8 +313,7 @@ fn generator_hints_compile_as_printed() {
     assert_eq!(warnings, 0, "{warnings} warning(s):\n{log}");
 }
 
-/// A tenant project's `make:viewset`, mounted as its file says, compiles
-/// clean; its router carries the auth layer its permission check needs.
+/// A tenant project's `make:viewset` mounts itself and compiles clean; its router carries the auth layer its permission check needs.
 #[test]
 #[ignore = "compiles rustango; run with --ignored"]
 fn tenant_viewset_mounts_as_printed() {
@@ -350,18 +344,8 @@ fn tenant_viewset_mounts_as_printed() {
         .filter_map(|l| l.strip_prefix("//   "))
         .find(|l| l.starts_with(".merge("))
         .unwrap_or_else(|| panic!("no mount line in:\n{body}"));
-    let lib = root.join("src/lib.rs");
-    let src = std::fs::read_to_string(&lib).expect("lib.rs");
-    std::fs::write(&lib, format!("{src}pub mod item_view_set;\n")).expect("lib.rs");
-    let urls = root.join("src/urls.rs");
-    let src = std::fs::read_to_string(&urls).expect("urls.rs");
-    let anchor = "    Router::new()\n";
-    assert!(src.contains(anchor), "{src}");
-    std::fs::write(
-        &urls,
-        src.replacen(anchor, &format!("{anchor}        {mount}\n"), 1),
-    )
-    .expect("urls.rs");
+    let urls = std::fs::read_to_string(root.join("src/urls.rs")).expect("urls.rs");
+    assert!(urls.contains(mount), "not mounted:\n{urls}");
 
     let (ok, warnings, log) = check(&root);
     let _ = std::fs::remove_dir_all(&work);

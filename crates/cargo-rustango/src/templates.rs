@@ -179,6 +179,10 @@ pub fn env_example(name: &str, template: Template, backend: Backend) -> String {
 # your shell wins over this file.
 {database}{bind_note}
 # RUSTANGO_BIND=127.0.0.1:8080
+
+# This is a developer's machine. On a server set `prod`: the server then
+# refuses unsafe settings, and login cookies need HTTPS.
+RUSTANGO_ENV=dev
 {apex}
 # Session signing key — base64 of at least 32 bytes. Outside prod a bad
 # value only warns at boot and the key saved in ./var/ is used instead;
@@ -612,19 +616,22 @@ pub fn readme(name: &str, template: Template, backend: Backend) -> String {
     };
     let (make, apply) = migrate_verbs(backend);
     let host_block = host_steps(template, backend);
-    let (up_line, host_path) = match backend.service() {
+    let (up_line, host_title) = match backend.service() {
         Some(svc) => (
             format!("docker compose up -d                 # boots {svc} + rust + cargo-watch"),
-            format!("### B. Cargo on the host (Docker just for {svc})\n\n```sh\n{host_block}```"),
+            format!("Cargo on the host (Docker just for {svc})\n\n"),
         ),
         None => (
             "docker compose up -d                 # boots rust + cargo-watch".to_owned(),
-            format!(
-                "### B. Cargo on the host (no Docker at all)\n\n\
-                 SQLite is a file next to the project, so nothing else has to be running.\n\n\
-                 ```sh\n{host_block}```"
-            ),
+            "Cargo on the host (no Docker at all)\n\n\
+             SQLite is a file next to the project, so nothing else has to be running.\n\n"
+                .to_owned(),
         ),
+    };
+    let docker_make = if backend.engine_v2() {
+        String::new()
+    } else {
+        format!("docker compose run --rm rust cargo run -- {make}\n")
     };
     let docker_admin = match first_account(template) {
         Some((verb, _)) => format!("docker compose run --rm rust cargo run -- {verb}\n"),
@@ -633,6 +640,27 @@ pub fn readme(name: &str, template: Template, backend: Backend) -> String {
     let tenant_note = match template {
         Template::Tenant => tenant_dev_note(backend),
         _ => String::new(),
+    };
+    let docker_path = format!(
+        "All-in-Docker (hot-reload via cargo-watch)
+
+```sh
+cp .env.example .env
+{up_line}
+{docker_make}docker compose run --rm rust cargo run -- {apply}
+{docker_admin}# server lives at http://localhost:8080 — edits to src/ trigger rebuild
+```
+
+The `rust` service runs `cargo watch -x run` against the bind-mounted
+source tree. Three named volumes preserve incremental build state
+across container restarts so a fresh `up` doesn't recompile from
+scratch."
+    );
+    let host_path = format!("{host_title}```sh\n{host_block}```");
+    // The shorter way first: SQLite needs no Docker.
+    let (first, second) = match backend.service() {
+        Some(_) => (docker_path, host_path),
+        None => (host_path, docker_path),
     };
     let system_line = if backend.engine_v2() {
         "system/migrations/ — stays empty: engine v2 ships the framework's tables in rustango; the image skips it"
@@ -647,22 +675,9 @@ backend `{backend_label}`.
 {engine_note}
 ## Run locally — two paths
 
-### A. All-in-Docker (default; hot-reload via cargo-watch)
+### A. {first}
 
-```sh
-cp .env.example .env
-{up_line}
-docker compose run --rm rust cargo run -- {make}
-docker compose run --rm rust cargo run -- {apply}
-{docker_admin}# server lives at http://localhost:8080 — edits to src/ trigger rebuild
-```
-
-The `rust` service runs `cargo watch -x run` against the bind-mounted
-source tree. Three named volumes preserve incremental build state
-across container restarts so a fresh `up` doesn't recompile from
-scratch.
-
-{host_path}
+### B. {second}
 
 Either way: `cargo run` (no args) is `runserver`. Every other
 management verb (`{make}`, `{apply}`, `startapp`, `check`, …)
@@ -713,7 +728,7 @@ fn first_account(template: Template) -> Option<(&'static str, &'static str)> {
 }
 
 /// Getting a fresh project running with cargo on the host: the README's
-/// path B and the scaffolder's "next:" list, so the two cannot drift.
+/// "on the host" path and the scaffolder's "next:" list, so the two cannot drift.
 fn host_steps(template: Template, backend: Backend) -> String {
     let mut steps: Vec<(String, String)> = Vec::new();
     let mut step = |cmd: &str, note: &str| steps.push((cmd.to_owned(), note.to_owned()));
@@ -728,14 +743,13 @@ fn host_steps(template: Template, backend: Backend) -> String {
         None => step("cp .env.example .env", ""),
     }
     let (make, apply) = migrate_verbs(backend);
-    step(
-        &format!("cargo run -- {make}"),
-        if backend.engine_v2() {
-            "after a model change; 0001_initial already holds `item`"
-        } else {
-            "generate the framework's (and your) tables"
-        },
-    );
+    // On engine v2 the project ships its first migration.
+    if !backend.engine_v2() {
+        step(
+            &format!("cargo run -- {make}"),
+            "generate the framework's (and your) tables",
+        );
+    }
     step(
         &format!("cargo run -- {apply}"),
         match backend {
@@ -1123,33 +1137,84 @@ pub struct Item {
 
 // ---------------- src/views.rs ----------------
 
-/// `src/views.rs`. Only fullstack mounts an admin, so only its index links one.
-pub fn views_rs(template: Template) -> String {
+/// `src/views.rs`: the start page names the next things to try. Only
+/// fullstack mounts an admin, so only its page links one.
+pub fn views_rs(template: Template, backend: Backend) -> String {
+    let page = start_page(template, backend);
     match template {
-        Template::Fullstack => VIEWS_RS_ADMIN.to_owned(),
-        Template::Api | Template::Tenant => VIEWS_RS.to_owned(),
+        Template::Fullstack => VIEWS_RS_ADMIN.replace("{page}", &page),
+        Template::Api | Template::Tenant => VIEWS_RS.replace("{page}", &page),
     }
 }
 
-const VIEWS_RS: &str = "//! Project views — the request handlers this project mounts.
+/// The start page's HTML, a new project's own to replace. In the fullstack
+/// one `{admin}` is a `format!` argument, so the page itself has no braces.
+fn start_page(template: Template, backend: Backend) -> String {
+    let (make, apply) = migrate_verbs(backend);
+    let steps = match template {
+        Template::Fullstack => {
+            r#"<li><a href="{admin}">Open the admin</a> and add an <b>Item</b>. No account yet? Make one:
+<pre>cargo run -- create-admin admin --superuser</pre></li>
+<li>Put a JSON API on it, start the server again and open <a href="/api/item">/api/item</a>:
+<pre>cargo run -- make:viewset ItemViewSet --model Item</pre></li>
+<li>Change the <code>Item</code> struct in <code>src/models.rs</code>, then update the database:
+<pre>cargo run -- {make}
+cargo run -- {apply}</pre></li>"#
+        }
+        Template::Tenant => {
+            r#"<li>This is a tenant's own site: every address you give a tenant shows it. You make
+tenants in the operator console, at the address without a tenant name.</li>
+<li>Put a JSON API on the starter model:
+<pre>cargo run -- make:viewset ItemViewSet --model Item</pre></li>
+<li>Add models in <code>src/models.rs</code>, then update the databases:
+<pre>cargo run -- {make}
+cargo run -- {apply}</pre></li>"#
+        }
+        Template::Api => {
+            r#"<li>Your first model is <code>Item</code> in <code>src/models.rs</code>. After a change,
+update the database:
+<pre>cargo run -- {make}
+cargo run -- {apply}</pre></li>
+<li>Add a route in <code>src/urls.rs</code> and its handler in <code>src/views.rs</code></li>"#
+        }
+    };
+    let steps = steps.replace("{make}", make).replace("{apply}", apply);
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rustango app</title>
+<body style="max-width: 42rem; margin: 4rem auto; padding: 0 1rem; font: 1rem/1.7 system-ui; color-scheme: light dark">
+<h1>Hello from Rustango!</h1>
+<p>Your app is running. Next:</p>
+<ol>
+{steps}
+</ol>
+<p>This page is <code>index</code> in <code>src/views.rs</code>: replace it with your own.
+   <a href="https://rustango.com">Read the docs</a></p>
+</html>
+"#
+    )
+}
+
+const VIEWS_RS: &str = r##"//! Project views — the request handlers this project mounts.
 
 use axum::response::Html;
 
 pub async fn index() -> Html<&'static str> {
-    Html(
-        \"<!doctype html>\\n\\
-         <title>rustango app</title>\\n\\
-         <h1>Hello from Rustango!</h1>\",
-    )
+    Html(START_PAGE)
 }
 
 pub async fn healthz() -> &'static str {
-    \"ok\"
+    "ok"
 }
-";
+
+const START_PAGE: &str = r#"{page}"#;
+"##;
 
 /// The fullstack index links the admin where `main.rs` nests it.
-const VIEWS_RS_ADMIN: &str = "//! Project views — the request handlers this project mounts.
+const VIEWS_RS_ADMIN: &str = r##"//! Project views — the request handlers this project mounts.
 
 use std::sync::LazyLock;
 
@@ -1163,17 +1228,14 @@ static ADMIN_PREFIX: LazyLock<String> = LazyLock::new(|| {
 pub async fn index() -> Html<String> {
     let admin = ADMIN_PREFIX.as_str();
     Html(format!(
-        \"<!doctype html>\\n\\
-         <title>rustango app</title>\\n\\
-         <h1>Hello from Rustango!</h1>\\n\\
-         <p>The admin is at <a href=\\\"{admin}\\\">{admin}</a>.</p>\"
+        r#"{page}"#
     ))
 }
 
 pub async fn healthz() -> &'static str {
-    \"ok\"
+    "ok"
 }
-";
+"##;
 
 // ---------------- src/urls.rs ----------------
 

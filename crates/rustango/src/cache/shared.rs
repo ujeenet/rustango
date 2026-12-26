@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use super::{BoxedCache, Cache, InMemoryCache};
-use crate::weak_store::weak_store_message;
+use crate::weak_store::log_weak_store;
 pub(crate) use crate::weak_store::{SecurityStore, Weakness};
 
 static SHARED: crate::boot_slot::BootSlot<Option<BoxedCache>> = crate::boot_slot::BootSlot::new();
@@ -138,12 +138,7 @@ pub(crate) fn note_cache(store: SecurityStore, cache: &dyn Cache) {
 fn emit(store: SecurityStore, weakness: Weakness) {
     let first = WARNED[slot(store)].fetch_or(bit(weakness), Ordering::Relaxed) & bit(weakness);
     if first == 0 {
-        tracing::warn!(
-            target: "rustango::security_stores",
-            store = store.name(),
-            "{}",
-            weak_store_message(store, weakness)
-        );
+        log_weak_store(store, weakness);
     }
 }
 

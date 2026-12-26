@@ -341,7 +341,5 @@ cargo run -- startapp blog                             # 2. add a feature module
 cargo run -- dbmigrate make                            # 3. generate a migration
 cargo run -- dbmigrate apply                           # 4. apply it
 cargo run -- make:viewset PostViewSet --model Post     # 5. expose a JSON API
-# …add `pub mod post_view_set;` to src/lib.rs and the `.nest_with` line from
-#    the end of src/post_view_set.rs to src/main.rs…
 cargo run                                              # 6. serve the URL make:viewset printed
 ```

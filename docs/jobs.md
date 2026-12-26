@@ -54,7 +54,7 @@ queued (serialized to JSON); `run()` is the work. `NAME` routes a queued payload
 back to its handler, so it must be unique.
 
 Scaffold a skeleton with the CLI — `cargo run -- make:job WelcomeEmail` writes
-`src/welcome_email.rs`; add `pub mod welcome_email;` to `src/lib.rs` — or write it
+`src/welcome_email.rs` and adds `pub mod welcome_email;` to `src/lib.rs` — or write it
 by hand:
 
 ```rust

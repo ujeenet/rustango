@@ -339,6 +339,10 @@ pub(crate) fn render_fk_input(
     }
 }
 
+/// Longest `max_length` a string field gets a one-line input for; a longer
+/// or unlimited one gets a `<textarea>`.
+const SINGLE_LINE_MAX: u32 = 255;
+
 /// A `password`-widget input: always empty, `required` only when asked.
 pub(crate) fn render_secret_input(field: &FieldSchema, locked: bool, required: bool) -> String {
     let name = escape(field.name);
@@ -422,7 +426,7 @@ fn render_input_default(field: &FieldSchema, value: &str, pk_locked: bool) -> St
             )
         }
         FieldType::String => {
-            let short = field.max_length.is_some_and(|n| n <= 80);
+            let short = field.max_length.is_some_and(|n| n <= SINGLE_LINE_MAX);
             let widget = if short { "text" } else { "textarea" };
             render_named_widget(field, value, pk_locked, widget).unwrap_or_default()
         }
@@ -668,7 +672,8 @@ pub(crate) fn keep_box(field: &FieldSchema, value: &str, widget: Option<&str>) -
 /// * scalars → JSON numeric → `to_string`
 /// * `Bool`  → [`bool_html`]: a check or minus icon plus the word
 /// * a choice value → its label in a badge
-/// * `String` / `Uuid` / `Date` / `DateTime` → escaped text
+/// * `String` / `Uuid` / `Date` → escaped text
+/// * `DateTime` → `2026-01-31 14:05:09 UTC`
 /// * `Json`  → compact JSON text
 ///
 /// `null` (or missing key) renders as [`NULL_HTML`] — same as the
@@ -704,8 +709,18 @@ pub(crate) fn render_value_json(row: &serde_json::Value, field: &FieldSchema) ->
         | FieldType::Uuid
         | FieldType::Date
         | FieldType::Time
-        | FieldType::DateTime
         | FieldType::Decimal => escape(v.as_str().unwrap_or("")),
+        FieldType::DateTime => {
+            let raw = v.as_str().unwrap_or("");
+            chrono::DateTime::parse_from_rfc3339(raw).map_or_else(
+                |_| escape(raw),
+                |at| {
+                    at.with_timezone(&chrono::Utc)
+                        .format("%Y-%m-%d %H:%M:%S UTC")
+                        .to_string()
+                },
+            )
+        }
         FieldType::Binary => {
             // Hex-encoded by `row_to_json*`; render the head + a
             // truncation marker so list cells stay readable.
@@ -975,6 +990,30 @@ mod tests {
         let f = field("count", "count", FieldType::I64);
         let row = json!({ "count": 42 });
         assert_eq!(render_value_json(&row, &f), "42");
+    }
+
+    /// A list shows a time people can read, not RFC 3339 with microseconds.
+    #[test]
+    fn a_datetime_cell_is_readable() {
+        let f = field("at", "at", FieldType::DateTime);
+        for (stored, shown) in [
+            ("2026-01-31T14:05:09.123456Z", "2026-01-31 14:05:09 UTC"),
+            ("2026-01-31T14:05:09+02:00", "2026-01-31 12:05:09 UTC"),
+            ("<odd>", "&lt;odd&gt;"),
+        ] {
+            assert_eq!(render_value_json(&json!({ "at": stored }), &f), shown);
+        }
+    }
+
+    /// A title is one line; a stored line break still gets a `<textarea>`.
+    #[test]
+    fn strings_up_to_255_are_one_line() {
+        let mut f = field("title", "title", FieldType::String);
+        f.max_length = Some(255);
+        assert!(render_input(&f, "", false).contains(r#"type="text""#));
+        assert!(render_input(&f, "a\nb", false).contains("<textarea"));
+        f.max_length = Some(256);
+        assert!(render_input(&f, "", false).contains("<textarea"));
     }
 
     #[test]

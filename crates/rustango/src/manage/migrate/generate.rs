@@ -143,24 +143,51 @@ pub(super) fn write_generated<W: Write>(
     file_name: &str,
     contents: String,
 ) -> Result<(), MigrateError> {
+    write_module(w, file_name, &contents, true)
+}
+
+/// [`write_generated`] for a file that cannot compile yet: the module line
+/// is printed, not added.
+fn write_undeclared<W: Write>(
+    w: &mut W,
+    file_name: &str,
+    contents: String,
+) -> Result<(), MigrateError> {
+    write_module(w, file_name, &contents, false)
+}
+
+fn write_module<W: Write>(
+    w: &mut W,
+    file_name: &str,
+    contents: &str,
+    declare: bool,
+) -> Result<(), MigrateError> {
     let path = std::path::PathBuf::from("src").join(file_name);
     refuse_overwrite(&path)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    write_source(&path, &contents)?;
+    write_source(&path, contents)?;
     writeln!(w, "wrote {}", path.display())?;
-    // Lead with whichever entry the project actually has. A scaffolded
-    // project keeps its modules in the library so that binaries under
-    // `src/bin/` can reach them — `mod` there would hide it from them.
     let module = file_name.trim_end_matches(".rs");
-    if std::path::Path::new("src/lib.rs").exists() {
-        writeln!(w, "  add `pub mod {module};` to src/lib.rs")?;
+    let declared = if declare {
+        crate::migrate::scaffold::register_module(std::path::Path::new("."), module)?
     } else {
-        writeln!(
+        None
+    };
+    match declared {
+        Some(entry) => {
+            let vis = if entry.ends_with("lib.rs") {
+                "pub mod"
+            } else {
+                "mod"
+            };
+            writeln!(w, "  added `{vis} {module};` to {entry}")?;
+        }
+        None => writeln!(
             w,
-            "  add `mod {module};` to src/main.rs (or `pub mod ...;` to src/lib.rs)"
-        )?;
+            "  add `pub mod {module};` to src/lib.rs (or `mod {module};` to src/main.rs)"
+        )?,
     }
     Ok(())
 }
@@ -375,9 +402,11 @@ pub(super) fn make_viewset_cmd<W: Write>(
         std::path::Path::new("src"),
     );
     let app_crate = project_crate_name();
-    let (route, registered) = viewset_route(&model, &app_crate, registered_models());
+    let schema = registered_model(&model, &app_crate, registered_models());
+    let route = viewset_route(&model, schema.map(|s| s.table));
+    let (fields, left_out) = schema.map_or_else(|| (vec!["id"], Vec::new()), viewset_fields);
     let body = if tenant_aware {
-        viewset_template_tenant(&name, &model, &snake, &route, &crate_root)
+        viewset_template_tenant(&name, &model, &snake, &route, &crate_root, &fields)
     } else {
         viewset_template_pool(
             &name,
@@ -387,69 +416,121 @@ pub(super) fn make_viewset_cmd<W: Write>(
             &crate_root,
             &app_crate,
             has_feature("tenancy"),
+            &fields,
         )
     };
-    write_generated(w, &format!("{snake}.rs"), body)?;
-    writeln!(
-        w,
-        "  answers at /api{route} after you mount it as the end of the file shows"
-    )?;
-    if !registered {
+    // Declared before its model exists, the file would stop the project compiling.
+    if schema.is_none() {
+        write_undeclared(w, &format!("{snake}.rs"), body)?;
         writeln!(
             w,
-            "  `{}` is not compiled in yet, so the route is guessed from its name; use its `table` if it sets one",
+            "  answers at /api{route} after you mount it as the end of the file shows\n  \
+             `{}` is not compiled in yet: the route is guessed from its name (use its `table` if it sets one) and `fields` holds only `id`",
             model.name
         )?;
+        return Ok(());
+    }
+    write_generated(w, &format!("{snake}.rs"), body)?;
+    let root = std::path::Path::new(".");
+    let mounted = if tenant_aware {
+        crate::migrate::scaffold::merge_into_urls(root, &format!("crate::{snake}::router()"))?
+            .then_some("src/urls.rs")
+    } else {
+        let call = pool_mount(&app_crate, &snake, &name, &route);
+        crate::migrate::scaffold::add_cli_nest(root, "/api", &call)?.then_some("src/main.rs")
+    };
+    match mounted {
+        Some(file) if tenant_aware => writeln!(
+            w,
+            "  mounted in {file}: /api{route} answers a signed-in tenant user who has the permission"
+        )?,
+        Some(file) => writeln!(
+            w,
+            "  mounted in {file}: anyone can read /api{route}; writes are off, the new file says how to allow them"
+        )?,
+        None => writeln!(
+            w,
+            "  answers at /api{route} after you mount it as the end of the file shows"
+        )?,
+    }
+    if !left_out.is_empty() {
+        writeln!(w, "  left out, as secrets: {}", left_out.join(", "))?;
     }
     Ok(())
 }
 
-/// `(module_path, name, table)` of every model compiled into this binary.
-pub(super) fn registered_models() -> Vec<(&'static str, &'static str, &'static str)> {
+/// The model's fields a new ViewSet lists, and the credentials it leaves out.
+pub(super) fn viewset_fields(
+    schema: &'static crate::core::ModelSchema,
+) -> (Vec<&'static str>, Vec<&'static str>) {
+    let (secret, shown): (Vec<_>, Vec<_>) =
+        schema.fields.iter().partition(|f| f.stores_credential());
+    let names = |fields: Vec<&crate::core::FieldSchema>| fields.iter().map(|f| f.name).collect();
+    (names(shown), names(secret))
+}
+
+/// The router expression of a pool ViewSet, given the server's `pool`.
+fn pool_router(app_crate: &str, snake: &str, name: &str, route: &str) -> String {
+    format!(r#"{app_crate}::{snake}::{name}::router("{route}", pool)"#)
+}
+
+/// The `Cli` call that serves a pool ViewSet, laid out as rustfmt does:
+/// arguments over 60 characters go on their own line.
+pub(super) fn pool_mount(app_crate: &str, snake: &str, name: &str, route: &str) -> String {
+    let router = pool_router(app_crate, snake, name, route);
+    if r#""/api", |pool| "#.len() + router.len() <= 60 {
+        format!(r#".nest_with("/api", |pool| {router})"#)
+    } else {
+        format!(".nest_with(\"/api\", |pool| {{\n    {router}\n}})")
+    }
+}
+
+/// `(module_path, name, schema)` of every model compiled into this binary.
+pub(super) fn registered_models() -> Vec<(
+    &'static str,
+    &'static str,
+    &'static crate::core::ModelSchema,
+)> {
     inventory::iter::<crate::core::ModelEntry>
         .into_iter()
-        .map(|e| (e.module_path, e.schema.name, e.schema.table))
+        .map(|e| (e.module_path, e.schema.name, e.schema))
         .collect()
 }
 
 /// The path a ViewSet over `model` serves under `/api`: its registered table,
-/// else a guess from its name (`false` flags the guess).
-pub(super) fn viewset_route<'a>(
-    model: &ModelRef,
-    app_crate: &str,
-    entries: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
-) -> (String, bool) {
-    match registered_table(model, app_crate, entries) {
-        Some(table) => (format!("/{table}"), true),
-        None => (format!("/{}", pascal_to_snake(&model.name)), false),
+/// as the admin does, else a guess from its name.
+fn viewset_route(model: &ModelRef, table: Option<&str>) -> String {
+    match table {
+        Some(table) => format!("/{table}"),
+        None => format!("/{}", pascal_to_snake(&model.name)),
     }
 }
 
-/// The table of the project's model `model`, from the registered inventory
-/// of `(module_path, name, table)`. The ViewSet route follows it, as the
-/// admin does. Framework models of the same name are not the project's.
-pub(super) fn registered_table<'a>(
+/// What the registered inventory of `(module_path, name, T)` holds for the
+/// project's model `model`. Framework models of the same name are not the
+/// project's.
+pub(super) fn registered_model<'a, T: Copy>(
     model: &ModelRef,
     app_crate: &str,
-    entries: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
-) -> Option<&'a str> {
+    entries: impl IntoIterator<Item = (&'a str, &'a str, T)>,
+) -> Option<T> {
     let rel = model.path.strip_prefix("crate::").unwrap_or(&model.path);
     let module = rel.rsplit_once("::").map_or("", |(m, _)| m);
-    let own: Vec<(&str, &str)> = entries
+    let own: Vec<(&str, T)> = entries
         .into_iter()
         .filter(|(_, name, _)| *name == model.name)
-        .filter_map(|(path, _, table)| {
+        .filter_map(|(path, _, found)| {
             let rest = path.strip_prefix(app_crate)?;
             let module = if rest.is_empty() {
                 ""
             } else {
                 rest.strip_prefix("::")?
             };
-            Some((module, table))
+            Some((module, found))
         })
         .collect();
     match own.iter().find(|(m, _)| *m == module) {
-        Some((_, table)) => Some(table),
+        Some((_, found)) => Some(*found),
         // `--model Post` resolved by guess: one project model of that name.
         None if own.len() == 1 => Some(own[0].1),
         None => None,
@@ -468,11 +549,14 @@ pub(super) fn viewset_template_pool(
     crate_root: &str,
     app_crate: &str,
     codenames: bool,
+    fields: &[&str],
 ) -> String {
     let ModelRef {
         path: model_path,
         name: model,
     } = model;
+    let fields = fields.join(", ");
+    let router = pool_router(app_crate, snake, name, route);
     // Codenames are checked only with `tenancy`; without it they refuse to mount.
     let guard = if codenames {
         "// Writes need a guard: add `permissions(create = \"...\", ...)` behind\n    \
@@ -492,7 +576,7 @@ use {model_path};
 #[viewset(
     model        = {model},
     // Required: the only fields the API renders and a body may write.
-    fields       = "id, ",
+    fields       = "{fields}",
     filter_fields = "",
     search_fields = "",
     page_size    = 20,
@@ -504,7 +588,7 @@ pub struct {name};
 // Mount in src/main.rs: `urls::api()` has no pool, `nest_with` passes
 // the server's. Nest a prefix once; merge more viewsets in one closure.
 //
-//   .nest_with("/api", |pool| {app_crate}::{snake}::{name}::router("{route}", pool))
+//   .nest_with("/api", |pool| {router})
 "#
     )
 }
@@ -525,11 +609,17 @@ pub(super) fn viewset_template_tenant(
     snake: &str,
     route: &str,
     crate_root: &str,
+    fields: &[&str],
 ) -> String {
     let ModelRef {
         path: model_path,
         name: model,
     } = model;
+    let fields = fields
+        .iter()
+        .map(|f| format!("\"{f}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
     format!(
         r#"//! Auto-scaffolded by `manage make:viewset {name} --tenant`.
 //!
@@ -552,7 +642,7 @@ use {model_path};
 
 pub fn router() -> Router<()> {{
     // The only fields the API renders and a body may write.
-    ViewSet::for_model({model}::SCHEMA, &["id"])
+    ViewSet::for_model({model}::SCHEMA, &[{fields}])
         // .filter_fields(&["status", "owner_id"])    // ?status=draft&owner_id=42
         // .search_fields(&["name", "description"])   // ?search=foo (ILIKE)
         // .ordering(&[("created_at", true)])         // default ORDER BY
@@ -773,7 +863,11 @@ pub(super) fn make_api_routes_cmd<W: Write>(
     let body = if tenant_aware {
         api_routes_template_tenant(app)
     } else {
-        let mounts = app_viewset_mounts(app, &app_crate, &registered_models());
+        let models: Vec<_> = registered_models()
+            .into_iter()
+            .map(|(module, name, schema)| (module, name, schema.table))
+            .collect();
+        let mounts = app_viewset_mounts(app, &app_crate, &models);
         api_routes_template_pool(app, &crate_root, &mounts)
     };
     write_source(&path, &body)?;
@@ -842,7 +936,8 @@ pub(super) fn app_viewset_mounts(
                 path: format!("crate::{app}::models::{name}"),
                 name: (*name).to_owned(),
             };
-            let (route, _) = viewset_route(&model, app_crate, entries.iter().copied());
+            let table = registered_model(&model, app_crate, entries.iter().copied());
+            let route = viewset_route(&model, table);
             ((*name).to_owned(), route)
         })
         .collect()
@@ -910,11 +1005,13 @@ pub(super) fn make_serializer_cmd<W: Write>(
         model.as_deref().unwrap_or("Post"),
         std::path::Path::new("src"),
     );
-    write_generated(
-        w,
-        &format!("{snake}.rs"),
-        serializer_template(&name, &model, &crate_root),
-    )
+    let body = serializer_template(&name, &model, &crate_root);
+    let file = format!("{snake}.rs");
+    if registered_model(&model, &project_crate_name(), registered_models()).is_some() {
+        write_generated(w, &file, body)
+    } else {
+        write_undeclared(w, &file, body)
+    }
 }
 
 pub(super) fn serializer_template(name: &str, model: &ModelRef, crate_root: &str) -> String {

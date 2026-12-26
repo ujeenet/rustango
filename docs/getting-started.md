@@ -365,7 +365,7 @@ INFO rustango::server: listening on http://127.0.0.1:8080
 
 `cargo run` also applies pending migrations before it starts listening.
 
-Open <http://localhost:8080> in your browser. The scaffold ships a simple root handler (`views::index`) that greets you with **Hello from Rustango!** and a link to the admin — that confirms **Rustango** is running. (Projects that don't define their own `/` route get a built-in welcome page instead, via `Cli::with_welcome()`.)
+Open <http://localhost:8080> in your browser. The scaffold ships a simple root handler (`views::index`) that greets you with **Hello from Rustango!**, a link to the admin and the next commands to try — that confirms **Rustango** is running. (Projects that don't define their own `/` route get a built-in welcome page instead, via `Cli::with_welcome()`.)
 
 Press Ctrl-C to stop.
 
@@ -620,7 +620,7 @@ A ViewSet exposes a model as a REST API with list, create, retrieve, update, and
 
 ### 12a. Generate the ViewSet
 
-Scaffold the file, then fill in which fields and behaviors to expose:
+Scaffold the file, then choose which fields and behaviors to expose. The command lists all the model's fields except secrets:
 
 ```bash
 cargo run -- make:viewset PostViewSet --model Post
@@ -645,13 +645,13 @@ use crate::blog::models::Post;
 pub struct PostViewSet;
 ```
 
-Register the new module by adding `pub mod post_view_set;` to `src/lib.rs` (`make:viewset` prints this line for you).
+`make:viewset` has already added `pub mod post_view_set;` to `src/lib.rs`.
 
 Keep `read_only` for now: the API serves list and retrieve only. Without it the ViewSet would also serve create, update and delete to anyone, so it refuses to mount until you say who may write. [Step 14](#step-14-add-sign-up-login-and-jwt-authentication) adds accounts and turns writes on for signed-in users.
 
 ### 12b. Mount the routes
 
-Attach the ViewSet's routes to the app. The ViewSet router needs the database pool, and `urls::api()` has none, so add one more `nest_with` to the `Cli` chain in `src/main.rs`. It gets the server's pool, like the admin:
+`make:viewset` has done this too. The ViewSet router needs the database pool, and `urls::api()` has none, so there is one more `nest_with` in the `Cli` chain in `src/main.rs`. It gets the server's pool, like the admin:
 
 ```rust
 rustango::manage::Cli::new()
@@ -1411,7 +1411,7 @@ running rustango system check (deploy mode)...
   [info]    engine v2 project: run `manage dbmigrate check` for its migrations
   [info]    RUSTANGO_SESSION_SECRET decodes to a valid ≥32-byte key
   [info]    config tier resolved to `dev`
-  [warning] RUSTANGO_ENV is unset — set to `prod` so config loaders pick the right tier
+  [warning] RUSTANGO_ENV is `dev` — set to `prod` (or `production`) in deployed env
   [warning] the database address (DB_HOST or DATABASE_URL) points at localhost / 127.0.0.1 — verify this is intended in production (…)
 ```
 

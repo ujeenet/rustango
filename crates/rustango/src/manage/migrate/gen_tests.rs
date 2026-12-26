@@ -272,13 +272,20 @@ fn pool_templates_import_their_model() {
         "rustango",
         "app",
         true,
+        &["id"],
     );
     let ser = serializer_template("PostSerializer", &post, "rustango");
     for body in [&vs, &ser] {
         assert!(body.contains("use crate::models::Post;"), "{body}");
     }
-    let tenant =
-        viewset_template_tenant("PostViewSet", &post, "post_view_set", "/posts", "rustango");
+    let tenant = viewset_template_tenant(
+        "PostViewSet",
+        &post,
+        "post_view_set",
+        "/posts",
+        "rustango",
+        &["id"],
+    );
     assert!(
         tenant.contains(".merge(crate::post_view_set::router())"),
         "{tenant}"
@@ -317,6 +324,7 @@ fn model_ref_finds_an_app_model() {
         "rustango",
         "my_app",
         true,
+        &["id"],
     );
     assert!(vs.contains("use crate::blog::models::Post;"), "{vs}");
     assert!(vs.contains("model        = Post,"), "{vs}");
@@ -341,25 +349,88 @@ fn viewset_route_is_the_model_table() {
         ("my_app::blog::models", "Post", "posts"),
         ("my_app::blog::models", "Comment", "comments"),
     ];
-    assert_eq!(registered_table(&post, "my_app", entries), Some("posts"));
+    assert_eq!(registered_model(&post, "my_app", entries), Some("posts"));
     // A guessed path still finds the one project model of that name.
     let bare = ModelRef::bare("Post");
     assert_eq!(
-        registered_table(&bare, "my_app", [entries[0], entries[2]]),
+        registered_model(&bare, "my_app", [entries[0], entries[2]]),
         Some("posts")
     );
     // Ambiguous or framework-only: no table, the caller guesses.
-    assert_eq!(registered_table(&bare, "my_app", entries), None);
+    assert_eq!(registered_model(&bare, "my_app", entries), None);
     assert_eq!(
-        registered_table(&post, "my_app", entries[..1].iter().copied()),
+        registered_model(&post, "my_app", entries[..1].iter().copied()),
         None
     );
-    let tenant =
-        viewset_template_tenant("PostViewSet", &post, "post_view_set", "/posts", "rustango");
+    let tenant = viewset_template_tenant(
+        "PostViewSet",
+        &post,
+        "post_view_set",
+        "/posts",
+        "rustango",
+        &["id"],
+    );
     assert!(
         tenant.contains(r#".tenant_router("/api/posts")"#),
         "{tenant}"
     );
+}
+
+/// The file lists the model's fields, except its secrets.
+#[cfg(feature = "admin")]
+#[test]
+fn viewset_fields_leave_out_secrets() {
+    use crate::core::Model as _;
+    let (shown, secret) = viewset_fields(crate::admin::AdminUser::SCHEMA);
+    assert!(shown.contains(&"username"), "{shown:?}");
+    assert!(secret.contains(&"password_hash"), "{secret:?}");
+    let render = |fields: &[&str]| {
+        let post = ModelRef::bare("Post");
+        let pool =
+            viewset_template_pool("P", &post, "p", "/posts", "rustango", "app", true, fields);
+        let tenant = viewset_template_tenant("P", &post, "p", "/posts", "rustango", fields);
+        (pool, tenant)
+    };
+    let (pool, tenant) = render(&["id", "title"]);
+    assert!(pool.contains(r#"fields       = "id, title","#), "{pool}");
+    assert!(tenant.contains(r#"SCHEMA, &["id", "title"])"#), "{tenant}");
+}
+
+/// The mount goes before `.with_health()`, once: a second nest of `/api`
+/// is the user's to join.
+#[test]
+fn a_viewset_is_nested_in_main_once() {
+    use crate::migrate::scaffold::add_cli_nest;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    let main = dir.path().join("src/main.rs");
+    assert!(!add_cli_nest(dir.path(), "/api", "x").unwrap());
+    std::fs::write(&main, "    Cli::new()\n        .with_health() // probes\n").unwrap();
+    let call = pool_mount("shop", "post", "Posts", "/posts");
+    assert!(add_cli_nest(dir.path(), "/api", &call).unwrap());
+    assert!(!add_cli_nest(dir.path(), "/api", &call).unwrap());
+    let body = std::fs::read_to_string(&main).unwrap();
+    assert_eq!(
+        body,
+        format!("    Cli::new()\n        {call}\n        .with_health() // probes\n")
+    );
+}
+
+/// A file over a model that is not compiled in is not declared: it would
+/// stop the project compiling. A form is.
+#[test]
+fn only_a_file_that_compiles_is_declared() {
+    let lib = ["src/lib.rs"];
+    let (out, files) = run_make(
+        "make:viewset",
+        &["GhostViewSet", "--model", "Ghost"],
+        &["src"],
+        &lib,
+    );
+    assert_eq!(files[0], "pub mod urls;\n", "{out}");
+    assert!(out.contains("add `pub mod ghost_view_set;`"), "{out}");
+    let (out, files) = run_make("make:form", &["PostForm"], &["src"], &lib);
+    assert_eq!(files[0], "pub mod urls;\npub mod post_form;\n", "{out}");
 }
 
 /// Without `tenancy` codenames refuse to mount, so the pool template
@@ -376,6 +447,7 @@ fn viewset_write_guard_names_what_the_build_has() {
             "rustango",
             "app",
             codenames,
+            &["id"],
         )
     };
     let single = render(false);
@@ -653,6 +725,7 @@ fn tenant_viewset_mounts_an_auth_layer() {
         "post_view_set",
         "/posts",
         "rustango",
+        &["id"],
     );
     assert!(
         body.contains(".require_auth(vec![Arc::new(ModelBackend)])"),
@@ -1312,6 +1385,7 @@ fn viewset_template_pool_emits_derive_macro() {
         "rustango",
         "app",
         true,
+        &["id"],
     );
     assert!(
         body.contains("#[derive(ViewSet)]"),
@@ -1343,6 +1417,7 @@ fn viewset_templates_guard_writes() {
         "post_view_set",
         "/posts",
         "rustango",
+        &["id"],
     );
     assert!(
         live(&tenant, ".permissions_for_model::<Post>()"),
@@ -1356,6 +1431,7 @@ fn viewset_templates_guard_writes() {
         "rustango",
         "app",
         true,
+        &["id"],
     );
     assert!(live(&pool, "read_only,"), "{pool}");
     // Both name the write allow-list.
@@ -1382,6 +1458,7 @@ fn viewset_template_pool_threads_renamed_crate_root() {
         "rustango_orm",
         "app",
         true,
+        &["id"],
     );
     assert!(
         body.contains("use rustango_orm::ViewSet;"),
@@ -1405,6 +1482,7 @@ fn viewset_template_tenant_threads_renamed_crate_root() {
         "post_view_set",
         "/posts",
         "rustango_orm",
+        &["id"],
     );
     assert!(body.contains("use rustango_orm::core::Model as _;"));
     assert!(body.contains("use rustango_orm::api::viewset::ViewSet;"));
@@ -1430,6 +1508,7 @@ fn viewset_template_tenant_uses_tenant_router() {
         "post_view_set",
         "/posts",
         "rustango",
+        &["id"],
     );
     assert!(
         body.contains("ViewSet::for_model"),

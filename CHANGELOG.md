@@ -4,6 +4,15 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- `make:viewset` lists the model's fields instead of only `id`, leaves out secrets and names them, and mounts the new ViewSet: in `src/main.rs`, or in `src/urls.rs` on a tenancy project. It is still read-only until you add a guard, but anyone can read a mounted one, so check its `fields`.
+- The `make:*` generators declare the new module in `src/lib.rs`. Before, they printed the line to add.
+- Admin: a string field with a `max_length` up to 255 is a one-line input; the limit was 80. For a bigger box, set `formfield_overrides = "field:textarea"`.
+- Admin: lists show a date and time as `2026-01-31 14:05:09 UTC`, not as `2026-01-31T14:05:09.123456Z`.
+- The warnings about login limits and other stores that count in one process are logged at `debug` when `RUSTANGO_ENV` is `dev` or `test`. With it unset they stay warnings.
+- `cargo rustango new`: the start page names the next commands to try, `.env.example` sets `RUSTANGO_ENV=dev`, the printed steps no longer begin with a `dbmigrate make` that has nothing to do, and the README of a SQLite project starts with the way that needs no Docker. On a server set `RUSTANGO_ENV=prod`, as before.
+
 ## [0.99.1] — 2026-12-25
 
 ### Fixed

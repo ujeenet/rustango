@@ -233,7 +233,8 @@ the form and the delete confirmation.
 
 Each field renders an input matching its type by default — `<input type="number">`
 for integers, `type="date"`/`datetime-local` for dates, `type="checkbox"` for
-bools, a `<textarea>` for long strings, and so on. An FK column is a `<select>` of the target's rows (see below).
+bools, one line for a string with a `max_length` up to 255, a `<textarea>` for a longer one,
+and so on. An FK column is a `<select>` of the target's rows (see below).
 A `choices` or `text_enum` field is a `<select>` of its values; any other posted
 value is refused with a form error.
 A refused value is explained in plain words with the field's label ("Rating must be a whole number."),
@@ -246,6 +247,7 @@ Override per field with `formfield_overrides = "field:widget"`:
 
 | Widget | Applies to | Renders |
 |---|---|---|
+| `text` | String | one-line text input, also when `max_length` is over 255 |
 | `textarea` | String | multi-line `<textarea>` |
 | `password` | String | `<input type="password">` |
 | `email` | String | `<input type="email">` |

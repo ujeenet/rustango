@@ -239,7 +239,8 @@ Same `get` / `set` / `get_or_set` calls — only the constructor changed.
 
 The security stores (login limits, account lockout, the rate limiter and the HMAC nonce store) count in the shared
 cache, else per process. Every built-in serve path calls `cache::warn_weak_stores()` when it binds; it logs once, under
-the target `rustango::security_stores`, each store that counts per process or stores nothing. If you serve the app
+the target `rustango::security_stores`, each store that counts per process or stores nothing. With `RUSTANGO_ENV` set to `dev` or `test` the line is
+logged at `debug`, so you do not see it on your own machine; unset, it stays a warning. If you serve the app
 another way, call it yourself after building the app.
 
 ### Redis timeouts
