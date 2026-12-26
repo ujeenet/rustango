@@ -289,7 +289,8 @@ fn is_lock_wait_timeout<T>(r: &Result<T, ExecError>) -> bool {
 }
 
 /// MySQL rolls the whole transaction back on a deadlock (1213) and may on a
-/// lock-wait timeout (1205); a lost connection ends it everywhere. A PG
+/// lock-wait timeout (1205). MariaDB does so when a row changed since its
+/// snapshot (1020). A lost connection ends it everywhere. A PG
 /// FATAL or PANIC (e.g. 57P01, terminated backend) ends the session.
 fn ends_transaction(e: &sqlx::Error) -> bool {
     match e {
@@ -299,7 +300,7 @@ fn ends_transaction(e: &sqlx::Error) -> bool {
             #[cfg(feature = "mysql")]
             if db
                 .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
-                .is_some_and(|m| matches!(m.number(), 1213 | 1205))
+                .is_some_and(|m| matches!(m.number(), 1213 | 1205 | 1020))
             {
                 return true;
             }

@@ -179,7 +179,7 @@ pub enum TenancyError {
     /// The tenant's `backend_kind` is not the backend this process serves.
     #[error(
         "tenancy validation: org `{slug}` is configured for backend `{org}` but this process \
-         serves `{serving}`; fix it with `repair-tenant --backend` or route it to the matching server"
+         serves `{serving}`; fix it with `repair-tenant` or route it to the matching server"
     )]
     #[non_exhaustive]
     BackendMismatch {
@@ -187,6 +187,14 @@ pub enum TenancyError {
         org: crate::core::tenant::BackendKind,
         serving: crate::core::tenant::BackendKind,
     },
+
+    /// The registry was made by an older rustango and is not migrated.
+    #[error(
+        "the registry database is older than this app: run `migrate` (engine v2: \
+         `dbmigrate apply`), then start again ({detail})"
+    )]
+    #[non_exhaustive]
+    RegistryBehind { detail: String },
 
     /// A registry row whose stored storage mode or backend no variant reads.
     #[error("tenancy validation: {0}")]

@@ -932,7 +932,7 @@ Prints the **Rustango** framework version.
 
 ```bash
 $ cargo run -- version
-rustango 0.99.0
+rustango 0.99.1
 ```
 
 ### `about`
@@ -944,7 +944,7 @@ variables. Drop this into support tickets when something's wrong.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.99.0
+  version:        0.99.1
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local
@@ -1435,7 +1435,7 @@ cargo run -- migrate-tenant-storage acme --to database --database-url "$NEW_DB_U
 | `--drain-secs <n>` | Seconds to wait after switching the tenant off, so servers stop writing. Default: the tenant cache lifetime |
 | `--dry-run` | Check everything and print the plan. Nothing changes |
 
-A tenant with sibling schemas (from [`[tenancy.schema_aliases]`](schema-aliases.md)) cannot move: the command knows only the tenant's own schema or database, so it refuses before it changes anything.
+A tenant with sibling schemas (from [`[tenancy.schema_aliases]`](schema-aliases.md)) cannot move: the command knows only the tenant's own schema or database, so it refuses before it changes anything. The same goes for `--to schema` when the tenant's database has tables in a schema besides `public`: only `public` moves, and the message names the others.
 
 The tenant is switched off during the move and comes back on when it ends, fails or is cancelled. If the process dies, run `edit-tenant <slug> --activate`. The old schema or database is **not** dropped: do that by hand once the new side is healthy.
 

@@ -917,6 +917,17 @@ impl ExecError {
         )
     }
 
+    /// A statement names a column its table does not have.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn is_missing_column(&self) -> bool {
+        let Self::Driver(sqlx::Error::Database(db)) = self else {
+            return false;
+        };
+        // PG and MySQL SQLSTATEs; SQLite has one code for every error, so its text.
+        matches!(db.code().as_deref(), Some("42703" | "42S22"))
+            || (db.code().as_deref() == Some("1") && db.message().starts_with("no such column"))
+    }
+
     /// The table or a column is not what the model was read as: a missing
     /// table or column, a value of another type, or a cell that does not decode.
     #[cfg(feature = "_dynmodels")]
@@ -954,10 +965,20 @@ impl ExecError {
         )
     }
 
+    /// The driver's error that failed the transaction: the statement's own, or
+    /// that of the audit row written with it.
+    fn lost_to(&self) -> Option<&sqlx::Error> {
+        match self {
+            Self::Driver(e) => Some(e),
+            Self::AuditWrite { source, .. } => source.lost_to(),
+            _ => None,
+        }
+    }
+
     /// A deadlock the database broke by aborting this transaction:
     /// MySQL 1213, PG 40P01.
     pub(crate) fn is_deadlock(&self) -> bool {
-        matches!(self, Self::Driver(e) if is_deadlock_driver(e))
+        self.lost_to().is_some_and(is_deadlock_driver)
     }
 
     /// The database refused the values of a write: the data and constraint
@@ -981,7 +1002,8 @@ impl ExecError {
     /// A lock another session holds: MySQL 1205 and 3572, PG 55P03.
     #[cfg(any(feature = "_axum", feature = "_dynmodels", feature = "jobs-postgres"))]
     pub(crate) fn is_lock_wait(&self) -> bool {
-        matches!(self, Self::Driver(e) if crate::migrate::lock_wait::is_lock_wait(e))
+        self.lost_to()
+            .is_some_and(crate::migrate::lock_wait::is_lock_wait)
     }
 
     /// The login may not do this, on any backend (see [`is_permission_denied`]).
@@ -991,19 +1013,21 @@ impl ExecError {
     }
 
     /// A conflict a retry can win: a deadlock, a serialization failure
-    /// (40001), a MySQL lock-wait timeout (1205), `SQLITE_BUSY` or
-    /// `SQLITE_LOCKED`, or no free pool connection. Repeat the whole transaction, not the one statement:
+    /// (40001), a MySQL lock-wait timeout (1205), a row changed since a
+    /// MariaDB snapshot (1020), `SQLITE_BUSY` or `SQLITE_LOCKED`, or no free
+    /// pool connection. An audit row that lost one counts too. Repeat the
+    /// whole transaction, not the one statement:
     /// [`atomic_retry`](crate::sql::atomic_retry) does.
     #[must_use]
     pub fn is_transient(&self) -> bool {
-        matches!(self, Self::Driver(e) if is_transient_driver(e))
+        self.lost_to().is_some_and(is_transient_driver)
     }
 
     /// The database is away: a refused or lost connection, a server that
     /// stops or starts, or one without free connections. Not
     /// [`Self::is_transient`]: a commit whose answer got lost may have landed.
     pub(crate) fn is_outage(&self) -> bool {
-        matches!(self, Self::Driver(e) if is_outage_driver(e))
+        self.lost_to().is_some_and(is_outage_driver)
     }
 }
 
@@ -1048,7 +1072,7 @@ pub(crate) fn is_transient_driver(e: &sqlx::Error) -> bool {
     };
     #[cfg(feature = "mysql")]
     if let Some(m) = db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
-        return m.number() == 1205;
+        return matches!(m.number(), 1205 | 1020);
     }
     #[cfg(feature = "sqlite")]
     if db.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some() {
@@ -1587,6 +1611,19 @@ mod error_class_tests {
         for c in [1, 778, 13] {
             assert!(!refused_value_sqlite(c), "{c}");
         }
+    }
+
+    #[test]
+    fn an_audit_row_fails_for_its_own_reason() {
+        let audit = |e| super::ExecError::AuditWrite {
+            table: "t",
+            source: Box::new(super::ExecError::Driver(e)),
+        };
+        assert!(audit(sqlx::Error::PoolTimedOut).is_transient());
+        let away = audit(sqlx::Error::PoolClosed);
+        assert!(away.is_outage() && !away.is_transient());
+        let bug = audit(sqlx::Error::RowNotFound);
+        assert!(!bug.is_outage() && !bug.is_transient());
     }
 
     #[test]

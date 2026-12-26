@@ -487,19 +487,8 @@ pub(crate) fn retryable(e: &ExecError) -> bool {
 
 /// [`retryable`] for a bare driver error.
 pub(crate) fn retryable_driver(e: &sqlx::Error) -> bool {
-    let sqlx::Error::Database(db) = e else {
-        return false;
-    };
-    let code = db.code().unwrap_or_default();
-    let msg = db.message().to_ascii_lowercase();
-    // PG: deadlock, serialization, lock_timeout. MySQL: 1213 deadlock
-    // (SQLSTATE 40001), 1205 lock wait timeout. SQLite: BUSY, LOCKED.
-    matches!(
-        &*code,
-        "40P01" | "40001" | "55P03" | "5" | "6" | "517" | "262"
-    ) || msg.contains("lock wait timeout")
-        || msg.contains("deadlock")
-        || msg.contains("database is locked")
+    matches!(e, sqlx::Error::Database(_))
+        && (crate::sql::is_transient_driver(e) || crate::migrate::lock_wait::is_lock_wait(e))
 }
 
 impl UnitError {

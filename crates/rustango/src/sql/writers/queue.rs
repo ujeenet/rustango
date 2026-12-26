@@ -89,8 +89,14 @@ pub(crate) fn compile_claim(d: &dyn Dialect, query: &ClaimQuery) -> Result<Claim
             write_pick(&mut b, &query.pick)?;
             b.sql.push(')');
             write_claimed(&mut b, " RETURNING ", query);
+            let mut stmt = b.finish()?;
+            // Every column: the driver panics when a kept statement gives more
+            // of them than it did before a migration.
+            if query.returning.is_none() {
+                stmt = stmt.with_types_of_now(d.kind());
+            }
             Ok(ClaimSql::One {
-                stmt: b.finish()?,
+                stmt,
                 always: false,
             })
         }

@@ -46,13 +46,27 @@ final-status-level = "slow"
 #
 #   cargo nextest run --profile live --workspace --all-features
 #
-# This makes the run correct, not fast. Moving every suite onto the
-# per-slot database is what buys back the parallelism.
+# This makes the run correct, not fast. CI passes `--test-threads` with one
+# server per slot (`.github/scripts/db-slots.sh`), so its tests run side by side.
 test-threads = 1
 slow-timeout = { period = "60s", terminate-after = 10 }
 fail-fast = false
 # CI's database jobs run this profile; repeat failures after the summary.
 failure-output = "immediate-final"
+
+# These fail when something else keeps the machine busy: they check how soon a
+# job starts, which error belongs to a query that ended 10 ms ago, and that a
+# heavy query ends within its limit. Each takes every slot, so it runs alone,
+# as with one thread.
+[[profile.live.overrides]]
+filter = """
+binary(=query_spans_live)
+| test(/::silent_tenants_hold_no_other_tenant$/)
+| test(/::late_tenant_passes_the_silent_ones$/)
+| test(/::jobs_run_on_while_the_registry_hangs$/)
+| test(/::a_slow_answer_ends_on_the_server$/)
+"""
+threads-required = "num-test-threads"
 
 [profile.live.junit]
 # Read by `.github/scripts/junit-annotate.py`, which turns failures into

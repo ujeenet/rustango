@@ -209,7 +209,6 @@ pub(super) async fn tenant_ledgers<DB: TenantDb, const N: usize>(
     pools: &TenantPools<DB>,
     ledgers: [&str; N],
 ) -> Result<[TenantLedger; N], rustango::migrate::MigrateError> {
-    use crate::sql::FetcherPool as _;
     use rustango::migrate::MigrateError;
 
     let unreadable = |slug: &str, e: &dyn std::fmt::Display| {
@@ -217,9 +216,9 @@ pub(super) async fn tenant_ledgers<DB: TenantDb, const N: usize>(
             "could not read tenant `{slug}`'s migration ledger: {e}"
         ))
     };
-    let orgs: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
-        .fetch(&pools.registry_pool())
-        .await?;
+    let orgs = crate::tenancy::upgrade::every_org(&pools.registry_pool())
+        .await
+        .map_err(|e| MigrateError::Validation(e.to_string()))?;
     let mut out: [TenantLedger; N] = std::array::from_fn(|_| Vec::with_capacity(orgs.len()));
     for org in orgs {
         let read = org_ledgers(pools, &org, ledgers)
@@ -274,16 +273,11 @@ const CHECK_TENANT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 pub(super) async fn active_tenant_ledgers<DB: TenantDb>(
     pools: &TenantPools<DB>,
 ) -> Result<rustango::manage::migrate::TenantApplied, String> {
-    use crate::core::tenant::Org;
-    use crate::core::Column as _;
-    use crate::sql::FetcherPool as _;
     use futures_util::StreamExt as _;
-    let orgs: Vec<Org> = Org::objects()
-        .where_(Org::active.eq(true))
-        .fetch(&pools.registry_pool())
+    let active = crate::tenancy::upgrade::active_orgs(&pools.registry_pool())
         .await
         .map_err(|e| e.to_string())?;
-    let mut out: rustango::manage::migrate::TenantApplied = futures_util::stream::iter(orgs)
+    let mut out: rustango::manage::migrate::TenantApplied = futures_util::stream::iter(active)
         .map(|org| async move {
             use rustango::migrate::{LEDGER_TABLE, SYSTEM_LEDGER_TABLE};
             let read = org_ledgers(pools, &org, [LEDGER_TABLE, SYSTEM_LEDGER_TABLE]);

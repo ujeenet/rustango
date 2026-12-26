@@ -5623,9 +5623,6 @@ async fn insert_admitted(
     query: &InsertQuery,
     pk_field: &'static crate::core::FieldSchema,
 ) -> Result<SqlValue, ApiError> {
-    let server = |e: &crate::sql::ExecError| {
-        ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "viewset::create", e)
-    };
     // MySQL breaks two claims of one free value with a deadlock: retry once.
     let mut retry = claims.any();
     loop {
@@ -5654,7 +5651,7 @@ async fn insert_admitted(
             }
             Err(e) => {
                 let _ = tx.rollback().await;
-                return Err(server(&e));
+                return Err(ApiError::fault("viewset::create", &e));
             }
         }
         if let Err(e) = claims.after_write(&mut tx, &pk).await {
@@ -5664,7 +5661,10 @@ async fn insert_admitted(
             }
             return Err(e.into_failure("viewset::create"));
         }
-        tx.commit().await.map_err(|e| server(&e.into()))?;
+        // A deferred rule of the table is only checked here.
+        tx.commit()
+            .await
+            .map_err(|e| write_failure("viewset::create", &e.into()))?;
         return Ok(pk);
     }
 }

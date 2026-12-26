@@ -2927,6 +2927,62 @@ async fn a_shared_app_database_stops_the_purge_early(pool: &Pool) {
     assert!(!named_database_exists(&env, &extra).await);
 }
 
+/// A hook that gives up on a create, as a timeout does: the server may still
+/// make the database, so the rollback waits for it and drops it.
+async fn a_create_the_hook_gave_up_on_is_undone(pool: &Pool) {
+    let name = "a_create_the_hook_gave_up_on_is_undone";
+    if Needs::TenantDatabases.unmet(pool, name).await {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    rustango::testkit::skip_purge_settle();
+    let env = Env::new(pool).await;
+    let a = slug("gaveup");
+    let extra = format!("{a}_extra");
+    env.clean(&[&a, &extra]).await;
+    env.add_server("main").await;
+    let (registry, wanted) = (env.registry.clone(), extra.clone());
+    let hasty = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let gives_up = hasty.clone();
+    typed!(env.registry, p => {
+        let p = p.on_tenant_provisioned(move |ctx| {
+            let (registry, wanted) = (registry.clone(), wanted.clone());
+            let gives_up = gives_up.load(std::sync::atomic::Ordering::SeqCst);
+            async move {
+                if !gives_up {
+                    return ctx.create_database("{own}_extra").await.map(drop);
+                }
+                // The record is there just before the server is asked.
+                let asked = async {
+                    while TenantDatabase::objects()
+                        .where_(TenantDatabase::database_name.eq(wanted.clone()))
+                        .fetch(&registry)
+                        .await?
+                        .is_empty()
+                    {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                    Ok::<_, rustango::sql::ExecError>(())
+                };
+                tokio::select! {
+                    made = ctx.create_database("{own}_extra") => drop(made?),
+                    seen = asked => seen?,
+                }
+                Err("the search service is away".into())
+            }
+        });
+        provision_with(&env, &p, &a).await.expect_err("the hook failed");
+        assert!(!named_database_exists(&env, &extra).await, "left behind");
+        assert!(env.records(&a).await.is_empty(), "a record is left");
+        hasty.store(false, std::sync::atomic::Ordering::SeqCst);
+        provision_with(&env, &p, &a).await.expect("the name is free");
+        assert!(named_database_exists(&env, &extra).await);
+    });
+    // The extra one first: the login has rights on it.
+    env.clean(&[&extra, &a]).await;
+}
+
 /// A setup that died around its `CREATE`: the next one makes the database
 /// when it is absent, and refuses with a way out when one is there.
 async fn an_interrupted_app_database_can_be_made_again(pool: &Pool) {
@@ -3610,6 +3666,7 @@ tri_dialect_test! {
         an_app_database_is_never_taken_for_the_own_one,
         a_purge_stopped_at_any_step_finishes_later,
         a_shared_app_database_stops_the_purge_early,
+        a_create_the_hook_gave_up_on_is_undone,
         an_interrupted_app_database_can_be_made_again,
         asking_again_repairs_an_app_database,
         a_leftover_under_another_name_is_reclaimed,

@@ -561,15 +561,15 @@ impl Run {
         };
         let rows = DynImport::objects().where_(DynImport::name.eq(name.clone()));
         let seen = last_change(&self.pool).await?;
-        if let Some(mut row) = rows.fetch(&self.pool).await?.into_iter().next() {
+        if let Some(row) = rows.fetch(&self.pool).await?.into_iter().next() {
             at.id = Some(row.id.clone());
             if row.read_rows == 0 && !row.finished {
                 // Nothing of it is done, so it may begin again.
-                row.mark = mark.stored();
-                row.seen = Some(seen);
-                row.target = table.to_owned();
-                row.save(&self.pool).await?;
-                return Ok((mark, at));
+                let begun = begin_again(row.id, (table, mark.stored(), seen), &self.pool);
+                return match begun.await? {
+                    true => Ok((mark, at)),
+                    false => Err(busy(&self.model)),
+                };
             }
             let since = Since::read(table, row.seen.unwrap_or(i64::MAX), &self.pool).await?;
             let since = since.ok_or_else(|| self.another_file())?;
@@ -759,6 +759,25 @@ impl Run {
         })
         .await
     }
+}
+
+/// Give import `id` a new table, mark and last change. `false` when it saved
+/// rows since it was read: another worker runs it.
+pub(super) async fn begin_again(
+    id: Auto<i64>,
+    (table, mark, seen): (&str, i64, i64),
+    pool: &Pool,
+) -> Result<bool, DynModelError> {
+    let moved = DynImport::objects()
+        .where_(DynImport::id.eq(id))
+        .where_(DynImport::read_rows.eq(0_i64))
+        .where_(DynImport::finished.eq(false))
+        .update()
+        .set("mark", mark)
+        .set("seen", seen)
+        .set("target", table.to_owned())
+        .set("updated_at", chrono::Utc::now());
+    Ok(moved.execute(pool).await? == 1)
 }
 
 fn busy(model: &DynModel) -> DynModelError {
