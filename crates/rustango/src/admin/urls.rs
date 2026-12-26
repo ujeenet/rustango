@@ -1352,6 +1352,36 @@ impl AppState {
         std::collections::BTreeSet::new()
     }
 
+    /// The codenames to suggest for a tenant user's grant: of the tables this
+    /// request sees, and only those it holds, as it may grant no others.
+    #[cfg(feature = "tenancy")]
+    fn codename_suggestions(&self) -> std::collections::BTreeSet<String> {
+        let sees = |t: &str| self.is_visible(t) && !admin_login_table(t);
+        let mut all = super::access::table_codenames(sees);
+        #[cfg(feature = "_dynmodels")]
+        all.extend(self.runtime.codenames(sees));
+        all.extend(
+            crate::auth::permissions::reserved_codenames()
+                .into_iter()
+                .map(|(_, codename, _)| codename),
+        );
+        all.retain(|c| self.grant.has(c));
+        all
+    }
+
+    /// The codename field on the form of `table`; `None` off the grant tables.
+    #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+    pub(crate) fn codename_input(&self, table: &str) -> Option<super::render::CodenameInput> {
+        use super::render::CodenameInput;
+        use crate::auth::grants::{is_grant_table, HolderKind};
+        Some(match is_grant_table(table)? {
+            #[cfg(feature = "tenancy")]
+            HolderKind::TenantUser => CodenameInput::Suggest(self.codename_suggestions()),
+            #[cfg(feature = "admin-staff")]
+            HolderKind::AdminUser => CodenameInput::OneOf(self.codename_catalog()),
+        })
+    }
+
     /// Whether `/{table}/{suffix}` has a page for this request: the admin's
     /// own, or a custom view on a table with pages of its own.
     pub(crate) fn has_page(&self, table: &str, suffix: &str) -> bool {

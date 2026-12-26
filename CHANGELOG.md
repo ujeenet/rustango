@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- Admin: the codename field of role and user permissions suggests the names this admin knows; any other name still works.
+
 ### Changed
 
 - `rustango::observe` is final: the [stability promise](docs/stability.md) covers it from 1.0.

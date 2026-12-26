@@ -913,6 +913,10 @@ managed (made by `create_role`, `get_or_create_role` or `create-role`) is the on
 seeds and SSO role maps find by name, so only a superuser may create one here,
 rename or delete it, or change `managed`. Each such
 change leaves an audit row.
+The codename box of a role permission or a user permission suggests names while
+you type: those of the tables this admin serves. A non-superuser sees only
+codenames they hold, on tables they can see. You can still type any other name,
+for example `reports.export` that your own code checks.
 
 While an operator impersonates, no user row is signed in: `AdminSession.user_id` is
 `None` (an `Option<i64>`), and `TenantSessionPayload::user_id()` is `None`. The
