@@ -14,7 +14,8 @@ use crate::sql::{DatabaseName, LoginName};
 const ADMIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A tenant database rustango made, still named by the tenant's URL.
-/// Built only by [`ServerTenant::of`], which checks that.
+/// Built only by [`ServerTenant::of`], which checks that, and by
+/// [`ServerTenant::forgotten`], whose database is gone.
 pub(crate) struct ServerTenant {
     pub(crate) record: TenantDatabase,
     pub(crate) server: DbServer,
@@ -34,6 +35,40 @@ impl ServerTenant {
         let Some(record) = TenantDatabase::of_org(registry, org).await? else {
             return Ok(None);
         };
+        let tenant = Self::recorded(registry, org, record).await?;
+        if let Err(why) = tenant.server.names_record(url, &tenant.record) {
+            return Err(TenancyError::Validation(format!(
+                "tenant `{}`'s database URL no longer names the database rustango made \
+                 (`{}` on server `{}`): {why}. It was edited or moved, so nothing is dropped \
+                 or changed. Put the URL back, or drop that database by hand and delete its \
+                 rustango_tenant_databases row",
+                org.slug, tenant.record.database_name, tenant.server.name
+            )));
+        }
+        Ok(Some(tenant))
+    }
+
+    /// The record of a tenant whose create failed after its database was
+    /// dropped: inactive, no URL, and only the login left. `Ok(None)` for
+    /// any other tenant.
+    pub(crate) async fn forgotten(
+        registry: &crate::sql::Pool,
+        org: &Org,
+    ) -> Result<Option<Self>, TenancyError> {
+        if org.active || org.database_url.is_some() {
+            return Ok(None);
+        }
+        match TenantDatabase::of_org(registry, org).await? {
+            Some(record) if record.created => Self::recorded(registry, org, record).await.map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    async fn recorded(
+        registry: &crate::sql::Pool,
+        org: &Org,
+        record: TenantDatabase,
+    ) -> Result<Self, TenancyError> {
         let server = db_server::get(registry, &record.server_name)
             .await
             .map_err(|e| match e {
@@ -44,23 +79,14 @@ impl ServerTenant {
                 )),
                 other => other.into(),
             })?;
-        if let Err(why) = server.names_record(url, &record) {
-            return Err(TenancyError::Validation(format!(
-                "tenant `{}`'s database URL no longer names the database rustango made \
-                 (`{}` on server `{}`): {why}. It was edited or moved, so nothing is dropped \
-                 or changed. Put the URL back, or drop that database by hand and delete its \
-                 rustango_tenant_databases row",
-                org.slug, record.database_name, server.name
-            )));
-        }
         let bad = |e: crate::sql::InvalidName| TenancyError::Validation(e.to_string());
         let database = DatabaseName::new(record.database_name.clone()).map_err(bad)?;
         record.login()?;
-        Ok(Some(Self {
+        Ok(Self {
             record,
             server,
             database,
-        }))
+        })
     }
 
     pub(crate) async fn connect(&self) -> Result<ServerAdmin, TenancyError> {

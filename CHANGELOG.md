@@ -26,6 +26,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Tenants: a `migrate-tenant-storage --to schema` that fails late drops the schema it made, so a rerun works.
 - Tenants: `migrate-tenant-storage --dry-run` runs every check of the real move.
 - Tenants: `repair-tenant` refuses a storage mode that the row's `database_url` contradicts.
+- Tenants: a failed create that leaves only its login can be purged.
 
 ## [0.99.1] — 2026-12-25
 

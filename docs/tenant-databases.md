@@ -535,7 +535,9 @@ let app = rustango::server::Builder::new()
 When it runs: after the migrations and the first admin, before the tenant goes
 live. A hook that returns an error or panics fails the run: rustango runs the
 `on_rollback` undos, newest first, drops the databases `create_database` made,
-and then rolls back the tenant itself. A failure's text is logged on the
+and then rolls back the tenant itself. If the tenant's database is gone but
+its login cannot be dropped, the error says so. That tenant cannot be resumed:
+purge it, then create it again. A failure's text is logged on the
 server; the run shows a reference.
 
 | `ProvisionContext` | |
