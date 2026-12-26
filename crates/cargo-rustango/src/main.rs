@@ -1055,7 +1055,7 @@ fn write_project(root: &Path, args: &NewArgs) -> Result<(), String> {
     write(
         root,
         "src/views.rs",
-        &dep.apply(&templates::views_rs(template, backend)),
+        &dep.apply(&templates::views_rs(template)),
     )?;
     write(
         root,
@@ -2318,16 +2318,15 @@ mod tests {
     /// The index links the admin only where one is mounted, at the prefix
     /// `main.rs` nests it under rather than a fixed `/admin`.
     #[test]
-    fn only_fullstack_links_the_admin() {
-        let views = templates::views_rs(Template::Fullstack, Backend::Sqlite);
-        assert!(views.contains(r#"href="{admin}""#), "{views}");
+    fn the_index_links_the_admin_where_it_is_mounted() {
+        let views = templates::views_rs(Template::Fullstack);
+        assert!(views.contains(".admin(ADMIN_PREFIX.as_str())"), "{views}");
         assert!(views.contains("crate::urls::admin_prefix("), "{views}");
         assert!(!views.contains("\"/admin\""), "{views}");
-        for template in [Template::Api, Template::Tenant] {
-            let views = templates::views_rs(template, Backend::Sqlite);
-            assert!(!views.contains("/admin"), "{template:?}: {views}");
-            assert!(views.contains("<h1>Hello from Rustango!</h1>"), "{views}");
-        }
+        let api = templates::views_rs(Template::Api);
+        assert!(!api.contains("admin"), "{api}");
+        let tenant = templates::views_rs(Template::Tenant);
+        assert!(tenant.contains(".admin(\"/admin\")"), "{tenant}");
     }
 
     /// The next steps paste into PowerShell 5.1: no `<placeholder>`, no `&&`.

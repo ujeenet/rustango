@@ -3210,8 +3210,9 @@ wrote src/new_product_view_set.rs
 
 - `Cli::with_welcome()` skips (with a `tracing::warn!`) instead of
   panicking when your `urls::api()` already routes `GET /`. The
-  welcome page has a cards-grid layout, a version pill, and an
-  `icon.png` brand mark.
+  page shows your first model as code, wired to its table, admin page
+  and API, and the next commands. In production it says only that the
+  app is running.
 - Admin `AdminError::Internal` redacts DB errors before responding;
   the raw text goes to `tracing::error!` with a `correlation_id` the
   user can quote in a bug report.

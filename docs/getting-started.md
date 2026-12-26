@@ -365,7 +365,7 @@ INFO rustango::server: listening on http://127.0.0.1:8080
 
 `cargo run` also applies pending migrations before it starts listening.
 
-Open <http://localhost:8080> in your browser. The scaffold ships a simple root handler (`views::index`) that greets you with **Hello from Rustango!**, a link to the admin and the next commands to try — that confirms **Rustango** is running. (Projects that don't define their own `/` route get a built-in welcome page instead, via `Cli::with_welcome()`.)
+Open <http://localhost:8080> in your browser. You see the start page: your first model as code, with lines to the table, the admin page and the API it gives you, and the next commands to try. It comes from `views::index` in `src/views.rs`; return your own HTML there when you have some. In production the page says only that the app is running, so it gives nothing away. (Projects that don't define their own `/` route get a built-in welcome page instead, via `Cli::with_welcome()`.)
 
 Press Ctrl-C to stop.
 

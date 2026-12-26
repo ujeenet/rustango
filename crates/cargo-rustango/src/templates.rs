@@ -1137,105 +1137,50 @@ pub struct Item {
 
 // ---------------- src/views.rs ----------------
 
-/// `src/views.rs`: the start page names the next things to try. Only
-/// fullstack mounts an admin, so only its page links one.
-pub fn views_rs(template: Template, backend: Backend) -> String {
-    let page = start_page(template, backend);
-    match template {
-        Template::Fullstack => VIEWS_RS_ADMIN.replace("{page}", &page),
-        Template::Api | Template::Tenant => VIEWS_RS.replace("{page}", &page),
-    }
-}
-
-/// The start page's HTML, a new project's own to replace. In the fullstack
-/// one `{admin}` is a `format!` argument, so the page itself has no braces.
-fn start_page(template: Template, backend: Backend) -> String {
-    let (make, apply) = migrate_verbs(backend);
-    let steps = match template {
-        Template::Fullstack => {
-            r#"<li><a href="{admin}">Open the admin</a> and add an <b>Item</b>. No account yet? Make one:
-<pre>cargo run -- create-admin admin --superuser</pre></li>
-<li>Put a JSON API on it, start the server again and open <a href="/api/item">/api/item</a>:
-<pre>cargo run -- make:viewset ItemViewSet --model Item</pre></li>
-<li>Change the <code>Item</code> struct in <code>src/models.rs</code>, then update the database:
-<pre>cargo run -- {make}
-cargo run -- {apply}</pre></li>"#
-        }
-        Template::Tenant => {
-            r#"<li>This is a tenant's own site: every address you give a tenant shows it. You make
-tenants in the operator console, at the address without a tenant name.</li>
-<li>Put a JSON API on the starter model:
-<pre>cargo run -- make:viewset ItemViewSet --model Item</pre></li>
-<li>Add models in <code>src/models.rs</code>, then update the databases:
-<pre>cargo run -- {make}
-cargo run -- {apply}</pre></li>"#
-        }
-        Template::Api => {
-            r#"<li>Your first model is <code>Item</code> in <code>src/models.rs</code>. After a change,
-update the database:
-<pre>cargo run -- {make}
-cargo run -- {apply}</pre></li>
-<li>Add a route in <code>src/urls.rs</code> and its handler in <code>src/views.rs</code></li>"#
-        }
+/// `src/views.rs`: the index is the framework's start page. Fullstack names
+/// where its admin is mounted; a tenant's admin is at `/admin`.
+pub fn views_rs(template: Template) -> String {
+    let (uses, admin, page) = match template {
+        Template::Fullstack => (
+            "use std::sync::LazyLock;\n\n",
+            ADMIN_PREFIX,
+            "        .admin(ADMIN_PREFIX.as_str())\n        .render()",
+        ),
+        Template::Tenant => (
+            "",
+            "",
+            "        .admin(\"/admin\")
+        .note(\"This is one tenant's own site: every tenant's address shows it. You make tenants in the operator console, at the address without a tenant name.\")
+        .render()",
+        ),
+        Template::Api => ("", "", ".render()"),
     };
-    let steps = steps.replace("{make}", make).replace("{apply}", apply);
+    // rustfmt keeps a short chain on one line.
+    let sep = if template == Template::Api { "" } else { "\n" };
     format!(
-        r#"<!doctype html>
-<html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>rustango app</title>
-<body style="max-width: 42rem; margin: 4rem auto; padding: 0 1rem; font: 1rem/1.7 system-ui; color-scheme: light dark">
-<h1>Hello from Rustango!</h1>
-<p>Your app is running. Next:</p>
-<ol>
-{steps}
-</ol>
-<p>This page is <code>index</code> in <code>src/views.rs</code>: replace it with your own.
-   <a href="https://rustango.com">Read the docs</a></p>
-</html>
-"#
+        "//! Project views — the request handlers this project mounts.
+
+{uses}use axum::response::Html;
+use rustango::server::welcome::Welcome;
+{admin}
+/// The start page. Return your own HTML here once you have some.
+pub async fn index() -> Html<String> {{
+    Welcome::new(env!(\"CARGO_PKG_NAME\")){sep}{page}
+}}
+
+pub async fn healthz() -> &'static str {{
+    \"ok\"
+}}
+"
     )
 }
 
-const VIEWS_RS: &str = r##"//! Project views — the request handlers this project mounts.
-
-use axum::response::Html;
-
-pub async fn index() -> Html<&'static str> {
-    Html(START_PAGE)
-}
-
-pub async fn healthz() -> &'static str {
-    "ok"
-}
-
-const START_PAGE: &str = r#"{page}"#;
-"##;
-
-/// The fullstack index links the admin where `main.rs` nests it.
-const VIEWS_RS_ADMIN: &str = r##"//! Project views — the request handlers this project mounts.
-
-use std::sync::LazyLock;
-
-use axum::response::Html;
-
+const ADMIN_PREFIX: &str = "
 /// The admin's path, as `main.rs` mounts it: `[admin] url_prefix`, else `/admin`.
 static ADMIN_PREFIX: LazyLock<String> = LazyLock::new(|| {
     crate::urls::admin_prefix(&rustango::config::Settings::load_from_env().unwrap_or_default())
 });
-
-pub async fn index() -> Html<String> {
-    let admin = ADMIN_PREFIX.as_str();
-    Html(format!(
-        r#"{page}"#
-    ))
-}
-
-pub async fn healthz() -> &'static str {
-    "ok"
-}
-"##;
+";
 
 // ---------------- src/urls.rs ----------------
 
