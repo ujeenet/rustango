@@ -10,6 +10,8 @@
 
 It runs on [axum](https://github.com/tokio-rs/axum) and [tokio](https://tokio.rs), with PostgreSQL, MySQL or SQLite. Your handlers stay plain axum handlers.
 
+Rustango comes from years of building products with Laravel and Django. It brings that way of working to Rust: an ORM, migrations, an admin and sign-in that fit together from the first day, for a single app or a multi-tenant SaaS.
+
 ## Try it in two minutes
 
 You need Rust 1.94 or newer. No database server: SQLite is a file.
