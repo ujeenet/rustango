@@ -120,3 +120,30 @@ tri_dialect_test! {
         and_again_for_the_following_scenario,
     ],
 }
+
+/// A test may end with a rollback still queued on its runtime, which the drop
+/// of its database blocks. The drop must not wait for it.
+#[tokio::test]
+async fn a_scratch_database_with_an_open_transaction_is_dropped() {
+    use rustango::testkit::matrix::{Backend, ScratchDb};
+    for backend in [Backend::Postgres, Backend::MySql] {
+        let test = "a_scratch_database_with_an_open_transaction_is_dropped";
+        let Some(url) = backend.admin_url(test) else {
+            continue;
+        };
+        let db = ScratchDb::create(&url, "rgo_open_tx").await;
+        let pool = Pool::connect(db.url()).await.unwrap();
+        build_and_seed(&pool).await;
+        let mut tx = rustango::sql::transaction_pool(&pool).await.unwrap();
+        let mut row = Row {
+            id: Auto::Unset,
+            label: "open".into(),
+        };
+        row.save_on(&mut tx).await.unwrap();
+        // No await from here on: the rollback is queued, not sent.
+        drop(tx);
+        let (gone, name) = (db.url().to_owned(), db.name().to_owned());
+        drop(db);
+        assert!(Pool::connect(&gone).await.is_err(), "{name} is still there");
+    }
+}
