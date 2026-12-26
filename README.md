@@ -127,7 +127,7 @@ Some features live in their own crate, so your app carries only what it uses. Ad
 |---|---|---|---|
 | [`rustango-schedules`](https://crates.io/crates/rustango-schedules) | Jobs at set times, kept in the database and changed in the admin | 0.98 | [schedules](https://github.com/ujeenet/rustango/blob/main/docs/schedules.md) |
 | [`rustango-dynmodels`](https://crates.io/crates/rustango-dynmodels) | Dynamic (runtime) models: query, write and serve tables your code does not know in advance, and let users make and change their own tables | 0.99 | [runtime models](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md) · [build a data warehouse](https://github.com/ujeenet/rustango/blob/main/docs/data-warehouse.md) |
-| [`rustango-telemetry`](https://crates.io/crates/rustango-telemetry) | Traces, metrics and logs, sent to an OpenTelemetry collector | 0.99 | [telemetry](https://github.com/ujeenet/rustango/blob/main/docs/telemetry.md) |
+| [`rustango-telemetry`](https://crates.io/crates/rustango-telemetry) | Traces, metrics and logs, sent to an OpenTelemetry collector | 0.99.2 | [telemetry](https://github.com/ujeenet/rustango/blob/main/docs/telemetry.md) |
 | [`rustango-oidc-provider`](https://crates.io/crates/rustango-oidc-provider) | "Sign in with *Your App*": your other apps use this app's accounts | 0.97 | [guide](https://github.com/ujeenet/rustango-oidc-provider/blob/main/docs/guide.md) |
 | [`rustango-cms`](https://crates.io/crates/rustango-cms) | A page editor for content sites: page tree, live preview, headless API | 0.69 | [cms.rustango.com](https://cms.rustango.com) |
 
@@ -267,7 +267,7 @@ list as the scaffolder sees it.
 
 ## Contributing
 
-Git hooks (fmt + secret/debris scan on pre-commit; `cargo check --all-features` + clippy + lib tests on pre-push) install with `bin/install-hooks.sh` (sets `git config core.hooksPath .githooks`). Please run `cargo fmt` and `cargo clippy --all-targets` before opening a PR.
+[CONTRIBUTING.md](https://github.com/ujeenet/rustango/blob/main/CONTRIBUTING.md) has the setup and the house rules. Found a security problem? [Report it in private](https://github.com/ujeenet/rustango/blob/main/SECURITY.md).
 
 ## Credits
 

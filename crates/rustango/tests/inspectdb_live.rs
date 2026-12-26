@@ -262,7 +262,7 @@ async fn inspectdb_unknown_schema_emits_friendly_comment() {
     );
 }
 
-/// View-walking on PG — issue #293 / T2.10. Creates a view alongside
+/// View-walking on PG. Creates a view alongside
 /// the table fixture, runs inspectdb, asserts the view emission
 /// carries the `view` marker plus the view definition in the doc
 /// comment.

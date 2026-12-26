@@ -1,11 +1,8 @@
 //! Managing who can sign in to the operator console, from the console.
 //!
-//! The page used to be a table with a paragraph telling the reader to
-//! leave: *"Mutations go through `cargo run -- create-operator`"*. So
-//! onboarding a colleague, locking out someone who left, or rescuing an
-//! operator who forgot their password all required shell access to the
-//! production host — for the one surface whose entire job is
-//! administering the deployment.
+//! Onboarding a colleague, locking out someone who left or rescuing an
+//! operator who forgot their password must not need shell access to the
+//! production host.
 //!
 //! ## Deactivate, never delete
 //!
@@ -322,7 +319,7 @@ pub(super) async fn operator_set_active(
     };
 
     // The rules — no-op first, then self-deactivation, then last-active —
-    // live in `tenancy::operators` so the CLI enforces the same ones (#1344).
+    // live in `tenancy::operators` so the CLI enforces the same ones.
     // Ordering is load-bearing and documented there.
     let me = match super::operator_id(&op) {
         Ok(id) => id,
@@ -510,7 +507,7 @@ async fn one_operator(
         .map_err(|e| withheld(op, "Could not read the operator", &e))
 }
 
-/// [`super::withheld`], logged under the acting operator (#2171).
+/// [`super::withheld`], logged under the acting operator.
 fn withheld(op: &auth::Operator, what: &str, e: &dyn std::fmt::Display) -> String {
     super::withheld_in(
         &tracing::error_span!(target: "rustango::tenancy::operator_console::operators", "operator_console", operator = %op.username),

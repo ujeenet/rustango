@@ -1,5 +1,5 @@
 //! A full password-hashing queue answers 503 after a bounded wait, the
-//! same for a known and an unknown user (#1732). Own binary: it fills
+//! same for a known and an unknown user. Own binary: it fills
 //! the process-wide queue.
 
 #![cfg(all(feature = "sqlite", feature = "admin"))]

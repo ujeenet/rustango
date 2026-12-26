@@ -1,4 +1,4 @@
-//! Issue #357 — admin `raw_id_fields`.
+//! Admin `raw_id_fields`.
 //!
 //! Verifies the macro-emitted attr + the lookup link rendered next
 //! to the FK input on the change-form.

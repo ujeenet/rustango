@@ -28,7 +28,7 @@ pub(crate) fn emit_aliased_row_helper_my(cx: &ModelCtx) -> TokenStream2 {
         ..
     } = *cx;
     let root = &cx.root;
-    // v0.23.0-batch8 — MySQL counterpart, gated through the
+    // MySQL counterpart, gated through the
     // cfg-aware macro_rules so PG-only builds expand to nothing.
     let from_aliased_row_inits_my = &fields.from_aliased_row_inits_my;
     quote! {
@@ -46,7 +46,7 @@ pub(crate) fn emit_aliased_row_helper_sqlite(cx: &ModelCtx) -> TokenStream2 {
     } = *cx;
     let from_aliased_row_inits = &fields.from_aliased_row_inits;
     let root = &cx.root;
-    // v0.27 Phase 3 — SQLite counterpart, same hygiene-aware closure
+    // SQLite counterpart, same hygiene-aware closure
     // pattern + cfg gate on the `sqlite` feature.
     quote! {
         #root::__rt::__impl_sqlite_aliased_row_decoder!(#struct_name, |row, prefix| {

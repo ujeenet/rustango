@@ -1,6 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite test for `QuerySet::sole(&pool)` — Eloquent
-//! `Builder::sole()` parity: exactly one match required, else error.
+//! Live SQLite test for `QuerySet::sole(&pool)`: exactly one match required, else error.
 
 use rustango::sql::{sqlx, Auto, ExecError, Pool};
 use rustango::Model;

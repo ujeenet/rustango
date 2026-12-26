@@ -1,12 +1,12 @@
-//! `make:job` must scaffold a `jobs::Job` (#1455).
+//! `make:job` must scaffold a `jobs::Job`.
 //!
-//! It used to emit a struct holding a `PgPool` with an inherent
-//! `run(self: Arc<Self>)` and a comment wiring it to
+//! A struct holding a `PgPool` with an inherent
+//! `run(self: Arc<Self>)`, wired to
 //! `scheduler::every(..)`. That is a *scheduler task* — a real thing the
 //! framework has, but not the one the verb is named after. Nothing it
-//! produced could be dispatched, registered, retried, backed off or
-//! dead-lettered, so a reader who ran `make:job` and then opened
-//! `docs/jobs.md` was looking at two unrelated things with one name.
+//! such a struct produces can be dispatched, registered, retried, backed
+//! off or dead-lettered, so `make:job` and `docs/jobs.md` would mean two
+//! unrelated things by one name.
 //!
 //! It also hardcoded `PgPool`, so the generated file did not compile at
 //! all in a project built `--no-default-features --features sqlite`.
@@ -103,7 +103,7 @@ fn make_job_says_what_run_receives() {
 }
 
 /// `MAX_ATTEMPTS` is a total-attempt ceiling, and the docs called it a
-/// retry ceiling for long enough (#1410) that the template should not
+/// retry ceiling for long enough that the template should not
 /// repeat the mistake.
 #[test]
 fn make_job_describes_max_attempts_correctly() {
@@ -111,7 +111,7 @@ fn make_job_describes_max_attempts_correctly() {
     assert!(
         body.contains("total attempts") || body.contains("**total attempts**"),
         "the template must describe MAX_ATTEMPTS as a total-attempt ceiling, not a \
-         retry ceiling (#1410). Got:\n{body}"
+         retry ceiling. Got:\n{body}"
     );
 }
 

@@ -1,4 +1,4 @@
-//! Issue #414 — `user_logged_in` / `user_logged_out` /
+//! `user_logged_in` / `user_logged_out` /
 //! `user_login_failed` lifecycle signals.
 //!
 //! Pure in-memory registry test — connects a receiver per signal, fires
@@ -199,7 +199,7 @@ async fn disconnect_removes_only_the_named_receiver() {
     assert_eq!(*counter.lock().await, 2);
 }
 
-/// The IP is the trusted one, never a forged forwarding header (#1745).
+/// The IP is the trusted one, never a forged forwarding header.
 #[cfg(feature = "admin")]
 #[test]
 fn meta_from_parts_ignores_forged_forwarding_headers() {

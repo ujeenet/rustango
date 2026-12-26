@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for `QuerySet::join_sub` — a derived-table join is
-//! portable across all three backends (issue #828). Confirms the join
+//! portable across all three backends. Confirms the join
 //! filters the base-model rows correctly and a typed fetch still decodes
 //! the base model.
 
@@ -125,13 +125,12 @@ async fn left_join_sub_keeps_unmatched_rows() {
     assert_eq!(names, vec!["Alice", "Bob"]);
 }
 
-/// #1035 — "top-N per group" via a window query joined as a derived
+/// "top-N per group" via a window query joined as a derived
 /// table. The inner query ranks each customer's orders by `total` DESC
 /// with `ROW_NUMBER() OVER (PARTITION BY customer_id ...)`; the outer
 /// query joins that ranked derived table back to the base rows and keeps
-/// only rank ≤ 2. "Rank, then keep rank ≤ N" previously had no
-/// equivalent here: windows compile to an `AggregateQuery`, which
-/// `join_sub` didn't accept.
+/// only rank ≤ 2. Windows compile to an `AggregateQuery`, so `join_sub`
+/// must accept one.
 #[tokio::test]
 async fn window_derived_table_yields_top_n_per_group() {
     let pool = make_pool().await;

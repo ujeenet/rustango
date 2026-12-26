@@ -1,4 +1,4 @@
-//! Issue #88 — the writer's context gate for `Expr::Aggregate`.
+//! The writer's context gate for `Expr::Aggregate`.
 //!
 //! `Expr::Aggregate(...)` is composable into any Expr slot at the type
 //! level, but every SQL backend rejects aggregate calls in
@@ -39,12 +39,12 @@ fn count_aggregate_expr() -> Expr {
     Expr::Aggregate(Box::new(rustango::core::AggregateExpr::Count(None)))
 }
 
-// ---------- allowed: HAVING predicate (regression for #74) ----------
+// ---------- allowed: HAVING predicate ----------
 
 #[test]
 fn aggregate_in_having_compiles_on_every_dialect() {
-    // Sanity: the existing #74 HAVING path still emits clean SQL after
-    // the gate landed. `filter("alias", Op::Gt, …)` after aggregating
+    // Sanity: the HAVING path still emits clean SQL with
+    // the gate in place. `filter("alias", Op::Gt, …)` after aggregating
     // `.annotate("c", …)` routes to HAVING through the builder's
     // annotation-alias detection.
     let q = Post::objects()

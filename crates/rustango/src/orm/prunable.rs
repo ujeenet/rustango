@@ -162,7 +162,7 @@ where
 
 async fn delete_rows<T: Model>(pool: &Pool, rows: QuerySet<T>) -> Result<u64, ExecError> {
     let query = rows.compile_delete()?;
-    // Audited models audit each pruned row (#1782).
+    // Audited models audit each pruned row.
     match T::__rustango_audited_delete() {
         Some(run) => run(pool, &query).await,
         None => delete_pool(&query, pool).await,

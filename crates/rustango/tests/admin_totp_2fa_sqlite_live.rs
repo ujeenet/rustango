@@ -1,6 +1,6 @@
 #![cfg(all(feature = "sqlite", feature = "admin", feature = "totp"))]
-//! Live SQLite test for the admin TOTP 2FA store + gating logic —
-//! issue #367. Covers the security-critical invariants the login
+//! Live SQLite test for the admin TOTP 2FA store + gating logic.
+//! Covers the security-critical invariants the login
 //! challenge relies on:
 //! - only a **confirmed** device gates login (`confirmed_secret_checked`
 //!   returns `None` for a pending enrollment);
@@ -85,7 +85,7 @@ async fn enroll_confirm_verify_lifecycle() {
     );
 
     // Re-enrollment keeps the old secret active until a code confirms
-    // the new one (#1756).
+    // the new one.
     let secret2 = TotpSecret::generate();
     totp_store::start_enrollment(&pool, uid, &secret2)
         .await
@@ -120,7 +120,7 @@ async fn enroll_confirm_verify_lifecycle() {
 }
 
 /// An unreadable device table is an error, not "this admin has no
-/// second factor" (#1644).
+/// second factor".
 ///
 /// `device()` cannot tell the two apart — it returns `None`
 /// either way — and the login gate read that as "no 2FA" and granted
@@ -165,7 +165,7 @@ async fn an_unreadable_device_table_is_an_error_not_an_absent_device() {
 }
 
 /// A confirmed row whose secret won't decode still gates login: it is an
-/// error, not "no second factor" (#1875).
+/// error, not "no second factor".
 #[tokio::test]
 async fn an_undecodable_confirmed_secret_is_an_error() {
     use rustango::sql::UpdaterPool as _;

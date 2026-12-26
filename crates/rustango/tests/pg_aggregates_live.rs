@@ -1,5 +1,5 @@
 #![cfg(feature = "postgres")]
-//! Live PG end-to-end test for the new PG aggregates (issue #33).
+//! Live PG end-to-end test for the new PG aggregates.
 //! Skips silently when `DATABASE_URL` is unset.
 
 use std::sync::OnceLock;

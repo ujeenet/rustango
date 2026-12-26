@@ -126,7 +126,7 @@ impl ContentType {
         Ok(rows.into_iter().next())
     }
 
-    /// v0.37 — backend-agnostic counterpart of [`Self::by_id`]. Used
+    /// Backend-agnostic counterpart of [`Self::by_id`]. Used
     /// by the admin's generic-FK link renderer.
     ///
     /// # Errors
@@ -140,7 +140,7 @@ impl ContentType {
         Ok(rows.into_iter().next())
     }
 
-    /// Tri-dialect counterpart of [`Self::for_model`] (v0.38).
+    /// Tri-dialect counterpart of [`Self::for_model`].
     /// Resolves `T`'s registered ContentType row via the natural
     /// `(app_label, model_name)` key — same lookup logic, but the
     /// query goes through [`crate::sql::FetcherPool::fetch`]
@@ -160,7 +160,7 @@ impl ContentType {
         Self::by_natural_key(pool, app, &name).await
     }
 
-    /// Batch counterpart of [`Self::by_natural_key`] — issue #35.
+    /// Batch counterpart of [`Self::by_natural_key`].
     /// Resolves a list of `(app_label, model_name)` pairs to their
     /// `ContentType` rows in a **single** DB round trip, returning a
     /// `HashMap` keyed by the natural pair (cloned strings). Pairs
@@ -221,9 +221,8 @@ impl ContentType {
     /// macro-emitted [`ModelShortcuts::all`](crate::orm::shortcuts::ModelShortcuts::all)
     /// (which returns unordered rows).
     ///
-    /// Renamed from `all` to `all_ordered` 2026-06-07 because the
-    /// macro now emits `Model::all` on every model (Eloquent bare-
-    /// name parity — see issue #893).
+    /// Named `all_ordered` because the macro emits `Model::all` on every
+    /// model.
     ///
     /// # Errors
     /// As [`Self::for_model`].
@@ -236,7 +235,7 @@ impl ContentType {
     }
 }
 
-// ============================================================ #35 — in-process cache
+// ============================================================ — in-process cache
 
 /// Process-wide cache of `(app_label, model_name) → ContentType`.
 /// Read-mostly: populated lazily by [`ContentType::get_for_model`]
@@ -245,13 +244,10 @@ impl ContentType {
 ///
 /// # Keyed by pool scope, natural key second
 ///
-/// Entries used to be keyed on `(app_label, model_name)` alone, and
-/// the doc here called surviving "across tenants" a feature. It is the
-/// bug (#1533): a `ContentType.id` is drawn from its own database's
-/// sequence, so the same natural key is a different number in every
-/// tenant. The first tenant to warm an entry decided what every other
-/// tenant was handed, and three public generic-FK entry points reach
-/// this — so it mis-typed real writes rather than sitting latent.
+/// A `ContentType.id` is drawn from its own database's sequence, so
+/// the same `(app_label, model_name)` is a different number in every
+/// tenant. A cache keyed on the natural key alone would let the first
+/// tenant decide what every other tenant gets, and mis-type writes.
 ///
 /// Two further reasons the id cannot be treated as global, both
 /// verified: `ensure_seeded` walks `inventory::iter::<ModelEntry>`,
@@ -291,7 +287,7 @@ pub fn clear_cache() {
 }
 
 /// Drop just one database's [`ContentType`] entries — the tenant-scoped
-/// counterpart of [`clear_cache`] (#1533).
+/// counterpart of [`clear_cache`].
 ///
 /// Call it when a tenant is decommissioned or re-seeded. Now that the
 /// cache is keyed per pool its size is O(models × pools), so a
@@ -308,7 +304,7 @@ pub fn clear_cache_for(pool: &crate::sql::Pool) {
 }
 
 impl ContentType {
-    /// Cached counterpart of [`Self::by_natural_key`] — issue #35.
+    /// Cached counterpart of [`Self::by_natural_key`].
     /// First call for a given `(app_label, model_name)` hits the DB;
     /// subsequent calls return the cached row. `Ok(None)` results
     /// are **not** cached (so a follow-up `ensure_seeded` doesn't
@@ -348,7 +344,7 @@ impl ContentType {
         }
     }
 
-    /// Cached counterpart of [`Self::for_model`] — issue #35.
+    /// Cached counterpart of [`Self::for_model`].
     /// Resolves `T` to its natural key via the model registry, then
     /// delegates to [`Self::get_by_natural_key`].
     ///
@@ -368,7 +364,7 @@ impl ContentType {
 
     /// [`Self::get_for_model`] keyed by a `&ModelSchema` instead of a
     /// generic `T` — used where the model type is only known at runtime
-    /// (e.g. the polymorphic-M2M manager, issue #818, resolves the
+    /// (e.g. the polymorphic-M2M manager resolves the
     /// owning model's content type from the schema it was built with).
     /// Cached, same as `get_for_model`.
     ///
@@ -387,9 +383,9 @@ impl ContentType {
     }
 }
 
-// ============================================================ #89 part B — fetch helpers
+// ============================================================ — fetch helpers
 
-/// Tri-dialect counterpart of [`fetch_row_as_json`] (v0.38). Takes
+/// Tri-dialect counterpart of [`fetch_row_as_json`]. Takes
 /// the unified [`crate::sql::Pool`] enum and routes through
 /// [`crate::sql::select_one_row_as_json`] so the same body runs
 /// against PG / SQLite / MySQL. Used by the admin's audit log + the
@@ -427,7 +423,7 @@ pub async fn fetch_row_as_json(
     crate::sql::select_one_row_as_json(&select_q, &fields, pool).await
 }
 
-/// Tri-dialect counterpart of [`for_each_row_of_ct`] (v0.38). Iterates
+/// Tri-dialect counterpart of [`for_each_row_of_ct`]. Iterates
 /// the rows in batches via [`crate::sql::select_rows_as_json`] so
 /// the same body runs across every backend the [`crate::sql::Pool`]
 /// enum carries. `batch_size = 0` clamps to 1.
@@ -491,8 +487,7 @@ where
 }
 
 /// "Generic foreign key" pair — a runtime pointer at any registered
-/// model's row, formed by `(content_type_id, object_pk)`. Sub-slice
-/// F.3 of the v0.15.0 ContentType plan.
+/// model's row, formed by `(content_type_id, object_pk)`.
 ///
 /// Models embed it as two plain columns plus this struct used at
 /// the API surface — there's no dedicated SQL type for "generic
@@ -533,7 +528,7 @@ impl GenericForeignKey {
         }
     }
 
-    /// Tri-dialect counterpart of [`Self::for_target`] (v0.38).
+    /// Tri-dialect counterpart of [`Self::for_target`].
     /// Routes the ContentType lookup through the cached
     /// [`ContentType::get_for_model`] so subsequent calls for the
     /// same model type hit the process-wide cache instead of the DB.
@@ -563,7 +558,7 @@ impl GenericForeignKey {
     /// [`ContentType::by_id`] — returns `Ok(None)` when the
     /// ContentType catalog hasn't been seeded or the id is stale.
     ///
-    /// Issue #36 — the public entry point for callers that need the
+    /// The public entry point for callers that need the
     /// CT metadata (table name, app label, model name) before loading
     /// the related object.
     ///
@@ -577,8 +572,7 @@ impl GenericForeignKey {
     }
 
     /// Load the related object as a JSON map keyed by Rust field
-    /// names — issue #36. Equivalent to the Python `gfk.content_object`
-    /// descriptor, but since the target type is unknown at compile
+    /// names. The target type is unknown at compile
     /// time we return a `serde_json::Value` (`Object` shape) instead
     /// of a typed `T: Model`.
     ///
@@ -610,7 +604,7 @@ impl GenericForeignKey {
     }
 }
 
-/// Tri-dialect counterpart of [`prefetch_soft`] (v0.38). Same shape
+/// Tri-dialect counterpart of [`prefetch_soft`]. Same shape
 /// — one batched SELECT against `target_fk_column`, grouped by
 /// parent PK — but routes through [`crate::sql::FetcherPool::fetch`]
 /// so the bound is `C: Model + MaybePgFromRow + MaybeMyFromRow +
@@ -669,7 +663,7 @@ where
     Ok(grouped)
 }
 
-/// Tri-dialect counterpart of [`prefetch_generic`] (v0.38). Routes the
+/// Tri-dialect counterpart of [`prefetch_generic`]. Routes the
 /// ContentType lookup through [`ContentType::for_model`] and the
 /// target SELECT through [`crate::sql::FetcherPool::fetch`] so
 /// the same body works on PG / SQLite / MySQL.
@@ -741,7 +735,7 @@ where
     let mut out: ::std::collections::HashMap<(i64, i64), C> =
         ::std::collections::HashMap::with_capacity(rows.len());
     for row in rows {
-        // Any integer PK widens to the i64 key; an `Auto<i32>` gives I32 (#2298).
+        // Any integer PK widens to the i64 key; an `Auto<i32>` gives I32.
         let pk = match <C as crate::sql::HasPkValue>::__rustango_pk_value_impl(&row) {
             crate::core::SqlValue::I16(v) => i64::from(v),
             crate::core::SqlValue::I32(v) => i64::from(v),
@@ -753,7 +747,7 @@ where
     Ok(out)
 }
 
-// ============================================================ Reverse generic relation (issue #37)
+// ============================================================ Reverse generic relation
 
 /// Fetch all rows of the model described by `child_schema` whose
 /// `GenericForeignKey` pair points at `(parent_ct_id, parent_pk)`.
@@ -800,7 +794,7 @@ pub async fn fetch_reverse_generic(
         // panic deep in the framework.
         return Ok(Vec::new());
     };
-    // #562 — composite AND lookup; struct-update over SelectQuery::new.
+    // Composite AND lookup; struct-update over SelectQuery::new.
     let select_q = SelectQuery {
         where_clause: WhereExpr::And(vec![
             WhereExpr::Predicate(Filter {
@@ -905,7 +899,7 @@ pub async fn prefetch_reverse_generic_for<Parent: crate::core::Model>(
         .copied()
         .map(crate::core::SqlValue::I64)
         .collect();
-    // #562 — composite AND-IN lookup, one IN list per bind-sized batch (#2318).
+    // Composite AND-IN lookup, one IN list per bind-sized batch.
     let base = SelectQuery {
         where_clause: WhereExpr::Predicate(Filter {
             column: rel.ct_column,
@@ -947,7 +941,7 @@ pub async fn prefetch_reverse_generic_for<Parent: crate::core::Model>(
     Ok(grouped)
 }
 
-// v0.34 — `ensure_table` (below) routes through
+// `ensure_table` (below) routes through
 // [`crate::migrate::ddl::create_table_if_not_exists_sql_with_dialect`]
 // which already knows how to emit the table for any backend rustango
 // supports. The UNIQUE INDEX on `(app_label, model_name)` is still
@@ -955,7 +949,7 @@ pub async fn prefetch_reverse_generic_for<Parent: crate::core::Model>(
 // index renderer in the migration system) is currently Postgres-only;
 // when index emission goes bi-dialect that block collapses too.
 
-// ============================================================ v0.34 bi-dialect
+// ============================================================ bi-dialect
 
 /// Bootstrap the `rustango_content_types` table against any
 /// rustango-supported backend. Dispatches the per-dialect DDL through
@@ -967,7 +961,7 @@ pub async fn prefetch_reverse_generic_for<Parent: crate::core::Model>(
 pub async fn ensure_table(pool: &crate::sql::Pool) -> Result<(), crate::sql::ExecError> {
     use crate::core::Model as _;
     let dialect = pool.dialect();
-    // v0.34 — route the table DDL through the same emitter the
+    // Route the table DDL through the same emitter the
     // migration runner uses (`create_table_if_not_exists_sql_with_dialect`).
     // Type names, identifier quoting and `Auto<T>` serial spelling all
     // match what `make_migrations` would produce — keeps a single
@@ -992,7 +986,7 @@ pub async fn ensure_table(pool: &crate::sql::Pool) -> Result<(), crate::sql::Exe
     .await
 }
 
-// #561 — `is_mysql_dup_index_error` is now consumed inside
+// `is_mysql_dup_index_error` is now consumed inside
 // `crate::sql::run_ddl_idempotent` (the shared DDL runner); the
 // direct import here is unused after the `ensure_table` collapse.
 

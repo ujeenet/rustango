@@ -1,4 +1,4 @@
-//! Creating a tenant from the operator console (#1322).
+//! Creating a tenant from the operator console.
 //!
 //! Until now the console could list, edit, re-brand and impersonate —
 //! but not create. An operator who needed a new tenant needed shell
@@ -13,7 +13,7 @@
 //! provisioning succeeds somewhere else. It does not survive a reload
 //! either, because a broadcast has no history.
 //!
-//! So the run is persisted (#1321) and this polls it. Unglamorous, and
+//! So the run is persisted and this polls it. Unglamorous, and
 //! it is what makes a reconnect resume exactly where it left off and a
 //! second pod see everything. `Last-Event-ID` is the `seq` column.
 //!
@@ -22,7 +22,7 @@
 //! Provisioning routes are mounted **only** when the deployment builds
 //! the console through [`super::OperatorConsole::provisioner`]. That is a
 //! deployment-level gate, and it is the only one: operators are
-//! uniformly fully capable by design (#1342), so there is no
+//! uniformly fully capable by design, so there is no
 //! per-operator permission to check here and none is coming. What a
 //! console can do is decided when it is assembled, not per request.
 
@@ -846,7 +846,7 @@ pub(super) async fn test_tenant_connection(
 }
 
 /// A connection probe's result, as JSON: the console builds the DOM
-/// from it, so no server HTML reaches `innerHTML` (#2144).
+/// from it, so no server HTML reaches `innerHTML`.
 #[derive(serde::Serialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
 enum Probe {
@@ -1230,7 +1230,7 @@ pub(super) async fn provision_run_stream(
                     }
                 }
                 Err(e) => {
-                    // Driver text is logged, not streamed (#2193).
+                    // Driver text is logged, not streamed.
                     let msg = withheld_in(
                         &tracing::error_span!(target: "rustango::tenancy::operator_console::provisioning", "operator_console", run_id),
                         "operator_console::provision_stream",

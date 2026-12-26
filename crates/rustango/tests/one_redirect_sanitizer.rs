@@ -1,14 +1,11 @@
 //! There is one hardened `?next=` rule, and everything else delegates
 //! to it.
 //!
-//! #1526 was fixed in `urls::url_has_allowed_host_and_scheme`, which
+//! Fixing only `urls::url_has_allowed_host_and_scheme` closes nothing: it
 //! has no callers. The two functions that actually decide what reaches
 //! a `Location` header — `tenancy::admin::sanitize_next_with_routes`
 //! and `tenancy::operator_console::sanitize_next` — were hand-rolled
-//! copies missing the `/\` case, so the open redirect stayed live
-//! through a release that claimed to close it. Found by the review of
-//! PR #1604.
-//!
+//! copies that can miss the `/\` case and leave the open redirect live.
 //! Each of those now delegates to `auth_decorators::safe_next`, and
 //! each has its own unit tests against the real function. This file
 //! guards the *structure*: a new hand-rolled copy is the failure mode
@@ -37,10 +34,18 @@ const CANONICAL: &str = "src/auth/decorators.rs";
 /// Files that may legitimately mention the weak shape for a reason
 /// other than sanitising a redirect, with that reason.
 const ALLOWED: &[(&str, &str)] = &[
+    (
+        "src/migrate/scaffold.rs",
+        "skips comment lines of a source file",
+    ),
+    (
+        "src/manage/migrate/generate.rs",
+        "skips comment lines of a source file",
+    ),
     (CANONICAL, "the one hardened implementation"),
     (
         "src/http/urls.rs",
-        "the public redirect helper, hardened in #1526",
+        "the public redirect helper, with the same checks",
     ),
 ];
 
@@ -96,8 +101,7 @@ fn no_module_hand_rolls_the_redirect_check() {
         offenders.is_empty(),
         "a redirect-safety check was hand-rolled again instead of calling \
          `auth_decorators::safe_next`. That predicate misses `/\\`, which a \
-         browser rewrites into a protocol-relative URL — it is exactly how \
-         #1526 stayed open through the release that claimed to fix it:\n  {}\n\n\
+         browser rewrites into a protocol-relative URL:\n  {}\n\n\
          If this is not a redirect check, add it to ALLOWED with the reason.",
         offenders.join("\n  "),
     );
@@ -106,10 +110,9 @@ fn no_module_hand_rolls_the_redirect_check() {
 /// The canonical rule must actually reject what every other sanitizer
 /// now delegates to it for.
 ///
-/// This used to grep the source for the literal `starts_with("/\\")`,
-/// which survives *inverting the branch it guards* — the guard passed
-/// 2/2 against a build where the rule was reversed (#1604 review,
-/// tests-004). Calling the function is the only version of this check
+/// Grepping the source for the literal `starts_with("/\\")` is not
+/// enough: it survives *inverting the branch it guards*. Calling the
+/// function is the only version of this check
 /// that means anything.
 #[test]
 #[cfg(feature = "_axum")]

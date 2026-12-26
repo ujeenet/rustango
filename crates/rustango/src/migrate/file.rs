@@ -165,7 +165,7 @@ fn default_reversible() -> bool {
 /// [`MigrateError::Json`] if its contents don't deserialize. Also
 /// rejects an internally-inconsistent `Operation::Data` where
 /// `reversible == true` but `reverse_sql` is missing, and a callback in
-/// an atomic migration (#1626).
+/// an atomic migration.
 pub fn load(path: &Path) -> Result<Migration, MigrateError> {
     let raw = crate::text_file::read(path)?;
     parse_from(&raw, &path.display().to_string())
@@ -423,7 +423,7 @@ fn validate(mig: &Migration) -> Result<(), MigrateError> {
                 }
             }
             // The callback runs on a second connection; inside the tx it
-            // waits on the tx's locks, forever on PostgreSQL (#1626).
+            // waits on the tx's locks, forever on PostgreSQL.
             Operation::Callback(c) if mig.atomic => {
                 return Err(MigrateError::Validation(format!(
                     "{}: forward[{}]: callback `{}` needs `\"atomic\": false`; \

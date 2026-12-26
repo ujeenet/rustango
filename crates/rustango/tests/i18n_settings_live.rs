@@ -1,4 +1,4 @@
-//! Issue #403 — `Translator::from_settings(&I18nSettings)`
+//! `Translator::from_settings(&I18nSettings)`
 //! bootstraps a translator from TOML's `LANGUAGE_CODE` /
 //! `LANGUAGES` / `LOCALE_PATHS` shape so deployments don't need to
 //! instantiate the translator in code.
@@ -123,7 +123,7 @@ fn from_settings_io_error_on_missing_directory() {
     }
 }
 
-/// `languages = ["pt-BR"]` admits `pt_BR.json`: both spell one locale (#2288).
+/// `languages = ["pt-BR"]` admits `pt_BR.json`: both spell one locale.
 #[test]
 fn from_settings_allowlist_matches_normalised_locales() {
     let dir = tempdir();

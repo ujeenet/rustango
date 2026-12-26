@@ -778,7 +778,7 @@ mod tests {
         TargetPolicy::Public(crate::http::outbound::Allowlist::parse("127.0.0.1"))
     }
 
-    /// #1833 — discovery runs once per issuer, not once per login.
+    /// Discovery runs once per issuer, not once per login.
     #[tokio::test]
     async fn discovery_is_cached_per_issuer() {
         let (base, hits) = issuer(0).await;

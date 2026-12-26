@@ -49,7 +49,9 @@ pub mod azure;
 #[cfg(any(feature = "storage-s3", feature = "storage-azure"))]
 mod transport;
 
+mod observed;
 pub mod registry;
+pub use observed::observed;
 pub use registry::StorageRegistry;
 
 use std::collections::HashMap;
@@ -364,7 +366,7 @@ pub trait Storage: Send + Sync + 'static {
     /// What the backend holds at `key`, or `None` when nothing is there.
     ///
     /// The default is an error, so a backend that cannot report this
-    /// never lets a direct upload be confirmed on trust (#1851).
+    /// never lets a direct upload be confirmed on trust.
     async fn metadata(&self, key: &str) -> Result<Option<ObjectMeta>, StorageError> {
         Err(StorageError::Io(format!(
             "this backend cannot report object metadata (key `{key}`)"
@@ -420,6 +422,12 @@ pub trait Storage: Send + Sync + 'static {
         Err(StorageError::Io(format!(
             "this backend cannot list objects (prefix `{prefix}`)"
         )))
+    }
+
+    /// `true` when [`observed()`] is in it already.
+    #[doc(hidden)]
+    fn is_observed(&self) -> bool {
+        false
     }
 }
 
@@ -604,7 +612,7 @@ pub fn validate_key(key: &str) -> Result<(), StorageError> {
             "key must be relative: {key}"
         )));
     }
-    // A whole `..` segment only: `report..final.pdf` is a file name (#1903).
+    // A whole `..` segment only: `report..final.pdf` is a file name.
     if key.split(['/', '\\']).any(|seg| seg == "..") {
         return Err(StorageError::InvalidPath(format!(
             "key contains `..`: {key}"
@@ -697,7 +705,7 @@ impl LocalStorage {
                 .map_err(|e| StorageError::Io(e.to_string()))?;
         }
         // Temp file + rename: a reader never sees a torn file, a crash
-        // leaves the old one (#1905).
+        // leaves the old one.
         let tmp = path.with_file_name(temp_name());
         let io = |e: std::io::Error| StorageError::Io(e.to_string());
         // Armed before the open, so a cancel at any await removes it.
@@ -1149,7 +1157,7 @@ mod tests {
         ));
     }
 
-    /// #1903: dots inside a file name are not a path segment.
+    /// Dots inside a file name are not a path segment.
     #[test]
     fn validate_accepts_dots_inside_a_segment() {
         for key in [
@@ -1346,7 +1354,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// #1905: a load racing a save sees the old file or the new one,
+    /// A load racing a save sees the old file or the new one,
     /// never a torn one, and no temp file is left behind.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn local_storage_save_is_atomic() {

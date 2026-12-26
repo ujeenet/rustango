@@ -270,7 +270,7 @@ mod tests {
         assert!(layer.permits("[::1]:8080"));
     }
 
-    /// A non-digit port is refused, not cut to its first host (#2043).
+    /// A non-digit port is refused, not cut to its first host.
     #[test]
     fn a_port_is_digits_only() {
         let layer = AllowedHostsLayer::new(["good.com", "[::1]", "*"]);

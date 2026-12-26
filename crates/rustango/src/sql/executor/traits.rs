@@ -11,11 +11,9 @@
 //! MaybeMyFromRow + MaybeSqliteFromRow` bounds without per-feature signature
 //! divergence. Models derived via `#[derive(Model)]` get the real impls
 //! materialized by the macro's cfg-gated emission.
-//!
-//! Extracted from `executor/mod.rs` as part of #116 step 8.
 
 // ====================================================================
-// `&Pool` FromRow dispatch — Phase B (v0.23.0-batch6)
+// `&Pool` FromRow dispatch
 // ====================================================================
 //
 // `select_rows_pool` / `FetcherPool::fetch` for `&Pool`. The trait bound on
@@ -115,7 +113,7 @@ pub trait MaybeMyLoadRelated {}
 #[cfg(not(feature = "mysql"))]
 impl<T> MaybeMyLoadRelated for T {}
 
-// ---- v0.35 — Postgres parallel of the MySQL/SQLite marker traits ----
+// ---- Postgres parallel of the MySQL/SQLite marker traits ----
 //
 // Lets the tri-dialect `_pool` executor functions bound `T` with
 // `MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow` so the
@@ -134,7 +132,7 @@ pub trait MaybePgFromRow {}
 #[cfg(not(feature = "postgres"))]
 impl<T> MaybePgFromRow for T {}
 
-// ---- v0.27 Phase 3 — SQLite parallels of the MySQL marker traits ----
+// ---- SQLite parallels of the MySQL marker traits ----
 //
 // Same shape as `MaybeMyFromRow` / `LoadRelatedMy` /
 // `MaybeMyLoadRelated`, gated on `sqlite` instead of `mysql`. The

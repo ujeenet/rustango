@@ -1,4 +1,4 @@
-//! Tri-dialect emission tests for ORDER BY enhancements (issue #76):
+//! Tri-dialect emission tests for ORDER BY enhancements:
 //! NULLS FIRST/LAST handling + Expr items in order_by.
 //!
 //! PG + SQLite emit the SQL-standard `NULLS …` keyword natively;

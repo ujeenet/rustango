@@ -83,7 +83,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // The shared page cache. `from_settings_async`, not `from_settings`:
     // the sync one panics for `backend = "redis"` because `RedisCache`
-    // pings the server on construction (#1400). An unreachable Redis is
+    // pings the server on construction. An unreachable Redis is
     // a boot failure by design — six instances silently each keeping
     // their own in-memory cache is not a working page cache.
     let cache = rustango::cache::from_settings_async(&settings.cache)
@@ -129,12 +129,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // For every route, the framework's sign-in pages included: a layer
         // on the api router would leave those with the proxy's address.
         .with_trusted_proxies(platform_commerce_saas::commerce::urls::trusted_proxies())?
-        .api(rustango_telemetry::trace(urls::api(
+        .api(urls::api(
             fail_ratio_pct(),
             pool_cfg.clone(),
             cache,
             registry.clone(),
-        )))
+        ))
         .with_health()
         .run()
         .await

@@ -1,5 +1,5 @@
 //! Tri-dialect emission tests for `QuerySet::where_has_count(name, op, n)`
-//! — issue #830 slice 3 (count-comparator `has($rel, $op, $n)`).
+//! (the count-comparator `has($rel, $op, $n)`).
 //!
 //! The method resolves the named reverse-FK relation via
 //! `Model::reverse_relations()` and embeds a correlated scalar-aggregate

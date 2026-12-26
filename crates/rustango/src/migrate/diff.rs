@@ -130,7 +130,7 @@ pub enum SchemaChange {
         unique: bool,
     },
     /// Change an FK column's `ON DELETE` action; `None` is NO ACTION.
-    /// The FK is dropped and re-added; SQLite rebuilds the table (#1557).
+    /// The FK is dropped and re-added; SQLite rebuilds the table.
     AlterFkOnDelete {
         table: String,
         column: String,
@@ -313,7 +313,7 @@ impl SchemaChange {
 /// (indexes, checks, excludes, composite FKs, then M2M junctions), create
 /// tables, add columns, alter columns, drop columns, drop tables child
 /// first, then create the dependents. MySQL commits each DDL statement, so
-/// a drop that fails after its column or table went cannot roll back (#1879).
+/// a drop that fails after its column or table went cannot roll back.
 ///
 /// Table and model-column renames are never emitted: a snapshot diff cannot
 /// tell them from a drop plus an add. Write those by hand with
@@ -332,7 +332,7 @@ pub fn detect_changes(prev: &SchemaSnapshot, current: &SchemaSnapshot) -> Vec<Sc
 
     // Dropped or edited composite FKs on tables that stay, before the
     // unique index they reference; a dropped table takes its own. An edit
-    // that keeps the name is a Drop + Add, like an index (#1881).
+    // that keeps the name is a Drop + Add, like an index.
     for pt in &prev.tables {
         let Some(ct) = current.table(&pt.name) else {
             continue;
@@ -488,7 +488,7 @@ pub fn detect_changes(prev: &SchemaSnapshot, current: &SchemaSnapshot) -> Vec<Sc
             changes.push(add_check(c));
         }
     }
-    // New PG EXCLUDE constraints (issue #319).
+    // New PG EXCLUDE constraints.
     for x in &current.excludes {
         if !prev.excludes.iter().any(|p| p.name == x.name) {
             changes.push(add_exclude(x));
@@ -501,7 +501,7 @@ pub fn detect_changes(prev: &SchemaSnapshot, current: &SchemaSnapshot) -> Vec<Sc
         }
     }
     // New composite FKs on existing tables. A new table's come with its
-    // `CreateTable`; emitting them here too added each one twice (#1983).
+    // `CreateTable`; emitting them here too added each one twice.
     for ct in &current.tables {
         let Some(pt) = prev.table(&ct.name) else {
             continue;
@@ -677,7 +677,7 @@ pub(super) fn add_exclude(x: &super::snapshot::ExclusionSnapshot) -> SchemaChang
 }
 
 /// The column renames that turn junction `old` into `new` over the same
-/// tables, so its rows survive (#2245). `None` if an end's table changed,
+/// tables, so its rows survive. `None` if an end's table changed,
 /// or a self-referencing junction renamed both columns, which
 /// [`detect_unsupported_field_changes`] refuses.
 fn m2m_renames(
@@ -794,7 +794,7 @@ fn fk_identity(r: &RelationSnapshot) -> (&str, &str, &str) {
 }
 
 /// Same action as the database applies it: no clause is `NO ACTION` on all
-/// three backends, and SQL keywords ignore case (#1573).
+/// three backends, and SQL keywords ignore case.
 pub(crate) fn same_on_delete(p: Option<&str>, c: Option<&str>) -> bool {
     p.unwrap_or("NO ACTION")
         .eq_ignore_ascii_case(c.unwrap_or("NO ACTION"))
@@ -808,7 +808,7 @@ pub(crate) fn push_alter_changes(
 ) {
     // A length change renders a string type, so it goes on the string side:
     // before the type when leaving a string, after it when entering one.
-    // Run the other way it undid the type change (#1878).
+    // Run the other way it undid the type change.
     let max_length = (pf.max_length != cf.max_length).then(|| SchemaChange::AlterColumnMaxLength {
         table: table.to_owned(),
         column: cf.column.clone(),
@@ -819,7 +819,7 @@ pub(crate) fn push_alter_changes(
     if leaving_string {
         out.extend(max_length.clone());
     }
-    // CITEXT, NOCASE or a `_ci` collation: a type change (#2239).
+    // CITEXT, NOCASE or a `_ci` collation: a type change.
     let ci_flip = cf.ty == "string" && pf.case_insensitive != cf.case_insensitive;
     if pf.ty != cf.ty || ci_flip {
         out.push(SchemaChange::AlterColumnType {
@@ -865,7 +865,7 @@ pub(crate) fn push_alter_changes(
             to: cf.db_comment.clone(),
         });
     }
-    // Same FK, new action; `None → Some` included, or an upgrade never gets it (#1557).
+    // Same FK, new action; `None → Some` included, or an upgrade never gets it.
     if let (Some(p), Some(c)) = (&pf.fk, &cf.fk) {
         if fk_identity(p) == fk_identity(c)
             && !same_on_delete(p.on_delete.as_deref(), c.on_delete.as_deref())
@@ -879,17 +879,17 @@ pub(crate) fn push_alter_changes(
         }
     }
     // primary_key, min, max, fk, auto changes still reach
-    // `detect_unsupported_field_changes` and surface as the v0.3.1
+    // `detect_unsupported_field_changes` and surface as a
     // hard error — ALTER PRIMARY KEY and CHECK manipulation are
-    // dialect-fiddly and need a follow-up slice.
+    // dialect-fiddly.
 }
 
-/// Detect column metadata changes that even v0.4 can't yet represent
+/// Detect column metadata changes that can't be represented
 /// — primary-key flips, `min`/`max` (CHECK) changes, FK target
-/// changes, `Auto<T>` add/remove. v0.4 added concrete `AlterColumn*`
-/// variants for type/nullable/default/max_length, so those are now
+/// changes, `Auto<T>` add/remove. Type/nullable/default/max_length
+/// have concrete `AlterColumn*` variants, so those are
 /// handled by `detect_changes` and don't surface here. The remaining
-/// items still warrant a clear hard-error pointing at a future slice.
+/// items warrant a clear hard error.
 ///
 /// Returns one human-readable diff line per detected change. Empty on
 /// success. `make_migrations_from` rejects any non-empty result —
@@ -935,7 +935,7 @@ pub fn detect_unsupported_field_changes(
         }
     }
     // A self-referencing junction with both columns renamed: which end is
-    // which is unknown, and a Drop + Create would lose its rows (#2245).
+    // which is unknown, and a Drop + Create would lose its rows.
     for pm in prev.m2m_tables.iter().filter(|m| is_self_ref(m)) {
         let Some(cm) = current.m2m_table(&pm.through) else {
             continue;
@@ -956,10 +956,10 @@ pub fn detect_unsupported_field_changes(
 fn push_field_diffs(table: &str, pf: &FieldSnapshot, cf: &FieldSnapshot, out: &mut Vec<String>) {
     let col = &cf.column;
     // type / nullable / default / max_length are handled by
-    // `detect_changes` as `AlterColumn*` ops in v0.4 — don't
-    // re-surface them here. The remaining items still need a
-    // dedicated slice (PK alters, CHECK alters, FK alters, Auto
-    // wrap/unwrap on existing columns).
+    // `detect_changes` as `AlterColumn*` ops — don't
+    // re-surface them here. The remaining items (PK alters, CHECK
+    // alters, FK alters, Auto wrap/unwrap on existing columns) have
+    // no op.
     if pf.primary_key != cf.primary_key {
         out.push(format!(
             "`{table}.{col}` primary_key changed: {} → {}",
@@ -978,7 +978,7 @@ fn push_field_diffs(table: &str, pf: &FieldSnapshot, cf: &FieldSnapshot, out: &m
             pf.max, cf.max
         ));
     }
-    // Identity only: an `on_delete` change is an `AlterFkOnDelete` op (#1557).
+    // Identity only: an `on_delete` change is an `AlterFkOnDelete` op.
     if pf.fk.as_ref().map(fk_identity) != cf.fk.as_ref().map(fk_identity) {
         out.push(format!(
             "`{table}.{col}` fk changed: {:?} → {:?}",
@@ -991,7 +991,7 @@ fn push_field_diffs(table: &str, pf: &FieldSnapshot, cf: &FieldSnapshot, out: &m
             pf.auto, cf.auto
         ));
     }
-    // No backend alters a generated expression in place (#2239).
+    // No backend alters a generated expression in place.
     if pf.generated_as != cf.generated_as {
         out.push(format!(
             "`{table}.{col}` generated_as changed: {:?} → {:?}",
@@ -1053,8 +1053,8 @@ pub struct RenderedBatch {
     pub deferred_fks: Vec<String>,
     /// Non-fatal advisories the writer surfaced during rendering —
     /// e.g. "MySQL has no partial-index syntax; emitted plain UNIQUE
-    /// INDEX, add an application-level uniqueness check". Issue #265
-    /// / T1.3. Empty when there's nothing to flag.
+    /// INDEX, add an application-level uniqueness check".
+    /// Empty when there's nothing to flag.
     pub warnings: Vec<String>,
     /// A SQLite table rebuild that runs after `immediate`, for a change
     /// the engine cannot `ALTER` in place.
@@ -1084,7 +1084,7 @@ pub fn render_changes_split(
     changes: &[SchemaChange],
     current: &SchemaSnapshot,
 ) -> Result<RenderedBatch, String> {
-    // v0.38 — PG-default for back-compat. The migration runner's
+    // PG-default for back-compat. The migration runner's
     // per-pool apply paths route through `render_changes_split_with_dialect`
     // with the live `&dyn Dialect` so the emitted DDL matches the
     // backend executing it (bootstrap CREATE TABLE was
@@ -1095,7 +1095,7 @@ pub fn render_changes_split(
     render_changes_split_with_dialect(changes, current, &crate::sql::Postgres)
 }
 
-/// v0.38 — dialect-aware counterpart of [`render_changes_split`].
+/// Dialect-aware counterpart of [`render_changes_split`].
 /// The runner's `apply_atomic_pool` / `apply_nonatomic_pool` match
 /// arms pass `pool.dialect()` so a SQLite bootstrap migration emits
 /// `INTEGER PRIMARY KEY AUTOINCREMENT` for `Auto<i64>` PKs (was
@@ -1103,7 +1103,7 @@ pub fn render_changes_split(
 /// NULL inserts into).
 ///
 /// It has no before-snapshot, so a MySQL column drop lacks its FK drop;
-/// [`super::render_changes_between`] has one (#2026).
+/// [`super::render_changes_between`] has one.
 ///
 /// # Errors
 /// As [`render_changes_split`].
@@ -1136,7 +1136,7 @@ pub(crate) fn render_changes_split_in_schema(
 }
 
 /// As [`render_changes_split_in_schema`] for tables with no rows, where a
-/// NOT NULL column needs no default (#2066).
+/// NOT NULL column needs no default.
 pub(crate) fn render_changes_split_for_empty(
     changes: &[SchemaChange],
     current: &SchemaSnapshot,
@@ -1288,7 +1288,7 @@ impl<'a> At<'a> {
     }
 }
 
-/// An `AlterColumn*` on MySQL or SQLite (#1676). MySQL restates the whole
+/// An `AlterColumn*` on MySQL or SQLite. MySQL restates the whole
 /// column with `MODIFY COLUMN`; SQLite rebuilds the table into `current`.
 fn alter_column_elsewhere(
     change: &SchemaChange,
@@ -1379,7 +1379,7 @@ fn alter_column_elsewhere(
     Ok(())
 }
 
-/// PG's `COMMENT ON COLUMN` for `f`; MySQL inlines it and SQLite has none (#2270).
+/// PG's `COMMENT ON COLUMN` for `f`; MySQL inlines it and SQLite has none.
 fn column_comment(
     table: crate::sql::TableTarget<'_>,
     f: &FieldSnapshot,
@@ -1404,7 +1404,6 @@ pub(crate) fn declared_indexes(current: &SchemaSnapshot, table: &str) -> Vec<Str
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DefaultText {
     Translate,
-    // Engine v2's renderer, wired to the runner in a later phase 1 branch.
     #[cfg_attr(not(test), allow(dead_code))]
     AsWritten,
 }
@@ -1500,7 +1499,7 @@ impl UniqueNames {
 
 /// Who holds each FK name in `current`, where `dialect` wants it unique:
 /// per table on PG, per database on MySQL. Two FKs cut to one 63-byte
-/// name are refused before any DDL runs (#2245).
+/// name are refused before any DDL runs.
 struct FkNames {
     holders: std::collections::HashMap<(String, String), Vec<String>>,
     per_database: bool,
@@ -1605,7 +1604,7 @@ fn render_changes_split_inner(
     };
     let unique_names = UniqueNames::new(current);
     let fk_names = FkNames::new(current, dialect);
-    // Once, before the first change that writes a CITEXT column (#2240).
+    // Once, before the first change that writes a CITEXT column.
     let mut ci_extension = dialect.ci_text_extension_sql();
     for change in changes {
         if writes_ci_text(change, current) {
@@ -1646,7 +1645,7 @@ fn render_changes_split_inner(
             }
             SchemaChange::DropColumn { table, column } => {
                 // SQLite refuses to drop an indexed column; AddColumn's
-                // unique index is the one this renderer creates (#1877).
+                // unique index is the one this renderer creates.
                 // Skipped when another column now holds the name.
                 if let Some(name) = unique_names
                     .get(table, column)
@@ -1658,7 +1657,7 @@ fn render_changes_split_inner(
                         dialect.quote_ident(&name)
                     ));
                 }
-                // SQLite's DROP COLUMN refuses a column in a table-level UNIQUE (#1982).
+                // SQLite's DROP COLUMN refuses a column in a table-level UNIQUE.
                 if let Some(rebuild) = super::rebuild::TableRebuild::needed(dialect, current, table)
                 {
                     out.set_rebuild(rebuild?.dropping(column))?;
@@ -1694,7 +1693,7 @@ fn render_changes_split_inner(
                 let f = t.field(column).ok_or_else(|| {
                     format!("AddColumn for `{table}.{column}` but field missing in snapshot")
                 })?;
-                // SQLite cannot ADD a STORED generated column (#559).
+                // SQLite cannot ADD a STORED generated column.
                 if f.generated_as.is_some() {
                     if let Some(rebuild) =
                         super::rebuild::TableRebuild::needed(dialect, current, table)
@@ -1767,10 +1766,10 @@ fn render_changes_split_inner(
                     out.warnings.push(format!(
                         "`{table}.{column}` is added without its FOREIGN KEY: SQLite refuses \
                          REFERENCES with a non-NULL default on a table with rows. Rebuild \
-                         the table by hand to add it (#559)."
+                         the table by hand to add it."
                     ));
                 }
-                // CREATE TABLE's UNIQUE and FK, which a bare ADD COLUMN lacks (#1877).
+                // CREATE TABLE's UNIQUE and FK, which a bare ADD COLUMN lacks.
                 if f.unique && !f.primary_key {
                     let name = unique_names.get(table, column)?;
                     out.immediate.push(dialect.add_unique_constraint_sql(
@@ -1808,7 +1807,7 @@ fn render_changes_split_inner(
             | SchemaChange::AlterColumnComment { table, column, .. }
                 if dialect.alters_by_rebuild() || dialect.modifies_whole_column() =>
             {
-                // VARCHAR(n) and TEXT are one affinity there, and n is never enforced (#1220).
+                // VARCHAR(n) and TEXT are one affinity there, and n is never enforced.
                 // Nor has it column comments.
                 if dialect.alters_by_rebuild()
                     && matches!(
@@ -1862,10 +1861,10 @@ fn render_changes_split_inner(
                     .table(table)
                     .and_then(|t| t.field(column))
                     .filter(|f| f.ty == *to);
-                // In `schema`, not whatever `search_path` finds (#2308).
+                // In `schema`, not whatever `search_path` finds.
                 let target = at.quoted(dialect, table);
                 // The old DEFAULT may not cast to the new type, so it goes
-                // first and the new one comes back after (#2242). A serial
+                // first and the new one comes back after. A serial
                 // or generated column keeps its own.
                 let default = field.filter(|f| !f.auto && f.generated_as.is_none());
                 if default.is_some() {
@@ -1873,8 +1872,8 @@ fn render_changes_split_inner(
                         r#"ALTER TABLE {target} ALTER COLUMN "{column}" DROP DEFAULT"#,
                     ));
                 }
-                // A string takes the field's whole type, so CITEXT (#2238) or
-                // VARCHAR(n) (#2239). No `USING`: the assignment cast refuses
+                // A string takes the field's whole type, so CITEXT or
+                // VARCHAR(n). No `USING`: the assignment cast refuses
                 // what `::VARCHAR(n)` would truncate.
                 let string = field.filter(|_| to == "string");
                 out.immediate.push(match string {
@@ -1906,7 +1905,7 @@ fn render_changes_split_inner(
                         ));
                     }
                 }
-                // A serial's sequence keeps its old type, so i32 → i64 still stops at 2^31 (#2245).
+                // A serial's sequence keeps its old type, so i32 → i64 still stops at 2^31.
                 if field.is_some_and(|f| f.auto) && super::snapshot::is_integer_ty(to) {
                     // A tagged body, so a `$$` in a name cannot end it.
                     const TAG: &str = "$rustango_seq$";
@@ -1929,7 +1928,7 @@ fn render_changes_split_inner(
                 nullable,
             } => {
                 // Option<T> → T with a default: fill the NULLs first, or
-                // SET NOT NULL fails on them (#1881).
+                // SET NOT NULL fails on them.
                 let field = current.table(table).and_then(|t| t.field(column));
                 if let Some(f) = field.filter(|f| !*nullable && f.default.is_some()) {
                     out.immediate.push(fill_nulls_sql(table, f, dialect, at));
@@ -1953,8 +1952,8 @@ fn render_changes_split_inner(
                 let target = at.quoted(dialect, table);
                 match to {
                     Some(expr) => {
-                        // Empty-string default → the literal `''`, not nothing
-                        // (#1161), so we don't emit `SET DEFAULT ` (invalid).
+                        // Empty-string default → the literal `''`, not nothing,
+                        // so we don't emit `SET DEFAULT ` (invalid).
                         let rendered: &str = if expr.is_empty() { "''" } else { expr };
                         out.immediate.push(format!(
                             r#"ALTER TABLE {target} ALTER COLUMN "{column}" SET DEFAULT {rendered}"#,
@@ -1981,7 +1980,7 @@ fn render_changes_split_inner(
                     None => "TEXT".into(),
                 };
                 // No `USING`: a `::VARCHAR(n)` cast truncates, and without
-                // it PG refuses to shrink over longer values (#1878).
+                // it PG refuses to shrink over longer values.
                 let target = at.quoted(dialect, table);
                 out.immediate.push(format!(
                     r#"ALTER TABLE {target} ALTER COLUMN "{column}" TYPE {pg_to}"#,
@@ -2003,7 +2002,7 @@ fn render_changes_split_inner(
                 column,
                 unique,
             } => {
-                // The runner drops the name it finds in the catalog (#2133).
+                // The runner drops the name it finds in the catalog.
                 if *unique {
                     let name = unique_names.get(table, column)?;
                     out.immediate.push(dialect.add_unique_constraint_sql(
@@ -2025,13 +2024,13 @@ fn render_changes_split_inner(
             // dialect's quoting, which they did not have: the literal
             // `"` here is a string delimiter on MySQL, so
             // `ALTER TABLE "post" RENAME TO "article"` is `ERROR 1064`,
-            // the same failure as #1461 in the `DropCheckConstraint`
-            // arm of this same match (#559).
+            // the same failure can hit the `DropCheckConstraint`
+            // arm of this same match.
             //
             // Named rather than counted, because the count has now been
-            // wrong twice: it said "two arms further down" (#1507), and
+            // wrong twice: it said "two arms further down", and
             // the correction said "three arms sit between them" when it
-            // is four (#1606 review). A position that moves whenever an
+            // is four. A position that moves whenever an
             // arm is added does not belong in a comment.
             SchemaChange::RenameTable { old_name, new_name } => {
                 // MySQL moves a table renamed to a bare name into the
@@ -2089,7 +2088,7 @@ fn render_changes_split_inner(
                 // don't support the method silently fall through to
                 // their default (btree); see `IndexMethod` docs.
                 let using = dialect.index_method_clause(method);
-                // Partial-index `WHERE <expr>` — issue #265 / T1.3.
+                // Partial-index `WHERE <expr>`.
                 // PG / SQLite ship native partial indexes; MySQL has
                 // no equivalent (the writer drops the clause + emits
                 // a warning so the rest of the migration still
@@ -2157,7 +2156,7 @@ fn render_changes_split_inner(
                         return Err(format!(
                             "DropIndex for `{name}` carries no table, and MySQL needs one \
                              (`DROP INDEX <name> ON <table>`). This migration file was \
-                             written before #1588 added the field. Add \
+                             written before the field was added. Add \
                              `\"table\": \"<owning table>\"` beside `\"name\"` in the \
                              DropIndex op, or regenerate the migration. PostgreSQL and \
                              SQLite apply the file unchanged."
@@ -2175,7 +2174,7 @@ fn render_changes_split_inner(
                     at.name_in(table, name).quoted(dialect)
                 ));
             }
-            // SQLite takes CHECKs and composite FKs only in `CREATE TABLE` (#2127).
+            // SQLite takes CHECKs and composite FKs only in `CREATE TABLE`.
             SchemaChange::AddCheckConstraint { table, .. }
             | SchemaChange::DropCheckConstraint { table, .. }
             | SchemaChange::AddCompositeFk { table, .. }
@@ -2207,15 +2206,14 @@ fn render_changes_split_inner(
                 // constraint at all, and how it spells it. `None` is
                 // SQLite saying it has no `ALTER TABLE DROP CONSTRAINT`.
                 //
-                // This arm used to branch on SQLite
-                // itself and then hand-write the statement — which is
-                // how it came to send PostgreSQL syntax to MySQL (#559).
+                // Never branch on the backend and hand-write the statement here:
+                // that sends one dialect's syntax to another.
                 let Some(sql) = dialect.drop_check_constraint_sql(at.table(table), name) else {
                     return Err(format!(
                         "DropCheckConstraint for `{table}.{name}` is not yet supported on \
                          dialect `{}`. That dialect has no `ALTER TABLE DROP CONSTRAINT` \
                          syntax. Workaround: emit a hand-written `Operation::Data` (RunSQL) \
-                         that rebuilds the table without the CHECK. Tracked in #559.",
+                         that rebuilds the table without the CHECK.",
                         dialect.name()
                     ));
                 };
@@ -2234,7 +2232,7 @@ fn render_changes_split_inner(
                     // applies cleanly; the user's app is responsible
                     // for porting the constraint to an
                     // application-level check (transaction-scoped
-                    // SELECT + UPDATE) on these backends. Issue #32.
+                    // SELECT + UPDATE) on these backends.
                     tracing::warn!(
                         target: "rustango::migrate::diff", constraint = %name,
                         table = %table,
@@ -2354,7 +2352,7 @@ fn render_changes_split_inner(
                         "DropCompositeFk for `{table}.{name}` is not yet supported on \
                          dialect `{}`. That dialect has no `ALTER TABLE DROP CONSTRAINT` \
                          syntax. Workaround: emit a hand-written `Operation::Data` (RunSQL) \
-                         that rebuilds the table without the FK. Tracked in #559.",
+                         that rebuilds the table without the FK.",
                         dialect.name()
                     ));
                 };
@@ -2446,7 +2444,7 @@ pub(super) fn create_table_sql_as(
             dialect.quote_ident(&f.column),
             sql_type_with_dialect(f, dialect)
         );
-        // Generated columns (#559) — `GENERATED ALWAYS AS (<expr>) STORED`.
+        // Generated columns — `GENERATED ALWAYS AS (<expr>) STORED`.
         // Skips DEFAULT / PRIMARY KEY / UNIQUE / CHECK (Postgres rejects
         // all of these on generated columns). NOT NULL stays permitted.
         // Mirrors the live-registry behavior in
@@ -2492,7 +2490,7 @@ pub(super) fn create_table_sql_as(
             }
             sql.push(')');
         }
-        // db_comment (#559) — MySQL inlines `COMMENT '...'` on the column
+        // db_comment — MySQL inlines `COMMENT '...'` on the column
         // line. PG gets a separate `COMMENT ON COLUMN` statement post-
         // CREATE; SQLite has no native column comments.
         if let Some(comment) = &f.db_comment {
@@ -2509,7 +2507,7 @@ pub(super) fn create_table_sql_as(
             }
         }
     }
-    // Named, table-level: `AlterColumnUnique` drops it by this name (#1880).
+    // Named, table-level: `AlterColumnUnique` drops it by this name.
     for f in &t.fields {
         if f.unique && !f.primary_key && f.generated_as.is_none() {
             sql.push_str(", ");
@@ -2896,7 +2894,7 @@ fn inline_references(rel: &RelationSnapshot, dialect: &dyn crate::sql::Dialect) 
         dialect.quote_ident(&rel.to),
         dialect.quote_ident(&rel.on),
     );
-    // #1549 — the declared action, or the constraint lands as
+    // The declared action, or the constraint lands as
     // NO ACTION and a declared cascade becomes a refusal.
     if let Some(action) = &rel.on_delete {
         let _ = write!(s, " ON DELETE {action}");
@@ -2920,15 +2918,15 @@ fn field_fk_sql(
         at.fk(dialect, &rel.to),
         dialect.quote_ident(&rel.on),
     );
-    // #1549 — this is the path system migrations take, and
-    // it was silently dropping the declared action.
+    // This is the path system migrations take, so it must keep the
+    // declared action.
     if let Some(action) = &rel.on_delete {
         // Accepted and then not enforced: refuse it rather than migrate a lie.
         let set_default = crate::core::OnDeleteAction::SetDefault.as_sql();
         if action.eq_ignore_ascii_case(set_default) && !dialect.supports_on_delete_set_default() {
             return Err(format!(
                 "`{table}.{column}`: on_delete = \"set_default\" is not enforced on {} \
-                 (the parent delete is refused); use another action (#1573)",
+                 (the parent delete is refused); use another action",
                 dialect.name()
             ));
         }
@@ -2941,12 +2939,12 @@ fn field_fk_sql(
 ///
 /// An empty-string default (`#[rustango(default = "")]`) means the literal
 /// empty string — render it as `''` rather than a blank, or we emit
-/// `DEFAULT  NOT NULL` which the driver rejects (#1161). The `''` literal is
+/// `DEFAULT  NOT NULL` which the driver rejects. The `''` literal is
 /// then routed through [`Dialect::translate_default_expr`] like any other
 /// expression so a MySQL LOB column (TEXT/JSON/BLOB) gets the parenthesized
 /// expression form `DEFAULT ('')` it requires — MySQL rejects a *literal*
 /// default on those types (error 1101), only the 8.0.13+ expression form is
-/// legal. PG/SQLite leave `''` untouched (#1174).
+/// legal. PG/SQLite leave `''` untouched.
 pub(crate) fn render_column_default(
     expr: &str,
     ty: &str,
@@ -2998,9 +2996,9 @@ fn add_column_sql(
         }
         sql.push(')');
     }
-    // MySQL's comment; PG's comes after, as `COMMENT ON COLUMN` (#2270).
+    // MySQL's comment; PG's comes after, as `COMMENT ON COLUMN`.
     sql.push_str(&inline_comment(f, dialect));
-    // SQLite cannot `ADD CONSTRAINT`; its FK rides on the column (#1877).
+    // SQLite cannot `ADD CONSTRAINT`; its FK rides on the column.
     if let Some(rel) = inline_fk_on_add_column(f, dialect) {
         sql.push_str(&inline_references(rel, dialect));
     }
@@ -3168,12 +3166,12 @@ fn inline_fk_on_add_column<'a>(
 
 #[cfg(test)]
 fn sql_type(f: &FieldSnapshot) -> String {
-    // v0.38 — PG-default kept for tests. Tri-dialect emitters go
+    // PG-default kept for tests. Tri-dialect emitters go
     // through `sql_type_with_dialect`.
     sql_type_with_dialect(f, &crate::sql::Postgres)
 }
 
-/// v0.38 — dialect-aware sql_type. Routes integer-`Auto<T>` PKs
+/// Dialect-aware sql_type. Routes integer-`Auto<T>` PKs
 /// through `dialect.serial_type()` and every other field through
 /// `dialect.column_type()`. SQLite's `Auto<i64>` PK becomes
 /// `INTEGER PRIMARY KEY AUTOINCREMENT`; MySQL's becomes `BIGINT NOT NULL
@@ -3184,7 +3182,7 @@ pub(crate) fn sql_type_with_dialect(
 ) -> String {
     use crate::core::FieldType;
     let ty = super::snapshot::field_type_from_name(&f.ty);
-    // v0.13.2: `auto = true` historically meant "PK SERIAL/BIGSERIAL"
+    // `auto = true` historically meant "PK SERIAL/BIGSERIAL"
     // for integer types; field-mixin auto (auto_now_add etc.) on
     // non-integer types falls through to the regular column_type
     // mapping. Dialect-specific token is picked by `dialect.serial_type()`.
@@ -3192,14 +3190,14 @@ pub(crate) fn sql_type_with_dialect(
         if f.auto {
             return dialect.serial_type(t).to_owned();
         }
-        // As `ddl::sql_type`: a DB default the PK type would ignore (#2137).
+        // As `ddl::sql_type`: a DB default the PK type would ignore.
         if f.primary_key && f.default.is_some() {
             if let Some(pk_ty) = dialect.defaulted_integer_pk_type() {
                 return pk_ty.to_owned();
             }
         }
     }
-    // #344 — case-insensitive String columns route through
+    // Case-insensitive String columns route through
     // `dialect.ci_text_type` (PG → CITEXT, SQLite → TEXT COLLATE
     // NOCASE, MySQL → LONGTEXT with an `_as_ci` collation).
     if is_ci_text(f) {
@@ -3223,7 +3221,7 @@ fn column_type_by_name(
     match super::snapshot::field_type_from_name(name) {
         Some(t) => dialect.column_type(t, max_length),
         // Unknown type string — fall through to upper-case (preserves
-        // pre-v0.38 behavior for any field type rustango doesn't model).
+        // behavior for any field type rustango doesn't model).
         None => name.to_uppercase(),
     }
 }
@@ -3456,7 +3454,7 @@ mod sql_type_tests {
 
     #[test]
     fn auto_non_integer_falls_through_to_real_type() {
-        // v0.13.2 — B1 from the rustail postmortem. Auto on
+        // B1 from the rustail postmortem. Auto on
         // non-integer types (auto_now_add / auto_now / auto_uuid)
         // must emit the real Postgres column type, not an
         // upper-cased version of the rustango-internal name. A
@@ -3475,7 +3473,7 @@ mod sql_type_tests {
         assert_eq!(sql_type(&fs("datetime", false)), "TIMESTAMPTZ");
     }
 
-    /// #2137: an `INTEGER` PK is SQLite's rowid, which skips the default.
+    /// An `INTEGER` PK is SQLite's rowid, which skips the default.
     #[cfg(feature = "sqlite")]
     #[test]
     fn sqlite_defaulted_integer_pk_is_not_the_rowid() {
@@ -3487,7 +3485,7 @@ mod sql_type_tests {
         assert_eq!(sql_type_with_dialect(&f, &crate::sql::Sqlite), "INTEGER");
     }
 
-    // #559 — DROP arms must be dialect-aware. `CASCADE` is Postgres-only
+    // DROP arms must be dialect-aware. `CASCADE` is Postgres-only
     // (MySQL's parser rejects it, SQLite has no equivalent) and identifier
     // quoting differs (PG/SQLite double-quote, MySQL backtick).
     #[test]
@@ -3517,7 +3515,7 @@ mod sql_type_tests {
 
         // Bound inside the gate: nothing else reads it, so at
         // `--no-default-features --features sqlite` it is an unused
-        // binding rather than a fixture (#1370).
+        // binding rather than a fixture.
         #[cfg(feature = "mysql")]
         {
             let drop_col = [SchemaChange::DropColumn {
@@ -3631,7 +3629,7 @@ mod sql_type_tests {
     }
 
     /// SQLite changes an FK action by rebuilding; PG and MySQL re-add the FK
-    /// after the runner drops the live one (#1557).
+    /// after the runner drops the live one.
     #[test]
     fn alter_fk_on_delete_renders_per_dialect() {
         use crate::migrate::{RelationSnapshot, SchemaChange};
@@ -3694,7 +3692,7 @@ mod sql_type_tests {
         }
     }
 
-    /// InnoDB ignores `SET DEFAULT`, so MySQL refuses to render it (#1573).
+    /// InnoDB ignores `SET DEFAULT`, so MySQL refuses to render it.
     #[test]
     fn set_default_is_refused_where_not_enforced() {
         use crate::migrate::{RelationSnapshot, SchemaChange};
@@ -3731,7 +3729,7 @@ mod sql_type_tests {
         }
     }
 
-    // -------- AlterColumn* per dialect (#1676) --------
+    // -------- AlterColumn* per dialect --------
 
     fn empty_snap() -> SchemaSnapshot {
         SchemaSnapshot::default()
@@ -3898,7 +3896,7 @@ mod sql_type_tests {
         }
     }
 
-    /// The `citext` prelude comes once, before the first CITEXT column (#2240).
+    /// The `citext` prelude comes once, before the first CITEXT column.
     #[test]
     fn citext_extension_precedes_the_first_citext_column() {
         let render = |changes: &[SchemaChange], dialect: &dyn crate::sql::Dialect| {
@@ -3959,10 +3957,9 @@ mod sql_type_tests {
     #[cfg(feature = "sqlite")]
     #[test]
     fn alter_column_max_length_is_a_no_op_on_sqlite() {
-        // #1220. This used to be `..._errors_on_sqlite`, asserting a
-        // rejection. SQLite gives `VARCHAR(n)` and `TEXT` the same
+        // SQLite gives `VARCHAR(n)` and `TEXT` the same
         // affinity and never enforces the length, so there is no DDL
-        // to emit and nothing to fail — refusing it failed a
+        // to emit and nothing to fail — refusing it would fail a
         // migration over a change that does nothing.
         let snap = empty_snap();
         let changes = vec![SchemaChange::AlterColumnMaxLength {
@@ -3981,7 +3978,7 @@ mod sql_type_tests {
         );
     }
 
-    // -------- CreateM2MTable (#559 tri-dialect) --------
+    // -------- CreateM2MTable (tri-dialect) --------
 
     fn make_create_m2m() -> Vec<SchemaChange> {
         vec![SchemaChange::CreateM2MTable {
@@ -4350,7 +4347,7 @@ mod sql_type_tests {
         }
     }
 
-    // -------- DropIndex / AddCheckConstraint / DropCheckConstraint (#559) --------
+    // -------- DropIndex / AddCheckConstraint / DropCheckConstraint --------
 
     #[test]
     fn drop_index_postgres_uses_ansi_quoting_with_if_exists() {
@@ -4387,12 +4384,9 @@ mod sql_type_tests {
     /// MySQL renders `DROP INDEX <name> ON <table>` — the form it
     /// actually accepts.
     ///
-    /// This test replaces one that asserted the opposite. The old
-    /// `drop_index_mysql_rejects_until_variant_carries_table` pinned
-    /// the refusal as correct behaviour, so the bug in #1588 had a
-    /// green test defending it: `makemigrations` generated `DropIndex`
-    /// for every index of a dropped model, and the result was
-    /// un-appliable on MySQL straight out of the generator.
+    /// `DropIndex` must carry its table: MySQL needs it, and
+    /// `makemigrations` generates `DropIndex` for every index of a
+    /// dropped model.
     /// InnoDB builds `USING HASH` as a btree, so MySQL refuses it; PG builds it.
     #[cfg(feature = "mysql")]
     #[test]
@@ -4435,7 +4429,7 @@ mod sql_type_tests {
         );
     }
 
-    /// A migration file written before #1588 carries no `table`, and
+    /// A migration file may carry no `table`, and
     /// `#[serde(default)]` gives it an empty one. On MySQL that cannot
     /// be rendered, and the error has to name the file's problem rather
     /// than emit `ON ``` and let the server complain.
@@ -4510,7 +4504,7 @@ mod sql_type_tests {
         );
     }
 
-    /// Offline renders drop a UNIQUE by its usual name; the runner's by the catalog's (#2133).
+    /// Offline renders drop a UNIQUE by its usual name; the runner's by the catalog's.
     #[test]
     fn unique_drop_is_rendered_offline_only() {
         let drop = vec![SchemaChange::AlterColumnUnique {
@@ -4573,9 +4567,8 @@ mod sql_type_tests {
     /// MySQL spells a check drop `DROP CHECK` (MariaDB `DROP CONSTRAINT`),
     /// with no `IF EXISTS`.
     ///
-    /// This test previously asserted
-    /// `` ALTER TABLE `t` DROP CONSTRAINT IF EXISTS `ck_x` ``, which
-    /// MySQL 8.0.46 rejects outright:
+    /// `` ALTER TABLE `t` DROP CONSTRAINT IF EXISTS `ck_x` `` is rejected
+    /// by MySQL 8.0.46:
     ///
     /// ```text
     /// ERROR 1064 (42000): ... right syntax to use near 'IF EXISTS `ck_x`'
@@ -4585,7 +4578,7 @@ mod sql_type_tests {
     /// the statement around the quoting was simply never run against a
     /// server. That is the whole hazard of an emission test: it proves
     /// the writer emitted what its author intended, never that the
-    /// server accepts it (#1461).
+    /// server accepts it.
     #[cfg(feature = "mysql")]
     #[test]
     fn drop_check_constraint_mysql_uses_drop_check() {
@@ -4621,7 +4614,7 @@ mod sql_type_tests {
         );
     }
 
-    // -------- Add/DropCompositeFk (#559) --------
+    // -------- Add/DropCompositeFk --------
 
     fn make_add_composite_fk() -> Vec<SchemaChange> {
         vec![SchemaChange::AddCompositeFk {
@@ -4727,7 +4720,7 @@ mod sql_type_tests {
         }
     }
 
-    /// #1645 — the m2m and composite arms qualify their targets too.
+    /// The m2m and composite arms qualify their targets too.
     #[test]
     fn in_schema_render_qualifies_every_fk_target() {
         let snap = empty_snap();
@@ -4745,7 +4738,7 @@ mod sql_type_tests {
         assert!(out.deferred_fks[2].contains(r#"REFERENCES "t1"."parent" ("a_id", "b_id")"#));
     }
 
-    /// #2308 — the widened PK's sequence is looked up in the schema.
+    /// The widened PK's sequence is looked up in the schema.
     #[test]
     fn in_schema_render_qualifies_the_sequence_widen() {
         let snap: SchemaSnapshot = serde_json::from_value(serde_json::json!({ "tables": [{
@@ -4782,7 +4775,7 @@ mod sql_type_tests {
         );
     }
 
-    /// #1645 — the plain per-field FK arm qualifies its target.
+    /// The plain per-field FK arm qualifies its target.
     #[test]
     fn in_schema_render_qualifies_a_field_fk() {
         let table: TableSnapshot = serde_json::from_value(serde_json::json!({
@@ -4846,7 +4839,7 @@ mod sql_type_tests {
     /// asserted the Postgres shape, which is error 1064 on MySQL. The
     /// correct branch already existed one module away, in
     /// `ddl::drop_constraints_sql_with_dialect`, and `diff.rs` did not
-    /// use it (#1461).
+    /// use it.
     #[cfg(feature = "mysql")]
     #[test]
     fn drop_composite_fk_mysql_uses_drop_foreign_key() {

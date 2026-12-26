@@ -74,16 +74,16 @@ mod scenarios {
     /// Per-branch ORDER BY + LIMIT — each component queryset is
     /// sliced before the union. Both the head queryset and
     /// the argument branches carry their OWN parenthesized
-    /// branch-scoped ORDER BY/LIMIT (#1032 + #1034):
-    /// - #1032: each derived-table wrapper carries an alias
+    /// branch-scoped ORDER BY/LIMIT:
+    /// - Each derived-table wrapper carries an alias
     ///   (`__rustango_bN`) so MySQL accepts it (error 1248 otherwise).
-    /// - #1034: clauses set BEFORE the first set-op call scope to the
+    /// - Clauses set BEFORE the first set-op call scope to the
     ///   FIRST queryset; clauses set AFTER apply to the combined
     ///   result (see `check_outer_order_limit_on_combined`).
     pub async fn check_per_branch_order_and_limit(pool: &Pool) {
         // Other-branch clauses are branch-scoped: all of 'a' + top-1
         // of 'b' by rank desc. Works on every backend now that the
-        // wrapper carries an alias (#1032).
+        // wrapper carries an alias.
         let rows: Vec<Item> = Item::objects()
             .filter("grp", "a")
             .union_all(
@@ -97,7 +97,7 @@ mod scenarios {
             .expect("other-branch order/limit fetch");
         assert_eq!(sorted_names(rows), vec!["a1", "a2", "a3", "b2"]);
 
-        // First-queryset clauses are now ALSO branch-scoped (#1034):
+        // First-queryset clauses are now ALSO branch-scoped:
         // top-2 of 'a' by rank asc (a1, a2) PLUS all of 'b' (b1, b2) —
         // NOT "top-2 of the combined set".
         let rows: Vec<Item> = Item::objects()
@@ -267,7 +267,7 @@ mod pg_live {
         // Absent means "not configured for PG" and skips. Set-but-
         // unreachable is a broken database and must fail: `.ok()?` made
         // the two the same outcome, so this suite reported green
-        // against a port nothing was listening on (#1434).
+        // against a port nothing was listening on.
         let url = std::env::var("DATABASE_URL").ok()?;
         let pg = rustango::sql::PgPool::connect(&url)
             .await
@@ -379,7 +379,7 @@ mod mysql_live {
     async fn fresh_pool() -> Option<Pool> {
         // Absent means "not configured for MySQL" and skips.
         // Set-but-unreachable is a broken database and must fail —
-        // same reasoning as the PG arm above (#1434).
+        // same reasoning as the PG arm above.
         let url = std::env::var("MYSQL_TEST_URL").ok()?;
         let my = rustango::sql::MySqlPool::connect(&url)
             .await

@@ -48,7 +48,7 @@ pub(crate) async fn handle_message(
         Err(_) => return json_error(Value::Null, JsonRpcError::parse_error()),
     };
     let recovered_id = value.get("id").cloned().unwrap_or(Value::Null);
-    // MCP ids are never null; serde would read one as a notification (#1963).
+    // MCP ids are never null; serde would read one as a notification.
     let null_id = value.get("id").is_some_and(Value::is_null);
     let request: JsonRpcRequest = match serde_json::from_value(value) {
         Ok(r) => r,
@@ -425,7 +425,7 @@ enum Got {
     Lists(&'static [&'static str]),
 }
 
-/// A JWT stream's token: it ends at `exp` or when its JTI is revoked (#2303).
+/// A JWT stream's token: it ends at `exp` or when its JTI is revoked.
 struct JwtBound {
     jwt: std::sync::Arc<JwtLifecycle>,
     exp: i64,
@@ -433,7 +433,7 @@ struct JwtBound {
 
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 /// The stream re-checks the agent row every 4 keep-alives (once a minute):
-/// one indexed lookup per open stream, and a revoke ends it within 60s (#2237).
+/// one indexed lookup per open stream, and a revoke ends it within 60s.
 const RECHECK_EVERY_KEEP_ALIVES: u32 = 4;
 /// Failed re-checks in a row that end a stream: a blip is retried, a gone
 /// tenant (its pool errors forever) is not.
@@ -808,7 +808,7 @@ mod tests {
         })
     }
 
-    /// #2237 — the stream ends at the JWT's `exp`.
+    /// The stream ends at the JWT's `exp`.
     #[tokio::test]
     async fn the_stream_ends_when_the_jwt_expires() {
         let (pool, agent, token, _) = world(jwt().with_access_ttl(2), false).await;
@@ -818,14 +818,14 @@ mod tests {
         assert!(ended.is_ok(), "the stream outlived its token");
     }
 
-    /// #2237 — a rotated (revoked) agent's stream ends at the next re-check.
+    /// A rotated (revoked) agent's stream ends at the next re-check.
     #[tokio::test]
     async fn the_stream_ends_when_the_agent_is_revoked() {
         let (pool, agent, token, _) = world(jwt(), false).await;
         assert_ends_on_revoke(pool, agent, token).await;
     }
 
-    /// #2303 — revoking the JWT itself ends its stream at the next re-check.
+    /// Revoking the JWT itself ends its stream at the next re-check.
     #[tokio::test]
     async fn the_stream_ends_when_the_jwt_is_revoked() {
         let (pool, agent, token, bearer) = world(jwt(), false).await;

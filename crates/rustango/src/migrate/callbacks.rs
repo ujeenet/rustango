@@ -19,7 +19,7 @@
 //! `"atomic": false` is **required**; the loader refuses a callback
 //! without it. The callback gets a `Pool`, not the migration's
 //! transaction, so inside one it waits on that transaction's locks —
-//! forever on PostgreSQL (#1626).
+//! forever on PostgreSQL.
 //!
 //! Non-atomic means a failed callback does not roll back the schema op
 //! before it. To keep that rollback, put the schema op in its own

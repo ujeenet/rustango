@@ -124,11 +124,11 @@ pub async fn run(
 /// built. Returns `None` when `args` names a verb that does need one, so the
 /// caller falls through to [`run`].
 ///
-/// Exists because `Cli::dispatch` used to construct a pool for every verb,
+/// `Cli::dispatch` must not construct a pool for every verb,
 /// including `--help`. `Pool::connect_lazy` doesn't connect, but it *does*
 /// validate the URL scheme against the enabled backend features — so a project
-/// built for SQLite with a stale `postgres://` in the environment failed to
-/// print its own help text (#1216):
+/// built for SQLite with a stale `postgres://` in the environment would
+/// fail to print its own help text:
 ///
 /// ```text
 /// $ DATABASE_URL=postgres://… cargo run --features sqlite -- --help
@@ -287,7 +287,7 @@ async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
         }
         "showurls" => showurls_cmd(&args[1..], writer),
         "showmodels" => showmodels_cmd(&args[1..], writer),
-        // #253 slice B — bootstrap an AdminUser row for projects
+        // Bootstrap an AdminUser row for projects
         // using `admin::Builder::with_session_auth`. Only compiled
         // when the `admin` feature is on; without it, fall through
         // to the unknown-subcommand error.
@@ -342,7 +342,7 @@ async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
         "flush" => {
             crate::migrate::boxed(|| flush_cmd(pool, &args[1..], FlushScope::All, writer)).await
         }
-        // #822 — bulk pruning of stale rows from `Prunable` models.
+        // Bulk pruning of stale rows from `Prunable` models.
         "prune" => crate::migrate::boxed(|| prune_cmd(pool, &args[1..], writer)).await,
         "audit-cleanup" => {
             crate::migrate::boxed(|| audit_cleanup_cmd(pool, &args[1..], writer)).await
@@ -387,7 +387,7 @@ async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
         "reseal-jobs" => {
             crate::migrate::boxed(|| jobs::reseal_jobs_cmd(pool, &args[1..], writer)).await
         }
-        // v0.38 — `inspectdb` is tri-dialect: PG + MySQL via
+        // `inspectdb` is tri-dialect: PG + MySQL via
         // `information_schema`, SQLite via `PRAGMA table_info` +
         // `sqlite_master`. Dispatch happens inside `inspectdb_cmd`.
         "inspectdb" => {

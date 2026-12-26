@@ -41,7 +41,7 @@ pub async fn migrate_in_run<DB: TenantDb>(
 
     // The observer is synchronous and runs inside the migrate lock, so
     // it hands events off rather than writing them.
-    // One log for the run, so each failure is logged once (#2212).
+    // One log for the run, so each failure is logged once.
     let log = std::sync::Arc::new(store::RunLog::new(run_id));
     let (tx, mut rx) =
         tokio::sync::mpsc::unbounded_channel::<(&'static str, &'static str, store::RunText)>();
@@ -90,7 +90,7 @@ pub async fn migrate_in_run<DB: TenantDb>(
     } else {
         RunState::Failed
     };
-    // Operator-safe, like the event rows (#2209).
+    // Operator-safe, like the event rows.
     let error = result
         .as_ref()
         .err()

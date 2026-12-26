@@ -11,7 +11,7 @@
 //! - `Case`/`When` on the right-hand side of an UPDATE SET
 //! - an update that affects 0 rows: both the save family and the
 //!   QuerySet update path return the affected-row count, so a miss is
-//!   `Ok(0)` rather than an error (#1029)
+//!   `Ok(0)` rather than an error
 //! - `get_or_create()` / `update_or_create()`
 
 #[cfg(any(feature = "postgres", feature = "sqlite", feature = "mysql"))]
@@ -170,7 +170,7 @@ mod scenarios {
         assert_eq!(fetch_sku(pool, "c-some").await.status, "in");
     }
 
-    /// An update that affects 0 rows is not an error (#1029): the
+    /// An update that affects 0 rows is not an error: the
     /// whole save family returns `Result<u64, _>`, so a 0-row UPDATE
     /// surfaces as `Ok(0)` and an INSERT as `Ok(1)`, and userland can
     /// write `if n == 0 {…}`.
@@ -308,7 +308,7 @@ mod pg_live {
         // Absent means "not configured for PG" and skips. Set-but-
         // unreachable is a broken database and must fail: `.ok()?` made
         // the two the same outcome, so this suite reported green
-        // against a port nothing was listening on (#1434).
+        // against a port nothing was listening on.
         let url = std::env::var("DATABASE_URL").ok()?;
         let pg = rustango::sql::PgPool::connect(&url)
             .await
@@ -430,7 +430,7 @@ mod mysql_live {
     async fn fresh_pool() -> Option<Pool> {
         // Absent means "not configured for MySQL" and skips.
         // Set-but-unreachable is a broken database and must fail —
-        // same reasoning as the PG arm above (#1434).
+        // same reasoning as the PG arm above.
         let url = std::env::var("MYSQL_TEST_URL").ok()?;
         let my = rustango::sql::MySqlPool::connect(&url)
             .await

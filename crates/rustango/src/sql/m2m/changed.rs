@@ -32,9 +32,9 @@ pub struct M2mChangedContext {
     pub src_col: &'static str,
     /// The column pointing at the target model.
     pub dst_col: &'static str,
-    /// Primary key of the source row that changed, as bound (#1926).
+    /// Primary key of the source row that changed, as bound.
     pub src_pk: crate::core::SqlValue,
-    /// The destination keys involved, as bound (#1950). One id for `Add`
+    /// The destination keys involved, as bound. One id for `Add`
     /// and `Remove`, the new set for `Set`, and empty for `Clear`.
     pub dst_pks: Vec<crate::core::SqlValue>,
     /// The owner's content type id for a generic M2M; `None` otherwise.

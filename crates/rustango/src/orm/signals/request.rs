@@ -389,7 +389,6 @@ where
     }
 }
 
-#[allow(dead_code)]
 fn error_response() -> Response<Body> {
     Response::builder()
         .status(StatusCode::INTERNAL_SERVER_ERROR)

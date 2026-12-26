@@ -1,4 +1,4 @@
-//! Slice 17.1 invariant: `#[derive(Model)]` (and friends) must not
+//! Invariant: `#[derive(Model)]` (and friends) must not
 //! emit backend `#[cfg(feature = ...)]` arms into consumer-crate code,
 //! where they test the *consumer's* features, not rustango's.
 //!

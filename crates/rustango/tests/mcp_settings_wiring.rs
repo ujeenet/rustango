@@ -1,4 +1,4 @@
-//! MCP follow-up #1098 — the `[mcp]` settings knobs are actually wired into
+//! The `[mcp]` settings knobs are actually wired into
 //! `secure_tenant_router_from_settings` (CORS / enable_sse / rate limit /
 //! body cap), not just parsed and ignored.
 #![cfg(all(feature = "sqlite", feature = "mcp", feature = "config"))]
@@ -84,7 +84,7 @@ fn well_known() -> Request<Body> {
         .unwrap()
 }
 
-/// #2299 — `rate_limit_per_minute = 0` means unlimited, not "refuse all".
+/// `rate_limit_per_minute = 0` means unlimited, not "refuse all".
 #[tokio::test]
 async fn rate_limit_zero_is_unlimited() {
     let settings = McpSettings::default().with_rate_limit_per_minute(Some(0));

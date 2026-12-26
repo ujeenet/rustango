@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite tests for the macro-emitted `Model::fresh(&pool)`
-//! shortcut — Eloquent `Model::fresh()` parity. Non-mutating
+//! shortcut. Non-mutating
 //! counterpart of `refresh_from_db_pool`.
 
 use rustango::prelude::*;

@@ -3,7 +3,7 @@
 //! The live suites share one database and most drop or truncate the
 //! framework tables in setup, so in parallel they fight over the
 //! catalog: 758 failures against PostgreSQL, 95 against MySQL, 0 either
-//! way serially (#1624). `docs/testing.md` now tells people to run
+//! way serially. `docs/testing.md` now tells people to run
 //! `--profile live`, which makes that one config line load-bearing.
 //!
 //! Drop it while tidying and the profile silently becomes the default

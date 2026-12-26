@@ -266,7 +266,7 @@ pub fn assert_messages(res: &Response, secret: &[u8], expected: &[(&str, &str)])
         axum::http::HeaderValue::from_str(&format!("{MESSAGES_COOKIE}={raw}"))
             .expect("cookie value is header-safe (just produced it)"),
     );
-    // `drain` hands back no clearing cookie when the signature fails (#1960).
+    // `drain` hands back no clearing cookie when the signature fails.
     let (msgs, clear) = crate::http::messages::drain(secret, &headers);
     assert!(
         clear.is_some(),
@@ -738,7 +738,7 @@ mod tests {
         assert_messages(&res, SECRET, &[("error", "Something broke.")]);
     }
 
-    /// A cookie signed with another secret is not "no messages" (#1960).
+    /// A cookie signed with another secret is not "no messages".
     #[cfg(all(feature = "template_views", feature = "_signing"))]
     #[test]
     #[should_panic(expected = "does not verify")]

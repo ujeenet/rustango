@@ -34,7 +34,7 @@ mod blocks {
         rustango::env::load_dotenv();
         let _telemetry = rustango_telemetry::init()?;
         rustango::manage::Cli::new()
-            .api(rustango_telemetry::trace(my_app::urls::api()))
+            .api(my_app::urls::api())
             .with_health()
             .with_settings_from_env()
             .run()
@@ -126,8 +126,8 @@ fn lines(code: &str) -> Vec<&str> {
 fn every_rust_block_is_code_that_compiles() {
     let sources = [
         read("crates/rustango-telemetry/examples/app/main.rs"),
-        read("crates/rustango-telemetry/examples/wrappers/main.rs"),
-        read("crates/rustango-telemetry/tests/wrappers_doc.rs"),
+        read("crates/rustango-telemetry/examples/tour/main.rs"),
+        read("crates/rustango-telemetry/tests/parts_doc.rs"),
         read("crates/rustango-telemetry/tests/telemetry_doc.rs"),
     ];
     let sources: Vec<Vec<&str>> = sources.iter().map(|s| lines(s)).collect();

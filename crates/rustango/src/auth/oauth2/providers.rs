@@ -99,7 +99,7 @@ pub fn microsoft_for_tenant(
 
 // --------------------------------------------------------------------- github
 // Pure OAuth2 — no /userinfo, uses /user. `/user` carries no verified flag,
-// so the flow also fetches `/user/emails` into `raw["emails"]` (#1842).
+// so the flow also fetches `/user/emails` into `raw["emails"]`.
 
 #[must_use]
 pub fn github(
@@ -316,7 +316,7 @@ fn facebook_mapper(
     Ok(NormalizedUser {
         provider: provider.to_owned(),
         provider_user_id: id,
-        // The Graph API has no verified flag, so never vouch for it (#1842).
+        // The Graph API has no verified flag, so never vouch for it.
         email_verified: false,
         email,
         name,
@@ -408,7 +408,7 @@ mod tests {
         let u = github_mapper("github", raw, &tokens).unwrap();
         assert_eq!(u.provider_user_id, "583231");
         assert_eq!(u.email.as_deref(), Some("octocat@github.com"));
-        // /user alone says nothing about verification (#1842).
+        // /user alone says nothing about verification.
         assert!(!u.email_verified);
         assert_eq!(u.name.as_deref(), Some("The Octocat"));
     }

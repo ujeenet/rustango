@@ -1,4 +1,4 @@
-//! `.distinct()` / `.distinct_on(*fields)` — closes #264 / T1.2.
+//! `.distinct()` / `.distinct_on(*fields)`.
 //!
 //! Pins per-dialect SQL emission for:
 //!   1. `.distinct()` → `SELECT DISTINCT ...` (uniform on PG / MySQL / SQLite).

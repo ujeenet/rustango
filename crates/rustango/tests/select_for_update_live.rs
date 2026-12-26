@@ -1,5 +1,5 @@
 #![cfg(feature = "postgres")]
-//! Live PG test for `select_for_update` runtime semantic (issue #21).
+//! Live PG test for `select_for_update` runtime semantic.
 //! Verifies `SKIP LOCKED` produces the canonical "claim next available
 //! row" pattern: two concurrent transactions each grab a different
 //! row, neither blocks. Skips silently when `DATABASE_URL` is unset.
@@ -174,7 +174,7 @@ async fn select_for_update_against_bare_pool_runs_cleanly() {
         return;
     };
 
-    // Fetcher trait deleted in T1.8 wave 3 — fetch_on is inherent on QuerySet.
+    // `fetch_on` is inherent on QuerySet.
     let rows: Vec<Job> = Job::objects()
         .where_(Job::status.eq("pending"))
         .select_for_update()

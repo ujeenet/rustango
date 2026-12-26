@@ -1,6 +1,6 @@
-//! `DatabaseCache::incr` is one atomic upsert on every dialect (#1871):
+//! `DatabaseCache::incr` is one atomic upsert on every dialect:
 //! parallel increments are never lost, and the TTL is set only on insert.
-//! Also `purge_expired` batching (#1906).
+//! Also `purge_expired` batching.
 
 #![cfg(all(
     feature = "cache",
@@ -154,7 +154,7 @@ async fn incr_covers_the_full_i64_range(pool: &Pool) {
 }
 
 /// `purge_expired` deletes in bounded batches, keeps live rows, and
-/// `ensure_table` adds the `expires` index it scans by (#1906).
+/// `ensure_table` adds the `expires` index it scans by.
 async fn purge_is_batched_and_indexed(pool: &Pool) {
     let table = "rustango_cache_purge";
     let cache = fresh(pool, table).await.purge_every(0);
@@ -265,7 +265,7 @@ async fn long_table_names_get_distinct_indexes(pool: &Pool) {
     }
 }
 
-/// #2300 — `touch` extends a live row only; a missing or expired one stays gone.
+/// `touch` extends a live row only; a missing or expired one stays gone.
 async fn touch_extends_only_live_rows(pool: &Pool) {
     let cache = fresh(pool, "rustango_cache_touch").await;
     assert!(!cache.touch("absent", None).await.unwrap());

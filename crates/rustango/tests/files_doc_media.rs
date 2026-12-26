@@ -25,7 +25,7 @@
 //!
 //! `admin` is in the gate because `media::router` is
 //! `#[cfg(feature = "admin")]`. Without it this file would be a
-//! compile-out rather than a skip, which is #1572's shape.
+//! compile-out rather than a skip, and report `ok` while testing nothing.
 
 use std::sync::Arc;
 

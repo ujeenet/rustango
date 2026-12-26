@@ -4,7 +4,7 @@
 //! locale message catalogs with base-language fallback, `{name}`
 //! placeholders, and CLDR-correct pluralization. Plus `Accept-Language`
 //! negotiation and RTL detection. All **in-process, no DB** — the DB
-//! override layer + admin editor (#532) are a separate concern (see
+//! override layer + admin editor are a separate concern (see
 //! `docs/i18n.md`).
 //!
 //! Run: `cargo test --test cookbook_chapter13_i18n`

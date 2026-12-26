@@ -1,5 +1,5 @@
 //! The generated `docker-compose.yml` must not throw away the developer's
-//! database (#1309).
+//! database.
 //!
 //! Without a named volume, a database container's data lives in its
 //! writable layer. `docker compose down` deletes it and `up -d` returns an
@@ -7,10 +7,8 @@
 //! three named volumes for cargo caches and none for the data anyone would
 //! miss.
 //!
-//! That cost more than the surprise: it produced a false bug report. In
-//! #1307 a reporter concluded migrations were re-running because their
-//! tables kept vanishing; the tables were vanishing because `down` had
-//! removed them.
+//! It also misleads: the vanishing tables look as if migrations are being
+//! re-run, when `down` removed them.
 //!
 //! Asserted per backend, because the mount path differs and SQLite has no
 //! service to mount anything into. A volume declared with nothing mounting

@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for the per-FK `#[rustango(related_name = "...")]`
-//! attribute — follow-up to #816.
+//! attribute.
 //!
 //! Confirms that the field-level override beats both the container-
 //! level `default_related_name` and the default `<child_snake>_set`

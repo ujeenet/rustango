@@ -823,7 +823,7 @@ async fn a_table_without_the_flag_still_serves_logins(pool: &Pool) {
 }
 
 /// A database without the provider table holds no providers, at sign-in and in
-/// `check --deploy` alike, so a tenant falls through to the shared set (#2366).
+/// `check --deploy` alike, so a tenant falls through to the shared set.
 async fn a_missing_provider_table_holds_no_providers(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, "rustango_sso_providers").await;
     let found = resolve_by_slug(pool, "corp", "https://x/cb".into()).await;
@@ -833,7 +833,7 @@ async fn a_missing_provider_table_holds_no_providers(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<SsoProvider>(pool).await;
 }
 
-/// The `check --deploy` scan: linking off, no link rows, existing users (#2359).
+/// The `check --deploy` scan: linking off, no link rows, existing users.
 async fn check_finds_providers_that_refuse_every_user(pool: &Pool) {
     use rustango::sql::FetcherPool as _;
     // Unique per run: the shared user tables keep earlier runs' rows.

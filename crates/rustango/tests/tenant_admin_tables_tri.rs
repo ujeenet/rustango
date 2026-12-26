@@ -1,5 +1,5 @@
 //! After `migrate` + `migrate-tenants`, every model an admin lists has its
-//! table, on every backend and tenant storage mode (#2360).
+//! table, on every backend and tenant storage mode.
 
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "testkit"))]
 
@@ -247,9 +247,9 @@ async fn single_database_admin(backend: Backend) {
     let router = rustango::admin::Builder::new(pool.clone())
         .admin_prefix("/a")
         .build();
-    // Registry-only tables are not created here, so not listed (#2365).
+    // Registry-only tables are not created here, so not listed.
     let listed = assert_listed_tables_exist(&router, "single-database admin").await;
-    // Shared system tables stay listed (#2365).
+    // Shared system tables stay listed.
     for t in [
         "rustango_translations",
         "rustango_audit_log",
@@ -261,7 +261,7 @@ async fn single_database_admin(backend: Backend) {
     let (status, _) = get(&router, "/rustango_orgs").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "rustango_orgs");
     assert_no_passkey_admin(&router).await;
-    // `migrate` creates the passkey store sign-in reads (#2364).
+    // `migrate` creates the passkey store sign-in reads.
     #[cfg(feature = "passkey")]
     rustango::auth::passkey::for_user(&pool, 1)
         .await
@@ -273,7 +273,7 @@ async fn single_database_admin(backend: Backend) {
         .expect("rustango_jobs");
 }
 
-/// Tenancy `migrate` creates the passkey store on the tenant, never the registry (#2364).
+/// Tenancy `migrate` creates the passkey store on the tenant, never the registry.
 #[allow(unused_variables)]
 async fn assert_passkeys_on_tenant_only(tenant: &Pool, registry: &Pool) {
     #[cfg(feature = "passkey")]
@@ -313,7 +313,7 @@ async fn assert_jobs_on_tenant_only(tenant: &Pool, registry: &Pool) {
     }
 }
 
-/// No admin serves passkeys: a row signs in as its `user_id` (#2364).
+/// No admin serves passkeys: a row signs in as its `user_id`.
 async fn assert_no_passkey_admin(router: &axum::Router) {
     let (status, _) = get(router, "/rustango_webauthn_credentials").await;
     assert_eq!(
@@ -598,7 +598,7 @@ async fn schema_mode_tenant_admin() {
     );
 }
 
-/// A passkey enrolled on one schema-mode tenant is not found on another (#2364).
+/// A passkey enrolled on one schema-mode tenant is not found on another.
 #[cfg(all(feature = "postgres", feature = "passkey"))]
 #[tokio::test]
 async fn schema_mode_passkeys_stay_per_tenant() {

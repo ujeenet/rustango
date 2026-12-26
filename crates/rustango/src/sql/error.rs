@@ -244,7 +244,7 @@ pub enum SqlError {
     NestedAggregateWrapper { wrapper: &'static str },
 
     /// A [`crate::core::JoinKind`] was used on a dialect that doesn't
-    /// support it (issue #80). Today: `Right` on SQLite, `Full` on
+    /// support it. Today: `Right` on SQLite, `Full` on
     /// SQLite + MySQL. Caller can either switch dialects, restructure
     /// the query (e.g. swap operands and use `Left` instead of `Right`,
     /// or emulate `Full` via two `Left`/`Right` joins UNION'd), or
@@ -256,7 +256,7 @@ pub enum SqlError {
         dialect: &'static str,
     },
 
-    /// A `JOIN LATERAL (...)` (Eloquent `joinLateral`, issue #828) was
+    /// A `JOIN LATERAL (...)` was
     /// emitted against a dialect without `LATERAL` support. PostgreSQL
     /// and MySQL ≥ 8.0.14 support it; SQLite does not. Rewrite as a
     /// correlated subquery / window function, or use a non-lateral
@@ -376,7 +376,7 @@ pub enum ExecError {
     TempTable(#[from] super::TempTableError),
 
     /// A write that cannot record its audit rows, refused on an audited
-    /// model rather than run unaudited (#1747).
+    /// model rather than run unaudited.
     #[error("`{table}` is audited: {reason}")]
     #[non_exhaustive]
     AuditUnsupported {
@@ -439,7 +439,7 @@ pub enum ExecError {
         column: &'static str,
     },
 
-    /// A write keyed on the primary key of a row never saved (#2467).
+    /// A write keyed on the primary key of a row never saved.
     #[error("{}", super::auto::UnsavedRow { table: *table, column: *column })]
     #[non_exhaustive]
     UnsavedRow {
@@ -532,8 +532,8 @@ pub enum ExecError {
     #[non_exhaustive]
     MissingPrimaryKey { table: &'static str },
 
-    /// A polymorphic relation (generic FK / generic M2M, issues #818 /
-    /// #64) needed the owning model's `content_type_id`, but no
+    /// A polymorphic relation (generic FK / generic M2M)
+    /// needed the owning model's `content_type_id`, but no
     /// `rustango_content_types` row exists for `{table}`. Content types
     /// are normally auto-seeded at migrate time; run the contenttypes
     /// seed (or `migrate`) so the discriminator can be resolved.
@@ -541,7 +541,7 @@ pub enum ExecError {
     #[non_exhaustive]
     ContentTypeNotRegistered { table: &'static str },
 
-    /// An M2M manager was used on a source with no primary key yet (#1926).
+    /// An M2M manager was used on a source with no primary key yet.
     #[error("m2m on `{through}` needs a saved source row; its primary key is unset")]
     #[non_exhaustive]
     M2mUnsavedSource { through: &'static str },
@@ -556,7 +556,7 @@ pub enum ExecError {
         keys: usize,
         max: usize,
     },
-    /// `get_or_create` / `update_or_create` (v0.45) was called with a
+    /// `get_or_create` / `update_or_create` was called with a
     /// filter that matches more than one row, so there is no single
     /// object to return. Tighten the filter or use
     /// [`crate::query::QuerySet::first`] when ambiguity is
@@ -607,7 +607,7 @@ impl From<super::auto::UnsavedRow> for ExecError {
     }
 }
 
-/// The declared constraint a database refused a write on (#2345).
+/// The declared constraint a database refused a write on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
     Unique,
@@ -1149,13 +1149,8 @@ const fn permission_denied_sqlite(code: i32) -> bool {
 // Shared driver-error predicates
 // =====================================================================
 //
-// #561 — recognizing "duplicate index name" on MySQL used to live as
-// 4 byte-identical copies in `audit.rs`, `contenttypes.rs`,
-// `jobs/pg.rs`, and `media/tag.rs` (plus `#[cfg(not(mysql))]`
-// stubs returning `false`). Migration / DDL idempotency code that
-// runs `CREATE INDEX IF NOT EXISTS` against MySQL — which has no
-// such syntax — has to swallow the duplicate error to stay
-// idempotent. Predicate exposed once here; callers route through
+// MySQL has no `CREATE INDEX IF NOT EXISTS`, so idempotent DDL has to
+// swallow the duplicate-name error. Callers use
 // `crate::sql::is_mysql_dup_index_error`.
 
 /// `true` when `e` is MySQL's `ER_DUP_KEYNAME` (1061) — raised by
@@ -1180,12 +1175,10 @@ pub fn is_mysql_dup_index_error(e: &crate::sql::sqlx::Error) -> bool {
 /// The decision, over the error *number*, so a test can reach it
 /// without a driver error.
 ///
-/// Numbers, not `SQLSTATE`s. This predicate used to match SQLSTATE
-/// `42000`, which on MySQL 8 is the catch-all for DDL errors — it also
-/// covers 1064 syntax error, 1071 key-too-long, 1072 unknown key column
-/// and 1170 TEXT-in-index. `run_ddl_idempotent` therefore returned `Ok`
-/// for statements that never ran (#1646). The `|| contains("Duplicate
-/// key name")` arm was English-only on top of that; MySQL localises.
+/// Numbers, not `SQLSTATE`s: `42000` is MySQL 8's catch-all for DDL
+/// errors, including 1064 syntax error, 1071 key-too-long, 1072 unknown
+/// key column and 1170 TEXT-in-index, which must not count as success.
+/// Message text is not matched because MySQL localises it.
 // Its only caller is `cfg(mysql)`, but the tests above it run on every
 // backend, so compile it always rather than gate it.
 #[cfg_attr(not(feature = "mysql"), allow(dead_code))]
@@ -1207,7 +1200,7 @@ pub fn is_mysql_dup_index_error(_e: &crate::sql::sqlx::Error) -> bool {
 }
 
 /// `true` when `e` is `PostgreSQL` losing a race to create an object that
-/// another session created first (#1458).
+/// another session created first.
 ///
 /// `CREATE TABLE IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` are
 /// **not atomic** in `PostgreSQL`. Two sessions can both pass the
@@ -1317,7 +1310,7 @@ mod pg_dup_object_tests {
                  \"pg_type_typname_nsp_index\""
             ),
             "a racing CREATE TABLE can lose on the composite-type row rather than \
-             the relation row; missing it leaves half of #1458 unfixed"
+             the relation row; missing it leaves half of the rows unhandled"
         );
         assert!(decide(
             Some("23505"),
@@ -1410,7 +1403,7 @@ mod mysql_duplicate_tests {
     /// The regression this function exists to stop. Every one of these
     /// reports SQLSTATE `42000`, so the old predicate swallowed them
     /// and `run_ddl_idempotent` reported success for an index that was
-    /// never created (#1646). Measured on MySQL 8.0.46.
+    /// never created. Measured on MySQL 8.0.46.
     #[test]
     fn the_rest_of_sqlstate_42000_still_propagates() {
         assert!(!decide(1064), "syntax error");

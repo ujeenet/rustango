@@ -1,10 +1,10 @@
-//! Regression test for the editable-inline `datetime-local` rendering fix.
+//! The editable-inline `datetime-local` rendering.
 //!
 //! An editable inline row carrying a `DateTime` field must render its
 //! value in the format a `<input type="datetime-local">` accepts —
-//! `YYYY-MM-DDTHH:MM:SS`, no timezone offset. The pre-fix inline path
-//! stringified the raw JSON value, leaving the RFC3339 `+00:00` offset in
-//! place, which browsers reject (the field rendered empty + invalid).
+//! `YYYY-MM-DDTHH:MM:SS`, no timezone offset. Stringifying the raw JSON
+//! value would leave the RFC3339 `+00:00` offset in place, which browsers
+//! reject (the field renders empty and invalid).
 //!
 //! Uses its own throwaway models so it can't perturb the other inline
 //! tests' inventory.

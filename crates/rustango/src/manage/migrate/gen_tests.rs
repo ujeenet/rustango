@@ -14,7 +14,7 @@ fn the_browser_opener_passes_the_url_as_the_target() {
 }
 
 /// The registry-scoped `Translation` must not flip a single-database
-/// build into two-scope `makemigrations` (#2360).
+/// build into two-scope `makemigrations`.
 #[cfg(not(feature = "tenancy"))]
 #[test]
 fn unmanaged_registry_model_is_not_tenancy() {
@@ -26,7 +26,7 @@ fn unmanaged_registry_model_is_not_tenancy() {
     assert!(!has_registry_models());
 }
 
-/// #1216 — the verbs that need no database must be dispatchable without
+/// The verbs that need no database must be dispatchable without
 /// one. `Cli` builds a pool before dispatch otherwise, and `connect_lazy`
 /// validates the URL scheme against the enabled backends, so a SQLite-only
 /// build with a stale `postgres://` in the environment could not print its
@@ -78,7 +78,7 @@ fn generators_need_no_database() {
     }
 }
 
-/// The docs show what `make:serializer` writes; the code lines must match (#1952).
+/// The docs show what `make:serializer` writes; the code lines must match.
 #[test]
 fn serializer_docs_snippet_matches_the_template() {
     let docs = include_str!("../../../../../docs/serializers.md");
@@ -127,8 +127,8 @@ fn pascal_to_snake_cases() {
     assert_eq!(pascal_to_snake("UserNotification"), "user_notification");
 }
 
-/// The regression from #1214: `docs/manage.md` documents
-/// `make:test post_smoke`, and that exact invocation was rejected.
+/// `docs/manage.md` documents
+/// `make:test post_smoke`, so that exact invocation must be accepted.
 #[test]
 fn make_test_accepts_the_documented_snake_case_name() {
     let args = vec!["post_smoke".to_owned()];
@@ -188,7 +188,7 @@ fn parse_name_and_model_basic() {
     let (n, m, c) = parse_name_and_model(&["PostViewSet".into()]).unwrap();
     assert_eq!(n, "PostViewSet");
     assert_eq!(m, None);
-    // Phase 2b of #145 — `--crate` defaults to "rustango" so today's
+    // `--crate` defaults to "rustango" so today's
     // invocations stay bit-identical.
     assert_eq!(c, "rustango");
 }
@@ -204,8 +204,8 @@ fn parse_name_and_model_with_model_flag() {
 
 #[test]
 fn parse_name_and_model_with_crate_flag() {
-    // Phase 2b of #145 — passing `--crate rustango_orm` lets a
-    // bare-ORM consumer (post-#144) emit source compiled against
+    // Passing `--crate rustango_orm` lets a
+    // bare-ORM consumer emit source compiled against
     // the renamed dep. Whitespace trimmed; empty rejected at the
     // `parse_name_and_model_rejects_empty_crate` test below.
     let args: Vec<String> = vec!["PostSerializer".into(), "--crate".into(), "orm".into()];
@@ -245,7 +245,7 @@ fn parse_name_and_model_rejects_lowercase_name() {
     assert!(r.is_err());
 }
 
-/// `pub mod type;` / `pub mod std;` do not build (#1913).
+/// `pub mod type;` / `pub mod std;` do not build.
 #[test]
 fn names_that_make_a_reserved_module_are_refused() {
     for n in ["Type", "Match", "Std", "Core", "Crate", "Self", "Super"] {
@@ -260,7 +260,7 @@ fn names_that_make_a_reserved_module_are_refused() {
     assert!(parse_name_and_model(&["Typed".into()]).is_ok());
 }
 
-/// The model must be in scope or the derive can't name it (#1913).
+/// The model must be in scope or the derive can't name it.
 #[test]
 fn pool_templates_import_their_model() {
     let post = ModelRef::bare("Post");
@@ -272,13 +272,20 @@ fn pool_templates_import_their_model() {
         "rustango",
         "app",
         true,
+        &["id"],
     );
     let ser = serializer_template("PostSerializer", &post, "rustango");
     for body in [&vs, &ser] {
         assert!(body.contains("use crate::models::Post;"), "{body}");
     }
-    let tenant =
-        viewset_template_tenant("PostViewSet", &post, "post_view_set", "/posts", "rustango");
+    let tenant = viewset_template_tenant(
+        "PostViewSet",
+        &post,
+        "post_view_set",
+        "/posts",
+        "rustango",
+        &["id"],
+    );
     assert!(
         tenant.contains(".merge(crate::post_view_set::router())"),
         "{tenant}"
@@ -317,6 +324,7 @@ fn model_ref_finds_an_app_model() {
         "rustango",
         "my_app",
         true,
+        &["id"],
     );
     assert!(vs.contains("use crate::blog::models::Post;"), "{vs}");
     assert!(vs.contains("model        = Post,"), "{vs}");
@@ -341,25 +349,88 @@ fn viewset_route_is_the_model_table() {
         ("my_app::blog::models", "Post", "posts"),
         ("my_app::blog::models", "Comment", "comments"),
     ];
-    assert_eq!(registered_table(&post, "my_app", entries), Some("posts"));
+    assert_eq!(registered_model(&post, "my_app", entries), Some("posts"));
     // A guessed path still finds the one project model of that name.
     let bare = ModelRef::bare("Post");
     assert_eq!(
-        registered_table(&bare, "my_app", [entries[0], entries[2]]),
+        registered_model(&bare, "my_app", [entries[0], entries[2]]),
         Some("posts")
     );
     // Ambiguous or framework-only: no table, the caller guesses.
-    assert_eq!(registered_table(&bare, "my_app", entries), None);
+    assert_eq!(registered_model(&bare, "my_app", entries), None);
     assert_eq!(
-        registered_table(&post, "my_app", entries[..1].iter().copied()),
+        registered_model(&post, "my_app", entries[..1].iter().copied()),
         None
     );
-    let tenant =
-        viewset_template_tenant("PostViewSet", &post, "post_view_set", "/posts", "rustango");
+    let tenant = viewset_template_tenant(
+        "PostViewSet",
+        &post,
+        "post_view_set",
+        "/posts",
+        "rustango",
+        &["id"],
+    );
     assert!(
         tenant.contains(r#".tenant_router("/api/posts")"#),
         "{tenant}"
     );
+}
+
+/// The file lists the model's fields, except its secrets.
+#[cfg(feature = "admin")]
+#[test]
+fn viewset_fields_leave_out_secrets() {
+    use crate::core::Model as _;
+    let (shown, secret) = viewset_fields(crate::admin::AdminUser::SCHEMA);
+    assert!(shown.contains(&"username"), "{shown:?}");
+    assert!(secret.contains(&"password_hash"), "{secret:?}");
+    let render = |fields: &[&str]| {
+        let post = ModelRef::bare("Post");
+        let pool =
+            viewset_template_pool("P", &post, "p", "/posts", "rustango", "app", true, fields);
+        let tenant = viewset_template_tenant("P", &post, "p", "/posts", "rustango", fields);
+        (pool, tenant)
+    };
+    let (pool, tenant) = render(&["id", "title"]);
+    assert!(pool.contains(r#"fields       = "id, title","#), "{pool}");
+    assert!(tenant.contains(r#"SCHEMA, &["id", "title"])"#), "{tenant}");
+}
+
+/// The mount goes before `.with_health()`, once: a second nest of `/api`
+/// is the user's to join.
+#[test]
+fn a_viewset_is_nested_in_main_once() {
+    use crate::migrate::scaffold::add_cli_nest;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    let main = dir.path().join("src/main.rs");
+    assert!(!add_cli_nest(dir.path(), "/api", "x").unwrap());
+    std::fs::write(&main, "    Cli::new()\n        .with_health() // probes\n").unwrap();
+    let call = pool_mount("shop", "post", "Posts", "/posts");
+    assert!(add_cli_nest(dir.path(), "/api", &call).unwrap());
+    assert!(!add_cli_nest(dir.path(), "/api", &call).unwrap());
+    let body = std::fs::read_to_string(&main).unwrap();
+    assert_eq!(
+        body,
+        format!("    Cli::new()\n        {call}\n        .with_health() // probes\n")
+    );
+}
+
+/// A file over a model that is not compiled in is not declared: it would
+/// stop the project compiling. A form is.
+#[test]
+fn only_a_file_that_compiles_is_declared() {
+    let lib = ["src/lib.rs"];
+    let (out, files) = run_make(
+        "make:viewset",
+        &["GhostViewSet", "--model", "Ghost"],
+        &["src"],
+        &lib,
+    );
+    assert_eq!(files[0], "pub mod urls;\n", "{out}");
+    assert!(out.contains("add `pub mod ghost_view_set;`"), "{out}");
+    let (out, files) = run_make("make:form", &["PostForm"], &["src"], &lib);
+    assert_eq!(files[0], "pub mod urls;\npub mod post_form;\n", "{out}");
 }
 
 /// Without `tenancy` codenames refuse to mount, so the pool template
@@ -376,6 +447,7 @@ fn viewset_write_guard_names_what_the_build_has() {
             "rustango",
             "app",
             codenames,
+            &["id"],
         )
     };
     let single = render(false);
@@ -530,7 +602,7 @@ fn compiled_feature_matches_the_build() {
 /// The worker resolves the database URL, so it must load `.env` like main.rs.
 #[test]
 fn worker_loads_dotenv_before_reading_the_url() {
-    let body = worker_template("Mailer", "mailer", "rustango", "my_app");
+    let body = worker_template("Mailer", "mailer", "rustango", "my_app", None);
     let dotenv = body
         .find("rustango::env::load_dotenv()")
         .expect("loads .env");
@@ -543,14 +615,84 @@ fn worker_loads_dotenv_before_reading_the_url() {
 /// `#[rustango::main]` already installs logging; a second setup only warns.
 #[test]
 fn worker_leaves_logging_to_the_main_macro() {
-    let body = worker_template("Mailer", "mailer", "rustango", "my_app");
+    let body = worker_template("Mailer", "mailer", "rustango", "my_app", None);
     assert!(!body.contains("logging::setup"), "{body}");
+}
+
+/// With the add-on, the worker traces too, and only one of them sets up logs.
+#[test]
+fn worker_starts_telemetry_when_the_project_has_it() {
+    let body = worker_template(
+        "Mailer",
+        "mailer",
+        "rustango",
+        "my_app",
+        Some(&telemetry_init("")),
+    );
+    let init = body
+        .find("let _telemetry = rustango_telemetry::init()?;")
+        .unwrap();
+    assert!(
+        body.contains("#[rustango::main(logging = false)]"),
+        "{body}"
+    );
+    assert!(body.find("load_dotenv()").unwrap() < init, "{body}");
+    assert!(init < body.find("Pool::connect").unwrap(), "{body}");
+    let plain = worker_template("Mailer", "mailer", "rustango", "my_app", None);
+    assert!(!plain.contains("telemetry"), "{plain}");
+    assert!(plain.contains("#[rustango::main]\n"), "{plain}");
+}
+
+/// MariaDB has a `mysql://` address, so only `main.rs` knows it.
+#[test]
+fn worker_names_the_database_as_main_does() {
+    let main = "let _telemetry = rustango_telemetry::Setup::new()\n    \
+                .database_system(\"mariadb\")\n    .init()?;";
+    let body = worker_template(
+        "Mailer",
+        "mailer",
+        "rustango",
+        "my_app",
+        Some(&telemetry_init(main)),
+    );
+    assert!(
+        body.contains("Setup::new()\n        .database_system(\"mariadb\")\n        .init()?;"),
+        "{body}"
+    );
+    let comment = telemetry_init("// .database_system(\"mariadb\")");
+    assert_eq!(comment, "rustango_telemetry::init()?");
+}
+
+#[test]
+fn telemetry_is_read_from_the_dependencies_only() {
+    for yes in [
+        "[dependencies]\nrustango-telemetry = \"0.2\"\n",
+        "[dependencies]\nrustango-telemetry={ path = \"../t\" } # optional = true",
+        "[dependencies]\nrustango-telemetry.workspace = true",
+        "[dependencies.rustango-telemetry]\nversion = \"0.2\"",
+        "[dependencies]\nrustango-telemetry = \"0.2\"\n[dev-dependencies]\nrustango-telemetry = \"0.2\"",
+    ] {
+        assert!(has_telemetry(yes), "{yes}");
+    }
+    for no in [
+        "",
+        "[dependencies]\n# rustango-telemetry = \"0.2\"",
+        "[dependencies]\nrustango-telemetry-extra = \"1\"",
+        "[package]\nname = \"rustango-telemetry\"",
+        "[dependencies]\nserde = \"1\"\n\n[dev-dependencies]\nrustango-telemetry = \"0.2\"",
+        "[dev-dependencies.rustango-telemetry]\nversion = \"0.2\"",
+        "[build-dependencies]\nrustango-telemetry = \"0.2\"",
+        "[dependencies]\nrustango-telemetry = { version = \"0.2\", optional = true }",
+        "[dependencies.rustango-telemetry]\nversion = \"0.2\"\noptional = true",
+    ] {
+        assert!(!has_telemetry(no), "{no}");
+    }
 }
 
 /// A new project can say when a job ran without anyone turning it on.
 #[test]
 fn worker_records_its_runs() {
-    let body = worker_template("Mailer", "mailer", "rustango", "my_app");
+    let body = worker_template("Mailer", "mailer", "rustango", "my_app", None);
     assert!(body.contains(".run_history(RunHistory::new())"), "{body}");
 }
 
@@ -653,6 +795,7 @@ fn tenant_viewset_mounts_an_auth_layer() {
         "post_view_set",
         "/posts",
         "rustango",
+        &["id"],
     );
     assert!(
         body.contains(".require_auth(vec![Arc::new(ModelBackend)])"),
@@ -898,7 +1041,7 @@ fn json_to_sql_value_i32_range_check() {
     assert!(r.is_err());
 }
 
-/// Both arms the I64 docs promise, and the fractional time dumpdata writes (#1911).
+/// Both arms the I64 docs promise, and the fractional time dumpdata writes.
 #[test]
 fn json_to_sql_value_reads_what_dumpdata_writes() {
     let f = field("x", crate::core::FieldType::I64);
@@ -1299,7 +1442,7 @@ fn showmodels_app_filter_excludes_other_apps() {
     );
 }
 
-/// Default template (no `--tenant`) keeps the v0.28
+/// Default template (no `--tenant`) keeps the
 /// `#[derive(ViewSet)]` shape — single-tenant projects rely on
 /// the mount-time `pool` argument.
 #[test]
@@ -1312,6 +1455,7 @@ fn viewset_template_pool_emits_derive_macro() {
         "rustango",
         "app",
         true,
+        &["id"],
     );
     assert!(
         body.contains("#[derive(ViewSet)]"),
@@ -1325,15 +1469,15 @@ fn viewset_template_pool_emits_derive_macro() {
         !body.contains("tenant_router"),
         "pool template must NOT reference tenant_router, got: {body}"
     );
-    // Phase 2b of #145 — default crate root preserves the
-    // pre-#145 `use rustango::ViewSet;` line bit-identically.
+    // Default crate root preserves the
+    // `use rustango::ViewSet;` line bit-identically.
     assert!(
         body.contains("use rustango::ViewSet;"),
         "default crate root must emit `use rustango::ViewSet;`, got: {body}"
     );
 }
 
-/// A scaffolded ViewSet is not an anonymous CRUD API (#1857).
+/// A scaffolded ViewSet is not an anonymous CRUD API.
 #[test]
 fn viewset_templates_guard_writes() {
     let live = |body: &str, needle: &str| body.lines().any(|l| l.trim_start().starts_with(needle));
@@ -1343,6 +1487,7 @@ fn viewset_templates_guard_writes() {
         "post_view_set",
         "/posts",
         "rustango",
+        &["id"],
     );
     assert!(
         live(&tenant, ".permissions_for_model::<Post>()"),
@@ -1356,6 +1501,7 @@ fn viewset_templates_guard_writes() {
         "rustango",
         "app",
         true,
+        &["id"],
     );
     assert!(live(&pool, "read_only,"), "{pool}");
     // Both name the write allow-list.
@@ -1368,12 +1514,11 @@ fn viewset_templates_guard_writes() {
 
 #[test]
 fn viewset_template_pool_threads_renamed_crate_root() {
-    // Phase 2b of #145 — passing `"rustango_orm"` produces source
-    // a bare-ORM consumer can compile (post-#144 carve-out).
+    // Passing `"rustango_orm"` produces source
+    // a bare-ORM consumer can compile.
     // The `#[viewset(...)]` attribute name stays literal —
     // proc-macro contract is independent of the consumer's
-    // Cargo.toml dep rename (same pattern #142 / renamed-smoke
-    // proves for `#[rustango(...)]`).
+    // Cargo.toml dep rename (the same pattern holds for `#[rustango(...)]`).
     let body = viewset_template_pool(
         "PostViewSet",
         &ModelRef::bare("Post"),
@@ -1382,6 +1527,7 @@ fn viewset_template_pool_threads_renamed_crate_root() {
         "rustango_orm",
         "app",
         true,
+        &["id"],
     );
     assert!(
         body.contains("use rustango_orm::ViewSet;"),
@@ -1405,6 +1551,7 @@ fn viewset_template_tenant_threads_renamed_crate_root() {
         "post_view_set",
         "/posts",
         "rustango_orm",
+        &["id"],
     );
     assert!(body.contains("use rustango_orm::core::Model as _;"));
     assert!(body.contains("use rustango_orm::api::viewset::ViewSet;"));
@@ -1420,8 +1567,7 @@ fn api_routes_template_pool_threads_renamed_crate_root() {
 
 /// `--tenant` template uses `ViewSet::for_model(...).tenant_router(...)`
 /// and pulls `crate::tenancy::extractors::Tenant`-shape connections instead
-/// of baking a pool at mount time. Required for tenancy projects
-/// (#80).
+/// of baking a pool at mount time. Required for tenancy projects.
 #[test]
 fn viewset_template_tenant_uses_tenant_router() {
     let body = viewset_template_tenant(
@@ -1430,6 +1576,7 @@ fn viewset_template_tenant_uses_tenant_router() {
         "post_view_set",
         "/posts",
         "rustango",
+        &["id"],
     );
     assert!(
         body.contains("ViewSet::for_model"),
@@ -1453,7 +1600,7 @@ fn viewset_template_tenant_uses_tenant_router() {
         body.contains("pub fn router()"),
         "expected `pub fn router()` so api_routes.rs can `.merge(...)`, got: {body}"
     );
-    // v0.30.5 — the scaffolded body must demonstrate the v0.30
+    // The scaffolded body must demonstrate the
     // unified builder chain (filter / search / ordering / page /
     // perms) so users discover the surface without reading the
     // docs. Stale "v1 scope" caveat must NOT appear.
@@ -1653,7 +1800,7 @@ fn resolve_viewset_tenant_mode_decision_table() {
     }
 }
 
-// -------- make:api_routes (#82-partial) --------
+// -------- make:api_routes --------
 
 /// Tenancy template emits the no-arg `pub fn api()` shape and
 /// references `tenant_router` in the placeholder hint.
@@ -1753,7 +1900,7 @@ fn deploy_audit_flags_a_process_local_lockout_only() {
         !out.info.iter().any(|w| w.contains("account lockout")),
         "{out:?}"
     );
-    // NullCache never locks: a warning, not advice (#1809).
+    // NullCache never locks: a warning, not advice.
     let mut out = DeployAuditFindings::default();
     login_store_audit(&Lockout::new(Arc::new(crate::cache::NullCache)), &mut out);
     assert!(
@@ -2324,7 +2471,7 @@ fn the_deploy_env_reads_the_disclosure_switches() {
     assert!(!off.disclose_errors && !off.template_debug);
 }
 
-/// #2425 — the tenant-scheme warning is the tenancy dispatcher's, so a
+/// The tenant-scheme warning is the tenancy dispatcher's, so a
 /// single-database deploy never sees it.
 #[test]
 fn deploy_audit_says_nothing_about_the_tenant_scheme() {
@@ -2338,7 +2485,7 @@ fn deploy_audit_says_nothing_about_the_tenant_scheme() {
     );
 }
 
-/// #1627 — an admin built without session auth is named.
+/// An admin built without session auth is named.
 #[test]
 fn deploy_audit_warns_on_an_ungated_admin() {
     let env = DeployAuditEnv {
@@ -2473,7 +2620,7 @@ fn deploy_audit_non_base64_session_secret_errors() {
     );
 }
 
-/// #1396 — the value that passed this check and broke the runtime.
+/// The value that passed this check and broke the runtime.
 ///
 /// 32 base64 characters is 24 bytes of key. The audit measured the
 /// encoded string (`s.len() >= 32`), reported "length OK", and the
@@ -2517,10 +2664,8 @@ fn deploy_audit_rejects_a_32_char_base64_secret_the_runtime_refuses() {
     );
 }
 
-/// The scaffolder used to write
-/// `RUSTANGO_SESSION_SECRET=change-me-base64-encoded-32-bytes-or-more`
-/// to `.env.example`; it now ships the line commented out, because the
-/// value is not 32 bytes of base64 and was discarded silently (#1359).
+/// `.env.example` ships `RUSTANGO_SESSION_SECRET` commented out: a
+/// placeholder that is not 32 bytes of base64 is discarded.
 ///
 /// This check stays regardless: every `.env` copied from an older
 /// scaffold still carries it, and shipping a known-public "secret" to
@@ -2965,7 +3110,7 @@ fn settings_audit_prod_loopback_bind_warns() {
 fn settings_audit_legacy_preset_and_unset_retention_are_info() {
     let mut s = crate::config::Settings::default();
     s.routes.legacy_preset = Some(true);
-    // PR #617 added an allowed_hosts warning on empty prod —
+    // Empty allowed_hosts on prod warns, so
     // populate it here so this test stays focused on its
     // original concern (legacy_preset + retention_days info).
     s.security.allowed_hosts = vec!["example.com".into()];
@@ -2982,7 +3127,7 @@ fn settings_audit_legacy_preset_and_unset_retention_are_info() {
         "expected retention_days info, got: {:?}",
         r.info
     );
-    // PR #617 added info-level (not warning) entries for
+    // There are info-level (not warning) entries for
     // csrf_trusted_origins and secure_ssl_redirect — filter
     // them out of the warnings assertion. Real warnings would
     // still surface.
@@ -2993,7 +3138,7 @@ fn settings_audit_legacy_preset_and_unset_retention_are_info() {
     );
 }
 
-/// The Origin check is on by default (#1529); the audit must not say "disabled".
+/// The Origin check is on by default; the audit must not say "disabled".
 #[cfg(feature = "config")]
 #[test]
 fn settings_audit_empty_trusted_origins_does_not_claim_check_disabled() {

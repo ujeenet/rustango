@@ -1,5 +1,5 @@
-//! SQLite's table rebuild: the one path for every change it cannot `ALTER`
-//! (#1557, #1982), after <https://sqlite.org/lang_altertable.html#otheralter>.
+//! SQLite's table rebuild: the one path for every change it cannot `ALTER`,
+//! after <https://sqlite.org/lang_altertable.html#otheralter>.
 //!
 //! The runner turns FK enforcement off before the transaction, as step 1
 //! requires: inside one the pragma is a no-op, and `DROP TABLE` would then
@@ -19,7 +19,7 @@ pub(super) const REBUILD_PREFIX: &str = crate::core::framework_table("_rustango_
 #[derive(Debug, Clone, PartialEq)]
 pub struct TableRebuild {
     target: TableSnapshot,
-    /// The table's CHECKs: SQLite only takes them in `CREATE TABLE` (#2127).
+    /// The table's CHECKs: SQLite only takes them in `CREATE TABLE`.
     checks: Vec<CheckSnapshot>,
     /// Live columns the rebuild may leave behind; any other one refuses it.
     dropping: Vec<String>,
@@ -463,10 +463,10 @@ async fn probe_view(tx: &mut RebuildTx<'_>, view: &str) -> Result<(), sqlx::Erro
 }
 
 /// `after` with `table` as it is after the op that `later` follows: its
-/// shape from [`shape_at`], its CHECKs and indexes under that name (#2140)
+/// shape from [`shape_at`], its CHECKs and indexes under that name
 /// without the ones a later op adds, and its FK targets under their names
 /// then. Also returns whether a later rename touches it, so its FKs cannot
-/// wait for the end of the migration (#2149).
+/// wait for the end of the migration.
 pub(crate) fn snapshot_at(
     table: &str,
     later: &[super::Operation],

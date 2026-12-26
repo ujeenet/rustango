@@ -170,7 +170,7 @@ pub(super) fn state_line(m: &Migration, state: runner::MigrationState) -> String
 /// hasn't been applied yet, so the next `makemigrations` regenerates
 /// the diff from the current model registry. The actionable
 /// companion to the dev-iteration recovery path documented in the
-/// `AddColumn NOT NULL no default` validator error (#84).
+/// `AddColumn NOT NULL no default` validator error.
 ///
 /// Refuses if:
 ///   - the migration name doesn't match any file in `dir`
@@ -192,7 +192,7 @@ pub(super) async fn forget_pending_cmd<W: Write>(
 }
 
 /// [`forget_pending_cmd`], also refusing a migration any of `tenant_ledgers`
-/// (slug, applied names) records. Awaited only once a name is resolved (#2393).
+/// (slug, applied names) records. Awaited only once a name is resolved.
 pub(crate) async fn forget_pending_cmd_with<W: Write>(
     pool: &Pool,
     dir: &Path,

@@ -130,9 +130,9 @@ cargo publish -p cargo-rustango
 The order:
 
 - `rustango` normal-depends on `rustango-macros`.
-- `cargo-rustango` is an independent leaf. It does not depend on
-  `rustango` at all, so it can go anywhere; last is as good a place as
-  any.
+- `cargo-rustango` depends on none of them, but `new --telemetry` writes
+  the version of `rustango-telemetry` it was built for. So publish it
+  last, after `rustango-telemetry`.
 
 `rustango-renamed-smoke` is `publish = false` and never ships.
 

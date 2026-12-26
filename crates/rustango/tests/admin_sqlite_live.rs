@@ -1,4 +1,4 @@
-//! v0.37 slice 7 — end-to-end admin CRUD against a real SQLite pool.
+//! End-to-end admin CRUD against a real SQLite pool.
 //!
 //! Litmus test for v0.37: every fetch site in `admin::*` runs on the
 //! tri-dialect `Pool` enum + JSON bridge. This file boots the
@@ -69,7 +69,7 @@ async fn create_table(pool: &Pool) {
     )
     .await
     .expect("create table");
-    // Admin edits commit with their audit row (#2060).
+    // Admin edits commit with their audit row.
     rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
@@ -215,11 +215,9 @@ async fn edit_form_prefills_existing_row() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_string(resp).await;
-    // `title` renders as a `<textarea>` (maxlength=200 hits the
-    // textarea threshold), so the pre-fill is in the body text;
-    // `views` renders as `<input value=...>`.
+    // `max_length = 200` fits a one-line input, so the value is an attribute.
     assert!(
-        body.contains(">Original</textarea>"),
+        body.contains(r#"name="title" id="title" value="Original""#),
         "edit form should pre-fill title: {body}"
     );
     assert!(
@@ -344,9 +342,8 @@ async fn list_view_search_filters_results() {
     }
 
     let app = rustango::admin::router(pool);
-    // First verify the list works without search (regression guard
-    // — slice 3 should already cover this but easier to debug if a
-    // future change breaks it).
+    // First verify the list works without search: easier to debug if a
+    // future change breaks it.
     let resp_all = app
         .clone()
         .oneshot(

@@ -365,7 +365,7 @@ fn table_snapshot_field_lookup_by_column() {
     assert!(t.field("ghost").is_none());
 }
 
-// ---------------- AlterField + Rename DDL (v0.4 Slice 3) ----------------
+// ---------------- AlterField + Rename DDL ----------------
 
 fn empty_snap() -> SchemaSnapshot {
     SchemaSnapshot::new(vec![])
@@ -445,7 +445,7 @@ fn render_alter_column_default_drop_emits_drop_default() {
 }
 
 #[test]
-/// No `USING`: a `::VARCHAR(n)` cast silently truncates (#1878).
+/// No `USING`: a `::VARCHAR(n)` cast silently truncates.
 fn render_alter_column_max_length_emits_varchar_or_text() {
     let to_varchar = vec![SchemaChange::AlterColumnMaxLength {
         table: "u".into(),
@@ -700,7 +700,7 @@ fn flipping_unique_flag_emits_drop_then_create() {
     ));
 }
 
-/// Dropping a model drops its indexes **first** (#1588, #1598).
+/// Dropping a model drops its indexes **first**.
 ///
 /// This is the shape that broke a live MySQL tenant. `makemigrations`
 /// emitted `DropTable` and then `DropIndex`; MySQL applied the
@@ -709,10 +709,9 @@ fn flipping_unique_flag_emits_drop_then_create() {
 /// re-running failed differently (1051). Nothing reconciled that
 /// without `migrate --fake`.
 ///
-/// The first fix *suppressed* the index drop. That stopped the failure
-/// and broke rollback instead — see
+/// *Suppressing* the index drop stops the failure and breaks rollback, see
 /// `dropping_a_table_round_trips_through_invert_with_its_indexes`.
-/// Ordering is the fix that does both: every dialect accepts dropping
+/// Ordering does both: every dialect accepts dropping
 /// an index while its table is still there.
 #[test]
 fn dropping_a_table_drops_its_indexes_first() {
@@ -744,11 +743,10 @@ fn dropping_a_table_drops_its_indexes_first() {
     );
 }
 
-/// The same ordering for a table-level CHECK (#1598).
+/// The same ordering for a table-level CHECK.
 ///
-/// #1588's fix reached one of three identical loops. This one and the
-/// EXCLUDE loop below still emitted their drop *after* `DropTable`, so
-/// a model carrying a CHECK reproduced the original failure exactly.
+/// All three drop loops must emit before `DropTable`. A CHECK drop
+/// emitted after it fails the migration.
 #[test]
 fn dropping_a_table_drops_its_check_constraints_first() {
     let mut prev = snap_with_index("uq", &["a", "b"], true);
@@ -774,13 +772,13 @@ fn dropping_a_table_drops_its_check_constraints_first() {
     assert!(
         drop_check < drop_table,
         "DropCheckConstraint must precede DropTable — on MySQL the table drop \
-         auto-commits and `ALTER TABLE t DROP CHECK` then fails 1146, which is #1588 \
-         reproduced through the loop its fix missed: {changes:?}"
+         auto-commits and `ALTER TABLE t DROP CHECK` then fails with \
+         error 1146: {changes:?}"
     );
 }
 
 /// Dropping a model is invertible, and the inverse restores the
-/// indexes (#1598).
+/// indexes.
 ///
 /// The suppression fix made this silently false: the forward list
 /// became `[DropTable]` alone, `invert` gave `[CreateTable]`, and
@@ -862,7 +860,7 @@ fn unchanged_index_emits_nothing() {
     );
 }
 
-// ---------------- #1877–#1881 review follow-ups ----------------
+// ---------------- autodetector follow-ups ----------------
 
 fn snap(v: serde_json::Value) -> SchemaSnapshot {
     serde_json::from_value(v).expect("snapshot JSON")
@@ -940,7 +938,7 @@ fn shared_through_pair_emits_nothing_in_either_order() {
 }
 
 /// Declaring the other side of a junction, from a table that sorts first,
-/// keeps the junction and its rows (#2000).
+/// keeps the junction and its rows.
 #[test]
 fn adding_the_mirror_side_keeps_the_junction() {
     use rustango::core::{M2MRelation, ModelSchema};
@@ -1057,7 +1055,7 @@ fn column_drops_after_its_index() {
 }
 
 /// `i32` → `String(5)`: the type change, then the length, or the TEXT
-/// the type change renders would win (#1878).
+/// the type change renders would win.
 #[test]
 fn type_change_into_a_string_runs_before_its_length() {
     let t = |ty: &str, len: Option<u32>| {
@@ -1080,7 +1078,7 @@ fn type_change_into_a_string_runs_before_its_length() {
     );
 }
 
-// ---------------- #2239 ----------------
+// ---------------- ----------------
 
 /// `diff_user.name` with `extra` merged in.
 fn user_with(extra: serde_json::Value) -> SchemaSnapshot {
@@ -1148,7 +1146,7 @@ fn generated_as_change_is_refused() {
 }
 
 /// A junction column renamed over the same tables is a RenameColumn,
-/// not a Drop + Create that loses the rows (#2245).
+/// not a Drop + Create that loses the rows.
 #[test]
 fn junction_column_change_renames_it() {
     let snap = |src: &str, dst: &str, src_table: &str| -> SchemaSnapshot {
@@ -1232,7 +1230,7 @@ fn snap_m2m(src_table: &str, src_col: &str, dst_table: &str, dst_col: &str) -> S
 }
 
 /// FK names that cut to one 63-byte name are refused where the backend
-/// wants them unique: per table on PG, per database on MySQL (#2245).
+/// wants them unique: per table on PG, per database on MySQL.
 #[test]
 fn colliding_fk_names_are_refused() {
     use rustango::migrate::diff::render_changes_split_with_dialect as render;

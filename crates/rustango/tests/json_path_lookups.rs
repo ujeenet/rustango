@@ -1,4 +1,4 @@
-//! JSON path lookups — closes #296 / T2.3.
+//! JSON path lookups.
 //!
 //! Per-dialect emission snapshots for `Expr::JsonPath` /
 //! `funcs::json_path` / `funcs::json_path_indexed`. Same IR produces
@@ -177,7 +177,7 @@ fn negative_index_pg_and_sqlite() {
     // PG accepts negative indices natively.
     let pg = pg(&e).unwrap();
     assert!(pg.contains(r#""data" -> -1"#), "PG negative index: {pg}");
-    // SQLite uses the `$[#-1]` from-the-end anchor (#1027).
+    // SQLite uses the `$[#-1]` from-the-end anchor.
     let sq = sqlite(&e).unwrap();
     assert!(sq.contains("[#-1]"), "SQLite from-end anchor: {sq}");
     // MySQL's `$[N]` grammar has no negative form — still rejected.
@@ -216,7 +216,7 @@ fn empty_path_is_rejected() {
 
 // ---------- as_text casts to text on SQLite ----------
 
-/// #1898: json_extract returns numbers and 1/0 bools, so as_text casts.
+/// json_extract returns numbers and 1/0 bools, so as_text casts.
 #[test]
 fn as_text_casts_to_text_on_sqlite() {
     let lite_text = sqlite(&json_path(F("data"), &["city"], JsonAs::Text)).unwrap();

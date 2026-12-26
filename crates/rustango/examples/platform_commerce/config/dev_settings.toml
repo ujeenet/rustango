@@ -1,4 +1,4 @@
-# platform_commerce — local development tier
+# platform_commerce: local development tier
 # Loaded when RUSTANGO_ENV=dev (the default when unset).
 
 [database]

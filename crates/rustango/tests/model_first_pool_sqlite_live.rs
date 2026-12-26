@@ -1,7 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite tests for the macro-emitted `Model::first_pool` /
-//! `first_or_fail_pool` shortcuts — Eloquent `Model::first()` /
-//! `Model::firstOrFail()` parity.
+//! `first_or_fail_pool` shortcuts.
 
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, ExecError, Pool};

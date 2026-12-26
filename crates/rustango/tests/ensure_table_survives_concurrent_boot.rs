@@ -1,5 +1,5 @@
 //! `ensure_table` must tolerate another process doing the same
-//! thing at the same moment (#1458).
+//! thing at the same moment.
 //!
 //! `CREATE TABLE IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` are
 //! **not atomic** on PostgreSQL: two sessions can both pass the
@@ -8,8 +8,8 @@
 //!
 //! That is precisely what the documented web + worker topology does —
 //! both processes call `DatabaseJobQueue::ensure_table` at boot.
-//! Before the fix the loser's error propagated and killed the process;
-//! under a container restart policy the only evidence was a restart
+//! An unhandled loser's error would kill the process; under a container
+//! restart policy the only evidence would be a restart
 //! count:
 //!
 //! ```text
@@ -30,7 +30,7 @@ use rustango::jobs::DatabaseJobQueue;
 use rustango::sql::Pool;
 
 /// Skip when unconfigured; **fail loudly** when configured but
-/// unreachable (#1440).
+/// unreachable.
 async fn pool_or_skip() -> Option<Pool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     if !url.starts_with("postgres") {
@@ -77,7 +77,7 @@ async fn concurrent_ensure_table_all_succeed() {
         failures.is_empty(),
         "ensure_table must be safe to call from several processes at once — \
          `CREATE INDEX IF NOT EXISTS` is not atomic on Postgres, so the loser of \
-         the race errors even though the index now exists (#1458). Failures:\n  {}",
+         the race errors even though the index now exists. Failures:\n  {}",
         failures.join("\n  ")
     );
 

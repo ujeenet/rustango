@@ -1,6 +1,6 @@
 //! Bare admin change-password: wrong current passwords lock the account
-//! like failed logins, so a stolen session cannot guess it (#1873), and
-//! the new-password length is counted in characters (#1874).
+//! like failed logins, so a stolen session cannot guess it, and
+//! the new-password length is counted in characters.
 
 #![cfg(all(feature = "sqlite", feature = "admin", feature = "testkit"))]
 

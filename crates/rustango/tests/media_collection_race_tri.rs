@@ -1,5 +1,5 @@
 //! `delete_collection` and `create_collection` agree on a subtree even
-//! when they run at once (#1573): no live child under a deleted parent.
+//! when they run at once: no live child under a deleted parent.
 
 #![cfg(all(
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
@@ -310,7 +310,7 @@ async fn create_waits_and_sees_the_deleted_parent(pool: &Pool) {
 }
 
 /// SQLite: a writer that holds the lock makes both wait, not fail with
-/// `SQLITE_BUSY` after reading first (#2180).
+/// `SQLITE_BUSY` after reading first.
 async fn writers_wait_their_turn(pool: &Pool) {
     let mgr = manager(pool);
     let root = create(&mgr, "busy-root", None).await;
@@ -379,7 +379,7 @@ async fn wide_subtree_is_chunked(pool: &Pool) {
     assert!(live.is_empty(), "{} live after the delete", live.len());
 }
 
-/// #2182 — parallel creates, some over a tombstone, never deadlock: MySQL
+/// Parallel creates, some over a tombstone, never deadlock: MySQL
 /// gap-locked the slug index on the tombstone DELETE.
 async fn parallel_creates_do_not_deadlock(pool: &Pool) {
     let mgr = manager(pool);

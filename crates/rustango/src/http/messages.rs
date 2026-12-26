@@ -229,7 +229,7 @@ impl<'a> Outbox<'a> {
 
 fn capped_cookie(secret: &[u8], mut existing: Vec<Message>) -> String {
     // Drop oldest first, by count and then by size: a browser drops a
-    // cookie over 4 KB whole, taking every message with it (#1957).
+    // cookie over 4 KB whole, taking every message with it.
     loop {
         let cookie = set_cookie(secret, &existing, false);
         if existing.len() <= MAX_MESSAGES && cookie.len() <= MAX_COOKIE_BYTES {
@@ -678,7 +678,7 @@ mod tests {
     }
 
     /// Long messages stay under the browser's cookie size limit by
-    /// dropping the oldest, so the newest still arrives (#1957).
+    /// dropping the oldest, so the newest still arrives.
     #[test]
     fn push_caps_the_cookie_size_and_keeps_the_newest() {
         let mut headers = empty_headers();

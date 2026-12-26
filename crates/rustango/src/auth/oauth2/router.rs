@@ -70,7 +70,7 @@ pub type OnAuthSuccess = Arc<
         + Sync,
 >;
 
-/// A completed login, as the [`OnAuthSuccess`] hook sees it (#1989).
+/// A completed login, as the [`OnAuthSuccess`] hook sees it.
 /// No `Debug`: it carries the provider's tokens.
 #[non_exhaustive]
 pub struct AuthSuccess {
@@ -265,7 +265,7 @@ async fn login_handler(
     // 5-minute window — if the user takes longer to log in we issue a fresh flow.
     let cookie =
         format!("{FLOW_COOKIE}={sealed}; Path=/; HttpOnly; SameSite=Lax; Max-Age=300{secure}");
-    // Provider config can yield bytes a header rejects: a 500, not a panic (#1541).
+    // Provider config can yield bytes a header rejects: a 500, not a panic.
     let (Ok(cookie), Ok(location)) = (cookie.parse(), auth_url.parse()) else {
         tracing::error!(target: "rustango::error", provider = %provider_name, "oauth2 login: authorize URL or cookie is not a valid header value");
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -327,7 +327,7 @@ async fn callback_handler(
     ) {
         Ok(f) => f,
         Err(e) => {
-            // The reason helps a forger more than the user (#2087).
+            // The reason helps a forger more than the user.
             tracing::warn!(target: "rustango::oauth2::router", error = %e, provider = %provider_name, "oauth2 callback: bad flow cookie");
             return (StatusCode::BAD_REQUEST, INVALID_FLOW_COOKIE).into_response();
         }
@@ -349,7 +349,7 @@ async fn callback_handler(
                 .into_response()
         }
         Err(e) => {
-            // `e` can carry the IdP body or upstream addresses: log it only (#1847).
+            // `e` can carry the IdP body or upstream addresses: log it only.
             tracing::warn!(target: "rustango::oauth2::router", error = %e, provider = %provider_name, "oauth2 callback failed");
             report(attempt, false).await;
             return (
@@ -431,7 +431,7 @@ mod tests {
         Arc::new(|_login| Box::pin(async { Ok(Redirect::to("/").into_response()) }))
     }
 
-    /// #1989 — the hook learns the tenant, and its `Set-Cookie` survives
+    /// The hook learns the tenant, and its `Set-Cookie` survives
     /// the router's flow-cookie wipe.
     #[tokio::test]
     async fn the_hook_sees_the_tenant_and_keeps_its_cookie() {
@@ -632,11 +632,11 @@ mod tests {
             .await
             .unwrap();
         // A reader that never finds the cookie says "missing" instead;
-        // the open error's text is not echoed (#2087).
+        // the open error's text is not echoed.
         assert_eq!(std::str::from_utf8(&body).unwrap(), INVALID_FLOW_COOKIE);
     }
 
-    /// #1847 — an upstream failure's text (here a blocked address) stays out of the 502.
+    /// An upstream failure's text (here a blocked address) stays out of the 502.
     #[tokio::test]
     async fn callback_upstream_error_is_not_echoed() {
         let registry = OAuth2Registry::new();
@@ -687,7 +687,7 @@ mod tests {
         assert_eq!(body, "authentication failed at the identity provider");
     }
 
-    /// #1992 — a flow begun at one tenant's provider is refused at another's callback.
+    /// A flow begun at one tenant's provider is refused at another's callback.
     #[tokio::test]
     async fn callback_refuses_a_flow_begun_elsewhere() {
         let registry = OAuth2Registry::new();

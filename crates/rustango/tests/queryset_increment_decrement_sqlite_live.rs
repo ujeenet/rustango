@@ -1,7 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for `QuerySet::increment(col, by, &pool)` /
-//! `QuerySet::decrement(col, by, &pool)` — Eloquent
-//! `Builder::increment` / `decrement` parity. The QuerySet-filtered
+//! `QuerySet::decrement(col, by, &pool)`. The QuerySet-filtered
 //! variant complements `Model::increment_each` (table-wide) and
 //! `model.increment` (single row) by letting the queryset's
 //! accumulated WHERE narrow which rows get the bump.

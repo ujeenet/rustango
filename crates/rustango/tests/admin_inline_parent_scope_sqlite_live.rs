@@ -1,5 +1,5 @@
 //! Inline FormSet writes stay under the edited parent and pass the
-//! child table's own admin gates (#1667).
+//! child table's own admin gates.
 
 #![cfg(all(feature = "sqlite", feature = "admin"))]
 
@@ -36,7 +36,7 @@ pub struct IpsChild {
     pub note: Option<String>,
 }
 
-// Only a superuser writes `note`, inline rows included (#2520).
+// Only a superuser writes `note`, inline rows included.
 rustango::register_admin_superuser_fields!(IpsChild, Change, [note]);
 
 register_admin_inline!(
@@ -63,7 +63,7 @@ async fn fresh_pool() -> Pool {
             .await
             .expect("setup");
     }
-    // Admin edits commit with their audit row (#2060).
+    // Admin edits commit with their audit row.
     rustango::orm::audit::ensure_table(&pool)
         .await
         .expect("audit table");
@@ -489,7 +489,7 @@ async fn editing_an_already_gone_row_explains_and_writes_nothing() {
     assert_eq!(parent_name(&pool, 1).await, "p1");
 }
 
-/// A `TOTAL_FORMS` above the cap re-renders the form and writes nothing (#1892).
+/// A `TOTAL_FORMS` above the cap re-renders the form and writes nothing.
 #[tokio::test]
 async fn too_many_forms_is_refused_before_any_write() {
     let pool = fresh_pool().await;
@@ -508,7 +508,7 @@ async fn too_many_forms_is_refused_before_any_write() {
 }
 
 /// A parent with more children than a formset takes stays editable: the
-/// page renders a TOTAL_FORMS the POST accepts, and links the rest (#1977).
+/// page renders a TOTAL_FORMS the POST accepts, and links the rest.
 #[tokio::test]
 async fn parent_with_over_max_forms_children_still_saves() {
     let pool = fresh_pool().await;

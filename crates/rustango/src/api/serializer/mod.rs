@@ -800,7 +800,7 @@ pub async fn check_unique_together<E: crate::sql::ReusableExecutor>(
         let mut all_bound = true;
         for col in index.columns {
             // A NULL never collides in a unique index, and `= None` now
-            // matches NULLs (#2413), so it skips the check like an unbound one.
+            // matches NULLs, so it skips the check like an unbound one.
             let Some(val) = values.get(*col).filter(|v| !matches!(v, SqlValue::Null)) else {
                 all_bound = false;
                 break;
@@ -824,7 +824,7 @@ pub async fn check_unique_together<E: crate::sql::ReusableExecutor>(
             });
         }
 
-        // Through the ORM: a raw `SELECT 1` decoded as i64 failed on PG's INT4 (#1872).
+        // Through the ORM: a raw `SELECT 1` decoded as i64 failed on PG's INT4.
         let select =
             crate::core::SelectQuery::new(schema).where_clause(crate::core::WhereExpr::And(
                 predicates

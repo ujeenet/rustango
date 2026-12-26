@@ -1,5 +1,4 @@
-//! `Q!()` compile-time-resolved filter macro — closes
-//! #269 / T1.7.
+//! `Q!()` compile-time-resolved filter macro.
 //!
 //! Each test exercises one lookup suffix end-to-end:
 //!   1. `Q!(Model.field__suffix = value)` expands to the same
@@ -99,7 +98,7 @@ fn gt_gte_lt_lte_lower_to_comparison_methods() {
 
 #[test]
 fn icontains_wraps_with_percent_and_uses_ilike() {
-    // #1257 — the escaped typed method is the equivalence now.
+    // The escaped typed method is the equivalence now.
     let qs_macro = base_qs().where_(Q!(User.email__icontains = "alice"));
     let qs_typed = base_qs().where_(User::email.icontains("alice"));
     let sql_macro = compile_pg(qs_macro);
@@ -113,7 +112,7 @@ fn icontains_wraps_with_percent_and_uses_ilike() {
 
 #[test]
 fn contains_uses_like_with_percent_wrap() {
-    // #1257 — the macro delegates to the escaped typed method, so the
+    // The macro delegates to the escaped typed method, so the
     // hand-rolled equivalent is Column::contains, not raw like().
     let qs_macro = base_qs().where_(Q!(User.email__contains = "alice"));
     let qs_typed = base_qs().where_(User::email.contains("alice"));

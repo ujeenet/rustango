@@ -1,4 +1,4 @@
-//! Regression for #1161 — a field with `#[rustango(default = "")]` must
+//! A field with `#[rustango(default = "")]` must
 //! produce **appliable** `CREATE TABLE` DDL: the empty-string default has to
 //! render as the quoted literal `''`, not as nothing (which collapses to
 //! `DEFAULT  NOT NULL` and the driver rejects with `near "NOT": syntax error`).
@@ -50,7 +50,7 @@ async fn empty_default_applies_and_defaults_to_empty_string() {
     for stmt in create_ddl(pool.dialect()) {
         raw_execute_pool(&stmt, Vec::new(), &pool)
             .await
-            .expect("CREATE TABLE with an empty-string default must apply (#1161)");
+            .expect("CREATE TABLE with an empty-string default must apply");
     }
 
     let sq = pool.as_sqlite().expect("sqlite pool");

@@ -611,7 +611,7 @@ pub async fn drop_all(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
     // Cascade only emitted for PG — MySQL parses it as syntax error.
     let cascade = dialect.kind() == crate::sql::DialectKind::Postgres;
     let models = bootstrap_models();
-    // Phase 1 — drop FK constraints, so table drop order can't matter.
+    // Drop FK constraints, so table drop order can't matter.
     // The mirror of `apply_all`'s two-phase create. Without it MySQL, which
     // enforces FKs and has no `DROP TABLE … CASCADE`, fails as soon as a
     // parent is dropped before its child. Best-effort: a constraint
@@ -622,7 +622,7 @@ pub async fn drop_all(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
             let _ = crate::sql::caught(pool, drop).await;
         }
     }
-    // Phase 2 — drop the tables themselves.
+    // Drop the tables themselves.
     for model in &models {
         let sql =
             ddl::drop_table_sql_with_dialect(dialect, model, /* if_exists */ true, cascade);
@@ -1171,23 +1171,13 @@ pub fn render_changes_between(
 }
 
 // ====================================================================
-// `&Pool` file-based ledger runner — v0.23.0-batch12
+// `&Pool` file-based ledger runner
 // ====================================================================
 //
 // Bi-dialect counterpart to `migrate(&PgPool, dir)`. Same semantics
 // (skip already-applied migrations from the ledger, apply each in a
-// transaction by default), same default ledger table name. Skipped
-// in this batch:
-//
-// - Advisory locks. PG and MySQL emit different lock-name shapes
-//   (i64 vs string) and the bind needs per-backend dispatch — that's
-//   batch 13. Until then, concurrent `migrate` calls against the
-//   same DB can race; single-process bootstrap is safe.
-// - migrate_to / unapply / downgrade / migrate_dry_run —
-//   the harder direction-aware paths land in batch 13+ once the
-//   advisory lock dispatch is in place.
-// - Per-Builder customization on the `_pool` path. Default ledger
-//   only for batch 12.
+// transaction by default), same default ledger table name. Concurrent
+// runs are serialized by the migrate lock.
 
 /// Ensure the default ledger table (`__rustango_migrations__`) exists
 /// on either backend. Idempotent — re-running on an existing ledger
@@ -6176,13 +6166,13 @@ async fn apply_nonatomic_pool(
 }
 
 // ====================================================================
-// Direction-aware `_pool` runners — v0.23.0-batch14
+// Direction-aware `_pool` runners
 // ====================================================================
 //
 // `migrate_to` / `unapply` / `unapply_force` /
 // `downgrade` / `migrate_dry_run` — bi-dialect counterparts
 // to the existing PgPool functions. Same semantics, advisory-locked
-// via `with_migrate_lock_pool` (batch 13).
+// via `with_migrate_lock_pool`.
 //
 // `migrate_embedded` follows the same pattern but isn't yet
 // emitted — the embed_migrations! macro and its callers are

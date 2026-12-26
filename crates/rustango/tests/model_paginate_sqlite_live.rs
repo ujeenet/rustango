@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for `Model::paginate(page, per_page, &pool) ->
-//! (Vec<Self>, total)` — Eloquent paginate parity.
+//! (Vec<Self>, total)`.
 
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};

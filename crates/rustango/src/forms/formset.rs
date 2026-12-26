@@ -66,7 +66,7 @@ pub enum FormSetError {
     #[error("formset: `{prefix}-TOTAL_FORMS` is not a non-negative integer (got `{got}`)")]
     InvalidTotalForms { prefix: String, got: String },
     /// `<prefix>-TOTAL_FORMS` is above [`MAX_FORMS`]: refused before any
-    /// allocation or row loop sized by it (#1892).
+    /// allocation or row loop sized by it.
     #[error("formset: `{prefix}-TOTAL_FORMS` is {got}, above the limit of {max}")]
     TooManyForms {
         prefix: String,

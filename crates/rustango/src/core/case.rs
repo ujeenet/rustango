@@ -7,9 +7,7 @@
 //! use rustango::core::{case::case, F, funcs::lower};
 //!
 //! // Custom ordering — derive a rank column with CASE, then sort by
-//! // it. Today this is the `update().set_expr(...) + order_by(rank)`
-//! // pattern; once issue #75 (annotate-with-Expr) lands, the rank can
-//! // be computed inline as a SELECT-side annotation instead of
+//! // it, using `update().set_expr(...) + order_by(rank)`. The rank is
 //! // materialized into the column.
 //! Post::objects()
 //!     .update()

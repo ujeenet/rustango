@@ -287,15 +287,6 @@ pub(crate) fn is_dev_tier(raw: &str) -> bool {
 
 /// `true` when `RUSTANGO_ENV`, read as `env`, itself names a development
 /// tier. Unset or blank does not: nobody said this is development.
-#[cfg_attr(
-    not(any(
-        feature = "admin",
-        feature = "tenancy",
-        feature = "csrf",
-        feature = "sse"
-    )),
-    allow(dead_code)
-)]
 pub(crate) fn names_dev_tier(env: Option<&str>) -> bool {
     env.is_some_and(|raw| !raw.trim().is_empty() && is_dev_tier(raw))
 }

@@ -1,4 +1,4 @@
-//! Issue #358 — admin `autocomplete_fields`.
+//! Admin `autocomplete_fields`.
 //!
 //! Verifies:
 //!   * macro attr + schema field
@@ -127,7 +127,7 @@ async fn autocomplete_endpoint_empty_query_returns_all_capped() {
     assert_eq!(results.len(), 3);
 }
 
-/// #1703 — the typeahead's inline script carries the CSP nonce.
+/// The typeahead's inline script carries the CSP nonce.
 #[tokio::test]
 async fn typeahead_script_passes_a_strict_csp() {
     let app = rustango::testkit::with_strict_csp(build_app(build_pool().await));

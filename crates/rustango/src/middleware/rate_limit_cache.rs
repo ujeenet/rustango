@@ -75,7 +75,7 @@ impl CacheRateLimitLayer {
     #[must_use]
     pub fn new(cache: BoxedCache, capacity: u32, window: Duration) -> Self {
         Self {
-            cache,
+            cache: crate::cache::unobserved(cache),
             capacity,
             window,
             key_by: KeyBy::Ip,

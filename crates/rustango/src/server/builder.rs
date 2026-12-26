@@ -22,7 +22,7 @@ pub type ApiRouter = Router<()>;
 /// What every tenancy app's `main` builds before serving.
 ///
 /// Generic over the backend; `Builder::from_env()` infers it from the URL's pool.
-/// v0.38 — every internal handle (`registry`, `pools`) is per-backend;
+/// Every internal handle (`registry`, `pools`) is per-backend;
 /// sqlite + mysql tenancy apps get the same bundled operator-console +
 /// tenant-admin shape by constructing via [`Builder::from_pool`].
 pub struct Builder<DB: TenantDb> {
@@ -47,7 +47,7 @@ pub struct Builder<DB: TenantDb> {
     /// [`Builder::user_model`] for a custom
     /// [`crate::tenancy::TenantUserModel`].
     init_tenancy_fn: crate::tenancy::manage::InitTenancyFn,
-    /// v0.28.0 (#74) — configurable URL prefixes (login, admin,
+    /// Configurable URL prefixes (login, admin,
     /// audit, static, brand) + session TTLs. Defaults to
     /// `RouteConfig::default()` (legacy `__`-prefixed paths).
     routes: crate::tenancy::RouteConfig,
@@ -403,7 +403,12 @@ impl<DB: TenantDb> Builder<DB> {
     /// # }
     /// ```
     #[must_use]
-    pub fn unresolved_tenant(mut self, router: ApiRouter) -> Self {
+    pub fn unresolved_tenant(self, router: ApiRouter) -> Self {
+        self.observed_unresolved(crate::observe::routes(router))
+    }
+
+    /// [`Self::unresolved_tenant`] for a router the observer has already.
+    pub(crate) fn observed_unresolved(mut self, router: ApiRouter) -> Self {
         self.unresolved = Some(router);
         self
     }
@@ -568,7 +573,7 @@ impl<DB: TenantDb> Builder<DB> {
     }
 
     /// Override the URL prefixes (login, admin, audit, static,
-    /// brand) and session TTLs (#74, v0.28.0). Defaults to the
+    /// brand) and session TTLs. Defaults to the
     /// legacy `__`-prefixed paths so upgrades are no-ops.
     /// Friendly preset:
     /// ```ignore
@@ -875,7 +880,12 @@ impl<DB: TenantDb> Builder<DB> {
     /// not state. Users with their own state can call
     /// `.with_state(...)` on their router before passing it here.
     #[must_use]
-    pub fn api(mut self, router: ApiRouter) -> Self {
+    pub fn api(self, router: ApiRouter) -> Self {
+        self.observed_api(crate::observe::routes(router))
+    }
+
+    /// [`Self::api`] for a router the observer has already.
+    pub(crate) fn observed_api(mut self, router: ApiRouter) -> Self {
         self.api = Some(router);
         self
     }
@@ -885,7 +895,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// failed login is counted and a logout kept.
     #[must_use]
     pub fn auth_routes(mut self, router: ApiRouter) -> Self {
-        self.auth_routes = Some(router);
+        self.auth_routes = Some(crate::observe::routes(router));
         self
     }
 
@@ -967,12 +977,12 @@ impl<DB: TenantDb> Builder<DB> {
     ///    against every active org's storage. Per-tenant isolation:
     ///    failures on one tenant don't abort the others.
     ///
-    /// Back-compat with v0.8.1: if `project_root` does **not** contain
+    /// Flat layout: if `project_root` does **not** contain
     /// a `migrations/` subdir but DOES itself contain `*.json`
     /// migration files, it's treated as the migrations dir directly
-    /// (the v0.8.1 single-dir shape). Pass the project root for
+    /// (the single-dir shape). Pass the project root for
     /// multi-app discovery; pass the flat `migrations/` dir for the
-    /// pre-9.0g flat layout.
+    /// flat layout.
     ///
     /// # Errors
     /// I/O failures creating directories or writing bootstrap files;
@@ -1003,7 +1013,7 @@ impl<DB: TenantDb> Builder<DB> {
         // single-dir mode.
         let dirs = crate::migrate::discover_migration_dirs(root);
         if dirs.is_empty() && root_has_json_files(root) {
-            // v0.8.1 shape: user passed the flat migrations dir.
+            // The user passed the flat migrations dir.
             (self.init_tenancy_fn)(root)?;
             self.migrate_registry_then_tenants(root).await?;
             return Ok(self);
@@ -1141,7 +1151,7 @@ impl<DB: TenantDb> Builder<DB> {
         // Picks the prefixed admin routes for a path under its tenant's prefix.
         let dispatch_resolver = Arc::new(self.resolver());
 
-        // v0.27.7 (#60) — pre-warm tenant pools on boot when the
+        // Pre-warm tenant pools on boot when the
         // app's `TenantPoolsConfig.prewarm_active_tenants` flag
         // is on. Default is false so existing apps don't take
         // a longer boot time on upgrade. Failures are logged per
@@ -1168,9 +1178,9 @@ impl<DB: TenantDb> Builder<DB> {
             }
         }
 
-        // v0.27.2 — persist generated secrets to disk so dev
+        // Persist generated secrets to disk so dev
         // `cargo run` cycles don't sign every operator out on
-        // restart (#69). Production should still set
+        // restart. Production should still set
         // `RUSTANGO_SESSION_SECRET`. Two distinct paths so a
         // tenant cookie and an operator cookie can't be confused.
         // Audit M2 — prod tier requires a valid RUSTANGO_SESSION_SECRET
@@ -1197,6 +1207,7 @@ impl<DB: TenantDb> Builder<DB> {
         let brand_storage = self
             .brand_storage
             .unwrap_or_else(crate::tenancy::branding::default_brand_storage);
+        let brand_storage = crate::storage::observed(brand_storage);
         tenant_admin_builder = tenant_admin_builder.brand_storage(brand_storage.clone());
         if !self.show_only.is_empty() {
             tenant_admin_builder = tenant_admin_builder.show_only(self.show_only.clone());
@@ -1263,14 +1274,11 @@ impl<DB: TenantDb> Builder<DB> {
         // or hard-coded links.
         //
         // Crucially we do NOT attach `tenant_admin` as a fallback
-        // here. That used to mean "the admin owns every unmatched
-        // URL", which clobbered any `.fallback()` set inside the
-        // user's API router (axum semantics) — most visibly:
-        // `/` on a CMS tenant rendered the admin index instead of
-        // the public CMS home, and `/<slug>` rendered the admin's
-        // `/{table}` catch-all ("table not found"). With explicit
-        // routes, the user's API router fallback is free to take
-        // every URL the admin doesn't claim.
+        // here. "The admin owns every unmatched URL" would clobber any
+        // `.fallback()` set inside the user's API router (axum semantics):
+        // a CMS tenant's `/` would render the admin index, and `/<slug>` the
+        // admin's `/{table}` catch-all. With explicit routes, the user's
+        // fallback takes every URL the admin doesn't claim.
         let admin_routes = build_admin_routes(&tenant_admin, &self.routes);
         #[cfg(feature = "_http_layers")]
         let admin_routes = limits(
@@ -1332,9 +1340,8 @@ impl<DB: TenantDb> Builder<DB> {
         // new credentials — without eviction the operator could
         // change the URL in the DB and the cached pool would happily
         // keep authenticating with stale creds until process restart.
-        // v0.27.8 (#78) wired the operator console's
-        // `/orgs/{slug}/impersonate` flow; v0.29 (#88) flipped it
-        // from a cookie-domain handoff to a URL-token handoff so
+        // The operator console's `/orgs/{slug}/impersonate` flow uses
+        // a URL-token handoff, not a cookie domain, so
         // it works on Chromium against the `localhost` PSL TLD
         // (where `Domain=.localhost` cookies are silently
         // rejected on subdomains). The operator console now mints
@@ -1401,7 +1408,7 @@ impl<DB: TenantDb> Builder<DB> {
         if let Some(p) = &provisioner {
             crate::tenancy::provision::set_admin_provisioner(p.clone());
         }
-        // Handoff URL on the tenant admin where the token gets redeemed (#88);
+        // Handoff URL on the tenant admin where the token gets redeemed;
         // the tenant admin then reads its own `routes.admin_url` to redirect.
         let console = operator_console::OperatorConsole::new(self.pools.clone(), operator_secret)
             .brand_storage(brand_storage)
@@ -1966,6 +1973,7 @@ impl<DB: TenantDb> PendingJobs<DB> {
                 return Err(e);
             }
         }
+        crate::observe::announce();
         Ok((app, served))
     }
 }
@@ -2359,7 +2367,7 @@ fn build_admin_routes(tenant_admin: &Router, routes: &crate::tenancy::RouteConfi
 }
 
 /// Whether `root` contains any `*.json` files at the top level. Used
-/// to detect the v0.8.1 single-dir shape of `Builder::migrate(dir)`
+/// to detect the single-dir shape of `Builder::migrate(dir)`
 /// for back-compat — if a user passed the migrations dir itself,
 /// rather than the project root, `discover_migration_dirs` finds
 /// nothing but the dir clearly has migration files.

@@ -1,4 +1,4 @@
-//! Passkey / WebAuthn ceremony errors (#392).
+//! Passkey / WebAuthn ceremony errors.
 
 /// What went wrong verifying a WebAuthn registration or assertion.
 /// Deliberately coarse on the *reason* surfaced to clients (a precise

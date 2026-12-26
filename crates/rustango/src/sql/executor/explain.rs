@@ -1,9 +1,8 @@
 //! `EXPLAIN` plan dump — `ExplainOptions` + `ExplainFormat` +
-//! `explain_pool` tri-dialect helper. Issue #272 / T1.10.
+//! `explain_pool` tri-dialect helper.
 //!
-//! Extracted from `executor/mod.rs` as part of #116 step 5. The
-//! `QuerySet::explain` / `QuerySet::explain_on` inherent methods
-//! still live in mod.rs since they're impls on the QuerySet inherent
+//! The `QuerySet::explain` / `QuerySet::explain_on` inherent methods
+//! live in mod.rs since they're impls on the QuerySet inherent
 //! surface; they consume `ExplainOptions` / `ExplainFormat` from here.
 
 use super::{run_on, ExecError, RowRef, SqlExecutor};
@@ -84,7 +83,7 @@ impl ExplainOptions {
     }
 }
 
-/// Tri-dialect query-plan helper — issue #272 / T1.10.
+/// Tri-dialect query-plan helper.
 ///
 /// Routes to the active backend's `EXPLAIN` syntax via [`Pool::dialect`]
 /// and returns a single newline-joined string suitable for printing.

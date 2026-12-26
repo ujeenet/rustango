@@ -1,7 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for `Model::find_or_insert(pk, &pool, fallback)`
-//! — Eloquent `findOrCreate` parity (persisting variant of
-//! `find_or_new`). Returns `(row, exists: bool)`.
+//! — the persisting variant of `find_or_new`. Returns `(row, exists: bool)`.
 
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};

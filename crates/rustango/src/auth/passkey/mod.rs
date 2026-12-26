@@ -270,7 +270,7 @@ impl SignCountUpdate {
 
 /// Advance the stored signature counter after a successful assertion.
 /// Writes only when `new_count` is above the stored count, so a racing
-/// or cloned assertion can't move it back (#1841).
+/// or cloned assertion can't move it back.
 ///
 /// # Errors
 /// As the ORM update path ([`crate::sql::ExecError`]).

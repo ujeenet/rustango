@@ -234,7 +234,7 @@ fn hotp(secret: &[u8], counter: u64, digits: u32) -> String {
         | (hash[offset + 2] as u32) << 8
         | (hash[offset + 3] as u32);
 
-    // u64: 10^10 overflows u32 (#1875).
+    // u64: 10^10 overflows u32.
     let modulo = 10u64.pow(digits.min(10));
     let value = u64::from(bin_code) % modulo;
     format!("{:0width$}", value, width = digits as usize)

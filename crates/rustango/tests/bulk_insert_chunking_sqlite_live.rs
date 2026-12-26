@@ -1,5 +1,5 @@
 //! `bulk_insert_pool` must batch against the backend's bind-parameter
-//! ceiling (#1284).
+//! ceiling.
 //!
 //! One multi-row INSERT binds `rows × columns` parameters and every
 //! backend caps that: 65535 on Postgres (an int16 on the wire), 32766 on
@@ -85,8 +85,8 @@ async fn bulk_insert_batches_past_the_bind_parameter_ceiling() {
         "the fixture must exceed one batch or it proves nothing"
     );
 
-    // Before the fix this returned a driver error ("too many SQL
-    // variables") rather than inserting anything.
+    // Unchunked, this is a driver error ("too many SQL variables") and
+    // nothing is inserted.
     bulk_insert_pool(&query(rows), &pool)
         .await
         .expect("bulk_insert must batch, not overflow the parameter limit");

@@ -146,14 +146,12 @@
   </div>
 </form>
 
-{# v0.27.8 (#78) — Open admin as superuser. Posts to
-   /orgs/{slug}/impersonate which mints a short-lived tenant
-   session cookie (1h default), pinned to this slug, and 302s
-   to the tenant admin's /__admin/. Banner + audit entries make
-   the session visible + traceable. Hidden if impersonation
-   wasn't enabled at boot (the operator console route only
-   mounts when the tenant session secret is shared), and for an
-   inactive tenant, which refuses it. #}
+{# Open the tenant admin as superuser. Posts to /orgs/{slug}/impersonate,
+   which sets a short-lived tenant session cookie pinned to this slug and
+   redirects to the tenant admin. A banner and audit entries mark the
+   session. Hidden when impersonation was not enabled at boot (the route
+   needs a shared tenant session secret) and for an inactive tenant, which
+   refuses it. #}
 {% if impersonate_enabled %}
 <form method="post" action="{{ console_prefix }}/orgs/{{ slug }}/impersonate" class="edit-form">
   {{ csrf_input | default(value='') | safe }}
@@ -246,7 +244,7 @@
   });
 
   // Sent by script, with the token as a header, so a refused upload shows
-  // its reason here; then follow the handler's redirect (#1710).
+  // its reason here; then follow the handler's redirect.
   document.getElementById("branding-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const res = await fetch(e.target.action, {

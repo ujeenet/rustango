@@ -1,5 +1,5 @@
 //! Schema-driven writes on audited models write audit rows: ViewSet,
-//! template views and `soft_delete` (#1794).
+//! template views and `soft_delete`.
 
 #![cfg(all(
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
@@ -136,12 +136,12 @@ async fn viewset_update_and_delete_are_audited(pool: &Pool) {
     assert_eq!(ops(pool, "update").await, 1);
     let status = send(app(), Method::DELETE, &uri, String::new(), false).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    // `Doc` is soft-delete, so the ViewSet stamps it (#1998).
+    // `Doc` is soft-delete, so the ViewSet stamps it.
     assert_eq!(ops(pool, "soft_delete").await, 1);
     assert_eq!(ops(pool, "delete").await, 0);
 }
 
-/// Single and bulk create each write one `create` row (#1816).
+/// Single and bulk create each write one `create` row.
 async fn viewset_create_is_audited(pool: &Pool) {
     let app = || {
         rustango::api::viewset::ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
@@ -178,7 +178,7 @@ async fn template_views_writes_are_audited(pool: &Pool) {
     let uri = format!("/docs/{}/delete", pks[0]);
     let status = send(app, Method::POST, &uri, String::new(), true).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
-    // `Doc` is soft-delete, so the template views stamp it (#2082).
+    // `Doc` is soft-delete, so the template views stamp it.
     assert_eq!(ops(pool, "soft_delete").await, 1);
 
     let app = ListView::for_model(Doc::SCHEMA)
@@ -193,7 +193,7 @@ async fn template_views_writes_are_audited(pool: &Pool) {
 }
 
 /// CreateView, with and without a `{pk}` success URL, and `ModelForm`
-/// writes each audit with the real PK (#1821).
+/// writes each audit with the real PK.
 async fn template_create_and_model_form_are_audited(pool: &Pool) {
     use rustango::templates::views::CreateView;
     let tera = Arc::new(tera::Tera::default());
@@ -257,7 +257,7 @@ async fn soft_delete_restore_and_purge_are_audited(pool: &Pool) {
     assert_eq!(ops(pool, "delete").await, 1);
 }
 
-/// ViewSet create on SQLite: generated UUID PKs and audit failures (#1816).
+/// ViewSet create on SQLite: generated UUID PKs and audit failures.
 #[cfg(feature = "sqlite")]
 mod sqlite_create {
     use super::*;
@@ -320,7 +320,7 @@ tri_dialect_test! {
     ],
 }
 
-/// A serializer PATCH writes in its validation transaction (#2010).
+/// A serializer PATCH writes in its validation transaction.
 #[cfg(feature = "serializer")]
 mod serialized {
     use super::*;
@@ -353,7 +353,7 @@ mod serialized {
 }
 
 /// Admin edit and delete views: a no-op edit and a row someone else
-/// marked since the read write no audit row (#1907, #1929).
+/// marked since the read write no audit row.
 mod admin_views {
     use super::*;
     use rustango::orm::signals::admin as sig;
@@ -617,7 +617,7 @@ mod admin_views {
         rows[0]["id"].as_i64().expect("pk")
     }
 
-    /// An edit whose audit row cannot be written is not saved (#2060).
+    /// An edit whose audit row cannot be written is not saved.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn admin_edit_rolls_back_when_its_audit_fails() {
@@ -650,7 +650,7 @@ mod admin_views {
         assert_eq!(title().await, "z");
     }
 
-    /// A create whose audit row cannot be written is not saved (#2101).
+    /// A create whose audit row cannot be written is not saved.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn admin_create_rolls_back_when_its_audit_fails() {

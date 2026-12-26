@@ -658,7 +658,7 @@ pub struct SelectQuery {
     pub search: Option<SearchClause>,
     pub joins: Vec<Join>,
     /// Derived-table joins — `JOIN [LATERAL] (<subquery>) AS alias ON
-    /// …` (Eloquent `joinSub` / `joinLateral`). Emitted in the `FROM`
+    /// …`. Emitted in the `FROM`
     /// clause after the model [`Self::joins`]. Empty by default.
     pub subquery_joins: Vec<SubqueryJoin>,
     /// `ORDER BY` items, in the order they appear in SQL. Emitted
@@ -722,7 +722,7 @@ pub struct SelectQuery {
     pub compound_offset: Option<i64>,
     /// Aliases of the [`Self::joins`] a typed fetch decodes into the
     /// model's `ForeignKey`s: the `select_related` ones. Other joins
-    /// only filter, order or project into value rows (#2412).
+    /// only filter, order or project into value rows.
     pub select_related: Vec<&'static str>,
     /// Stop the whole statement after this long, on MySQL and MariaDB. SQLite
     /// has no such limit; on Postgres the caller's transaction sets
@@ -1316,8 +1316,8 @@ impl From<AggregateQuery> for DerivedSource {
 }
 
 /// A JOIN whose right side is a **derived table** (a subquery) rather
-/// than a model table — Eloquent's `joinSub` / `leftJoinSub`, or, with
-/// `lateral = true`, `joinLateral` / `leftJoinLateral`.
+/// than a model table. With `lateral = true` the subquery may read
+/// columns of the outer query.
 ///
 /// The writer emits `<kind> JOIN [LATERAL] (<subquery>) AS "<alias>"
 /// ON <on>`. There is no model schema behind the derived table, so
@@ -1550,7 +1550,7 @@ impl InsertQuery {
     }
 }
 
-/// The one field-limit check behind every INSERT row (#2153).
+/// The one field-limit check behind every INSERT row.
 fn validate_row(
     model: &'static ModelSchema,
     columns: &[&'static str],
@@ -2191,8 +2191,8 @@ pub enum AggregateExpr {
     /// PG `jsonb_agg(column)`, collecting values into a JSONB array.
     /// **Postgres-only**.
     JsonbAgg { column: &'static str },
-    /// Correlated relation aggregate — `withCount` / `withSum` /
-    /// `withAvg` / `withMax` / `withMin` by relation name.
+    /// Correlated relation aggregate (count, sum, average, max or min),
+    /// by relation name.
     ///
     /// It wraps the correlated subquery [`Expr`] (always an
     /// [`Expr::AggregateSubquery`]) built by the
@@ -2618,7 +2618,7 @@ impl PartialEq for AggregateQuery {
 }
 
 /// Each block builds one IR struct with `..X::new(..)` from outside the
-/// crate, which only `#[non_exhaustive]` forbids (#1661). Dropping the
+/// crate, which only `#[non_exhaustive]` forbids. Dropping the
 /// attribute makes that block compile, and fail.
 ///
 /// ```compile_fail

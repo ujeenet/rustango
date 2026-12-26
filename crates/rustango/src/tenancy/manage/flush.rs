@@ -1,4 +1,4 @@
-//! `flush` in a tenancy project: one tenant's tables, never the registry (#2284).
+//! `flush` in a tenancy project: one tenant's tables, never the registry.
 
 use std::io::Write;
 

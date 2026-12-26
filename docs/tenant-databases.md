@@ -535,7 +535,9 @@ let app = rustango::server::Builder::new()
 When it runs: after the migrations and the first admin, before the tenant goes
 live. A hook that returns an error or panics fails the run: rustango runs the
 `on_rollback` undos, newest first, drops the databases `create_database` made,
-and then rolls back the tenant itself. A failure's text is logged on the
+and then rolls back the tenant itself. If the tenant's database is gone but
+its login cannot be dropped, the error says so. That tenant cannot be resumed:
+purge it, then create it again. A failure's text is logged on the
 server; the run shows a reference.
 
 | `ProvisionContext` | |
@@ -731,6 +733,13 @@ refused before it creates or grants anything; the error names the claimed and
 the new name. Restore the rule. There is no command to accept new names.
 Adding a map entry for a new logical name is fine: a name with no claim yet is
 new. A purge refuses the same difference. The refusal is `SchemaAliasError::RuleChanged`.
+
+A claim also holds the server's address. The address may change, say from an
+IP to a host name, while the server stays the same. The next run logs in at
+both addresses and updates the claims if it finds one server. If it cannot
+prove that (the old address no longer answers, or another server does), it
+refuses with the same error. Keep the old address working until every tenant
+has run `migrate`.
 
 ## Names from stored data
 

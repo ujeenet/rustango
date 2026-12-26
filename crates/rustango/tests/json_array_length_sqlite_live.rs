@@ -1,6 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite test for `funcs::json_array_length` — issue #826
-//! (Eloquent `whereJsonLength` parity).
+//! Live SQLite test for `funcs::json_array_length`.
 //!
 //! Confirms the function actually returns the array element count
 //! when invoked through a `where_raw(ExprCompare)` filter against

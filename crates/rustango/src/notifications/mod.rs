@@ -1,7 +1,7 @@
 //! Multi-channel notifications — fan one notification out to mail / database /
 //! log / broadcast channels.
 //!
-//! Laravel's `Illuminate\Notifications` is the inspiration. The shape:
+//! The shape:
 //!
 //! 1. You define a notification struct (e.g. `WelcomeEmail`).
 //! 2. You impl `Notification<User>` for it, returning a [`NotificationDispatch`]

@@ -299,7 +299,7 @@ async fn another_members_row_is_not_found_by_id() {
     assert_eq!(resp.status(), StatusCode::OK);
 }
 
-/// A failed login is the `ApiError` envelope, like every JSON error (#1684).
+/// A failed login is the `ApiError` envelope, like every JSON error.
 #[tokio::test]
 async fn a_bad_login_is_an_api_error() {
     let (app, _, _, _) = app("acme", "bad_login").await;
@@ -320,7 +320,7 @@ async fn a_bad_login_is_an_api_error() {
 }
 
 /// Login, use, logout, refused: the router and the middleware share one
-/// `JwtAuth`, so the logout's revocation reaches the middleware (#1190).
+/// `JwtAuth`, so the logout's revocation reaches the middleware.
 #[tokio::test]
 async fn a_logged_out_token_is_refused_by_the_middleware() {
     let (app, _, _, _) = app("acme", "logout").await;
@@ -402,7 +402,7 @@ async fn an_outer_binding_to_another_tenant_is_refused() {
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
 
-/// The `ApiError` 401 `require_bearer` sends (#1684).
+/// The `ApiError` 401 `require_bearer` sends.
 async fn assert_unauthorized(resp: axum::response::Response, message: &str) {
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     let v = json(resp).await;

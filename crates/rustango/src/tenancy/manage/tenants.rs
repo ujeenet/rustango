@@ -54,10 +54,9 @@ pub(super) async fn create_tenant<W: Write + Send, DB: TenantDb>(
         mode: request.mode(),
         database: std::sync::Mutex::new(None),
     };
-    // Recorded, like the console's provisioning (#1344). A tenant created
-    // from a shell used to leave no run at all, so the run history — and
-    // `list-runs` — described only what the console had done, and a CLI
-    // provision that died halfway left nothing to find. Recording is
+    // Recorded, like the console's provisioning, so the run history and
+    // `list-runs` cover shell-created tenants and a CLI provision that
+    // dies halfway leaves a trace. Recording is
     // best-effort inside `provision_tenant_recorded`: bookkeeping must not
     // be what fails a tenant creation.
     let (_run, mut outcome) = provision::provision_tenant_recorded_or_resume(
@@ -501,7 +500,7 @@ fn parse_create_tenant_args(
             return bad("database mode needs --database-url <url> or --server <name>")
         }
     };
-    // v0.33 — guard the unsupported pairs early so a clear error
+    // Guard the unsupported pairs early so a clear error
     // surfaces instead of a generic schema-mode failure deep in the
     // pool layer.
     if let Some(backend) = out.backend {
@@ -595,7 +594,7 @@ pub(super) async fn drop_tenant<W: Write + Send, DB: TenantDb>(
     Ok(())
 }
 
-// ---------- purge-tenant (v0.6 step 6) ----------
+// ---------- purge-tenant ----------
 
 const PURGE_HELP: &str = "purge-tenant <slug> [--confirm <slug>] [--purge-database]\n  \
      HARD-DELETE. There is no undo and no backup is made: take one first.\n  \
@@ -896,10 +895,16 @@ pub(crate) async fn ensure_tenant_roles<W: Write + Send, DB: TenantDb>(
     writer: &mut W,
 ) -> Result<(), TenancyError> {
     let (action, tenant) = parse_roles_args(args)?;
-    let mut orgs: Vec<Org> = Org::objects().fetch(&pools.registry_pool()).await?;
+    let mut wanted = Org::objects();
     if let Some(slug) = &tenant {
-        orgs.retain(|o| &o.slug == slug);
-        if orgs.is_empty() {
+        wanted = wanted.where_(Org::slug.eq(slug.clone()));
+    }
+    let (orgs, bad) = Org::fetch_reporting(wanted, &pools.registry_pool()).await?;
+    for row in &bad {
+        writeln!(writer, "  unreadable: {row}")?;
+    }
+    if let Some(slug) = &tenant {
+        if orgs.is_empty() && bad.is_empty() {
             return Err(TenancyError::Validation(format!(
                 "no tenant with slug `{slug}`"
             )));
@@ -909,7 +914,7 @@ pub(crate) async fn ensure_tenant_roles<W: Write + Send, DB: TenantDb>(
         .iter()
         .filter(|o| o.storage_mode == StorageMode::Schema)
         .collect();
-    let mut not_isolated = Vec::new();
+    let mut not_isolated: Vec<String> = bad.iter().map(|b| b.slug.clone()).collect();
     if !schema.is_empty() {
         schema_roles(pools, action, &schema, writer, &mut not_isolated).await?;
     }
@@ -925,6 +930,14 @@ pub(crate) async fn ensure_tenant_roles<W: Write + Send, DB: TenantDb>(
     for org in database {
         count += 1;
         let slug = &org.slug;
+        let sweep = matches!(
+            action,
+            RolesAction::Ensure | RolesAction::Rotate | RolesAction::DiscardOld
+        );
+        if sweep && org.database_url.is_none() && !pools.has_url_template() {
+            writeln!(writer, "  {slug}: no database URL, skipped")?;
+            continue;
+        }
         match action {
             RolesAction::Ensure => {
                 let scopes = scopes.as_ref().expect("read for ensure");
@@ -983,6 +996,13 @@ pub(crate) async fn ensure_tenant_roles<W: Write + Send, DB: TenantDb>(
         return Err(TenancyError::Validation(format!(
             "ensure-tenant-roles --check: not isolated: {}",
             not_isolated.join(", ")
+        )));
+    }
+    if !bad.is_empty() {
+        return Err(TenancyError::Validation(format!(
+            "ensure-tenant-roles: {} tenant value(s) cannot be read, so those tenants were skipped; fix them \
+             with `repair-tenant` and run it again",
+            bad.len()
         )));
     }
     Ok(())

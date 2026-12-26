@@ -1,5 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! `fetch_with_prefetch_filtered` — closes #298 / T2.1.
+//! `fetch_with_prefetch_filtered`.
 //!
 //! Live SQLite test for the filtered-prefetch shape:
 //! the caller supplies a child `QuerySet` carrying the filters /

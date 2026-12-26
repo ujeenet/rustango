@@ -1,6 +1,6 @@
 #![cfg(feature = "postgres")]
-//! Live PostgreSQL round-trip for polymorphic M2M (`morphToMany`, issue
-//! #818) — the same coverage as the SQLite live test against PG, so the
+//! Live PostgreSQL round-trip for polymorphic M2M (`morphToMany`)
+//! with the same coverage as the SQLite live test against PG, so the
 //! tri-dialect `INSERT … ON CONFLICT` / placeholder / quote-ident paths
 //! are exercised on a second backend.
 //!

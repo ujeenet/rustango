@@ -160,7 +160,7 @@ pub(super) async fn admin_rule_landing(
     rules.landing(&who, |url| admin_next(state, Some(url)))
 }
 
-/// The authenticator-code step an SSO sign-in owes (#2249).
+/// The authenticator-code step an SSO sign-in owes.
 #[cfg(all(feature = "admin-sso", feature = "totp"))]
 pub(super) async fn sso_totp_response(
     state: &AppState,
@@ -182,7 +182,7 @@ async fn login_page(
     (next, username): (Option<&str>, Option<&str>),
 ) -> Response {
     use crate::forms::csrf;
-    // Under `protect_with_csrf` the outer layer already chose the token (#2131).
+    // Under `protect_with_csrf` the outer layer already chose the token.
     let (token, set_cookie) = match super::session::current_csrf_token() {
         Some(token) => (token, None),
         None => csrf::ensure_token_under_layer(headers, extensions),
@@ -480,7 +480,7 @@ async fn login_submit(
     {
         // Fail closed. `device()` cannot tell "no device" from
         // "could not read", and reading the second as the first grants
-        // the session on the password alone (#1644).
+        // the session on the password alone.
         let enrolled = match super::totp_store::confirmed_secret_checked(&state.pool, id).await {
             Ok(secret) => secret,
             Err(e) => {
@@ -507,7 +507,7 @@ async fn login_submit(
             };
             if !accepted {
                 // A wrong code counts; a missing one is just the prompt
-                // and spends no limit tokens (#1748).
+                // and spends no limit tokens.
                 if code.is_empty() {
                     attempt.prompted().await;
                 } else {
@@ -807,7 +807,7 @@ fn render_change_password_form(
 struct TotpEnrollInput {
     #[serde(default)]
     totp_code: Option<String>,
-    /// Set to `reset=1` with `totp_code` from the current device (#1776) to
+    /// Set to `reset=1` with `totp_code` from the current device to
     /// re-enroll; the current device stays active until the new one is confirmed.
     #[serde(default)]
     reset: Option<String>,
@@ -870,7 +870,7 @@ async fn totp_enroll_form(state: AppState) -> Response {
         }
     };
     // A re-enroll's pending key is shown only in the reset response, so
-    // a session alone cannot read it back (#1756).
+    // a session alone cannot read it back.
     if device.as_ref().is_some_and(|d| d.confirmed) {
         return Html(render_totp_enroll(&state, true, "", "", None, None)).into_response();
     }
@@ -1171,7 +1171,7 @@ async fn logout_submit(
     let (user_id, username) = decoded.as_ref().map_or((None, None), |(_, (s, auth))| {
         (Some(auth.user_id), Some(s.username.clone()))
     });
-    // End the user's sessions everywhere; only a live cookie may (#1855).
+    // End the user's sessions everywhere; only a live cookie may.
     if let Some((secret, (_, auth))) = &decoded {
         let revoked = match live_check(&state.pool, secret, auth.user_id, auth).await {
             GateCheck::Live {
@@ -1658,7 +1658,7 @@ mod outer_csrf_tests {
     use axum::http::Request;
     use tower::ServiceExt as _;
 
-    /// #2160 — under a custom cookie name the GET seeds that cookie and
+    /// Under a custom cookie name the GET seeds that cookie and
     /// the POST passes both the outer layer and the login check.
     #[tokio::test]
     async fn login_round_trip_uses_the_outer_layers_cookie() {
@@ -1739,7 +1739,7 @@ mod outer_csrf_tests {
 mod prefix_tests {
     use super::*;
 
-    /// The 403 page signs out under the admin prefix (#1916).
+    /// The 403 page signs out under the admin prefix.
     #[tokio::test]
     async fn forbidden_page_signs_out_under_the_prefix() {
         let session = AdminSession::new(1, "u", false);
@@ -1754,7 +1754,7 @@ mod prefix_tests {
         assert!(body.contains(r#"action="/adm/logout""#), "{body}");
     }
 
-    /// #1703 — its inline style carries the request's CSP nonce.
+    /// Its inline style carries the request's CSP nonce.
     #[tokio::test]
     async fn forbidden_page_style_carries_the_nonce() {
         let session = AdminSession::new(1, "u", false);

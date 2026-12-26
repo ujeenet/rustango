@@ -74,7 +74,7 @@ pub fn is_reserved_list_key(key: &str) -> bool {
 ///
 /// A token is dropped, without error, when it is not in `allowlist`
 /// or when [`ModelSchema::field`] does not know it. An empty allowlist
-/// permits nothing, so a client cannot sort by `password_hash` (#1996).
+/// permits nothing, so a client cannot sort by `password_hash`.
 ///
 /// The result is empty when nothing survives, and the caller should
 /// then fall back to its default ordering.
@@ -130,7 +130,7 @@ pub fn clamp_page_size(default: i64, max: i64, params: &HashMap<String, String>)
 }
 
 /// Most values one `?field__in=` list may carry. Far under every
-/// dialect's bind limit, so a long list is a 400, not a driver error (#1865).
+/// dialect's bind limit, so a long list is a 400, not a driver error.
 pub const MAX_IN_VALUES: usize = 1000;
 
 /// Binds a list request keeps free for its other filters, search and paging.
@@ -192,7 +192,7 @@ pub fn parse_page(params: &HashMap<String, String>) -> i64 {
 }
 
 /// Row offset of 1-based `page`. Saturates, so a huge page is an
-/// empty page rather than a wrapped negative OFFSET (#1865).
+/// empty page rather than a wrapped negative OFFSET.
 #[must_use]
 pub fn page_offset(page: i64, page_size: i64) -> i64 {
     page.max(1)
@@ -295,7 +295,7 @@ pub(crate) fn reject_nul_json(value: &serde_json::Value) -> Result<(), NulInValu
 mod tests {
     use super::*;
 
-    /// An empty allow-list sorts on nothing, not on every column (#1996).
+    /// An empty allow-list sorts on nothing, not on every column.
     #[test]
     fn parse_ordering_with_an_empty_allowlist_is_empty() {
         static FIELDS: &[crate::core::FieldSchema] = &[crate::core::FieldSchema::new(

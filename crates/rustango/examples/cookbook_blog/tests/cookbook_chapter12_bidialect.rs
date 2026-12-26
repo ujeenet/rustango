@@ -68,9 +68,8 @@ async fn cookbook_rating_round_trips_against_mysql() {
 }
 
 // §12.140b — multi-Auto<T> model (Auto<i64> PK + auto_now_add
-// joined_at) used to error hard with "multi-column RETURNING" on
-// MySQL. Now the insert succeeds, the PK fills from LAST_INSERT_ID()
-// and auto_now_add is filled by save.
+// joined_at): MySQL has no multi-column RETURNING, so the PK fills from
+// LAST_INSERT_ID() and auto_now_add is filled by save.
 #[tokio::test]
 async fn mysql_multi_auto_inserts_then_refetches_for_remaining_fields() {
     let Some(p) = pool().await else { return };
@@ -123,7 +122,7 @@ async fn fresh_author_table(p: &Pool) {
     ).await.unwrap();
 }
 
-// §12.141 — bulk i64 ↔ MySQL BIGINT decode (regression for batch3).
+// §12.141 — bulk i64 ↔ MySQL BIGINT decode.
 #[tokio::test]
 async fn mysql_decodes_multi_row_select() {
     let Some(p) = pool().await else { return };

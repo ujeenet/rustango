@@ -1,4 +1,4 @@
-//! The harness's own forms, exercised through the macro (#1461).
+//! The harness's own forms, exercised through the macro.
 //!
 //! `explain_pool_tri` and `bulk_upsert_tri` both use the common shape —
 //! `model:` plus in-memory SQLite. This file covers the other two, which
@@ -80,10 +80,8 @@ async fn the_custom_setup_ran(pool: &Pool) {
 /// table to hold exactly two: the seed, plus its own.
 ///
 /// The writing is what makes the assertion capable of failing. An
-/// earlier version asserted only `count == 1` and wrote nothing, so a
-/// setup hoisted to run once for the whole suite satisfied it in every
-/// scenario — the test named the property and then checked something
-/// that holds either way.
+/// Asserting only `count == 1` with no write would be satisfied in every
+/// scenario by a setup hoisted to run once for the whole suite.
 ///
 /// With per-scenario setup both see 2. With one shared setup, whichever
 /// runs second sees 3.

@@ -60,7 +60,7 @@ pub struct Article {
 /// `(content_type_id, object_pk)` together identify the target row.
 ///
 /// `list_display = "name, target"` collapses the two FK columns into
-/// a single clickable target-link cell (#241).
+/// a single clickable target-link cell.
 #[derive(Model, Debug, Clone)]
 #[rustango(
     table = "gfkdemo_tag",

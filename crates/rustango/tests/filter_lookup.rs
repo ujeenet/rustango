@@ -1,5 +1,5 @@
-//! Tri-dialect emission tests for `.filter("field__lookup", value)`
-//! (issue #71). The suffix parser is dialect-independent — these tests
+//! Tri-dialect emission tests for `.filter("field__lookup", value)`.
+//! The suffix parser is dialect-independent — these tests
 //! pin the SQL string + the placeholder dialect shape + the
 //! transformed-value (e.g. `%rust%` wrapping for `__icontains`).
 
@@ -132,7 +132,7 @@ fn istartswith_iendswith_use_ilike() {
     );
 }
 
-// ---------- #1257: LIKE metacharacter escaping (tri-dialect) ----------
+// ---------- LIKE metacharacter escaping (tri-dialect) ----------
 
 #[test]
 fn escape_char_clause_and_helper_agree() {
@@ -216,8 +216,7 @@ fn icontains_escape_clause_survives_the_ilike_fallback() {
 #[test]
 fn iexact_escapes_wildcards_as_literal_equality() {
     // iexact is case-insensitive EQUALITY — a `%` in the value must not
-    // act as a wildcard (pre-#1257 fix, `email__iexact` with `%`
-    // matched every row).
+    // act as a wildcard and match every row.
     let qs = Post::objects().filter("title__iexact", "50%");
     let stmt = Postgres.compile_select(&qs.compile().unwrap()).unwrap();
     assert!(
@@ -365,7 +364,7 @@ fn in_with_non_list_value_errors_at_compile() {
 
 #[test]
 fn like_passes_pattern_verbatim() {
-    // Eloquent `whereLike` parity — caller controls `%` placement.
+    // `like`: the caller controls `%` placement.
     let qs = Post::objects().filter("title__like", "ru%t");
     let stmt = Postgres.compile_select(&qs.compile().unwrap()).unwrap();
     assert!(stmt.sql.contains(r#""title" LIKE $1"#), "got: {}", stmt.sql);
@@ -427,7 +426,7 @@ fn like_with_non_string_value_errors_at_compile() {
 
 #[test]
 fn not_between_emits_not_between_clause() {
-    // Eloquent `whereNotBetween` parity — sibling of `__between`.
+    // `__not_between`, the sibling of `__between`.
     let bounds = SqlValue::List(vec![10_i64.into(), 100_i64.into()]);
     let qs = Post::objects().filter("views__not_between", bounds);
     let stmt = Postgres.compile_select(&qs.compile().unwrap()).unwrap();
@@ -452,7 +451,7 @@ fn not_range_alias_emits_not_between_clause() {
 
 #[test]
 fn not_in_emits_not_in_clause() {
-    // Eloquent `whereNotIn` parity — sibling of `__in`.
+    // `__not_in`, the sibling of `__in`.
     let list = SqlValue::List(vec![1_i64.into(), 2_i64.into(), 3_i64.into()]);
     let qs = Post::objects().filter("author_id__not_in", list);
     let stmt = Postgres.compile_select(&qs.compile().unwrap()).unwrap();

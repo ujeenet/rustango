@@ -1,6 +1,6 @@
 # Middleware
 
-Middleware is code that runs **around** every request — before your handler
+Middleware is code that runs **around** every request: before your handler
 sees it and after it produces a response. It's where cross-cutting concerns
 live: logging, rate limiting, security headers, CSRF, locale and timezone
 resolution. **Rustango** ships a deep catalog of ready-made middleware and
@@ -17,10 +17,10 @@ router.
 >
 > **Runnable version:** every snippet below is copied from the tested example
 > at `crates/rustango/examples/getting_started_blog/tests/middleware.rs`
-> (locale, timezone, security headers, CSRF — all DB-free). Run it with
+> (locale, timezone, security headers, CSRF, all DB-free). Run it with
 > `cargo test -p getting_started_blog --test middleware`.
 
-> **New to a term here?** *Middleware*, *layer*, *CSRF*, *locale* — the
+> **New to a term here?** *Middleware*, *layer*, *CSRF*, *locale*? The
 > [glossary](glossary.md) explains them in plain language.
 
 ## Table of contents
@@ -41,7 +41,7 @@ router.
 
 There are two shapes, and you'll use both:
 
-1. **A config struct plus a `…RouterExt` one-liner** — how most built-ins are
+1. **A config struct plus a `…RouterExt` one-liner**: how most built-ins are
    shaped. The `…Layer` type is a configuration struct, *not* a `tower::Layer`:
    it is installed by its extension trait, which wraps it in
    `axum::middleware::from_fn` internally. `SecurityHeadersLayer`,
@@ -91,12 +91,12 @@ There are two shapes, and you'll use both:
    `Router` must add it itself. A second layer is harmless: the outermost id is
    the one the handler, the logs and the `X-Request-Id` header all carry.
 
-2. **A function via `axum::middleware::from_fn`** — the quickest way to write a
+2. **A function via `axum::middleware::from_fn`**: the quickest way to write a
    one-off. You get the `Request` and a `Next`; you call `next.run(req)` to
    continue, and you can do work on either side of that call. The
    [timezone example](#timezone-aware-middleware) below is exactly this.
 
-Both compose freely — a `from_fn` middleware *is* a layer, so it stacks with
+Both compose freely. A `from_fn` middleware *is* a layer, so it stacks with
 the built-ins in the same `.layer(...)` chain.
 
 ---
@@ -104,7 +104,7 @@ the built-ins in the same `.layer(...)` chain.
 ## Ordering matters
 
 A layer wraps everything added **before** it, so the **last** layer you attach
-is the **outermost** — it runs first on the way in and last on the way out.
+is the **outermost**: it runs first on the way in and last on the way out.
 Picture the stack as an onion; the request travels down to the handler and the
 response travels back up:
 
@@ -125,8 +125,8 @@ Practical consequences:
 
 - **Put `request_id` / `access_log` near the bottom** (added first) so the
   correlation id and the log span cover everything that runs after them.
-- **Put rejection-cheap guards near the top** (added last) — `allowed_hosts`,
-  `rate_limit`, `body_limit` — so a blocked request is dropped before it
+- **Put rejection-cheap guards near the top** (added last), such as `allowed_hosts`,
+  `rate_limit`, `body_limit`. Then a blocked request is dropped before it
   reaches the expensive inner layers.
 - **`security_headers` outermost** so the headers are stamped on *every*
   response, including ones short-circuited by an inner layer (a 429, a 403).
@@ -140,7 +140,7 @@ Practical consequences:
 ## The built-in catalog
 
 Most entries are config structs installed by their `…RouterExt` one-liner, not
-`tower::Layer`s — see [How middleware works](#how-middleware-works-in-rustango) for
+`tower::Layer`s. See [How middleware works](#how-middleware-works-in-rustango) for
 the few that accept `.layer(…)`. Bring the module's `…RouterExt` trait into scope
 to get the method.
 
@@ -264,7 +264,7 @@ let app = Router::new()
 ```
 
 Handlers read the result with the `ActiveLocale` extractor. It's
-`Infallible` — if no middleware ran it falls back to `"en"` — and it carries
+`Infallible`: if no middleware ran it falls back to `"en"`. It also carries
 RTL helpers so templates can branch on bidirectionality:
 
 ```rust
@@ -274,9 +274,9 @@ loc.is_rtl()     // true for ar, he, fa, …
 ```
 
 The cookie name defaults to `django_language`; change it with
-`.cookie_name("my_locale".to_string())` — the parameter is
+`.cookie_name("my_locale".to_string())`. The parameter is
 `impl Into<Option<String>>`, which `&str` does not satisfy, so a bare literal is
-a trait-bound error — or pass `None` to disable cookie lookup entirely.
+a trait-bound error. Or pass `None` to disable cookie lookup entirely.
 The resolution precedence, verified end-to-end:
 
 ```rust
@@ -300,7 +300,7 @@ inject the locale there.
 
 There is deliberately **no timezone layer**. Instead the framework gives you a
 task-local active offset (`rustango::i18n::timezone`) and a header/cookie
-decoder, and you compose a one-line middleware that activates it — the
+decoder, and you compose a one-line middleware that activates it. This is the
 canonical "write your own" example. The rule is: store UTC, render in the
 user's local clock.
 
@@ -330,7 +330,7 @@ let app = Router::new()
 ```
 
 `with_offset` installs the offset in a **`tokio::task_local`**, so it survives
-`.await` points and thread hops within the request — unlike a thread-local, it
+`.await` points and thread hops within the request. Unlike a thread-local, it
 won't vanish when tokio reschedules the task. Inside the scope:
 
 - `current_offset()` returns the active `FixedOffset` (UTC outside any scope),
@@ -341,7 +341,7 @@ won't vanish when tokio reschedules the task. Inside the scope:
   "today" is the user's today.
 
 `from_request_headers` accepts the `tz_offset` cookie first, then a
-`Time-Zone:` (or `X-Timezone:`) header. The accepted formats are flexible —
+`Time-Zone:` (or `X-Timezone:`) header. The accepted formats are flexible:
 `"+05:30"`, `"+0530"`, `"Z"`/`"UTC"`, or **signed integer minutes** (`"330"`,
 `"-300"`), the shape JS's `Date.getTimezoneOffset()` produces. The cookie is
 typically set by a tiny snippet on page load:
@@ -362,20 +362,20 @@ Behavior, verified:
 // nothing sent                          → current_offset() = 0 (UTC)
 ```
 
-> **Note — `FixedOffset`, not IANA.** This models the active timezone as a
+> **Note: `FixedOffset`, not IANA.** This models the active timezone as a
 > fixed offset, which is everything a *single point in time* needs and avoids
 > the ~3 MB `chrono-tz` database. It does **not** handle DST transitions. For
 > full IANA support, parse the user's `Tz` with `chrono-tz` at request time and
-> pass `tz.offset_from_utc_datetime(...)` into `with_offset` — the middleware
+> pass `tz.offset_from_utc_datetime(...)` into `with_offset`. The middleware
 > shape above is unchanged.
 
 ---
 
 ## Security headers
 
-`SecurityHeadersLayer` stamps the standard browser-hardening headers — HSTS,
+`SecurityHeadersLayer` stamps the standard browser-hardening headers (HSTS,
 `X-Frame-Options`, `X-Content-Type-Options`, Referrer-Policy, and an optional
-Content-Security-Policy — onto every response, in one line.
+Content-Security-Policy) onto every response, in one line.
 
 ```rust
 use rustango::middleware::security_headers::{CspBuilder, SecurityHeadersLayer, SecurityHeadersRouterExt};
@@ -406,7 +406,7 @@ Three presets cover the common cases:
 picks one by name; an unknown name gives `strict()`, so a typo never strips the
 headers.
 
-Use `dev()` locally — HSTS would otherwise pin your browser to HTTPS for a year
+Use `dev()` locally. HSTS would otherwise pin your browser to HTTPS for a year
 on `localhost`. Build a CSP fluently with `CspBuilder` (`.default_src(..)`,
 `.script_src(..)`, …, `.build()`), and roll it out safely with
 `.csp_report_only(true)` + `.csp_report_uri("/csp-report")` before enforcing.
@@ -471,9 +471,9 @@ method (POST/PUT/PATCH/DELETE) must echo that cookie's value back, either in the
 ```
 
 In Tera templates, `{{ csrf_token }}` gives the raw token and `{{ csrf_input | safe }}`
-a ready-made hidden `<input name="_csrf">` — drop one in every form. The `| safe`
+a ready-made hidden `<input name="_csrf">`. Drop one in every form. The `| safe`
 is required: templates autoescape, so without it the form carries no `_csrf`
-field and every POST 403s. The admin's own login form does exactly this — see
+field and every POST 403s. The admin's own login form does exactly this. See
 `crates/rustango/src/admin/templates/login.html`. Override
 the cookie/header names or the `Secure` flag with `csrf::with_config(CsrfConfig)`.
 The plain `csrf::layer()` takes the cookie's `Secure` flag from the session
@@ -490,7 +490,7 @@ The auto-admin enables CSRF on every mutation with no opt-out.
 
 ## Writing your own middleware
 
-You saw the quick form already — the [timezone middleware](#timezone-aware-middleware)
+You saw the quick form already: the [timezone middleware](#timezone-aware-middleware)
 is a complete `from_fn` example. Use `from_fn` whenever the logic is app-specific
 and you don't need to configure it:
 
@@ -508,27 +508,27 @@ let app = router.layer(from_fn(add_app_version));
 ```
 
 Reach for a full **`tower::Layer`** when the middleware is reusable and
-configurable — when you'd ship it as part of a library. The pattern is a small
+configurable, for example when you'd ship it as part of a library. The pattern is a small
 `Layer` struct that builds a `Service`, plus (by convention) a `…RouterExt`
 extension trait for the one-liner. `rustango::middleware::request_id` is the smallest module to read, but note it is the
-`from_fn` shape above rather than a real `Layer` — for the genuine
+`from_fn` shape above rather than a real `Layer`. For the genuine
 `Layer` + `Service` pair copy `rustango::cache::page` (`CachePageLayer` +
 `CachePageService<S>`) or `rustango::forms::csrf`:
 
-- `RequestIdLayer` — the configuration struct (`::default()`, `::always_generate()`, `.with_always_generate(bool)`),
-- `RequestId` — a `FromRequestParts` extractor so handlers can read the id,
-- `RequestIdRouterExt` — gives `Router::request_id(layer)`.
+- `RequestIdLayer`: the configuration struct (`::default()`, `::always_generate()`, `.with_always_generate(bool)`),
+- `RequestId`: a `FromRequestParts` extractor so handlers can read the id,
+- `RequestIdRouterExt`: gives `Router::request_id(layer)`.
 
 `LocaleMiddleware` (read in `crates/rustango/src/i18n/middleware.rs`) is a second
-worked example — same four pieces, plus a pure `.pick(&req)` method that's unit-
+worked example. It has the same four pieces, plus a pure `.pick(&req)` method that's unit-
 testable without spinning up a server. Model new layers on either.
 
 ---
 
 ## See also
 
-- [Security guide](security.md) — the full defense-in-depth stack and a
+- [Security guide](security.md): the full defense-in-depth stack and a
   deploy-time checklist (`manage check --deploy`).
-- [Authentication](auth-backends.md) — auth backends and the `CurrentUser`
+- [Authentication](auth-backends.md): auth backends and the `CurrentUser`
   middleware build on the same layer mechanism.
-- [URLs & routing](urls.md) — where layers attach to routers and sub-routers.
+- [URLs & routing](urls.md): where layers attach to routers and sub-routers.

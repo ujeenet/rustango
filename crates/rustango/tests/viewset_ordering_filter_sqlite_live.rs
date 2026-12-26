@@ -1,12 +1,11 @@
 //! End-to-end live test for `ViewSet::ordering` + new
-//! `ordering_fields(...)` whitelist on SQLite (issue #439 — the
-//! `?ordering=` query filter).
+//! `ordering_fields(...)` whitelist on SQLite (the `?ordering=`
+//! query filter).
 //!
-//! The DSL (`ViewSet::ordering` for the default sort) + the `?ordering=`
-//! query-param parse have shipped since v0.30. This PR closed the
-//! remaining gap: the `ordering_fields` whitelist that limits which
-//! columns clients can sort by. Live tests cover both the new
-//! whitelist enforcement and the previously-untested asc/desc query
+//! `ViewSet::ordering` sets the default sort and `?ordering=` overrides
+//! it; the `ordering_fields` whitelist limits which
+//! columns clients can sort by. Live tests cover both the
+//! whitelist enforcement and the asc/desc query
 //! parsing on a non-PG dialect.
 //!
 //! Covers:
@@ -228,7 +227,7 @@ async fn ordering_fields_whitelist_drops_off_list_names() {
 }
 
 // ===================================================================
-// #1282 — with no explicit `ordering_fields`, the allowlist defaults to
+// With no explicit `ordering_fields`, the allowlist defaults to
 // the fields the ViewSet EXPOSES, not every column on the model.
 //
 // The old default skipped the allowlist check entirely when
@@ -243,7 +242,7 @@ async fn ordering_fields_whitelist_drops_off_list_names() {
 /// would come back in secret order, which is exactly the leak.
 ///
 /// Seeds through an unrestricted ViewSet: a `fields()` one cannot write
-/// `secret_score` (#1845).
+/// `secret_score`.
 async fn seed_divergent(pool: &Pool) {
     let app = rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, POST_FIELDS)
         .allow_anonymous()
@@ -319,7 +318,7 @@ async fn ordering_on_an_exposed_field_still_works() {
 }
 
 /// When the field list names every column, ordering stays open on all of
-/// them — the fix must not tighten that case.
+/// them: the whitelist must not tighten that case.
 #[tokio::test]
 async fn ordering_stays_open_when_every_field_is_listed() {
     let pool = fresh_pool().await;
@@ -364,7 +363,7 @@ impl rustango::api::serializer::ModelSerializer for HandPost {
     }
 }
 
-/// An empty readable set allows no `?ordering=`, not every column (#1996).
+/// An empty readable set allows no `?ordering=`, not every column.
 #[tokio::test]
 async fn ordering_is_closed_when_the_serializer_renders_no_model_field() {
     let pool = fresh_pool().await;

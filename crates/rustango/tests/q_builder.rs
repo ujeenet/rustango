@@ -1,4 +1,4 @@
-//! `Q()` runtime composable predicate — closes #263 / T1.1.
+//! `Q()` runtime composable predicate.
 //!
 //! Each test pins:
 //!   1. The per-lookup constructor lowers to the expected `WhereExpr`.
@@ -187,7 +187,7 @@ fn unknown_field_in_q_does_not_panic_at_compile() {
     // the const doesn't exist, but the runtime `Q::eq("name", ...)`
     // shape resolves at the database. That's the documented
     // trade-off for runtime composability — for compile-time safety
-    // on statically-known field names, reach for `Q!()` (issue #269)
+    // on statically-known field names, reach for `Q!()`
     // or the typed `User::field.eq()` path.
     //
     // `compile()` checks the column and returns an error, never a panic.

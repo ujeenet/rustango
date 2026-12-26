@@ -6,9 +6,9 @@
 //! non-empty" does not mean "this scope is in use". On a build
 //! without `tenancy` the registry scope holds exactly those two and
 //! nothing else — and `migrate_system` only ever *applies*
-//! tenant-scoped migrations, so the registry-scoped `0001` it used to
-//! emit was written, never applied, and then collided with `relation
-//! already exists` the day the project enabled tenancy (#1307).
+//! tenant-scoped migrations, so a registry-scoped `0001` would be
+//! written, never applied, and then collide with `relation already
+//! exists` the day the project enables tenancy.
 //!
 //! Both feature configurations are asserted in one file: the
 //! behaviour flips on `tenancy`, and a test that only ran in one of
@@ -48,7 +48,7 @@ fn with_tenancy_the_registry_scope_owns_tables() {
 
 /// The end-to-end assertion: `make_migrations_system` must write no
 /// registry file. Everything above tests the predicate; this tests
-/// the caller, which is where #1307 actually lived.
+/// the caller, which is where the bug would actually live.
 #[cfg(not(feature = "tenancy"))]
 #[test]
 fn no_registry_migration_is_written_without_tenancy() {
@@ -114,7 +114,7 @@ fn a_non_empty_snapshot_does_not_mean_the_scope_is_in_use() {
             "without tenancy the registry snapshot should be shared-only: {names:?}",
         );
         // The pair that matters: non-empty snapshot, unowned scope.
-        // Anything deciding from the snapshot alone reintroduces #1307.
+        // Anything deciding from the snapshot alone writes the wrong file.
         assert!(!names.is_empty());
         assert!(!scope_owns_system_tables(ModelScope::Registry));
     }

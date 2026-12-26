@@ -1,5 +1,5 @@
-//! Emission tests for Postgres full-text search `__search`
-//! (issue #28). PG emits `to_tsvector(<col>) @@ plainto_tsquery(<p>)`;
+//! Emission tests for Postgres full-text search `__search`.
+//! PG emits `to_tsvector(<col>) @@ plainto_tsquery(<p>)`;
 //! MySQL and SQLite reject with `OpNotSupportedInDialect` at compile
 //! time (their FTS shapes are schema-bound and don't translate
 //! cleanly from a bare column).

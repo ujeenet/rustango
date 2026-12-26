@@ -1,4 +1,4 @@
-//! WebAuthn verification primitives (#392) — pure-Rust, no C dep.
+//! WebAuthn verification primitives — pure-Rust, no C dep.
 //!
 //! These are the security-critical building blocks the ceremonies use:
 //! parse `clientDataJSON` / `authenticatorData` / the `attestationObject`

@@ -1,7 +1,7 @@
 #![cfg(feature = "sqlite")]
 //! Live integration test for `manage inspectdb` against a SQLite DB.
 //!
-//! v0.38 slice 28 — inspectdb is tri-dialect; this test creates a
+//! Inspectdb is tri-dialect; this test creates a
 //! temporary SQLite database with a couple of tables (one with a FK,
 //! one with composite columns) and asserts that the emitted Rust
 //! source contains the expected `#[derive(Model)]` shape.

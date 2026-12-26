@@ -51,7 +51,7 @@ pub enum SignatureFormat {
 ///
 /// Returns `true` only on a match. The compare is constant-time, so
 /// it does not leak the expected signature through timing. An empty
-/// `secret` never verifies: anyone could sign with it (#1850).
+/// `secret` never verifies: anyone could sign with it.
 ///
 /// # Example
 ///
@@ -82,7 +82,7 @@ pub fn verify_signature(
     expected_bytes.ct_eq(&provided_bytes).unwrap_u8() == 1
 }
 
-/// [`sign`] refuses an empty key: anyone could sign with it (#1850).
+/// [`sign`] refuses an empty key: anyone could sign with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the webhook signing key is empty")]
 pub struct EmptySigningKey;
@@ -424,7 +424,7 @@ mod tests {
         assert_eq!(from_hex("zzzz"), None);
     }
 
-    /// HMAC over an empty key is computable by anyone (#1850).
+    /// HMAC over an empty key is computable by anyone.
     #[test]
     fn empty_secret_never_verifies() {
         let forged = {

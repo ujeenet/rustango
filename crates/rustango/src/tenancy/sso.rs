@@ -1577,7 +1577,7 @@ mod tests {
         assert_eq!(buttons[0].login_url, "/admin/login/sso/okta");
     }
 
-    /// The `redirect_uri` never takes userinfo from the Host (#2173).
+    /// The `redirect_uri` never takes userinfo from the Host.
     #[test]
     fn derive_redirect_refuses_a_host_with_userinfo() {
         let routes = super::RouteConfig::default();

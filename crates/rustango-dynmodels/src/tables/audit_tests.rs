@@ -191,6 +191,36 @@ async fn audited_upserts_run_side_by_side() {
     }
 }
 
+/// A row that another writer adds while the upsert waits is an update in the
+/// log, with its old values.
+#[tokio::test]
+async fn an_upsert_of_a_row_just_added_elsewhere_is_an_update() {
+    let _g = live_lock().lock().await;
+    for p in ready("an_upsert_of_a_row_just_added_elsewhere_is_an_update").await {
+        let (pool, at) = (p.editor.pool(), p.label);
+        let columns = vec![text("sku", 20).unique(), col("qty", DynType::I64)];
+        make(&p, "ud_parts", columns).await;
+        let plain = model(&p, "ud_parts", ReflectOptions::default()).await;
+        let parts = model(&p, "ud_parts", ReflectOptions::default().audit_all()).await;
+        let mut other = rustango::sql::transaction_pool(pool).await.unwrap();
+        let first = rows(&[json!({"sku": "a", "qty": 1})]);
+        plain.insert_many_on(&first, &mut other).await.unwrap();
+        let many = rows(&[json!({"sku": "a", "qty": 2}), json!({"sku": "b", "qty": 3})]);
+        let ends = async {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            other.commit().await.unwrap();
+        };
+        let (done, ()) = tokio::join!(parts.upsert_many(&many, &["sku"], pool), ends);
+        done.unwrap_or_else(|e| panic!("{at}: {e}"));
+        let mut got: Vec<_> = log(pool, "ud_parts").await;
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        let ops: Vec<_> = got.iter().map(|(op, ..)| op.as_str()).collect();
+        assert_eq!(ops, ["create", "update"], "{at}: {got:?}");
+        let change = json!({"qty": {"before": 1, "after": 2}});
+        assert_eq!(got[1].2, change, "{at}");
+    }
+}
+
 /// The entry and the write are one: neither is there without the other.
 #[tokio::test]
 async fn a_write_without_its_entry_is_undone() {

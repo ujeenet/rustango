@@ -1,6 +1,6 @@
 //! Live integration test for `crate::tenancy::manage::run` on SQLite.
 //!
-//! v0.38 — covers the multi-feature dispatcher fix (commit a5d39d7)
+//! Covers the multi-feature dispatcher fix (commit a5d39d7)
 //! and the generic-over-`DB` lift of the CLI runner. This proves that
 //! a binary built with `features = ["postgres", "sqlite", "tenancy"]`
 //! can dispatch a sqlite registry through the full tenancy CLI flow:
@@ -72,7 +72,7 @@ async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_sqlite() {
     );
 
     // Verify the bootstrap migration emitted SQLite-flavored DDL
-    // (slice 30 regression): `INTEGER PRIMARY KEY AUTOINCREMENT` for
+    // (regression guard): `INTEGER PRIMARY KEY AUTOINCREMENT` for
     // `Auto<i64>` PKs, `TEXT` for strings — not the PG `BIGSERIAL` /
     // `TIMESTAMPTZ` types which SQLite accepts as columns but then
     // rejects NULL inserts into.

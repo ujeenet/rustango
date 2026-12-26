@@ -1,22 +1,17 @@
-//! Every path that serves HTTP mounts the request span and access log
-//! (#1480).
+//! Every path that serves HTTP mounts the request span and access log.
 //!
 //! `Cli` has **four** serving paths, not one. Three go through
 //! `assemble_app` — a non-Postgres build, a Postgres build on a
-//! `postgres://` URL, and a multi-backend build on a non-PG URL (#560).
+//! `postgres://` URL, and a multi-backend build on a non-PG URL.
 //! The fourth is `runserver_tenancy`, which never calls
 //! `assemble_app` at all: it hands its router to `server::Builder`.
 //!
-//! The first cut of the observability mount went into `assemble_app`
-//! only, with a commit message calling it "the single serving path". It
-//! is not. And because that change also removed the access log from
-//! `apply_settings_layers`, the miss was a *regression* for exactly the
-//! project shape #1480 was opened about: a multi-tenant app that called
-//! `.with_settings_from_env()` had a request log before and none after.
+//! Mounting observability in `assemble_app` only would miss the fourth,
+//! and since `apply_settings_layers` adds no access log, a multi-tenant
+//! app that calls `.with_settings_from_env()` would have no request log.
 //!
-//! This is the same failure as #1457 — three copies of a serving path,
-//! a fix that reached some of them — so it gets the same kind of guard
-//! that one did: a structural invariant, checked as what it is.
+//! With several copies of a serving path, a fix can reach only some of
+//! them, so this is a structural invariant, checked as what it is.
 //!
 //! ## The invariant, and why it changed shape
 //!
@@ -118,7 +113,7 @@ fn the_comment_stripper_respects_string_literals() {
 /// here, or hand it to the builder, which layers it outermost.
 const DIRECT_MOUNT: &str = "mount_observability(api)";
 const BUILDER_HANDOFF: &str = "server::Builder::";
-/// The one helper the tenancy path hands its builder to (#1700); it
+/// The one helper the tenancy path hands its builder to; it
 /// sets observability and the `[security]` outer layers together.
 const HANDS_TO_BUILDER: &str = ".tenancy_builder(";
 const HELPER_SETS_IT: &str = ".observability(";
@@ -254,19 +249,17 @@ fn the_builder_applies_observability_to_the_outermost_router() {
         "server/builder.rs mounts observability at byte {apply}, before the Host \
          dispatch at {dispatch}. It has to go on the router built from \
          `fallback_service` — the outermost one — or it reaches only the branch it \
-         was applied to, which is the bug (#1480)."
+         was applied to, which is the bug."
     );
 }
 
 /// Both serving topologies mount through the **same function**.
 ///
-/// Presence was never the hard part. `manage.rs` and `server/builder.rs`
-/// each carried their own copy of the same three ordering rules, and the
-/// copies had already drifted into opposite relative order — one wrapped
-/// the access log around the request id, the other the reverse — while
-/// this file happily accepted either. A guard that enforces presence
-/// cannot see equivalence, so the fix is to leave only one definition
-/// and check that nobody grows a second.
+/// Presence is not enough. Two copies of the same three ordering rules can
+/// drift into opposite relative order, one wrapping the access log around
+/// the request id and the other the reverse. A guard that enforces
+/// presence cannot see equivalence, so there is only one definition and
+/// this checks that nobody grows a second.
 #[test]
 fn neither_serving_path_hand_rolls_its_own_layer_order() {
     for (name, src) in [

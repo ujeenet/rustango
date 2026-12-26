@@ -1,6 +1,6 @@
 #![cfg(all(feature = "casts", feature = "sqlite"))]
-//! Live SQLite round-trip for the `EncryptedString` attribute cast
-//! (#819): a `Cast<EncryptedString>` field encrypts at rest on INSERT
+//! Live SQLite round-trip for the `EncryptedString` attribute cast:
+//! a `Cast<EncryptedString>` field encrypts at rest on INSERT
 //! and decrypts on SELECT, while the raw column holds ciphertext.
 
 use rustango::orm::casts::{Cast, EncryptedString};

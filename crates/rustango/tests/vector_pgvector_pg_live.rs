@@ -1,6 +1,6 @@
 #![cfg(feature = "postgres")]
-//! Live Postgres + pgvector test for the vector column + k-NN search —
-//! issue #824. Requires a pgvector-enabled Postgres (the CI / local
+//! Live Postgres + pgvector test for the vector column + k-NN search.
+//! Requires a pgvector-enabled Postgres (the CI / local
 //! `docker-compose` Postgres is `pgvector/pgvector:pg16`); skips when
 //! `DATABASE_URL` is unset.
 //!
@@ -104,7 +104,7 @@ pub struct Note {
     pub embedding: Option<Vector>,
 }
 
-/// #1970: an all-NULL vector column in a bulk_update reached PG as text.
+/// An all-NULL vector column in a bulk_update reached PG as text.
 #[tokio::test]
 async fn bulk_update_sets_a_vector_column_to_null() {
     let Some(url) = rustango::testkit::matrix::required_env("DATABASE_URL") else {

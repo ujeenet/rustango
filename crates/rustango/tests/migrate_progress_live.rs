@@ -2,11 +2,10 @@
 // under `--all-features`, so each module's `let Pool::X(..) = .. else`
 // is refutable in one configuration and not the other.
 #![allow(irrefutable_let_patterns)]
-//! Migration progress reporting (#1320) — execution-based, all three
+//! Migration progress reporting — execution-based, all three
 //! dialects.
 //!
-//! The runner used to be silent for the length of a run. These assert
-//! the event stream an observer now sees: the pending count up front,
+//! These assert the event stream an observer sees: the pending count up front,
 //! one `Started` / `Finished` pair per migration in apply order, a
 //! `Failed` naming the migration that died, and — the distinction that
 //! matters most — `Faked` never masquerading as `Ran`.

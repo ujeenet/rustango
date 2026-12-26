@@ -1,5 +1,5 @@
 #![cfg(all(feature = "tenancy", feature = "postgres"))]
-//! #1645 — an FK an `ensure_*` path creates in a schema-mode tenant must
+//! An FK an `ensure_*` path creates in a schema-mode tenant must
 //! point inside that tenant's schema, never at a same-named table in
 //! `public`. Runs in its own database so the looping `seed-permissions`
 //! sees only this test's tenant. Reads `DATABASE_URL`; skips when unset.
@@ -145,7 +145,7 @@ async fn seed_permissions_never_binds_a_tenant_fk_to_public() {
     registry.close().await;
 }
 
-/// A tenant whose seeding fails must not stop the next one (#2156).
+/// A tenant whose seeding fails must not stop the next one.
 #[tokio::test]
 async fn seed_permissions_continues_past_a_failing_tenant() {
     let Ok(admin_url) = std::env::var("DATABASE_URL") else {
@@ -332,7 +332,7 @@ async fn a_failed_migrate_still_warns_about_hidden_passkeys() {
     );
 }
 
-/// #2518 — an existing schema tenant's new passkey table hides the rows in
+/// An existing schema tenant's new passkey table hides the rows in
 /// `public`; `migrate-tenants` must say so.
 #[cfg(all(feature = "passkey", feature = "runtime", feature = "testkit"))]
 #[tokio::test]
@@ -347,7 +347,7 @@ async fn migrate_warns_when_public_passkeys_get_hidden() {
     );
 }
 
-/// #2518 — a brand-new tenant never read `public`, so it stays quiet.
+/// A brand-new tenant never read `public`, so it stays quiet.
 #[cfg(all(feature = "passkey", feature = "runtime", feature = "testkit"))]
 #[tokio::test]
 async fn migrate_is_quiet_about_passkeys_for_a_new_tenant() {

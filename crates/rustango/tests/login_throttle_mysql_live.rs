@@ -1,6 +1,6 @@
 //! MySQL's default collation finds `alice` for `alicé` or `ａlice`, so
 //! the admin login lock must follow the stored username, not only the
-//! submitted one (#1609).
+//! submitted one.
 //!
 //! Activated by `MYSQL_TEST_URL`; without it the test prints a skip and
 //! passes. Drops and recreates the admin user tables in that database.

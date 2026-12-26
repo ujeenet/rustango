@@ -1,7 +1,6 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite tests for `Model::is` / `Model::is_not` (Eloquent
-//! `$model->is($other)`) + `Model::value::<U>(col, &pool)`
-//! (Eloquent `Model::query()->value($col)`).
+//! Live SQLite tests for `Model::is` / `Model::is_not`
+//! and `Model::value::<U>(col, &pool)`.
 
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};

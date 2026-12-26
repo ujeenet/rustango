@@ -147,7 +147,7 @@ pub struct HandoffPayload {
     /// The operator's [`PasswordFingerprint`]. Copied into the
     /// impersonation cookie, so an operator password change ends it.
     pub pwf: PasswordFingerprint,
-    /// Issued-at, Unix seconds; the impersonation session inherits it (#1855).
+    /// Issued-at, Unix seconds; the impersonation session inherits it.
     #[serde(default)]
     pub iat: i64,
 }
@@ -509,7 +509,7 @@ mod tests {
 
     #[tokio::test]
     async fn jti_blacklist_with_store_delegates_to_swapped_backend() {
-        // v0.47 — proves the multi-instance hook: an Arc<dyn JtiStore>
+        // Proves the multi-instance hook: an Arc<dyn JtiStore>
         // passed via `with_store` is the source of truth, not the
         // default in-memory map. Two JtiBlacklist handles built from
         // the same store share state — that's exactly what a Redis-
@@ -533,7 +533,7 @@ mod tests {
         );
     }
 
-    // v0.47 — JTI pruning behaviour moved to the `JtiStore` trait
+    // JTI pruning behaviour moved to the `JtiStore` trait
     // and is covered by `jti_store::tests::expired_entries_are_pruned_on_next_mark`.
     // The duplicate JtiBlacklist-level test reached into `bl.inner`
     // directly which is no longer a field (storage is now an

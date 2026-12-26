@@ -1,5 +1,5 @@
 //! Emission tests for `SIMILARITY` / `WORD_SIMILARITY` pg_trgm
-//! annotation functions (issue #29 follow-up). PG emits the
+//! annotation functions. PG emits the
 //! native calls; MySQL and SQLite reject with
 //! `OpNotSupportedInDialect`.
 //!

@@ -1,4 +1,4 @@
-//! Issue #409 — `DatabaseCache` against a live sqlite pool.
+//! `DatabaseCache` against a live sqlite pool.
 //! Round-trip, lazy GC on TTL expiry, delete, clear, ensure_table
 //! idempotency. The DDL emit + upsert SQL is dialect-rendered, so
 //! sqlite hits the `ON CONFLICT` arm; the MySQL `ON DUPLICATE KEY
@@ -169,7 +169,7 @@ async fn purge_expired_is_no_op_when_table_has_only_live_rows() {
     assert_eq!(cache.get("ttl").await.unwrap().as_deref(), Some("v"));
 }
 
-/// `delete_prefix` (#1227) drops exactly the matching keys. This is the
+/// `delete_prefix` drops exactly the matching keys. This is the
 /// path `ScopedCache::clear` uses, so getting it wrong means either a
 /// tenant's invalidation silently doing nothing or wiping a neighbour's
 /// entries.
@@ -260,7 +260,7 @@ async fn delete_prefix_escapes_like_wildcards() {
 }
 
 // ===================================================================
-// #1281 — `add` must be atomic set-if-absent.
+// `add` must be atomic set-if-absent.
 //
 // `DatabaseCache` never overrode `add`, so it inherited the trait
 // default (`exists()` then `set()`) — a check-then-act whose `set` is an
@@ -378,7 +378,7 @@ async fn concurrent_adds_produce_exactly_one_winner() {
     );
 }
 
-// ------------------------------------------------------------------ #1245
+// ------------------------------------------------------------------
 
 /// The three backends must agree about what a TTL means.
 ///
@@ -440,10 +440,8 @@ async fn a_sub_second_ttl_survives_its_own_duration_on_every_backend() {
 
 /// `get` and `purge_expired` must not disagree about the same row.
 ///
-/// With `>=` in `get`, an entry whose `expires` equalled the current
-/// millisecond read as a miss and was deleted, while the sweep's
-/// `expires < now` kept it. One of the two was wrong by a millisecond;
-/// `>` makes them the same rule.
+/// `get` uses `>` and not `>=`, so an entry whose `expires` equals the
+/// current millisecond is treated the same way by both.
 #[tokio::test]
 async fn a_live_entry_is_not_swept_and_not_missed() {
     let pool = fresh_pool().await;

@@ -1,5 +1,5 @@
 //! Migration DDL executed against every backend — one body, three
-//! dialects (#559, #1461).
+//! dialects.
 //!
 //! Covers dropping a CHECK constraint, dropping a composite FK, and
 //! renaming a table and a column. Every one of those was emitted as
@@ -47,7 +47,7 @@
 //! | idempotent? | yes | **no** — error 3821 | n/a |
 //!
 //! SQLite has no `ALTER TABLE DROP CONSTRAINT`, so the migrate runner
-//! rebuilds the table (#2127). The SQLite arm here asserts the render
+//! rebuilds the table. The SQLite arm here asserts the render
 //! hands the change to that rebuild; `migrate_autodetect_tri` runs it.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
@@ -154,7 +154,7 @@ fn render(pool: &Pool, change: SchemaChange) -> Result<Vec<String>, String> {
     })
 }
 
-/// SQLite applies `change` by a table rebuild only the runner runs (#2127);
+/// SQLite applies `change` by a table rebuild only the runner runs;
 /// `migrate_autodetect_tri` proves the rebuilt table enforces it.
 fn assert_rebuilds(pool: &Pool, change: SchemaChange, table: &str) {
     let snap = SchemaSnapshot::from_models(&[Widget::SCHEMA, Parent::SCHEMA, Child::SCHEMA]);
@@ -237,10 +237,10 @@ async fn check_constraint_can_be_added_and_dropped(pool: &Pool) {
         mysql => true,
             because "MySQL 8.0.16+ enforces CHECK constraints; the drop is spelled \
                      DROP CHECK and takes no IF EXISTS — emitting the Postgres form \
-                     here was error 1064 (#1461)",
+                     here was error 1064",
         sqlite => false,
             because "SQLite has no ALTER TABLE ADD/DROP CONSTRAINT, so the runner \
-                     rebuilds the table (#2127)",
+                     rebuilds the table",
     };
 
     if !supported.value {
@@ -282,9 +282,9 @@ async fn composite_fk_can_be_added_and_dropped(pool: &Pool) {
         mysql => true,
             because "native too, but the drop is DROP FOREIGN KEY — the Postgres form was \
                      error 1064, and ddl::drop_constraints_sql_with_dialect already knew \
-                     this for per-field FKs while diff.rs did not (#1461)",
+                     this for per-field FKs while diff.rs did not",
         sqlite => false,
-            because "no ALTER TABLE ADD/DROP CONSTRAINT, same as the CHECK case (#2127)",
+            because "no ALTER TABLE ADD/DROP CONSTRAINT, same as the CHECK case",
     };
 
     if !supported.value {
@@ -312,9 +312,8 @@ async fn composite_fk_can_be_added_and_dropped(pool: &Pool) {
 /// `RenameTable` emitted `ALTER TABLE "old" RENAME TO "new"` with the
 /// double quotes written into the format string — no `quote_ident`, no
 /// dialect guard. On MySQL `"` delimits a string, so this is
-/// `ERROR 1064`, exactly the failure #1461 fixed two arms further down
-/// the same `match`. Every neighbouring `AlterColumn*` arm calls
-/// `guard_alter_column_dialect`; these two never did, and unlike those
+/// `ERROR 1064`. Every neighbouring `AlterColumn*` arm calls
+/// `guard_alter_column_dialect`; the renames never did, and unlike those
 /// arms they do not need a guard — both renames are portable, they just
 /// needed the dialect's quoting.
 ///

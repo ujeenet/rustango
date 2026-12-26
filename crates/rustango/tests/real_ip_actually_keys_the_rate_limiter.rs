@@ -1,15 +1,13 @@
 //! Per-IP rate limiting works behind a proxy, and only for declared
-//! proxies (#1398).
+//! proxies.
 //!
-//! `docs/security.md` used to prescribe pairing `per_ip` with `real_ip`.
-//! That did nothing: `RealIpLayer` inserts a `RealIp` extension and never
-//! touches `ConnectInfo`, and neither limiter had heard of `RealIp`. So
-//! every client behind the proxy shared the proxy's single bucket — one
-//! noisy client throttled everyone, and no attacker was ever individually
-//! limited.
+//! Pairing `per_ip` with `real_ip` alone does nothing: `RealIpLayer`
+//! inserts a `RealIp` extension and never touches `ConnectInfo`. A limiter
+//! that does not read `RealIp` gives every client behind the proxy the
+//! proxy's single bucket, so one noisy client throttles everyone.
 //!
 //! The obvious repair is a trap, and it is the reason this file exists.
-//! Simply keying the limiter on `RealIp` would have traded a coarse limit
+//! Simply keying the limiter on `RealIp` would trade a coarse limit
 //! for **no limit at all**: `X-Forwarded-For` is set by whoever sends it,
 //! so any client could mint a fresh bucket per request by varying a
 //! header. `RealIpLayer` has no trusted-proxy check of its own — the
@@ -159,7 +157,7 @@ async fn without_the_layer_a_forwarded_header_is_ignored() {
 }
 
 /// nginx's `$proxy_add_x_forwarded_for` appends the peer to whatever the
-/// client sent, so only the hop the proxy wrote is the client (#1673).
+/// client sent, so only the hop the proxy wrote is the client.
 #[tokio::test]
 async fn a_client_prefix_on_an_appended_xff_does_not_pick_the_bucket() {
     for layer in [

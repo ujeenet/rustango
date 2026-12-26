@@ -11,7 +11,7 @@ use super::{Backend, DepName, Engine, Template};
 // ---------------- Cargo.toml ----------------
 
 /// `[dependencies]` of every generated project after `rustango`. The project
-/// name must not match one (#2287), so this list is the only copy.
+/// name must not match one, so this list is the only copy.
 const DEPENDENCIES: &[(&str, &str)] = &[
     (
         "tokio",
@@ -42,7 +42,7 @@ const AXUM_WITH_MULTIPART: &str = r#""query", "multipart"]"#;
 
 /// Every crate a generated `Cargo.toml` can name, `rustango` included.
 pub fn dependency_names() -> impl Iterator<Item = &'static str> {
-    ["rustango"]
+    ["rustango", "rustango-telemetry"]
         .into_iter()
         .chain(DEPENDENCIES.iter().map(|(n, _)| *n))
 }
@@ -167,7 +167,7 @@ pub fn env_example(name: &str, template: Template, backend: Backend) -> String {
 # docker-compose.yml. Running cargo on the host instead of in the rust
 # container? Change `DB_HOST={svc}` to `DB_HOST=localhost`."
         ),
-        None => "# SQLite needs no database server — the file lives beside the
+        None => "# SQLite needs no database server. The file lives beside the
 # project and is created on first `cargo run -- dbmigrate apply`."
             .to_owned(),
     };
@@ -179,8 +179,12 @@ pub fn env_example(name: &str, template: Template, backend: Backend) -> String {
 # your shell wins over this file.
 {database}{bind_note}
 # RUSTANGO_BIND=127.0.0.1:8080
+
+# This is a developer's machine. On a server set `prod`: the server then
+# refuses unsafe settings, and login cookies need HTTPS.
+RUSTANGO_ENV=dev
 {apex}
-# Session signing key — base64 of at least 32 bytes. Outside prod a bad
+# Session signing key: base64 of at least 32 bytes. Outside prod a bad
 # value only warns at boot and the key saved in ./var/ is used instead;
 # on prod the server refuses to start. Leave it commented in development;
 # set a real one in production and keep it out of source control:
@@ -207,27 +211,19 @@ pub fn env_example(name: &str, template: Template, backend: Backend) -> String {
 
 /// What a generated project must never commit.
 ///
-/// `var/` is the one that matters and was missing. When
-/// `RUSTANGO_SESSION_SECRET` is unset, the server generates a signing
-/// key and writes it to `./var/.rustango_session.key` — plus
-/// `.rustango_tenant_session.key` and `.rustango_operator_session.key`
-/// on a tenancy project. So `cargo run` followed by `git add .`
-/// committed a session signing key, on the very first run, in a
-/// three-line `.gitignore` that did not mention the directory.
+/// `var/` holds session signing keys: without `RUSTANGO_SESSION_SECRET` the
+/// server writes `./var/.rustango_session.key`, plus tenant and operator keys
+/// on a tenancy project. It must stay out of git.
 ///
 /// `.env.*` too (`.env.local`, `.env.prod`): only `.env.example` is safe.
-///
-/// `*.db*` for the same reason in a different register: a
-/// sqlite-backend project otherwise commits its development database.
-/// (The generated `.dockerignore` already excluded those and this file
-/// did not, which is the asymmetry that made it easy to miss.)
+/// `*.db*` keeps a SQLite development database out of git.
 pub const GITIGNORE: &str = "/target
 /.env
 /.env.*
 !/.env.example
 
 # Runtime state. The server writes generated session signing keys here
-# when RUSTANGO_SESSION_SECRET is unset — never commit them.
+# when RUSTANGO_SESSION_SECRET is unset. Never commit them.
 /var/
 
 # Local databases (sqlite backend, test fixtures).
@@ -242,24 +238,15 @@ pub const GITIGNORE: &str = "/target
 
 // ---------------- rust-toolchain.toml ----------------
 
-/// Point rustup at `stable` in the new project so users on macOS who
-/// have Homebrew's older `rust` binary on PATH (currently 1.86) don't
-/// get the "rustc 1.86.0 is not supported by the following packages"
-/// error when they `cd` into the project. rustup reads this file and
-/// uses the named toolchain inside the project regardless of which
-/// cargo they invoked.
+/// Point rustup at `stable`, so that an older `rustc` on PATH (such as
+/// Homebrew's on macOS) is not used inside the project.
 ///
-/// Deliberately **not** an exact version. rustango's MSRV lives in
-/// `Cargo.toml` (`rust-version`), which is a floor — a generated app
-/// has no reason to be held *at* that floor, and pinning one would
-/// leave every project born on an ageing compiler. A stale exact pin
-/// also breaks IDE support: rust-analyzer refuses toolchains much
-/// older than itself, so VS Code warns that the channel is too old
-/// and silently drops to no IDE services.
+/// Not an exact version on purpose. The minimum Rust version is
+/// `rust-version` in rustango's manifest, and a new app need not stay at it.
+/// An old exact pin also breaks rust-analyzer, which refuses toolchains much
+/// older than itself.
 ///
-/// `components` is the second half of that fix — it makes the editor
-/// use the toolchain's own rust-analyzer rather than the one bundled
-/// with the extension. Mirrors this repo's own `rust-toolchain.toml`.
+/// `components` makes the editor use the toolchain's own rust-analyzer.
 pub const RUST_TOOLCHAIN: &str = "[toolchain]
 channel = \"stable\"
 components = [\"rustfmt\", \"clippy\", \"rust-analyzer\"]
@@ -268,7 +255,7 @@ components = [\"rustfmt\", \"clippy\", \"rust-analyzer\"]
 // ---------------- docker-compose.yml ----------------
 
 /// Bundle a working Postgres + Rust hot-reload dev stack out of the
-/// box (#86). The `rust` service runs `cargo watch -x run` against
+/// box. The `rust` service runs `cargo watch -x run` against
 /// the bind-mounted source tree; the three named volumes
 /// (`cargo-target`, `cargo-registry`, `cargo-git`) preserve
 /// incremental build state across container restarts so a fresh
@@ -355,10 +342,10 @@ pub fn docker_compose(name: &str, backend: Backend) -> String {
 
 "#
         ),
-        // A file in the bind mount — nothing to run.
+        // A file in the bind mount: nothing to run.
         Backend::Sqlite => String::new(),
     };
-    // Declared only when the matching service exists — compose errors on a
+    // Declared only when the matching service exists: compose errors on a
     // volume that nothing mounts, and SQLite has no service at all.
     let db_volume = match backend {
         Backend::Postgres => "  postgres-data:\n",
@@ -376,8 +363,8 @@ pub fn docker_compose(name: &str, backend: Backend) -> String {
         ),
         // Nothing else to boot, so skipping it means not using compose.
         None => (
-            "  # Skip it by running `cargo run` on the host — with SQLite\n  \
-             # there is nothing else compose needs to start."
+            "  # To skip it, run `cargo run` on the host. With SQLite\n  \
+             # nothing else needs to be started."
                 .to_owned(),
             String::new(),
         ),
@@ -421,18 +408,18 @@ volumes:
 
 // ---------------- Dockerfile ----------------
 
-/// Companion to [`docker_compose`] — a thin Rust dev image with
+/// Companion to [`docker_compose`]: a thin Rust dev image with
 /// `cargo-watch` preinstalled. The image stays small because all
 /// project sources land via the bind mount; this image only needs
 /// the toolchain + cargo-watch installed.
 ///
 /// Tracks the latest Rust 1.x release, matching the `stable` channel
-/// in `rust-toolchain.toml` — see [`RUST_TOOLCHAIN`] for why neither
+/// in `rust-toolchain.toml`. See [`RUST_TOOLCHAIN`] for why neither
 /// is pinned to an exact version. Pin both together (`rust:1.90` +
 /// `channel = "1.90"`) if you need byte-reproducible dev images.
 ///
 /// This is `Dockerfile.dev`. The plain `Dockerfile` is
-/// [`dockerfile_prod`] — see its docs for why a project needs both.
+/// [`dockerfile_prod`]; its docs say why a project needs both.
 ///
 /// `RUSTUP_TOOLCHAIN` names the image's own toolchain: the bind-mounted
 /// `rust-toolchain.toml` says `stable`, which the image lacks, so rustup
@@ -454,17 +441,13 @@ pub fn dockerfile_dev() -> &'static str {
 
 /// The image you actually deploy.
 ///
-/// For a long time the only generated Dockerfile was [`dockerfile_dev`],
-/// which builds nothing: it installs a toolchain and waits for a bind
-/// mount. That is right for the hot-reload loop and wrong for every
-/// other purpose — it runs the **debug** profile, needs the source tree
-/// mounted at run time, and runs as root. A generated project could be
-/// developed in Docker but not shipped in it.
+/// [`dockerfile_dev`] builds nothing: it installs a toolchain and waits for a
+/// bind mount. That suits the hot-reload loop only, because it runs the debug
+/// profile, needs the source tree at run time and runs as root.
 ///
-/// So: multi-stage, release profile, sources copied in rather than
-/// mounted, and a runtime stage that carries only the binary. The two
-/// stages must agree on libc, hence `bookworm` on both — a
-/// `bookworm`-built binary will not start on `bullseye`.
+/// This one is multi-stage: release profile, sources copied in, and a runtime
+/// stage with only the binary. Both stages use `bookworm`, because they must
+/// agree on libc.
 ///
 /// `--locked` is deliberate once `Cargo.lock` exists: a deploy image is
 /// exactly where an unnoticed dependency bump should fail the build rather
@@ -559,14 +542,14 @@ CMD ["{name}"]
 // ---------------- .dockerignore ----------------
 
 /// Without this, `docker build .` sends the whole working tree to the
-/// daemon — `target/` included, which is gigabytes, and `.env`, which is
+/// daemon, including `target/`, which is gigabytes, and `.env`, which holds
 /// secrets. Both then land in the image.
 ///
 /// It matters for [`dockerfile_dev`] too: that image mounts the source
 /// rather than copying it, but the build context is still uploaded.
 pub const DOCKERIGNORE: &str = "\
-# Build output — the image builds its own, and this is the single
-# biggest thing that would otherwise be uploaded to the daemon.
+# Build output. The image builds its own, and this is the largest
+# thing that would otherwise be uploaded to the daemon.
 target/
 **/target/
 
@@ -578,7 +561,7 @@ target/
 # Runtime state: generated session keys and the MCP agent secret.
 var/
 
-# Local databases — a SQLite file here would be baked into the image.
+# Local databases. A SQLite file here would be baked into the image.
 *.db
 *.db-wal
 *.db-shm
@@ -612,19 +595,22 @@ pub fn readme(name: &str, template: Template, backend: Backend) -> String {
     };
     let (make, apply) = migrate_verbs(backend);
     let host_block = host_steps(template, backend);
-    let (up_line, host_path) = match backend.service() {
+    let (up_line, host_title) = match backend.service() {
         Some(svc) => (
             format!("docker compose up -d                 # boots {svc} + rust + cargo-watch"),
-            format!("### B. Cargo on the host (Docker just for {svc})\n\n```sh\n{host_block}```"),
+            format!("Cargo on the host (Docker just for {svc})\n\n"),
         ),
         None => (
             "docker compose up -d                 # boots rust + cargo-watch".to_owned(),
-            format!(
-                "### B. Cargo on the host (no Docker at all)\n\n\
-                 SQLite is a file next to the project, so nothing else has to be running.\n\n\
-                 ```sh\n{host_block}```"
-            ),
+            "Cargo on the host (no Docker at all)\n\n\
+             SQLite is a file next to the project, so nothing else has to be running.\n\n"
+                .to_owned(),
         ),
+    };
+    let docker_make = if backend.engine_v2() {
+        String::new()
+    } else {
+        format!("docker compose run --rm rust cargo run -- {make}\n")
     };
     let docker_admin = match first_account(template) {
         Some((verb, _)) => format!("docker compose run --rm rust cargo run -- {verb}\n"),
@@ -634,52 +620,60 @@ pub fn readme(name: &str, template: Template, backend: Backend) -> String {
         Template::Tenant => tenant_dev_note(backend),
         _ => String::new(),
     };
-    let system_line = if backend.engine_v2() {
-        "system/migrations/ — stays empty: engine v2 ships the framework's tables in rustango; the image skips it"
-    } else {
-        "system/migrations/ — the framework's own migrations (commit them too; the image ships them)"
-    };
-    format!(
-        r#"# {name}
-
-Generated with `cargo rustango new {name}` — template `{template_label}`,
-backend `{backend_label}`.
-{engine_note}
-## Run locally — two paths
-
-### A. All-in-Docker (default; hot-reload via cargo-watch)
+    let docker_path = format!(
+        "All-in-Docker (hot-reload via cargo-watch)
 
 ```sh
 cp .env.example .env
 {up_line}
-docker compose run --rm rust cargo run -- {make}
-docker compose run --rm rust cargo run -- {apply}
-{docker_admin}# server lives at http://localhost:8080 — edits to src/ trigger rebuild
+{docker_make}docker compose run --rm rust cargo run -- {apply}
+{docker_admin}# server lives at http://localhost:8080; edits to src/ trigger a rebuild
 ```
 
 The `rust` service runs `cargo watch -x run` against the bind-mounted
 source tree. Three named volumes preserve incremental build state
 across container restarts so a fresh `up` doesn't recompile from
-scratch.
+scratch."
+    );
+    let host_path = format!("{host_title}```sh\n{host_block}```");
+    // The shorter way first: SQLite needs no Docker.
+    let (first, second) = match backend.service() {
+        Some(_) => (docker_path, host_path),
+        None => (host_path, docker_path),
+    };
+    let system_line = if backend.engine_v2() {
+        "system/migrations/  stays empty: engine v2 ships the framework's tables in rustango; the image skips it"
+    } else {
+        "system/migrations/  the framework's own migrations (commit them too; the image ships them)"
+    };
+    format!(
+        r#"# {name}
 
-{host_path}
+Generated with `cargo rustango new {name}`: template `{template_label}`,
+backend `{backend_label}`.
+{engine_note}
+## Run locally: two ways
+
+### A. {first}
+
+### B. {second}
 
 Either way: `cargo run` (no args) is `runserver`. Every other
 management verb (`{make}`, `{apply}`, `startapp`, `check`, …)
-flows through the same binary via `rustango::manage::Cli` — see
+runs through the same binary, with `rustango::manage::Cli`. See
 `src/main.rs`.
 {tenant_note}
 ## Project layout
 
 ```text
 src/
-  main.rs         — Cli::new().api(urls::api()).run() boots both server + verbs
-  lib.rs          — the app's modules; main.rs and src/bin/* reach them by crate name
-  models.rs       — every #[derive(Model)] lives here
-  views.rs        — request handlers
-  urls.rs         — pub fn api() -> Router aggregator
+  main.rs         Cli::new().api(urls::api()).run() boots both server + verbs
+  lib.rs          the app's modules; main.rs and src/bin/* reach them by crate name
+  models.rs       every #[derive(Model)] lives here
+  views.rs        request handlers
+  urls.rs         pub fn api() -> Router aggregator
 
-migrations/       — JSON migration files (committed to git)
+migrations/       JSON migration files (committed to git)
 {system_line}
 ```
 
@@ -713,7 +707,7 @@ fn first_account(template: Template) -> Option<(&'static str, &'static str)> {
 }
 
 /// Getting a fresh project running with cargo on the host: the README's
-/// path B and the scaffolder's "next:" list, so the two cannot drift.
+/// "on the host" path and the scaffolder's "next:" list, so the two cannot drift.
 fn host_steps(template: Template, backend: Backend) -> String {
     let mut steps: Vec<(String, String)> = Vec::new();
     let mut step = |cmd: &str, note: &str| steps.push((cmd.to_owned(), note.to_owned()));
@@ -728,14 +722,13 @@ fn host_steps(template: Template, backend: Backend) -> String {
         None => step("cp .env.example .env", ""),
     }
     let (make, apply) = migrate_verbs(backend);
-    step(
-        &format!("cargo run -- {make}"),
-        if backend.engine_v2() {
-            "after a model change; 0001_initial already holds `item`"
-        } else {
-            "generate the framework's (and your) tables"
-        },
-    );
+    // On engine v2 the project ships its first migration.
+    if !backend.engine_v2() {
+        step(
+            &format!("cargo run -- {make}"),
+            "generate the framework's (and your) tables",
+        );
+    }
     step(
         &format!("cargo run -- {apply}"),
         match backend {
@@ -839,15 +832,15 @@ other tier needs it set (see `.env.example`).
 
 // ---------------- src/main.rs ----------------
 
-/// Per-template `main.rs` — api/fullstack get the simple sqlx pool +
+/// Per-template `main.rs`: api/fullstack get the simple sqlx pool +
 /// `urls::router(pool)` shape; tenant gets `rustango::server::Builder`
 /// which auto-mounts the operator console at the apex and the tenant
 /// admin at every subdomain via host-based dispatch. Without Builder,
 /// the tenant template would scaffold a server that 404s on `/admin`
-/// because nothing wires the auto-admin or operator console in — the
-/// v0.8.1 Builder does that work.
+/// because nothing wires the auto-admin or operator console in; the
+/// Builder does that work.
 ///
-/// Emits `src/main.rs` — the binary, which uses the library target
+/// Emits `src/main.rs`, the binary, which uses the library target
 /// written by [`lib_rs`].
 ///
 /// `name` is the package name; the crate name Rust sees replaces `-`
@@ -900,25 +893,20 @@ pub fn crate_name(package_name: &str) -> String {
     package_name.replace('-', "_")
 }
 
-/// `src/lib.rs` — where the app actually lives.
+/// `src/lib.rs`: where the app actually lives.
 ///
-/// A generated project had only a binary, and that made
-/// `manage make:worker` produce something that could not work: a file
-/// under `src/bin/` is **its own crate**, so the `crate::jobs::…` its
-/// template suggested referred to the worker itself, and there was no
-/// path from it to the app's models or job types. Every project that
-/// wanted a worker had to notice this and restructure by hand.
+/// A file under `src/bin/` is **its own crate**, so without a library it
+/// cannot reach the app's models or job types.
 ///
-/// With a library target the binary and every `src/bin/*.rs` share one
-/// crate: `use my_app::jobs::SendReceipt;` works from both, and the
-/// worker registers exactly the types the server dispatches — which is
-/// not a nicety. A worker that registers a *different* set picks up
-/// rows it has no handler for and returns without unlocking them,
-/// stranding work where `pending_count()` cannot see it.
+/// With a library target the binary and every `src/bin/*.rs` share one crate:
+/// `use my_app::jobs::SendReceipt;` works from both, and a worker registers
+/// the same job types the server dispatches. This matters: a worker that
+/// registers a different set picks up rows it has no handler for and leaves
+/// them locked, where `pending_count()` cannot see them.
 pub fn lib_rs(name: &str) -> String {
     let krate = crate_name(name);
     format!(
-        "//! `{krate}` — the application, as a library.
+        "//! `{krate}`: the application, as a library.
 //!
 //! Everything lives here rather than in `src/main.rs` so that binaries
 //! under `src/bin/` can reach it. A file in `src/bin/` is its own
@@ -942,19 +930,19 @@ pub mod views;
     )
 }
 
-const MAIN_RS_API: &str = "//! Project entrypoint — `Cli::run()` is the unified dispatcher
+const MAIN_RS_API: &str = "//! Project entrypoint. `Cli::run()` is the dispatcher
 //! that handles `cargo run` (runserver) AND `cargo run -- dbmigrate apply` /
 //! `dbmigrate make` / `startapp` / etc. from one binary. No
 //! `src/bin/manage.rs` needed.
 //!
-//! Logging is auto-configured by `#[rustango::main]` —
+//! `#[rustango::main]` configures logging:
 //! `tracing_subscriber::fmt` with env-filter, default
 //! `info,sqlx=warn`. Override with `RUST_LOG` (env, or `./.env`: the macro reads that key)
 //! or replace the macro with a hand-rolled subscriber in front of
 //! `Cli::new()` for JSON / file-rotation / OTel export.
 
 // The app's modules live in the library target (src/lib.rs) so that
-// binaries under src/bin/ — a worker from `manage make:worker`, say —
+// binaries under src/bin/ (a worker from `manage make:worker`, say)
 // can reach the same models and jobs this one does. A `src/bin/*.rs`
 // file is its own crate, so `crate::` there is NOT this project.
 use {crate_name}::urls;
@@ -984,14 +972,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 ";
 
-const MAIN_RS_FULLSTACK: &str = "//! Project entrypoint — `Cli::run()` is the unified dispatcher
+const MAIN_RS_FULLSTACK: &str = "//! Project entrypoint. `Cli::run()` is the dispatcher
 //! that handles `cargo run` (runserver) AND `cargo run -- dbmigrate apply` /
 //! `dbmigrate make` / `startapp` / etc. from one binary. No
 //! `src/bin/manage.rs` needed. The auto-admin is at `/admin` (or
 //! `[admin] url_prefix`), behind a superuser login; make the account with
 //! `cargo run -- create-admin <username> --superuser`.
 //!
-//! Logging is auto-configured by `#[rustango::main]` —
+//! `#[rustango::main]` configures logging:
 //! `tracing_subscriber::fmt` with env-filter, default
 //! `info,sqlx=warn`. Override with `RUST_LOG` (env, or `./.env`: the macro reads that key)
 //! or replace the macro with a hand-rolled subscriber in front of
@@ -1034,10 +1022,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 ";
 
-const MAIN_RS_TENANT: &str = r##"//! Tenant project entrypoint — HTTP server serving both the operator
+const MAIN_RS_TENANT: &str = r##"//! Tenant project entrypoint: an HTTP server for both the operator
 //! console and per-tenant apps via subdomain routing.
 //!
-//! Logging is auto-configured by `#[rustango::main]` —
+//! `#[rustango::main]` configures logging:
 //! `tracing_subscriber::fmt` with env-filter, default
 //! `info,sqlx=warn`. Override with `RUST_LOG` (env, or `./.env`: the macro reads that key)
 //! or replace the macro with a hand-rolled subscriber in front of
@@ -1078,14 +1066,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 "##;
 
-// MANAGE_RS_TENANT removed in v0.16 — tenant projects now use the
+// Tenant projects use the
 // same single-binary `Cli::new().tenancy().run()` shape as every
 // other template; src/main.rs is the one entrypoint.
 
 // ---------------- src/models.rs ----------------
 
 pub fn models_rs(template: Template) -> String {
-    let header = "//! Project models — every #[derive(Model)] lives here.
+    let header = "//! Project models. Every #[derive(Model)] lives here.
 //!
 //! Adding a struct here makes it admin-visible automatically: the
 //! macro populates the `inventory` registry that
@@ -1095,7 +1083,7 @@ pub fn models_rs(template: Template) -> String {
 use rustango::prelude::*;
 
 // `#[derive(Model)]` registers this struct at *runtime* through `inventory`,
-// which rustc cannot see — so fields only the framework reads look dead to it.
+// which rustc cannot see, so fields only the framework reads look dead to it.
 // Delete this line once your own code reads them.
 #[allow(dead_code)]
 #[derive(Model, Debug, Clone)]
@@ -1113,7 +1101,7 @@ pub struct Item {
         format!(
             "{header}
 // Tenancy registry models (Org, Operator, User) come along automatically
-// with the `tenancy` feature — you don't need to redefine them here.
+// with the `tenancy` feature. You don't need to define them here.
 "
         )
     } else {
@@ -1123,56 +1111,49 @@ pub struct Item {
 
 // ---------------- src/views.rs ----------------
 
-/// `src/views.rs`. Only fullstack mounts an admin, so only its index links one.
+/// `src/views.rs`: the index is the framework's start page. Fullstack names
+/// where its admin is mounted; a tenant's admin is at `/admin`.
 pub fn views_rs(template: Template) -> String {
-    match template {
-        Template::Fullstack => VIEWS_RS_ADMIN.to_owned(),
-        Template::Api | Template::Tenant => VIEWS_RS.to_owned(),
-    }
-}
+    let (uses, admin, page) = match template {
+        Template::Fullstack => (
+            "use std::sync::LazyLock;\n\n",
+            ADMIN_PREFIX,
+            "        .admin(ADMIN_PREFIX.as_str())\n        .render()",
+        ),
+        Template::Tenant => (
+            "",
+            "",
+            "        .admin(\"/admin\")
+        .note(\"This is one tenant's own site: every tenant's address shows it. You make tenants in the operator console, at the address without a tenant name.\")
+        .render()",
+        ),
+        Template::Api => ("", "", ".render()"),
+    };
+    // rustfmt keeps a short chain on one line.
+    let sep = if template == Template::Api { "" } else { "\n" };
+    format!(
+        "//! Project views: the request handlers this project mounts.
 
-const VIEWS_RS: &str = "//! Project views — the request handlers this project mounts.
+{uses}use axum::response::Html;
+use rustango::server::welcome::Welcome;
+{admin}
+/// The start page. Return your own HTML here once you have some.
+pub async fn index() -> Html<String> {{
+    Welcome::new(env!(\"CARGO_PKG_NAME\")){sep}{page}
+}}
 
-use axum::response::Html;
-
-pub async fn index() -> Html<&'static str> {
-    Html(
-        \"<!doctype html>\\n\\
-         <title>rustango app</title>\\n\\
-         <h1>Hello from Rustango!</h1>\",
+pub async fn healthz() -> &'static str {{
+    \"ok\"
+}}
+"
     )
 }
 
-pub async fn healthz() -> &'static str {
-    \"ok\"
-}
-";
-
-/// The fullstack index links the admin where `main.rs` nests it.
-const VIEWS_RS_ADMIN: &str = "//! Project views — the request handlers this project mounts.
-
-use std::sync::LazyLock;
-
-use axum::response::Html;
-
+const ADMIN_PREFIX: &str = "
 /// The admin's path, as `main.rs` mounts it: `[admin] url_prefix`, else `/admin`.
 static ADMIN_PREFIX: LazyLock<String> = LazyLock::new(|| {
     crate::urls::admin_prefix(&rustango::config::Settings::load_from_env().unwrap_or_default())
 });
-
-pub async fn index() -> Html<String> {
-    let admin = ADMIN_PREFIX.as_str();
-    Html(format!(
-        \"<!doctype html>\\n\\
-         <title>rustango app</title>\\n\\
-         <h1>Hello from Rustango!</h1>\\n\\
-         <p>The admin is at <a href=\\\"{admin}\\\">{admin}</a>.</p>\"
-    ))
-}
-
-pub async fn healthz() -> &'static str {
-    \"ok\"
-}
 ";
 
 // ---------------- src/urls.rs ----------------
@@ -1220,11 +1201,11 @@ fn urls_base(template: Template) -> String {
             // patches a `.merge(crate::<name>::urls::api())` line
             // after `Router::new()` so additional apps compose
             // cleanly. Handlers that need the pool can read it from
-            // request extensions (`Extension<rustango::sql::Pool>`) — main.rs
+            // request extensions (`Extension<rustango::sql::Pool>`): main.rs
             // attaches it via `.layer(Extension(pool))`.
-            "//! Project URL routing (template: api — no admin).
+            "//! Project URL routing (template: api, no admin).
 //!
-//! `Router::new()` is the auto-mount anchor — `manage startapp`
+//! `Router::new()` is the auto-mount anchor: `manage startapp`
 //! inserts `.merge(crate::<name>::urls::api())` lines here.
 
 use axum::routing::get;
@@ -1241,12 +1222,12 @@ pub fn api() -> Router<()> {
             .to_owned()
         }
         Template::Fullstack => {
-            // #1272 — the admin helper is generated again, and `main.rs`
+            // The admin helper is generated again, and `main.rs`
             // mounts it. It takes `rustango::sql::Pool`, so it names no
-            // driver (#1210), and it sits behind a login (#1627).
-            "//! Project URL routing (template: fullstack — ORM + admin).
+            // driver, and it sits behind a login.
+            "//! Project URL routing (template: fullstack, ORM + admin).
 //!
-//! `Router::new()` in `api()` is the auto-mount anchor —
+//! `Router::new()` in `api()` is the auto-mount anchor:
 //! `manage startapp` inserts `.merge(crate::<name>::urls::api())`
 //! lines here.
 
@@ -1335,7 +1316,7 @@ pub fn api() -> Router<()> {
 // (engine v1) project generates them into `system/migrations/` with
 // `cargo run -- makemigrations` and applies them with `migrate`.
 
-// ---------------- Tiered settings files (#87) ----------------
+// ---------------- Tiered settings files ----------------
 //
 // Every fresh project ships with four config files: `default.toml`
 // for shared knobs + one `<env>_settings.toml` per tier (dev /
@@ -1362,15 +1343,15 @@ fn commented(text: &str) -> String {
     text.lines().map(|l| format!("# {l}\n")).collect()
 }
 
-/// `config/default.toml` — shared values that don't depend on tier.
-/// Intentionally sparse — every section is optional and defaults to
+/// `config/default.toml`: values that don't depend on the tier.
+/// It is sparse: every section is optional and defaults to
 /// the section's `Default` impl. Tier files override here.
 pub fn config_default_toml(name: &str, backend: Backend) -> String {
     let database = commented(&database_toml(name, backend));
     format!(
-        r##"# {name} — shared defaults across every tier
+        r##"# {name}: shared defaults for every tier
 # (`config/default.toml` is loaded first; `config/<RUSTANGO_ENV>_settings.toml`
-# overrides on top.) Every section is optional — uncomment + edit
+# overrides it.) Every section is optional. Uncomment and edit
 # what you need.
 
 # [database]
@@ -1439,8 +1420,8 @@ enabled = true
 # retention_days = 90
 
 # [logging]                        # needs `Cli::with_logging()` AND
-#                                  # `#[rustango::main(logging = false)]` —
-#                                  # see config/prod_settings.toml for why
+#                                  # `#[rustango::main(logging = false)]`.
+#                                  # See config/prod_settings.toml for why.
 # level             = "info,sqlx=warn"   # RUST_LOG syntax; RUST_LOG still wins
 # format            = "pretty"           # pretty | json | compact
 # with_line_numbers = false
@@ -1458,14 +1439,14 @@ enabled = true
     )
 }
 
-/// `config/dev_settings.toml` — local development. Loose defaults:
+/// `config/dev_settings.toml`: local development. Loose defaults:
 /// short JWT TTLs (so token-rotation bugs surface early), no HSTS
 /// (so http→https rebinds don't lock the browser), debug-friendly
 /// settings.
 pub fn config_dev_settings_toml(name: &str, backend: Backend) -> String {
     let database = database_toml(name, backend);
     format!(
-        r##"# {name} — local development tier
+        r##"# {name}: local development tier
 # Loaded when RUSTANGO_ENV=dev (the default when unset).
 
 [database]
@@ -1491,8 +1472,8 @@ tagline = "dev"
     )
 }
 
-/// `config/staging_settings.toml` — production-like but pointed at
-/// a separate database, with shorter retention.
+/// `config/staging_settings.toml`: like production, but with
+/// a separate database and shorter retention.
 pub fn config_staging_settings_toml(name: &str, backend: Backend) -> String {
     let staging_url = match backend {
         Backend::Postgres => format!("postgres://staging-host/{name}_staging"),
@@ -1500,10 +1481,10 @@ pub fn config_staging_settings_toml(name: &str, backend: Backend) -> String {
         Backend::Sqlite => format!("sqlite://./{name}_staging.db?mode=rwc"),
     };
     format!(
-        r##"# {name} — staging tier
-# Loaded when RUSTANGO_ENV=staging. Production-shape security
-# headers, but pointed at a separate database with shorter retention
-# so QA volume doesn't bleed into prod analytics.
+        r##"# {name}: staging tier
+# Loaded when RUSTANGO_ENV=staging. Production security headers,
+# with a separate database and shorter retention, so QA data
+# stays out of prod analytics.
 
 # [database]
 # url = "{staging_url}"
@@ -1524,16 +1505,16 @@ retention_days = 30
     )
 }
 
-/// `config/prod_settings.toml` — production. Strict defaults; expects
+/// `config/prod_settings.toml`: production. Strict defaults; expects
 /// real values (DB_HOST, RUSTANGO_SESSION_SECRET, etc.) supplied via env
 /// vars or out-of-band secret management. The TOML leaves the database
 /// address out: the prod tier refuses one from a settings file.
 pub fn config_prod_settings_toml(name: &str) -> String {
     format!(
-        r##"# {name} — production tier
-# Loaded when RUSTANGO_ENV=prod. Strict-by-default; sensitive values
+        r##"# {name}: production tier
+# Loaded when RUSTANGO_ENV=prod. Settings are strict. Sensitive values
 # (database address, secret key) come from the environment or your secrets
-# manager — leaving them out of source control.
+# manager, so they stay out of source control.
 
 # The database address comes from the environment: DB_DRIVER, DB_HOST,
 # DB_USER, DB_PASSWORD_FILE and DB_NAME, or one DATABASE_URL. On this tier an
@@ -1561,8 +1542,8 @@ retention_days = 365
 # Read by `Cli::with_logging()`, which this project does NOT call. To make
 # this section live: add `.with_logging()`, and change `src/main.rs` to
 # `#[rustango::main(logging = false)]` so the macro's own subscriber steps
-# aside — `tracing` keeps the first one installed, so without that the
-# settings here are read and discarded.
+# aside. `tracing` keeps the first subscriber installed, so without that
+# the settings here are read and then ignored.
 # `RUST_LOG` overrides `level` either way, and works today.
 # [logging]
 # level  = "info"

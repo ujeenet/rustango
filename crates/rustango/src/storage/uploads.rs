@@ -69,7 +69,7 @@ impl From<axum::extract::multipart::MultipartError> for UploadError {
 }
 
 /// Extensions refused when `allowed_extensions` is empty: served from
-/// the app origin, they run script with the viewer's session (#1849).
+/// the app origin, they run script with the viewer's session.
 pub const ACTIVE_EXTENSIONS: &[&str] = &[
     "html", "htm", "xhtml", "xht", "shtml", "svg", "svgz", "xml", "xsl", "xslt", "js", "mjs",
 ];
@@ -150,7 +150,7 @@ pub struct SavedUpload {
 /// [`SavedUpload`] per file. Fields without a `filename` are skipped.
 ///
 /// The first error stops the loop and deletes the files already saved,
-/// so a refused request leaves nothing behind (#1905). With
+/// so a refused request leaves nothing behind. With
 /// `randomize_filename` off, a file the request replaced is restored.
 ///
 /// # Errors
@@ -275,7 +275,7 @@ fn lowercase_ext(name: &str) -> Option<String> {
 }
 
 /// Build `{uuid}-{name}` so two uploads with the same name do not
-/// overwrite each other. A clock prefix collided within a tick (#1905).
+/// overwrite each other. A clock prefix collided within a tick.
 fn randomize(name: &str) -> String {
     format!("{}-{name}", uuid::Uuid::new_v4().simple())
 }
@@ -370,7 +370,7 @@ mod tests {
         assert!(r[..dash].chars().all(|c| c.is_ascii_hexdigit()));
     }
 
-    /// #1905: back-to-back calls in one clock tick must not collide.
+    /// Back-to-back calls in one clock tick must not collide.
     #[test]
     fn randomize_never_repeats_in_a_tight_loop() {
         let keys: HashSet<String> = (0..10_000).map(|_| randomize("x")).collect();
@@ -703,7 +703,7 @@ mod tests {
         )
     }
 
-    /// With no allow-list, types that run script are still refused (#1849).
+    /// With no allow-list, types that run script are still refused.
     #[tokio::test]
     async fn empty_allow_list_refuses_active_types() {
         for name in [
@@ -741,7 +741,7 @@ mod tests {
         assert_eq!((status, body.as_str()), (200, "2"));
     }
 
-    /// #1905: a later file's error removes the files saved before it.
+    /// A later file's error removes the files saved before it.
     #[tokio::test]
     async fn a_refused_file_removes_the_ones_saved_before_it() {
         let cfg = UploadConfig::new("u/")

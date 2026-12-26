@@ -524,8 +524,8 @@ fn check_claims(claims: Claims, now: u64, validation: &Validation) -> Result<Cla
             return Err(JwtError::Expired(exp));
         }
     } else if validation.require_exp {
-        // Absent `exp` used to skip the check entirely, so a token
-        // minted without `.ttl()` was valid forever.
+        // Skipping the check for an absent `exp` would make a token minted
+        // without `.ttl()` valid forever.
         return Err(JwtError::MissingExp);
     }
     if let Some(nbf) = numeric_date(&claims, "nbf", f64::ceil)? {

@@ -54,7 +54,7 @@ pub enum ConfigError {
 
     /// The merged tree did not fit [`Settings`], usually a type
     /// mismatch such as `[database].pool_max_size = "ten"`. The error
-    /// names the key and expected type, never the value (#2159).
+    /// names the key and expected type, never the value.
     #[error("config: settings shape mismatch: {0}")]
     Shape(toml::de::Error),
 
@@ -65,7 +65,7 @@ pub enum ConfigError {
 }
 
 impl ConfigError {
-    /// `default.toml` is absent: the one error that means "not configured" (#1927).
+    /// `default.toml` is absent: the one error that means "not configured".
     #[must_use]
     pub fn is_missing_config(&self) -> bool {
         matches!(self, Self::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
@@ -85,7 +85,7 @@ impl ConfigError {
 }
 
 /// A TOML syntax error without the source text: `toml`'s own error
-/// quotes the offending line, which can hold a secret (#2108).
+/// quotes the offending line, which can hold a secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TomlSyntaxError {
@@ -369,7 +369,7 @@ impl EnvOverride {
 }
 
 /// A shape error naming the key and the expected type, never the value:
-/// serde quotes the offending value, which can be a secret (#2159).
+/// serde quotes the offending value, which can be a secret.
 fn shape_error(e: &serde_path_to_error::Error<toml::de::Error>) -> ConfigError {
     ConfigError::Shape(<toml::de::Error as serde::de::Error>::custom(
         safe_shape_message(e),
@@ -519,7 +519,7 @@ where
 }
 
 /// A var with one `_` after `RUSTANGO` but `__` later is a typo: it is
-/// never read (#2257). Returns the `RUSTANGO__…` name that works.
+/// never read. Returns the `RUSTANGO__…` name that works.
 fn mistyped_override(var: &str) -> Option<String> {
     let rest = var.strip_prefix("RUSTANGO_")?;
     (!rest.starts_with('_') && rest.contains("__")).then(|| format!("RUSTANGO__{rest}"))
@@ -1015,7 +1015,7 @@ retention_days = 90
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// #2108 — neither `{e}` nor `{e:?}` quotes the line, which can hold a secret.
+    /// Neither `{e}` nor `{e:?}` quotes the line, which can hold a secret.
     #[test]
     fn parse_error_text_never_quotes_the_source() {
         let root = fresh_root("parse_error_secret");
@@ -1039,7 +1039,7 @@ retention_days = 90
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// #2159 — a shape error names the key and type, never the value.
+    /// A shape error names the key and type, never the value.
     #[test]
     fn shape_error_text_never_quotes_the_value() {
         for (body, key) in [

@@ -720,7 +720,7 @@ pub(crate) fn int(v: Option<&SqlValue>) -> i64 {
 }
 
 /// Provider rows matching `qs`, without the [`DEFERRED`] columns. A missing
-/// table holds none, so a tenant without one falls through to the shared set (#2366).
+/// table holds none, so a tenant without one falls through to the shared set.
 pub(crate) async fn load_rows<T: Model>(
     qs: QuerySet<T>,
     pool: &Pool,

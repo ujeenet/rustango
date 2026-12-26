@@ -65,13 +65,13 @@ pub(crate) struct CollectedFields {
     /// the `bulk_insert` codegen to rebuild assigns against `_row_mut`
     /// instead of `self`.
     pub(crate) auto_field_idents: Vec<(syn::Ident, String, bool)>,
-    /// #1028 — `(ident, column)` for each `generated_as` field. Drives
+    /// `(ident, column)` for each `generated_as` field. Drives
     /// the PG/SQLite RETURNING refresh that decodes the DB-computed value
     /// back into the struct after insert (MySQL has no RETURNING → the
     /// field stays at its placeholder until the next read).
     pub(crate) generated_field_idents: Vec<(syn::Ident, String)>,
     /// First `Auto<T>` field the database fills, with its inner `T`: the
-    /// MySQL `LAST_INSERT_ID()` target. Rust-filled ones never are (#1934).
+    /// MySQL `LAST_INSERT_ID()` target. Rust-filled ones never are.
     pub(crate) first_db_auto: Option<(syn::Ident, Type)>,
     /// Bulk-insert per-row pushes for **non-Auto fields only**. Used
     /// by the all-Auto-Unset bulk path (Auto cols dropped from
@@ -88,9 +88,9 @@ pub(crate) struct CollectedFields {
     /// with `bulk_pushes_all`).
     pub(crate) bulk_columns_all: Vec<TokenStream2>,
     /// Fills each `default_uuid_v7` field of `_row` in place, so a
-    /// mutable bulk insert hands the PKs back (#1934).
+    /// mutable bulk insert hands the PKs back.
     pub(crate) bulk_fill_in_place: Vec<TokenStream2>,
-    /// Rust-filled `Auto` fields (`default_uuid_v7`, `auto_now(_add)`), reset when `insert_or_ignore` skips (#1937).
+    /// Rust-filled `Auto` fields (`default_uuid_v7`, `auto_now(_add)`), reset when `insert_or_ignore` skips.
     pub(crate) rust_filled_idents: Vec<syn::Ident>,
     /// `auto_now` fields: `upsert` stamps them before binding.
     pub(crate) auto_now_idents: Vec<syn::Ident>,
@@ -145,7 +145,7 @@ pub(crate) struct FkRelation {
     /// helper is emitted as `impl <ParentType> { … }`.
     pub(crate) parent_type: Type,
     /// Rust field ident of the FK. Its name is the key for `select_related`,
-    /// prefetch and filters; the SQL column may differ (#1936).
+    /// prefetch and filters; the SQL column may differ.
     pub(crate) field_ident: syn::Ident,
     /// `K`'s underlying scalar kind — drives the `match SqlValue { … }`
     /// arm emitted by [`load_related_impl_tokens`]. `I64` for the
@@ -159,8 +159,7 @@ pub(crate) struct FkRelation {
     pub(crate) nullable: bool,
     /// `#[rustango(related_name = "...")]` per-FK reverse-accessor
     /// override. When set, the reverse helper picks this name instead
-    /// of `default_related_name` / `<child_snake>_set`. Follow-up to
-    /// #816 (issue's "Related" note re: per-FK override).
+    /// of `default_related_name` / `<child_snake>_set`.
     pub(crate) related_name: Option<String>,
 }
 
@@ -272,7 +271,7 @@ pub(crate) fn collect_fields(
                 uuid_column: info.uuid_column,
                 fk_target: info.fk_target,
             });
-            // #1028 — refresh the DB-computed value after insert on
+            // Refresh the DB-computed value after insert on
             // RETURNING-capable backends. The column joins `returning_cols`
             // (so PG/SQLite `INSERT … RETURNING` includes it) and the
             // ident is recorded so the `AssignAutoPkPool` impl decodes it
@@ -294,7 +293,7 @@ pub(crate) fn collect_fields(
             if out.first_auto_ident.is_none() {
                 out.first_auto_ident = Some(ident.clone());
             }
-            // `default_uuid_v7` (issue #823) generates the PK Rust-side
+            // `default_uuid_v7` generates the PK Rust-side
             // before binding, so the value is already in
             // `self.#ident` after the insert_push — RETURNING is
             // redundant. Skip adding this column to returning_cols /
@@ -323,8 +322,8 @@ pub(crate) fn collect_fields(
                 });
             }
             if info.default_uuid_v7 {
-                // Rust-side UUIDv7 generation (issue #823, Eloquent
-                // `HasUuids`). Auto::Unset → fill with `Uuid::now_v7()`
+                // Rust-side UUIDv7 generation.
+                // Auto::Unset → fill with `Uuid::now_v7()`
                 // and bind; Auto::Set → bind the user's value. The
                 // column is ALWAYS present in the INSERT statement —
                 // no RETURNING / no DB DEFAULT needed.
@@ -342,7 +341,7 @@ pub(crate) fn collect_fields(
                     }
                 });
             } else if info.auto_now_add || info.auto_now {
-                // Rust-side write timestamp (#1464), mirroring
+                // Rust-side write timestamp, mirroring
                 // `default_uuid_v7` above. `auto_now` has always bound
                 // `Utc::now()` on UPDATE but not on INSERT, so the
                 // first write of an `updated_at` took the DB default
@@ -356,9 +355,8 @@ pub(crate) fn collect_fields(
                 // statement that changes it — so every insert relying
                 // on that default wrote the legacy shape forever, while
                 // the migrate sweep converted the rows around it. The
-                // column went permanently mixed and `ORDER BY` inverted
-                // the admin audit log (#1616 rework review,
-                // correctness-001 / dialects-005 / security-002).
+                // column goes permanently mixed and `ORDER BY` inverts
+                // the admin audit log.
                 //
                 // Binding it here makes the stale default unreachable
                 // rather than trying to migrate it: the timestamp comes
@@ -387,7 +385,7 @@ pub(crate) fn collect_fields(
                 });
             }
             // …except the timestamp columns, which must appear in BOTH
-            // paths (#1464). The path is chosen by the *first* Auto
+            // paths. The path is chosen by the *first* Auto
             // field — in practice the PK — so a bulk insert of rows
             // with an unset PK took the no-auto branch and dropped the
             // timestamp column, falling back to the DB default that
@@ -397,7 +395,7 @@ pub(crate) fn collect_fields(
             // at push time rather than writing back into the struct. An
             // explicitly-Set value is still honoured; only `Unset`
             // takes the clock.
-            // `default_uuid_v7` likewise: its column has no DB default (#1934).
+            // `default_uuid_v7` likewise: its column has no DB default.
             if info.default_uuid_v7 || info.auto_now_add || info.auto_now {
                 out.rust_filled_idents.push(ident.clone());
             }
@@ -418,7 +416,7 @@ pub(crate) fn collect_fields(
                 None
             };
             // Bulk: Auto fields appear in the all-Set path. An unset filled
-            // field takes its fill there too, not NULL (#1950).
+            // field takes its fill there too, not NULL.
             out.bulk_columns_all.push(quote!(#column));
             if let Some(fill) = &rust_fill {
                 let push = quote! {
@@ -551,12 +549,12 @@ pub(crate) struct FieldInfo<'a> {
     from_row_init: TokenStream2,
     /// Variant of [`Self::from_row_init`] that reads the column via
     /// `format!("{prefix}__{col}")` so a model can be decoded out of
-    /// the aliased columns of a `JOINed` row. Drives slice 9.0d's
+    /// the aliased columns of a `JOINed` row. Drives the
     /// `Self::__rustango_from_aliased_row(row, prefix)` per-Model
     /// helper that `select_related` calls when stitching loaded FKs.
     from_aliased_row_init: TokenStream2,
     /// MySQL twins of the two inits above. They differ only for a UUID
-    /// column, which MySQL keeps as `CHAR(36)` text (#1733).
+    /// column, which MySQL keeps as `CHAR(36)` text.
     from_row_init_my: TokenStream2,
     from_aliased_row_init_my: TokenStream2,
     /// [`Self::from_row_init`] / [`Self::from_row_init_my`] reading column
@@ -608,19 +606,19 @@ pub(crate) struct FieldInfo<'a> {
     /// `Some` when this column was marked
     /// `#[rustango(generated_as = "EXPR")]`. The macro skips it from
     /// every INSERT and UPDATE path; the database recomputes the
-    /// value from `EXPR`. Backlog item #35.
+    /// value from `EXPR`.
     generated_as: Option<String>,
     /// `true` when this column was marked
     /// `#[rustango(default_uuid_v7)]`. Routes `collect_fields` to
     /// emit an `insert_push` that auto-fills an `Auto::Unset` value
     /// with `Uuid::now_v7()` before binding, so the PK is generated
     /// Rust-side and the column is always present in the INSERT
-    /// statement (no DB DEFAULT requirement). Issue #823.
+    /// statement (no DB DEFAULT requirement).
     default_uuid_v7: bool,
     /// `Some` when this FK field carried `#[rustango(related_name =
     /// "...")]`. Threaded into [`FkRelation::related_name`] and
     /// consumed by [`reverse_helper_tokens`] to override the default
-    /// `<child_snake>_set` accessor name. Follow-up to #816.
+    /// `<child_snake>_set` accessor name.
     related_name: Option<String>,
 }
 
@@ -803,7 +801,7 @@ pub(crate) fn process_field<'a>(
     }
     let relation = relation_tokens(field, &attrs, fk_inner, model)?;
     let column_lit = column.as_str();
-    // pgvector (#824): the `vector(dims = N)` attribute supplies the
+    // pgvector: the `vector(dims = N)` attribute supplies the
     // dimension that the bare `Vector` Rust type can't carry, so emit
     // `FieldType::Vector(N)` here rather than the `variant_tokens`
     // fallback of `Vector(0)`.
@@ -812,7 +810,7 @@ pub(crate) fn process_field<'a>(
         let dims = attrs.vector_dims.unwrap_or(0);
         quote!(#root::__rt::core::FieldType::Vector(#dims))
     } else if kind == DetectedKind::Geometry {
-        // PostGIS (#443): the `geometry(srid = N)` attribute supplies the
+        // PostGIS: the `geometry(srid = N)` attribute supplies the
         // SRID that the bare `Point` Rust type can't carry, so emit
         // `FieldType::Geometry(N)` rather than the `Geometry(0)` fallback.
         let root = rustango_root();
@@ -1042,7 +1040,7 @@ pub(crate) fn check_bound_compatibility(
             "`max_length` is only valid on `String` fields (or `Option<String>`)",
         ));
     }
-    // These were silently dropped on the wrong type (#1937).
+    // These were silently dropped on the wrong type.
     if attrs.case_insensitive && kind != DetectedKind::String {
         return Err(syn::Error::new_spanned(
             field,

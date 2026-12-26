@@ -1,5 +1,5 @@
 //! Outbound HTTP to URLs that config can set: tenant SSO issuers,
-//! Slack hooks, webhook subscribers (#1670, #1716).
+//! Slack hooks, webhook subscribers.
 //!
 //! [`Egress::check`](crate::http::outbound::Egress::check) is the only way to send here: it refuses
 //! non-public addresses and never follows redirects. Without a proxy the
@@ -57,7 +57,7 @@ impl Allowlist {
     }
 
     /// Every address but the metadata ranges: all of link-local, where
-    /// providers keep adding endpoints, and AWS's fd00:ec2::/32 (#1821).
+    /// providers keep adding endpoints, and AWS's fd00:ec2::/32.
     fn any_address() -> Self {
         let cidr = |n| CidrRange::parse(n).expect("valid CIDR");
         Self {
@@ -480,7 +480,7 @@ async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, TargetError> {
 }
 
 /// Check a host's resolved addresses. An allowlisted host skips the
-/// private-range check but never the cloud-metadata one (#1796).
+/// private-range check but never the cloud-metadata one.
 fn checked_addrs(
     host: &str,
     addrs: Vec<SocketAddr>,
@@ -736,7 +736,7 @@ mod tests {
         assert!(check_url("http://10.0.0.1/", &TargetPolicy::AllowPrivate)
             .await
             .is_ok());
-        // Private targets never open cloud metadata (#1821).
+        // Private targets never open cloud metadata.
         for url in [
             "http://169.254.169.254/latest/meta-data/",
             "http://[::ffff:169.254.169.254]/",
@@ -791,7 +791,7 @@ mod tests {
         }
     }
 
-    /// Metadata addresses stay refused whatever the allowlist says (#1796).
+    /// Metadata addresses stay refused whatever the allowlist says.
     #[tokio::test]
     async fn allowlist_never_opens_cloud_metadata() {
         let allow =
@@ -919,7 +919,7 @@ mod tests {
         req.timeout(std::time::Duration::from_secs(3)).send().await
     }
 
-    /// The proxy itself may be private; targets are still checked (#1792).
+    /// The proxy itself may be private; targets are still checked.
     #[tokio::test]
     async fn proxied_calls_check_the_target_and_go_to_the_proxy() {
         let (proxy, mut lines) = fake_proxy().await;
@@ -1061,7 +1061,7 @@ mod tests {
     }
 
     /// Under `AllowPrivate` the connect-time resolver refuses a name that
-    /// resolves to metadata; `localhost` still connects (#1821).
+    /// resolves to metadata; `localhost` still connects.
     #[tokio::test]
     async fn allow_private_resolver_refuses_metadata_names() {
         use reqwest::dns::Resolve as _;

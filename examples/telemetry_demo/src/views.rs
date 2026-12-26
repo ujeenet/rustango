@@ -15,7 +15,7 @@ use rustango::sql::{ExecError, ForeignKey, Pool};
 use rustango::templates::extensions::html_tera_from_glob;
 use rustango::templates::tera::{Context, Tera};
 use rustango::tenancy::extractors::TenantScope;
-use rustango_telemetry::{send, traced_queue, with_trace};
+use rustango_telemetry::{send, with_trace};
 use tracing::Instrument as _;
 
 use crate::jobs::SendNewsletter;
@@ -264,7 +264,7 @@ pub async fn send_newsletter(
     t: TenantScope,
     Extension(jobs): Extension<TenantJobs>,
 ) -> Page {
-    traced_queue(jobs.on(&t))
+    jobs.on(&t)
         .dispatch(&SendNewsletter { article: 1 })
         .instrument(tracing::info_span!("queue_newsletter"))
         .await?;

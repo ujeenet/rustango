@@ -1,6 +1,6 @@
 //! Emission tests for PostGIS spatial functions (`ST_Distance`,
-//! `ST_DWithin`, `ST_Contains`, `ST_Within`, `ST_Intersects`) — issue
-//! #58, the query layer atop the #443 geometry type. PG emits the native
+//! `ST_DWithin`, `ST_Contains`, `ST_Within`, `ST_Intersects`), the query
+//! layer atop the geometry type. PG emits the native
 //! `ST_*` calls; MySQL and SQLite reject at compile time with
 //! `OpNotSupportedInDialect`. No database needed — pure dialect compile.
 

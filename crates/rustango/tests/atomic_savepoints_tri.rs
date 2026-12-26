@@ -1,5 +1,5 @@
 //! A nested `atomic()` on the same pool runs in a savepoint on the outer
-//! connection, and `on_commit` waits for the outermost commit (#1666).
+//! connection, and `on_commit` waits for the outermost commit.
 //! Every scenario uses one-connection pools, so a second transaction on
 //! the same pool would deadlock; `within` turns that into a failure.
 

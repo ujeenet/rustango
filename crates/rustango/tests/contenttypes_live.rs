@@ -152,7 +152,7 @@ async fn fresh_pool() -> Option<rustango::sql::PgPool> {
             .execute(&pool)
             .await;
     }
-    // Phase 1 — CREATE TABLE for every registered model. We do this
+    // CREATE TABLE for every registered model. We do this
     // manually rather than via `apply_all` because apply_all also
     // emits FK constraints in the same call, and our composite FK
     // needs a UNIQUE INDEX on `ct_live_pair (left_id, right_id)` to
@@ -164,14 +164,14 @@ async fn fresh_pool() -> Option<rustango::sql::PgPool> {
             .execute(&pool)
             .await;
     }
-    // Phase 2 — supporting unique index for the composite FK target.
+    // Supporting unique index for the composite FK target.
     let _ = sqlx::query(
         r#"CREATE UNIQUE INDEX IF NOT EXISTS "ct_live_pair_left_right_uq"
            ON "ct_live_pair" ("left_id", "right_id")"#,
     )
     .execute(&pool)
     .await;
-    // Phase 3 — emit ALTER TABLE FK constraints (single-col + composite).
+    // Emit ALTER TABLE FK constraints (single-col + composite).
     // Best-effort; some FKs may already exist from earlier runs.
     for entry in rustango::core::inventory::iter::<rustango::core::ModelEntry> {
         for stmt in create_constraints_sql(entry.schema) {

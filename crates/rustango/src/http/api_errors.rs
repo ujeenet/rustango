@@ -385,7 +385,7 @@ impl ApiError {
     }
 
     /// Build an error with the canonical code for `status`, so every
-    /// framework surface names the same status the same way (#1193).
+    /// framework surface names the same status the same way.
     #[must_use]
     pub fn from_status(status: StatusCode, message: impl Into<String>) -> Self {
         let code = ErrorCode::of_status(status).map_or(OTHER_CLIENT_ERROR, ErrorCode::as_str);
@@ -658,7 +658,7 @@ mod tests {
         assert!(e.details().unwrap().get("custom").is_some());
     }
 
-    /// A driver message names the schema; a 5xx must not send it (#1193).
+    /// A driver message names the schema; a 5xx must not send it.
     #[test]
     fn logged_hides_a_server_errors_cause_but_not_a_client_errors() {
         let _env = crate::error::test_env::lock();

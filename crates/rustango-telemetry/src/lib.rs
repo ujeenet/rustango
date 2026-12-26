@@ -8,13 +8,14 @@
 //!     let _telemetry = rustango_telemetry::init()?;
 //!     rustango::manage::Cli::new()
 //!         .with_settings_from_env()
-//!         .api(rustango_telemetry::trace(my_routes()))
+//!         .api(my_routes())
 //!         .run()
 //!         .await
 //! }
 //! ```
 //!
-//! Set `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` and
+//! That is all: requests, queries, jobs, the scheduler, cache calls, files, mails
+//! and sign-ins have a span each. Set `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` and
 //! `OTEL_SERVICE_NAME=shop` to switch it on. Without an address the logs work
 //! and nothing is sent.
 //!
@@ -25,6 +26,7 @@ mod error;
 mod export;
 mod layer;
 mod log_ids;
+mod observer;
 mod queries;
 mod request;
 mod resource;

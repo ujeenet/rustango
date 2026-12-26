@@ -663,7 +663,10 @@ for `make:test`) and:
 - Converts it to snake_case for the filename (`PostViewSet` →
   `post_view_set.rs`).
 - Won't overwrite an existing file.
-- Reminds you to add `pub mod X;` to your `lib.rs`.
+- Adds `pub mod X;` to `src/lib.rs` (`mod X;` to `src/main.rs` when there is no
+  `lib.rs`). `make:viewset` and `make:serializer` do so only when the model is
+  already compiled in; otherwise they print the line, because the file would not
+  compile yet.
 
 ### `make:viewset <Name> [--model <Model>] [--tenant | --no-tenant] [--crate <path>]`
 
@@ -685,9 +688,13 @@ Pool template — generated `src/post_view_set.rs`:
 
 ```rust
 #[derive(ViewSet)]
-#[viewset(model = Post, fields = "id, ", filter_fields = "", search_fields = "", page_size = 20, read_only)]
+#[viewset(model = Post, fields = "id, title, body", filter_fields = "", search_fields = "", page_size = 20, read_only)]
 pub struct PostViewSet;
 ```
+
+`fields` lists the model's fields. Secrets (a sealed field, `#[rustango(secret)]`, or a
+name like `password_hash` or `api_token`) are left out, and the command names them. If the
+model is not compiled in yet, the list holds only `id`.
 
 It starts `read_only`. To serve writes, guard them first: with `tenancy`, add
 `permissions(create = "...", ...)` behind an auth layer and drop `read_only`; on
@@ -697,11 +704,14 @@ shows such a layer. `--model Post` finds
 `Post` in `src/models.rs` or an app's `models.rs` and imports it from there;
 `--model blog::models::Post` names the path outright.
 
-Mount it in `src/main.rs` with the server's pool:
-`.nest_with("/api", |pool| myapp::post_view_set::PostViewSet::router("/posts", pool))`. The path is the model's table (here `posts`); the model's snake name if it isn't compiled in yet.
+The command mounts it for you in `src/main.rs`, before `.with_health()`:
+`.nest_with("/api", |pool| myapp::post_view_set::PostViewSet::router("/posts", pool))`. The path is the model's table (here `posts`); the model's snake name if it isn't compiled in yet. **From then on anyone can read these
+fields**, so remove what should stay private. If `main.rs` already nests `/api`, or has no
+`.with_health()` line, nothing is changed and you add the line yourself: nest `/api` once
+and merge more ViewSets in the same closure.
 
 Tenant template — **not a derive**. It emits a `pub fn router() -> Router<()>`
-built from `ViewSet::for_model(Post::SCHEMA, &["id"])`, with
+built from `ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])`, with
 `.permissions_for_model::<Post>()` on and the rest of the builder chain
 (`filter_fields` / `search_fields` / `ordering` / `ordering_fields` /
 `page_size` / `read_only`) stubbed out as commented lines, ending in
@@ -709,7 +719,7 @@ built from `ViewSet::for_model(Post::SCHEMA, &["id"])`, with
 through the `Tenant` extractor rather than captured once at mount time, so one
 `router()` serves every tenant.
 
-Mount with: `.merge(crate::post_view_set::router())` — **not** the
+The command adds the mount to `src/urls.rs`: `.merge(crate::post_view_set::router())` — **not** the
 `PostViewSet::router(path, pool)` line above.
 
 `--crate <path>` renames the framework crate in the generated `use` lines, for
@@ -1433,11 +1443,11 @@ cargo run -- migrate-tenant-storage acme --to database --database-url "$NEW_DB_U
 | `--schema-name <s>` | The new schema's name. Only with `--to schema` |
 | `--allow-extension <name>` | Let the move create this untrusted extension. Repeat it for more |
 | `--drain-secs <n>` | Seconds to wait after switching the tenant off, so servers stop writing. Default: the tenant cache lifetime |
-| `--dry-run` | Check everything and print the plan. Nothing changes |
+| `--dry-run` | Run every check of the move and print the plan. Nothing changes. It connects to both databases and needs `pg_dump` and `psql` |
 
 A tenant with sibling schemas (from [`[tenancy.schema_aliases]`](schema-aliases.md)) cannot move: the command knows only the tenant's own schema or database, so it refuses before it changes anything. The same goes for `--to schema` when the tenant's database has tables in a schema besides `public`: only `public` moves, and the message names the others.
 
-The tenant is switched off during the move and comes back on when it ends, fails or is cancelled. If the process dies, run `edit-tenant <slug> --activate`. The old schema or database is **not** dropped: do that by hand once the new side is healthy.
+The tenant is switched off during the move and comes back on when it ends, fails or is cancelled. If the process dies, run `edit-tenant <slug> --activate`. A failed move to a schema drops the new schema it made, so you can run it again. A failed move to a database leaves your target database alone: if the error says that it holds a copy of the data, recreate it before you run the move again. The old schema or database is **not** dropped: do that by hand once the new side is healthy.
 
 The old schema's login role is dropped after the move, because nobody logs in with it any more. The command first takes back the rights the role holds, then drops it; it never deletes data to do so. Sometimes the role stays, and the command prints why:
 
@@ -2205,10 +2215,8 @@ cargo run -- dbmigrate apply      # engine v1: migrate
 
 ```bash
 cargo run -- make:viewset PostViewSet --model Post
-# Edit src/post_view_set.rs — fill in field lists
-# Add `pub mod post_view_set;` to src/lib.rs
-# Mount it in src/main.rs, as the end of src/post_view_set.rs shows:
-#   .nest_with("/api", |pool| myapp::post_view_set::PostViewSet::router("/posts", pool))
+# It lists the model's fields and mounts itself in src/main.rs.
+# Anyone can read them now: edit `fields` in src/post_view_set.rs.
 cargo run                        # GET /api/posts now works
 ```
 

@@ -1,6 +1,6 @@
 //! Where a provisioning run lives while it happens, and after.
 //!
-//! Slices [#1318] and [#1320] produce a stream of events. Holding them
+//! Provisioning produces a stream of events. Holding them
 //! only in memory fails two ways that matter:
 //!
 //! **Replay.** [`crate::http::sse::EventBus`] is a `tokio::sync::broadcast`
@@ -15,9 +15,6 @@
 //! This is the same problem the resolver solved with a registry
 //! fingerprint rather than a shared cache: put it in the database both
 //! pods already have.
-//!
-//! [#1318]: https://github.com/ujeenet/rustango/issues/1318
-//! [#1320]: https://github.com/ujeenet/rustango/issues/1320
 //!
 //! ## Credentials are never stored
 //!
@@ -366,7 +363,7 @@ pub(crate) async fn rename_run(
 }
 
 /// Text an operator may read in a run log: the `message` of an event or
-/// a run's `error` (#2212).
+/// a run's `error`.
 ///
 /// Built only from fixed text, an operator-facing [`TenancyError`], or a
 /// cause `RunLog` logged and withheld, so driver text cannot be stored.
@@ -831,7 +828,7 @@ impl ProvisioningEvent {
 }
 
 /// Close a run. Only a `running` run changes, so one already closed as
-/// interrupted keeps that result (#1883).
+/// interrupted keeps that result.
 ///
 /// # Errors
 /// A registry write failure.
@@ -1074,7 +1071,7 @@ pub async fn recent_runs_filtered(
 }
 
 /// A `running` run with no event for this long is taken to be dead:
-/// runs are detached tasks, so a deploy kills them mid-way (#1883).
+/// runs are detached tasks, so a deploy kills them mid-way.
 pub const STALE_RUN_AFTER: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// The run is `running` and nothing has happened to it for `after`.
@@ -1335,7 +1332,7 @@ pub(crate) async fn activation_refused_tx(
 
 /// Unlink `org_id` from every provision run that did not succeed: a running
 /// one can still end failed. Called once the org is activated, so a retry
-/// never resumes it (#2292).
+/// never resumes it.
 pub(crate) fn forget_unsucceeded_runs(
     org_id: i64,
 ) -> Result<crate::core::UpdateQuery, crate::sql::ExecError> {

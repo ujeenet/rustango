@@ -233,7 +233,7 @@ fn localtime_filter(
         return Ok(value.clone());
     };
     let local = utc_dt.with_timezone(&current_offset());
-    // `to_string()` panics on a bad specifier like `%Q`; `write!` reports it (#1924).
+    // `to_string()` panics on a bad specifier like `%Q`; `write!` reports it.
     let mut out = String::new();
     std::fmt::Write::write_fmt(&mut out, format_args!("{}", local.format(format))).map_err(
         |_| crate::text::tera_adapter::Error::msg(format!("localtime: invalid format {format:?}")),
@@ -447,7 +447,7 @@ mod tests {
         assert_eq!(out, "2026-01-15 12:00:00");
     }
 
-    /// #1924 — a bad strftime specifier is a render error, not a panic.
+    /// A bad strftime specifier is a render error, not a panic.
     #[cfg(feature = "template_views")]
     #[test]
     fn localtime_filter_rejects_bad_format() {

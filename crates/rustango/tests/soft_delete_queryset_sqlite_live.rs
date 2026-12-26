@@ -1,7 +1,7 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite tests for `QuerySet::active()` / `only_trashed()` /
-//! `with_trashed()` — issue #821 (partial: explicit-opt-in shape;
-//! auto-scoping a.k.a. global scopes is sibling #820).
+//! `with_trashed()` (explicit opt-in shape; auto-scoping is done by
+//! global scopes).
 
 use chrono::{DateTime, TimeZone, Utc};
 use rustango::query::QuerySet;

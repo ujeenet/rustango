@@ -1,4 +1,4 @@
-//! `sql::explain_pool` on every backend — one body, three dialects (#272, #1461).
+//! `sql::explain_pool` on every backend — one body, three dialects.
 //!
 //! Replaces `explain_pool_live.rs`, `explain_pool_mysql_live.rs` and
 //! `explain_pool_sqlite_live.rs`. Those three shared a model, a query and
@@ -14,10 +14,8 @@
 //! | JSON shape | array | **object** | array |
 //! | `analyze: true` | runs it, reports timings | runs it, reports timings (8.0.18+) | silently ignored |
 //!
-//! The MySQL cell read "accepted" until #1506 — the pre-correction
-//! reading, where the flag is tolerated but the plan stays an estimate.
-//! Making the ANALYZE assertion two-sided showed that false, and the
-//! arms below were fixed while this table was not. **The arms are
+//! For MySQL, `analyze: true` is not merely accepted and ignored: the
+//! ANALYZE assertion is two-sided. **The arms are
 //! authoritative**: they carry the same facts with a `because` string
 //! each, and the macro will not compile if one goes missing, which a
 //! hand-maintained table cannot promise.
@@ -113,9 +111,8 @@ async fn returns_plan_json(pool: &Pool) {
 /// do something.
 ///
 /// PostgreSQL and MySQL both execute the plan on `EXPLAIN ANALYZE` and
-/// report real timings — the MySQL arm below used to claim otherwise,
-/// and the claim survived because the assertion sat in a one-sided `if`
-/// that skipped it. SQLite has no equivalent and the framework promises
+/// report real timings. The assertion must run on both, not sit in a
+/// one-sided `if`. SQLite has no equivalent and the framework promises
 /// to ignore the flag rather than reject it. Asserting only
 /// "did not error" would let a silent PG regression through, which is why
 /// the timing marker is per-dialect rather than dropped.
@@ -128,7 +125,7 @@ async fn analyze_flag_is_accepted(pool: &Pool) {
                      reports `actual time=..` per node just as PostgreSQL does. This arm \
                      claimed the opposite — that the plan stayed an estimate — and said so \
                      for as long as the assertion was wrapped in a one-sided `if` that \
-                     skipped the check whenever the arm selected false (#1461)",
+                     skipped the check whenever the arm selected false",
         sqlite => false,
             because "SQLite has no ANALYZE form of EXPLAIN; the documented behaviour is to \
                      ignore the flag, not to reject it",

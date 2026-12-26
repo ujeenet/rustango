@@ -1,4 +1,4 @@
-//! The interactive wizard must never block a non-interactive caller (#1345).
+//! The interactive wizard must never block a non-interactive caller.
 //!
 //! `cargo rustango new` with no arguments opens a wizard on a terminal. Run
 //! from a script, a CI job, or a `Command` with a piped stdin, the same

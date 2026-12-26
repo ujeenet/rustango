@@ -38,7 +38,7 @@ pub struct Book {
 }
 
 // Shared helper — wraps the outer query in an UPDATE because that's
-// the only fully-Expr-aware writer available pre-#75. Picking UPDATE
+// the only fully-Expr-aware writer used here. Picking UPDATE
 // lets us exercise both WHERE-shaped subqueries (Exists / InSubquery)
 // in the outer query's where_clause AND scalar Expr::Subquery in the
 // assignment RHS.

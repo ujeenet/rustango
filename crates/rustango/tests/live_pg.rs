@@ -738,7 +738,7 @@ async fn count_respects_filters_and_limit() {
         .unwrap();
     assert_eq!(actives, 2);
 
-    // limit/offset bound the count (#1885).
+    // limit/offset bound the count.
     let n = LiveUser::objects()
         .limit(1)
         .offset(0)

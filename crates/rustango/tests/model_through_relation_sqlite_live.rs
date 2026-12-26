@@ -1,9 +1,8 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite tests for the Eloquent `hasManyThrough` /
-//! `hasOneThrough` accessor — closes issue
-//! [#817](https://github.com/ujeenet/rustango/issues/817).
+//! Live SQLite tests for the `hasManyThrough` /
+//! `hasOneThrough` accessor.
 //!
-//! Canonical example from the Eloquent docs (`Country hasMany Posts
+//! Canonical example (`Country hasMany Posts
 //! through Users`):
 //!
 //! ```ignore
@@ -229,8 +228,8 @@ async fn through_accessor_returns_empty_for_country_with_no_users() {
 
 #[tokio::test]
 async fn posts_through_count_returns_far_side_count() {
-    // Eloquent `$country->posts->count()` analog for the
-    // through-relation — `posts_through_count(&pool)` returns the
+    // The count over the
+    // through-relation: `posts_through_count(&pool)` returns the
     // number of far rows reachable from this country via users.
     let pool = make_pool().await;
     let (a_id, b_id) = seed(&pool).await;
@@ -265,7 +264,7 @@ async fn posts_through_pluck_returns_one_column_per_far() {
 
 #[tokio::test]
 async fn posts_through_first_returns_first_far_or_none() {
-    // Eloquent `hasOneThrough` analog — `posts_through_first(&pool)`
+    // `hasOneThrough`: `posts_through_first(&pool)`
     // returns Some(first far row) or None when no rows match.
     let pool = make_pool().await;
     let (a_id, _b_id) = seed(&pool).await;

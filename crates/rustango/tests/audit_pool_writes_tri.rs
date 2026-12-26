@@ -1,5 +1,5 @@
 //! Audited `insert_pool`, `soft_delete`, `restore` and `delete_pool` on
-//! `&Pool` each write one audit row, keyed by the row's real PK (#1675).
+//! `&Pool` each write one audit row, keyed by the row's real PK.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
@@ -26,7 +26,7 @@ pub struct Note {
 }
 
 /// Tracks a column the UPDATE never writes, so dropping it fails only
-/// the pre-read (#1907).
+/// the pre-read.
 #[derive(Model, Debug, Clone)]
 #[rustango(
     table = "audit1907_stamp",
@@ -295,7 +295,7 @@ async fn noop_save_writes_no_audit_row(pool: &Pool) {
     assert_eq!(audit_rows(pool).await, 2);
 }
 
-/// An audited `save_partial` diffs only the fields it writes (#1744).
+/// An audited `save_partial` diffs only the fields it writes.
 async fn save_partial_audits_only_its_fields(pool: &Pool) {
     let mut note = insert_note(pool).await;
     let pk = note.id.get().expect("pk assigned").to_string();
@@ -742,7 +742,7 @@ mod ctx_jobs {
     }
 }
 
-/// #1229 — a job's audit row names its enqueuer; one enqueued outside a
+/// A job's audit row names its enqueuer; one enqueued outside a
 /// scope stays `system`.
 async fn job_audits_as_its_enqueuer(pool: &Pool) {
     #[cfg(not(feature = "jobs"))]
@@ -780,7 +780,7 @@ async fn job_audits_as_its_enqueuer(pool: &Pool) {
     }
 }
 
-/// #1229 — the context crosses, the transaction does not: a job
+/// The context crosses, the transaction does not: a job
 /// dispatched inside `atomic` opens and commits a block of its own.
 async fn job_dispatched_in_atomic_does_not_join_it(pool: &Pool) {
     #[cfg(not(feature = "jobs"))]
@@ -831,7 +831,7 @@ async fn job_dispatched_in_atomic_does_not_join_it(pool: &Pool) {
     }
 }
 
-/// #1229 — a scheduled tick audits as the scope `every()` ran in.
+/// A scheduled tick audits as the scope `every()` ran in.
 async fn scheduled_task_audits_as_its_registration(pool: &Pool) {
     #[cfg(not(feature = "scheduler"))]
     let _ = pool;

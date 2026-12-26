@@ -945,6 +945,8 @@ new file needs `println!("cargo:rerun-if-changed=static");` in `build.rs`.
 
 ## See also
 
+- [Telemetry](telemetry.md#jobs-cache-files-mail-and-sign-ins) — the time of each file call in a trace. For a disk you build yourself:
+  `storage::observed(disk)`.
 - [The admin](admin.md) — media and FK widgets surface uploaded files in the UI.
 - [Background jobs](jobs.md) — resize/transcode an upload off the request.
 - [Caching](caching.md) — the same swap-the-backend trait pattern.

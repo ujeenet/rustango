@@ -1,7 +1,7 @@
 //! Per-request tenant resolvers — turn an incoming HTTP request into
 //! an [`Org`] from the registry.
 //!
-//! The headline routing mode (locked in v0.5 design) is **subdomain**:
+//! The headline routing mode is **subdomain**:
 //! `acme.app.com` → org with `host_pattern = "acme.app.com"`. Cookie
 //! isolation by subdomain is the security win — tenant A's session
 //! cookie is unreadable from tenant B's domain by browser policy.
@@ -161,9 +161,8 @@ pub struct SubdomainResolver {
 }
 
 impl SubdomainResolver {
-    /// Construct from the apex (e.g. `"app.example.com"`). The apex
-    /// is not validated here; the boot pre-flight in Slice 4 will
-    /// fail-fast on missing or malformed apex.
+    /// Construct from the apex (e.g. `"app.example.com"`). The apex is
+    /// not validated here.
     #[must_use]
     pub fn new(apex_domain: impl Into<String>) -> Self {
         Self {
@@ -254,7 +253,7 @@ impl RegisteredHostResolver {
 }
 
 /// Resolver caches, polls and breakers for one registry pool. Kept per
-/// registry so two registries in one process never share them (#2077).
+/// registry so two registries in one process never share them.
 struct RegistryState {
     /// Base `Host` → [`Org`] (`None` = known miss).
     ///
@@ -383,11 +382,9 @@ const CACHE_MAX: usize = 1024;
 /// `sync_org_generation`.
 ///
 /// Clearing the extra-host cache as well is not incidental. It holds whole
-/// `Org` rows now, and it previously re-ran the active-filtered lookup on every
-/// hit — so suspending a tenant used to stop its extra hostnames
-/// *immediately*, per request. Losing that re-check without clearing
-/// here would leave a suspended tenant's extra hosts serving while its
-/// base host correctly 404s, which is worse than either behaviour alone.
+/// `Org` rows and does not re-check `active` on a hit, so without this a
+/// suspended tenant's extra hosts would keep serving while its base host
+/// 404s.
 /// One function so a caller cannot get half of it right.
 ///
 /// Clears the caches of every registry in the process.
@@ -422,7 +419,7 @@ async fn sync_org_generation(registry: &Pool, st: &RegistryState) {
                 // `org::generation` call would wait out the pool's
                 // acquire timeout on an unreachable registry — and
                 // base-host traffic reaches this poll on every request,
-                // so that would put the stall #1311 removed straight
+                // so that would put a stall straight
                 // back on the hot path. Declining is not a failure: the
                 // breaker is already throttling, and the claim has
                 // already backed this poll off for a full interval.
@@ -656,8 +653,7 @@ impl RegisteredHostResolver {
         };
         // Resolve the row to its Org once, then cache the Org itself.
         // Caching `row.org_id` instead would make every later hit pay
-        // this same fetch — the 2.00-queries-per-request a cache hit
-        // used to cost.
+        // this same fetch.
         let found = find_active_org_by(registry, &st, Org::id.eq(row.org_id))
             .await?
             .map(Arc::new);
@@ -811,7 +807,7 @@ impl ApexPathPrefixResolver {
 /// and [`ChainResolver::push`] and the tenant admin's `build` panic, until
 /// [`Self::allow_only`] or [`Self::allow_any_tenant`] is set.
 ///
-/// Not in [`ChainResolver::standard`]: push it yourself (#1856).
+/// Not in [`ChainResolver::standard`]: push it yourself.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct HeaderResolver {
@@ -842,7 +838,7 @@ impl HeaderResolver {
     /// Restrict accepted header values to a fixed allowlist of slugs.
     /// Requests whose header value is not in the set resolve to
     /// `None` (the chain falls through to the next resolver, then to
-    /// the operator-console fallback if nothing matches). v0.43.
+    /// the operator-console fallback if nothing matches).
     ///
     /// ```ignore
     /// HeaderResolver::default().allow_only(["acme", "globex"])
@@ -925,7 +921,7 @@ impl HeaderResolver {
         if slug.is_empty() {
             return Ok(None);
         }
-        // v0.43 — allowlist short-circuit, before the DB lookup.
+        // Allowlist short-circuit, before the DB lookup.
         if let HeaderAllow::Only(allowed) = &self.allowed {
             if !allowed.contains(slug) {
                 return Ok(None);
@@ -947,7 +943,7 @@ impl HeaderResolver {
 /// shouldn't put it in their resolver chain.
 ///
 /// Reads the [`ListenerPort`] request extension, never the URI: an
-/// absolute-form request line lets the client pick that port (#1856).
+/// absolute-form request line lets the client pick that port.
 pub struct PortResolver;
 
 /// The local port of the listener that accepted the request.
@@ -1017,7 +1013,7 @@ impl ChainResolver {
     /// tenant; only its subdomains do.
     ///
     /// No `X-Org` fallback: a client header must not pick the tenant on
-    /// a host nobody registered (#1856). Push a [`HeaderResolver`],
+    /// a host nobody registered. Push a [`HeaderResolver`],
     /// ideally with [`HeaderResolver::allow_only`], to opt in.
     #[must_use]
     pub fn standard(apex_domain: impl Into<String>) -> Self {
@@ -1089,7 +1085,7 @@ impl OrgResolver for ChainResolver {
 // ---------------- helpers ----------------
 
 /// Whether the request's host is the apex, ignoring case like every
-/// other host comparison here (#1856).
+/// other host comparison here.
 pub(crate) fn host_is_apex(headers: &http::HeaderMap, uri: &http::Uri, apex: &str) -> bool {
     host_of(headers, uri).is_some_and(|h| is_apex(&h, apex))
 }
@@ -1166,7 +1162,7 @@ where
     let result: Result<Vec<Org>, _> = Org::objects()
         .where_(typed)
         .where_(Org::active.eq(true))
-        // Deterministic if two rows ever match: the oldest org wins (#1931).
+        // Deterministic if two rows ever match: the oldest org wins.
         .order_by(&[("id", false)])
         .fetch(registry)
         .await;
@@ -1238,7 +1234,7 @@ async fn active_org_by_id_answers_from_the_cache() {
 }
 
 /// Serializes lib tests that resolve through this module's globals and
-/// starts each from a closed breaker and empty caches (#2067).
+/// starts each from a closed breaker and empty caches.
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) async fn isolated() -> tokio::sync::MutexGuard<'static, ()> {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -1271,7 +1267,7 @@ fn driver_from_exec(e: rustango::sql::ExecError) -> rustango::sql::sqlx::Error {
 mod tests {
     use super::*;
 
-    // v0.43 — lock in the HeaderResolver allowlist behaviour at the
+    // Lock in the HeaderResolver allowlist behaviour at the
     // builder level. The full resolve() path requires a live Pool +
     // Org row; that's exercised in the tenant_extractor_*_live tests.
     // These unit tests guarantee the builder semantics so a refactor
@@ -1313,7 +1309,7 @@ mod tests {
         let _ = HeaderResolver::default().allow_any_tenant("");
     }
 
-    /// #1856 — `APP.test` is the apex, not a tenant host to fall through on.
+    /// `APP.test` is the apex, not a tenant host to fall through on.
     #[test]
     fn apex_match_ignores_case_and_port() {
         let mut h = http::HeaderMap::new();
@@ -1470,7 +1466,7 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &again), "the hit copied the org");
     }
 
-    /// An IPv6 `Host` keeps its address, not just `[` (#2043).
+    /// An IPv6 `Host` keeps its address, not just `[`.
     #[test]
     fn ipv6_host_keeps_the_address() {
         let mut h = http::HeaderMap::new();

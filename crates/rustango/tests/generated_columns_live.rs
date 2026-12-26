@@ -1,6 +1,6 @@
 #![cfg(feature = "postgres")]
-//! `#[rustango(generated_as = "EXPR")]` — closes future-backlog
-//! item #35 ("computed/virtual columns"). The macro skips the column
+//! `#[rustango(generated_as = "EXPR")]`, computed/virtual columns.
+//! The macro skips the column
 //! from every INSERT/UPDATE path and the DDL writer emits
 //! `GENERATED ALWAYS AS (<expr>) STORED`, so Postgres recomputes the
 //! value on every write.

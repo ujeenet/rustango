@@ -1939,7 +1939,7 @@ async fn a_negative_limit_or_offset_is_refused(pool: &Pool) {
 }
 
 /// What follows a set operation reaches the merged rows or is refused; it
-/// used to reach the first queryset alone.
+/// must not reach the first queryset alone.
 async fn calls_after_a_set_operation(pool: &Pool) {
     use rustango::sql::ExistsPool as _;
     seed_scores(pool).await;

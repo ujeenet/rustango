@@ -365,7 +365,7 @@ async fn tenant_migrate_fans_out_per_active_org_with_per_schema_ledger() {
     // provisioning path — no separate bootstrap step).
     assert!(table_exists_in_schema(&pool, &acme_schema, "rustango_users").await);
     assert!(table_exists_in_schema(&pool, &globex_schema, "rustango_users").await);
-    // Schema mode seeds the reserved codenames too, not just CRUD (#1933).
+    // Schema mode seeds the reserved codenames too, not just CRUD.
     let sql = format!(
         r#"SELECT COUNT(*) FROM "{acme_schema}".rustango_permissions WHERE codename = 'auth.access_admin'"#
     );
@@ -477,7 +477,7 @@ async fn tenant_migrate_skips_inactive_orgs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// #1988 — the registry run fills a fresh dir first; every later schema
+/// The registry run fills a fresh dir first; every later schema
 /// tenant must still converge, so a table and column dropped in the 2nd
 /// come back. Runs in a database of its own, since it drops framework schema.
 #[tokio::test]
@@ -539,7 +539,7 @@ async fn tenants_after_the_registry_restore_the_schema() {
 
 /// Two schema-mode tenants with a CITEXT column on a database without
 /// `citext`: the second tenant could not find the type, and dropping the
-/// first tenant's schema took the extension with it (#2269).
+/// first tenant's schema took the extension with it.
 #[tokio::test]
 async fn schema_mode_tenants_share_citext() {
     let _g = live_lock().lock().await;

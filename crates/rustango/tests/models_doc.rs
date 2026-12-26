@@ -224,8 +224,8 @@ async fn auto_now_add_and_soft_delete() {
 
 // ------------------------------------------------- the attribute reference
 
-/// The reference-table forms of `o2o`, `on_delete` and container `index(..)`
-/// (#1680): the earlier `o2o` flag, `cascade` flag and `index(columns = ..)`
+/// The reference-table forms of `o2o`, `on_delete` and container `index(..)`:
+/// the earlier `o2o` flag, `cascade` flag and `index(columns = ..)`
 /// did not compile.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "md_doc_profile", index("bio", method = "gin"))]

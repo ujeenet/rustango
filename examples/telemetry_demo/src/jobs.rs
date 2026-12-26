@@ -5,7 +5,6 @@ use std::time::Duration;
 use rustango::jobs::{Job, JobCtx, JobError, JobRegistry as _, TenantJobs};
 use rustango::prelude::*;
 use rustango::sql::Pool;
-use rustango_telemetry::traced_queue;
 use serde::{Deserialize, Serialize};
 use tracing::Instrument as _;
 
@@ -29,20 +28,18 @@ impl Job for SendNewsletter {
 pub async fn workers() -> TenantJobs {
     let jobs = TenantJobs::new();
     // Each run has a trace of its own, with a link to the request that sent it.
-    let traced = traced_queue(jobs.clone());
-    traced
-        .register_with(|job: SendNewsletter, ctx: JobCtx| async move {
-            let tenant = ctx
-                .tenant()
-                .ok_or_else(|| JobError::Fatal("not a tenant job".into()))?;
-            let span = tracing::info_span!(
-                "send_newsletter",
-                tenant = %tenant.slug().slug,
-                attempt = ctx.attempt()
-            );
-            send(&job, tenant.pool()).instrument(span).await
-        })
-        .await;
+    jobs.register_with(|job: SendNewsletter, ctx: JobCtx| async move {
+        let tenant = ctx
+            .tenant()
+            .ok_or_else(|| JobError::Fatal("not a tenant job".into()))?;
+        let span = tracing::info_span!(
+            "send_newsletter",
+            tenant = %tenant.slug().slug,
+            attempt = ctx.attempt()
+        );
+        send(&job, tenant.pool()).instrument(span).await
+    })
+    .await;
     jobs
 }
 

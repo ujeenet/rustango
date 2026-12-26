@@ -1,5 +1,4 @@
-//! ViewSet answers 401 for anonymous, 403 for authenticated-but-unauthorised
-//! (#1193).
+//! ViewSet answers 401 for anonymous, 403 for authenticated-but-unauthorised.
 //!
 //! The distinction is not cosmetic. A token client treats **401** as its cue
 //! to refresh; answering **403** to a request that simply carried no
@@ -146,7 +145,7 @@ async fn ungated_viewset_still_serves_anonymous() {
     assert_eq!(res.status(), StatusCode::OK);
 }
 
-/// Every codename in an action's list is required, not any one (#2522).
+/// Every codename in an action's list is required, not any one.
 #[tokio::test]
 async fn every_codename_is_required() {
     use rustango::auth::permissions::set_user_perm;

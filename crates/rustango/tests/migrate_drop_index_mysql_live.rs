@@ -1,5 +1,5 @@
 #![cfg(feature = "mysql")]
-//! `DropIndex` against a real MySQL server (#1588).
+//! `DropIndex` against a real MySQL server.
 //!
 //! Reads `MYSQL_TEST_URL`; skips silently when unset.
 //!
@@ -39,8 +39,7 @@ fn unique(prefix: &str) -> String {
 
 /// The rendered `DROP INDEX … ON …` executes on MySQL.
 ///
-/// The old renderer refused to emit anything here, so there was no SQL
-/// to run — this test could not have existed before the fix.
+/// A renderer that emits nothing here leaves no SQL to run.
 #[tokio::test]
 async fn rendered_drop_index_executes_on_mysql() {
     let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
@@ -167,16 +166,15 @@ async fn mysql_really_does_reject_the_postgres_form() {
         .unwrap();
 }
 
-/// Dropping a model with an index and a CHECK applies cleanly on MySQL
-/// (#1598).
+/// Dropping a model with an index and a CHECK applies cleanly on MySQL.
 ///
 /// The ordering fix's whole claim is that MySQL accepts dropping a
 /// dependent object while its table is still there. Asserted against
 /// the server, because the failure it replaces was a MySQL-only
 /// auto-commit behaviour that no other dialect can reproduce.
 ///
-/// Before #1598 this migration left the table dropped, the ledger
-/// empty, and the re-run failing 1051.
+/// A wrong order leaves the table dropped, the ledger empty, and the
+/// re-run failing 1051.
 #[tokio::test]
 async fn dropping_a_model_with_dependents_applies_in_one_go() {
     let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
@@ -246,7 +244,7 @@ async fn dropping_a_model_with_dependents_applies_in_one_go() {
     assert_eq!(left, 0, "the table should be gone after the full sequence");
 }
 
-/// #2026 — `render_changes_between` drops the FK before its column, so MySQL takes it (1828).
+/// `render_changes_between` drops the FK before its column, so MySQL takes it (1828).
 #[tokio::test]
 async fn rendered_fk_column_drop_executes_on_mysql() {
     let Ok(url) = std::env::var("MYSQL_TEST_URL") else {

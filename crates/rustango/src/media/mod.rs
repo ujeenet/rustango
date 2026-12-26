@@ -475,7 +475,7 @@ impl MediaManager {
         &self.registry
     }
 
-    /// The pool, on any backend; `.as_postgres()` for the PG one (#2070).
+    /// The pool, on any backend; `.as_postgres()` for the PG one.
     #[must_use]
     pub fn pool(&self) -> &crate::sql::Pool {
         &self.pool
@@ -517,7 +517,7 @@ impl MediaManager {
             })
             .await;
         if inserted.is_err() {
-            // No row means no sweep will ever find this object (#1905).
+            // No row means no sweep will ever find this object.
             let _ = storage.delete(&key).await;
         }
         inserted
@@ -567,7 +567,7 @@ impl MediaManager {
             });
         }
         // Sign a safe type and the declared size: the bucket stores no
-        // active MIME and refuses a bigger body (#2057, #1851).
+        // active MIME and refuses a bigger body.
         let content_type = stored_content_type(&intent.mime).to_owned();
         // Create-only: a replayed URL cannot swap a finalized object.
         let put = crate::storage::PutConditions::new()
@@ -640,7 +640,7 @@ impl MediaManager {
         }
         let storage = self.resolve_disk(&media.disk)?;
         // The backend's word, never the client's: the declared size and
-        // type are what the PUT was signed for (#1851).
+        // type are what the PUT was signed for.
         let (new_status, mismatched) = match storage.metadata(&media.storage_key).await? {
             Some(meta) if upload_matches(&meta, &media) => (MediaStatus::Ready, false),
             Some(_) => (MediaStatus::Failed, true),
@@ -811,7 +811,7 @@ impl MediaManager {
         // Links first. `rustango_media_tag_links.media_id` has no
         // foreign key, so deleting the media row alone would leave
         // them behind, and `popular_tags` counts links.
-        // One transaction, so a failed row delete keeps its links (#1573).
+        // One transaction, so a failed row delete keeps its links.
         let unlink = MediaTagLink::objects()
             .where_(MediaTagLink::media_id.eq(id))
             .compile_delete()
@@ -1085,12 +1085,12 @@ impl MediaManager {
             created_at: Auto::Unset,
             deleted_at: None,
         };
-        // IMMEDIATE on SQLite: this tx reads before it writes (#2180).
+        // IMMEDIATE on SQLite: this tx reads before it writes.
         let mut tx = crate::sql::write_tx(&self.pool)
             .await
             .map_err(media_err_from_exec)?;
         // Locked until commit, so a concurrent `delete_collection` either
-        // sees this child or has already deleted the parent (#1573).
+        // sees this child or has already deleted the parent.
         if let Some(p) = parent {
             if !lock_live_collection_tx(&mut tx, p).await? {
                 tx.rollback().await.map_err(media_err_from_exec)?;
@@ -1100,9 +1100,9 @@ impl MediaManager {
                 )));
             }
         }
-        // A tombstone's `unique` slug would block this one forever (#1677).
+        // A tombstone's `unique` slug would block this one forever.
         // Dropped in this tx, by id: a DELETE by a slug that matches nothing
-        // gap-locks MySQL's slug index, and two creates deadlock (#2182).
+        // gap-locks MySQL's slug index, and two creates deadlock.
         let tombstones = {
             use crate::sql::FetcherTx as _;
             MediaCollection::objects()
@@ -1227,7 +1227,7 @@ impl MediaManager {
         // the collection still live, every media row under it
         // orphaned, and the old `collection_id` recorded nowhere.
         // Both are database-only, so a transaction closes it.
-        // IMMEDIATE on SQLite: the walk reads before the writes (#2180).
+        // IMMEDIATE on SQLite: the walk reads before the writes.
         let mut tx = crate::sql::write_tx(&self.pool)
             .await
             .map_err(media_err_from_exec)?;
@@ -2016,7 +2016,7 @@ fn no_id() -> MediaError {
 }
 
 /// `root` and its live descendants, each level locked `FOR UPDATE`, so a
-/// `create_collection` under any of them waits for `tx` (#1573).
+/// `create_collection` under any of them waits for `tx`.
 /// `chunk` caps the ids bound per `IN` list.
 async fn lock_subtree_tx(
     tx: &mut crate::sql::PoolTx<'_>,
@@ -2070,7 +2070,7 @@ fn cutoff_before(age: Duration) -> DateTime<Utc> {
 /// a browser would render or sniff into script becomes `application/octet-stream`.
 fn stored_content_type(mime: &str) -> &str {
     // RFC 9110 `token` characters only: a space or stray byte makes a
-    // browser ignore the type and sniff the body (#2570).
+    // browser ignore the type and sniff the body.
     fn is_token(s: &str) -> bool {
         !s.is_empty()
             && s.bytes()
@@ -2168,7 +2168,7 @@ pub const DEFAULT_DISK: &str = DEFAULT_DISK_NAME;
 mod tests {
     use super::*;
 
-    /// #2070 — `pool()` on a non-PG manager returns its pool, no panic.
+    /// `pool()` on a non-PG manager returns its pool, no panic.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn pool_works_on_a_sqlite_manager() {
@@ -2272,7 +2272,7 @@ mod tests {
         assert!(!upload_matches(&meta("text/csv; charset=utf-8"), &m));
     }
 
-    /// #2570 — malformed or multipart types are stored as octet-stream.
+    /// Malformed or multipart types are stored as octet-stream.
     #[test]
     fn stored_content_type_allows_only_token_types() {
         const OCTET: &str = "application/octet-stream";

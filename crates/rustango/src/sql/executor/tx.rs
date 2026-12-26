@@ -1,9 +1,7 @@
 //! `PoolTx` + `transaction_pool` user-facing helper.
 //!
-//! Extracted from `executor/mod.rs` as part of #116 step 4. The per-
-//! backend `*_tx` operations (`insert_tx`, `update_tx`, …) and
-//! `atomic()` consume `PoolTx`; they still live in `mod.rs` for now
-//! and will move into `pool/tx`-shaped modules in a later step.
+//! The per-backend `*_tx` operations (`insert_tx`, `update_tx`, …) and
+//! `atomic()` consume `PoolTx`.
 
 use super::{Dialect, ExecError};
 use crate::sql::{Pool, PoolId};
@@ -304,7 +302,7 @@ impl<'a> PoolTx<'a> {
         match &mut self.conn {
             #[cfg(feature = "sqlite")]
             TxConn::Sqlite(tx) => {
-                (**tx).lock_handle().await?.set_rollback_hook(f);
+                sqlite_hooks::on_rollback(&mut (**tx).lock_handle().await?, Box::new(f));
                 Ok(())
             }
             #[allow(unreachable_patterns)]
@@ -321,9 +319,7 @@ impl<'a> PoolTx<'a> {
         #[allow(irrefutable_let_patterns)]
         if let TxConn::Sqlite(tx) = &mut self.conn {
             if let Ok(mut h) = (**tx).lock_handle().await {
-                h.remove_rollback_hook();
-                #[cfg(feature = "_dynmodels")]
-                h.remove_progress_handler();
+                sqlite_hooks::clear(&mut h);
             }
         }
     }
@@ -343,7 +339,7 @@ impl<'a> PoolTx<'a> {
                 over.load(std::sync::atomic::Ordering::SeqCst) || std::time::Instant::now() < end
             };
             // Often enough for rows with a long text.
-            (**tx).lock_handle().await?.set_progress_handler(500, go_on);
+            sqlite_hooks::on_progress(&mut (**tx).lock_handle().await?, Box::new(go_on));
         }
         #[cfg(not(feature = "sqlite"))]
         let _ = (end, over);
@@ -478,4 +474,29 @@ pub(crate) async fn begin(pool: &Pool, immediate: bool) -> Result<PoolTx<'static
     };
     crate::sql::query_counter::bump_begin();
     Ok(PoolTx::new(conn, PoolId::of(pool)))
+}
+
+/// The calls into SQLite's C library, as plain functions: called from a
+/// generic one, they would be compiled again in each crate that uses it.
+#[cfg(feature = "sqlite")]
+mod sqlite_hooks {
+    use sqlx::sqlite::LockedSqliteHandle;
+
+    #[inline(never)]
+    pub(super) fn on_rollback(h: &mut LockedSqliteHandle<'_>, f: Box<dyn FnMut() + Send>) {
+        h.set_rollback_hook(f);
+    }
+
+    #[cfg(feature = "_dynmodels")]
+    #[inline(never)]
+    pub(super) fn on_progress(h: &mut LockedSqliteHandle<'_>, f: Box<dyn FnMut() -> bool + Send>) {
+        h.set_progress_handler(500, f);
+    }
+
+    #[inline(never)]
+    pub(super) fn clear(h: &mut LockedSqliteHandle<'_>) {
+        h.remove_rollback_hook();
+        #[cfg(feature = "_dynmodels")]
+        h.remove_progress_handler();
+    }
 }

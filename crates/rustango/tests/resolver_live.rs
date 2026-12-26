@@ -332,7 +332,7 @@ async fn port_resolver_matches_org_port() {
     seed_orgs(&pool).await;
 
     let r = PortResolver;
-    // #1856 — the port in an absolute-form request line is the client's choice.
+    // The port in an absolute-form request line is the client's choice.
     let parts = parts_with_uri("http://example.test:9001/x");
     assert!(
         r.resolve(&parts, &rustango::sql::Pool::Postgres(pool.clone()))
@@ -397,7 +397,7 @@ async fn chain_resolver_subdomain_first_then_header() {
         "subdomain should win over X-Org in the standard chain"
     );
 
-    // #1856 — no `X-Org` fallback on a host nobody registered.
+    // No `X-Org` fallback on a host nobody registered.
     let parts = parts_with_header("x-org", "globex");
     assert!(
         chain

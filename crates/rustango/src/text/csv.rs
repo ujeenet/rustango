@@ -135,7 +135,7 @@ impl CsvWriter {
     }
 
     fn write_row(&mut self, row: &[String]) {
-        // A bare CRLF is a blank line readers skip; quote the lone empty cell (#1908).
+        // A bare CRLF is a blank line readers skip; quote the lone empty cell.
         if let [only] = row {
             if only.is_empty() {
                 self.out.push_str("\"\"\r\n");
@@ -254,7 +254,7 @@ mod tests {
         assert_eq!(w.as_str(), ",x,\r\n");
     }
 
-    /// A one-column empty cell is `""`, not a blank line (#1908).
+    /// A one-column empty cell is `""`, not a blank line.
     #[test]
     fn single_empty_field_is_quoted() {
         let mut w = CsvWriter::new();

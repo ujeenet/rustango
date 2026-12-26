@@ -4,6 +4,9 @@
 //! `record_green` marks a tree as passed. A job missing from
 //! `record_green`'s `needs:` lets a tree be recorded green without it; a
 //! job that does not reach `already_green` runs on every deduped run.
+//!
+//! `docs_only` is the one job that runs instead of the others: only text
+//! changed, so it runs the tests that read the text and records the tree.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -16,6 +19,10 @@ fn repo_root() -> PathBuf {
 }
 
 const SKIP_TEST: &str = "needs.already_green.outputs.skip != 'true'";
+
+/// The job that runs when only text changed, and its exact condition.
+const DOCS_JOB: &str = "docs_only";
+const DOCS_TEST: &str = "needs.already_green.outputs.docs_only == 'true'";
 
 #[derive(Default, Debug)]
 struct Job {
@@ -126,7 +133,14 @@ fn problems(yaml: &str) -> Vec<String> {
         out.push("`record_green` has an `if:`; it would record skipped jobs as green".into());
     }
     let listed: BTreeSet<&str> = last.needs.iter().map(String::as_str).collect();
-    for name in jobs.keys().filter(|n| *n != "record_green") {
+    // A full run skips it, so needing it would record nothing.
+    if listed.contains(DOCS_JOB) {
+        out.push(format!("`record_green` needs `{DOCS_JOB}`"));
+    }
+    for name in jobs
+        .keys()
+        .filter(|n| *n != "record_green" && *n != DOCS_JOB)
+    {
         if !listed.contains(name.as_str()) {
             out.push(format!("`record_green` does not need `{name}`"));
         }
@@ -144,6 +158,12 @@ fn problems(yaml: &str) -> Vec<String> {
             {
                 out.push(format!("`{name}` has a status function in `if:`: {c}"));
             }
+        }
+        if name == DOCS_JOB {
+            if job.needs != ["already_green"] || job.cond.as_deref() != Some(DOCS_TEST) {
+                out.push(format!("`{DOCS_JOB}` must run only on `{DOCS_TEST}`"));
+            }
+            continue;
         }
         if job.needs.iter().any(|n| n == "already_green")
             && name != "record_green"
@@ -235,6 +255,79 @@ fn every_ci_job_is_deduped_and_recorded() {
     );
 }
 
+/// The text of one job in `ci.yml`.
+fn job_text<'a>(yaml: &'a str, name: &str) -> &'a str {
+    let at = yaml
+        .find(&format!("\n  {name}:\n"))
+        .unwrap_or_else(|| panic!("no `{name}` job"));
+    let body = &yaml[at + 1..];
+    let end = body
+        .match_indices('\n')
+        .map(|(i, _)| i + 1)
+        .skip(1)
+        .find(|&i| job_name(body[i..].lines().next().unwrap_or("")).is_some())
+        .unwrap_or(body.len());
+    &body[..end]
+}
+
+/// Whether a test file opens a page, `README.md` or `llms.txt`.
+fn reads_text(src: &str) -> bool {
+    src.lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .any(|l| {
+            [
+                "../docs",
+                "doc_snippet::assert_",
+                "read(\"docs/",
+                "\"llms.txt\"",
+            ]
+            .iter()
+            .any(|n| l.contains(n))
+        })
+}
+
+#[test]
+fn the_docs_only_job_runs_every_test_that_reads_text() {
+    let root = repo_root();
+    let yaml =
+        std::fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml is readable");
+    let job = job_text(&yaml, DOCS_JOB);
+    assert!(job.contains("--test '*doc*'"), "the name pattern is gone");
+
+    let (mut seen, mut missing) = (0, Vec::new());
+    for krate in std::fs::read_dir(root.join("crates")).expect("crates/") {
+        let Ok(tests) = std::fs::read_dir(krate.expect("entry").path().join("tests")) else {
+            continue;
+        };
+        for file in tests {
+            let path = file.expect("entry").path();
+            let Some(name) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(".rs"))
+            else {
+                continue;
+            };
+            // This file names the needles, it reads no page.
+            if name == "every_ci_job_is_deduped"
+                || !reads_text(&std::fs::read_to_string(&path).expect("test file"))
+            {
+                continue;
+            }
+            seen += 1;
+            if !name.contains("doc") && !job.contains(&format!("--test {name} ")) {
+                missing.push(name.to_owned());
+            }
+        }
+    }
+    assert!(seen > 20, "found only {seen} tests that read text");
+    assert!(
+        missing.is_empty(),
+        "add to `{DOCS_JOB}` in ci.yml: --test {}",
+        missing.join(" --test ")
+    );
+}
+
 mod parser_tests {
     use super::*;
 
@@ -253,6 +346,9 @@ jobs:
     if: needs.already_green.outputs.skip != 'true'
   live-a:
     needs: [gate, fmt]
+  docs_only:
+    needs: already_green
+    if: needs.already_green.outputs.docs_only == 'true'
   record_green:
     needs:
       - already_green
@@ -280,6 +376,12 @@ jobs:
                 "    needs: [gate, fmt]\n",
                 "    needs: [gate, fmt]\n    if: always()\n",
             ),
+            // The docs job on a full run, or a full run waiting for it.
+            GOOD.replace(
+                "    if: needs.already_green.outputs.docs_only == 'true'\n",
+                "",
+            ),
+            GOOD.replace("      - live-a\n", "      - live-a\n      - docs_only\n"),
             // Would record a partial run.
             GOOD.replace("  record_green:\n", "  record_green:\n    if: always()\n"),
         ];

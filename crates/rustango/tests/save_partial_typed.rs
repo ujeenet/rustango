@@ -1,5 +1,5 @@
 //! Tests for `Model::save_partial_typed((Col, Col), &pool)` — the
-//! typed-column counterpart to `save_partial` (issue #67). The shape
+//! typed-column counterpart to `save_partial`. The shape
 //! mostly proves that the macro emission compiles and forwards to the
 //! string-keyed `save_partial` correctly; the deep semantic coverage
 //! lives in `save_partial.rs` already.

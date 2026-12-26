@@ -1,8 +1,8 @@
 //! A password reset writes a new hash and stamps `password_changed_at`
-//! in one UPDATE (#1449).
+//! in one UPDATE.
 //!
 //! Sessions carry a fingerprint of the hash, so the new hash is what ends
-//! them (#1338); the session tests in `session_user_sqlite_live.rs` and
+//! them; the session tests in `session_user_sqlite_live.rs` and
 //! `tenant_admin_session_sqlite_live.rs` pin that. This file pins the write.
 
 #![cfg(all(

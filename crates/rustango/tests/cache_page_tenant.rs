@@ -1,5 +1,5 @@
 //! `CachePageLayer` must not share a page between tenants that the
-//! resolver tells apart by something other than `Host` (#1674).
+//! resolver tells apart by something other than `Host`.
 //!
 //! One Host, the standard chain plus `X-Org`, which picks the tenant.
 
@@ -194,7 +194,7 @@ async fn resolver_error_is_not_cached() {
 }
 
 /// No matching tenant is never cached: the page may vary on an input
-/// the resolver ignored (#2045).
+/// the resolver ignored.
 #[tokio::test]
 async fn unresolved_tenant_gets_no_cached_page() {
     let hits = Arc::new(AtomicU32::new(0));
@@ -296,7 +296,7 @@ async fn server_builder_keys_the_page_on_the_tenant() {
     assert_eq!(hits.load(Ordering::SeqCst), 2);
 }
 
-/// `invalidate` with the tenant purges only that tenant's page (#2252).
+/// `invalidate` with the tenant purges only that tenant's page.
 #[tokio::test]
 async fn invalidate_purges_one_tenants_page() {
     use rustango::cache::page::PageKey;

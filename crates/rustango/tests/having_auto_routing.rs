@@ -1,4 +1,4 @@
-//! Tri-dialect emission tests for HAVING auto-routing (issue #74).
+//! Tri-dialect emission tests for HAVING auto-routing.
 //! `AggregateBuilder::filter(field, op, value)` routes to HAVING when
 //! `field` matches an annotation alias from a prior `.annotate(...)`;
 //! else forwards to WHERE. HAVING is SQL-92 standard — identical
@@ -203,10 +203,10 @@ fn sqlite_emits_having_with_double_quotes() {
     );
 }
 
-// ---------- Richer ops on alias-routed filter (issue #87) ----------
+// ---------- Richer ops on alias-routed filter ----------
 
 /// `Op::In` against an annotation alias emits `HAVING <agg> = ANY($1)` on PG.
-/// Pre-#87 this rejected at `compile()` with `HavingOpNotSupported`.
+///
 #[test]
 fn op_in_against_alias_emits_having_in() {
     use rustango::core::SqlValue;

@@ -1,5 +1,4 @@
 //! `#[rustango(unique_when(...))]` — partial unique index DDL emission.
-//! Closes #265 / T1.3.
 //!
 //! Pins:
 //!   1. The `unique_when` attribute parses + populates the IndexSchema

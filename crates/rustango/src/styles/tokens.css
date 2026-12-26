@@ -58,6 +58,19 @@
   --rg-chrome-success: #4ADE80;
   --rg-chrome-error: #F87171;
 
+  /* ---- iron: the welcome page, rust on navy, dark in both modes ---- */
+  --rg-iron: #C4501B;
+  --rg-iron-hot: #FF8A4C;
+  --rg-iron-haze: rgba(196, 80, 27, 0.30);
+  --rg-iron-night: #0A1022;
+  --rg-iron-panel: #101A33;
+  --rg-iron-line: #223153;
+  --rg-iron-edge: #3A4C77;
+  --rg-iron-fg: #F5EFE9;
+  --rg-iron-muted: #AAB4CC;
+  --rg-iron-sky: #8CC8FF;
+  --rg-iron-sand: #F2CF8E;
+
   /* ---- focus: sky, focus rings only ---- */
   --rg-focus: light-dark(#0369A1, #38BDF8);
   --rg-focus-ring: light-dark(rgba(3, 105, 161, 0.18), rgba(56, 189, 248, 0.25));

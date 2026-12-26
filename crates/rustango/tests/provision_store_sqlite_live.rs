@@ -1,5 +1,5 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
-//! Durable provisioning runs (#1321).
+//! Durable provisioning runs.
 //!
 //! Four things have to hold, and each of them is a failure mode that
 //! only shows up in production:
@@ -465,7 +465,7 @@ async fn pruning_removes_finished_runs_and_keeps_unfinished_ones() {
 }
 
 /// At boot, a run left `running` by a process that died is closed as
-/// failed; a live one and a finished one are left alone (#1883).
+/// failed; a live one and a finished one are left alone.
 #[tokio::test]
 async fn stale_running_runs_are_reaped() {
     use rustango::core::Column as _;
@@ -514,7 +514,7 @@ async fn stale_running_runs_are_reaped() {
 }
 
 /// A run closed as interrupted keeps that state when its task, still
-/// alive after all, finishes later (#1883).
+/// alive after all, finishes later.
 #[tokio::test]
 async fn a_reaped_run_is_not_flipped_back_by_its_task() {
     use rustango::core::Column as _;

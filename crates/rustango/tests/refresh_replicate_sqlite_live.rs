@@ -1,6 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite tests for the model-instance helpers shipped in
-//! issue #825:
+//! Live SQLite tests for the model-instance helpers:
 //!
 //! * `refresh_from_db_pool` — re-SELECT this row by PK and overwrite
 //!   stale in-memory fields.

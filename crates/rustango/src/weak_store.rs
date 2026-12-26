@@ -59,12 +59,20 @@ pub(crate) trait Backing {
 
     /// How a weak store is named off prod: one log line by default.
     fn note_weak(&self, store: SecurityStore, weakness: Weakness) {
-        tracing::warn!(
-            target: "rustango::security_stores",
-            store = store.name(),
-            "{}",
-            weak_store_message(store, weakness)
-        );
+        log_weak_store(store, weakness);
+    }
+}
+
+/// Log a weak store: a warning, or `debug` where `RUSTANGO_ENV` itself names
+/// a development tier, which has no replicas. Unset still warns: a server may
+/// have forgotten it.
+pub(crate) fn log_weak_store(store: SecurityStore, weakness: Weakness) {
+    let message = weak_store_message(store, weakness);
+    let store = store.name();
+    if crate::env::names_dev_tier(std::env::var("RUSTANGO_ENV").ok().as_deref()) {
+        tracing::debug!(target: "rustango::security_stores", store, "{message}");
+    } else {
+        tracing::warn!(target: "rustango::security_stores", store, "{message}");
     }
 }
 

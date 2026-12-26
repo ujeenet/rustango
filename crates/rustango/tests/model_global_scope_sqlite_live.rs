@@ -1,10 +1,8 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite tests for Eloquent-shape **global scopes** —
+//! Live SQLite tests for **global scopes**:
 //! auto-applied query filters declared via
 //! `#[rustango(global_scope(name = "...", apply = path::to::fn))]`
 //! on the model struct.
-//!
-//! Closes issue [#820](https://github.com/ujeenet/rustango/issues/820).
 //!
 //! The substrate covers:
 //!
@@ -166,8 +164,8 @@ async fn without_global_scopes_sees_every_row() {
 async fn unknown_scope_name_is_silently_ignored() {
     let pool = make_pool().await;
     seed(&pool).await;
-    // `nope` doesn't exist on the model — Eloquent silently ignores
-    // unknown scope names; rustango matches that to keep call sites
+    // `nope` doesn't exist on the model — unknown scope names are
+    // silently ignored, to keep call sites
     // robust against scope renames.
     let visible = Post::objects()
         .without_global_scope("nope")

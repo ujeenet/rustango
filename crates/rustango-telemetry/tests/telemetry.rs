@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::Path;
@@ -14,6 +15,9 @@ use axum::routing::{any, get};
 use axum::Router;
 use common::{attribute, text, Answer, App, Collector};
 use opentelemetry_proto::tonic::trace::v1::{status::StatusCode, Span};
+use rustango::jobs::{
+    DatabaseJobQueue, Job, JobError, JobQueue as _, JobRegistry as _, JobSink as _,
+};
 use rustango::manage::Cli;
 use rustango::sql::{raw_execute_pool, Auto, Pool};
 use rustango_telemetry::{Setup, TenantField};
@@ -35,6 +39,7 @@ fn api<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/audit/mine", get(calls))
         .route("/queries/{n}", get(queries))
         .route("/list/{n}", get(list))
+        .route("/cached/{n}", get(cached))
         .route("/stream", get(stream))
         .route("/refused", get(refused))
 }
@@ -83,6 +88,44 @@ async fn list(Path(n): Path<u32>) -> &'static str {
     .instrument(tracing::info_span!("list"))
     .await;
     "ok"
+}
+
+/// As many cache calls as the visitor wants, and then a query.
+async fn cached(Path(n): Path<u32>) -> &'static str {
+    let cache = rustango::cache::observed(Arc::new(rustango::cache::NullCache));
+    for _ in 0..n {
+        cache.exists("zzkey").await.unwrap();
+    }
+    count().await;
+    "ok"
+}
+
+/// Runs in a worker of its own, without a server.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Ping;
+
+impl Job for Ping {
+    const NAME: &'static str = "ping";
+    async fn run(&self) -> Result<(), JobError> {
+        println!("pong");
+        Ok(())
+    }
+}
+
+/// As `make:worker` writes it, for one job and its second run.
+async fn work() {
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    DatabaseJobQueue::ensure_table(&pool).await.unwrap();
+    let queue = DatabaseJobQueue::with_workers(pool, 1);
+    queue.register::<Ping>().await;
+    for _ in 0..2 {
+        queue.dispatch(&Ping).await.unwrap();
+    }
+    queue.start().await;
+    while queue.pending_count().await > 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    queue.shutdown().await;
 }
 
 /// The query runs when the handler is over.
@@ -231,6 +274,9 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
     if has("logs-first") {
         rustango::logging::setup();
     }
+    if has("cache-first") {
+        let _ = rustango::cache::observed(std::sync::Arc::new(rustango::cache::NullCache));
+    }
     let mut setup = Setup::new().span_events(has("span-events"));
     if has("trust") {
         setup = setup.trust_callers(["127.0.0.0/8"]);
@@ -258,6 +304,9 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
     }
     if has("spans-off") {
         setup = setup.spans("off");
+    }
+    if has("no-cache-spans") {
+        setup = setup.spans("info,rustango_telemetry::cache=off");
     }
     let telemetry = setup.init()?;
     println!("{telemetry:?}");
@@ -288,14 +337,21 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
     if has("tenants") {
         cli = cli.tenancy();
     }
+    if has("mails") {
+        cli = cli.mailer(std::sync::Arc::new(rustango::email::NullMailer));
+    }
     let done = cli
+        .command("work", "Run two jobs", |_, _| async {
+            work().await;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        })
         .command("count", "Print a number", |_, _| async {
             tracing::info_span!("counting").in_scope(|| tracing::warn!("a log line"));
             println!("42");
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         })
         .api(if has("fallback") {
-            rustango_telemetry::trace(api().fallback(page))
+            api().fallback(page)
         } else if has("asks-early") {
             let ask = |req: axum::extract::Request, next: axum::middleware::Next| async {
                 count().await;
@@ -305,7 +361,7 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
         } else if has("twice-traced") {
             rustango_telemetry::trace(rustango_telemetry::trace(api()))
         } else {
-            rustango_telemetry::trace(api())
+            api()
         })
         .run_with_args(args.split_whitespace().map(str::to_owned).collect())
         .await;
@@ -483,6 +539,27 @@ fn a_page_with_many_queries_says_how_many_are_missing() {
         let said = ended.err.matches("some query spans are not sent").count();
         assert_eq!(said, usize::from(missing.is_some()), "{}", ended.err);
     }
+}
+
+/// Cache calls share the room of the queries, unless they are switched off.
+#[test]
+fn cache_calls_that_are_switched_off_take_no_room() {
+    let page = |setup| {
+        let collector = Collector::start();
+        let server = App::new(&collector.url).with("TEL_SETUP", setup).serve();
+        server.get("/cached/201", &[]);
+        server.stop();
+        let cached = names(&collector, "cache.").len();
+        let left_out = attribute(
+            &collector.span("GET /cached/{n}"),
+            "rustango.queries_left_out",
+        );
+        (cached, names(&collector, "SELECT").len(), left_out)
+    };
+    let (cached, queries, left_out) = page("");
+    assert_eq!((cached, queries), (200, 0));
+    assert_eq!(left_out.unwrap(), "2", "a call and the query");
+    assert_eq!(page("no-cache-spans"), (0, 1, None));
 }
 
 /// Also when no request is recorded.
@@ -1156,6 +1233,64 @@ fn a_redirect_is_not_followed() {
     assert!(other.heads().is_empty());
 }
 
+/// The line that says what is traced, and the one that says what is not.
+#[test]
+fn the_start_says_what_is_traced() {
+    let collector = Collector::start();
+    let app = |setup| {
+        let app = App::new(&collector.url).with("RUST_LOG", "info");
+        app.with("TEL_SETUP", setup)
+    };
+    let line = |ended: &common::Ended| {
+        let lines = ended.err.lines();
+        let mut own = lines.filter(|l| l.contains("rustango::observe"));
+        let line = own.next().expect("the line").to_owned();
+        assert!(own.next().is_none(), "{}", ended.err);
+        line
+    };
+    let ended = app("").serve().stop();
+    let bare = r#"routes=true jobs="none" mail=false cache=false disks=false"#;
+    assert!(line(&ended).contains(bare), "{}", line(&ended));
+    // The mailer the app gives, and the disk of the tenants' logos.
+    let full = app("tenants mails");
+    assert!(full.run("dbmigrate apply").ok);
+    let full = line(&full.serve().stop());
+    assert!(
+        full.contains("mail=true") && full.contains("disks=true"),
+        "{full}"
+    );
+
+    // The export's own line says `off`, so this one says nothing.
+    let quiet = [
+        app("").with("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
+        app("").with("OTEL_SDK_DISABLED", "true"),
+        app("").with("OTEL_TRACES_EXPORTER", "none"),
+    ];
+    for app in quiet {
+        let ended = app.serve().stop();
+        assert!(ended.err.contains("traces=off"), "{}", ended.err);
+        assert!(!ended.err.contains("rustango::observe"), "{}", ended.err);
+    }
+
+    let late = app("").with("TEL_SETUP", "cache-first").serve().stop();
+    let said = "call `rustango_telemetry::init()` first in `main`";
+    assert!(late.ok && late.err.contains(said), "{}", late.err);
+    assert!(!ended.err.contains(said), "{}", ended.err);
+}
+
+/// `[admin] url_prefix` moves the admin; its spans still leave the rest of the
+/// path at home.
+#[test]
+fn a_moved_admin_is_named_by_its_prefix() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url).with("RUSTANGO__ADMIN__URL_PREFIX", "/back-office");
+    let server = app.serve();
+    server.get("/back-office/zzusers/7", &[]);
+    server.stop();
+    collector.span("GET /back-office");
+    assert!(!collector.has("zzusers"));
+}
+
 /// Without an address the app is as before.
 #[test]
 fn no_address_means_no_export() {
@@ -1307,7 +1442,17 @@ fn a_mistake_is_named_at_the_start() {
 fn a_lost_value_is_said() {
     let collector = Collector::start();
     let app = App::new(&collector.url).with("TEL_SETUP", "dropped");
-    let ended = app.run("count");
-    assert!(ended.ok);
-    assert!(ended.err.contains("let _telemetry = "), "{}", ended.err);
+    // A process that only runs jobs builds no router. Two runs, one warning.
+    for ended in [app.serve().stop(), app.run("work")] {
+        assert!(ended.ok, "{}", ended.err);
+        let said = ended.err.matches("let _telemetry = ").count();
+        assert_eq!(said, 1, "{}", ended.err);
+    }
+    let kept = App::new(&collector.url).run("work");
+    assert!(
+        kept.ok && !kept.err.contains("let _telemetry = "),
+        "{}",
+        kept.err
+    );
+    assert_eq!(names(&collector, "process ping").len(), 2);
 }

@@ -11,10 +11,10 @@ use super::{
     PendingEntry, BULK_AUDIT_CHUNK,
 };
 use crate::core::{
-    BulkInsertQuery, BulkUpdateQuery, DeleteQuery, Expr, FieldSchema, InsertQuery, LockMode,
-    ModelEntry, ModelSchema, OrderItem, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
+    BulkInsertQuery, BulkUpdateQuery, ConflictClause, DeleteQuery, Expr, FieldSchema, InsertQuery,
+    LockMode, ModelEntry, ModelSchema, OrderItem, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
 };
-use crate::sql::{ExecError, PoolTx};
+use crate::sql::{DialectKind, ExecError, PoolTx};
 
 /// Whether each write of `model` leaves an entry: a runtime model with
 /// `audit_track`. A derived one has recorders of its own.
@@ -241,6 +241,21 @@ pub(crate) async fn insert_many(
     record(tx, model, &pks, AuditOp::Create).await
 }
 
+/// The rows matching any of `parts`, by key, locked.
+async fn read_all(
+    tx: &mut PoolTx<'_>,
+    model: &'static ModelSchema,
+    parts: &[WhereExpr],
+) -> Result<HashMap<String, Row>, ExecError> {
+    let mut found = HashMap::new();
+    for part in parts {
+        for row in read(tx, model, part.clone()).await? {
+            found.insert(row.key.clone(), row);
+        }
+    }
+    Ok(found)
+}
+
 /// Run `query`, an insert that updates the row with the same key; `same`
 /// finds those rows, in parts. An entry says what happened to each.
 pub(crate) async fn upsert(
@@ -249,13 +264,26 @@ pub(crate) async fn upsert(
     same: &[WhereExpr],
 ) -> Result<(), ExecError> {
     let model = query.model;
-    let mut before = HashMap::new();
-    for part in same {
-        for row in read(tx, model, part.clone()).await? {
-            before.insert(row.key.clone(), row);
+    let locks_new_keys = tx.dialect().kind() != DialectKind::Postgres;
+    let mut before = read_all(tx, model, same).await?;
+    if locks_new_keys || before.len() >= query.rows.len() {
+        crate::sql::executor::bulk_insert_owned_on(query, &mut *tx).await?;
+    } else {
+        // PostgreSQL locks no key that is not there yet, so another writer may
+        // add it after the look above. First add what is new, then look again.
+        let mut fresh = query.clone();
+        fresh.on_conflict = Some(ConflictClause::DoNothing);
+        let added = crate::sql::bulk_insert_pks_tx(tx, &fresh).await?;
+        if added.len() < query.rows.len() {
+            before = read_all(tx, model, same).await?;
+            for part in added.chunks(BULK_AUDIT_CHUNK) {
+                for row in read(tx, model, pk_in(model, part.to_vec())?).await? {
+                    before.remove(&row.key);
+                }
+            }
+            crate::sql::executor::bulk_insert_owned_on(query, &mut *tx).await?;
         }
     }
-    crate::sql::executor::bulk_insert_owned_on(query, &mut *tx).await?;
     let mut told = HashSet::new();
     for part in same {
         let mut entries = Vec::new();

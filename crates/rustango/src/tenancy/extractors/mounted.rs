@@ -1,4 +1,4 @@
-//! The one place that picks a request's tenant context (#1826). Auth,
+//! The one place that picks a request's tenant context. Auth,
 //! sessions and every extractor read it, so with two contexts mounted
 //! they still agree on one tenant.
 

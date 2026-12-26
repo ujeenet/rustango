@@ -51,7 +51,7 @@ fn write_pg_array_keys(
 pub(crate) const BASE_TABLE: &str = "TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')";
 
 /// `true` for the canonical random-UUID DEFAULT (`auto_uuid`), which only
-/// Postgres has as a function (#1987).
+/// Postgres has as a function.
 pub(crate) fn is_uuid_expr(expr: &str) -> bool {
     expr.trim().eq_ignore_ascii_case("gen_random_uuid()")
 }
@@ -362,21 +362,21 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     }
 
     /// `true` when changing a table's constraints means rebuilding the
-    /// table (SQLite), not an `ALTER` (#1557, #1982).
+    /// table (SQLite), not an `ALTER`.
     #[doc(hidden)]
     fn alters_by_rebuild(&self) -> bool {
         false
     }
 
     /// `true` if the server enforces `ON DELETE SET DEFAULT`. InnoDB
-    /// accepts the clause and then refuses the parent delete (#1573).
+    /// accepts the clause and then refuses the parent delete.
     #[doc(hidden)]
     fn supports_on_delete_set_default(&self) -> bool {
         true
     }
 
     /// `true` when changing a column restates its whole definition
-    /// (MySQL's `MODIFY COLUMN`), not one property at a time (#1676).
+    /// (MySQL's `MODIFY COLUMN`), not one property at a time.
     #[doc(hidden)]
     fn modifies_whole_column(&self) -> bool {
         false
@@ -528,13 +528,13 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         format!("ON CONFLICT ({}) DO NOTHING", conflict_cols.join(", "))
     }
 
-    /// The `INSERT` tail when no column is named (#2416).
+    /// The `INSERT` tail when no column is named.
     #[doc(hidden)]
     fn default_values_clause(&self) -> &'static str {
         " DEFAULT VALUES"
     }
 
-    /// The VALUES cell asking for `pk`'s default in a multi-row insert (#2416).
+    /// The VALUES cell asking for `pk`'s default in a multi-row insert.
     #[doc(hidden)]
     fn default_pk_cell(&self, _pk: &crate::core::FieldSchema) -> &'static str {
         "DEFAULT"
@@ -743,7 +743,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     }
 
     /// Query for the names of the FKs on one column, binding `(table,
-    /// column)`. Single-column FKs only: a composite one stays (#1557).
+    /// column)`. Single-column FKs only: a composite one stays.
     /// `None` where FKs cannot be dropped by name (SQLite).
     #[doc(hidden)]
     fn foreign_key_names_sql(&self) -> Option<&'static str> {
@@ -783,14 +783,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// Query for an index's first column when no other index starts with it,
     /// binding `(table, index)`, where an FK refuses to lose the only index
-    /// it can use (MySQL, 1553; #2244).
+    /// it can use (MySQL, error 1553).
     #[doc(hidden)]
     fn sole_leading_column_sql(&self) -> Option<&'static str> {
         None
     }
 
     /// Query for the multi-column FKs on `table` that only `index` can serve,
-    /// binding `(table, index, index)` (MySQL, 1553; #2326).
+    /// binding `(table, index, index)` (MySQL, error 1553).
     #[doc(hidden)]
     fn composite_fks_needing_index_sql(&self) -> Option<&'static str> {
         None
@@ -807,7 +807,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// Query for the names of the single-column UNIQUE indexes on one
     /// column, binding `(table, column)`. `Some` where an `AlterColumnUnique`
-    /// drops the index by that name (MySQL) (#1676).
+    /// drops the index by that name (MySQL).
     #[doc(hidden)]
     fn unique_index_names_sql(&self) -> Option<&'static str> {
         None
@@ -838,7 +838,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// Statement that moves `table.column`'s serial counter past the rows
     /// already there, binding `(quoted table, column)` in that order.
     /// `None` where the counter follows explicit ids by itself (MySQL,
-    /// SQLite); Postgres' sequence does not, so `loaddata` needs it (#1911).
+    /// SQLite); Postgres' sequence does not, so `loaddata` needs it.
     #[doc(hidden)]
     fn reset_sequence_sql(&self, table: &str, column: &str) -> Option<String> {
         let _ = (table, column);
@@ -1187,7 +1187,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     }
 
     /// `qualified_col` as text a `LIKE` can match, given its field type
-    /// (`None` when unknown). Postgres casts a non-text column (#2229).
+    /// (`None` when unknown). Postgres casts a non-text column.
     #[doc(hidden)]
     fn like_operand(&self, qualified_col: &str, ty: Option<FieldType>) -> String {
         let _ = ty;
@@ -1208,7 +1208,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         self.write_ilike(sql, &col, placeholder, negated);
     }
 
-    /// Case-sensitive `<col> [NOT] LIKE <p>` on [`Self::like_operand`] (#2263).
+    /// Case-sensitive `<col> [NOT] LIKE <p>` on [`Self::like_operand`].
     #[doc(hidden)]
     fn write_like_typed(
         &self,
@@ -1971,7 +1971,7 @@ mod bind_params_check_tests {
         }
     }
 
-    /// Postgres binds typed arrays of a few element types; others used to panic.
+    /// Postgres binds typed arrays of a few element types; others are refused.
     #[test]
     fn a_postgres_array_of_an_unbindable_element_is_refused() {
         let floats = SqlValue::Array(vec![SqlValue::F64(1.0)]);
@@ -1981,7 +1981,7 @@ mod bind_params_check_tests {
         }
     }
 
-    /// A typed PG array binds one element type: a mixed one used to lose the rest.
+    /// A typed PG array binds one element type, so a mixed one is refused.
     #[test]
     fn a_postgres_array_of_mixed_elements_is_refused() {
         let (i, s, null) = (

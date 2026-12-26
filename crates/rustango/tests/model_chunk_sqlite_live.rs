@@ -1,6 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite test for Eloquent `Model::chunk($n, fn($chunk) { ... })`
-//! parity — the macro-emitted batch-iteration shortcut.
+//! Live SQLite test for the macro-emitted batch-iteration shortcuts.
 
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
@@ -111,7 +110,7 @@ async fn chunk_by_id_visits_every_row_via_keyset_pagination() {
 
 #[tokio::test]
 async fn each_visits_every_row_individually() {
-    // Eloquent `Model::each(...)` — per-row callback. The
+    // `each`: a per-row callback. The
     // emitted method walks every row exactly once.
     let pool = make_pool().await;
     seed(&pool, 12).await;

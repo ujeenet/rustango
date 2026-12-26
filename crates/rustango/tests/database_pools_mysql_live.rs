@@ -7,11 +7,6 @@
 //! — `MYSQL_TEST_URL=mysql://user:pass@localhost:3306/rustango_test
 //! cargo test --features mysql,...` enables them.
 //!
-//! It read `MYSQL_URL` until #1415. Nothing sets that, so the two
-//! tests below that need a server had never run anywhere — while the
-//! file still reported `4 passed`, because the other two need no
-//! database and pass on their own.
-//!
 //! The tests run against ONE shared database (not per-test) for
 //! simplicity; they only do `SELECT 1`-style queries that don't
 //! mutate schema, so re-running is safe.
@@ -77,7 +72,7 @@ async fn pool_cached_on_repeat_acquire() {
 }
 
 /// `Tenant<MySql>` resolves from a `TenantContext<MySql>`; `t.pool()` and
-/// the deferred `pool_conn()` both reach the tenant's database (#1802).
+/// the deferred `pool_conn()` both reach the tenant's database.
 #[tokio::test]
 async fn tenant_extractor_reads_the_database_tenant_context() {
     use std::sync::Arc;

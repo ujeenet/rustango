@@ -1,5 +1,5 @@
 //! Tri-dialect SQL-emission tests for `QuerySet::select_for_update`
-//! (issue #21) — the `SELECT … FOR UPDATE [NO KEY] [OF …]
+//!  — the `SELECT … FOR UPDATE [NO KEY] [OF …]
 //! [SKIP LOCKED | NOWAIT]` shapes. PG supports the full set; MySQL
 //! 8.0.1+ supports most (no `NO KEY`); SQLite has no row-lock
 //! syntax and emits no clause at all.

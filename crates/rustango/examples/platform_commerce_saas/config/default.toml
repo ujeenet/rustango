@@ -1,6 +1,6 @@
-# platform_commerce_saas — shared defaults across every tier
+# platform_commerce_saas: shared defaults for every tier
 # (`config/default.toml` is loaded first; `config/<RUSTANGO_ENV>_settings.toml`
-# overrides on top.) Every section is optional — uncomment + edit
+# overrides it.) Every section is optional. Uncomment and edit
 # what you need.
 
 # [database]
@@ -75,8 +75,8 @@ enabled = true
 # retention_days = 90
 
 # [logging]                        # needs `Cli::with_logging()` AND
-#                                  # `#[rustango::main(logging = false)]` —
-#                                  # see config/prod_settings.toml for why
+#                                  # `#[rustango::main(logging = false)]`.
+#                                  # See config/prod_settings.toml for why.
 # level             = "info,sqlx=warn"   # RUST_LOG syntax; RUST_LOG still wins
 # format            = "pretty"           # pretty | json | compact
 # with_line_numbers = false

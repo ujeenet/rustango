@@ -34,7 +34,7 @@ fn every_commerce_model_is_registered() {
     }
 }
 
-/// The #1450 column has to stay nullable, because a nullable `bigint`
+/// `assigned_picker_id` has to stay nullable, because a nullable `bigint`
 /// is the whole reason it exists. Drop the `Option` and the test that
 /// matters stops testing anything — silently, since a non-null insert
 /// works fine on every dialect.
@@ -55,7 +55,7 @@ fn the_picker_column_is_still_nullable() {
 
     assert!(
         picker.nullable,
-        "assigned_picker_id must stay nullable — it is the #1450 guard, and a \
+        "assigned_picker_id must stay nullable — a \
          NOT NULL column never reaches the binder that was broken"
     );
 
@@ -70,7 +70,7 @@ fn the_picker_column_is_still_nullable() {
     assert!(note.nullable, "note is the nullable-TEXT control");
 }
 
-/// The storefront escapes product text fields (#1636).
+/// The storefront escapes product text fields.
 #[test]
 fn the_storefront_escapes_product_text() {
     let p = super::models::Product {

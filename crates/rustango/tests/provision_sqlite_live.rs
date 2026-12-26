@@ -1,10 +1,10 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
-//! The provisioning engine, driven directly (#1318).
+//! The provisioning engine, driven directly.
 //!
 //! The point of extracting it is that a caller who is not a terminal can
 //! stand up a tenant — so these drive `provision_tenant` with **no
 //! `argv` and no `Write`**, which is exactly what the operator console
-//! (#1322) and the provisioning webhook (#1323) will do.
+//!  and the provisioning webhook will do.
 //!
 //! SQLite on a temp file, so every pool connection sees the same DB.
 
@@ -48,8 +48,8 @@ impl Recorder {
         move |e: ProvisionEvent| self.0.lock().unwrap().push(e)
     }
 
-    /// Step transitions only — migration events are #1320's business
-    /// and are asserted there.
+    /// Step transitions only, migration events are asserted
+    /// elsewhere.
     fn steps(&self) -> Vec<String> {
         self.0
             .lock()
@@ -115,7 +115,7 @@ async fn the_engine_provisions_without_argv_or_a_writer() {
             "registered",
             "Migrate:started",
             "Migrate:ok",
-            // Last, and only now does the tenant resolve (#1321).
+            // Last, and only now does the tenant resolve.
             "Activate:started",
             "Activate:ok",
         ],
@@ -300,7 +300,7 @@ async fn schema_mode_on_sqlite_is_refused_with_a_useful_message() {
     .await
     .expect_err("schema mode must be refused on sqlite");
 
-    // Shown in the console too, so it names the control, not a CLI flag (#1335).
+    // Shown in the console too, so it names the control, not a CLI flag.
     let msg = err.to_string();
     assert!(!msg.contains("--"), "names a CLI flag: {msg}");
     assert!(
@@ -349,12 +349,12 @@ async fn provisioning_unobserved_works_the_same() {
     );
 }
 
-/// The half-provisioned-tenant bug, closed (#1319).
+/// No half-provisioned tenant.
 ///
 /// A database URL that cannot be reached must be caught at
-/// `CheckConnection` — before the `Org` row exists. Previously the row
-/// landed first and the failure surfaced at migration time, leaving a
-/// tenant the resolver matches in front of a database with no schema.
+/// `CheckConnection` — before the `Org` row exists. A row written first
+/// would fail at migration time, leaving a tenant the resolver matches in
+/// front of a database with no schema.
 #[tokio::test]
 async fn an_unreachable_database_is_caught_before_the_org_row_is_written() {
     let (pools, url, _tmp) = registry().await;

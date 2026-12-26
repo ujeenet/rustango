@@ -1,5 +1,5 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
-//! Tenancy CLI verbs honour their arguments (#1909, #1910).
+//! Tenancy CLI verbs honour their arguments.
 //!
 //! Each case once ran the real action with the flag dropped: a
 //! `--dry-run` that migrated, a `migrate <target>` that put tenant tables
@@ -332,7 +332,7 @@ async fn set_host_enabled_reads_the_enabled_value_as_a_value() {
     assert!(out.contains("parked"), "{out}");
 }
 
-/// A failed tenant fails the verb, so a deploy stops on it (#1844).
+/// A failed tenant fails the verb, so a deploy stops on it.
 #[tokio::test]
 async fn a_failed_tenant_fails_the_tenant_verbs() {
     let b = boot().await;
@@ -463,7 +463,7 @@ async fn an_unreachable_tenant_fails_prewarm_and_audit_cleanup() {
     }
 }
 
-/// Trailing arguments and stray flags once ran the bare verb (#1952).
+/// Trailing arguments and stray flags once ran the bare verb.
 #[tokio::test]
 async fn role_and_operator_verbs_refuse_extra_arguments() {
     let b = boot().await;
@@ -511,7 +511,7 @@ async fn role_and_operator_verbs_refuse_extra_arguments() {
     assert!(list.contains("2 active"), "{list}");
 }
 
-/// Flags may sit anywhere, and `--on --off` is refused (#1952).
+/// Flags may sit anywhere, and `--on --off` is refused.
 #[tokio::test]
 async fn user_verbs_take_flags_anywhere() {
     let b = boot().await;
@@ -627,7 +627,7 @@ async fn revoke_passkey_removes_the_users_credentials() {
     assert!(b.run(&["revoke-passkey", "acme", "nobody"]).await.is_err());
 }
 
-/// set-superuser and reset-password write through the ORM (#1952).
+/// set-superuser and reset-password write through the ORM.
 #[tokio::test]
 async fn set_superuser_and_reset_password_write_the_row() {
     let b = boot().await;
@@ -683,7 +683,7 @@ async fn set_superuser_and_reset_password_write_the_row() {
     .expect("the reset password works");
 }
 
-/// The remaining user and key verbs take flags before positionals too (#2225).
+/// The remaining user and key verbs take flags before positionals too.
 #[tokio::test]
 async fn password_and_key_verbs_take_flags_anywhere() {
     let b = boot().await;
@@ -779,7 +779,7 @@ async fn change_password_reads_the_current_password_from_env() {
     .expect("the new password took");
 }
 
-/// `--expires-days` out of range is a validation error, not a panic (#2395).
+/// `--expires-days` out of range is a validation error, not a panic.
 #[tokio::test]
 async fn api_key_expiry_out_of_range_is_refused() {
     let b = boot().await;
@@ -806,7 +806,7 @@ async fn api_key_expiry_out_of_range_is_refused() {
         .expect("a sane expiry");
 }
 
-/// `flush` never wipes the registry; `--tenant` clears that tenant only (#2284).
+/// `flush` never wipes the registry; `--tenant` clears that tenant only.
 #[tokio::test]
 async fn flush_never_touches_the_registry() {
     let b = boot().await;
@@ -849,7 +849,7 @@ async fn flush_never_touches_the_registry() {
     assert!(listed.contains("acme"), "{listed}");
 }
 
-/// Dry run, unknown slug, and a whole-tenant flush with no filter (#2284).
+/// Dry run, unknown slug, and a whole-tenant flush with no filter.
 #[tokio::test]
 async fn flush_tenant_dry_run_unknown_slug_and_no_filter() {
     let b = boot().await;
@@ -895,7 +895,7 @@ async fn flush_tenant_dry_run_unknown_slug_and_no_filter() {
     assert!(listed.contains("acme"), "{listed}");
 }
 
-/// `db:restore --clean` would drop the registry with `public` (#2283).
+/// `db:restore --clean` would drop the registry with `public`.
 #[tokio::test]
 async fn restore_clean_is_refused_under_tenancy() {
     let b = boot().await;

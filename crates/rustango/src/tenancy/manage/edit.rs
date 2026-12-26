@@ -1,7 +1,7 @@
-//! `edit-tenant` — change a tenant's routing and display config (#1344).
+//! `edit-tenant` — change a tenant's routing and display config.
 //!
-//! The console has edited these since v0.25; the CLI could not, so moving
-//! a tenant to a new hostname or rotating its credential meant a browser.
+//! The console edits these, and without a CLI verb, moving
+//! a tenant to a new hostname or rotating its credential would need a browser.
 //!
 //! The work is in [`crate::tenancy::org_edit`], which both surfaces call:
 //! the write has to be followed by dropping the cached `Org` and, only on
@@ -37,8 +37,8 @@ fn parse_args(args: &[String]) -> Result<(Option<String>, OrgPatch), TenancyErro
             "--path-prefix" => patch.path_prefix = Some(next_value(&mut iter, arg)?),
             "--port" => patch.port = Some(next_value(&mut iter, arg)?),
             "--database-url" => patch.database_url = Some(next_value(&mut iter, arg)?),
-            // Refused rather than last-wins — `--activate --deactivate`
-            // used to take the tenant offline and report success (#1355).
+            // Refused rather than last-wins: `--activate --deactivate` would
+            // take the tenant offline and report success.
             "--activate" => super::hosts::set_direction(
                 &mut patch.active,
                 true,
@@ -110,7 +110,7 @@ pub(super) async fn edit_tenant<W: Write + Send, DB: TenantDb>(
 
     writeln!(w, "updated `{slug}`: {}", applied.touched.join(", "))?;
     if applied.database_url_rotated {
-        // This process holds no server's pools (#1882).
+        // This process holds no server's pools.
         writeln!(
             w,
             "  running servers switch to the new URL within {} s (their tenant cache TTL); \

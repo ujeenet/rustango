@@ -1,4 +1,4 @@
-//! Tests for `GenericForeignKey` — issue #36.
+//! Tests for `GenericForeignKey`.
 //! Exercises `get_object`, `content_type`, `for_target`
 //! and the `for_target` cache upgrade (now uses `get_for_model`).
 //! All tests run against in-memory SQLite — no infra needed.

@@ -1,5 +1,5 @@
 //! Every `Model::*` static shortcut applies the model's global scopes,
-//! the same as its `QuerySet` twin (#1675).
+//! the same as its `QuerySet` twin.
 //!
 //! Seed: three in-scope rows (amounts 3, 5, 7) and two out-of-scope
 //! rows (amounts 1, 60), which hold the min and the max.

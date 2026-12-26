@@ -280,7 +280,7 @@ impl TenancyError {
         }
     }
 
-    /// The text of an error the operator can act on; `None` for a cause to withhold (#2171).
+    /// The text of an error the operator can act on; `None` for a cause to withhold.
     pub(crate) fn user_facing(&self) -> Option<String> {
         match self {
             Self::Busy | Self::PoolBusy => Some(self.to_string()),

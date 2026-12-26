@@ -1,4 +1,4 @@
-//! Emission tests for `QuerySet::defer` / `QuerySet::only` (issue #20).
+//! Emission tests for `QuerySet::defer` / `QuerySet::only`.
 //! Both lower to the same projection IR as `.values_dict`, so the SQL
 //! shape is identical — these tests pin the column-list semantics:
 //! `.only(&[a, b])` selects exactly a + b, and `.defer(&[a])` selects

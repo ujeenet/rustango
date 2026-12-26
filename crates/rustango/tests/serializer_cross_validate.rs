@@ -1,4 +1,4 @@
-//! Issue #436 — a cross-field validation hook declared with
+//! A cross-field validation hook declared with
 //! `#[serializer(validate = "fn_name")]` at the container level.
 //!
 //! Verifies the macro:

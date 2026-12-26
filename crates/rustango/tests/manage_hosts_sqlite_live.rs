@@ -1,5 +1,5 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
-//! Hostname verbs, and that they write what the console writes (#1344).
+//! Hostname verbs, and that they write what the console writes.
 //!
 //! Binding an extra hostname was console-only, so it could not run in a
 //! deploy hook, in CI, or on a box where nobody can open a browser. These
@@ -258,9 +258,8 @@ async fn the_base_host_cannot_be_removed_here() {
 }
 
 /// The error has to name the **tenant**, not the host. One `NotFound` for
-/// both sent a mistyped slug looking at the host table (#1356), and this
-/// test used to assert only that *something* was said, which is how it got
-/// through.
+/// both sends a mistyped slug looking at the host table, so asserting only
+/// that *something* is said is not enough.
 #[tokio::test]
 async fn an_unknown_tenant_is_named() {
     let b = boot().await;
@@ -286,8 +285,8 @@ async fn an_unknown_tenant_is_named() {
     assert!(err.contains("host"), "{err}");
 }
 
-/// `--on --off` used to resolve last-wins and park a live host while
-/// reporting success (#1355).
+/// `--on --off` is refused. Resolving last-wins would park a live host
+/// while reporting success.
 #[tokio::test]
 async fn contradictory_directions_are_refused() {
     let b = boot().await;
@@ -331,8 +330,8 @@ async fn contradictory_directions_are_refused() {
     assert!(listed.contains("false"), "still parked: {listed}");
 }
 
-/// `--enabled TRUE` used to mean *off*: anything outside a lowercase
-/// allow-list fell through to `false` (#1355).
+/// `--enabled TRUE` must not mean *off*, as it would if anything outside a
+/// lowercase allow-list fell through to `false`.
 #[tokio::test]
 async fn enabled_parses_a_closed_set_case_insensitively() {
     let b = boot().await;

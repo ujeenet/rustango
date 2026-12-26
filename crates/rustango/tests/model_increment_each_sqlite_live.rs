@@ -1,8 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite tests for `Model::increment_each` /
-//! `Model::decrement_each`. Eloquent
-//! `Model::query()->increment($col, $by)` /
-//! `Model::query()->decrement($col, $by)` parity.
+//! `Model::decrement_each`.
 
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};

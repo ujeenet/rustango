@@ -9,7 +9,7 @@ use syn::{Data, DeriveInput, Fields, LitStr};
 pub(crate) struct SerializerContainerAttrs {
     model: syn::Path,
     /// `#[serializer(validate = "fn_name")]` on the struct — the
-    /// cross-field validation hook (#436). The named inherent method
+    /// cross-field validation hook. The named inherent method
     /// must take `&self` and return
     /// `Result<(), rustango::forms::FormErrors>`. The macro-emitted
     /// `validate()` runs every per-field validator first; then calls
@@ -43,10 +43,10 @@ pub(crate) struct SerializerFieldAttrs {
     /// unloaded the field falls back to `Default::default()` (does
     /// NOT panic) so a missing prefetch in prod degrades gracefully.
     /// Source field on the model defaults to the field name; override
-    /// with `source = "..."`. Combine with `strict` to keep the v0.18.1
+    /// with `source = "..."`. Combine with `strict` to keep the
     /// panic-on-unloaded behavior for tests.
     nested: bool,
-    /// `#[serializer(nested, strict)]` — opt back into the v0.18.1
+    /// `#[serializer(nested, strict)]` — opt into
     /// strict behavior: `from_model` panics when the FK isn't loaded; a
     /// ViewSet renders it `null` instead. Useful in
     /// test code where forgetting `select_related` must trip a hard
@@ -70,7 +70,7 @@ pub(crate) struct SerializerFieldAttrs {
     /// column has). When the FK is unloaded the field falls back to
     /// `Default::default()`, same graceful-degrade contract as
     /// `nested`. Source defaults to the field name; override with
-    /// `source = "..."`. v0.44.
+    /// `source = "..."`.
     slug: Option<String>,
     /// `#[serializer(max_length = N)]` — caps
     /// the character count of a string field on write. Overrides the
@@ -124,7 +124,7 @@ pub(crate) fn parse_serializer_container_attrs(
                 return Ok(());
             }
             if meta.path.is_ident("validate") {
-                // #436 — container-level `validate = "fn_name"` for
+                // Container-level `validate = "fn_name"` for
                 // cross-field validation. Field-level
                 // `#[serializer(validate = "...")]` on a field is
                 // parsed separately in `parse_serializer_field_attrs`.
@@ -584,7 +584,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
                 quote! { #ident: Self::#method_ident(model) }
             }
         } else if let Some(slug_field) = &fi.attrs.slug {
-            // v0.44 — SlugRelatedField. Source defaults to the field
+            // SlugRelatedField. Source defaults to the field
             // name on this struct; override via `source = "..."`. The
             // source field on the model is expected to be a
             // `ForeignKey<T>`; the slug field on the parent is named
@@ -620,7 +620,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             //                   (so prod doesn't crash on a missing
             //                   prefetch — just renders a blank nested
             //                   object). Add `#[serializer(nested(
-            //                   strict))]` to keep the v0.18.1
+            //                   strict))]` to keep the
             //                   panic-on-unloaded behavior for tests
             //                   that want hard guardrails.
             //   * NULL `Option<ForeignKey>` → `None` in an `Option<Child>`
@@ -767,7 +767,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             })
         })
         .collect();
-    // #436 — cross-field `validate(&self)`. If the
+    // Cross-field `validate(&self)`. If the
     // container declared `#[serializer(validate = "fn_name")]`,
     // the macro-generated `validate(&self)` runs every per-field
     // validator first, then calls the user's cross-field method,
@@ -788,7 +788,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
     let has_run_validations = has_validators || has_constraints;
     // Shared body: declarative field constraints first (length / range /
     // choices, serializer-attr-or-model), then per-field validators, then
-    // the cross-field hook. Field rules run only where `__sent(name)` (#1995).
+    // the cross-field hook. Field rules run only where `__sent(name)`.
     let checks = quote! {
         let mut __errors = #root::__rt::forms::FormErrors::default();
         #( #constraint_blocks )*
@@ -919,11 +919,10 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
     //     it on write is meaningless.
     //   - `nested` / `many` — populated from related-model data, not
     //     from a field on the wire body.
-    // v0.44 fix: pre-v0.44 the macro included `method` / `nested` /
-    // `many` in `writable_fields()`, which made the ViewSet write
-    // path accept those fields from the JSON body and try to bind
-    // them to the SQL UPDATE — a silent no-op at best, a type
-    // mismatch at worst.
+    // Without this filter, `method` / `nested` / `many` in
+    // `writable_fields()` would make the ViewSet write path accept
+    // those fields from the JSON body and try to bind them to the SQL
+    // UPDATE — a silent no-op at best, a type mismatch at worst.
     // (`is_writable` is defined above, near the constraint codegen.)
     let writable_lits: Vec<_> = fields_info
         .iter()
@@ -948,7 +947,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
 
     // `readable_source_fields`: model columns the JSON output copies
     // straight from the model, so `?ordering=` cannot sort on a column
-    // the API never shows (#1845).
+    // the API never shows.
     let readable: Vec<&FieldInfo> = fields_info
         .iter()
         .filter(|fi| {

@@ -1,4 +1,4 @@
-//! A password change ends every older reset link, on every backend (#2248).
+//! A password change ends every older reset link, on every backend.
 
 #![cfg(all(
     feature = "passwords",

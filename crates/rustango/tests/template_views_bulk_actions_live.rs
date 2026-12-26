@@ -1,6 +1,6 @@
-// PG-only: raw `PgPool` and `ANY($1)` binds (#2125).
+// PG-only: raw `PgPool` and `ANY($1)` binds.
 #![cfg(all(feature = "postgres", feature = "template_views", feature = "tenancy"))]
-//! Live end-to-end test for `ListView::bulk_actions` (#80, v0.30.4).
+//! Live end-to-end test for `ListView::bulk_actions`.
 //!
 //! Mounts a `ListView` with bulk_actions enabled + a custom action,
 //! seeds a few rows, then POSTs `_selected_action=...` form data
@@ -105,7 +105,7 @@ fn build_app(pool: rustango::sql::PgPool) -> axum::Router {
         let pool = pool.clone();
         let pks = pks.to_vec();
         Box::pin(async move {
-            // v0.38 — bulk-action handlers receive the unified
+            // Bulk-action handlers receive the unified
             // `crate::sql::Pool` enum. Tests pinned to PG unwrap
             // explicitly; real handlers route through `_pool`
             // helpers and stay dialect-agnostic.
@@ -443,9 +443,8 @@ async fn list_get_stamps_bulk_actions_into_template_context() {
 /// Regression test for v0.30.17 — `handle_list` must call
 /// `stamp_csrf` so the `{{ csrf_token }}` Tera variable is
 /// non-empty AND the response carries a `Set-Cookie:
-/// rustango_csrf=…` header. Pre-fix the CSRF middleware would
-/// reject every legitimate POST because the rendered form had
-/// `value=""`.
+/// rustango_csrf=…` header. Otherwise the form renders `value=""` and
+/// the CSRF middleware rejects every legitimate POST.
 ///
 /// The test mounts a custom template that prints the csrf_token
 /// on its own line, then asserts:

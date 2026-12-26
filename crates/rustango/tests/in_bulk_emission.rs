@@ -1,5 +1,5 @@
 //! Tri-dialect SQL-emission sanity tests for the WHERE clause built
-//! by `QuerySet::in_bulk` (issue #24). The map-building part runs
+//! by `QuerySet::in_bulk`. The map-building part runs
 //! against a live DB in `in_bulk_live.rs`; this file pins the SQL
 //! shape (a plain `WHERE <col> IN (...)`) across all three dialects
 //! without needing a database.

@@ -200,7 +200,7 @@ async fn serve_status(app: &axum::Router, slug: &str, file: &str) -> axum::http:
 }
 
 /// A rejected part after a saved one must not delete the file the
-/// unchanged `logo_path` still names (#1933).
+/// unchanged `logo_path` still names.
 #[tokio::test]
 async fn failed_branding_upload_keeps_the_served_logo() {
     let _g = live_lock().lock().await;

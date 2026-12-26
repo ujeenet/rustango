@@ -1,4 +1,4 @@
-//! Purging a tenant with an extra host deletes the Org on every backend (#1930).
+//! Purging a tenant with an extra host deletes the Org on every backend.
 
 #![cfg(all(feature = "tenancy", feature = "testkit"))]
 
@@ -78,7 +78,7 @@ async fn purge_deletes_org_with_extra_host(pool: &Pool) {
     assert!(hosts.is_empty(), "host rows survived the purge");
 }
 
-/// A purge leaves no run linked to the org, so none can resume it (#2292).
+/// A purge leaves no run linked to the org, so none can resume it.
 async fn purge_unlinks_its_unsucceeded_runs(pool: &Pool) {
     use rustango::tenancy::provision_store as store;
     let (slug, id) = tenant_with_host(pool, "runs").await;
@@ -240,7 +240,7 @@ async fn a_purge_lists_files_saved_while_other_pods_still_serve_it() {
     other.close().await;
 }
 
-/// #2569 — purge deletes the tenant's media objects, lists what it had
+/// Purge deletes the tenant's media objects, lists what it had
 /// to leave, and never touches a database it may share.
 #[cfg(all(feature = "sqlite", feature = "media"))]
 #[tokio::test]
@@ -352,7 +352,7 @@ async fn purge_deletes_the_tenants_media_objects() {
     );
 }
 
-/// #2569 — MySQL identity is the live server, so a host alias of the
+/// MySQL identity is the live server, so a host alias of the
 /// registry's or another tenant's database is still refused; the
 /// tenant's own brought database is dropped.
 #[cfg(all(feature = "mysql", feature = "media"))]
@@ -599,7 +599,7 @@ async fn upload_with(
     keys
 }
 
-/// #2569 — schema mode: media in the tenant's schema is deleted; with the
+/// Schema mode: media in the tenant's schema is deleted; with the
 /// schema gone (a retried purge), `public.rustango_media` is never read.
 #[cfg(all(feature = "postgres", feature = "media"))]
 #[tokio::test]
@@ -672,7 +672,7 @@ async fn schema_purge_deletes_only_the_tenant_schemas_media() {
     rustango::sql::delete_pool(&mine, &pool).await.unwrap();
 }
 
-/// #2569 — database mode on Postgres deletes the tenant database's media.
+/// Database mode on Postgres deletes the tenant database's media.
 #[cfg(all(feature = "postgres", feature = "media"))]
 #[tokio::test]
 #[allow(irrefutable_let_patterns)]
@@ -710,7 +710,7 @@ async fn database_purge_deletes_the_tenants_media() {
     assert!(!database_exists(&pool, &db).await);
 }
 
-/// Schema-mode purge drops the cached scoped pool too (#1930). PG-only.
+/// Schema-mode purge drops the cached scoped pool too. PG-only.
 #[cfg(feature = "postgres")]
 #[tokio::test]
 #[allow(irrefutable_let_patterns)]
@@ -794,7 +794,7 @@ async fn database_exists(pool: &Pool, db: &str) -> bool {
         == 1
 }
 
-/// Another pod's own tenant pool does not block a database-mode purge (#2291).
+/// Another pod's own tenant pool does not block a database-mode purge.
 #[cfg(feature = "postgres")]
 #[tokio::test]
 #[allow(irrefutable_let_patterns)]
@@ -925,7 +925,7 @@ async fn database_purge_ignores_an_autovacuum_worker() {
     );
 }
 
-/// A session the tenant's pools did not open blocks the drop, as before (#2291).
+/// A session the tenant's pools did not open blocks the drop, as before.
 #[cfg(feature = "postgres")]
 #[tokio::test]
 #[allow(irrefutable_let_patterns)]
@@ -1013,7 +1013,7 @@ async fn database_purge_sees_a_tenant_stored_under_a_backend_alias() {
         .expect("purge once it is alone");
 }
 
-/// A row pointing at the registry's own database is refused before anything changes (#2291).
+/// A row pointing at the registry's own database is refused before anything changes.
 #[cfg(feature = "postgres")]
 #[tokio::test]
 #[allow(irrefutable_let_patterns)]
@@ -1057,7 +1057,7 @@ async fn database_purge_refuses_the_registry_database() {
     org.delete(&pool).await.unwrap();
 }
 
-/// A schema another tenant shares, or a reserved one, is never dropped (#2290).
+/// A schema another tenant shares, or a reserved one, is never dropped.
 #[cfg(feature = "postgres")]
 #[tokio::test]
 #[allow(irrefutable_let_patterns)]
@@ -1126,7 +1126,7 @@ async fn schema_purge_refuses_a_shared_or_reserved_schema() {
         .unwrap();
 }
 
-/// A row naming `public` is refused (#2290). In a private database, so a
+/// A row naming `public` is refused. In a private database, so a
 /// missing guard would drop that database's `public`, not the suite's.
 #[cfg(feature = "postgres")]
 #[tokio::test]
@@ -1369,7 +1369,7 @@ async fn schema_purge_drops_an_extension_only_it_uses() {
     .await;
 }
 
-/// Two tenants on one database, the other idle (no session): refused (#2291).
+/// Two tenants on one database, the other idle (no session): refused.
 #[cfg(feature = "postgres")]
 #[tokio::test]
 #[allow(irrefutable_let_patterns)]
@@ -1500,7 +1500,7 @@ async fn database_purge_skips_a_tenant_whose_url_does_not_resolve() {
 }
 
 /// The registry spelled `localhost` instead of `127.0.0.1` slips past the text
-/// guard; its own open sessions refuse it, before the org changes (#2291).
+/// guard; its own open sessions refuse it, before the org changes.
 #[cfg(feature = "postgres")]
 #[tokio::test]
 #[allow(irrefutable_let_patterns)]
@@ -1539,7 +1539,7 @@ async fn database_purge_refuses_the_registry_under_another_host_name() {
     org.delete(&pool).await.unwrap();
 }
 
-/// The org id is in the tag: another tenant's tagged session is foreign (#2291).
+/// The org id is in the tag: another tenant's tagged session is foreign.
 #[cfg(feature = "postgres")]
 #[tokio::test]
 #[allow(irrefutable_let_patterns)]

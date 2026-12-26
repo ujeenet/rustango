@@ -1,8 +1,7 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for `QuerySet::where_key(pk)` /
-//! `QuerySet::where_key_not(pk)` — Eloquent
-//! `Builder::whereKey($pk)` / `Builder::whereKeyNot($pk)` parity that
-//! filters on the model's PK column without spelling its name.
+//! `QuerySet::where_key_not(pk)`, which
+//! filter on the model's PK column without spelling its name.
 
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
 use rustango::Model;

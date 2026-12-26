@@ -1,9 +1,7 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for `QuerySet::where_in_subquery(col, inner)` /
-//! `QuerySet::where_not_in_subquery(col, inner)` — Eloquent
-//! `Builder::whereIn(\$col, \$closure)` / `whereNotIn(\$col, \$closure)`
-//! parity. Routes through the existing `subquery::in_subquery` /
-//! `not_in_subquery` free functions.
+//! `QuerySet::where_not_in_subquery(col, inner)`. They route through the
+//! `subquery::in_subquery` / `not_in_subquery` free functions.
 
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
 use rustango::Model;

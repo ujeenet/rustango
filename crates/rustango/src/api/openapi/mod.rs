@@ -1294,7 +1294,7 @@ mod tests {
 
     #[test]
     fn nullable_field() {
-        // 3.1 has no `nullable` keyword (#1922).
+        // 3.1 has no `nullable` keyword.
         let v = serde_json::to_value(Schema::string().nullable().nullable()).unwrap();
         assert_eq!(v["type"], serde_json::json!(["string", "null"]));
         assert!(v.get("nullable").is_none());

@@ -105,7 +105,7 @@ pub(crate) fn json_to_sql_value_of(
             let s = v
                 .as_str()
                 .ok_or_else(|| format!("expected string for Time, got {v}"))?;
-            // `%.f` too: dumpdata writes `12:34:56.789` (#1911).
+            // `%.f` too: dumpdata writes `12:34:56.789`.
             chrono::NaiveTime::parse_from_str(s, "%H:%M:%S%.f")
                 .or_else(|_| chrono::NaiveTime::parse_from_str(s, "%H:%M"))
                 .map(SqlValue::Time)
@@ -149,7 +149,7 @@ pub(crate) fn json_to_sql_value_of(
                 .collect();
             Ok(SqlValue::Binary(bytes))
         }
-        // #341 — PG array column from a fixture JSON array.
+        // PG array column from a fixture JSON array.
         FieldType::Array(elem) => {
             let arr = v
                 .as_array()
@@ -174,13 +174,13 @@ pub(crate) fn json_to_sql_value_of(
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(SqlValue::Array(items))
         }
-        // #343 — PG range column from a fixture: a range-literal string
+        // PG range column from a fixture: a range-literal string
         // (`"[1,10)"`), bound as-is and implicit-cast by PG.
         FieldType::Range(_) => v
             .as_str()
             .map(|s| SqlValue::RangeLiteral(s.to_owned()))
             .ok_or_else(|| format!("expected range-literal string for Range column, got {v}")),
-        // #342 — PG hstore column from a fixture: a JSON object whose
+        // PG hstore column from a fixture: a JSON object whose
         // values are strings or null.
         FieldType::HStore => {
             let obj = v
@@ -196,7 +196,7 @@ pub(crate) fn json_to_sql_value_of(
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(SqlValue::HStore(pairs))
         }
-        // #824 — pgvector column from a fixture: a JSON array of numbers.
+        // Pgvector column from a fixture: a JSON array of numbers.
         FieldType::Vector(_) => {
             let arr = v
                 .as_array()
@@ -211,7 +211,7 @@ pub(crate) fn json_to_sql_value_of(
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(SqlValue::Vector(items))
         }
-        // #443 — PostGIS geometry from a fixture: a JSON Point object
+        // PostGIS geometry from a fixture: a JSON Point object
         // (`{"x": .., "y": .., "srid": ..}`; `srid` defaults to 4326).
         FieldType::Geometry(_) => {
             let p: crate::sql::Point = serde_json::from_value(v.clone())

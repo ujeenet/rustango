@@ -10,7 +10,7 @@
 //!
 //! Activated by `MYSQL_TEST_URL` (e.g.
 //! `mysql://rustango:rustango@127.0.0.1:3406/rustango_test`). Unset is
-//! a skip; set-but-unreachable panics (#1440).
+//! a skip; set-but-unreachable panics.
 //!
 //!   docker compose up -d mysql
 //!   export MYSQL_TEST_URL=mysql://rustango:rustango@127.0.0.1:3406/rustango_test
@@ -325,7 +325,7 @@ async fn finalize_and_purge_pending_respect_the_status_on_mysql() {
     assert!(mgr.load_bytes(&ready).await.is_ok(), "Ready object purged");
 }
 
-/// #1677: a deleted collection kept its `unique` slug, so recreating
+/// A deleted collection kept its `unique` slug, so recreating
 /// the folder failed forever.
 #[tokio::test]
 async fn a_deleted_collections_slug_can_be_reused_on_mysql() {

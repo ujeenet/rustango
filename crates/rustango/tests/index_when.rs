@@ -7,7 +7,6 @@
 //! partial-index support; the writer emits a plain CREATE INDEX with a
 //! tracing warning so the migration still applies.
 //!
-//! Issue #319 follow-up.
 
 use rustango::Model;
 

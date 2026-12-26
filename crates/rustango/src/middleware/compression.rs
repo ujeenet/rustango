@@ -703,7 +703,7 @@ mod tests {
         assert_eq!(pick_encoding("gzip;q=0, deflate;q=0, *", &supported), None);
     }
 
-    /// Never an empty `200`: a body over the cap or with no known size passes through (#1954).
+    /// Never an empty `200`: a body over the cap or with no known size passes through.
     #[tokio::test]
     async fn large_and_streaming_bodies_pass_through_whole() {
         let big = "x".repeat(64 * 1024);
@@ -737,7 +737,7 @@ mod tests {
         }
     }
 
-    /// A small stream is sent live and whole, not buffered to compress it (#1954).
+    /// A small stream is sent live and whole, not buffered to compress it.
     #[tokio::test]
     async fn a_small_stream_passes_through_uncompressed() {
         let app = Router::new()
@@ -793,7 +793,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
-    /// A `206` is left alone: compressing it breaks `Content-Range` (#1954).
+    /// A `206` is left alone: compressing it breaks `Content-Range`.
     #[tokio::test]
     async fn partial_content_is_not_compressed() {
         let app = Router::new()

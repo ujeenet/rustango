@@ -29,7 +29,7 @@ pub struct InitTenancyReport {
     pub skipped: Vec<String>,
 }
 
-/// No-op (v0.47). The framework's tables come from makemigrations-
+/// No-op. The framework's tables come from makemigrations-
 /// generated `system/migrations/`, not hand-built bootstrap JSON.
 ///
 /// # Errors

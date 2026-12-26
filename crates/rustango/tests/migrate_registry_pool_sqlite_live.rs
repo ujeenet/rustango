@@ -1,7 +1,7 @@
 #![allow(irrefutable_let_patterns)] // Pool enum is single-variant in sqlite-only builds; pattern is refutable on multi-backend builds.
 //! Live regression — `migrate_registry_pool` against a SQLite registry.
 //!
-//! Post-`system-app` migrations: `migrate_registry_pool` no longer runs
+//! `migrate_registry_pool` runs no
 //! hand-written `ensure_*` DDL. Instead it generates the framework's
 //! registry-scope system migrations from the compiled models (into a
 //! sibling `system/migrations/`) and applies them, creating the core

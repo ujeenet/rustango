@@ -280,7 +280,7 @@ mod tests {
         assert!(
             f.contains("T%H"),
             "the separator must be `T`: a space is the legacy shape that \
-             sorts below it and started #1464. Format: {f}"
+             sorts below it and compares wrong. Format: {f}"
         );
         assert!(
             f.ends_with("+00:00"),

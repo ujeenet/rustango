@@ -1,5 +1,5 @@
 //! Tri-dialect emission tests for the **M2M** and **generic-FK (GFK)**
-//! arms of the relation-existence / eager-aggregate family — issue #830.
+//! arms of the relation-existence / eager-aggregate family.
 //!
 //! `where_has` / `where_doesnt_have` / `where_has_count` and
 //! `annotate_count` / `annotate_sum` / `annotate_exists` resolve a

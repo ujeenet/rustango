@@ -3,7 +3,7 @@
 use quote::quote;
 use std::fmt::Write as _;
 
-/// A field's name without the `r#` of a raw ident: `r#type` is `type` (#1937).
+/// A field's name without the `r#` of a raw ident: `r#type` is `type`.
 pub(crate) fn ident_name(ident: &syn::Ident) -> String {
     syn::ext::IdentExt::unraw(ident).to_string()
 }
@@ -115,8 +115,6 @@ pub(crate) fn parse_signed_i64(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Re
 /// here — those produce a runtime error from the SQL parser,
 /// which is loud enough; statically enumerating reserved words
 /// across the three supported dialects is more friction than help.
-///
-/// Backlog item #65.
 pub(crate) fn validate_table_name(name: &str, span: proc_macro2::Span) -> syn::Result<()> {
     validate_sql_identifier(name, "table", span)
 }

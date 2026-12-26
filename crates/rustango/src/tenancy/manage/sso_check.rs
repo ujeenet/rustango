@@ -1,4 +1,4 @@
-//! `check --deploy` SSO findings across every active tenant (#2359).
+//! `check --deploy` SSO findings across every active tenant.
 
 use std::time::Duration;
 

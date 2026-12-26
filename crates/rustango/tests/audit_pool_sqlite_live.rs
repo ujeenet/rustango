@@ -1,4 +1,4 @@
-//! v0.37 slice 1 — tri-dialect audit helpers exercised against a
+//! Tri-dialect audit helpers exercised against a
 //! real SQLite pool.
 //!
 //! Covers:
@@ -105,10 +105,9 @@ async fn cleanup_older_than_clears_when_cutoff_zero() {
     // also keeps the assertion stable on slow CI runners where the
     // emit + cleanup land in the same wall-clock second.
     //
-    // Pre-#560 the test "worked" only because the bound RFC3339
-    // cutoff lex-compared as later than every `CURRENT_TIMESTAMP`
-    // space-shape value (space `0x20` < `T` `0x54`); post-fix both
-    // sides bind in the same space format, so we need rows that
+    // A bound RFC3339 cutoff would lex-compare as later than every
+    // `CURRENT_TIMESTAMP` space-shape value (space `0x20` < `T` `0x54`).
+    // Both sides bind in the same space format, so we need rows that
     // genuinely sit before the cutoff.
     let sq = pool.as_sqlite().expect("sqlite pool");
     for i in 0..5 {
@@ -133,18 +132,14 @@ async fn cleanup_older_than_clears_when_cutoff_zero() {
     assert_eq!(removed, 5);
 }
 
-/// #560 regression — SQLite's `CURRENT_TIMESTAMP` emits
-/// `"YYYY-MM-DD HH:MM:SS"` (space separator), but until the v0.43 fix
-/// `cleanup_older_than` bound the chrono cutoff as an RFC3339
-/// string `"YYYY-MM-DDTHH:MM:SSZ"`. SQLite compared those two as TEXT
-/// lex-by-byte, and space (0x20) sorts BEFORE T (0x54). So a row from
-/// `CURRENT_TIMESTAMP` later in the same calendar day as the cutoff
-/// was silently judged "older than" the cutoff and DELETEd.
-///
+/// SQLite's `CURRENT_TIMESTAMP` emits `"YYYY-MM-DD HH:MM:SS"` (space
+/// separator), so `cleanup_older_than` must not bind the chrono cutoff as
+/// an RFC3339 string `"YYYY-MM-DDTHH:MM:SSZ"`. SQLite compares the two as
+/// TEXT, and space (0x20) sorts before T (0x54), so a row from later in
+/// the cutoff's day would be judged older than the cutoff and deleted.
 /// Reproduce by inserting a row at the very end of today's UTC day,
 /// then running `cleanup_older_than(pool, 0)` — cutoff = now —
-/// and assert the future-today row survives. Pre-fix this assertion
-/// failed deterministically; post-fix it passes.
+/// and assert the future-today row survives.
 #[tokio::test]
 async fn cleanup_older_than_compares_apples_to_apples_on_sqlite() {
     use sqlx::Row as _;
@@ -275,7 +270,7 @@ async fn audit_log_table_quotes_identifiers_per_dialect() {
     let _ = audit::emit_many(&pool, &[]).await.unwrap();
 }
 
-// v0.37 slice 2 — the activity-feed list/count/facet helpers used
+// The activity-feed list/count/facet helpers used
 // by `admin/audit.rs::audit_log_view` against a real SQLite pool.
 // Proves the dialect-emitter SQL renders correctly for placeholders
 // (`?`) and identifier quoting (double-quote).
@@ -392,9 +387,9 @@ async fn facet_counts_rejects_non_allowlisted_column() {
 
 /// The retention DELETE must use the `occurred_at` index.
 ///
-/// The first #1464 fix wrapped the column in a `CASE`/`strftime` to
-/// make the comparison correct for not-yet-swept rows. It was correct
-/// and it turned `SEARCH` into `SCAN`: measured on a steady
+/// Wrapping the column in a `CASE`/`strftime` also makes the
+/// comparison correct for not-yet-swept rows,
+/// but it turns `SEARCH` into `SCAN`: measured on a steady
 /// keep-last-N-days sweep, 1 ms to 97 ms and 35 to 17,864 pages read,
 /// O(table) rather than O(rows deleted).
 ///
@@ -442,7 +437,7 @@ async fn the_retention_delete_uses_the_occurred_at_index() {
 /// so the guard was skipped and the bare range judged it, where `' '`
 /// (0x20) sorts below `'T'` (0x54) and makes every same-date legacy row
 /// "older" than a canonical cutoff whatever its hour. Rows *after* the
-/// cutoff were deleted (#1616 rework review, security-001).
+/// cutoff were deleted.
 ///
 /// The fixture is deliberately that spelling. A bare 19-character value
 /// survives the old predicate too, so the obvious fixture would have
@@ -457,9 +452,8 @@ async fn a_fractional_legacy_row_after_the_cutoff_survives() {
     // The rows must be **later the same day** as the cutoff, not a
     // later day. A different date decides the comparison at position 9
     // and never reaches the separator at position 10 — which is the
-    // whole defect. The first version of this fixture used tomorrow's
-    // date and passed against the broken predicate, the same
-    // proxy-testing mistake one level up.
+    // whole defect. A fixture using tomorrow's date passes against the
+    // broken predicate.
     let now = chrono::Utc::now();
     if now.format("%H").to_string() == "23" {
         eprintln!("skipping: no room later today for a same-day future row");
@@ -486,7 +480,7 @@ async fn a_fractional_legacy_row_after_the_cutoff_survives() {
         "rows dated later today were deleted by a retention sweep with a \
          cutoff of now. The stored spelling carries a fraction, so a \
          width-keyed guard does not recognise it and the bare range \
-         judges it by text — which is the #1464 comparison, inside the \
+         judges it by text — which is the wrong comparison, inside the \
          statement written to defend against it."
     );
 

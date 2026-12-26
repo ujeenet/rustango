@@ -1079,7 +1079,7 @@ mod tests {
         assert!(!cd.contains('\n'));
     }
 
-    /// Any filename still downloads: no control char or non-ASCII drops the header (#1955).
+    /// Any filename still downloads: no control char or non-ASCII drops the header.
     #[tokio::test]
     async fn file_response_always_sends_attachment() {
         for name in [
@@ -1107,7 +1107,7 @@ mod tests {
         }
     }
 
-    /// 500 bodies withhold driver and template text (#1955).
+    /// 500 bodies withhold driver and template text.
     #[tokio::test]
     async fn server_errors_withhold_their_cause() {
         let mut tera = tera::Tera::default();

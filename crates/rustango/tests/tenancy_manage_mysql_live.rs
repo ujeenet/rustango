@@ -5,7 +5,7 @@
 //! Pins the dialect-aware migration DDL emission contract on MySQL —
 //! the generated system migration must emit `BIGINT NOT NULL AUTO_INCREMENT`
 //! for `Auto<i64>` PKs (the MySQL equivalent of the SQLite
-//! `INTEGER PRIMARY KEY AUTOINCREMENT` fix in slice 30).
+//! `INTEGER PRIMARY KEY AUTOINCREMENT` on SQLite).
 //!
 //! Skip-on-unset via `MYSQL_TEST_URL`.
 
@@ -105,12 +105,9 @@ async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_mysql() {
             "--mode".to_owned(),
             "database".to_owned(),
             "--database-url".to_owned(),
-            // The same MySQL server, a *different* database. This line
-            // used to pass `url` — the registry's own — which is the
-            // one target provisioning now refuses, because it runs the
-            // tenant migration chain over the registry. The comment
-            // already said "a parallel DATABASE name"; the code did not
-            // do it.
+            // The same MySQL server, a *different* database. Provisioning
+            // refuses the registry's own URL, because it would run the tenant
+            // migration chain over the registry.
             tenant_url.clone(),
         ],
         &mut buf,
@@ -135,7 +132,7 @@ async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_mysql() {
         "list-tenants should mention `acme`, got:\n{out}"
     );
 
-    // Step 5: flush --tenant clears the tenant database, never the registry (#2284).
+    // Step 5: flush --tenant clears the tenant database, never the registry.
     let run = |args: &[&str]| {
         let args = rustango::testkit::routed_args(args);
         let pools = &pools;

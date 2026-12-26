@@ -1,5 +1,5 @@
 //! `TenantPoolsConfig` must be reachable from the builders apps
-//! actually use (#1456).
+//! actually use.
 //!
 //! The type was public, documented in `docs/manage.md`, and
 //! unreachable: every route to a running server built
@@ -27,8 +27,8 @@ fn non_default() -> TenantPoolsConfig {
         .with_max_cached_database_pools(512)
 }
 
-/// Baseline: the defaults really are what the bug pinned everyone to.
-/// If these ever change, the numbers quoted in #1456 and in
+/// Baseline: the default pool settings.
+/// If these ever change, the numbers quoted in
 /// `docker/soak/README.md` need revisiting.
 #[test]
 fn the_defaults_are_the_ones_the_issue_describes() {
@@ -75,7 +75,7 @@ async fn server_builder_applies_the_config() {
     assert_eq!(
         builder.pools().pool_config().database_pool_max_connections,
         3,
-        "Builder::tenant_pools must reach the pools the server will use (#1456)"
+        "Builder::tenant_pools must reach the pools the server will use"
     );
 }
 
@@ -89,7 +89,7 @@ fn no_path_builds_tenant_pools_while_ignoring_the_override() {
 
     // The verb dispatch path is one method for every backend now; its
     // behaviour is `manage::tests::sqlite_tenancy_verbs_honour_with_tenant_pools`.
-    // This text check passed while the SQLite/MySQL arms ignored it (#1914).
+    // This text check passed while the SQLite/MySQL arms ignored it.
 
     // The one tenancy serve path, which goes through `Builder::from_pool`.
     let applied = src.matches("builder.tenant_pools(cfg)").count();

@@ -1,4 +1,4 @@
-//! Live integration test for `SmtpMailer` (issue #48). Runs a
+//! Live integration test for `SmtpMailer`. Runs a
 //! one-shot mock SMTP server on a random local port, hands the
 //! mailer the address, sends an email, and asserts that the bytes
 //! the server received parse back into the right `From:` / `To:` /
@@ -250,7 +250,7 @@ async fn smtp_mailer_sends_html_alternative() {
     assert!(body.contains("<p>html part</p>"), "html part missing");
 }
 
-/// `Email.headers` reach the wire; they were dropped with a warning (#1923).
+/// `Email.headers` reach the wire; they were dropped with a warning.
 #[tokio::test]
 async fn smtp_mailer_forwards_custom_headers() {
     let (port, body_rx) = spawn_mock().await;
@@ -323,7 +323,7 @@ async fn smtp_mailer_refuses_crlf_in_a_custom_header() {
     );
 }
 
-/// A 5xx is final, a 4xx is worth a retry (#1948).
+/// A 5xx is final, a 4xx is worth a retry.
 #[tokio::test]
 async fn only_a_transient_smtp_refusal_is_retryable() {
     for (reply, retryable) in [
