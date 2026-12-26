@@ -75,7 +75,7 @@ async fn server_builder_applies_the_config() {
     assert_eq!(
         builder.pools().pool_config().database_pool_max_connections,
         3,
-        "Builder::tenant_pools must reach the pools the server will use (#1456)"
+        "Builder::tenant_pools must reach the pools the server will use"
     );
 }
 

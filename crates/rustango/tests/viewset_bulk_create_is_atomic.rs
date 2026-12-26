@@ -151,7 +151,7 @@ async fn sqlite_bulk_create_is_atomic() {
 #[tokio::test]
 async fn postgres_bulk_create_is_atomic() {
     let Ok(url) = std::env::var("DATABASE_URL") else {
-        eprintln!("DATABASE_URL not set — skipping the PG arm of the #1403 guard");
+        eprintln!("DATABASE_URL not set — skipping the PG arm of the atomic bulk-create guard");
         return;
     };
     let pg = rustango::sql::PgPool::connect(&url)
@@ -164,7 +164,9 @@ async fn postgres_bulk_create_is_atomic() {
 #[tokio::test]
 async fn mysql_bulk_create_is_atomic() {
     let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
-        eprintln!("MYSQL_TEST_URL not set — skipping the MySQL arm of the #1403 guard");
+        eprintln!(
+            "MYSQL_TEST_URL not set — skipping the MySQL arm of the atomic bulk-create guard"
+        );
         return;
     };
     let my = rustango::sql::MySqlPool::connect(&url)

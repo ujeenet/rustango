@@ -335,7 +335,7 @@ async fn a_second_database_does_not_inherit_the_first_ones_id() {
         "the cached read for pool b must equal an uncached read of b. \
          Getting a's id ({:?}) here is the cross-tenant defect: the cache \
          was keyed on the natural key alone, so whoever warmed it first \
-         decided every other database's answer (#1533).",
+         decided every other database's answer.",
         from_a.id.get()
     );
 }

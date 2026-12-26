@@ -38,10 +38,14 @@ const ALLOWED: &[(&str, &str)] = &[
         "src/migrate/scaffold.rs",
         "skips comment lines of a source file",
     ),
+    (
+        "src/manage/migrate/generate.rs",
+        "skips comment lines of a source file",
+    ),
     (CANONICAL, "the one hardened implementation"),
     (
         "src/http/urls.rs",
-        "the public redirect helper, hardened in #1526",
+        "the public redirect helper, with the same checks",
     ),
 ];
 
@@ -97,8 +101,7 @@ fn no_module_hand_rolls_the_redirect_check() {
         offenders.is_empty(),
         "a redirect-safety check was hand-rolled again instead of calling \
          `auth_decorators::safe_next`. That predicate misses `/\\`, which a \
-         browser rewrites into a protocol-relative URL — it is exactly how \
-         #1526 stayed open through the release that claimed to fix it:\n  {}\n\n\
+         browser rewrites into a protocol-relative URL:\n  {}\n\n\
          If this is not a redirect check, add it to ALLOWED with the reason.",
         offenders.join("\n  "),
     );

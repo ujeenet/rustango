@@ -340,7 +340,7 @@ pub(crate) fn check_on_delete(dialect: &dyn Dialect, model: &ModelSchema) -> Res
     {
         Some(f) => Err(format!(
             "`{}.{}`: on_delete = \"set_default\" is not enforced on {} \
-             (the parent delete is refused); use another action (#1573)",
+             (the parent delete is refused); use another action",
             model.table,
             f.column,
             dialect.name()

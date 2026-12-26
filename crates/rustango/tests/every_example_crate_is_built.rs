@@ -103,7 +103,7 @@ fn every_severed_example_is_compiled_by_some_job() {
          These have their own Cargo.toml, so they are outside the workspace and \
          `cargo test --workspace` never sees them. Appearing in the `deny-examples` or \
          `lockfiles` matrix does not count — those read a manifest and compile nothing, \
-         so the crate can stop building with every check green (#1592).\n\n\
+         so the crate can stop building with every check green.\n\n\
          Add a `- example: <name>` row to `doc_examples`, or a job with a literal \
          `working-directory:` pointing at it."
     );

@@ -5900,7 +5900,7 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert_eq!(r[0].column_name(), Some("title"));
         assert!(!r[0].is_desc());
-        assert_eq!(r[1].column_name(), Some("id"), "PK tiebreak (#1917)");
+        assert_eq!(r[1].column_name(), Some("id"), "PK tiebreak");
     }
 
     /// Unknown field name surfaces a clear error string instead of
@@ -7240,7 +7240,7 @@ mod tests {
         assert_eq!(clauses.len(), 2);
         assert_eq!(clauses[0].column_name(), Some("title"));
         assert!(!clauses[0].is_desc());
-        assert_eq!(clauses[1].column_name(), Some("id"), "PK tiebreak (#1917)");
+        assert_eq!(clauses[1].column_name(), Some("id"), "PK tiebreak");
         assert_eq!(active, "title");
     }
 

@@ -72,7 +72,7 @@ fn compile_bulk_update_emits_cte_correlated_subquery_shape() {
     );
     let stmt = Sqlite
         .compile_bulk_update(&q)
-        .expect("sqlite bulk_update must compile post-#560");
+        .expect("sqlite bulk_update must compile");
     assert!(
         stmt.sql
             .starts_with("WITH __data(\"id\", \"name\", \"age\")"),
@@ -120,7 +120,7 @@ async fn bulk_update_round_trips_against_sqlite_live_pool() {
     );
     let affected = bulk_update_pool(&q, &pool)
         .await
-        .expect("bulk_update_pool must succeed on sqlite post-#560");
+        .expect("bulk_update_pool must succeed on sqlite");
     assert_eq!(affected, 2, "two rows in the VALUES set, two updates");
 
     // Verify the round-trip — alice + carol got updated; bob untouched.

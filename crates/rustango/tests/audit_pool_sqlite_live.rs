@@ -480,7 +480,7 @@ async fn a_fractional_legacy_row_after_the_cutoff_survives() {
         "rows dated later today were deleted by a retention sweep with a \
          cutoff of now. The stored spelling carries a fraction, so a \
          width-keyed guard does not recognise it and the bare range \
-         judges it by text — which is the #1464 comparison, inside the \
+         judges it by text — which is the wrong comparison, inside the \
          statement written to defend against it."
     );
 

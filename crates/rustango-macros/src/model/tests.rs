@@ -125,7 +125,7 @@ mod field_attr_tests {
             struct Post { id: i64 }
         };
         let err = parse_container_attrs(&input).err().expect("refused");
-        assert!(err.to_string().contains("#2132"), "{err}");
+        assert!(err.to_string().contains("was removed"), "{err}");
     }
 
     /// A temp table lives on its connection: no other database or schema.

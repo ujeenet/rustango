@@ -85,7 +85,7 @@ pub fn main_rs(source: &str, backend: Backend) -> String {
     );
     swap(
         &source,
-        "//! Logging is auto-configured by `#[rustango::main]` —
+        "//! `#[rustango::main]` configures logging:
 //! `tracing_subscriber::fmt` with env-filter, default
 //! `info,sqlx=warn`. Override with `RUST_LOG` (env, or `./.env`: the macro reads that key)
 //! or replace the macro with a hand-rolled subscriber in front of
@@ -128,8 +128,8 @@ pub fn config_default_toml(config: &str) -> String {
     swap(
         config,
         "# [logging]                        # needs `Cli::with_logging()` AND
-#                                  # `#[rustango::main(logging = false)]` —
-#                                  # see config/prod_settings.toml for why
+#                                  # `#[rustango::main(logging = false)]`.
+#                                  # See config/prod_settings.toml for why.
 ",
         "# [logging]                        # read by `rustango_telemetry::init()`\n",
     )

@@ -851,8 +851,8 @@ async fn scoped_pool_over_cap_holds_the_connection_budget() {
     assert!(
         opened <= budget,
         "{REQUESTS} requests for an over-cap tenant opened {opened} \
-         connections (budget {budget}). A pool per request is the \
-         #1528 outage.",
+         connections (budget {budget}). A pool per request \
+         uses up the server's connections.",
     );
 
     drop(held);

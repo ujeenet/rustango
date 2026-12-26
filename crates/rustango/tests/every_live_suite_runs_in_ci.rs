@@ -622,7 +622,7 @@ fn the_live_jobs_set_the_url_their_suites_read() {
             block.contains(var),
             "the `{job}` job does not set `{var}` anywhere in its block, so every \
              suite it names skips on the unset variable and the job reports green \
-             having run nothing. That is exactly #1440's policy working against you: \
+             having run nothing. \
              unset is a skip, and a skip is a pass.\n\n{block}"
         );
     }
@@ -1372,8 +1372,7 @@ fn every_env_gated_live_suite_is_named_in_its_job() {
         "live suite(s) that no job provides their dependency for:\n{}\n\n\
          Each of these skips when its dependency is missing, and a skipped test \
          prints `ok` — so it runs in `postgres_test` (which sets `DATABASE_URL` and \
-         nothing else), returns early, and reports green having exercised nothing \
-         (#1437, #1592).\n\n\
+         nothing else), returns early, and reports green having exercised nothing.\n\n\
          Add the `--test <name>` line to the job that provides the service.",
         problems.join("\n")
     );

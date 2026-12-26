@@ -126,7 +126,7 @@ fn no_test_swallows_an_unreachable_database() {
     assert!(
         offenders.is_empty(),
         "{} test file(s) turn a failed connect into a silent skip, so they report \
-         `ok. N passed` against a database that is not there (#1440). Use \
+         `ok. N passed` against a database that is not there. Use \
          `.unwrap_or_else(|e| panic!(\"DATABASE_URL is set but unreachable ({{url}}): {{e}}\"))` \
          — skipping is only correct when the env var is *unset*.\n  {}",
         offenders.len(),

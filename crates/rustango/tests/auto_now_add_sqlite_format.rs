@@ -117,7 +117,7 @@ async fn a_db_written_timestamp_compares_against_a_rust_bound_one() {
         0,
         "no row is older than a cutoff one hour in the past, but \
          `WHERE created_at < ?` matched {before_past} — this is the \
-         #1464 signature: the comparison is true for every row whatever \
+         sign of mixed formats: the comparison is true for every row whatever \
          is bound. Stored: {:?}",
         stored_text(&pool).await
     );
@@ -205,7 +205,7 @@ async fn a_cursor_does_not_re_emit_its_own_last_row() {
     assert!(
         !after.iter().any(|(id,)| *id == last_id),
         "the cursor re-emitted the row it was built from (id {last_id}) — this is \
-         the #1464 non-terminating page. Returned: {:?}. Stored: {:?}",
+         the page that never ends. Returned: {:?}. Stored: {:?}",
         after.iter().map(|(i,)| *i).collect::<Vec<_>>(),
         stored_text(&pool).await
     );
@@ -364,7 +364,7 @@ async fn the_two_engines_render_the_same_bytes() {
     assert_eq!(
         sqlite_side, rust_side,
         "the DDL default and the bind path write different bytes for the \
-         same instant. Everything in #1464 follows from these agreeing: a \
+         same instant. Every comparison follows from these agreeing: a \
          column written by both holds two spellings and compares wrongly \
          across them."
     );

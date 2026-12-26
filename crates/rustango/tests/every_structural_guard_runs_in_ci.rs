@@ -185,9 +185,7 @@ fn every_structural_guard_is_named_in_the_guards_job() {
         "structural guard(s) not named in the `guards` job: {missing:?}\n\n\
          These recompute a property of the source tree and need no database, so they \
          belong in the ungated job. Left out, they run only inside `postgres_test` \
-         (`needs: gate`) and therefore never run on an unlabelled pull request — the \
-         state five of them were found in, and the failure mode #1437 / #1548 / #1572 \
-         are all instances of.\n\n\
+         (`needs: gate`) and therefore never run on an unlabelled pull request.\n\n\
          Add `--test <name>` to the `guards` job in .github/workflows/ci.yml."
     );
 }

@@ -76,7 +76,7 @@ fn no_shipped_template_marks_a_branding_url_safe() {
     assert!(
         offences.is_empty(),
         "a branding URL is marked `| safe`, so it is interpolated into an \
-         HTML attribute unescaped (#1537):\n  {}",
+         HTML attribute unescaped:\n  {}",
         offences.join("\n  "),
     );
 }

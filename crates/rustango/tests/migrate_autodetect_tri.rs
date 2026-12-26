@@ -496,7 +496,7 @@ async fn add_fk_column_with_default_to_filled_table(pool: &Pool) {
     let enforced = by_dialect! { pool,
         postgres => true, because "the FK is added by ALTER TABLE",
         mysql => true, because "the FK is added by ALTER TABLE",
-        sqlite => false, because "the FK is left out and a warning says so (#559)",
+        sqlite => false, because "the FK is left out and a warning says so",
     };
     let bad = exec(
         pool,

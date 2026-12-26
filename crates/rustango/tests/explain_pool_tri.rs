@@ -125,7 +125,7 @@ async fn analyze_flag_is_accepted(pool: &Pool) {
                      reports `actual time=..` per node just as PostgreSQL does. This arm \
                      claimed the opposite — that the plan stayed an estimate — and said so \
                      for as long as the assertion was wrapped in a one-sided `if` that \
-                     skipped the check whenever the arm selected false (#1461)",
+                     skipped the check whenever the arm selected false",
         sqlite => false,
             because "SQLite has no ANALYZE form of EXPLAIN; the documented behaviour is to \
                      ignore the flag, not to reject it",

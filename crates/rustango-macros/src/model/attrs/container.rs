@@ -850,7 +850,7 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
             if meta.path.is_ident("manager") {
                 // Its empty trait could not take methods.
                 return Err(meta.error(
-                    "`manager(ext = ...)` was removed (#2132): declare your own \
+                    "`manager(ext = ...)` was removed: declare your own \
                      `trait FooManagerExt: Sized { … }` and implement it for `QuerySet<Foo>`",
                 ));
             }

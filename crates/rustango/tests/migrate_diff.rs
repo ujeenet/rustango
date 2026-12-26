@@ -772,8 +772,8 @@ fn dropping_a_table_drops_its_check_constraints_first() {
     assert!(
         drop_check < drop_table,
         "DropCheckConstraint must precede DropTable — on MySQL the table drop \
-         auto-commits and `ALTER TABLE t DROP CHECK` then fails 1146, which is #1588 \
-         reproduced through the loop its fix missed: {changes:?}"
+         auto-commits and `ALTER TABLE t DROP CHECK` then fails with \
+         error 1146: {changes:?}"
     );
 }
 

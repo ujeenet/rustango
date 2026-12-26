@@ -50,7 +50,7 @@ async fn empty_default_applies_and_defaults_to_empty_string() {
     for stmt in create_ddl(pool.dialect()) {
         raw_execute_pool(&stmt, Vec::new(), &pool)
             .await
-            .expect("CREATE TABLE with an empty-string default must apply (#1161)");
+            .expect("CREATE TABLE with an empty-string default must apply");
     }
 
     let sq = pool.as_sqlite().expect("sqlite pool");

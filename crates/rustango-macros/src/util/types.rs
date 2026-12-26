@@ -323,7 +323,7 @@ pub(crate) fn detect_type(ty: &syn::Type) -> syn::Result<DetectedType<'_>> {
                     return Err(syn::Error::new_spanned(
                         ty,
                         "unsupported `Array<T>` element — only `Array<String>` (→ text[]), \
-                         `Array<i32>` (→ integer[]), and `Array<i64>` (→ bigint[]) are supported (#341)",
+                         `Array<i32>` (→ integer[]), and `Array<i64>` (→ bigint[]) are supported",
                     ));
                 }
             };
@@ -357,7 +357,7 @@ pub(crate) fn detect_type(ty: &syn::Type) -> syn::Result<DetectedType<'_>> {
                         "unsupported `Range<T>` element — only `Range<i32>` (→ int4range), \
                          `Range<i64>` (→ int8range), `Range<Decimal>` (→ numrange), \
                          `Range<NaiveDate>` (→ daterange), and `Range<DateTime<Utc>>` \
-                         (→ tstzrange) are supported (#343)",
+                         (→ tstzrange) are supported",
                     ));
                 }
             };

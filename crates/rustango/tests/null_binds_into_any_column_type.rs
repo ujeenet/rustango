@@ -82,7 +82,7 @@ async fn sqlite_accepts_a_null_in_a_bigint_column() {
 #[tokio::test]
 async fn postgres_accepts_a_null_in_a_bigint_column() {
     let Ok(url) = std::env::var("DATABASE_URL") else {
-        eprintln!("DATABASE_URL not set — skipping the PG arm of the #1450 guard");
+        eprintln!("DATABASE_URL not set — skipping the PG arm of the NULL-bind guard");
         return;
     };
     let pg = rustango::sql::PgPool::connect(&url)
@@ -116,7 +116,7 @@ async fn postgres_accepts_a_null_in_a_bigint_column() {
     .await
     .expect(
         "a NULL must be writable into bigint / timestamptz / jsonb, \
-         not only text — this is #1450",
+         not only text",
     );
 
     let (n,): (i64,) = sqlx::query_as(

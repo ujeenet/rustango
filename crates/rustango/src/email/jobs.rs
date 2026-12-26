@@ -152,7 +152,7 @@ fn warn_on_second_db_mailer<Q: JobRegistry>(queue: &Q, mailer: &BoxedMailer) {
         tracing::warn!(
             target: "rustango::email_jobs",
             "register_email_job: two queues on one jobs table have different mailers; \
-             either may send any queued mail (#2338)"
+             either may send any queued mail"
         );
     }
 }

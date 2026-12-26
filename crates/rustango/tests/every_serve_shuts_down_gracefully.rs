@@ -66,7 +66,7 @@ fn no_bare_axum_serve_in_the_crate() {
     assert!(
         offenders.is_empty(),
         "{} `axum::serve` call(s) outside `shutdown::serve_until_drained` — they skip \
-         the drain deadline or SIGTERM handling (#1409, #1948). Call the wrapper.\n  {}",
+         the drain deadline or SIGTERM handling. Call the wrapper.\n  {}",
         offenders.len(),
         offenders.join("\n  ")
     );

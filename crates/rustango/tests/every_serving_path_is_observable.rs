@@ -249,7 +249,7 @@ fn the_builder_applies_observability_to_the_outermost_router() {
         "server/builder.rs mounts observability at byte {apply}, before the Host \
          dispatch at {dispatch}. It has to go on the router built from \
          `fallback_service` — the outermost one — or it reaches only the branch it \
-         was applied to, which is the bug (#1480)."
+         was applied to, which is the bug."
     );
 }
 

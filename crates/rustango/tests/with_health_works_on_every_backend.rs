@@ -85,9 +85,8 @@ fn every_serving_path_goes_through_one_assembly() {
         first_assembly.is_some_and(|a| Some(a) < first_bind) && !body.contains("Router::new("),
         "`runserver` binds a listener before calling `assemble_app`, or \
          builds a router of its own. A serving path that assembles its own \
-         router will drift from the others — that is #1457, where one of \
-         three paths never mounted the health endpoints and stayed 404 \
-         through the first fix. Route the new path through `assemble_app`.\n\n{body}"
+         router will drift from the others — one of them \
+         then has no health endpoints. Route the new path through `assemble_app`.\n\n{body}"
     );
 }
 
@@ -102,7 +101,7 @@ fn the_health_merge_is_not_duplicated_across_arms() {
     assert_eq!(
         merges, 1,
         "`health_router` is merged in {merges} places. One per serving path \
-         is how #1457 happened: the fix reached two of the three. It belongs \
+         is how one of them gets forgotten. It belongs \
          in `assemble_app` only."
     );
 }

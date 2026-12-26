@@ -66,7 +66,7 @@ fn the_single_database_migrate_runs_the_sweep() {
             &read("manage/migrate/migrate.rs"),
             "normalise_sqlite_datetimes"
         ) > 0,
-        "manage::migrate no longer runs the #1464 datetime sweep. A database \
+        "manage::migrate no longer runs the datetime sweep. A database \
          migrated without it holds timestamps in a shape the ORM does not \
          compare against, and `migrate` reports success."
     );
@@ -76,7 +76,7 @@ fn the_single_database_migrate_runs_the_sweep() {
 fn the_tenancy_migrate_paths_run_the_sweep() {
     assert!(
         call_sites(&read("tenancy/migrate.rs"), "normalise_datetimes_quietly") > 0,
-        "tenancy::migrate no longer runs the #1464 datetime sweep. This is the \
+        "tenancy::migrate no longer runs the datetime sweep. This is the \
          state the fix shipped in: `tenancy::manage` intercepts `migrate` \
          before `manage::migrate`, so tenancy deployments never reach the \
          single-database call site and every tenant database is left \
@@ -119,7 +119,7 @@ fn every_seeded_database_is_also_swept() {
     assert_eq!(
         swept, seeded,
         "tenancy::migrate seeds {seeded} database(s) but sweeps {swept}. \
-         Every database the migrator touches needs the #1464 sweep, or that \
+         Every database the migrator touches needs the datetime sweep, or that \
          one keeps timestamps in a shape the ORM cannot compare against. If \
          a new seam genuinely should not be swept, say why here rather than \
          letting the counts drift."

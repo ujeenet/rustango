@@ -43,7 +43,7 @@ fn assert_canonical(what: &str, stored: &str) {
         b.len() == 32 && b[10] == b'T' && stored.ends_with("+00:00") && b[19] == b'.',
         "{what} must be stored in the canonical shape \
          `YYYY-MM-DDTHH:MM:SS.ffffff+00:00` — the column default on this \
-         table is the pre-#1464 `CURRENT_TIMESTAMP`, so a value in any \
+         table is the old `CURRENT_TIMESTAMP`, so a value in any \
          other shape means the writer did not bind and the default \
          fired. Stored: {stored:?}"
     );

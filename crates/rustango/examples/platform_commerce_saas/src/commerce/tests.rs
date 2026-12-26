@@ -55,7 +55,7 @@ fn the_picker_column_is_still_nullable() {
 
     assert!(
         picker.nullable,
-        "assigned_picker_id must stay nullable — it is the #1450 guard, and a \
+        "assigned_picker_id must stay nullable — a \
          NOT NULL column never reaches the binder that was broken"
     );
 

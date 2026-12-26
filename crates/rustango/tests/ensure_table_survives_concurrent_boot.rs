@@ -77,7 +77,7 @@ async fn concurrent_ensure_table_all_succeed() {
         failures.is_empty(),
         "ensure_table must be safe to call from several processes at once — \
          `CREATE INDEX IF NOT EXISTS` is not atomic on Postgres, so the loser of \
-         the race errors even though the index now exists (#1458). Failures:\n  {}",
+         the race errors even though the index now exists. Failures:\n  {}",
         failures.join("\n  ")
     );
 

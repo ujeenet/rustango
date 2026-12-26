@@ -111,7 +111,7 @@ fn make_job_describes_max_attempts_correctly() {
     assert!(
         body.contains("total attempts") || body.contains("**total attempts**"),
         "the template must describe MAX_ATTEMPTS as a total-attempt ceiling, not a \
-         retry ceiling (#1410). Got:\n{body}"
+         retry ceiling. Got:\n{body}"
     );
 }
 

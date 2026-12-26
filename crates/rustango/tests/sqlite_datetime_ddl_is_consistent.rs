@@ -122,7 +122,7 @@ fn no_sqlite_ddl_defaults_a_datetime_to_current_timestamp() {
         "SQLite DDL must not default a datetime column to \
          `CURRENT_TIMESTAMP` — it writes `YYYY-MM-DD HH:MM:SS`, which \
          does not compare or sort against the RFC3339 sqlx binds for a \
-         `DateTime<Utc>` (#1464).\n\n{}\n\nUse the same shape the \
+         `DateTime<Utc>`.\n\n{}\n\nUse the same shape the \
          model-derived tables emit:\n    \
          DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000+00:00','now'))\n\
          which is `sql::sqlite::SQLITE_DATETIME_FORMAT`. MySQL's \
@@ -186,7 +186,7 @@ fn every_sqlite_strftime_default_uses_the_canonical_format() {
     assert!(
         hits.is_empty(),
         "a SQLite `DEFAULT (strftime(…))` must use the canonical format \
-         `{CANONICAL}` (#1464).\n\n{}\n\nA second strftime shape is not \
+         `{CANONICAL}`.\n\n{}\n\nA second strftime shape is not \
          an improvement on `CURRENT_TIMESTAMP`: the column still ends up \
          holding two spellings of the same instant, and text comparison \
          still gets them wrong. `rustango_jobs` was in exactly this \

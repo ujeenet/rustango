@@ -116,7 +116,7 @@ async fn a_schema_driven_insert_writes_canonical_text() {
         assert!(
             b.len() == 32 && b[10] == b'T' && stored.ends_with("+00:00"),
             "{what} must be canonical. This table's default is the \
-             pre-#1464 `CURRENT_TIMESTAMP`, so any other shape means the \
+             old `CURRENT_TIMESTAMP`, so any other shape means the \
              writer omitted the column and the default fired. Stored: \
              {stored:?}"
         );
@@ -206,6 +206,6 @@ async fn the_newest_row_sorts_first() {
         "the row written a moment ago must sort above midnight of the \
          same day. Getting `old` first means the fresh row is stored in \
          the legacy shape and sorts below every canonical value \
-         whatever instant it holds (#1464)."
+         whatever instant it holds."
     );
 }

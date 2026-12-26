@@ -413,7 +413,7 @@ fn snapshot_without_on_delete() -> SchemaSnapshot {
         }
     }
     strip(&mut v);
-    serde_json::from_value(v).expect("a pre-#1549 snapshot still deserializes")
+    serde_json::from_value(v).expect("an old snapshot still deserializes")
 }
 
 /// Upgrading with no model change is not an unsupported change...

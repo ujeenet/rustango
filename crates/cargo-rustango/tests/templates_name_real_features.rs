@@ -203,7 +203,7 @@ fn every_template_names_only_features_the_framework_defines() {
                  crates/rustango/Cargo.toml does not define.\n\
                  A generated project pins the PUBLISHED rustango, so naming a \
                  feature that does not exist there fails at resolution before \
-                 anything compiles (#1217).\n\
+                 anything compiles.\n\
                  Defined features: {defined:?}"
             );
         }
@@ -269,7 +269,7 @@ fn the_features_menu_covers_every_opt_in() {
             menu.contains(&feat),
             "rustango defines `{feat}`, which no template turns on and \
              `--features` does not offer — so no generated project can reach \
-             it. Add it to OPTIONAL_FEATURES in src/main.rs (#1345)."
+             it. Add it to OPTIONAL_FEATURES in src/main.rs."
         );
     }
 }

@@ -136,7 +136,7 @@ async fn a_converted_row_compares_against_a_bound_timestamp() {
         count_before(&pool, same_day).await,
         1,
         "only the 06:00 row precedes a 09:00 cutoff; matching all three \
-         is the #1464 signature. Stored: {:?}",
+         is the sign of mixed formats. Stored: {:?}",
         stored(&pool).await
     );
 

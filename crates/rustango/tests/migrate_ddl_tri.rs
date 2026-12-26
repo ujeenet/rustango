@@ -237,10 +237,10 @@ async fn check_constraint_can_be_added_and_dropped(pool: &Pool) {
         mysql => true,
             because "MySQL 8.0.16+ enforces CHECK constraints; the drop is spelled \
                      DROP CHECK and takes no IF EXISTS — emitting the Postgres form \
-                     here was error 1064 (#1461)",
+                     here was error 1064",
         sqlite => false,
             because "SQLite has no ALTER TABLE ADD/DROP CONSTRAINT, so the runner \
-                     rebuilds the table (#2127)",
+                     rebuilds the table",
     };
 
     if !supported.value {
@@ -282,9 +282,9 @@ async fn composite_fk_can_be_added_and_dropped(pool: &Pool) {
         mysql => true,
             because "native too, but the drop is DROP FOREIGN KEY — the Postgres form was \
                      error 1064, and ddl::drop_constraints_sql_with_dialect already knew \
-                     this for per-field FKs while diff.rs did not (#1461)",
+                     this for per-field FKs while diff.rs did not",
         sqlite => false,
-            because "no ALTER TABLE ADD/DROP CONSTRAINT, same as the CHECK case (#2127)",
+            because "no ALTER TABLE ADD/DROP CONSTRAINT, same as the CHECK case",
     };
 
     if !supported.value {

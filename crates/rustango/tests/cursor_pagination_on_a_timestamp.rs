@@ -105,8 +105,8 @@ async fn a_timestamp_cursor_answers_instead_of_500ing() {
     assert_eq!(
         status,
         StatusCode::OK,
-        "a timestamp cursor must serve a page; it 500'd on every request before \
-         #1459. Body: {body}"
+        "a timestamp cursor must serve a page; a 500 means the cursor \
+         was bound as text. Body: {body}"
     );
     assert_eq!(
         body["results"].as_array().map(Vec::len),
@@ -511,7 +511,7 @@ async fn walk_all_labels(pool: &Pool) -> Vec<String> {
     assert!(
         exhausted,
         "the cursor did not terminate within {MAX_PAGES} pages; it is \
-         re-emitting rows rather than advancing, which is the #1464 \
+         re-emitting rows rather than advancing, which is the text-format \
          failure this fixture exists to detect. Saw: {seen:?}"
     );
     let mut unique = seen.clone();
@@ -521,7 +521,7 @@ async fn walk_all_labels(pool: &Pool) -> Vec<String> {
         unique.len(),
         seen.len(),
         "a row was emitted more than once: {seen:?}. A cursor that repeats \
-         a row is the #1464 signature — the last row of a page compares as \
+         a row is the sign of mixed formats — the last row of a page compares as \
          'after' itself."
     );
 
@@ -539,7 +539,7 @@ async fn old_shape_rows_page_correctly_after_the_sweep() {
     let before = walk_all_labels(&pool).await;
     assert!(
         before.len() < 9,
-        "this fixture is meant to start broken — pre-#1464 rows do not \
+        "this fixture is meant to start broken — rows in the old format do not \
          compare against a fixed-width bind. Saw {} of 9: {before:?}. If \
          this now reaches 9, the sweep is no longer a precondition and \
          this test should be rewritten, not deleted.",

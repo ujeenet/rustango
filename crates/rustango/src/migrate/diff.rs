@@ -1766,7 +1766,7 @@ fn render_changes_split_inner(
                     out.warnings.push(format!(
                         "`{table}.{column}` is added without its FOREIGN KEY: SQLite refuses \
                          REFERENCES with a non-NULL default on a table with rows. Rebuild \
-                         the table by hand to add it (#559)."
+                         the table by hand to add it."
                     ));
                 }
                 // CREATE TABLE's UNIQUE and FK, which a bare ADD COLUMN lacks.
@@ -2156,7 +2156,7 @@ fn render_changes_split_inner(
                         return Err(format!(
                             "DropIndex for `{name}` carries no table, and MySQL needs one \
                              (`DROP INDEX <name> ON <table>`). This migration file was \
-                             written before #1588 added the field. Add \
+                             written before the field was added. Add \
                              `\"table\": \"<owning table>\"` beside `\"name\"` in the \
                              DropIndex op, or regenerate the migration. PostgreSQL and \
                              SQLite apply the file unchanged."
@@ -2213,7 +2213,7 @@ fn render_changes_split_inner(
                         "DropCheckConstraint for `{table}.{name}` is not yet supported on \
                          dialect `{}`. That dialect has no `ALTER TABLE DROP CONSTRAINT` \
                          syntax. Workaround: emit a hand-written `Operation::Data` (RunSQL) \
-                         that rebuilds the table without the CHECK. Tracked in #559.",
+                         that rebuilds the table without the CHECK.",
                         dialect.name()
                     ));
                 };
@@ -2352,7 +2352,7 @@ fn render_changes_split_inner(
                         "DropCompositeFk for `{table}.{name}` is not yet supported on \
                          dialect `{}`. That dialect has no `ALTER TABLE DROP CONSTRAINT` \
                          syntax. Workaround: emit a hand-written `Operation::Data` (RunSQL) \
-                         that rebuilds the table without the FK. Tracked in #559.",
+                         that rebuilds the table without the FK.",
                         dialect.name()
                     ));
                 };
@@ -2926,7 +2926,7 @@ fn field_fk_sql(
         if action.eq_ignore_ascii_case(set_default) && !dialect.supports_on_delete_set_default() {
             return Err(format!(
                 "`{table}.{column}`: on_delete = \"set_default\" is not enforced on {} \
-                 (the parent delete is refused); use another action (#1573)",
+                 (the parent delete is refused); use another action",
                 dialect.name()
             ));
         }

@@ -1310,7 +1310,7 @@ mod pg_dup_object_tests {
                  \"pg_type_typname_nsp_index\""
             ),
             "a racing CREATE TABLE can lose on the composite-type row rather than \
-             the relation row; missing it leaves half of #1458 unfixed"
+             the relation row; missing it leaves half of the rows unhandled"
         );
         assert!(decide(
             Some("23505"),

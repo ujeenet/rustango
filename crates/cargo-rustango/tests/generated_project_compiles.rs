@@ -142,7 +142,7 @@ fn assert_compiles_with(template: &str, scaffold: &[&str], extra: &[&str], label
     assert_eq!(
         warnings, 0,
         "`{template}` {label} compiled but emitted {warnings} warning(s) — a \
-         freshly generated project must be clean (#1210):\n{log}"
+         freshly generated project must be clean:\n{log}"
     );
 }
 

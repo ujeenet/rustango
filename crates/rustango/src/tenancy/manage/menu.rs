@@ -620,7 +620,7 @@ mod tests {
             assert!(
                 src.contains(&arm),
                 "the menu offers `{}`, which no arm of `dispatch` matches — \
-                 it would fall through to the single-tenant runner (#1345)",
+                 it would fall through to the single-tenant runner",
                 action.verb
             );
         }

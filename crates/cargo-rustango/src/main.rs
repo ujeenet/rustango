@@ -1245,7 +1245,7 @@ mod tests {
                         backend == "mariadb",
                         "{what}"
                     );
-                    assert!(!main.contains("Logging is auto-configured"), "{what}");
+                    assert!(!main.contains("configures logging:"), "{what}");
                     // Jaeger, which the README starts, takes no metrics.
                     for line in [
                         "# OTEL_EXPORTER_OTLP_ENDPOINT=",
