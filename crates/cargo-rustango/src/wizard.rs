@@ -94,6 +94,10 @@ fn ask(given: NewFlags, name_was_given: bool, prompt: &mut Prompt<'_>) -> Result
 
     let features = ask_features(template, &given.features, prompt)?;
 
+    // No by default: it brings many crates into the build.
+    let telemetry =
+        given.telemetry || ask_yes_no("Traces and metrics (rustango-telemetry)?", false, prompt)?;
+
     let args = NewArgs {
         name,
         template,
@@ -101,13 +105,14 @@ fn ask(given: NewFlags, name_was_given: bool, prompt: &mut Prompt<'_>) -> Result
         features,
         rustango_path: given.rustango_path,
         dep: given.dep,
+        telemetry,
     };
 
     println!();
     println!("  Same thing without the wizard:");
     println!("    {}", equivalent_command(&args));
     println!();
-    if !confirm("Create it?", prompt)? {
+    if !ask_yes_no("Create it?", true, prompt)? {
         return Err("cancelled".to_owned());
     }
     Ok(args)
@@ -126,6 +131,9 @@ fn equivalent_command(args: &NewArgs) -> String {
     );
     if !args.features.is_empty() {
         cmd.push_str(&format!(" --features {}", args.features.join(",")));
+    }
+    if args.telemetry {
+        cmd.push_str(" --telemetry");
     }
     if let Some(path) = &args.rustango_path {
         cmd.push_str(&format!(" --rustango-path {}", shell_quote(path)));
@@ -258,11 +266,14 @@ fn ask_features(
     }
 }
 
-fn confirm(question: &str, prompt: &mut Prompt<'_>) -> Result<bool, String> {
+/// Enter takes `default`.
+fn ask_yes_no(question: &str, default: bool, prompt: &mut Prompt<'_>) -> Result<bool, String> {
+    let choice = if default { "[Y/n]" } else { "[y/N]" };
     loop {
-        let raw = prompt(&format!("  {question} [Y/n] "))?;
+        let raw = prompt(&format!("  {question} {choice} "))?;
         return Ok(match raw.trim().to_ascii_lowercase().as_str() {
-            "" | "y" | "yes" => true,
+            "" => default,
+            "y" | "yes" => true,
             "n" | "no" => false,
             _ => continue,
         });
@@ -294,11 +305,16 @@ mod tests {
     #[test]
     fn the_echoed_command_round_trips() {
         let cases = [
-            (Template::Tenant, Backend::Sqlite, vec!["sso", "cache-page"]),
-            (Template::Api, Backend::Mysql, vec![]),
-            (Template::Tenant, Backend::Postgres, vec!["mcp"]),
+            (
+                Template::Tenant,
+                Backend::Sqlite,
+                vec!["sso", "cache-page"],
+                true,
+            ),
+            (Template::Api, Backend::Mysql, vec![], false),
+            (Template::Tenant, Backend::Postgres, vec!["mcp"], false),
         ];
-        for (template, backend, features) in cases {
+        for (template, backend, features, telemetry) in cases {
             let features: Vec<String> = features.iter().map(|s| (*s).to_owned()).collect();
             let args = NewArgs {
                 name: "probe".to_owned(),
@@ -307,6 +323,7 @@ mod tests {
                 features: features.clone(),
                 rustango_path: None,
                 dep: super::super::DepName::Rustango,
+                telemetry,
             };
             let cmd = equivalent_command(&args);
             // Re-parse it exactly as a user retyping the line would.
@@ -321,6 +338,7 @@ mod tests {
             assert_eq!(back.template, template, "{cmd}");
             assert_eq!(back.backend, backend, "{cmd}");
             assert_eq!(back.features, features, "{cmd}");
+            assert_eq!(back.telemetry, telemetry, "{cmd}");
         }
     }
 
@@ -341,8 +359,9 @@ mod tests {
         let args = ask(flags, true, &mut enter).expect("wizard");
         assert_eq!(args.template, Template::Tenant);
         assert_eq!(args.backend, Backend::Sqlite);
-        // Extra features, then the confirm — no template or backend menu.
-        assert_eq!(asked.len(), 2, "{asked:?}");
+        // Extra features, telemetry, the confirm — no template or backend menu.
+        assert_eq!(asked.len(), 3, "{asked:?}");
+        assert!(!args.telemetry, "Enter must not switch it on");
     }
 
     /// Absent flags are still asked, and Enter takes the documented default.
@@ -357,7 +376,7 @@ mod tests {
         let args = ask(flags, true, &mut enter).expect("wizard");
         assert_eq!(args.template, Template::DEFAULT);
         assert_eq!(args.backend, Backend::DEFAULT);
-        assert_eq!(asked, 4);
+        assert_eq!(asked, 5);
     }
 
     /// Picking from the menu adds to `--features`, it does not replace them.
@@ -383,10 +402,11 @@ mod tests {
             .position(|(n, _)| *n == "sso")
             .expect("sso on the api menu")
             + 1;
-        let mut answers = vec![format!("{sso}\n"), "\n".to_owned()].into_iter();
+        let mut answers = vec![format!("{sso}\n"), "y\n".to_owned(), "\n".to_owned()].into_iter();
         let mut next = |_: &str| Ok(answers.next().expect("asked too often"));
         let args = ask(flags, true, &mut next).expect("wizard");
         assert_eq!(args.features, vec!["csrf", "sso"]);
+        assert!(args.telemetry);
     }
 
     /// A local checkout picked with `--rustango-path` is echoed too, quoted
@@ -400,6 +420,7 @@ mod tests {
             features: vec![],
             rustango_path: Some("../rustango/crates/rustango".to_owned()),
             dep: super::super::DepName::Rustango,
+            telemetry: false,
         };
         let cmd = equivalent_command(&args);
         let argv: Vec<String> = cmd.split_whitespace().skip(3).map(str::to_owned).collect();

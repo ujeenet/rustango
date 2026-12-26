@@ -5,6 +5,32 @@ All notable changes to `rustango-telemetry`. The format follows
 
 ## [Unreleased]
 
+Version 0.2.0. It needs rustango 0.99.2. What to change is in [the guide](https://github.com/ujeenet/rustango/blob/main/docs/telemetry.md#coming-from-version-01).
+
+### Breaking changes
+
+- Removed: `traced_queue`, `TracedQueue`, `traced_cache`, `traced_storage`, `traced_mailer` and `trace_logins`; `init()` traces the same work.
+- Removed: the features `jobs`, `cache`, `storage`, `email` and `login`.
+- Jobs: the link to the sending request is stored beside the payload, not as the key `_trace` inside it.
+- Jobs: a payload that refuses or keeps unknown keys needs two deploys; see UPGRADING.md of rustango.
+- Jobs: a queue that is not rustango's has no spans; use `task` in its worker.
+- Cache: calls count against `max_queries` (200 per request) together with the queries.
+
+### Added
+
+- Requests: `Cli`, `server::Builder` and `server::AppBuilder` name the routes; `trace` is only for a router served without them.
+- Requests: the admin under your own `[admin] url_prefix` is named by that prefix.
+- Jobs: each run has the `tenant` it belongs to.
+- Jobs: an unreadable payload is a red span `undecodable`, and a run whose result was thrown away has `lease_lost`.
+- Scheduler: each run of a `Cli::scheduler` task is its own trace.
+- Setup: the cache, mailer and disks built from the settings have spans.
+- Setup: `init` warns when something was built before it and has no spans.
+- Setup: a process that only runs jobs also warns about `let _ = init()`.
+
+### Fixed
+
+- Jobs: with a ratio sampler, a job that keeps starting the next one is sampled anew on each run.
+
 ## [0.1.0] — 2026-12-24
 
 The first version; it needs rustango 0.99.

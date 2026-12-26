@@ -150,6 +150,9 @@ pub async fn open_challenge(
     cache: &dyn crate::cache::Cache,
 ) -> Option<(Vec<u8>, Vec<u8>)> {
     let opened = verify_now(sealed, purpose, secret)?;
+    // A used token must not show in a trace.
+    let raw = cache.without_observer();
+    let cache = raw.as_deref().unwrap_or(cache);
     if cache.stores_nothing() {
         tracing::error!(
             target: "rustango::passkey",

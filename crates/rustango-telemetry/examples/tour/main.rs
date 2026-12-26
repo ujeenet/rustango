@@ -1,4 +1,4 @@
-//! Every wrapper once, in one trace called `tour`: a job, a call to another
+//! Each part once, in one trace called `tour`: a job, a call to another
 //! service, the cache, a file, a mail and a sign-in. It needs no server.
 //! `docs/telemetry.md` quotes it and has the command.
 
@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use axum::routing::get;
 use axum::Router;
-use rustango::cache::{CacheError, InMemoryCache};
-use rustango::email::{ConsoleMailer, Email, MailError};
+use rustango::cache::{self, CacheError, InMemoryCache};
+use rustango::email::{self, ConsoleMailer, Email, MailError};
 use rustango::http::http_client::{HttpClient, HttpError};
 use rustango::jobs::{
     InMemoryJobQueue, Job, JobError, JobQueue as _, JobRegistry as _, JobSink as _,
@@ -16,10 +16,8 @@ use rustango::jobs::{
 use rustango::orm::signals::auth::{
     send_user_login_failed, AuthFailureReason, AuthRequestMeta, UserLoginFailedContext,
 };
-use rustango::storage::{InMemoryStorage, StorageError};
-use rustango_telemetry::{
-    send, task, trace_logins, traced_cache, traced_mailer, traced_queue, traced_storage, with_trace,
-};
+use rustango::storage::{self, InMemoryStorage, StorageError};
+use rustango_telemetry::{send, task, with_trace};
 use serde::{Deserialize, Serialize};
 
 type Failed = Box<dyn std::error::Error + Send + Sync>;
@@ -39,7 +37,7 @@ impl Job for SendWelcome {
 }
 
 async fn jobs() -> Result<(), JobError> {
-    let queue = traced_queue(InMemoryJobQueue::new());
+    let queue = InMemoryJobQueue::new();
     queue.register::<SendWelcome>().await;
     queue.start().await;
 
@@ -68,21 +66,21 @@ async fn order(client: &HttpClient, base: &str, product: u32) -> Result<(), Http
 }
 
 async fn cache() -> Result<(), CacheError> {
-    let cache = traced_cache(Arc::new(InMemoryCache::new()));
+    let cache = cache::observed(Arc::new(InMemoryCache::new()));
     cache.set("greeting", "hello", None).await?;
     cache.get("greeting").await?;
     Ok(())
 }
 
 async fn files() -> Result<(), StorageError> {
-    let disk = traced_storage(Arc::new(InMemoryStorage::new()));
+    let disk = storage::observed(Arc::new(InMemoryStorage::new()));
     disk.save("avatars/7.png", b"not really a picture").await?;
     disk.load("avatars/7.png").await?;
     Ok(())
 }
 
 async fn mail() -> Result<(), MailError> {
-    let mailer = traced_mailer(Arc::new(ConsoleMailer));
+    let mailer = email::observed(Arc::new(ConsoleMailer));
     let mail = Email::new()
         .from("shop@example.com")
         .to("ann@example.com")
@@ -128,6 +126,5 @@ async fn tour() -> Result<(), Failed> {
 #[tokio::main]
 async fn main() -> Result<(), Failed> {
     let _telemetry = rustango_telemetry::init()?;
-    trace_logins();
     task("tour", tour()).await
 }

@@ -62,6 +62,8 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 use tokio::time::{interval, MissedTickBehavior};
 
+use crate::observe::{self, End, Work};
+
 /// Async job factory — takes no args, returns a `Future`. The factory is
 /// called once per tick to produce a fresh future.
 type JobFactory = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
@@ -219,7 +221,9 @@ fn spawn_task_loop(
             // an in-flight job is aborted with it rather than left
             // running detached — dropping a bare `JoinHandle`
             // does NOT stop its task.
-            let run = context.install(async move { (factory)().await });
+            let watch = observe::begin(&Work::task(&name));
+            let run = observe::watched(watch, move || (factory)(), |()| End::done());
+            let run = context.install(run);
             // Lets a `once_per_period` run dropped by shutdown register its release.
             #[cfg(feature = "cache")]
             let run = releases.scope(run);

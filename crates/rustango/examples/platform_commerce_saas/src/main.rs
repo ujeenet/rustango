@@ -129,12 +129,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // For every route, the framework's sign-in pages included: a layer
         // on the api router would leave those with the proxy's address.
         .with_trusted_proxies(platform_commerce_saas::commerce::urls::trusted_proxies())?
-        .api(rustango_telemetry::trace(urls::api(
+        .api(urls::api(
             fail_ratio_pct(),
             pool_cfg.clone(),
             cache,
             registry.clone(),
-        )))
+        ))
         .with_health()
         .run()
         .await

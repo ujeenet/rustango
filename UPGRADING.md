@@ -153,6 +153,20 @@ untouched.
 
 ---
 
+## Unreleased
+
+- **`rustango-telemetry` 0.2 has no wrappers.** Only for apps that use 0.1. Remove `traced_queue`, `traced_cache`, `traced_storage`, `traced_mailer`, `trace_logins()` and the crate's features `jobs`, `cache`, `storage`, `email` and `login`. Handlers take `Extension<Arc<DatabaseJobQueue>>` again. For a cache, disk or mailer you build yourself use `rustango::cache::observed`, `storage::observed` or `email::observed`. The table is in [the telemetry guide](docs/telemetry.md#coming-from-version-01).
+
+  Jobs that wait during the deploy still have the old key `_trace` inside. Most jobs ignore it: nothing to do. A job with `deny_unknown_fields` or `#[serde(flatten)]`, or one that is an enum or a map, does not. For those:
+
+  1. On 0.1, deploy `traced_queue(queue).without_key()` everywhere.
+  2. Wait until all older jobs are gone, also delayed and failed ones.
+  3. Upgrade. From then on one deploy is enough, forwards and back.
+
+  Two more things change. A job queue that is not rustango's has no spans any more: put `rustango_telemetry::task` around the work in its worker. And cache calls count against `max_queries` together with the queries, 200 for one request: raise it with `Setup::max_queries` if a page now says that spans are missing.
+
+  There is no migration, unless your `rustango_jobs` table is older than 0.60.1 and has no `context` column.
+
 ## 0.99.1
 
 Nothing in your code changes. Run your migrations as usual: `dbmigrate apply` (engine v1: `migrate`).

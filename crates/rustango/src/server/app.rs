@@ -165,7 +165,7 @@ impl AppBuilder {
     /// ```
     #[must_use]
     pub fn api(mut self, router: Router) -> Self {
-        self.api = Some(router);
+        self.api = Some(crate::observe::routes(router));
         self
     }
 
@@ -218,6 +218,7 @@ impl AppBuilder {
     /// an error.
     pub async fn serve(self, addr: &str) -> Result<(), Box<dyn std::error::Error>> {
         let app = self.into_app();
+        crate::observe::announce();
         let listener =
             crate::server::bind_announced(addr, None, crate::server::shutdown::AddrFrom::Code)
                 .await?;

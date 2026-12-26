@@ -111,7 +111,7 @@ impl Lockout {
     /// window → 15 min lock).
     #[must_use]
     pub fn new(cache: Arc<dyn Cache>) -> Self {
-        Self::with_cache_cell(std::sync::OnceLock::from(cache))
+        Self::with_cache_cell(std::sync::OnceLock::from(crate::cache::unobserved(cache)))
     }
 
     /// The default policy on the app's shared cache, picked at first use.

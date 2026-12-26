@@ -9,6 +9,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A start page for new projects and `Cli::with_welcome()`: your first model, its table, admin page and API. Outside `dev` and `test` it only says that the app runs.
 - `make:viewset` lists the model's fields, leaves out secrets, and mounts the ViewSet. Anyone can read it until you add a guard.
 - The `make:*` generators declare the new module in `src/lib.rs`.
+- `cargo rustango new --telemetry` makes a project that sends traces and metrics; the menus ask for it too.
+- `make:worker` in a telemetry project writes a worker that sends them as well.
+- Telemetry: `init()` of `rustango-telemetry` 0.2 traces requests, jobs, scheduled tasks, cache, files, mail and sign-ins without wrappers. See UPGRADING.md.
+- Telemetry: a job links back to the request that sent it.
+- `rustango::observe`: an `Observer` hears when such work begins and ends. It may change before 1.0.
+- `cache::observed`, `storage::observed` and `email::observed` do the same for one you build yourself.
+- Telemetry: the start of a server or worker warns when an address is set but nothing sends traces.
 - `CONTRIBUTING.md`, `SECURITY.md` and issue forms.
 
 ### Changed

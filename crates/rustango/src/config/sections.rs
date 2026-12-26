@@ -104,6 +104,16 @@ with_setters!(Settings {
 });
 
 impl Settings {
+    /// `admin.url_prefix`, else `routes.admin_url`, without a trailing slash.
+    #[cfg(any(feature = "admin", feature = "manage"))]
+    pub(crate) fn admin_prefix(&self) -> Option<&str> {
+        self.admin
+            .url_prefix
+            .as_deref()
+            .or(self.routes.admin_url.as_deref())
+            .map(|p| p.trim_end_matches('/'))
+    }
+
     /// The cargo features compiled into this build. Handy on version
     /// pages and in deploy audits, for example to spot that a prod
     /// binary lacks `oauth2` before the login button 500s. The list

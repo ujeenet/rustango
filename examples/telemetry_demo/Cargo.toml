@@ -10,7 +10,7 @@ description = "Shows rustango-telemetry with Jaeger, Prometheus and Grafana."
 
 [dependencies]
 rustango = { path = "../../crates/rustango", default-features = false, features = ["batteries", "tenancy", "postgres"] }
-rustango-telemetry = { path = "../../crates/rustango-telemetry", features = ["jobs"] }
+rustango-telemetry = { path = "../../crates/rustango-telemetry" }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 rand = "0.9"

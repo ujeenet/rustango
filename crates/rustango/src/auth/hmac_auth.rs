@@ -172,7 +172,7 @@ impl HmacAuthLayer {
     #[must_use]
     pub fn nonce_store(mut self, store: Arc<dyn crate::cache::Cache>) -> Self {
         crate::cache::note_cache(crate::cache::SecurityStore::HmacNonce, store.as_ref());
-        Arc::make_mut(&mut self.inner).nonce_store = Some(store);
+        Arc::make_mut(&mut self.inner).nonce_store = Some(crate::cache::unobserved(store));
         self
     }
 

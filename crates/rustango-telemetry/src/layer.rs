@@ -1,6 +1,7 @@
 //! `trace`: what the layer around rustango's request cannot see, the route and
 //! the caller.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use axum::body::HttpBody as _;
@@ -38,8 +39,24 @@ pub(crate) fn set_up(rules: Arc<Rules>) {
     export(Export::On(rules));
 }
 
+/// Beside [`EXPORT`], so a piece of work costs no lock.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+const GONE: &str = "the value of `init()` is gone already; write `let _telemetry = rustango_telemetry::init()?;` and not `let _ =`";
+
 pub(crate) fn stop() {
     export(Export::Stopped);
+    STOPPED.store(true, Ordering::Relaxed);
+}
+
+/// Whether the work that begins comes too late. Said once: a process that only
+/// runs workers has no router to say it.
+pub(crate) fn is_stopped() -> bool {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let stopped = STOPPED.load(Ordering::Relaxed);
+    if stopped && !SAID.swap(true, Ordering::Relaxed) {
+        warn(GONE);
+    }
+    stopped
 }
 
 pub(crate) fn was_set_up() -> bool {
@@ -49,9 +66,10 @@ pub(crate) fn was_set_up() -> bool {
     !matches!(*export, Export::Never)
 }
 
-/// Name the requests of `router` by their routes. Give it the router you pass to
-/// `Cli::api`, after [`init`](crate::init). It also works on a router that you
-/// serve without rustango.
+/// Name the requests of `router` by their routes. `Cli`, `server::Builder` and
+/// `server::AppBuilder` do it for every router you give them. You need it only
+/// for a router that you serve without them, after [`init`](crate::init). Doing
+/// it twice changes nothing.
 ///
 /// With the export off it returns the router as it is.
 pub fn trace<S>(router: Router<S>) -> Router<S>
@@ -63,13 +81,10 @@ where
         .unwrap_or_else(std::sync::PoisonError::into_inner)
     {
         Export::On(rules) => Arc::clone(rules),
-        Export::Never => return refuse(router, "call `rustango_telemetry::init()` before `trace()`"),
-        Export::Stopped => {
-            return refuse(
-                router,
-                "the value of `init()` is gone already; write `let _telemetry = rustango_telemetry::init()?;` and not `let _ =`",
-            )
+        Export::Never => {
+            return refuse(router, "call `rustango_telemetry::init()` before `trace()`")
         }
+        Export::Stopped => return refuse(router, GONE),
     };
     if rules.tracer.is_none() && rules.numbers.is_none() {
         return router;
@@ -78,8 +93,12 @@ where
 }
 
 fn refuse<S>(router: Router<S>, why: &str) -> Router<S> {
-    eprintln!("warning: telemetry: nothing is traced: {why}");
+    warn(why);
     router
+}
+
+fn warn(why: &str) {
+    eprintln!("warning: telemetry: nothing is traced: {why}");
 }
 
 async fn claim(State(rules): State<Arc<Rules>>, req: Request, next: Next) -> Response {

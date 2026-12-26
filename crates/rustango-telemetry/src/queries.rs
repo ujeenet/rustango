@@ -62,16 +62,67 @@ impl Default for Options {
     }
 }
 
+/// How many spans of queries and cache calls leave.
+pub(crate) struct Limit {
+    /// In one request.
+    most: u32,
+    /// The second, and the spans in it.
+    window: AtomicU64,
+}
+
+impl Limit {
+    pub(crate) fn new(most: u32) -> Self {
+        Self {
+            most,
+            window: AtomicU64::new(0),
+        }
+    }
+
+    /// Room for one more span, in `request` if it runs in one.
+    pub(crate) fn take(&self, request: Option<&Request>) -> bool {
+        let fits = request.is_none_or(|r| r.count_query(self.most)) && self.has_room();
+        if !fits {
+            LEFT_OUT.store(true, Ordering::Relaxed);
+            if let Some(request) = request {
+                request.leave_out();
+            }
+        }
+        fits
+    }
+
+    /// One more span in this second.
+    fn has_room(&self) -> bool {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let second = now.unwrap_or_default().as_secs() << 32;
+        let next = |w: u64| {
+            if w >> 32 << 32 == second {
+                w + 1
+            } else {
+                second + 1
+            }
+        };
+        // A CAS loop: `fetch_update` is deprecated on newer toolchains, `try_update` is past the MSRV.
+        let mut before = self.window.load(Ordering::Relaxed);
+        while let Err(seen) = self.window.compare_exchange_weak(
+            before,
+            next(before),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            before = seen;
+        }
+        before >> 32 << 32 != second || before - second < PER_SECOND
+    }
+}
+
 pub(crate) struct Queries {
     tracer: Option<SdkTracer>,
     duration: Option<Histogram<f64>>,
-    most: u32,
+    limit: Arc<Limit>,
     system: Option<String>,
     tables: Tables,
     /// Found at the first query: by then the app has loaded its settings.
     main: OnceLock<Database>,
-    /// The second, and the spans in it.
-    window: AtomicU64,
 }
 
 /// A query that is over, without its text.
@@ -89,6 +140,7 @@ impl Queries {
     /// `None` when nothing about queries is sent.
     pub(crate) fn new(
         options: Options,
+        limit: Arc<Limit>,
         tracer: Option<SdkTracer>,
         meter: Option<Meter>,
     ) -> Option<Self> {
@@ -105,11 +157,10 @@ impl Queries {
         Some(Self {
             tracer,
             duration,
-            most: options.most,
+            limit,
             system: options.system,
             tables: Tables::registered(),
             main: OnceLock::new(),
-            window: AtomicU64::new(0),
         })
     }
 
@@ -192,11 +243,7 @@ impl Queries {
         if !parent.span().span_context().is_sampled() {
             return None;
         }
-        if !request.is_none_or(|r| r.count_query(self.most)) || !self.has_room() {
-            LEFT_OUT.store(true, Ordering::Relaxed);
-            if let Some(request) = request {
-                request.leave_out();
-            }
+        if !self.limit.take(request) {
             return None;
         }
         let mut attributes = query.labels();
@@ -220,30 +267,6 @@ impl Queries {
         let id = span.span_context().span_id();
         span.end_with_timestamp(query.end);
         Some(id)
-    }
-
-    /// One more span in this second.
-    fn has_room(&self) -> bool {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let second = now.unwrap_or_default().as_secs() << 32;
-        let next = |w: u64| {
-            if w >> 32 << 32 == second {
-                w + 1
-            } else {
-                second + 1
-            }
-        };
-        // A CAS loop: `fetch_update` is deprecated on newer toolchains, `try_update` is past the MSRV.
-        let mut before = self.window.load(Ordering::Relaxed);
-        while let Err(seen) = self.window.compare_exchange_weak(
-            before,
-            next(before),
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
-            before = seen;
-        }
-        before >> 32 << 32 != second || before - second < PER_SECOND
     }
 }
 
@@ -415,7 +438,7 @@ pub(crate) fn step_is_over() {
 
 /// Failed queries whose span is on its way out already.
 static FAILED: Mutex<VecDeque<(SpanId, String)>> = Mutex::new(VecDeque::new());
-/// A limit kept a query span back.
+/// A limit kept a span back.
 static LEFT_OUT: AtomicBool = AtomicBool::new(false);
 
 /// The sending thread, for each group of spans.
@@ -424,7 +447,7 @@ pub(crate) fn mark_failed(batch: &mut [SpanData]) {
     if LEFT_OUT.load(Ordering::Relaxed) && !SAID.swap(true, Ordering::Relaxed) {
         tracing::warn!(
             target: "rustango_telemetry",
-            "some query spans are not sent: a request sends 200 at most, or what `Setup::max_queries` says, and the app 2000 a second"
+            "some query spans are not sent: a request sends 200 of queries and cache calls at most, or what `Setup::max_queries` says, and the app 2000 a second"
         );
     }
     // The last query may have ended this moment, and its error is a step behind.
@@ -544,16 +567,8 @@ mod tests {
 
     #[test]
     fn a_second_has_room_for_so_many() {
-        let queries = Queries {
-            tracer: None,
-            duration: None,
-            most: 200,
-            system: None,
-            tables: Tables::registered(),
-            main: OnceLock::new(),
-            window: AtomicU64::new(0),
-        };
-        let sent = (0..PER_SECOND * 5).filter(|_| queries.has_room()).count();
+        let limit = Limit::new(200);
+        let sent = (0..PER_SECOND * 5).filter(|_| limit.has_room()).count();
         // The clock may turn once or twice on the way.
         let sent = u64::try_from(sent).unwrap();
         assert!((PER_SECOND..=PER_SECOND * 3).contains(&sent), "{sent}");

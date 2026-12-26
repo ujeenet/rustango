@@ -25,6 +25,7 @@ option and then prints the equivalent command line.
 | `-t, --template <name>` | Template from the table above. Default `fullstack`. |
 | `-b, --backend <name>` | `postgres` (default), `sqlite`, or `mysql`. |
 | `-F, --features <list>` | Extra rustango features, comma-separated. |
+| `--telemetry` | Send traces and metrics with the add-on crate `rustango-telemetry`. Nothing is sent until you set an address. |
 | `-i, --interactive` | Pick from numbered menus instead of passing flags. |
 | `--rustango-path <dir>` | Depend on a local rustango checkout rather than the published crate. A relative path is read from the current directory and stays relative in `Cargo.toml`. |
 

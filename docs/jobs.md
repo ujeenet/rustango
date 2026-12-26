@@ -1261,7 +1261,7 @@ let text = match states.get(&id) {
 
 ## Who started this job?
 
-A background task has no request around it. Without help, an audit row written by a job would say `system`, and "who deleted this customer?" would have no answer. So the queues carry a small snapshot of the request along with the job: who triggered it (the audit source), the time zone override and the tenant's schema names. `InMemoryJobQueue` takes it at `dispatch`, the `Scheduler` at `every()`, and the Postgres queue stores it in the `context` column of `rustango_jobs`.
+A background task has no request around it. Without help, an audit row written by a job would say `system`, and "who deleted this customer?" would have no answer. So the queues carry a small snapshot of the request along with the job: who triggered it (the audit source), the time zone override and the tenant's schema names. `InMemoryJobQueue` takes it at `dispatch`, the `Scheduler` at `every()`, and the Postgres queue stores it in the `context` column of `rustango_jobs`. With [telemetry](telemetry.md) the queues also store there which request sent the job.
 
 A transaction, a CSRF token or a log label is never copied: those belong to one request. For your own `tokio::spawn`, carry the snapshot by hand:
 
@@ -1740,6 +1740,7 @@ default.
 
 ## See also
 
+- [Telemetry](telemetry.md#jobs-cache-files-mail-and-sign-ins) — a trace of each run, with a link to the request that queued it.
 - [Scheduler](manage.md) — for *time-based* recurring work at a fixed interval
   (`Scheduler::every` + a `Duration`; there are no cron expressions), as opposed to
   on-demand jobs.
