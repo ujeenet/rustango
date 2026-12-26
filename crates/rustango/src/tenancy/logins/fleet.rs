@@ -244,7 +244,12 @@ impl Scopes {
                 let org = strip_stored_password(pools, &org).await?;
                 database_tenant(pools, &org).await
             };
-            let t = read.await.map_err(|e| {
+            let t = match read.await {
+                // It uses no database, so there is none to keep logins off.
+                Err(TenancyError::MissingDatabaseUrl { .. }) => continue,
+                read => read,
+            }
+            .map_err(|e| {
                 TenancyError::Validation(format!(
                     "tenant `{}` cannot be read, so no login can be kept off its database: {e}",
                     org.slug

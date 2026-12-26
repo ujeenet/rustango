@@ -694,6 +694,23 @@ async fn check_purge<DB: TenantDb>(
         let schema = refuse_shared_schema(registry, org.effective_schema(), id).await?;
         return Ok((id, DropPlan::None(schema)));
     }
+    // A failed create dropped the database, but not its login.
+    if let Some(tenant) = ServerTenant::forgotten(registry, org).await? {
+        let plan = check_server_drop(pools, registry, org, tenant).await?;
+        // Nothing says that one of that name is the tenant's.
+        return match plan.admin.server().database_exists(&plan.database).await {
+            Ok(false) => Ok((id, DropPlan::Server(plan))),
+            there => {
+                let (database, server) = (plan.database.clone(), plan.server.clone());
+                plan.admin.close().await;
+                there?;
+                Err(refused(format!(
+                    "its row has no database URL, but server `{server}` has a database \
+                     `{database}`, which may be someone else's; rename it or drop it by hand"
+                )))
+            }
+        };
+    }
     let login = match pools.pool_login(org).await {
         // A failed create dropped the database and emptied the URL, but could
         // not remove the row: only the rest is left to purge.
@@ -848,6 +865,22 @@ fn unidentified(e: &str) -> TenancyError {
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 const BROUGHT_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Tenant `other`'s login, to compare its database; `None` for one with no
+/// database URL, which uses none.
+async fn other_login(
+    urls: &super::pools::TenantUrls,
+    other: &Org,
+) -> Result<Option<super::logins::PoolLogin>, TenancyError> {
+    match urls.pool_login(other).await {
+        Ok(login) => Ok(Some(login)),
+        Err(TenancyError::MissingDatabaseUrl { .. }) => Ok(None),
+        Err(_) => Err(TenancyError::Validation(format!(
+            "cannot resolve tenant `{}`'s database URL to rule out a shared database",
+            other.slug
+        ))),
+    }
+}
+
 /// Refuse database `database` on `server`, called `what`, when a tenant
 /// other than `id` (`None`: any tenant) may be using it, going by the URLs.
 pub(super) async fn refuse_named_elsewhere(
@@ -862,12 +895,9 @@ pub(super) async fn refuse_named_elsewhere(
         .fetch(urls.registry())
         .await?;
     for other in others.iter().filter(|o| o.id.get().copied() != id) {
-        let url = urls.pool_login(other).await.map_err(|_| {
-            TenancyError::Validation(format!(
-                "cannot resolve tenant `{}`'s database URL to rule out a shared database",
-                other.slug
-            ))
-        })?;
+        let Some(url) = other_login(urls, other).await? else {
+            continue;
+        };
         match server.may_name_database(server.backend, url.url(), database.as_str()) {
             Ok(false) => {}
             Ok(true) => {
@@ -1630,12 +1660,9 @@ async fn database_claimed<DB: TenantDb>(
         .filter(|o| o.id.get().copied() != Some(org_id))
     {
         // An unresolvable or unparsable URL may well be this database.
-        let url = pools.pool_login(other).await.map_err(|_| {
-            TenancyError::Validation(format!(
-                "cannot resolve tenant `{}`'s database URL to rule out a shared database",
-                other.slug
-            ))
-        })?;
+        let Some(url) = other_login(&pools.tenant_urls(), other).await? else {
+            continue;
+        };
         if same_pg_database(tenant, &parse_pg_url(other, url.url())?) {
             return Ok(Some(other.slug.clone()));
         }

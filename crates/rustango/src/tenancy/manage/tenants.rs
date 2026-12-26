@@ -930,6 +930,14 @@ pub(crate) async fn ensure_tenant_roles<W: Write + Send, DB: TenantDb>(
     for org in database {
         count += 1;
         let slug = &org.slug;
+        let sweep = matches!(
+            action,
+            RolesAction::Ensure | RolesAction::Rotate | RolesAction::DiscardOld
+        );
+        if sweep && org.database_url.is_none() && !pools.has_url_template() {
+            writeln!(writer, "  {slug}: no database URL, skipped")?;
+            continue;
+        }
         match action {
             RolesAction::Ensure => {
                 let scopes = scopes.as_ref().expect("read for ensure");
