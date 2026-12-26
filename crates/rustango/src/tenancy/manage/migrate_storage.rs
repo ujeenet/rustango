@@ -208,15 +208,10 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
         writeln!(writer, "  target: {}", shown(&target_ref))?;
     }
 
-    // The source login resolves without connecting, so the dry run checks it too.
     let source_login = match current {
         StorageMode::Schema => None,
         StorageMode::Database => Some(pools.pool_login(&org).await?),
     };
-    if parsed.dry_run {
-        writeln!(writer, "  [dry-run] no changes — exit.")?;
-        return Ok(());
-    }
     // Connects, so after every refusal above.
     let source_url = match source_login {
         None => registry_url.to_owned(),
@@ -227,7 +222,7 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
                 .await?
         }
     };
-    // Sealed like a created tenant's; after the dry-run, which stores nothing.
+    // Sealed like a created tenant's; stored by the switch.
     let target_stored = match parsed.target {
         StorageMode::Database => Some(
             crate::tenancy::secrets::stored_form(&target_ref, &target_url, pools.secrets())
@@ -237,8 +232,14 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
         StorageMode::Schema => None,
     };
 
-    // 2. Every refusal before the tenant goes offline.
+    // 2. Every refusal before the tenant goes offline. These only read.
     client_tools_run().await?;
+    if let Some(schema) = &target_schema {
+        let registry = pools.pg_registry(&parsed.slug)?;
+        if crate::tenancy::migrate::schema_exists(registry, schema.as_str()).await? {
+            return Err(crate::tenancy::error::TakenName::Schema(schema.to_string()).into());
+        }
+    }
     let restore = match (&target_schema, &source_schema) {
         (Some(schema), _) => {
             let allowed = &parsed.allow_extensions;
@@ -260,6 +261,11 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
             after: Vec::new(),
         },
     };
+
+    if parsed.dry_run {
+        writeln!(writer, "  [dry-run] no changes — exit.")?;
+        return Ok(());
+    }
 
     // 3. Offline for the move: a write to the old copy after the dump
     // would be lost.

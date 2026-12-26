@@ -155,6 +155,8 @@ untouched.
 
 ## Unreleased
 
+- `migrate-tenant-storage --dry-run` connects to both databases and needs
+  `pg_dump` and `psql` on `PATH`, like the real move.
 - `ensure-tenant-roles` and `reseal-tenant-secrets` skip a tenant row they
   cannot read, do the others, and still exit with an error.
 
