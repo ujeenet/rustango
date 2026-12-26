@@ -6,7 +6,7 @@
 
 [Docs](https://rustango.com) · [Getting started](https://github.com/ujeenet/rustango/blob/main/docs/getting-started.md) · [Videos](https://github.com/ujeenet/rustango/blob/main/docs/videos.md) · [Cookbook](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/cookbook_blog/COOKBOOK.md) · [Roadmap](https://github.com/ujeenet/rustango/blob/main/docs/roadmap.md)
 
-![One Rust struct becomes a table, an admin page and a JSON API](https://raw.githubusercontent.com/ujeenet/rustango/docs/readme/docs/img/demo.gif)
+![One Rust struct becomes a table, an admin page and a JSON API](https://raw.githubusercontent.com/ujeenet/rustango/main/docs/img/demo.gif)
 
 It runs on [axum](https://github.com/tokio-rs/axum) and [tokio](https://tokio.rs), with PostgreSQL, MySQL or SQLite. Your handlers stay plain axum handlers.
 

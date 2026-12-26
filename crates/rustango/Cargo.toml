@@ -1,6 +1,6 @@
 [package]
 name = "rustango"
-description = "Batteries-included web framework for Rust: ORM + migrations + auto-admin + multi-tenancy + audit log + auth (sessions, JWT, OAuth2/OIDC, HMAC) + APIs (ViewSet, OpenAPI auto-derive, JSON:API) + jobs (in-mem + Postgres) + email + media (S3 / R2 / B2 / MinIO + presigned uploads + collections + tags) + production middleware (CSRF, CSP, rate-limiting, compression, idempotency, etc.)."
+description = "Rust web framework for SaaS: write one struct, get an admin panel, REST API, ORM and migrations. Multi-tenant, on axum. Postgres, MySQL, SQLite."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
