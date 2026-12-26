@@ -1443,7 +1443,7 @@ cargo run -- migrate-tenant-storage acme --to database --database-url "$NEW_DB_U
 | `--schema-name <s>` | The new schema's name. Only with `--to schema` |
 | `--allow-extension <name>` | Let the move create this untrusted extension. Repeat it for more |
 | `--drain-secs <n>` | Seconds to wait after switching the tenant off, so servers stop writing. Default: the tenant cache lifetime |
-| `--dry-run` | Check everything and print the plan. Nothing changes |
+| `--dry-run` | Run every check of the move and print the plan. Nothing changes. It connects to both databases and needs `pg_dump` and `psql` |
 
 A tenant with sibling schemas (from [`[tenancy.schema_aliases]`](schema-aliases.md)) cannot move: the command knows only the tenant's own schema or database, so it refuses before it changes anything. The same goes for `--to schema` when the tenant's database has tables in a schema besides `public`: only `public` moves, and the message names the others.
 

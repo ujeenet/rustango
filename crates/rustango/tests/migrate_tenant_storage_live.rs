@@ -52,10 +52,25 @@ fn args(values: &[&str]) -> Vec<String> {
 #[tokio::test]
 async fn migrate_tenant_storage_dry_run_prints_plan() {
     let _g = live_lock().lock().await;
+    if !has_pg_dump() {
+        eprintln!("skipping: pg_dump missing");
+        return;
+    }
     let Some((db, pool)) = fresh_registry("rustango_mts_dry_run").await else {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
+    let admin = std::env::var("DATABASE_URL").unwrap();
+    let target = ScratchDb::create(&admin, "rustango_mts_dry_to").await;
+    // The same database, with a password to look for in the plan.
+    let (scheme, rest) = target.url().split_once("://").unwrap();
+    let (userinfo, at) = rest.rsplit_once('@').unwrap();
+    let target_url = if userinfo.contains(':') {
+        target.url().to_owned()
+    } else {
+        format!("{scheme}://{userinfo}:password@{at}")
+    };
+    sqlx_exec(&pool, "CREATE SCHEMA acme_dryrun").await;
 
     // Seed a schema-mode tenant.
     let mut org = rustango::testkit::org_with(|o| {
@@ -87,13 +102,15 @@ async fn migrate_tenant_storage_dry_run_prints_plan() {
             "--to",
             "database",
             "--database-url",
-            "postgres://example:password@db.example.com/acme_dryrun",
+            &target_url,
             "--dry-run",
         ]),
         &mut buf,
     )
     .await;
     res.unwrap();
+    let org = org_row(&pool, "acme_dryrun").await;
+    assert!(org.active && org.storage_mode == StorageMode::Schema);
 
     let output = String::from_utf8(buf).unwrap();
     assert!(
@@ -105,7 +122,7 @@ async fn migrate_tenant_storage_dry_run_prints_plan() {
         "expected dry-run terminator: {output}"
     );
     assert!(
-        output.contains("***@db.example.com"),
+        output.contains(&format!("***@{at}")),
         "password should be redacted in printed plan: {output}"
     );
 }
@@ -1101,6 +1118,81 @@ async fn migrate_tenant_storage_refuses_a_tenant_with_siblings() {
     assert!(org_row(&pool, "sib_db").await.active, "left inactive");
 }
 
+/// A dry run refuses what the move would refuse before the tenant goes
+/// offline: no client tools, a schema that exists, and a target `public`
+/// that holds data.
+#[tokio::test]
+async fn a_dry_run_refuses_what_the_move_refuses() {
+    let _g = live_lock().lock().await;
+    if pool().await.is_none() || !has_pg_dump() {
+        eprintln!("skipping: DATABASE_URL or pg_dump missing");
+        return;
+    }
+    let (registry, pool) = private_registry("rustango_drychk_reg").await;
+    let admin = std::env::var("DATABASE_URL").unwrap();
+    let src = ScratchDb::create(&admin, "rustango_drychk_src").await;
+    let full = ScratchDb::create(&admin, "rustango_drychk_full").await;
+    let full_pool = PgPool::connect(full.url()).await.unwrap();
+    sqlx_exec(&full_pool, "CREATE TABLE notes (id INT)").await;
+    full_pool.close().await;
+    movable_tenant(&pool, "drychk", src.url()).await;
+    let mut in_schema = rustango::testkit::org_with(|o| {
+        o.slug = "drychk_s".into();
+        o.display_name = "Schema".into();
+        o.storage_mode = StorageMode::Schema;
+        o.schema_name = None;
+    });
+    in_schema.insert(&pool.clone().into()).await.unwrap();
+    sqlx_exec(&pool, "CREATE SCHEMA drychk_s").await;
+    sqlx_exec(&pool, "CREATE SCHEMA drychk_there").await;
+
+    let pools = TenantPools::new(pool.clone());
+    let dry = |a: Vec<String>| {
+        let (pools, url) = (&pools, registry.url());
+        async move {
+            let mut out = Vec::<u8>::new();
+            let argv = [&["migrate-tenant-storage".to_owned()][..], &a].concat();
+            run_with_writer(pools, url, std::path::Path::new("."), argv, &mut out)
+                .await
+                .map_err(|e| e.to_string())
+        }
+    };
+    let into_schema = |schema: &str| {
+        args(&[
+            "drychk",
+            "--to",
+            "schema",
+            "--schema-name",
+            schema,
+            "--dry-run",
+        ])
+    };
+    let into_database = |url: &str| {
+        args(&[
+            "drychk_s",
+            "--to",
+            "database",
+            "--database-url",
+            url,
+            "--dry-run",
+        ])
+    };
+    dry(into_schema("drychk_new")).await.expect("free");
+    let e = dry(into_schema("drychk_there")).await.expect_err("taken");
+    assert!(e.contains(SCHEMA_EXISTS), "{e}");
+    let e = dry(into_database(full.url())).await.expect_err("not empty");
+    assert!(e.contains("must be empty"), "{e}");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::set_var("PATH", "/no/such/dir");
+    let e = dry(into_schema("drychk_new")).await;
+    std::env::set_var("PATH", path);
+    let e = e.expect_err("no pg_dump");
+    assert!(e.contains("pg_dump"), "{e}");
+    assert!(!schema_exists(&pool, "drychk_new").await, "made something");
+    assert!(org_row(&pool, "drychk").await.active);
+    pool.close().await;
+}
+
 /// Runs the real `pg_dump`, then fails when the arguments hold `cut`: all
 /// of the output came, and the exit code says it did not.
 #[cfg(unix)]
@@ -1230,8 +1322,8 @@ async fn a_move_failing_after_the_restore_leaves_no_copy() {
     pool.close().await;
 }
 
-/// A dry run checks the source login without connecting: a source URL
-/// that does not resolve is refused, not reported as fine.
+/// A dry run checks the source login: a source URL that does not resolve
+/// is refused, not reported as fine.
 #[tokio::test]
 async fn migrate_tenant_storage_dry_run_checks_the_source_login() {
     let _g = live_lock().lock().await;
