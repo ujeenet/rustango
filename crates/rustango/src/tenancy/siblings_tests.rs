@@ -445,8 +445,59 @@ async fn prepare_claims_before_it_creates(b: Backend) {
     .await
     .unwrap();
     assert_eq!(claims(&registry).await, want, "a second run claims nothing");
+
+    // The same server under another host name: proven, so the claims move.
+    let (host, rest) = place.as_str().split_once(':').unwrap();
+    let alias = if host == "localhost" {
+        "127.0.0.1"
+    } else {
+        "localhost"
+    };
+    move_claims(&registry, &format!("{alias}:{rest}")).await;
+    let run = || async {
+        prepare(
+            &registry,
+            &org,
+            &tenant,
+            &placement,
+            &taken,
+            Existing::Adopt,
+            None,
+            &mut Prepared::default(),
+        )
+        .await
+    };
+    run().await.expect("another name of the same server");
+    assert_eq!(
+        claims(&registry).await,
+        want,
+        "the claims follow the server"
+    );
+
+    // A place nobody answers at proves nothing: refused, claims kept.
+    let (_, tail) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let gone = format!("{host}:1{tail}");
+    move_claims(&registry, &gone).await;
+    let e = run().await.unwrap_err();
+    assert!(
+        matches!(&e, TenancyError::SchemaAlias(SchemaAliasError::RuleChanged { claimed, .. }) if claimed.contains(&gone)),
+        "{e:?}"
+    );
+    assert!(claims(&registry).await.iter().all(|c| c.2 == gone));
     tenant.close().await;
     reset(vec![own, dw]).await;
+}
+
+/// Put every claim at `place`, as an older name of the server left it.
+#[cfg(any(feature = "mysql", feature = "postgres"))]
+async fn move_claims(registry: &Pool, place: &str) {
+    use crate::sql::UpdaterPool as _;
+    TenantSibling::objects()
+        .update()
+        .set_typed(TenantSibling::place.set(place.to_owned()))
+        .execute(registry)
+        .await
+        .unwrap();
 }
 
 #[cfg(feature = "mysql")]

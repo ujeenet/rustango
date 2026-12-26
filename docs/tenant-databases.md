@@ -732,6 +732,13 @@ the new name. Restore the rule. There is no command to accept new names.
 Adding a map entry for a new logical name is fine: a name with no claim yet is
 new. A purge refuses the same difference. The refusal is `SchemaAliasError::RuleChanged`.
 
+A claim also holds the server's address. The address may change, say from an
+IP to a host name, while the server stays the same. The next run logs in at
+both addresses and updates the claims if it finds one server. If it cannot
+prove that (the old address no longer answers, or another server does), it
+refuses with the same error. Keep the old address working until every tenant
+has run `migrate`.
+
 ## Names from stored data
 
 An app may read a database or schema name from stored data, such as a

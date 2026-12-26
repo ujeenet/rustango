@@ -439,6 +439,65 @@ async fn pg_purge_drops_only_the_tenants_claimed_siblings() {
     assert_eq!(claims(&reg).await, want, "a refused purge claims nothing");
 }
 
+/// The registry under another host name is the same registry: a purge and a
+/// migrate take the claims along, and a create still sees the old ones.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn pg_claims_follow_the_registry_to_a_new_host_name() {
+    use rustango::testkit::matrix::Backend;
+    let Some(admin) =
+        Backend::Postgres.admin_url("pg_claims_follow_the_registry_to_a_new_host_name")
+    else {
+        return;
+    };
+    let _rule = install().await;
+    let (db, reg, pools) = pg_registry(&admin, false).await;
+    for t in ['a', 'b'] {
+        manage(
+            &pools,
+            db.url(),
+            &["create-tenant", &own(t), "--mode", "schema"],
+        )
+        .await
+        .unwrap_or_else(|e| panic!("create {t}: {e}"));
+    }
+    let want = claims(&reg).await;
+    assert_eq!(want.len(), 4, "{want:?}");
+    let rename = "UPDATE rustango_tenant_siblings SET place = 'old.example:5432/registry'";
+    exec(&reg, rename).await;
+
+    purge(&pools, db.url(), &own('a')).await.expect("purge a");
+    assert!(!pg_schema_exists(&reg, &dw('a')).await);
+    manage(&pools, db.url(), &["migrate-tenants"])
+        .await
+        .expect("migrate b");
+    let places: Vec<(String,)> = raw_query_pool(
+        "SELECT DISTINCT place FROM rustango_tenant_siblings",
+        vec![],
+        &reg,
+    )
+    .await
+    .unwrap();
+    assert_eq!(places, vec![(pg_place(db.url()),)], "b's claims moved");
+    assert_eq!(claims(&reg).await.len(), 2);
+
+    // A schema tenant's claim under an old name still keeps its names.
+    let old = "old.example:5432/registry";
+    plant_claim(&reg, "other", old, "own", "other").await;
+    plant_claim(&reg, "other", old, "warehouse", &dw('c')).await;
+    exec(
+        &reg,
+        "UPDATE rustango_tenant_siblings SET logical = NULL WHERE logical = 'own'",
+    )
+    .await;
+    let c = own('c');
+    let err = manage(&pools, db.url(), &["create-tenant", &c, "--mode", "schema"])
+        .await
+        .unwrap_err();
+    collision(&err, &dw('c'), "another tenant");
+    assert!(org(&reg, &c).await.is_none());
+}
+
 /// A view outside the sibling that `DROP SCHEMA … CASCADE` would take
 /// refuses the purge before anything is claimed or dropped.
 #[cfg(feature = "postgres")]
@@ -824,6 +883,43 @@ async fn mysql_purge_drops_only_the_tenants_claimed_siblings() {
     assert!(org(&reg, &own('c')).await.is_some_and(|o| o.active));
     assert_eq!(claims(&reg).await, want, "a refused purge claims nothing");
 
+    my_reset(&root, &all).await;
+}
+
+/// A tenant whose URL names its server another way still purges; one at a
+/// place that cannot be shown to be that server does not.
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn mysql_claims_follow_the_server_to_a_new_host_name() {
+    use rustango::testkit::matrix::Backend;
+    let Some(admin) = Backend::MySql.admin_url("mysql_claims_follow_the_server_to_a_new_host_name")
+    else {
+        return;
+    };
+    let _rule = install().await;
+    let (db, reg, root, pools) = my_registry(&admin).await;
+    let all = [own('a'), dw('a')];
+    my_reset(&root, &all).await;
+    my_tenant(&pools, db.url(), &admin, &root, 'a')
+        .await
+        .expect("create a");
+    let place = my_place(&admin);
+    let (host, port) = place.rsplit_once(':').unwrap();
+    let at = |place: String| format!("UPDATE rustango_tenant_siblings SET place = '{place}'");
+    exec(&reg, &at(format!("{host}:1"))).await;
+    let err = purge(&pools, db.url(), &own('a')).await.unwrap_err();
+    assert!(err.contains("was claimed as"), "{err}");
+    assert!(my_database_exists(&root, &dw('a')).await);
+
+    let alias = if host == "localhost" {
+        "127.0.0.1"
+    } else {
+        "localhost"
+    };
+    exec(&reg, &at(format!("{alias}:{port}"))).await;
+    purge(&pools, db.url(), &own('a')).await.expect("purge a");
+    assert!(!my_database_exists(&root, &dw('a')).await, "a's sibling");
+    assert!(claims(&reg).await.is_empty());
     my_reset(&root, &all).await;
 }
 
