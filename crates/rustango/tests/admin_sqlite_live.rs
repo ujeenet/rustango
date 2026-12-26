@@ -215,11 +215,9 @@ async fn edit_form_prefills_existing_row() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_string(resp).await;
-    // `title` renders as a `<textarea>` (maxlength=200 hits the
-    // textarea threshold), so the pre-fill is in the body text;
-    // `views` renders as `<input value=...>`.
+    // `max_length = 200` fits a one-line input, so the value is an attribute.
     assert!(
-        body.contains(">Original</textarea>"),
+        body.contains(r#"name="title" id="title" value="Original""#),
         "edit form should pre-fill title: {body}"
     );
     assert!(
