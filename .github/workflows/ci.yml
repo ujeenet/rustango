@@ -1,201 +1,70 @@
 name: CI
 
-# Least privilege for every job. CodeQL flags a workflow with no
-# `permissions:` block because the default token can write to the repo —
-# contents, issues, packages — and CI only ever needs to read the code.
-# Declared at the top rather than per job so a job added tomorrow
-# inherits it instead of being the next one flagged.
+# Least privilege: CI only reads the code, and the default token can write.
+# Set at the top, so a new job inherits it.
 permissions:
   contents: read
 
 on:
   push:
-    # `develop` is the default branch and where every PR lands, but it
-    # was absent here — so a merge into it ran nothing, and the branch
-    # everyone builds on had no post-merge gate. Only `main` (release)
-    # was covered. PRs were checked, which hides the gap right up until
-    # a squash-merge combination behaves differently from its PR.
-    #
-    # Release branches are not listed: every release branch has a PR, and
-    # a push run next to the PR run built the same commit twice and halved
-    # the runners each got. Check a release branch with no PR through
-    # `workflow_dispatch`.
+    # Release branches are not listed: each one has a PR, and a push run would
+    # build the same commit twice. Use `workflow_dispatch` for a branch with no PR.
     branches:
       - main
       - develop
-  # Every PR reaches the workflow, whatever its base.
-  #
-  # There used to be a `branches:` filter here restricting this to
-  # PRs into `main` / `develop` / `**release**`. `branches:` filters
-  # on the *base*, so a PR into a feature branch — a stack, a review
-  # split, someone's scratch base — matched nothing and ran **no
-  # jobs at all**: no `fmt`, no `clippy`, no `guards`, and no `deny`
-  # or `trivy` either. The saving was real but small, and it was paid
-  # for by the lower half of every stack merging with zero signal
-  # (#1586).
-  #
-  # The `gate` job below still decides whether the expensive matrix
-  # runs, so an unlabelled PR into a feature branch costs the ungated
-  # jobs and nothing more — which is the cost this filter was trying
-  # to avoid and the signal it was accidentally removing.
-  #
-  # `labeled` is in `types:` so adding the opt-in label to an open PR
-  # starts a run immediately rather than waiting for the next push.
+  # No `branches:` filter: it matches the base, so a PR into a feature branch
+  # (a stack) would run no jobs at all. `gate` decides what is expensive.
+  # `labeled` lets the `ci` label start a run without a new push.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
-  # Lets a run be triggered by hand against any branch, without
-  # inventing a no-op commit or opening a throwaway PR — useful for
-  # re-checking a branch after an advisory lands, since `deny` can go
-  # red with no code change at all. With PR runs narrowed above, this is
-  # also how you check a feature branch before merging it.
+  # Manual run on any branch, e.g. after a new advisory turns `deny` red.
   workflow_dispatch:
-  # Weekly full run on `develop`, the default branch. Dedupe skips most
-  # develop pushes, and those are the only runs that save the build cache;
-  # this run never skips, so the cache stays fresh. After the image mirror.
+  # Weekly full run on `develop`, after the image mirror. Only develop runs save
+  # the build cache, and dedupe skips most pushes; this run never skips.
   schedule:
     - cron: "47 4 * * 1"
 
-# One run per ref at a time; a new push cancels the one it supersedes.
-#
-# This is where the CI time was going. Nothing cancelled anything, so
-# pushing three commits to an open PR left three full 20-job matrices
-# running, two of them against code already replaced. The result of a
-# superseded run is not interesting — it describes a commit nobody will
-# merge.
-#
-# Push runs — `main`, `develop` and the release branches — are excluded
-# from cancellation deliberately: those runs are the record for a commit
-# that is already merged, and cancelling one leaves that commit with no
-# build behind it.
-#
-# (An earlier version of this comment said "and tags". It never applied:
-# `on: push:` names `branches:` with no `tags:` key, so a tag push does
-# not trigger this workflow at all.)
-#
-# `develop` matters more than it looks: the post-merge run is the only
-# one that tests the squash result, so cancelling it on the next merge
-# leaves a commit on the shared branch with no build behind it.
-#
-# Feature branches and pull requests still cancel, which is where the
-# waste actually was.
-# The group is per-COMMIT on a push and per-ref everywhere else.
-#
-# Excluding a branch from cancellation is not enough to guarantee a build
-# per merged commit. With `cancel-in-progress: false` GitHub queues the
-# newcomer instead of cancelling the running job — but it keeps only the
-# most recent *pending* run in a group and cancels any earlier one. So
-# with a per-ref group, merging A, B and C in quick succession runs A,
-# queues B, and then discards B when C arrives. B is a commit on
-# `develop` that never got a build.
-#
-# Keying push runs by SHA gives every commit its own group, so none of
-# them can evict another. Pull requests and manual dispatches stay
-# per-ref, which is where superseding is the point: a new push to a PR
-# should cancel the run describing the code it replaced.
+# A new PR push cancels the run it replaces. A push run is never cancelled:
+# it is the only build of a merged commit, and the only test of a squash result.
+# Push runs are grouped by SHA, not ref: GitHub keeps only one pending run per
+# group, so a per-ref group would drop the middle of three quick merges.
 concurrency:
-  # Three keyings, not two. A `labeled` event gets its **own** group.
-  #
-  # Excluding it from cancellation was not enough on its own: with
-  # `cancel-in-progress: false` the label run landed in the same per-ref
-  # group as the run already going, so GitHub *queued* it behind that
-  # run instead of starting it — and a second label event would evict it
-  # from the pending slot entirely. The comment below used to claim the
-  # opposite ("it starts the matrix without waiting for a push"), which
-  # holds only when nothing is already running on the ref.
-  #
-  # Its own group means adding `ci` starts the matrix immediately and
-  # discards nothing; cancellation inside that group is then correct,
-  # because a second label event really does supersede the first.
+  # A `labeled` event has its own group. In the ref's group it would wait behind
+  # the running build (or cancel it, on any label), not start at once.
   group: >-
     ci-${{ github.workflow }}-${{ github.event_name == 'push'
       && github.sha
       || github.event.action == 'labeled'
       && format('{0}-labeled', github.ref)
       || github.ref }}
-  # Keyed on the same thing the group is, or the pair disagrees.
-  #
-  # This used to test the *ref* while the group keyed on the SHA, which
-  # left one way for a push run to be cancelled after all: two pushes of
-  # the same commit to different refs share a group, and the ref test
-  # would say "cancel" for whichever ref was neither `main` nor
-  # `develop`. `git push origin develop:release/v0.57.7` — a release-flow
-  # push of develop's tip — is exactly that, and it would have cancelled
-  # develop's own post-merge run.
-  #
-  # A push group is per-commit, so there is never a superseded run in it
-  # worth cancelling. Everything else is per-ref, where cancelling is the
-  # point.
-  #
-  # The trigger fires on *every* label event, not just `ci` — sixteen
-  # labels exist on this repo and Dependabot adds `dependencies` on its
-  # own. Labelling a PR with a run in flight used to cancel it and start
-  # over: up to twenty jobs discarded for adding the word "bug". The
-  # separate group above is what stops that, so this can stay keyed on
-  # the one thing it is about — a push run is per-commit and has no
-  # superseded sibling to cancel.
+  # Test the event, as the group does, not the ref: two pushes of one commit to
+  # different refs share a group, and neither may be cancelled.
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:
   CARGO_TERM_COLOR: always
-  # Debug-build futures of the CLI and provisioning paths are large; the
-  # default 2 MiB test-thread stack can overflow (SIGABRT).
+  # Big CLI and provisioning futures can overflow the 2 MiB test-thread stack.
   RUST_MIN_STACK: "16777216"
-  # v0.30.23 — dropped global `RUSTFLAGS: "-D warnings"`. It was
-  # promoting every clippy + test warning (812 in clippy, dead-code
-  # in test fixtures, etc.) to a build error. The matching local
-  # pre-push hook treats warnings as warnings; CI now does the
-  # same. Real type errors / broken tests still fail the build.
-  # DATABASE_URL is deliberately NOT set here. It used to be, and every
-  # job inherited a URL pointing at a Postgres that only four of them
-  # actually run — so `mysql_live`, `sqlite_litmus`, `windows_test` and
-  # the rest all claimed a database they did not have.
-  #
-  # That was harmless while suites skipped on a failed connect. #1440
-  # made them fail loudly instead, which is right, and turned this into
-  # a job that fails on a database it was never supposed to reach. The
-  # variable now lives on the jobs that have the service.
-  #
-  # Strip debuginfo from every build profile in CI. The `postgres_test`
-  # job links the full workspace `--all-features`, which is ~450
-  # statically-linked integration-test binaries; with the default
-  # `debug = true` on both `[profile.dev]` (dependency rlibs) and
-  # `[profile.test]` (the test crates), full DWARF dominates each binary
-  # and the cumulative `target/` blows past the runner's free disk at
-  # link time (`ld: final link failed: No space left on device`) — even
-  # after `jlumbroso/free-disk-space` reclaims ~35 GB. CI never debugs
-  # interactively, so dropping debuginfo is free here: panic messages +
-  # the failing test's name still surface; only backtrace line numbers
-  # go. Set on both profiles because `cargo test` builds the dependency
-  # graph with `dev` and the test targets with `test`.
+  # No global `RUSTFLAGS: -D warnings`: warnings do not fail every job.
+  # No global DATABASE_URL: only jobs that run a server set it, because a suite
+  # with an unreachable database fails.
+  # No debuginfo, in both `dev` and `test`: hundreds of test binaries with DWARF
+  # fill the runner's disk at link time.
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
-  # rust-cache sets this too; stated here so jobs without it agree.
+  # rust-cache sets this too; this covers the jobs without it.
   CARGO_INCREMENTAL: "0"
 
-# Build cache (Swatinem/rust-cache) is saved only on `develop` pushes. The
-# default branch's caches are readable from every PR and release branch, and
-# saving per PR ref overflowed the 10 GB limit and evicted the useful ones.
+# The build cache is saved only on `develop`: every PR and release branch can
+# read it, and saving per PR overflows the 10 GB limit.
 # Jobs that build the same feature set share one `shared-key`.
 
 jobs:
-  # Has this exact code tree already passed CI?
-  #
-  # A release ran the full matrix three more times on identical code: the
-  # squash push to `develop`, the develop→main PR and the push to `main`.
-  # `record_green` (last job) uploads `ci-green-<tree>` when every job
-  # passed; finding one here skips the whole run. The tree, not the SHA,
-  # is the key: a squash or merge commit is new, its tree is not. On a PR
-  # it is the merge commit's tree, i.e. the code actually tested.
-  #
-  # A second key, `code`, is the same tree without its text files. If only
-  # that one is green, nothing but text changed since a green run: the matrix
-  # is skipped and `docs_only` runs the tests that read the text.
-  #
-  # Every other job reaches this through `needs:`, directly or via `gate`.
-  # A failed lookup runs the matrix; it never skips it.
-  # Only artifacts from runs of this repo count, so a fork PR cannot vouch
-  # for a tree. `workflow_dispatch` (manual re-check) and `schedule` (cache
-  # refresh) never skip.
+  # Skips the run if this code already passed: `record_green` uploads
+  # `ci-green-<tree>`. The tree is the key, so squash and merge commits match.
+  # The `code` key leaves out text files; if only it matches, run `docs_only`.
+  # Every job needs this one. A failed lookup runs the matrix, and artifacts from
+  # forks do not count. `workflow_dispatch` and `schedule` never skip.
   # `every_ci_job_is_deduped` checks the wiring.
   already_green:
     runs-on: ubuntu-latest
@@ -217,8 +86,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NEVER_SKIP: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
-          # Only `ci` on a PR into a feature branch starts a run; every other
-          # labelled PR already has one from its push.
+          # Only `ci` on a PR into a feature branch starts a run; any other labelled PR
+          # already has one from its push.
           IDLE_LABEL: >-
             ${{ github.event.action == 'labeled'
             && (github.event.label.name != 'ci'
@@ -265,10 +134,9 @@ jobs:
           echo "::notice::Skipped: $why."
           echo "Skipped: $why." >> "$GITHUB_STEP_SUMMARY"
 
-  # Only text changed since a green run: run the tests that read the text,
-  # then record the tree as green. Not in `record_green`, because a full run
-  # skips this job. `the_docs_only_job_runs_every_test_that_reads_text` keeps
-  # the list complete.
+  # Only text changed: run the tests that read it, then record the tree as green.
+  # Not left to `record_green`, which never runs when jobs are skipped.
+  # `the_docs_only_job_runs_every_test_that_reads_text` keeps the list complete.
   docs_only:
     needs: already_green
     if: needs.already_green.outputs.docs_only == 'true'
@@ -315,38 +183,12 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-  # Does the *expensive* half run for this event?
-  #
-  # Every job that needs a server, a container, or a full workspace build
-  # is `needs: gate`, so this is the single place the answer lives.
-  # Copies of the same `if:` would drift, which is the failure this repo
-  # keeps paying for elsewhere.
-  #
-  # What is NOT gated: `fmt`, `clippy`, `guards`, `doc`, `deny`,
-  # `deny-examples`, `lockfiles`, `trivy` and `tests_compile`. Those run on
-  # every pull request, always. Gating them was a mistake — it meant a
-  # feature PR into `develop` merged with no signal whatsoever, including
-  # no dependency-advisory or container scan, when the intent was only to
-  # defer the live matrix.
-  #
-  # The test for whether a job belongs here is not "is it fast" but "does
-  # its absence let a defect reach `develop` unseen". Eight of the nine are
-  # minutes, and together a fraction of one live job. `tests_compile` is
-  # the exception and is deliberately ungated anyway: it costs a cold
-  # `--all-features` build, and gating it would restore exactly the hole it
-  # exists to close (#1572). `every_test_suite_compiles_in_ci` fails if
-  # anyone adds `needs:`, `if:` or `continue-on-error:` to it beyond the
-  # `already_green` dedupe.
-  #
-  # It runs on every push and dispatch, and on every PR into `main`,
-  # `develop` or a release branch that is ready for review. A draft PR runs
-  # the quick checks only; GitHub cannot merge a draft, and marking it ready
-  # starts the full run. A draft, or a PR into a feature branch (a stack),
-  # gets the full run early with the `ci` label.
-  #
-  # PRs into `develop` used to need the label too, so an ordinary PR merged
-  # with no live suite run — the main reason the v1 audit found so much
-  # (#1678).
+  # Decides if the expensive jobs run; they all `need` this one.
+  # Runs on every push and dispatch, on ready PRs into `main`, `develop` or a
+  # release branch, and on any PR with the `ci` label (drafts, stacked PRs).
+  # Ungated, so no defect reaches `develop` unseen: `fmt`, `clippy`, `guards`,
+  # `doc`, `deny`, `deny-examples`, `lockfiles`, `trivy`, `tests_compile` and
+  # `tests_compile_narrow`. `every_test_suite_compiles_in_ci` enforces it.
   gate:
     runs-on: ubuntu-latest
     needs: already_green
@@ -363,12 +205,7 @@ jobs:
         run: |
           echo "event=${{ github.event_name }} base=${{ github.base_ref }}"
 
-  # Ungated, along with `clippy`, `deny`, `deny-examples`, `lockfiles`
-  # and `trivy`. These are minutes, not the matrix, and two of them are
-  # security checks — gating them meant an ordinary PR into `develop`
-  # merged with no signal at all, not merely without the live suites.
-  # The `ci` label buys the expensive jobs; it should not be what buys
-  # `cargo fmt --check`.
+  # Ungated: cheap, and every PR needs them, above all the security checks.
   fmt:
     needs: already_green
     if: needs.already_green.outputs.skip != 'true'
@@ -393,11 +230,9 @@ jobs:
         with:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      # Real mistakes in shipped code fail the job: these three groups are
-      # errors, the rest (`pedantic`, style) stay warnings. `disallowed_methods`
-      # is the list in `clippy.toml`, e.g. a blocking password hash on an async
-      # worker. Tests may do that, so `--lib --bins`. All features, for the
-      # modules behind one (`sso`, `mcp`, …); and `tenancy` alone.
+      # These three lint groups fail the job; the rest only warn. `disallowed_methods`
+      # is the list in `clippy.toml`. `--lib --bins` because tests may use those.
+      # All features, and `tenancy` alone.
       - run: >
           cargo clippy -p rustango -p rustango-macros -p cargo-rustango
           --all-features --lib --bins --no-deps --
@@ -405,27 +240,12 @@ jobs:
       - run: >
           cargo clippy -p rustango --features tenancy --lib --bins --no-deps --
           -D clippy::correctness -D clippy::suspicious -D clippy::disallowed_methods
-      # Tests and examples: on an unlabelled PR only this compiles them all.
+      # Tests and examples too: on an unlabelled PR only this lints them all.
       - run: cargo clippy -p rustango --features tenancy --all-targets --no-deps
 
-  # Ungated, deliberately: these are the structural guards, and gating
-  # them put them out of reach of the pull requests that need them most.
-  #
-  # Every other test in this repo runs in exactly one place —
-  # `postgres_test`'s `cargo test --workspace --all-features` — and that
-  # job is `needs: gate`. So on an unlabelled PR into `develop`, a change
-  # that adds a `*_tri.rs` or `*_mysql_live.rs` without the matching
-  # `ci.yml` line passed everything it ran and merged; the guard written
-  # to catch exactly that first fired post-merge, on develop's push run.
-  # That is #1437's failure mode relocated from the suite to the guard.
-  #
-  # These fifteen need no database and no service container — they read the
-  # source tree and the workflow file — so they cost seconds and can run
-  # on every PR. `--features tenancy` matches `clippy` above so the two
-  # jobs share a build.
-  #
-  # A guard that needs a live database does NOT belong here; it belongs
-  # in `postgres_test` with the rest.
+  # Ungated structural guards. `postgres_test` is gated, so without this job a
+  # guard would first fail after the merge. Only tests that need no database
+  # belong here. `--features tenancy` shares the build with `clippy`.
   guards:
     needs: already_green
     if: needs.already_green.outputs.skip != 'true'
@@ -441,24 +261,10 @@ jobs:
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
-      # No DATABASE_URL / MYSQL_TEST_URL is set here on purpose: under
-      # the #1440 policy an unset var is a skip, and these guards must
-      # not depend on one. If a guard added here starts needing a
-      # database it will fail closed rather than skip silently.
-      # The crate's own unit tests, ungated.
-      #
-      # `--test <name>` builds only that integration target, so every
-      # `#[cfg(test)] mod tests` in `src/` was invisible to this job —
-      # and to every other ungated one: `tests_compile` is `--no-run`,
-      # and `postgres_test` / `feature_combos` / `windows_test` all
-      # `needs: gate`. An unlabelled PR therefore ran **no** lib test
-      # at all. 17 of the 18 assertions added by the 0.57.9 review
-      # round live in `src/`, so almost none of that work was checked
-      # by the green tick on its own PR (#1604 review, tests-002).
-      #
-      # `tenancy,sso` rather than `tenancy` alone: `member_auth` is
-      # gated on `sso`, so its sanitizer tests compile to nothing
-      # without it. No database — these are unit tests.
+      # No database URL is set: nothing here may depend on one.
+      # The lib tests run here because `--test <name>` does not build `src/` tests,
+      # and the jobs that run all of them are gated.
+      # `sso` too, or the `member_auth` sanitizer tests compile to nothing.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,sso --lib
       - run: |
           cargo nextest run --profile ci -p rustango --features tenancy \
@@ -513,121 +319,47 @@ jobs:
             --test framework_tables_are_never_hand_built \
             --test logging_fields_agree \
             --test sql_writer_golden
-      # The #1464 datetime suites, which the list above cannot run.
-      #
-      # That list uses `--features tenancy`, i.e. **default features**
-      # plus tenancy — and `default = ["postgres", "batteries"]` has no
-      # `sqlite`. These three files are `#![cfg(feature = "sqlite")]`,
-      # so there they compile to `ok. 0 passed` while proving nothing.
-      # The only job that executed them was `postgres_test`, which is
-      # `needs: gate`, so the behavioural proof of #1464 never ran on an
-      # unlabelled PR — the #1572 failure mode, in the PR that fixed
-      # #1464 (#1616 review, tests-001).
-      #
-      # They need no database: in-memory and temp-file SQLite only.
+      # SQLite datetime suites. The list above has no `sqlite` feature, so there they
+      # would pass with 0 tests. They need no database server.
       - run: |
           cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy \
             --test auto_now_add_sqlite_format \
             --test sqlite_datetime_normalise \
             --test tenant_datetime_sweep_sqlite_file_live \
             --test cursor_pagination_on_a_timestamp
-      # Lib tests on feature sets WITHOUT tenancy, which nothing here
-      # compiled. `src/` is mostly ungated, so an ungated reference to a
-      # `#[cfg]`-gated module is a hard error on these sets and a silent
-      # pass on every job that runs — `tests_compile` covers
-      # --all-features and sqlite,tenancy, and `feature_combos` is
-      # `needs: gate`.
-      #
-      # That is not hypothetical: #1643 added a unit test naming
-      # `crate::tenancy::` from ungated `migrate` and it went green here
-      # (#1643 review, tests-001/007).
-      #
-      # Run them rather than `--no-run`: `the_guards_job_is_actually_ungated`
-      # rejects `--no-run` in this job, and it is right to — compiling a
-      # guard without executing it is the failure mode this whole job
-      # exists to prevent. Executing also costs almost nothing here,
-      # since these are lib unit tests with no database.
+      # Lib tests without tenancy: an ungated use of a gated module breaks only here.
+      # Run them, never `--no-run`: `the_guards_job_is_actually_ungated` rejects it.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite --lib
       # The seam `rustango-dynmodels` stands on: its list of names is pinned.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,_dynmodels --lib -E 'test(/^__dynmodels::/)'
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features postgres --lib
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features mysql --lib
-      # The workspace runs turn `openapi` on, which only compares its own
-      # snapshots; this run compares the ones without it.
+      # The workspace runs turn `openapi` on, which only compares its own snapshots;
+      # this run compares the ones without it.
       - run: cargo nextest run --profile ci -p rustango-macros
       - name: Failed tests as annotations
         if: failure()
         run: python3 .github/scripts/junit-annotate.py
 
-  # Ungated, and the reason is #1572: a test file that does not build was
-  # merging green.
-  #
-  # `default = ["postgres", "batteries"]`, and `batteries` pulls in neither
-  # `sqlite` nor `mysql`. `clippy` is the only other ungated job that
-  # compiles `tests/**`, and it runs `--features tenancy` on top of those
-  # defaults — so every suite gated on a feature outside that set compiles
-  # to an **empty crate** there. Evaluated against the feature set `clippy`
-  # resolves, that is **roughly half** of `crates/rustango/tests/` —
-  # 287 of 562 when this was measured, a figure that moves with every
-  # suite added, which is why it is stated here once and nowhere else.
-  # including every guard the 0.57.7 security pass added.
-  #
-  # The axes are `sqlite`, `mysql`, `mcp` (16 suites), `cache-redis`,
-  # `cache-page`, `passkey`, `email-smtp` and `admin-sso`. `testkit` is
-  # **not** one of them despite being outside `batteries`: the self
-  # dev-dependency in crates/rustango/Cargo.toml turns it on for any
-  # `cargo test` build.
-  #
-  # Those 275 executed only in `postgres_test` / `sqlite_live` /
-  # `mysql_live`, every one `needs: gate`. So on an unlabelled PR into
-  # `develop` they were neither run nor compiled, and a change that broke
-  # one of their signatures merged with a green tick. That is #1437's
-  # failure mode one layer down: not a suite that skips silently, but a
-  # suite that is not built where anyone would notice.
-  #
-  # Building, not running: the archive is built here and executed by the
-  # gated `postgres_test` partitions, so the full surface compiles on every
-  # PR and is built once per run rather than twice.
-  #
-  # `tests_compile_narrow` is not redundant. Six suites are gated on a
-  # **negated** feature, so `--all-features` compiles them out by
-  # construction — five on `not(feature = "postgres")`, which its first
-  # command covers, and `oauth2_router_standalone` on
-  # `not(feature = "admin")`, which a later command covers.
-  #
-  # An earlier version of this comment said that last one was "still built
-  # only in the gated `feature_combos`". That was false: `feature_combos`
-  # runs `cargo check --lib` and `cargo test --lib`, and **neither builds
-  # `tests/**`** — nor does any of its 13 rows enable `oauth2`. The file
-  # was compiled by nothing at all.
-  #
-  # Cost: `--all-features` shares no build cache with `clippy` or `guards`
-  # (both `--features tenancy`), so this is roughly one extra cold build per
-  # PR, and it is the one ungated job that is not minutes. Nothing local
-  # currently covers it either — `.githooks/pre-push` runs `cargo check`
-  # (lib and bins; `--tests` is opt-in) and `cargo test --lib`, so the hook
-  # would not have caught #1572 any more than `clippy` did.
-  #
-  # `timeout-minutes` because this job is reachable from a fork pull
-  # request and builds three `build.rs` scripts that nothing ungated built
-  # before — `libsqlite3-sys` with `bundled` compiles the SQLite C
-  # amalgamation. The default is six hours.
+  # Ungated: builds every test with `--all-features`, so a broken test file cannot
+  # merge green. With default features many suites compile to empty crates.
+  # The archive built here is what `postgres_test` and others run.
+  # Negated feature gates are covered by `tests_compile_narrow`.
+  # `timeout-minutes`: fork PRs can reach this job, and the default is six hours.
   tests_compile:
     needs: already_green
     if: needs.already_green.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # Strip symbols: ~690 test binaries each link rustango statically, and
-    # the archive every partition downloads is mostly their symbol tables.
-    # `postgres_doctest` sets the same, so the shared cache key matches.
+    # Strip symbols: each test binary links rustango statically, and symbols are
+    # most of the archive. `postgres_doctest` sets the same to match the cache.
     env:
       CARGO_PROFILE_DEV_STRIP: symbols
       CARGO_PROFILE_TEST_STRIP: symbols
-      # lld links the ~690 test binaries faster than GNU ld.
+      # lld links the many test binaries faster than GNU ld.
       RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
-      # The archive sits next to target/, so make room first. SHA-pinned for
-      # the reason given on `e2e`'s copy of this step.
+      # The archive sits next to target/, so make room first. SHA-pinned, see `e2e`.
       - name: Free disk space
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
@@ -660,9 +392,8 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-  # The narrower feature sets `tests_compile` cannot reach, split out so
-  # the archive above reaches `postgres_test` without waiting for them.
-  # Ungated for the same reason as `tests_compile`.
+  # Feature sets `--all-features` cannot reach (negated gates). Separate so the
+  # archive is not delayed. Ungated, like `tests_compile`.
   tests_compile_narrow:
     needs: already_green
     if: needs.already_green.outputs.skip != 'true'
@@ -685,16 +416,12 @@ jobs:
       - run: cargo check -p rustango --no-default-features --features sqlite,tenancy --tests --examples
       # The integration tests' gates must hold on the guards job's lib row too.
       - run: cargo check -p rustango --no-default-features --features sqlite,tenancy,sso --tests
-      # PG suites gated on `postgres` alone that import more (#1835), and two backends
-      # at once: tenancy extractors name their backend (`tenant_two_backends_compile`).
+      # PG suites gated on `postgres` alone that import more, and two backends at
+      # once: tenancy extractors name their backend (`tenant_two_backends_compile`).
       - run: cargo check -p rustango --no-default-features --features postgres,sqlite,tenancy --tests --examples
-      # `oauth2_router_standalone`, gated on `not(feature = "admin")`. The
-      # only shape that compiles it, so it runs here too.
-      #
-      # `--test` on purpose, unlike the two commands above: the whole test
-      # surface under this narrow feature set is not a gate this job owns.
-      # Under-gated suites (e.g. `forms_prepare_save_sqlite_live`, now
-      # `sqlite` + `forms`) were fixed in #1594 and #2313.
+      # `oauth2_router_standalone` is gated on `not(feature = "admin")`; only this
+      # shape compiles it. `--test`, because this job does not own the other suites
+      # under this narrow feature set.
       - run: cargo test -p rustango --no-default-features --features oauth2,manage,sqlite --test oauth2_router_standalone
       # The small HTTP features without `admin`; the file is gated on `not(admin)`.
       - run: cargo test -p rustango --no-default-features --features sqlite,static-files,security-headers,test-client --test http_without_admin
@@ -702,22 +429,15 @@ jobs:
       - run: cargo test -p rustango --no-default-features --features sqlite,admin,sessions --test viewset_session_throttle
       # The `not(feature = "tenancy")` half; `guards` runs the tenancy half.
       - run: cargo test -p rustango --no-default-features --features sqlite --test system_migration_scopes
-      # `sso` without `admin-sso`: literals gated on the wrong one broke here (#1737).
+      # `sso` without `admin-sso`: catches literals gated on the wrong one.
       - run: cargo test -p rustango --features tenancy,sso --no-run --test non_superuser_admin_visibility_live --test permissions_upsert_live --test admin_user_roles_panel_live
 
-  # Primary PG test job — runs the full workspace with `--all-features`
-  # against a real PostgreSQL service. Covers every PG-typed live test
-  # (`*_live.rs`, `admin_live.rs`, `audit_live.rs`, `branding_live.rs`,
-  # `jobs_pg_live.rs`, etc.) plus every unit test. Renamed from `test`
-  # so each dialect has an explicitly-named job: `postgres_test`,
-  # `mysql_live`, `sqlite_live`.
-  #
-  # Runs the archive `tests_compile` built, split between runners. The suites
-  # drop and truncate shared tables, so two tests must never share a server:
-  # `db-slots.sh` starts one per nextest slot, `db-slot-runner.sh` points
-  # each test at its own. A free slot takes the next waiting test.
+  # Runs the `--all-features` archive from `tests_compile` against PostgreSQL,
+  # split between runners. Suites drop and truncate shared tables, so two tests
+  # must never share a server: `db-slots.sh` starts one per nextest slot and
+  # `db-slot-runner.sh` points each test at its own.
   postgres_test:
-    # Service images come from the GHCR mirror (#1688).
+    # Service images come from the GHCR mirror.
     permissions:
       contents: read
       packages: read
@@ -739,8 +459,7 @@ jobs:
       # whose suites run in `postgis_live`.
       RUSTANGO_TEST_MISSING_PG_EXTENSIONS: postgis
     steps:
-      # The archive and its extracted binaries together outgrow the default
-      # free disk. Same SHA pin as `e2e`.
+      # The archive and its binaries outgrow the default free disk. SHA pin, see `e2e`.
       - name: Free disk space
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
@@ -760,8 +479,8 @@ jobs:
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
-      # The archive is ~8 GB and a download sometimes fails after its own
-      # retries; one more try is cheaper than a rerun of the job.
+      # The archive is large and a download sometimes fails; one more try is cheaper
+      # than rerunning the job.
       - id: archive
         uses: actions/download-artifact@v8
         continue-on-error: true
@@ -785,8 +504,8 @@ jobs:
         if: failure()
         run: python3 .github/scripts/junit-annotate.py
 
-  # Doctests, which nextest cannot run, plus the two `Decimal` runs that
-  # need a build without `sqlite`. Same database as `postgres_test`.
+  # Doctests, which nextest cannot run, the renamed-dependency smokes and the
+  # `Decimal` runs that need a build without `sqlite`.
   postgres_doctest:
     permissions:
       contents: read
@@ -837,10 +556,7 @@ jobs:
       - run: cargo nextest run --profile live -p rustango --no-default-features --features postgres,testkit --test orm_core_counts_tri --test macro_decimal_time_binary decimal
       - run: cargo nextest run --profile live -p rustango --no-default-features --features postgres,testkit --test values_tri decimal
 
-  # Ungated too. At ~62s it is two billed minutes, and the reasoning that
-  # ungated `fmt` and `clippy` applies unchanged: a broken intra-doc link
-  # merged into `develop` unnoticed is exactly the signal the gate was
-  # never meant to remove.
+  # Ungated: cheap, and a broken intra-doc link must not reach `develop`.
   doc:
     needs: already_green
     if: needs.already_green.outputs.skip != 'true'
@@ -870,13 +586,8 @@ jobs:
           # examples share `deny.toml` but pull fewer crates.
           command-arguments: "-D unmatched-skip"
 
-  # The job above runs at the repo root, so it only ever sees the
-  # workspace lockfile — `examples/` sits outside `members = ["crates/*"]`
-  # and was invisible to it. That is how the quinn-proto advisory in #1236
-  # reached us via a Dependabot alert instead of a failing build (#1237).
-  #
-  # Every check, as at the root: `deny.toml` ignores the licenses of
-  # unpublished crates and allows their path deps.
+  # `examples/` is outside the workspace, so the root `deny` never sees its
+  # lockfiles. All checks run: `deny.toml` covers unpublished crates.
   deny-examples:
     needs: already_green
     if: needs.already_green.outputs.skip != 'true'
@@ -904,13 +615,8 @@ jobs:
         with:
           manifest-path: ${{ matrix.manifest }}
 
-  # A committed lockfile buys reproducibility only if something actually
-  # resolves against it. Nothing passed `--locked`, so every example
-  # lock had drifted stale (#1422) — every local build rewrote them,
-  # leaving a tracked file dirty in a shared worktree with no author, and
-  # quietly disproving the guarantee `.gitignore` claims for them.
-  #
-  # `cargo metadata` only resolves, so this is seconds and no compile.
+  # Each committed lockfile must still resolve with `--locked`, or it drifts and
+  # local builds rewrite it. `cargo metadata` does not compile.
   lockfiles:
     needs: already_green
     if: needs.already_green.outputs.skip != 'true'
@@ -939,22 +645,11 @@ jobs:
       - name: Committed lockfile is the one that resolves
         run: cargo metadata --locked --format-version 1 --manifest-path ${{ matrix.manifest }} > /dev/null
 
-  # The soak-test applications. `platform_commerce` (single-tenant) and
-  # `platform_commerce_saas` (multi-tenant) are severed workspaces with
-  # a one-of-three backend selector, and they are the only examples that
-  # exercise background jobs.
-  #
-  # This job exists because **nothing else in CI compiles any example.**
-  # `bin/examples.sh` is referenced by no workflow, `deny-examples` only
-  # scans advisories and `lockfiles` only resolves — so an example can
-  # stop building and every check stays green. That is how all eight
-  # example lockfiles came to be stale (#1422), a bill this repo has
-  # just finished paying.
-  #
-  # `cargo check`, not `build`: the point is API drift, and check is
-  # ~6 minutes across the matrix where build is far longer.
-  # `--all-targets` is load-bearing — it pulls in `tests/`, which is
-  # where drift actually shows up first.
+  # The soak-test apps `platform_commerce` (single-tenant) and
+  # `platform_commerce_saas` (multi-tenant): separate workspaces, one backend per
+  # build, the only examples with background jobs. `deny-examples` and `lockfiles`
+  # do not compile them, so this job catches API drift.
+  # `--all-targets` pulls in `tests/`, where drift shows first.
   platform_examples:
     permissions:
       contents: read
@@ -968,8 +663,7 @@ jobs:
     # No job-level database URL: only the saas API-auth test reads one,
     # and its per-backend steps below set it.
     env:
-      # One shared target dir across both examples, for the reason
-      # bin/examples.sh documents: each example's own target/ is ~1.3 GB.
+      # One shared target dir: each example's own `target/` is about 1.3 GB.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target-examples
       CARGO_INCREMENTAL: "0"
       # The examples are templates users copy: they must build warning-free.
@@ -1008,19 +702,11 @@ jobs:
         run: cargo test --locked
       - name: Unit tests (no database needed)
         working-directory: crates/rustango/examples/platform_commerce
-        # `--lib --bins`, not `--bins`. Every test in these examples lives
-        # under `src/commerce/`, which is reachable only from `src/lib.rs`
-        # — neither binary declares `mod commerce` and neither contains a
-        # `#[test]`. With `--bins` alone these six steps compiled two
-        # empty test binaries and reported `0 passed`, three times over.
-        #
-        # The tests *were* in the bin target before the examples grew a
-        # library (the worker binary needs one to reach the same job
-        # types the server dispatches), and this command was not re-run
-        # after that move.
+        # `--lib --bins`: the tests live under `src/commerce/`, which only `lib.rs`
+        # declares, so `--bins` alone runs zero tests.
         run: cargo test --locked --no-default-features --features ${{ matrix.backend }} --lib --bins
-      # The saas API-auth test needs its leg's database: started by an
-      # explicit per-backend step, its URL set only on that leg's test step.
+      # The saas API-auth test needs its backend's database: each has its own start
+      # step, and the URL is set only on that backend's test step.
       - name: Start PostgreSQL
         if: matrix.backend == 'postgres'
         run: |
@@ -1065,15 +751,9 @@ jobs:
         working-directory: crates/rustango/examples/platform_commerce_saas
         run: cargo test --locked --no-default-features --features sqlite --lib --bins
 
-  # Trivy security scan — the non-bypassable "detect vulnerabilities
-  # before releases" gate. Complements `deny` (RustSec advisories) with
-  # a broader vuln DB (GHSA), plus committed-secret and IaC/misconfig
-  # scanning. The git hooks run the same checks opt-in locally
-  # (PRECOMMIT_TRIVY / PREPUSH_TRIVY). Vulns, secrets and Dockerfile
-  # misconfig block on HIGH/CRITICAL (fixable only), and so do the base
-  # images the example apps ship on. Unfixed vulns are report-only: they
-  # go to code scanning as SARIF, so a finding stays on record without
-  # blocking a release.
+  # Trivy: vulnerabilities (a wider database than `deny`), secrets and misconfig.
+  # HIGH/CRITICAL findings with a fix block, also in the example apps' base
+  # images. Unfixed ones only go to code scanning, so they do not block a release.
   trivy:
     needs: already_green
     if: needs.already_green.outputs.skip != 'true'
@@ -1142,21 +822,9 @@ jobs:
           sarif_file: trivy.sarif
           category: trivy
 
-  # v0.40 tri-dialect litmus — proves a non-PG build of rustango with
-  # tenancy still compiles. Catches regressions where PG-only types,
-  # bind syntax, or feature wiring leak into the bi/tri-dialect paths.
-  # Runs `cargo check`, `cargo clippy`, and the SQLite pragma
-  # regression test (foreign_keys ON, WAL on file-backed, busy_timeout
-  # set, FK violation rejected — see tests/sqlite_pragmas_live.rs).
-  # #1207 — generate each project template and compile it. `templates.rs`
-  # claimed CI already did this; nothing did. The crate's unit tests are
-  # `.contains()` assertions on template *strings*, and no test ever wrote a
-  # project to disk — which is how `--template api` came to generate a project
-  # that failed with 75 compiler errors without anything going red.
-  #
-  # `--ignored` because each case compiles rustango, so `cargo test` stays fast
-  # for everyone else. The tests pass `--rustango-path`, so they validate this
-  # commit rather than the last published release.
+  # Generate each project template and compile it; unit tests only match strings.
+  # The generate tests are `--ignored` because each compiles rustango. They use
+  # `--rustango-path`, so they test this commit, not the last release.
   scaffolded_projects:
     needs: gate
     runs-on: ubuntu-latest
@@ -1172,35 +840,18 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
       - run: cargo test -p cargo-rustango --test generated_project_compiles -- --ignored --test-threads=1
-      # #1217 — a generated project pins the *published* rustango, so a template
-      # may only name features that release actually has. Offline and fast: it
-      # compares the emitted feature list against `crates/rustango/Cargo.toml`.
-      # The compile test above cannot catch this — it builds with
-      # `--rustango-path`, where any new feature exists by definition.
+      # A generated project uses the published rustango, so templates may only name
+      # features it has. The compile test cannot catch that.
       - run: cargo test -p cargo-rustango --test templates_name_real_features
-      # #1345 — `cargo rustango new` with no arguments opens a wizard on a
-      # terminal. Off one, it must fail with a message rather than block on a
-      # prompt nobody can answer; this job is exactly that caller.
+      # Without a terminal, `new` with no arguments must fail, not wait at a prompt.
       - run: cargo test -p cargo-rustango --test wizard_cli
-      # Both of this suite's tests are `#[ignore]`d, and the only
-      # `--ignored` above is scoped to `generated_project_compiles` — so
-      # it ran nowhere, while its own header said "CI runs it with the
-      # rest: `cargo test -p cargo-rustango -- --ignored`" (#1592). It
-      # compiles rustango, hence `--test-threads=1` alongside the other
-      # compiling suite.
+      # `#[ignore]`d, and the `--ignored` above covers only one other suite.
+      # It compiles rustango, hence `--test-threads=1`.
       - run: cargo test -p cargo-rustango --test worker_reaches_the_apps_jobs -- --ignored --test-threads=1
 
-  # #1208 — the feature table is a public promise, so check the promise.
-  # `sqlite_litmus` below is a single combination, and it happens to be one
-  # that *masks* gate gaps: `tenancy` pulls in rand / tower / hmac /
-  # async-trait, so modules that use those without gating on them still
-  # compiled. Meanwhile `postgres,manage` (what `cargo rustango new
-  # --template api` generates) failed with 75 errors, and `sqlite,admin`
-  # with 26 — undetected, because nothing built them.
-  #
-  # Warnings are errors here, unlike the rest of CI: these combinations are
-  # exactly where cfg'd-out code leaves unused imports and unconstructed
-  # variants behind, and a warning is the only signal that a gate is wrong.
+  # Each feature combination must build alone: large ones such as `tenancy` pull in
+  # deps that hide missing gates. Warnings are errors here, because an unused
+  # import is often the only sign of a wrong gate.
   feature_combos:
     needs: gate
     runs-on: ubuntu-latest
@@ -1209,8 +860,8 @@ jobs:
       RUSTFLAGS: "-D warnings"
     strategy:
       fail-fast: false
-      # GitHub gives this repo 20 runners. Without a limit these fill them all,
-      # and the long database jobs wait for one when their archive is ready.
+      # The repo has 20 runners; without a limit these rows fill them all and the long
+      # database jobs wait.
       max-parallel: 10
       matrix:
         features:
@@ -1223,20 +874,14 @@ jobs:
           - sqlite,manage,admin
           - postgres,manage,admin
           - sqlite,template_views
-          - sqlite,tenancy               # the pre-existing litmus
+          - sqlite,tenancy               # tenancy on SQLite
           - sqlite,admin-sso             # SSO deploy check without tenancy
           - sqlite,sso                   # the SSO core alone: no admin, no tenancy
-          # The media axis had no entry at all, so a change to the media
-          # feature graph was compiled only by `--all-features`, where
-          # every optional feature is on and nothing can be observed to
-          # be missing. `media` alone gives you `MediaManager`; the REST
-          # router is behind `admin`, so both combinations are worth
-          # compiling — a file gated on one while using the other is a
-          # compile error no other job can reach.
+          # `media` alone gives `MediaManager` and `admin` adds the REST router, so both
+          # are built: a wrong gate between them shows nowhere else.
           - sqlite,media
           - sqlite,media,admin
-          # No row had it, so `signing` gated on it without its crypto
-          # deps went unseen (#1678).
+          # `signing` can gate on this without its crypto deps.
           - sqlite,storage-s3
           # Shares `storage::transport` with S3; each must build alone.
           - sqlite,storage-azure
@@ -1244,7 +889,7 @@ jobs:
           - sqlite,azure-identity
           # `StorageRegistry::from_settings` with no remote driver.
           - sqlite,config,storage
-          # Both enable `crypto` and did not compile alone.
+          # Both enable `crypto`; each must compile alone.
           - sqlite,csrf
           # Middleware features build on axum alone, without `admin`.
           - sqlite,cache
@@ -1258,30 +903,30 @@ jobs:
           - sqlite,uploads
           - sqlite,websocket
           - sqlite,totp
-          # `_signing` without axum broke `messages` (#1797, #1719).
+          # `_signing` without axum, for `messages`.
           - sqlite,webhook-delivery
           - sqlite,oauth2
-          # Each missed a dep or a module it names (#1739).
+          # Each must pull in its own deps and modules.
           - sqlite,passwords
           - sqlite,signals
           - sqlite,config
           - sqlite,manage,config
-          # `config` without `manage` left the settings setters dead (#1948).
+          # `config` without `manage`: the settings setters must not be dead code.
           - mysql,tenancy,config,email
-          # `_tower` without `_axum` broke `i18n::middleware` (#2329).
+          # `_tower` without `_axum`, for `i18n::middleware`.
           - sqlite,_tower
-          # `--features tenancy[,sso]` on the defaults: tests left dead code here.
+          # `tenancy[,sso]` on the defaults: tests must leave no dead code.
           - postgres,batteries,tenancy
           - postgres,batteries,tenancy,sso
           # Media suites on one backend, without storage-s3.
           - mysql,testkit,tenancy,media
           - postgres,testkit,tenancy,media
-          # Single-variant `Pool`: test let-else on it warned here.
+          # Single-variant `Pool`: a let-else on it must not warn.
           - sqlite,admin,tenancy
           # The database job queue: with the admin alone, and per tenant.
           - sqlite,jobs-postgres,admin
           - sqlite,tenancy,jobs-postgres
-          # Slim `default` (0.90): admin on its own, and the full set.
+          # Slim `default`: admin on its own, and the full set.
           - postgres,admin
           - postgres,batteries
           # Spelled out: `default` itself (rows pass --no-default-features).
@@ -1291,8 +936,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.94
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # One cache per backend: the rows of a backend share most of their
-          # dependency build, and one per row would not fit the 10 GB limit.
+          # One cache per backend: its rows share most dependencies, and one cache per row
+          # would not fit the 10 GB limit.
           shared-key: feature-combos-${{ startsWith(matrix.features, 'mysql') && 'mysql' || startsWith(matrix.features, 'postgres') && 'postgres' || 'sqlite' }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
@@ -1300,21 +945,18 @@ jobs:
         with:
           tool: nextest
       - run: cargo check -p rustango --no-default-features --features ${{ matrix.features }}
-      # Also run the unit tests: `cargo check` misses `#[cfg(test)]` code, and
-      # that is exactly where a gate mismatch hides — a test module can outlive
-      # the gated item it exercises without the library ever noticing.
+      # Also run the unit tests: `cargo check` misses `#[cfg(test)]` code, where gate
+      # mismatches hide.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features ${{ matrix.features }} --lib
-      # Check `tests/**` on every row: a test gated on a feature the row lacks
-      # leaves dead code or a wrong `#![cfg]` that no other job sees (#2328).
-      # Nothing runs here, so nothing is linked.
+      # Check `tests/**` on every row: a test gated on a feature the row lacks leaves
+      # dead code or a wrong `#![cfg]`. Nothing is linked.
       - run: cargo check -p rustango --no-default-features --features ${{ matrix.features }} --tests
       - name: Failed tests as annotations
         if: failure()
         run: python3 .github/scripts/junit-annotate.py
 
-  # Zero warnings for every feature: each feature alone on each backend, then
-  # the all-features and default sets with every target. Rows in
-  # `feature_combos` cover only the combinations someone thought of.
+  # Zero warnings for each feature alone on each backend, then the all-features and
+  # default sets with every target. `feature_combos` covers only chosen mixes.
   no_warnings:
     needs: gate
     runs-on: ubuntu-latest
@@ -1389,21 +1031,8 @@ jobs:
           tool: cargo-hack
       - run: ${{ matrix.run }}
 
-  # #1285 — the first Windows coverage this repo has had. Every other job
-  # is ubuntu, so a Windows-only bug was structurally uncatchable: #1271
-  # (migration duplication on SQLite/Windows) was reported by a user
-  # because nothing here could have found it.
-  #
-  # Cross-compiling does not substitute. It would have compiled #1271
-  # perfectly — that class of bug is runtime behaviour, so it takes a real
-  # Windows runner. (Nor can a container stand in: Windows containers need
-  # a Windows kernel, so there is no local equivalent on macOS or Linux.)
-  #
-  # SQLite only, and deliberately. GitHub's `services:` containers are
-  # Linux-only, so a Windows job cannot stand up Postgres or MySQL. That
-  # is no loss here: SQLite is the surface the reported bugs live on.
-  #
-  # It blocks: it has run green, and a gate that cannot fail caught nothing.
+  # The only Windows job: Windows-only bugs are runtime behaviour, so they need a
+  # real runner. SQLite only, because `services:` containers are Linux-only.
   windows_test:
     needs: gate
     runs-on: windows-latest
@@ -1419,13 +1048,13 @@ jobs:
           tool: nextest
       - run: cargo build -p rustango --no-default-features --features sqlite,tenancy
       - run: cargo nextest run --profile ci -p rustango --lib --no-default-features --features sqlite,tenancy
-      # Compile every test target before running any, so a Windows-only
-      # build break is reported as itself rather than as a missing test.
+      # Compile every test target first, so a Windows build break is reported as
+      # itself and not as a missing test.
       - run: cargo test -p rustango --no-default-features --features sqlite,tenancy --no-run
-      # The migration suites are the ones that could have caught #1271.
+      # The migration suites, where Windows-only bugs have shown up.
       - run: cargo nextest run --profile live -p rustango --no-default-features --features sqlite,tenancy --test sqlite_pragmas_live --test macro_fk_no_postgres
-      # A new project's first commands, as a user runs them on Windows: the
-      # main-stack crash showed only here. Each verb runs on its own process.
+      # A new project's first commands, as a Windows user runs them: a main-stack
+      # crash shows only here. Each verb runs in its own process.
       - name: A scaffolded project builds and runs its first commands
         shell: bash
         env:
@@ -1459,8 +1088,8 @@ jobs:
             cargo run -- add-db-server files --sqlite-dir "$(cygpath -m "$PWD/var/tenants")"
             cargo run -- create-tenant acme --mode database --server files --host-pattern acme.localhost
           )
-      # The same projects driven from Windows PowerShell 5.1, with the docs'
-      # PowerShell snippets: its `>` writes UTF-16, and paths use backslashes.
+      # The same projects from Windows PowerShell 5.1, with the docs' snippets: its
+      # `>` writes UTF-16, and paths use backslashes.
       - name: The scaffolded projects work from Windows PowerShell
         shell: powershell
         env:
@@ -1507,14 +1136,9 @@ jobs:
           tool: nextest
       - run: cargo check -p rustango --no-default-features --features sqlite,tenancy
       - run: cargo clippy -p rustango --no-default-features --features sqlite,tenancy --lib --no-deps
-      # Every test target under this feature set is compiled by the ungated
-      # `tests_compile_narrow` (#1363), so it is not rebuilt here.
-      # The getting-started example is what the guide's snippets are copied
-      # from, and it silently stopped building on SQLite: its manifest let
-      # rustango keep its default `postgres` while the example selected
-      # `sqlite`, so the derive and the trait bounds disagreed (#1272,
-      # #1293). `doc_examples` only ever ran it on Postgres. Compile-only,
-      # so no database is needed.
+      # `tests_compile_narrow` already compiles every test under this feature set.
+      # The getting-started example feeds the guide's snippets and must build on
+      # SQLite; `doc_examples` runs it on Postgres only. No database needed.
       - name: Getting-started example builds without Postgres
         working-directory: crates/rustango/examples/getting_started_blog
         run: |
@@ -1528,7 +1152,7 @@ jobs:
       # cookbook, generated by the `docs_compile` guard, must compile without Postgres.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test docs_compile --test docs_compile_orm --test docs_compile_cookbook
       - run: cargo nextest run --profile ci -p rustango-dynmodels --features sqlite,tenancy,jobs,admin-staff,schedules
-      # Gated `not(postgres)`: only the narrow build compiled it; nothing ran it.
+      # Gated `not(postgres)`: only a build without Postgres can run it.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test auth_decorators_non_pg_build
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_fk_no_postgres
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_choices
@@ -1548,7 +1172,7 @@ jobs:
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,serializer --test serializer_cross_validate
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test queryset_none
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test sqlmigrate
-      # #1273 — derive(ViewSet) must compile with no postgres feature.
+      # `derive(ViewSet)` must compile with no postgres feature.
       - run: cargo test -p rustango --no-default-features --features sqlite,admin --test viewset_derive_pool_tridialect_compile --no-run
       - run: cargo test -p rustango --no-default-features --features mysql,admin --test viewset_derive_pool_tridialect_compile --no-run
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test queryset_set_ops
@@ -1560,7 +1184,7 @@ jobs:
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test m2m_through_model
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,passwords,auth_flows --test password_reset_confirm
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,cache,config --test file_cache_backend
-      # No `tenancy`: the default page cache layer still caches (#1674).
+      # No `tenancy`: the default page cache layer still caches.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,cache-page --test cache_page
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test factories
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,config,email --test file_email_backend
@@ -1570,17 +1194,14 @@ jobs:
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,notifications,http-client --test slack_notification
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,http-client --test reqwest_tls
 
-  # Per-dialect SQLite live suite: every `*_sqlite_live` and `*_tri`
-  # target, by glob, on every feature but the PG/MySQL backends. That is
-  # what `postgres_test --all-features` cannot run: the `not(postgres)`
-  # code paths. `every_live_suite_runs_in_ci` holds the globs and the
-  # feature set to the tree; the other `--test`s fit neither glob.
+  # Every `*_sqlite_live` and `*_tri` target, on every feature except the PG and
+  # MySQL backends: the `not(postgres)` paths that `--all-features` cannot run.
+  # `every_live_suite_runs_in_ci` checks the globs and the feature set.
   sqlite_live:
     needs: gate
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # About 313 all-feature test binaries, each linking rustango: strip
-    # symbols and free disk, as `tests_compile` does.
+    # Hundreds of test binaries: strip symbols and free disk, as `tests_compile`.
     env:
       CARGO_PROFILE_DEV_STRIP: symbols
       CARGO_PROFILE_TEST_STRIP: symbols
@@ -1607,8 +1228,7 @@ jobs:
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
-      # `--profile ci`, parallel: every suite here uses `:memory:` or its own
-      # temp dir, and nextest gives each test its own process.
+      # Parallel is safe: each suite uses `:memory:` or its own temp dir.
       - run: |
           cargo nextest run --profile ci -p rustango \
             --no-default-features \
@@ -1633,16 +1253,10 @@ jobs:
         if: failure()
         run: python3 .github/scripts/junit-annotate.py
 
-  # Redis live suite. `cache-redis` is off by default, so until #1280
-  # there was no Redis service here at all and nothing exercised
-  # `RedisCache` — which is how `incr` shipped using `EXPIRE … NX`, a
-  # Redis 7.0+ form. On 6.x every call errored, and both callers fail
-  # open, so rate limiting and account lockout silently did nothing.
-  #
-  # The matrix is the point: run the SAME suite against 6 and 7. A
-  # 7-only job passes on the broken code and proves nothing.
+  # Runs the same suite on Redis 6 and 7: commands that need 7.0 fail on 6, and
+  # rate limiting and lockout fail open, so a 7-only run proves nothing.
   redis_live:
-    # Service images come from the GHCR mirror (#1688).
+    # Service images come from the GHCR mirror.
     permissions:
       contents: read
       packages: read
@@ -1686,26 +1300,18 @@ jobs:
       - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test cache_redis_timeout_live
       - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test cache_redis_coordination_live
 
-  # The S3 live suites gate on `RUSTANGO_S3_TEST_*`, which appeared
-  # nowhere in `.github/` and were `#[ignore]`d nowhere either — so they
-  # ran inside `cargo test --workspace --all-features` and were counted
-  # green on every build without touching an S3 server (#1437).
-  # `s3_live_presign` went from "3 passed in 0.00s" to 3.03s once a real
-  # endpoint existed, which is the whole bug in one line.
-  #
-  # MinIO is started as a step rather than a `services:` container: the
-  # image needs `server /data` as its command, which `services:` cannot
-  # supply.
+  # Real S3 server for the live suites that read `RUSTANGO_S3_TEST_*`.
+  # MinIO is a step, not a `services:` container: it needs `server /data` as its
+  # command, which `services:` cannot pass.
   s3_live:
-    # Service images come from the GHCR mirror (#1688).
+    # Service images come from the GHCR mirror.
     permissions:
       contents: read
       packages: read
     needs: gate
     runs-on: ubuntu-latest
     services:
-      # The media suites store rows in `rustango_media` alongside the
-      # bucket, so they need both halves.
+      # The media suites store rows in `rustango_media` as well as the bucket.
       postgres:
         image: ghcr.io/ujeenet/ci-postgres:16-alpine
         credentials:
@@ -1723,8 +1329,7 @@ jobs:
           --health-timeout 2s
           --health-retries 20
     env:
-      # The media suites need both halves; this job runs the Postgres
-      # service above, so it is one of the places the URL is true.
+      # This job runs the Postgres service above, so the URL is valid here.
       DATABASE_URL: postgres://rustango:rustango@localhost:5432/rustango_test
       RUSTANGO_S3_TEST_ENDPOINT: http://127.0.0.1:9100
       RUSTANGO_S3_TEST_BUCKET: rustango-test
@@ -1742,21 +1347,10 @@ jobs:
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
-      # MinIO withdrew its public images — `quay.io/minio/minio`, the `mc`
-      # client and the `dl.min.io` binary are all gone, so this job started
-      # every run with `unauthorized` and tested nothing (#1651). Bitnami's
-      # archive still serves the same server; the tag is pinned because an
-      # unpinned image is what let this break without a commit.
-      #
-      # `MINIO_DEFAULT_BUCKETS` replaces the `mc` step, which has no
-      # surviving image to pull.
-      #
-      # The wait loop now fails instead of falling through: it used to
-      # `break` on success and carry on regardless, so an unhealthy server
-      # surfaced later as an unexplained test failure.
-      #
-      # Pulled from the GHCR mirror (#1688), falling back to Bitnami with
-      # retries if the mirror copy is missing.
+      # MinIO withdrew its public images, so this is Bitnami's archive build, pinned.
+      # `MINIO_DEFAULT_BUCKETS` replaces `mc`, which has no image either.
+      # The GHCR mirror is tried first, then Bitnami with retries. The wait loop must
+      # fail, so an unhealthy server is not reported as a test failure.
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -1799,9 +1393,7 @@ jobs:
           export RUSTANGO_S3_TEST_SESSION_TOKEN=$(echo "$X" | sed -n 's:.*<SessionToken>\(.*\)</SessionToken>.*:\1:p')
           test -n "$RUSTANGO_S3_TEST_SESSION_TOKEN"
           cargo nextest run --profile live -p rustango --features postgres,storage-s3 --test s3_live_presign
-      # These 22 were the ones that exposed #1450 the first time they ran
-      # against a real database. `--test-threads=1`: the setup helper
-      # truncates the shared media tables, so they must not overlap.
+      # `--test-threads=1`: the setup helper truncates the shared media tables.
       - run: >-
           cargo nextest run --profile live -p rustango --features postgres,media,storage-s3,testkit
           --test media_live
@@ -1809,15 +1401,10 @@ jobs:
           cargo nextest run --profile live -p rustango --features postgres,media,storage-s3,testkit
           --test media_collections_tags_live
 
-  # v0.41 MySQL parity — the marketing claim is tri-dialect end-to-end
-  # since v0.38, but every MySQL `_live.rs` test was skipped silently
-  # in CI because `MYSQL_TEST_URL` was never set. This job runs the
-  # MySQL live suite against a real MySQL 8.0 service. Catches the
-  # class of bug we just hit: MySQL-clause-order syntax errors in
-  # query strings that PG/SQLite accept (e.g. `LIMIT` vs `FOR UPDATE
-  # SKIP LOCKED` order in v0.38's jobs pickup).
+  # Live suites on MySQL 8 and MariaDB, for SQL that only PG and SQLite accept
+  # (e.g. the order of `LIMIT` and `FOR UPDATE SKIP LOCKED`).
   mysql_live:
-    # Service images come from the GHCR mirror (#1688).
+    # Service images come from the GHCR mirror.
     permissions:
       contents: read
       packages: read
@@ -1830,9 +1417,9 @@ jobs:
         partition: [1, 2]
         # MariaDB speaks the same protocol, but not the same SQL.
         db: [mysql, mariadb]
-        # Migrations engine v2 supports MySQL 8 only: on MariaDB its lib tests
-        # and the replica harness are skipped, all but the one that checks it
-        # refuses the server and the engine v1 FK repair test that lives there.
+        # Migrations engine v2 supports MySQL 8 only: on MariaDB its lib tests and the
+        # replica harness are skipped, except the check that it refuses the server and
+        # the engine v1 FK repair test.
         include:
           - db: mariadb
             v2_skip: " - (binary(=rustango) & test(/^(migrate::v2|tenancy::migrate_v2)::/) & not test(/a_mariadb_server_is_refused|v1_repairs_old_framework_fks/)) - binary(=migrate_v2_k8s_tri)"
@@ -1862,8 +1449,8 @@ jobs:
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
-      # The archive is ~8 GB and a download sometimes fails after its own
-      # retries; one more try is cheaper than a rerun of the job.
+      # The archive is large and a download sometimes fails; one more try is cheaper
+      # than rerunning the job.
       - id: archive
         uses: actions/download-artifact@v8
         continue-on-error: true
@@ -1875,9 +1462,9 @@ jobs:
         with:
           name: nextest-archive
           path: ${{ runner.temp }}
-      # Every suite with a MySQL arm, from the `--all-features` archive
-      # `tests_compile` built; `every_live_suite_runs_in_ci` checks the list.
-      # Each test at the same time has its own server, see `postgres_test`.
+      # Every suite with a MySQL arm, from the `tests_compile` archive;
+      # `every_live_suite_runs_in_ci` checks the list. One server per slot, as in
+      # `postgres_test`.
       - run: >-
           cargo nextest run --profile live --test-threads 3
           --archive-file ${{ runner.temp }}/nextest-archive.tar.zst
@@ -2118,8 +1705,8 @@ jobs:
           binary(=orm_json_dates) |
           binary(=orm_writes) |
           binary(=orm_delta))${{ matrix.v2_skip }}'
-      # These create databases and users, so they run as root. The archive
-      # is already extracted by the step above.
+      # These create databases and users, so they run as root. The archive is already
+      # extracted by the step above.
       - run: >-
           MYSQL_TEST_URL=mysql://root:rustango@127.0.0.1:3306/rustango_test
           cargo nextest run --profile live --test-threads 3
@@ -2149,10 +1736,8 @@ jobs:
           binary(=schema_alias_purge_tri) |
           binary(=schema_alias_tri) |
           binary(=i18n_admin_editor_tri)'
-      # Builds the archive cannot stand in for, once per run. `--features
-      # mysql` alone is the common config (#1277 needs both it and
-      # `--all-features`), and the `decimal` modules compile only without
-      # `sqlite`, which `--all-features` turns on.
+      # Builds the archive cannot replace, once per run: `--features mysql` alone is
+      # the common setup, and the `decimal` modules compile only without `sqlite`.
       # Own target dir, so the cache never picks up the extracted archive.
       - if: matrix.partition == 1
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -2172,9 +1757,9 @@ jobs:
         if: failure()
         run: python3 .github/scripts/junit-annotate.py
 
-  # The other server jobs give every slot its own server. This one runs
-  # suites on `Backend::pool` in parallel against one server, so the per-slot
-  # databases and their concurrent first create are exercised.
+  # Other server jobs give each slot its own server. This one runs `Backend::pool`
+  # suites in parallel on one server, to test the per-slot databases and their
+  # concurrent first create.
   live_parallel:
     # Service images come from the GHCR mirror, see `postgres_test`.
     permissions:
@@ -2237,8 +1822,8 @@ jobs:
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
-      # The archive is ~8 GB and a download sometimes fails after its own
-      # retries; one more try is cheaper than a rerun of the job.
+      # The archive is large and a download sometimes fails; one more try is cheaper
+      # than rerunning the job.
       - id: archive
         uses: actions/download-artifact@v8
         continue-on-error: true
@@ -2270,14 +1855,10 @@ jobs:
         if: failure()
         run: python3 .github/scripts/junit-annotate.py
 
-  # PostGIS geometry live suite (#443). The regular `postgres_test` runs
-  # against `pgvector/pgvector:pg16`, which has no PostGIS, so the
-  # geometry round-trip test there skips (the job declares postgis missing).
-  # This job runs `postgis/postgis:16-3.4` so the
-  # `Point` column EWKB encode/decode is exercised end-to-end against a
-  # real PostGIS (a GHCR mirror copy, see `postgres_test`).
+  # The `postgres_test` image has no PostGIS, so the `Point` EWKB round trip runs
+  # here against a real one (GHCR mirror).
   postgis_live:
-    # Service images come from the GHCR mirror (#1688).
+    # Service images come from the GHCR mirror.
     permissions:
       contents: read
       packages: read
@@ -2316,18 +1897,10 @@ jobs:
       - run: cargo nextest run --profile live -p rustango --features postgres,tenancy --test gis_geometry_postgis_live
       - run: cargo nextest run --profile live -p rustango --features postgres,tenancy --test gis_spatial_queries_postgis_live
 
-  # End-to-end playwright suite for the multi-app rustango showcase.
-  # The showcase is a severed workspace under examples/showcase/ that
-  # exercises every framework surface (admin, viewsets, forms, auth,
-  # i18n, …) as phases land. Phase 1 (current) just smoke-tests the
-  # info endpoint to validate the boot + migrate + runserver chain
-  # works against each backend.
-  #
-  # Matrix runs each backend once. The showcase Cargo.toml has a
-  # one-of-three backend feature selector; the matrix flips it per
-  # row so the binary's `runserver` picks the right Pool constructor.
+  # Browser tests of the showcase app (`examples/showcase/`, its own workspace),
+  # once per backend: one matrix row selects one backend feature.
   e2e:
-    # Service images come from the GHCR mirror (#1688).
+    # Service images come from the GHCR mirror.
     permissions:
       contents: read
       packages: read
@@ -2380,14 +1953,9 @@ jobs:
           --health-timeout 5s
           --health-retries 30
     steps:
-      # SHA-pinned, not `@main` (#1540). This step runs before
-      # checkout and can write anywhere in the workspace, including
-      # the `rust-cache` this job later populates for other jobs, so
-      # a mutable ref here is the widest supply-chain surface in the
-      # file. `ceedf095` is the v2.0.0 release; every other
-      # third-party action is at least tag-pinned.
-      # `swap-storage` off: runners have no swap file, so the step frees
-      # nothing and its byte count goes negative ("unexpected argument '-8'").
+      # SHA-pinned: this step runs before checkout and can write anywhere, including
+      # the cache other jobs read, so a moving ref is a large supply-chain risk.
+      # `swap-storage` off: runners have no swap file, and the step errors on it.
       - name: Free disk space
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
@@ -2444,9 +2012,8 @@ jobs:
           name: playwright-report-${{ matrix.backend }}
           path: examples/showcase/e2e/playwright-report
 
-  # The telemetry crate against the real tools: the demo with a collector,
-  # Jaeger and Prometheus, two copies of the site and a worker, and a known
-  # number of visits. Release branches run it on Kubernetes too.
+  # The telemetry demo against a real collector, Jaeger and Prometheus: two site
+  # copies, a worker, a known number of visits. Release branches also use Kubernetes.
   telemetry_compat:
     # Images come from the GHCR mirror, see `postgres_test`.
     permissions:
@@ -2463,8 +2030,8 @@ jobs:
       RELEASE: ${{ startsWith(github.head_ref || github.ref_name, 'release/') || startsWith(github.base_ref, 'release/') }}
     steps:
       - uses: actions/checkout@v7
-      # The spans hang on what sqlx, the queue, the HTTP client and the request
-      # layers do, so a change there counts as well. Any other PR skips.
+      # Spans depend on what sqlx, the queue, the HTTP client and the request layers
+      # do, so changes there count too. Any other PR skips.
       - name: Does this change touch telemetry?
         id: touched
         env:
@@ -2562,10 +2129,9 @@ jobs:
           kubectl -n telemetry-demo get pods || true
           kubectl -n telemetry-demo logs -l app=web --tail 100 || true
 
-  # Playwright journey through the operator console's tenant-database
-  # pages: save a server, create, hand over, rotate, refuse, purge. The
-  # app is generated by the scaffolder in the job, so it cannot drift.
-  # PG uses the superuser and MySQL root as the saved server's admin.
+  # Browser test of the operator console's tenant-database pages. The app is
+  # scaffolded in the job, so it cannot drift. The saved server's admin is the PG
+  # superuser or MySQL root.
   tenant_e2e:
     permissions:
       contents: read
@@ -2668,17 +2234,12 @@ jobs:
             examples/tenant_console_e2e/playwright-report
             examples/tenant_console_e2e/test-results
 
-  # Runnable documentation examples — keep docs/getting-started.md and
-  # docs/orm.md in sync with the framework. Each example is a severed
-  # workspace under crates/rustango/examples/ whose integration tests run
-  # against a real Postgres. A failure here means a code block in the
-  # guides no longer matches the API (exactly the `fetch_pool` → `fetch`
-  # class of drift these examples were added to catch).
-  #
-  # getting_started_blog runs `dbmigrate apply` (engine v2) first to create its schema;
-  # orm_cookbook recreates its tables inside the test itself.
+  # The example apps behind the docs, each its own workspace, tested against a
+  # real Postgres: a failure means a guide no longer matches the API.
+  # getting_started_blog needs `dbmigrate apply` first; orm_cookbook makes its
+  # own tables.
   doc_examples:
-    # Service images come from the GHCR mirror (#1688).
+    # Service images come from the GHCR mirror.
     permissions:
       contents: read
       packages: read
@@ -2688,10 +2249,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # `other_backends`: also built on SQLite and MySQL, so a PG-only
-          # call fails here. `admin_demo` is PG-only and `mcp_demo` SQLite-only
-          # by design. Not yet: `cookbook_blog`'s rustango dep forces
-          # `postgres`.
+          # `other_backends`: also built on SQLite and MySQL, so a PG-only call fails here.
+          # `admin_demo` is PG-only and `mcp_demo` SQLite-only by design. Not yet:
+          # `cookbook_blog`, whose rustango dependency forces `postgres`.
           - example: getting_started_blog
             migrate: true
             migrate_cmd: dbmigrate apply
@@ -2699,40 +2259,26 @@ jobs:
           - example: orm_cookbook
             migrate: false
             other_backends: true
-          # The 16-chapter COOKBOOK.md example. Chapters manage their own
-          # DB setup (reset/migrate per test), so migrate: false like
-          # orm_cookbook. Gated here so it can't silently bit-rot (#1124).
-          # `--test-threads=1`: the chapters create/reset tables in the
-          # shared `public` schema, so they must run serially (as every
-          # chapter's doc comment already documents) — parallel DDL races
-          # on `pg_class`/`pg_type`.
+          # The COOKBOOK.md chapters manage their own database. `--test-threads=1`: they
+          # create and reset tables in the shared `public` schema, and parallel DDL races.
           - example: cookbook_blog
             migrate: false
             test_args: "-- --test-threads=1"
           - example: admin_demo
             migrate: true
             chain_check: true
-          # Authentication deep-dive docs (docs/auth-*.md). Its committed
-          # migrations create `auth_users`; migrate them so they stay valid.
+          # The docs/auth-*.md example. Migrate its committed migrations so they stay valid.
           - example: auth_demo
             migrate: true
             other_backends: true
-          # These two were compiled by **nothing** until #1592 — they
-          # appeared in `ci.yml` only as `deny-examples` and `lockfiles`
-          # matrix rows, which read a manifest and never build the crate.
-          # Both still compiled when that was found, so nothing had
-          # rotted; nothing would have said if it had.
-          #
-          # `migrate: false` for both: `mcp_demo` is SQLite and needs no
-          # service, and `tenant_user_extension`'s one test is pure
-          # schema math (its own header says "No DB needed"). It had
-          # never run anywhere despite passing in under a second.
+          # No other job builds these two. `migrate: false`: `mcp_demo` is SQLite and the
+          # `tenant_user_extension` test needs no database.
           - example: mcp_demo
             migrate: false
           - example: tenant_user_extension
             migrate: false
             other_backends: true
-          # Their committed system chains went stale unseen (#2054).
+          # These commit their system chains; check that they are current.
           - example: platform_commerce
             migrate: true
             chain_check: true
@@ -2782,9 +2328,7 @@ jobs:
           cargo run --locked -- makemigrations
           git status --porcelain -- system migrations
           test -z "$(git status --porcelain -- system migrations)"
-      # `--locked` is the point of committing these lockfiles: a bad
-      # upstream release is then handled when we choose to bump, not at
-      # the moment it lands (#1422).
+      # `--locked`: a bad upstream release arrives when we choose to bump, not before.
       - name: Test
         working-directory: crates/rustango/examples/${{ matrix.example }}
         run: cargo test --locked ${{ matrix.test_args }}
@@ -2795,12 +2339,9 @@ jobs:
           cargo check --locked --no-default-features --features sqlite --all-targets
           cargo check --locked --no-default-features --features mysql --all-targets
 
-  # Records that this tree passed, for `already_green` to find next time.
-  #
-  # No `if:`: the default needs every job to have succeeded, and a job the
-  # `gate` or the dedupe skipped is not a success, so a partial run (an
-  # unlabelled PR into a feature branch) records nothing. `needs:` must
-  # list every job; `every_ci_job_is_deduped` fails otherwise.
+  # Records that this tree passed, for `already_green`. No `if:`: a skipped or
+  # failed job blocks it, so a partial run records nothing. `needs:` must list every
+  # job; `every_ci_job_is_deduped` checks that.
   record_green:
     runs-on: ubuntu-latest
     needs:
