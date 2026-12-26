@@ -1,8 +1,8 @@
 //! First-run welcome page: the project's first model, and the table, admin
 //! page and API it already is.
 //!
-//! A new project's `views::index` returns it; [`welcome_router`] serves it at
-//! `/` for a project without one. Replace it with your own page.
+//! A new project's `views::index` returns it; [`welcome_router`](crate::server::welcome::welcome_router)
+//! serves it at `/` for a project without one. Replace it with your own page.
 //!
 //! ```ignore
 //! use rustango::server::welcome::Welcome;
