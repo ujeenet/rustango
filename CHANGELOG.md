@@ -26,6 +26,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `cargo rustango new`: `.env.example` sets `RUSTANGO_ENV=dev`, and the SQLite README starts without Docker.
 - Notes for 0.80.0 and older are in `history/`.
 
+### Fixed
+
+- Audit: on PostgreSQL, an upsert of a runtime table row that another writer just added is logged as `update`, with its old values.
+
 ## [0.99.1] — 2026-12-25
 
 ### Fixed
