@@ -53,6 +53,7 @@ fn published_pages(root: &Path) -> HashSet<String> {
 const ENGLISH_ONLY: &[&str] = &[
     "ai-agents.md",
     "architecture.md",
+    "coming-from-django.md",
     "data-warehouse.md",
     "telemetry.md",
 ];

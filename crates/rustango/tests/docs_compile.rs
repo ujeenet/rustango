@@ -1,9 +1,9 @@
 //! The `rust` fences of `docs/orm.md`, `docs/runtime-models.md`,
-//! `docs/data-warehouse.md` and the cookbook compile.
+//! `docs/data-warehouse.md`, `docs/coming-from-django.md` and the cookbook compile.
 //!
 //! Each fence not in [`KNOWN_FAILING`] is generated into
 //! `tests/docs_compile/<page>_blocks.rs`, which the `docs_compile_orm`,
-//! `docs_compile_cookbook` targets, and `docs_compile_runtime_models` and
+//! `docs_compile_cookbook` and `docs_compile_django` targets, and `docs_compile_runtime_models` and
 //! `docs_compile_data_warehouse` of the `rustango-dynmodels` crate compile on SQLite. This test fails when a page
 //! and its generated file differ. Regenerate with
 //! `DOCS_COMPILE_BLESS=1 cargo test -p rustango --test docs_compile`.
@@ -107,6 +107,12 @@ const PAGES: &[Page] = &[
         name: "data-warehouse.md",
         source: "../../docs/data-warehouse.md",
         generated: "../rustango-dynmodels/tests/docs_compile/data_warehouse_blocks.rs",
+        uncompiled_max: 0,
+    },
+    Page {
+        name: "coming-from-django.md",
+        source: "../../docs/coming-from-django.md",
+        generated: "tests/docs_compile/django_blocks.rs",
         uncompiled_max: 0,
     },
     Page {

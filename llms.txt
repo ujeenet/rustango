@@ -65,6 +65,7 @@ Good to know before you write code:
 - [Glossary](https://github.com/ujeenet/rustango/blob/main/docs/glossary.md): every term in plain words
 - [Why Rustango](https://github.com/ujeenet/rustango/blob/main/docs/why-rustango.md): an honest comparison
 - [Coming from Laravel](https://github.com/ujeenet/rustango/blob/main/docs/coming-from-laravel.md): the same ideas under other names
+- [Coming from Django](https://github.com/ujeenet/rustango/blob/main/docs/coming-from-django.md): each Django idea next to the Rustango one, and what is missing
 - [Videos](https://github.com/ujeenet/rustango/blob/main/docs/videos.md): walkthroughs to watch
 
 ## Data
