@@ -1,0 +1,7 @@
+contact_links:
+  - name: Question
+    url: https://github.com/ujeenet/rustango/discussions
+    about: Ask how to do something
+  - name: Security problem
+    url: https://github.com/ujeenet/rustango/security/advisories/new
+    about: Report it in private

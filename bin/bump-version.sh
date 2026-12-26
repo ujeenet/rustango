@@ -77,7 +77,7 @@ echo
 FILES=()
 while IFS= read -r line; do [ -n "$line" ] && FILES+=("$line"); done < <(
   git grep -lE "(^|[^0-9.])(${OLD//./\\.}|${OLD_SERIES//./\\.})([^0-9.]|\$)" -- . \
-    ':(exclude)CHANGELOG.md' ':(exclude)*Cargo.lock' || true
+    ':(exclude)CHANGELOG.md' ':(exclude)history/*' ':(exclude)*Cargo.lock' || true
 )
 
 # The claim rewriter; the shapes are listed where it runs, below. With
@@ -190,7 +190,7 @@ fi
 # printed the list and then exited 1 on it, which was wrong but at least loud.
 # Dropping straight through to "clean" would have been the worse failure.
 LEFT=$(git grep -nE "(^|[^0-9.])${OLD//./\\.}([^0-9.]|$)" -- . \
-  ':(exclude)CHANGELOG.md' ':(exclude)*Cargo.lock' 2>/dev/null || true)
+  ':(exclude)CHANGELOG.md' ':(exclude)history/*' ':(exclude)*Cargo.lock' 2>/dev/null || true)
 
 # Lockfiles FIRST, before the list is shown and before anything can stop.
 #
@@ -260,7 +260,7 @@ CLAIM="(^[[:space:]]*${V}|rustango.*${V})${O}|${V}${O}.*rustango|"
 CLAIM+='("version"[[:space:]]*:[[:space:]]*"|version:[[:space:]]+|--version[[:space:]]+"?|^rustango[[:space:]]+|^(cargo-)?rustango[a-z-]*[[:space:]]*=[[:space:]]*")'
 CLAIM+="${O}"
 stale=$(git grep -nE "$CLAIM" -- . \
-  ':(exclude)CHANGELOG.md' ':(exclude)*Cargo.lock' | grep -vE "$EXAMPLES" || true)
+  ':(exclude)CHANGELOG.md' ':(exclude)history/*' ':(exclude)*Cargo.lock' | grep -vE "$EXAMPLES" || true)
 
 # The series sites, checked the way `docs_versions` checks them: the
 # docs/index.toml `version`, and on every tracked .md (bar CHANGELOG.md) and
@@ -268,7 +268,7 @@ stale=$(git grep -nE "$CLAIM" -- . \
 # Against NEW_SERIES, so it holds on a patch bump too (#1605, #1750).
 PIN_FILES=()
 while IFS= read -r line; do [ -n "$line" ] && PIN_FILES+=("$line"); done < <(
-  git ls-files '*.md' ':(exclude)CHANGELOG.md'; echo crates/rustango/src/lib.rs
+  git ls-files '*.md' ':(exclude)CHANGELOG.md' ':(exclude)history/*'; echo crates/rustango/src/lib.rs
 )
 # shellcheck disable=SC2016
 stale_series=$(perl -ne '

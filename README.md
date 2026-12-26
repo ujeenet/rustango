@@ -265,7 +265,7 @@ list as the scaffolder sees it.
 
 ## Contributing
 
-Git hooks (fmt + secret/debris scan on pre-commit; `cargo check --all-features` + clippy + lib tests on pre-push) install with `bin/install-hooks.sh` (sets `git config core.hooksPath .githooks`). Please run `cargo fmt` and `cargo clippy --all-targets` before opening a PR.
+[CONTRIBUTING.md](https://github.com/ujeenet/rustango/blob/main/CONTRIBUTING.md) has the setup and the house rules. Found a security problem? [Report it in private](https://github.com/ujeenet/rustango/blob/main/SECURITY.md).
 
 ## Credits
 

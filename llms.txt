@@ -153,4 +153,3 @@ Good to know before you write code:
 - [Stability promise](https://github.com/ujeenet/rustango/blob/main/docs/stability.md): what may change
 - [Migration test matrix](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-test-matrix.md): for people who work on rustango
 - [Migration test runbook](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-test-runbook.md): for people who work on rustango
-- [ORM inventory](https://github.com/ujeenet/rustango/blob/main/docs/orm-extract-inventory.md): for people who work on rustango

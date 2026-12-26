@@ -47,7 +47,7 @@ La última versión que rompe la API antes de la 1.0.0. Gracias a Aleksandr Past
 
 ### 0.80.0 (2026-12-04)
 
-[Actualización](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0800) · [Página del release](https://github.com/ujeenet/rustango/releases/tag/v0.80.0)
+[Actualización](https://github.com/ujeenet/rustango/blob/main/history/UPGRADING.md#0800) · [Página del release](https://github.com/ujeenet/rustango/releases/tag/v0.80.0)
 
 - Los módulos raíz pasaron a grupos (`testkit`, `text`, `crypto`, `middleware`, `http`, `templates`, `api`, `orm`, `auth`). Las rutas antiguas están obsoletas.
 - Se eliminan todos los elementos obsoletos de versiones anteriores.

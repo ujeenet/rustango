@@ -227,7 +227,7 @@ jobs:
             || contains(github.base_ref, 'release')) }}
         run: |
           tree=$(git rev-parse 'HEAD^{tree}')
-          text=$'\t(docs/.*|[^/]+\.md|llms\.txt|crates/[^/]+/CHANGELOG\.md)$'
+          text=$'\t(docs/.*|history/.*|[^/]+\.md|llms\.txt|crates/[^/]+/CHANGELOG\.md)$'
           code=$(git ls-tree -r HEAD | grep -vE "$text" | git hash-object --stdin)
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
           echo "code=$code" >> "$GITHUB_OUTPUT"
