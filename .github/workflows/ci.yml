@@ -395,7 +395,8 @@ jobs:
         run: |
           wrapper="$RUNNER_TEMP/rustc-static-unit-tests"
           cat > "$wrapper" <<'EOF'
-          #!/bin/sh
+          #!/bin/bash
+          # Not sh: dash drops variables with a hyphen, such as CARGO_BIN_EXE_cargo-rustango.
           case " $* " in
             *" --crate-name rustango "*" --test "*) exec "$@" -C prefer-dynamic=no ;;
           esac

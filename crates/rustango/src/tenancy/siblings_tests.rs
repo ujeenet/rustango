@@ -4,7 +4,9 @@ use super::*;
 #[cfg(any(feature = "mysql", feature = "postgres"))]
 use crate::sql::schema_alias::test_rule;
 use crate::sql::schema_alias::{NoTenant, SchemaAliasRule};
-use crate::testkit::matrix::{fresh_table, Backend, OwnDatabase};
+#[cfg(any(feature = "mysql", feature = "postgres"))]
+use crate::testkit::matrix::OwnDatabase;
+use crate::testkit::matrix::{fresh_table, Backend};
 
 /// Each test here rewrites the claims table of its backend's database.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
