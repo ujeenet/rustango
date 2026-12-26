@@ -1276,7 +1276,8 @@ jobs:
               cargo check -p rustango-schedules --features sqlite,admin --all-targets &&
               cargo check -p rustango-schedules --features sqlite,tenancy,admin-staff --all-targets &&
               cargo test -p rustango-schedules --features sqlite,tenancy,admin-staff --lib --test schedules_doc
-          # The last one: rustango with tenants, the add-on without.
+          # The last one: rustango with tenants, the add-on without. One test at
+          # a time: they share one process, and a test fills its schema store.
           - name: dynmodels
             run: >-
               cargo check -p rustango-dynmodels --features sqlite --all-targets &&
@@ -1294,7 +1295,7 @@ jobs:
               cargo check -p rustango-dynmodels --features sqlite,tables --all-targets &&
               cargo check -p rustango-dynmodels --features postgres,tenancy,tables --all-targets &&
               cargo check -p rustango-dynmodels --features mysql,jobs --all-targets &&
-              cargo test -p rustango-dynmodels --features sqlite,admin,rustango/tenancy
+              cargo test -p rustango-dynmodels --features sqlite,admin,rustango/tenancy -- --test-threads=1
           - name: telemetry
             run: >-
               cargo check -p rustango-telemetry --features sqlite --all-targets &&
