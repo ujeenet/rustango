@@ -17,6 +17,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `cache::observed`, `storage::observed` and `email::observed` do the same for one you build yourself.
 - Telemetry: the start of a server or worker warns when an address is set but nothing sends traces.
 - `CONTRIBUTING.md`, `SECURITY.md` and issue forms.
+- New guide: Coming from Django.
 
 ### Changed
 
