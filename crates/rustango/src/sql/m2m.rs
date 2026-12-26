@@ -973,7 +973,7 @@ fn dst_column_type(through: &str, dst_col: &str) -> Option<FieldType> {
 // ============================================================ polymorphic (generic) M2M
 
 /// Manages the rows in a **polymorphic** junction table for one source
-/// instance — Eloquent's `morphToMany` / `morphedByMany`.
+/// instance.
 ///
 /// Unlike [`M2MManager`], the pivot carries a ContentType discriminator
 /// so two unrelated models (e.g. `Post` and `Video`) can share one

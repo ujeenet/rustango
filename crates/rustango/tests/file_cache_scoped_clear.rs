@@ -8,15 +8,12 @@
 //! while the multi-tenancy section of the page said it dropped "ONLY
 //! acme's entries".
 //!
-//! It was not an oversight so much as a dead end: filenames are SHA-256 of
-//! the key, so nothing about the original key survived to disk and a
-//! prefix delete was impossible to implement. The fix stores the key in
-//! the file.
+//! Filenames are SHA-256 of the key, so a prefix delete needs the original
+//! key stored in the file.
 //!
-//! These tests are the reason to believe the page now. Each one fails
-//! against the old behaviour: the isolation test because the survivor's
-//! entries are gone, the fallback test because the default cleared
-//! instead of erroring.
+//! These tests are the reason to believe the page. The isolation test
+//! fails if the survivor's entries are gone, the fallback test if the
+//! default clears instead of erroring.
 
 // Load-bearing: without
 // `cache` the types below do not exist, so this is "cannot run here"

@@ -96,7 +96,7 @@ fn migration_help_follows_the_project_engine() {
 }
 
 /// `init_tenancy_with` takes `_dir`, touches no filesystem, and returns
-/// `Ok(InitTenancyReport::default())`. Help used to advertise
+/// `Ok(InitTenancyReport::default())`. Help must not advertise
 /// "Materialize bootstrap migrations into ./migrations/."
 #[cfg(all(feature = "tenancy", feature = "manage"))]
 #[test]
@@ -137,7 +137,7 @@ fn create_operator_help_lists_password_stdin() {
 }
 
 /// The parser takes two positionals and then **flags only** — a third
-/// positional is rejected with "unexpected argument". Help used to
+/// positional is rejected with "unexpected argument", so help must not
 /// advertise `create-user-key <slug> <username> [label]`.
 ///
 /// The MCP block is feature-gated, so this only runs where the line is

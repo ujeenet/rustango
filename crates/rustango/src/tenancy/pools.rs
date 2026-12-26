@@ -81,13 +81,9 @@ pub struct TenantPoolsConfig {
     /// without flooding upstream PG. Default: 16.
     pub database_pool_max_connections: u32,
 
-    // Connection-time tuning. Pre-fix, every tenant
-    // pool was built with `PgPoolOptions::new().max_connections(...)`
-    // and nothing else, leaving sqlx's defaults to drive timeout /
-    // lifetime / idle behavior. Defaults are reasonable but apps
-    // that hit slow upstreams (vault-resolved DSNs, distant
-    // databases) had no way to tune them without bypassing
-    // TenantPools entirely.
+    // Connection-time tuning: sqlx's defaults for timeout, lifetime and
+    // idle time do not suit slow upstreams such as vault-resolved DSNs or
+    // distant databases.
     /// Per-pool `min_connections` for database-mode tenants. When
     /// non-zero, sqlx keeps that many connections warm at all
     /// times — first-request latency drops because the TCP /

@@ -1,8 +1,7 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for `QuerySet::where_column(col1, col2)` /
-//! `QuerySet::where_column_op(col1, op, col2)` — Eloquent
-//! `Builder::whereColumn` parity that compares two columns instead
-//! of column-vs-literal.
+//! `QuerySet::where_column_op(col1, op, col2)`, which compare two columns
+//! instead of column-vs-literal.
 
 use rustango::core::Op;
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};

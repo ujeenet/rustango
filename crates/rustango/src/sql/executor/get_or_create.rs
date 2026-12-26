@@ -453,10 +453,7 @@ where
         get_or_create(self, create_fn, pool).await
     }
 
-    /// Eloquent `Model::firstOrCreate($attributes, $values)` alias
-    /// for [`Self::get_or_create`]. Identical semantics; the
-    /// separate name keeps Laravel muscle-memory call sites
-    /// readable.
+    /// Alias for [`Self::get_or_create`], with identical semantics.
     ///
     /// # Errors
     /// As [`Self::get_or_create`].

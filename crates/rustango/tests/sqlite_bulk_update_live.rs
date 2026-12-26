@@ -49,7 +49,6 @@ async fn fresh_pool() -> Pool {
 
 #[test]
 fn compile_bulk_update_emits_cte_correlated_subquery_shape() {
-    // Previously this errored with DialectQueryCompilationNotImplemented.
     // The PG `FROM (VALUES …) AS __data(...)` shape doesn't parse on
     // SQLite (column-list-alias on inline VALUES → `near "(": syntax
     // error`), so SQLite gets its own CTE + correlated-subquery

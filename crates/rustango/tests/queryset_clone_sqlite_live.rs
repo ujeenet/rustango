@@ -1,6 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite test for `QuerySet<T>: Clone` — Eloquent
-//! `Builder::clone()` parity. Verifies a half-built queryset can
+//! Live SQLite test for `QuerySet<T>: Clone`. Verifies a half-built queryset can
 //! be reused as a base for divergent branches.
 
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};

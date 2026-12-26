@@ -1,6 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite test for `Model::contains_pk(pk, &pool)` —
-//! Eloquent `Model::query()->whereKey($pk)->exists()` shortcut.
+//! Live SQLite test for `Model::contains_pk(pk, &pool)`.
 
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};

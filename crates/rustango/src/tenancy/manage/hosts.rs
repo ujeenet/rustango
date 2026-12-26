@@ -50,7 +50,7 @@ fn positional_or_ask(
 /// Record a direction, refusing a second one that disagrees.
 ///
 /// Last-wins is a guess, and the guess is exactly what these verbs refuse
-/// to make: `--on --off` used to park a live host and report success.
+/// to make: `--on --off` would park a live host and report success.
 /// Repeating the *same* direction is harmless and allowed.
 pub(super) fn set_direction(
     slot: &mut Option<bool>,
@@ -70,7 +70,7 @@ pub(super) fn set_direction(
 }
 
 /// A closed set, case-insensitively. Anything else is refused rather than
-/// read as `false`, which is how `--enabled TRUE` used to park a host.
+/// read as `false`, which would park a host on `--enabled TRUE`.
 fn parse_bool(raw: &str) -> Result<bool, TenancyError> {
     crate::env::parse_flag(raw).ok_or_else(|| {
         super::args::usage_error(format!(

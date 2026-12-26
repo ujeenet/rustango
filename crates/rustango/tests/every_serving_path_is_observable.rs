@@ -255,13 +255,11 @@ fn the_builder_applies_observability_to_the_outermost_router() {
 
 /// Both serving topologies mount through the **same function**.
 ///
-/// Presence was never the hard part. `manage.rs` and `server/builder.rs`
-/// each carried their own copy of the same three ordering rules, and the
-/// copies had already drifted into opposite relative order — one wrapped
-/// the access log around the request id, the other the reverse — while
-/// this file happily accepted either. A guard that enforces presence
-/// cannot see equivalence, so the fix is to leave only one definition
-/// and check that nobody grows a second.
+/// Presence is not enough. Two copies of the same three ordering rules can
+/// drift into opposite relative order, one wrapping the access log around
+/// the request id and the other the reverse. A guard that enforces
+/// presence cannot see equivalence, so there is only one definition and
+/// this checks that nobody grows a second.
 #[test]
 fn neither_serving_path_hand_rolls_its_own_layer_order() {
     for (name, src) in [

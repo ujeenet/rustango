@@ -364,7 +364,7 @@ async fn generic_inline_update_cannot_reparent_via_form_payload() {
     assert_eq!(name, "anchor-renamed", "name update should still apply");
     assert_eq!(
         object_pk, post_a_pk,
-        "object_pk must NOT change — slice 2 skips polymorphic columns on UPDATE"
+        "object_pk must not change: an UPDATE skips polymorphic columns"
     );
 }
 

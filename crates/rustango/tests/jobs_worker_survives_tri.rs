@@ -446,7 +446,7 @@ async fn zero_max_attempts_runs_once(pool: &Pool) {
             .await
             .expect("max_attempts");
     assert_eq!(rows[0].0, 1, "stored as one run");
-    // A row queued before the fix still holds 0.
+    // A row may still hold 0.
     rustango::sql::raw_execute_pool(
         "UPDATE rustango_jobs SET max_attempts = 0",
         Vec::new(),
@@ -1413,7 +1413,7 @@ async fn the_sweep_does_not_reclaim_a_live_job(pool: &Pool) {
     assert_eq!(counts(&slow).0, 1, "ran once");
 }
 
-/// `start` after `shutdown` runs jobs again; the stop flag was never reset.
+/// `start` after `shutdown` runs jobs again.
 async fn start_after_shutdown_runs_jobs(pool: &Pool) {
     let tick = token(pool, "restart");
     let q = queue(pool, 1, Duration::from_secs(60)).await;

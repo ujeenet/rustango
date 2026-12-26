@@ -132,14 +132,11 @@ async fn cleanup_older_than_clears_when_cutoff_zero() {
     assert_eq!(removed, 5);
 }
 
-/// Regression: SQLite's `CURRENT_TIMESTAMP` emits
-/// `"YYYY-MM-DD HH:MM:SS"` (space separator), so `cleanup_older_than`
-/// must not bind the chrono cutoff as an RFC3339
-/// string `"YYYY-MM-DDTHH:MM:SSZ"`. SQLite compared those two as TEXT
-/// lex-by-byte, and space (0x20) sorts BEFORE T (0x54). So a row from
-/// `CURRENT_TIMESTAMP` later in the same calendar day as the cutoff
-/// was silently judged "older than" the cutoff and DELETEd.
-///
+/// SQLite's `CURRENT_TIMESTAMP` emits `"YYYY-MM-DD HH:MM:SS"` (space
+/// separator), so `cleanup_older_than` must not bind the chrono cutoff as
+/// an RFC3339 string `"YYYY-MM-DDTHH:MM:SSZ"`. SQLite compares the two as
+/// TEXT, and space (0x20) sorts before T (0x54), so a row from later in
+/// the cutoff's day would be judged older than the cutoff and deleted.
 /// Reproduce by inserting a row at the very end of today's UTC day,
 /// then running `cleanup_older_than(pool, 0)` — cutoff = now —
 /// and assert the future-today row survives.
@@ -455,9 +452,8 @@ async fn a_fractional_legacy_row_after_the_cutoff_survives() {
     // The rows must be **later the same day** as the cutoff, not a
     // later day. A different date decides the comparison at position 9
     // and never reaches the separator at position 10 — which is the
-    // whole defect. The first version of this fixture used tomorrow's
-    // date and passed against the broken predicate, the same
-    // proxy-testing mistake one level up.
+    // whole defect. A fixture using tomorrow's date passes against the
+    // broken predicate.
     let now = chrono::Utc::now();
     if now.format("%H").to_string() == "23" {
         eprintln!("skipping: no room later today for a same-day future row");

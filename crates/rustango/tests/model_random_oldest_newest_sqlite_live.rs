@@ -1,9 +1,7 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite tests for the macro-emitted ordering shortcuts:
 //! `random_pool` / `random_n_pool` / `oldest_pool` / `newest_pool`.
-//! Eloquent `inRandomOrder()->first()` /
-//! `inRandomOrder()->limit($n)->get()` / `oldest()->get()` /
-//! `latest()->get()` parity.
+//!
 
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};

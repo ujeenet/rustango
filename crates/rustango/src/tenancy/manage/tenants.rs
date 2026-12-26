@@ -54,10 +54,9 @@ pub(super) async fn create_tenant<W: Write + Send, DB: TenantDb>(
         mode: request.mode(),
         database: std::sync::Mutex::new(None),
     };
-    // Recorded, like the console's provisioning. A tenant created
-    // from a shell used to leave no run at all, so the run history — and
-    // `list-runs` — described only what the console had done, and a CLI
-    // provision that died halfway left nothing to find. Recording is
+    // Recorded, like the console's provisioning, so the run history and
+    // `list-runs` cover shell-created tenants and a CLI provision that
+    // dies halfway leaves a trace. Recording is
     // best-effort inside `provision_tenant_recorded`: bookkeeping must not
     // be what fails a tenant creation.
     let (_run, mut outcome) = provision::provision_tenant_recorded_or_resume(

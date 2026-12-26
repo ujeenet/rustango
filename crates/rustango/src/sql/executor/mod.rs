@@ -3035,8 +3035,7 @@ pub trait ExistsPool<T: Model + Send> {
         pool: &Pool,
     ) -> impl std::future::Future<Output = Result<bool, ExecError>> + Send;
 
-    /// Alias for [`Self::is_empty`], named after Eloquent's
-    /// `doesntExist()`.
+    /// Alias for [`Self::is_empty`].
     ///
     /// # Errors
     /// As [`Self::is_empty`].

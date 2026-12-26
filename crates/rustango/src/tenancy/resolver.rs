@@ -382,11 +382,9 @@ const CACHE_MAX: usize = 1024;
 /// `sync_org_generation`.
 ///
 /// Clearing the extra-host cache as well is not incidental. It holds whole
-/// `Org` rows now, and it previously re-ran the active-filtered lookup on every
-/// hit — so suspending a tenant used to stop its extra hostnames
-/// *immediately*, per request. Losing that re-check without clearing
-/// here would leave a suspended tenant's extra hosts serving while its
-/// base host correctly 404s, which is worse than either behaviour alone.
+/// `Org` rows and does not re-check `active` on a hit, so without this a
+/// suspended tenant's extra hosts would keep serving while its base host
+/// 404s.
 /// One function so a caller cannot get half of it right.
 ///
 /// Clears the caches of every registry in the process.
@@ -655,8 +653,7 @@ impl RegisteredHostResolver {
         };
         // Resolve the row to its Org once, then cache the Org itself.
         // Caching `row.org_id` instead would make every later hit pay
-        // this same fetch — the 2.00-queries-per-request a cache hit
-        // used to cost.
+        // this same fetch.
         let found = find_active_org_by(registry, &st, Org::id.eq(row.org_id))
             .await?
             .map(Arc::new);

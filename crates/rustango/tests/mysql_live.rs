@@ -83,9 +83,9 @@ async fn fresh_schema(pool: &Pool) {
     // tables with cross-references can't make a drop silently no-op and
     // trip `Table … already exists` on the subsequent `apply_all`.
     let _ = raw_execute_pool("SET FOREIGN_KEY_CHECKS = 0", vec![], pool).await;
-    // Drop every registered framework + test model in one pass — this
+    // Drop every registered framework + test model in one pass, which
     // covers `rustango_content_types` and any other inventory-registered
-    // table that the hand-rolled drop list used to miss.
+    // table.
     rustango::migrate::drop_all(pool).await.expect("drop_all");
     // Runtime side-tables (not registered models, so `drop_all`
     // doesn't touch them): the audit log + the migration ledger. The

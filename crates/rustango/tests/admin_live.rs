@@ -42,8 +42,8 @@ pub struct AdminPost {
 }
 
 /// Auto-PK twin of `AdminUser` — exists only to assert that the create
-/// form omits the server-assigned `id` column (S7 regression — HTML5
-/// `required` on a blank Auto-PK column was silently blocking submit).
+/// form omits the server-assigned `id` column (HTML5 `required` on a
+/// blank Auto-PK column would silently block submit).
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "admin_widget", display = "label")]
 pub struct AdminWidget {

@@ -1,13 +1,10 @@
 //! End-to-end live test for the `SessionUser` extractor on SQLite.
 //!
-//! Before the fix, `crate::tenancy::extractors::session_user` was gated
-//! behind `#[cfg(feature = "postgres")]` because its inner
-//! User-fetch ran through `pools.acquire(&org)` + `fetch_on(&mut **conn)`,
-//! a PG-specific path. The tri-dialect lift swapped that for
-//! `scoped_pool` + `fetch`, matching `SessionOperator`'s
-//! shape and unblocking sqlite/mysql tenancy builds.
+//! `crate::tenancy::extractors::session_user` fetches the user through
+//! `scoped_pool` + `fetch`, matching `SessionOperator`, so it builds for
+//! sqlite and mysql tenancy as well as postgres.
 //!
-//! This test proves the new path compiles + runs end-to-end on
+//! This test proves the path compiles + runs end-to-end on
 //! SQLite by:
 //!
 //! 1. Building a `TenantContext<sqlx::Sqlite>` with an in-memory

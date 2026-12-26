@@ -367,7 +367,7 @@ mod tests {
         assert_eq!(seen.len(), 32, "expected all distinct correlation ids");
     }
 
-    /// The table-missing page escapes `'` too; this copy used to skip it.
+    /// The table-missing page escapes `'` too.
     #[tokio::test]
     async fn table_missing_page_escapes_the_apostrophe() {
         let resp = AdminError::TableMissing {

@@ -11,19 +11,18 @@
 ))]
 //! The media router must not serve media to an unauthenticated caller.
 //!
-//! Security review of v0.57.6, finding 01 (High). The old `media_router`
-//! mounted 16 routes and **not one handler took an authentication,
-//! authorization, or tenant extractor** — every signature was
-//! `State(manager)` plus a path or body. `MediaManager` holds a single
-//! `sql::Pool`, so the surface was not tenant-scoped either.
+//! A router whose handlers take no authentication, authorization or tenant
+//! extractor, only `State(manager)` plus a path or body, is open: and
+//! `MediaManager` holds a single `sql::Pool`, so it is not tenant-scoped
+//! either.
 //!
-//! What that gave an unauthenticated caller:
+//! What that gives an unauthenticated caller:
 //!
-//! - `GET /media/{id}` returned the row **and a presigned S3 GET URL**.
+//! - `GET /media/{id}` returns the row **and a presigned S3 GET URL**.
 //!   Walk the integer id space and harvest signed download links for
 //!   every object in the bucket.
-//! - `DELETE /media/{id}` deleted by id with no ownership check.
-//! - `POST /uploads/begin` minted a presigned **PUT** for a
+//! - `DELETE /media/{id}` deletes by id with no ownership check.
+//! - `POST /uploads/begin` mints a presigned **PUT** for a
 //!   caller-chosen disk and key prefix — an unauthenticated write
 //!   primitive into the app's storage.
 //!
@@ -32,7 +31,7 @@
 //! reads tenant B's row by id.
 //!
 //! These tests assert the *closed* behaviour. Run them against the
-//! pre-fix router and the first one returns 200 with a body.
+//! unguarded router and the first one returns 200 with a body.
 
 use std::sync::Arc;
 
@@ -141,10 +140,9 @@ async fn an_anonymous_delete_is_refused() {
 
     // 401/403 specifically, not merely "not 200".
     //
-    // The first version of this test asserted `!= OK` and **passed while
-    // the vulnerability fired**: the handler returns `204 No Content` on
-    // a successful delete, and 204 is not 200. A test that green-lights
-    // the exact behaviour it exists to forbid is worse than no test.
+    // Asserting only `!= OK` would **pass while the vulnerability fires**:
+    // the handler returns `204 No Content` on a successful delete, and 204
+    // is not 200.
     assert!(
         resp.status() == StatusCode::UNAUTHORIZED || resp.status() == StatusCode::FORBIDDEN,
         "an unauthenticated DELETE /media/{id} was not refused — got {}. 204 here \
@@ -310,20 +308,17 @@ async fn the_authorizer_receives_the_object_id() {
 // =====================================================================
 // The gate must decide about the same row the handler serves.
 //
-// Each of these three was a live bypass in the first version of this
-// fix, reproduced by running it. `classify` scanned the **raw** path
-// for the first integer-parsable segment, so the authorizer and the
-// handler disagreed about which row — and a gate that guards a
-// different row than the one served is not a gate.
+// Scanning the **raw** path for the first integer-parsable segment would
+// make the authorizer and the handler disagree about which row, and a
+// gate that guards a different row than the one served is not a gate.
 // =====================================================================
 
 /// `%31` is `1`. axum's `Path` extractor decodes it; the gate must too.
 ///
-/// Measured against the first version: the authorizer was handed
-/// `Read { id: None }` while the handler returned **200 and row 1**,
-/// including its presigned download URL. The documented example
-/// mapped `id: None` to `true`, so copying the docs re-opened the
-/// exact hole this file exists to close.
+/// A gate reading the raw path would hand the authorizer
+/// `Read { id: None }` while the handler returns **200 and row 1**,
+/// including its presigned download URL. An authorizer that maps
+/// `id: None` to `true` would then let it through.
 #[tokio::test]
 async fn a_percent_encoded_id_is_still_the_id() {
     let (seen, _) = action_for("/media/%31", "GET").await;
@@ -508,7 +503,7 @@ async fn the_whole_route_table_reaches_the_gate_correctly() {
 /// `+` is literal in a path segment, never a space.
 ///
 /// Swapping `percent_decode_path` for the form-semantics `url_decode`
-/// used to change nothing in this file. It would authorize tag `a b`
+/// would change nothing in the other tests. It would authorize tag `a b`
 /// while the handler serves `a+b` — the same guard-the-wrong-row shape
 /// as `%31`, in the one target that is caller-chosen text.
 #[tokio::test]
@@ -552,8 +547,8 @@ async fn axum_path_decoding_is_what_the_gate_must_match() {
 /// returns media living in descendant collections the authorizer was
 /// never asked about. `recursive` therefore rides on the target.
 ///
-/// It used to become `Read(Listing)` instead, which cost twice. The id
-/// vanished, so a policy scoping collections by owner had nothing left
+/// As `Read(Listing)` it would cost twice. The id
+/// would vanish, so a policy scoping collections by owner would have nothing left
 /// to scope by; and `Listing` maps to one codename where
 /// `CollectionContents` maps to two, so appending `?recursive=true`
 /// turned a refusal into a 200 over strictly more rows. See
@@ -1050,7 +1045,7 @@ async fn a_presigned_response_varies_on_the_credential() {
     );
 }
 
-/// The mutating and error routes my first pass did not cover.
+/// The mutating and error routes.
 ///
 /// `POST /uploads/begin` is the one that most needed checking — it
 /// returns the presigned **PUT**.
@@ -1123,8 +1118,7 @@ async fn the_write_and_error_routes_are_uncacheable_too() {
 /// pages without dropping or repeating a row under whatever ordering the
 /// backend gives. That is worth having — it catches an off-by-one in the
 /// offset arithmetic, which is backend-independent — but it is **not**
-/// the tiebreaker guard, and it was previously written and titled as
-/// though it were.
+/// the tiebreaker guard.
 ///
 /// The tiebreaker itself is guarded by `paging_a_collection_partitions_it`
 /// in `media_collections_tags_live.rs`, which needs PostgreSQL and runs
@@ -1196,7 +1190,7 @@ async fn paging_the_contents_partitions_it() {
 // and sets `collection_id = NULL` on the media in all of them. Gated on
 // `Delete(Collection(id))` it authorized one id and destroyed however
 // many descendants the tree held — and re-parented media rows the
-// policy was never asked about, though `Change(Media(..))` exists for
+// policy is never asked about, though `Change(Media(..))` exists for
 // exactly that mutation.
 //
 // The subtree's shape is not the deleting caller's to control:
@@ -1256,7 +1250,7 @@ async fn deleting_one_collection_does_not_authorize_a_subtree() {
 
 /// The subtree grant is what the route needs, and it still works.
 ///
-/// Without this the fix is a wall: a policy that intends to allow the
+/// Without this the check is a wall: a policy that intends to allow the
 /// delete must have a way to say so.
 struct MayDeleteSubtrees;
 
@@ -1756,23 +1750,22 @@ async fn no_other_route_has_its_body_buffered() {
 // Guards that can actually fail
 // =====================================================================
 //
-// Two of this file's guards survived the regression they were written
-// for, proved by mutation in the crew review of the release:
+// Two guards are easy to write so that they survive the regression they
+// are meant to catch:
 //
 //  - `tags_for_many_batches_the_whole_page` asserts only that the
 //    batched call *agrees with* the per-row call it replaced — which a
 //    per-row implementation satisfies by construction. Restoring the
-//    full N+1 left all 60 tests green.
+//    full N+1 would leave them green.
 //  - `paging_the_contents_partitions_it` is a SQLite copy of a
 //    PostgreSQL-only property. Its own sibling says so
 //    (`media_collections_tags_live.rs`: "SQLite cannot observe the
 //    bug"), so it cannot go red where it runs.
 //
 // Both are kept — they check real things — and these two count queries
-// instead, which is the property neither could express. This release
-// extended `assert_num_queries` to count `raw_query_pool` for exactly
-// this, and `testkit::assertions` is ungated, so it works in this file's
-// feature set today.
+// instead, which is the property neither can express.
+// `assert_num_queries` counts `raw_query_pool`, and `testkit::assertions`
+// is ungated, so it works in this file's feature set.
 
 /// The batched call must be **one** query, not one per row.
 ///

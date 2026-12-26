@@ -277,7 +277,7 @@ pub(crate) fn expand_embed_migrations(input: TokenStream2) -> syn::Result<TokenS
         })
         .collect();
 
-    // A wrong path used to embed nothing silently; a deprecation use is
+    // A wrong path would embed nothing silently; a deprecation use is
     // the only stable way for a proc macro to warn without breaking builds.
     let missing_warning = if abs.is_dir() {
         quote! {}

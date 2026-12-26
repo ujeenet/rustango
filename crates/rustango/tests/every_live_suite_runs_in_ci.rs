@@ -1580,9 +1580,8 @@ fn enabled_features(table: &BTreeMap<String, Vec<String>>, roots: &[String]) -> 
 /// `sqlite_live` runs every `*_sqlite_live` and `*_tri` suite with
 /// every feature on but `postgres` and `mysql`.
 ///
-/// It used to name 118 targets by hand, and 196 suites of those families
-/// never ran without `postgres`: their `not(postgres)` paths ran nowhere.
-/// The globs pick up new suites, and this keeps a new feature in the set.
+/// The globs pick up new suites, so no list of targets goes stale, and
+/// this keeps a new feature in the set.
 #[test]
 fn sqlite_live_globs_every_suite_on_every_non_backend_feature() {
     let path = repo_root().join(".github/workflows/ci.yml");

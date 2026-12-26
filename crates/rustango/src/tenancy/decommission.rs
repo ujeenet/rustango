@@ -387,8 +387,7 @@ async fn deactivate(registry: &crate::sql::Pool, id: i64) -> Result<u64, Tenancy
 }
 
 /// `Ok` when neither the registry nor another tenant uses database `me`.
-/// `lenient` only logs what cannot be read: a brought Postgres database
-/// used to be checked by name alone.
+/// `lenient` only logs what cannot be read.
 pub(super) async fn refuse_twins<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry: &crate::sql::Pool,

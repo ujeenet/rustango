@@ -146,7 +146,7 @@ async fn a_mismatched_token_is_rejected() {
 
 /// A matching pair passes the CSRF layer. It then hits the session gate
 /// and redirects to login, which is the correct next failure — the point
-/// is that it is no longer a 403, so the layer is not simply refusing
+/// is that it is not a 403, so the layer is not simply refusing
 /// everything.
 ///
 /// Without this, the three tests above would also pass if CSRF rejected

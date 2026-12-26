@@ -1,21 +1,18 @@
 #![cfg(all(feature = "sqlite", feature = "media", feature = "testkit"))]
 //! The media surface must not contradict itself about what is deleted.
 //!
-//! Three separate reads of "is this row gone?" disagreed:
+//! Every read of "is this row gone?" must agree:
 //!
-//! - `popular_tags` counted links to soft-deleted media, while
-//!   `list_with_tag` filtered them out — so `GET /tags/popular` and
-//!   `GET /tags/{slug}/media` reported different worlds.
-//! - `purge` hard-deleted the media row and left its tag links behind.
-//!   Nothing ever reclaimed them, so the nightly sweep *manufactured*
-//!   the inflation above.
-//! - `delete_collection` soft-deleted one collection and left its
-//!   children pointing at a parent that no longer resolves, which makes
-//!   `collection_path` on the whole subtree a permanent error.
-//! - `purge` threw away the result of the storage delete and dropped the
-//!   row regardless. The row is the only record of the key, so a failed
-//!   delete leaked the object permanently — and `purge` said `Ok(())`,
-//!   which is what a caller reads as "access revoked".
+//! - `popular_tags` and `list_with_tag` both leave out soft-deleted
+//!   media, so `GET /tags/popular` and `GET /tags/{slug}/media` agree.
+//! - `purge` removes a row's tag links with it, or the nightly sweep
+//!   would inflate tag counts.
+//! - `delete_collection` takes the children with it: a child pointing at a
+//!   deleted parent makes `collection_path` on the subtree a permanent
+//!   error.
+//! - `purge` keeps the row when the storage delete fails. The row is the
+//!   only record of the key, so dropping it would leak the object while
+//!   `purge` says `Ok(())`, which a caller reads as "access revoked".
 
 use std::sync::Arc;
 
@@ -528,9 +525,8 @@ async fn one_unreachable_object_does_not_stop_the_sweep() {
     );
 }
 
-/// An unregistered disk used to skip the storage delete silently and
-/// then drop the row — the same leak, reached without any backend
-/// failing at all.
+/// An unregistered disk must not skip the storage delete silently and then
+/// drop the row: the same leak, without any backend failing at all.
 #[tokio::test]
 async fn purging_from_an_unregistered_disk_is_not_a_silent_success() {
     let mgr = manager().await;

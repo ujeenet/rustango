@@ -340,12 +340,10 @@ async fn session_user_resolves_browser_cookie_and_falls_back_to_anonymous() {
     //
     // `require_auth` resolves the tenant per request and takes no pool.
     //
-    // It used to take one, and this chapter used to prescribe wiring a
-    // hand-built `search_path` pool into the middleware at
-    // route-construction time — ten lines below an assertion that a
-    // cross-tenant cookie must not authenticate. That recipe *was* the
-    // cross-tenant authentication bypass: one pool for every request
-    // means one tenant's database answers every host's credentials.
+    // Do not wire a hand-built `search_path` pool into the middleware at
+    // route-construction time: one pool for every request means one
+    // tenant's database answers every host's credentials, which is a
+    // cross-tenant authentication bypass.
 
     // Issue an API key for alice via `manage create-api-key`. This
     // exercises the schema-mode tenant pool fix in

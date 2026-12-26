@@ -87,12 +87,12 @@ pub struct QuerySet<T: Model> {
     /// orderings; the queryset stays empty.
     is_none: bool,
     /// Scope names from `T::SCHEMA.global_scopes` to skip on this
-    /// queryset (Eloquent `withoutGlobalScope($name)`). Empty keeps every
+    /// queryset. Empty keeps every
     /// scope active. Populated by [`Self::without_global_scope`], and
     /// ignored when [`Self::disable_all_global_scopes`] is set.
     disabled_global_scopes: Vec<&'static str>,
     /// When `true`, skip every scope on `T::SCHEMA.global_scopes`
-    /// (Eloquent `withoutGlobalScopes()`). Set by
+    /// Set by
     /// [`Self::without_global_scopes`]. The
     /// [`Self::disabled_global_scopes`] list is then unused, but stays
     /// intact so adding a name afterwards is not surprising.
@@ -310,11 +310,11 @@ impl<T: Model> QuerySet<T> {
         }
     }
 
-    /// Eloquent `withoutGlobalScope($name)`. Skip one named entry from
+    /// Skip one named entry from
     /// [`crate::core::ModelSchema::global_scopes`] on this queryset.
     /// Repeated calls add up.
     ///
-    /// Unknown names are ignored, like Eloquent, so a call site can opt
+    /// Unknown names are ignored, so a call site can opt
     /// out of a scope that does not exist yet.
     #[must_use]
     pub fn without_global_scope(mut self, name: &'static str) -> Self {
@@ -324,7 +324,7 @@ impl<T: Model> QuerySet<T> {
         self
     }
 
-    /// Eloquent `withoutGlobalScopes()`. Skip *every* scope from
+    /// Skip *every* scope from
     /// [`crate::core::ModelSchema::global_scopes`]. Useful for admin or
     /// migration code that must see soft-deleted, unpublished or
     /// cross-tenant rows the app normally hides.
@@ -775,10 +775,9 @@ impl<T: Model> QuerySet<T> {
         self
     }
 
-    /// Eloquent `Builder::reorder([col, asc?])` — **replace** the
-    /// accumulated `ORDER BY` list instead of appending to it like
-    /// [`Self::order_by`]. Use it to override a default ordering that
-    /// came from a base queryset or manager:
+    /// **Replace** the accumulated `ORDER BY` list instead of appending
+    /// to it like [`Self::order_by`]. Use it to override a default
+    /// ordering that came from a base queryset or manager:
     ///
     /// ```ignore
     /// let qs = Post::objects()
@@ -786,8 +785,7 @@ impl<T: Model> QuerySet<T> {
     ///     .reorder(&[("created_at", true)]);             // wipes default
     /// ```
     ///
-    /// Pass an empty slice, `.reorder(&[])`, to clear every sort key,
-    /// like Eloquent's `reorder()` with no arguments.
+    /// Pass an empty slice, `.reorder(&[])`, to clear every sort key.
     #[must_use]
     pub fn reorder<'n>(mut self, items: impl crate::core::IntoOrderBy<'n, T>) -> Self {
         self.order_by.clear();
@@ -798,7 +796,6 @@ impl<T: Model> QuerySet<T> {
     /// Shortcut for `ORDER BY <col> DESC`. Appends to the existing
     /// list; call [`Self::reorder`] first to replace it.
     ///
-    /// Eloquent calls this `Builder::latest($column)`, but rustango's
     /// [`Self::latest`] is the async fetcher, so the chainable form
     /// uses this name.
     ///
@@ -814,8 +811,7 @@ impl<T: Model> QuerySet<T> {
     /// Single-column shortcut for `ORDER BY <col> ASC`. Appends to the
     /// existing ORDER BY list.
     ///
-    /// Counterpart of [`Self::order_by_desc`]; mirrors Eloquent's
-    /// `Builder::oldest($column)`.
+    /// Counterpart of [`Self::order_by_desc`].
     ///
     /// ```ignore
     /// Post::objects().order_by_asc("created_at").fetch(&pool).await?;
@@ -1250,7 +1246,7 @@ impl<T: Model> QuerySet<T> {
     }
 
     /// `INNER JOIN (<subquery>) AS <alias> ON <on>` — join a **derived
-    /// table**, like Eloquent's `joinSub`.
+    /// table**.
     ///
     /// `sub` is a compiled `SelectQuery`. In `on`, name the derived
     /// table's columns and the outer table's columns with
@@ -1291,7 +1287,7 @@ impl<T: Model> QuerySet<T> {
     }
 
     /// `LEFT JOIN (<subquery>) AS <alias> ON <on>` — the left-join form
-    /// of [`Self::join_sub`] (Eloquent `leftJoinSub`).
+    /// of [`Self::join_sub`].
     #[must_use]
     pub fn left_join_sub(
         self,
@@ -1308,8 +1304,8 @@ impl<T: Model> QuerySet<T> {
         )
     }
 
-    /// `INNER JOIN LATERAL (<subquery>) AS <alias> ON <on>` — Eloquent
-    /// `joinLateral`. The subquery may read columns from the outer
+    /// `INNER JOIN LATERAL (<subquery>) AS <alias> ON <on>`.
+    /// The subquery may read columns from the outer
     /// query, which is how you get "top-N rows per group". Put that
     /// correlation in the subquery's own `WHERE`, using
     /// [`crate::core::joins::aliased`] against the outer table, and
@@ -1335,8 +1331,8 @@ impl<T: Model> QuerySet<T> {
     }
 
     /// `LEFT JOIN LATERAL (<subquery>) AS <alias> ON <on>` — the
-    /// left-join form of [`Self::join_lateral`] (Eloquent
-    /// `leftJoinLateral`). Keeps every outer row even when the lateral
+    /// left-join form of [`Self::join_lateral`].
+    /// Keeps every outer row even when the lateral
     /// subquery returns none, as in "latest order per customer,
     /// including customers with no orders". **PG / MySQL only.**
     #[must_use]
@@ -1425,14 +1421,14 @@ impl<T: Model> QuerySet<T> {
     /// | `__istartswith` | `<col> ILIKE ?` | wrap `value%` |
     /// | `__endswith` | `<col> LIKE ?` | wrap `%value` |
     /// | `__iendswith` | `<col> ILIKE ?` | wrap `%value` |
-    /// | `__like` / `__ilike` / `__not_like` / `__not_ilike` | `<col> [NOT] (I)LIKE ?` | value bound verbatim — caller controls `%` / `_` placement. Eloquent `whereLike` / `whereNotLike` parity. |
+    /// | `__like` / `__ilike` / `__not_like` / `__not_ilike` | `<col> [NOT] (I)LIKE ?` | value bound verbatim — caller controls `%` / `_` placement. |
     /// | `__gt` / `__gte` / `__lt` / `__lte` | direct map | as-is |
     /// | `__ne` | `<col> <> ?` | as-is; `None` gives `<col> IS NOT NULL` |
     /// | `__in` | `<col> IN (...)` | value must be `SqlValue::List` |
-    /// | `__not_in` | `<col> NOT IN (...)` | value must be `SqlValue::List`. Eloquent `whereNotIn` parity. |
+    /// | `__not_in` | `<col> NOT IN (...)` | value must be `SqlValue::List`. |
     /// | `__isnull` | `<col> IS NULL` / `IS NOT NULL` | value must be `bool` |
     /// | `__between` / `__range` | `<col> BETWEEN ? AND ?` | value must be 2-element `SqlValue::List` |
-    /// | `__not_between` / `__not_range` | `<col> NOT BETWEEN ? AND ?` | value must be 2-element `SqlValue::List`. Eloquent `whereNotBetween` parity. |
+    /// | `__not_between` / `__not_range` | `<col> NOT BETWEEN ? AND ?` | value must be 2-element `SqlValue::List`. |
     /// | `__year` / `__month` / `__day` / `__hour` / `__minute` / `__second` / `__quarter` / `__week` / `__week_day` | `EXTRACT(<part> FROM <col>) = ?` | scalar value matches the date part. Composes with a trailing `__gte` / `__lt` / etc. `__quarter` works on every dialect; SQLite derives it from the month. `__week` is the ISO 8601 week everywhere. |
     /// | `__date` | `DATE(<col>) = ?` | value is a `chrono::NaiveDate`; strips the time component before comparison. |
     ///
@@ -1497,13 +1493,11 @@ impl<T: Model> QuerySet<T> {
         self.filter_op(field, Op::Eq, value)
     }
 
-    /// Eloquent `Builder::whereKey($pk)`. Filter on the model's
+    /// Filter on the model's
     /// primary key without naming the column; it comes from
     /// `T::SCHEMA.primary_key()`.
     ///
     /// ```ignore
-    /// // Eloquent: Post::query()->whereKey(42)->first();
-    /// // rustango:
     /// let post = Post::objects()
     ///     .where_key(42_i64)
     ///     .first(&pool).await?;
@@ -1522,11 +1516,10 @@ impl<T: Model> QuerySet<T> {
         }
     }
 
-    /// Eloquent `Builder::whereKeyNot($pk)`. The opposite of
+    /// The opposite of
     /// [`Self::where_key`]: matches every row whose PK is not `pk`.
     ///
     /// ```ignore
-    /// // Eloquent: Post::query()->whereKeyNot(1)->get();
     /// let others = Post::objects()
     ///     .where_key_not(1_i64)
     ///     .fetch(&pool).await?;
@@ -1544,7 +1537,7 @@ impl<T: Model> QuerySet<T> {
         }
     }
 
-    /// Eloquent `Builder::whereExists($closure)`. ANDs an
+    /// ANDs an
     /// `EXISTS (subquery)` predicate onto this queryset's WHERE.
     ///
     /// `subquery` is an already-compiled [`SelectQuery`]. Build it from
@@ -1575,7 +1568,7 @@ impl<T: Model> QuerySet<T> {
         self.where_raw(crate::core::subquery::exists(subquery))
     }
 
-    /// Eloquent `Builder::whereNotExists($closure)`. ANDs a
+    /// ANDs a
     /// `NOT EXISTS (subquery)` predicate. The inverse of
     /// [`Self::where_exists`], and the usual way to find rows in A with
     /// no related row in B.
@@ -1593,8 +1586,7 @@ impl<T: Model> QuerySet<T> {
         self.where_raw(crate::core::subquery::not_exists(subquery))
     }
 
-    /// Eloquent `Builder::whereIn($column, $closure)` with a subquery
-    /// instead of a value list. Emits `<column> IN (subquery)`.
+    /// `<column> IN (subquery)`, with a subquery instead of a value list.
     ///
     /// `subquery` is an already-compiled [`SelectQuery`] that should
     /// project one column, matched against `column` on the outer model.
@@ -1613,7 +1605,7 @@ impl<T: Model> QuerySet<T> {
         self.where_raw(crate::core::subquery::in_subquery(column, subquery))
     }
 
-    /// Eloquent `Builder::whereNotIn($column, $closure)`. The inverse
+    /// The inverse
     /// of [`Self::where_in_subquery`]; emits
     /// `<column> NOT IN (subquery)`.
     #[must_use]
@@ -1691,7 +1683,7 @@ impl<T: Model> QuerySet<T> {
     }
 
     /// Turn a relation `name` into a correlated scalar `COUNT` [`Expr`],
-    /// the left side of a `has($rel, op, n)` comparison. Covers
+    /// the left side of a comparison with a row count. Covers
     /// reverse-FK, M2M and GFK. `None` if the name is unknown.
     fn resolve_rel_count(name: &str) -> Option<Expr> {
         use crate::core::{subquery, RelAggKind};
@@ -1743,7 +1735,6 @@ impl<T: Model> QuerySet<T> {
 
     /// Keep rows with at least one related row through the named
     /// reverse-FK relation **and** matching your inner predicate.
-    /// Eloquent `Builder::whereHas($rel, fn ($q) => …)`.
     ///
     /// `inner` is a compiled `SelectQuery` on the child model, usually
     /// `Child::objects().filter(...).compile()?`. Its `WHERE` is ANDed
@@ -1754,7 +1745,6 @@ impl<T: Model> QuerySet<T> {
     /// surfaces as [`QueryError::UnknownField`] at compile time.
     ///
     /// ```ignore
-    /// // Eloquent: Author::whereHas('books', fn ($q) => $q->where('published', true))->get();
     /// let inner = Book::objects().filter("published", true).compile()?;
     /// let authors = Author::objects()
     ///     .where_has_filter("books", inner)
@@ -1765,8 +1755,8 @@ impl<T: Model> QuerySet<T> {
         self.where_has_filter_impl(name, inner, /*negated=*/ false)
     }
 
-    /// `whereDoesntHave($rel, fn ($q) => …)`, the counterpart of
-    /// [`Self::where_has_filter`]. Keeps rows with **no** related row
+    /// The counterpart of [`Self::where_has_filter`]. Keeps rows with
+    /// **no** related row
     /// matching the inner predicate, using `NOT EXISTS (…)`.
     #[must_use]
     pub fn where_doesnt_have_filter(self, name: &str, inner: SelectQuery) -> Self {
@@ -1842,7 +1832,6 @@ impl<T: Model> QuerySet<T> {
     /// [`QueryError::UnknownField`], as in [`Self::where_has`].
     ///
     /// ```ignore
-    /// // Eloquent: Author::has('books', '>', 3)->get();
     /// let prolific = Author::objects()
     ///     .where_has_count("books", Op::Gt, 3)
     ///     .fetch(&pool).await?;
@@ -1877,7 +1866,6 @@ impl<T: Model> QuerySet<T> {
     /// [`QueryError::UnknownField`] at `compile()` time.
     ///
     /// ```ignore
-    /// // Eloquent: Author::withCount('books')->get();
     /// let rows = Author::objects()
     ///     .annotate_count("books")
     ///     .fetch(&pool).await?;
@@ -1889,7 +1877,7 @@ impl<T: Model> QuerySet<T> {
     }
 
     /// Add `SUM(<column>)` over related rows as `<name>_sum_<column>`.
-    /// Eloquent `withSum('orders', 'total')`. `column` belongs to the
+    /// `column` belongs to the
     /// **child** model and is checked at `compile()` time. See
     /// [`Self::annotate_count`] for the return shape.
     #[must_use]
@@ -1898,7 +1886,7 @@ impl<T: Model> QuerySet<T> {
     }
 
     /// Add `AVG(<column>)` over related rows as `<name>_avg_<column>`.
-    /// Eloquent `withAvg('orders', 'total')`. See
+    /// See
     /// [`Self::annotate_sum`].
     #[must_use]
     pub fn annotate_avg(self, name: &str, column: &'static str) -> AggregateBuilder<T> {
@@ -1906,7 +1894,7 @@ impl<T: Model> QuerySet<T> {
     }
 
     /// Add `MAX(<column>)` over related rows as `<name>_max_<column>`.
-    /// Eloquent `withMax('orders', 'total')`. See
+    /// See
     /// [`Self::annotate_sum`].
     #[must_use]
     pub fn annotate_max(self, name: &str, column: &'static str) -> AggregateBuilder<T> {
@@ -1914,7 +1902,7 @@ impl<T: Model> QuerySet<T> {
     }
 
     /// Add `MIN(<column>)` over related rows as `<name>_min_<column>`.
-    /// Eloquent `withMin('orders', 'total')`. See
+    /// See
     /// [`Self::annotate_sum`].
     #[must_use]
     pub fn annotate_min(self, name: &str, column: &'static str) -> AggregateBuilder<T> {
@@ -1965,7 +1953,7 @@ impl<T: Model> QuerySet<T> {
         builder
     }
 
-    /// Eloquent `Builder::whereColumn($col1, $col2)`. Emits
+    /// Emits
     /// `<col1> = <col2>`, comparing two columns instead of a column
     /// and a literal. For any other operator, see
     /// [`Self::where_column_op`].
@@ -1975,7 +1963,6 @@ impl<T: Model> QuerySet<T> {
     /// [`WhereExpr::ExprCompare`].
     ///
     /// ```ignore
-    /// // Eloquent: User::whereColumn('first_name', 'last_name');
     /// User::objects()
     ///     .where_column("first_name", "last_name")
     ///     .fetch(&pool).await?;
@@ -1985,13 +1972,13 @@ impl<T: Model> QuerySet<T> {
         self.where_column_op(col1, Op::Eq, col2)
     }
 
-    /// Eloquent `Builder::whereColumn($col1, $op, $col2)`. Compares
+    /// Compares
     /// two columns with an explicit operator. Use the shorter
     /// [`Self::where_column`] when the operator is `Eq`.
     ///
     /// ```ignore
     /// use rustango::core::Op;
-    /// // start_date < end_date — Eloquent: whereColumn('start_date', '<', 'end_date')
+    /// // start_date < end_date
     /// Reservation::objects()
     ///     .where_column_op("start_date", Op::Lt, "end_date")
     ///     .fetch(&pool).await?;
@@ -2021,7 +2008,7 @@ impl<T: Model> QuerySet<T> {
         self
     }
 
-    /// Eloquent `Builder::when($condition, $callback)`. Applies `f` to
+    /// Applies `f` to
     /// `self` only when `condition` is `true`, and otherwise returns
     /// `self` unchanged. It keeps a conditional filter inside the
     /// chain:
@@ -2056,7 +2043,7 @@ impl<T: Model> QuerySet<T> {
         }
     }
 
-    /// Eloquent `Builder::unless($condition, $callback)`. The inverse
+    /// The inverse
     /// of [`Self::when`]: applies `f` only when `condition` is `false`.
     /// Use it when the guard reads better stated negatively, such as
     /// `qs.unless(is_admin, |q| q.filter("public", true))`.
@@ -2072,7 +2059,7 @@ impl<T: Model> QuerySet<T> {
         }
     }
 
-    /// Eloquent `Builder::tap($callback)`. Runs a callback against the
+    /// Runs a callback against the
     /// queryset and returns it unchanged, so you can add logging,
     /// metrics or a debug print without breaking the chain:
     ///

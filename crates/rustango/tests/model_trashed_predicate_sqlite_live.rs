@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite tests for the macro-emitted `Model::trashed(&self) ->
-//! bool` predicate. Eloquent `$model->trashed()` parity — returns
+//! bool` predicate. Returns
 //! whether the row's `#[rustango(soft_delete)]` column is currently
 //! set. Pure in-memory check, does not hit the DB.
 

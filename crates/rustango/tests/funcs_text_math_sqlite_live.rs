@@ -3,7 +3,7 @@
 //!
 //! Runs each function against an in-memory SQLite to prove the writer's
 //! emitted SQL is actually executable, not just syntactically plausible
-//! (the unit tests in `funcs_batch1.rs` only inspect the string).
+//! (the unit tests in `funcs_text_math.rs` only inspect the string).
 
 use rustango::core::funcs;
 use rustango::core::{Expr, FieldType, Op, SqlValue, WhereExpr, F};
@@ -12,7 +12,7 @@ use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "funcs_b1_demo")]
-#[rustango(app = "funcs_batch1_sqlite_live")]
+#[rustango(app = "funcs_text_math_sqlite_live")]
 #[allow(dead_code)]
 pub struct Demo {
     #[rustango(primary_key)]
@@ -79,7 +79,7 @@ async fn sign_executes_via_case_expansion_on_sqlite() {
 // POWER and SQRT are intentionally not exercised here — sqlx-sqlite's
 // default build does not enable `SQLITE_ENABLE_MATH_FUNCTIONS`, so the
 // writer rejects them at emit time. Coverage of the error path lives in
-// `tests/funcs_batch1.rs` (`power_native_on_pg_mysql_sqlite_errors`,
+// `tests/funcs_text_math.rs` (`power_native_on_pg_mysql_sqlite_errors`,
 // `sqrt_native_on_pg_mysql_sqlite_errors`).
 
 #[tokio::test]

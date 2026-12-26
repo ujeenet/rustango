@@ -105,7 +105,7 @@ async fn org_filter_by_slug_returns_single_match() {
     assert_eq!(
         matches[0].database_url.as_deref(),
         Some("env://TENANT_GLOBEX_DB_URL"),
-        "secret-reference round-trips verbatim — Slice 3.5 will resolve it"
+        "secret-reference round-trips verbatim, unresolved"
     );
 
     let actives: Vec<Org> = Org::objects()

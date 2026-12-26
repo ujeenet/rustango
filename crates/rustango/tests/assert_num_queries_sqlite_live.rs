@@ -7,11 +7,9 @@
 //! counter mechanics; this file proves the integration with real SQL
 //! execution paths.
 //!
-//! The header used to claim "every instrumented entry point" while
-//! covering writes and two of the seven read paths. What it did not
-//! cover was not instrumented, so the file agreed with itself and said
-//! nothing. The uncovered ones are now named and asserted below; the
-//! PG-only `_on` family is still uncounted.
+//! Every read and write path is named and asserted below, since a path
+//! that is not instrumented would otherwise go unnoticed. The PG-only
+//! `_on` family is still uncounted.
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 

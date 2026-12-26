@@ -4725,9 +4725,8 @@ fn render(tera: &Tera, name: &str, mut ctx: Context, parts: &Parts) -> Response 
             }
             // Not the debug tier: the full diagnostic went to the
             // `warn!` above, and the body says only that it failed.
-            // It used to interpolate `{e}`, directly under a comment
-            // promising no leak — Tera errors quote template source
-            // and the context keys around the failure.
+            // No `{e}` here: Tera errors quote template source and the context
+            // keys around the failure.
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "template render error".to_owned(),

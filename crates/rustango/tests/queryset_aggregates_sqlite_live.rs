@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for `QuerySet::sum / avg / min / max` —
-//! Eloquent aggregate builders on a filtered queryset. Differ
+//! aggregate builders on a filtered queryset. They differ
 //! from `Model::sum / avg / min / max` (table-wide) in that the
 //! queryset's accumulated filters narrow the aggregate's input.
 

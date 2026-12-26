@@ -1,16 +1,11 @@
 //! Reaching a tenant's database *before* anything is written to the
 //! registry.
 //!
-//! `create-tenant` used to take `--database-url` on faith: it inserted
-//! the `Org` row and only then ran migrations against whatever the URL
-//! pointed at. A typo'd host, a wrong password, or a database that did
-//! not exist yet left a **half-provisioned tenant** — a live registry
-//! row the resolver will happily match, in front of a database with no
-//! schema in it.
-//!
-//! (Schema-mode dodged this by accident: it runs `CREATE SCHEMA` before
-//! the `INSERT`, so a failed insert orphans nothing. Database-mode had
-//! no equivalent.)
+//! A typo'd host, a wrong password or a missing database found only at
+//! migration time would leave a **half-provisioned tenant**: a registry
+//! row the resolver matches, in front of a database with no schema.
+//! Schema mode runs `CREATE SCHEMA` before the `INSERT`, so a failed
+//! insert orphans nothing; database mode needs this check.
 //!
 //! ## Why `SELECT 1` is not enough
 //!

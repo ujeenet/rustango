@@ -497,7 +497,7 @@ async fn source_renamed_field_updates_on_partial_update() {
 ///
 /// `source = "body"` exists to hide the model's column behind the name
 /// the API publishes. The write loop walks model fields, so a missing
-/// value used to be reported against `body` — a column absent from the
+/// value reported against `body` would name a column absent from the
 /// schema the client was given, sending them after a field that does not
 /// exist for them.
 #[tokio::test]
@@ -577,7 +577,7 @@ async fn patch_skips_declarative_constraints_of_absent_fields() {
     )
     .await;
     assert!(status.is_success());
-    // Absent `priority` used to read as 0 and fail `min = 1`.
+    // An absent `priority` must not read as 0 and fail `min = 1`.
     let resp = app
         .clone()
         .oneshot(patch("/widgets/1", r#"{"note":"ab"}"#))

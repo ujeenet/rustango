@@ -1971,7 +1971,7 @@ mod bind_params_check_tests {
         }
     }
 
-    /// Postgres binds typed arrays of a few element types; others used to panic.
+    /// Postgres binds typed arrays of a few element types; others are refused.
     #[test]
     fn a_postgres_array_of_an_unbindable_element_is_refused() {
         let floats = SqlValue::Array(vec![SqlValue::F64(1.0)]);
@@ -1981,7 +1981,7 @@ mod bind_params_check_tests {
         }
     }
 
-    /// A typed PG array binds one element type: a mixed one used to lose the rest.
+    /// A typed PG array binds one element type, so a mixed one is refused.
     #[test]
     fn a_postgres_array_of_mixed_elements_is_refused() {
         let (i, s, null) = (

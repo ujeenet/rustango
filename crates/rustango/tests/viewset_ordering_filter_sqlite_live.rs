@@ -318,7 +318,7 @@ async fn ordering_on_an_exposed_field_still_works() {
 }
 
 /// When the field list names every column, ordering stays open on all of
-/// them — the fix must not tighten that case.
+/// them: the whitelist must not tighten that case.
 #[tokio::test]
 async fn ordering_stays_open_when_every_field_is_listed() {
     let pool = fresh_pool().await;

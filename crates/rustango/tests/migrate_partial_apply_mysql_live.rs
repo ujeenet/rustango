@@ -42,7 +42,7 @@ fn unique(prefix: &str) -> String {
 ///
 /// This is the shape from the report: `DropTable` succeeds, the next
 /// operation fails, and because MySQL commits DDL immediately the
-/// table is gone while the ledger row was never written. Re-running
+/// table is gone while the ledger row is never written. Re-running
 /// then fails *differently*, so the operator is stuck unless the error
 /// tells them about `migrate --fake`.
 #[tokio::test]

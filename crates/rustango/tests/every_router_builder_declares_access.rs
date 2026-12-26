@@ -5,7 +5,7 @@
 //! It is decided when its body, or a same-file function it calls, reaches
 //! `access::require_decided`, the check that refuses to mount a model
 //! surface nobody said who may use. Anything else must be in [`EXEMPT`];
-//! an entry that no longer names an undecided builder fails too, so the
+//! an entry that does not name an undecided builder fails too, so the
 //! list cannot rot.
 
 use std::collections::{BTreeMap, BTreeSet};

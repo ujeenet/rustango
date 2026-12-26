@@ -34,7 +34,7 @@ fn make_handler() -> TenantBulkActionPoolFn {
 
 #[test]
 fn tenant_action_pool_builder_compiles_on_non_pg_sqlite_build() {
-    // The whole point of the fix — this code compiles on a
+    // The point: this code compiles on a
     // `--features sqlite,tenancy,template_views` build (no PG).
     let _lv = ListView::for_model(<Post as rustango::core::Model>::SCHEMA)
         .allow_anonymous()

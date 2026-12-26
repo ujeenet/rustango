@@ -75,7 +75,7 @@ async fn count_returned(app: axum::Router, uri: &str) -> usize {
         .unwrap_or_else(|| panic!("no row array in response: {json}"))
 }
 
-/// The regression: a client asking for 1000 no longer gets 1000.
+/// A client asking for 1000 does not get 1000.
 #[tokio::test]
 async fn client_cannot_exceed_the_default_ceiling() {
     let app = ViewSet::for_model(Note::SCHEMA, &["id", "title"])

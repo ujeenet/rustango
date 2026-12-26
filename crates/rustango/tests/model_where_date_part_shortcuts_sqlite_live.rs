@@ -2,8 +2,7 @@
 //! Live SQLite tests for the macro-emitted date-part WHERE
 //! shortcuts: `where_year_pool` / `where_month_pool` /
 //! `where_day_pool` / `where_hour_pool` / `where_minute_pool`.
-//! Eloquent `whereYear` / `whereMonth` / `whereDay` / `whereHour`
-//! / `whereMinute` parity.
+//!
 
 use chrono::{TimeZone, Utc};
 use rustango::prelude::*;

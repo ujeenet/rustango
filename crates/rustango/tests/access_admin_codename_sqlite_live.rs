@@ -1,5 +1,5 @@
 #![allow(irrefutable_let_patterns)] // Pool is single-variant under sqlite-only builds.
-//! Live SQLite regression for the `auth.access_admin` reserved
+//! Live SQLite test for the `auth.access_admin` reserved
 //! codename + the `permission_required` gate's underlying perm
 //! resolution.
 //!

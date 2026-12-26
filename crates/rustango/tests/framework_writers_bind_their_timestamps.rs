@@ -4,8 +4,8 @@
 //! The ORM's `auto_now_add` / `auto_now` are covered by
 //! `auto_now_add_sqlite_format`. This file covers the writers that do
 //! not go through a model — `audit`, `jobs`, `i18n`, and the migration
-//! ledger — each of which used to omit its timestamp column from the
-//! INSERT and let the column default fire.
+//! ledger. Each must name its timestamp column in the INSERT rather than
+//! let the column default fire.
 //!
 //! ## Why every fixture creates the table the *old* way
 //!

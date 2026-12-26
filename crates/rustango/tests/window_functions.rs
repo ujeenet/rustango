@@ -300,9 +300,8 @@ fn multi_partition_and_multi_order_emit_in_chain_order() {
 
 /// Validator regression: a typo'd `partition_by` column inside an
 /// `annotate("...", window_fn())` call must surface at `compile()`,
-/// not at execute. Pre-fix this slipped through because the
-/// `Expr::Window` validator only walks the `Expr` path while
-/// `annotate()` lowers to `AggregateExpr::Window`.
+/// not at execute. The `Expr::Window` validator only walks the `Expr`
+/// path, while `annotate()` lowers to `AggregateExpr::Window`.
 #[test]
 fn partition_by_typo_inside_annotate_is_caught_at_compile_time() {
     use rustango::core::QueryError;
@@ -430,10 +429,9 @@ fn last_value_with_unbounded_following_frame_emits_full_form() {
 }
 
 /// Round-2 regression: rejecting `Filtered { Window }` must surface
-/// the same error wrapper across all three dialects. Pre-fix the PG
-/// and SQLite paths returned the unhelpful internal name
-/// `"Window at format_bare_aggregate site"` while MySQL returned the
-/// clean `"Filtered(Window)"`. The upfront `matches!(inner, Window)`
+/// the same error wrapper across all three dialects, not the internal name
+/// `"Window at format_bare_aggregate site"` but the
+/// clean `"Filtered(Window)"`.
 /// guard in `write_aggregate_expr` now produces the consistent
 /// `"Filtered(Window)"` everywhere.
 #[test]

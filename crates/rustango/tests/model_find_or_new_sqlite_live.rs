@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for `Model::find_or_new(pk, &pool, make_fn)` —
-//! Eloquent `findOrNew` parity returning (Self, exists: bool).
+//! returns `(Self, exists: bool)`.
 
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};

@@ -2206,9 +2206,8 @@ fn render_changes_split_inner(
                 // constraint at all, and how it spells it. `None` is
                 // SQLite saying it has no `ALTER TABLE DROP CONSTRAINT`.
                 //
-                // This arm used to branch on SQLite
-                // itself and then hand-write the statement — which is
-                // how it came to send PostgreSQL syntax to MySQL.
+                // Never branch on the backend and hand-write the statement here:
+                // that sends one dialect's syntax to another.
                 let Some(sql) = dialect.drop_check_constraint_sql(at.table(table), name) else {
                     return Err(format!(
                         "DropCheckConstraint for `{table}.{name}` is not yet supported on \
@@ -2919,8 +2918,8 @@ fn field_fk_sql(
         at.fk(dialect, &rel.to),
         dialect.quote_ident(&rel.on),
     );
-    // This is the path system migrations take, and
-    // it was silently dropping the declared action.
+    // This is the path system migrations take, so it must keep the
+    // declared action.
     if let Some(action) = &rel.on_delete {
         // Accepted and then not enforced: refuse it rather than migrate a lie.
         let set_default = crate::core::OnDeleteAction::SetDefault.as_sql();
@@ -4568,9 +4567,8 @@ mod sql_type_tests {
     /// MySQL spells a check drop `DROP CHECK` (MariaDB `DROP CONSTRAINT`),
     /// with no `IF EXISTS`.
     ///
-    /// This test previously asserted
-    /// `` ALTER TABLE `t` DROP CONSTRAINT IF EXISTS `ck_x` ``, which
-    /// MySQL 8.0.46 rejects outright:
+    /// `` ALTER TABLE `t` DROP CONSTRAINT IF EXISTS `ck_x` `` is rejected
+    /// by MySQL 8.0.46:
     ///
     /// ```text
     /// ERROR 1064 (42000): ... right syntax to use near 'IF EXISTS `ck_x`'

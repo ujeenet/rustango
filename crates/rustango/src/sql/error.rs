@@ -256,7 +256,7 @@ pub enum SqlError {
         dialect: &'static str,
     },
 
-    /// A `JOIN LATERAL (...)` (Eloquent `joinLateral`) was
+    /// A `JOIN LATERAL (...)` was
     /// emitted against a dialect without `LATERAL` support. PostgreSQL
     /// and MySQL ≥ 8.0.14 support it; SQLite does not. Rewrite as a
     /// correlated subquery / window function, or use a non-lateral
@@ -1149,13 +1149,8 @@ const fn permission_denied_sqlite(code: i32) -> bool {
 // Shared driver-error predicates
 // =====================================================================
 //
-// Recognizing "duplicate index name" on MySQL used to live as
-// 4 byte-identical copies in `audit.rs`, `contenttypes.rs`,
-// `jobs/pg.rs`, and `media/tag.rs` (plus `#[cfg(not(mysql))]`
-// stubs returning `false`). Migration / DDL idempotency code that
-// runs `CREATE INDEX IF NOT EXISTS` against MySQL — which has no
-// such syntax — has to swallow the duplicate error to stay
-// idempotent. Predicate exposed once here; callers route through
+// MySQL has no `CREATE INDEX IF NOT EXISTS`, so idempotent DDL has to
+// swallow the duplicate-name error. Callers use
 // `crate::sql::is_mysql_dup_index_error`.
 
 /// `true` when `e` is MySQL's `ER_DUP_KEYNAME` (1061) — raised by
@@ -1180,12 +1175,10 @@ pub fn is_mysql_dup_index_error(e: &crate::sql::sqlx::Error) -> bool {
 /// The decision, over the error *number*, so a test can reach it
 /// without a driver error.
 ///
-/// Numbers, not `SQLSTATE`s. This predicate used to match SQLSTATE
-/// `42000`, which on MySQL 8 is the catch-all for DDL errors — it also
-/// covers 1064 syntax error, 1071 key-too-long, 1072 unknown key column
-/// and 1170 TEXT-in-index. `run_ddl_idempotent` therefore returned `Ok`
-/// for statements that never ran. The `|| contains("Duplicate
-/// key name")` arm was English-only on top of that; MySQL localises.
+/// Numbers, not `SQLSTATE`s: `42000` is MySQL 8's catch-all for DDL
+/// errors, including 1064 syntax error, 1071 key-too-long, 1072 unknown
+/// key column and 1170 TEXT-in-index, which must not count as success.
+/// Message text is not matched because MySQL localises it.
 // Its only caller is `cfg(mysql)`, but the tests above it run on every
 // backend, so compile it always rather than gate it.
 #[cfg_attr(not(feature = "mysql"), allow(dead_code))]

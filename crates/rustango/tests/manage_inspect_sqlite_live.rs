@@ -114,9 +114,8 @@ async fn provisioning_a_tenant_shows_up_in_list_runs() {
     );
 }
 
-/// A tenant created from a shell used to leave no run at all, so the run
-/// history described only what the console had done — and a CLI provision
-/// that died halfway left nothing to find.
+/// A tenant created from a shell leaves a run, so the run history covers
+/// more than the console and a CLI provision that dies halfway can be found.
 #[tokio::test]
 async fn a_cli_provision_is_recorded_and_says_it_came_from_the_cli() {
     let b = boot().await;
@@ -295,8 +294,8 @@ async fn an_empty_trail_reports_rather_than_printing_a_bare_header() {
     assert!(out.contains("(no audit entries)"), "{out}");
 }
 
-/// A typo'd filter used to come back as "(no runs)", which reads as
-/// "there are none" — the wrong answer to "did that migration run?".
+/// A typo'd filter must not come back as "(no runs)", which reads as
+/// "there are none", the wrong answer to "did that migration run?".
 #[tokio::test]
 async fn an_invalid_filter_is_refused_not_answered_with_nothing() {
     let b = boot().await;

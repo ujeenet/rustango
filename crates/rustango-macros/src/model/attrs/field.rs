@@ -57,8 +57,7 @@ pub(crate) struct FieldAttrs {
     /// `auto_uuid`. The PK value is generated **Rust-side** at insert
     /// time using `uuid::Uuid::now_v7()` (time-sortable UUIDv7) when
     /// the field is `Auto::Unset`, then bound as a normal parameter
-    /// rather than relying on a per-dialect DB function (Eloquent
-    /// `HasUuids`).
+    /// rather than relying on a per-dialect DB function.
     ///
     /// Field type must be `Auto<uuid::Uuid>`. Implies `primary_key`.
     /// Composes with every backend (PG / MySQL / SQLite) — no

@@ -90,9 +90,9 @@ pub(super) fn build_pg_dump_argv(parsed: &DbDumpArgs) -> Vec<String> {
 /// Takes no writer, on purpose. Without `--out`, `pg_dump` inherits our
 /// stdout and *is* the output — so anything we print there lands inside
 /// the user's `.sql` file. `db:dump > backup.sql` is the documented
-/// form, and it used to produce a file whose first line was a status
-/// banner. The banner goes to stderr, and there is now no
-/// writer here to put it anywhere else.
+/// form, so a status banner on stdout would corrupt the file. The
+/// banner goes to stderr, and there is no writer here to put it
+/// anywhere else.
 pub(super) fn db_dump_cmd(args: &[String]) -> Result<(), MigrateError> {
     let parsed = parse_db_dump_args(args)?;
     let url = crate::env::database_url_from_env()

@@ -6,9 +6,9 @@
 //! non-empty" does not mean "this scope is in use". On a build
 //! without `tenancy` the registry scope holds exactly those two and
 //! nothing else — and `migrate_system` only ever *applies*
-//! tenant-scoped migrations, so the registry-scoped `0001` it used to
-//! emit was written, never applied, and then collided with `relation
-//! already exists` the day the project enabled tenancy.
+//! tenant-scoped migrations, so a registry-scoped `0001` would be
+//! written, never applied, and then collide with `relation already
+//! exists` the day the project enables tenancy.
 //!
 //! Both feature configurations are asserted in one file: the
 //! behaviour flips on `tenancy`, and a test that only ran in one of

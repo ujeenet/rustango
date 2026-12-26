@@ -71,7 +71,7 @@ type ConnSource<DB> = Arc<
 /// handler asks, through [`Tenant::conn`], [`Tenant::pool_conn`] or
 /// [`Tenant::into_conn`]. A handler that queries only through
 /// [`Tenant::pool`] then holds no connection at all, so a request
-/// cannot pin a pool slot it never uses. That used to deadlock the
+/// cannot pin a pool slot it never uses, which would deadlock the
 /// pool once concurrency reached `max_conn`.
 struct TenantConnCell<DB: TenantDb> {
     source: ConnSource<DB>,

@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for `QuerySet::reorder(&[(col, asc)])` —
-//! Eloquent `Builder::reorder` parity. Verifies the new ordering
+//! Verifies the new ordering
 //! REPLACES any prior `order_by` keys instead of appending.
 
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
@@ -78,7 +78,7 @@ async fn reorder_replaces_prior_order_by_keys() {
 
 #[tokio::test]
 async fn reorder_with_empty_slice_clears_sort() {
-    // `.reorder(&[])` matches Eloquent `reorder()` with no args —
+    // `.reorder(&[])` with no keys
     // clears every sort key.
     let pool = make_pool().await;
     seed(&pool).await;

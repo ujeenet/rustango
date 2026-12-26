@@ -21,15 +21,12 @@
 //! The property is end-to-end and cannot be asserted on template
 //! strings: generate a project, scaffold a job and a worker with the
 //! project's own verbs, follow the advice each verb prints, and
-//! compile. Before the fix this does not build.
+//! compile.
 //!
 //! `#[ignore]` because it compiles rustango twice over.
 //!
-//! This header used to say "CI runs it with the rest: `cargo test -p
-//! cargo-rustango -- --ignored`". It did not — the only `--ignored` in
-//! `ci.yml` was scoped to `--test generated_project_compiles`, so both
-//! tests here ran nowhere while the file asserted they ran.
-//! `scaffolded_projects` now names this suite explicitly.
+//! `scaffolded_projects` in `ci.yml` names this suite explicitly, since an
+//! `--ignored` run scoped to another `--test` does not reach it.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

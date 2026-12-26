@@ -1,8 +1,8 @@
 //! Cursor pagination must work on a timestamp, and must refuse an
 //! unusable column where it is configured.
 //!
-//! `cursor_pagination_desc("placed_at")` used to be accepted at build
-//! time and then return **500 on every request**:
+//! An unusable column such as `cursor_pagination_desc("placed_at")`,
+//! accepted at build time, would return **500 on every request**:
 //!
 //! ```text
 //! {"error":"cursor pagination requires an integer field (i16/i32/i64)"}

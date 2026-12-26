@@ -10,9 +10,8 @@
 //!   the files listed in `docs/index.toml` and has no `crates/` tree.
 //!   In a locale the same path is worse — from `docs/fr/` it points at
 //!   `docs/crates/`, which has never existed.
-//! * **Locale images.** Translations copied `img/foo.png` verbatim, but
-//!   images live only in `docs/img/`, so every hero image in `de` / `es`
-//!   / `fr` was broken.
+//! * **Locale images.** Images live only in `docs/img/`, so a translation
+//!   that copies `img/foo.png` verbatim has a broken image.
 //!
 //! Repo links now use absolute `https://github.com/…` URLs, which work
 //! from any renderer. This test keeps it that way.
@@ -344,7 +343,7 @@ fn every_locale_page_has_every_english_section() {
 /// `main` does not have yet, and the link is dead until the next
 /// promote.
 ///
-/// Making them relative is not the fix: `../crates/…` resolves on GitHub
+/// Making them relative is not an option: `../crates/…` resolves on GitHub
 /// and nowhere else.
 /// Absolute is right; naming a path that exists is the missing half.
 ///

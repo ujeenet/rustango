@@ -386,7 +386,7 @@ pub async fn hook_sink_count(nonce: String) -> ProbeResult {
 }
 
 /// Round-trip one key through a database cache table. Keys over
-/// 255 bytes used to truncate on MySQL and collide.
+/// 255 bytes must not truncate on MySQL and collide.
 pub async fn dbcache(pool: &Pool, body: Value) -> ProbeResult {
     use rustango::cache::Cache as _;
     gate()?;

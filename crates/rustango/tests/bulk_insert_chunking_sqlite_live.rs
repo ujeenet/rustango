@@ -85,8 +85,8 @@ async fn bulk_insert_batches_past_the_bind_parameter_ceiling() {
         "the fixture must exceed one batch or it proves nothing"
     );
 
-    // Before the fix this returned a driver error ("too many SQL
-    // variables") rather than inserting anything.
+    // Unchunked, this is a driver error ("too many SQL variables") and
+    // nothing is inserted.
     bulk_insert_pool(&query(rows), &pool)
         .await
         .expect("bulk_insert must batch, not overflow the parameter limit");

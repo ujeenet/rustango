@@ -37,8 +37,8 @@ fn parse_args(args: &[String]) -> Result<(Option<String>, OrgPatch), TenancyErro
             "--path-prefix" => patch.path_prefix = Some(next_value(&mut iter, arg)?),
             "--port" => patch.port = Some(next_value(&mut iter, arg)?),
             "--database-url" => patch.database_url = Some(next_value(&mut iter, arg)?),
-            // Refused rather than last-wins — `--activate --deactivate`
-            // used to take the tenant offline and report success.
+            // Refused rather than last-wins: `--activate --deactivate` would
+            // take the tenant offline and report success.
             "--activate" => super::hosts::set_direction(
                 &mut patch.active,
                 true,

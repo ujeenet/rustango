@@ -10,7 +10,7 @@
 //! These tests generate each template into a tempdir and compile it. They use
 //! `--rustango-path` so they validate the **working tree** rather than the last
 //! published release — checking against crates.io would have said "fine" while
-//! the tree was broken, and vice versa.
+//! the tree is broken, and vice versa.
 //!
 //! Marked `#[ignore]` because each case compiles rustango (minutes, not
 //! milliseconds) and `cargo test` should stay fast for everyone else. CI runs
@@ -169,11 +169,10 @@ fn tenant_template_compiles() {
 // ------------------------------------------------- the advertised backend switch
 
 // The generated manifest documents `cargo run --no-default-features --features
-// sqlite`. That invocation used to be the one that *broke* the build: the
-// dependency pinned `rustango/postgres` while the project's own `postgres`
-// feature was off, and `#[derive(Model)]` gated its emissions on the project's
-// features — so rustango demanded `MaybePgFromRow` and the derive had skipped
-// it.
+// sqlite`. It breaks the build if the dependency pins `rustango/postgres`
+// while the project's own `postgres` feature is off and `#[derive(Model)]`
+// gates its emissions on the project's features: rustango then demands
+// `MaybePgFromRow` and the derive has skipped it.
 
 #[test]
 #[ignore = "compiles rustango; run with --ignored"]

@@ -124,11 +124,11 @@ pub async fn run(
 /// built. Returns `None` when `args` names a verb that does need one, so the
 /// caller falls through to [`run`].
 ///
-/// Exists because `Cli::dispatch` used to construct a pool for every verb,
+/// `Cli::dispatch` must not construct a pool for every verb,
 /// including `--help`. `Pool::connect_lazy` doesn't connect, but it *does*
 /// validate the URL scheme against the enabled backend features — so a project
-/// built for SQLite with a stale `postgres://` in the environment failed to
-/// print its own help text:
+/// built for SQLite with a stale `postgres://` in the environment would
+/// fail to print its own help text:
 ///
 /// ```text
 /// $ DATABASE_URL=postgres://… cargo run --features sqlite -- --help

@@ -4934,8 +4934,7 @@ mod tests {
             (true, true),
         );
         // Spelled out rather than built from `CREATE_SEGMENT`: against the
-        // const this would pass whatever the const said. This used to
-        // assert `/add`, which no route has ever served.
+        // const this would pass whatever the const said.
         assert_eq!(url, "/__admin/post/new");
     }
 

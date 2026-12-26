@@ -1188,7 +1188,7 @@ impl ::rustango::__rt::core::__PkKey for Country {
     type Col = __rustango_cols_Country::id_col;
 }
 impl Country {
-    ///Eloquent `hasManyThrough` accessor — returns a `QuerySet<Post>` whose rows reach this `Country` instance through the intermediate `User` table. Generated SQL shape: `… WHERE author_id IN (SELECT id FROM <User> WHERE country_id = self.pk)`. Chainable like any other QuerySet — compose `.filter()` / `.order_by()` / `.limit()` etc. on top.
+    ///Returns a `QuerySet<Post>` whose rows reach this `Country` instance through the intermediate `User` table. Generated SQL shape: `… WHERE author_id IN (SELECT id FROM <User> WHERE country_id = self.pk)`. Chainable like any other QuerySet — compose `.filter()` / `.order_by()` / `.limit()` etc. on top.
     pub fn posts_through(&self) -> ::rustango::__rt::query::QuerySet<Post> {
         use ::rustango::__rt::core::{Filter, Model as _, Op, SelectQuery, WhereExpr};
         let intermediate_schema = <User as ::rustango::__rt::core::Model>::SCHEMA;
@@ -1207,7 +1207,7 @@ impl Country {
                 subquery: ::std::boxed::Box::new(sub),
             })
     }
-    ///Eloquent `$model->posts->count()` analog for the through-relation — returns the number of `Post` rows reachable through `User`. Equivalent to `self.posts_through().count(pool)` but spelled as a bare instance method for parity with the `reverse_has` `<name>_count` shape.
+    ///Returns the number of `Post` rows reachable through `User`. Equivalent to `self.posts_through().count(pool)`.
     pub async fn posts_through_count(
         &self,
         pool: &::rustango::__rt::sql::Pool,
@@ -1215,13 +1215,11 @@ impl Country {
         use ::rustango::__rt::sql::CounterPool as _;
         self.posts_through().count(pool).await
     }
-    /// Eloquent `$model->relation->get()` for the
-    /// through-relation — bare-name hot-path over
+    /// Fetches every row of the through-relation: a shortcut for
     /// `self.<name>_through().fetch(&pool)`. Use this
     /// when you don't need further `.filter()` /
     /// `.order_by()` composition; falls back to the
-    /// chainable accessor when you do. Avoids the `_pool`
-    /// suffix on the most common call-site shape.
+    /// chainable accessor when you do.
     pub async fn posts_through_fetch(
         &self,
         pool: &::rustango::__rt::sql::Pool,
@@ -1232,8 +1230,8 @@ impl Country {
         use ::rustango::__rt::sql::FetcherPool as _;
         self.posts_through().fetch(pool).await
     }
-    /// Eloquent `hasOneThrough` analog — bare-name shortcut
-    /// over `self.<name>_through().first(&pool)`. Returns
+    /// The first far row: a shortcut for
+    /// `self.<name>_through().first(&pool)`. Returns
     /// `None` when no far rows are reachable through the
     /// intermediate. Useful when at most one row is
     /// expected (latest comment by country, primary tag,

@@ -186,9 +186,8 @@ pub async fn migrate_framework(pool: &Pool) -> Result<(), MigrateError> {
     // pass (tables → indexes → FK ALTERs), exactly what the migration
     // engine emits. Fresh-DB use only (tests).
     let snapshot = crate::migrate::SchemaSnapshot::from_models(&framework_models());
-    // The sixth copy of this loop used to live here, matching English
-    // error text. It is the path most live suites use to build their
-    // tables, so a genuinely failed setup reported `Ok`.
+    // `apply_idempotent` judges errors by number, not English text, so a
+    // failed setup is not reported as `Ok`.
     crate::migrate::apply_idempotent(pool, &snapshot)
         .await
         .map_err(|e| MigrateError::Validation(format!("{e}")))?;

@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite test for `QuerySet::doesnt_exist(&pool)` — Eloquent
-//! `Builder::doesntExist()` alias for `is_empty()`.
+//! Live SQLite test for `QuerySet::doesnt_exist(&pool)`, the
+//! negation of `exists()`.
 
 use rustango::sql::{sqlx, Auto, ExistsPool as _, Pool};
 use rustango::Model;

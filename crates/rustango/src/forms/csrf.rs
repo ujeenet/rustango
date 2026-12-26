@@ -134,10 +134,8 @@ pub struct CsrfConfig {
     /// same-origin deployment needs no configuration. Add entries only
     /// for origins *other* than the app's own.
     ///
-    /// It used to be that an empty list skipped the check entirely,
-    /// which left the default deployment on bare unsigned
-    /// double-submit — forgeable by anyone able to write a cookie on
-    /// the parent domain.
+    /// An empty list does not skip the check: unsigned double-submit alone
+    /// is forgeable by anyone able to write a cookie on the parent domain.
     pub trusted_origins: Vec<String>,
     /// URL path prefixes exempt from CSRF enforcement on unsafe
     /// methods. Default `[]`. Intended for `navigator.sendBeacon`
@@ -289,10 +287,10 @@ impl CsrfConfig {
 ///   `*.subdomain.example.com` wildcard) → allow.
 /// * Anything else → reject.
 ///
-/// An empty `trusted_origins` no longer skips the check: the
-/// request's own `Host` is the implicit trusted origin, so
-/// same-origin traffic passes with no configuration and a foreign
-/// Origin is rejected by default.
+/// An empty `trusted_origins` does not skip the check: the request's
+/// own `Host` is the implicit trusted origin, so same-origin traffic
+/// passes with no configuration and a foreign Origin is rejected by
+/// default.
 /// Split an `Origin` header into `(scheme, host[:port])`.
 ///
 /// `None` when it is not `scheme://host` — an empty header, the
@@ -385,9 +383,8 @@ fn origin_allowed_in(
         .and_then(|h| h.to_str().ok())
     {
         // An Origin that is not `scheme://host` is not same-origin.
-        // This used to fall back to comparing the raw header against
-        // Host, so `Origin: example.com` — and the opaque `Origin:
-        // null` a sandboxed iframe sends — could match.
+        // Never compare the raw header against Host: `Origin: example.com`,
+        // or the opaque `Origin: null` a sandboxed iframe sends, could match.
         if let Some((scheme, origin_host)) = split_origin(origin) {
             let host_matches = origin_host.trim_end_matches('/') == host;
             // Whenever the request visibly arrived over TLS, a plain
@@ -1409,12 +1406,11 @@ mod tests {
 
     /// The default config must reject a cross-origin POST.
     ///
-    /// This is the whole point of the issue: an attacker who can write
-    /// a cookie on the parent domain — XSS on a sibling subdomain, a
-    /// dangling-CNAME takeover, a network attacker on any plaintext
-    /// `http://*.example.com` — forges a matching double-submit pair.
-    /// Origin is what catches that, and it used to be off unless the
-    /// integrator populated a list.
+    /// An attacker who can write a cookie on the parent domain (XSS on a
+    /// sibling subdomain, a dangling-CNAME takeover, a network attacker on
+    /// any plaintext `http://*.example.com`) forges a matching
+    /// double-submit pair. Origin is what catches that, so it must be on
+    /// without a configured list.
     #[test]
     fn a_foreign_origin_is_rejected_with_the_default_config() {
         let cfg = CsrfConfig::default();

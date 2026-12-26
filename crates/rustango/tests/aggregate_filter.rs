@@ -31,7 +31,7 @@ fn agg(expr: AggregateExpr) -> AggregateQuery {
     AggregateQuery::new(Post::SCHEMA, vec![("agg".into(), expr)])
 }
 
-// ---------- Plain aggregates (regression for the writer refactor) ----------
+// ---------- Plain aggregates ----------
 
 #[test]
 fn flat_count_unchanged_after_refactor() {

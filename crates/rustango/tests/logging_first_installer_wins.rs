@@ -8,7 +8,7 @@
 //! the runtime is built, so a `Cli::with_logging()` inside `main` is
 //! always second.
 //!
-//! `tracing` discards it silently. `Setup::install` no longer does —
+//! `tracing` discards it silently. `Setup::install` does not:
 //! it reports the discard and names `#[rustango::main(logging =
 //! false)]`. Both halves are asserted below: who wins, and
 //! that losing is now audible.

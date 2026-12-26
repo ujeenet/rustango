@@ -383,8 +383,8 @@ async fn the_two_engines_render_the_same_bytes() {
 ///
 /// `auto_now_add` binds from Rust now, so the stale default is never
 /// reached. The fixture builds the table the **old** way on purpose — a
-/// table created by the current DDL would pass whether or not the fix
-/// is present.
+/// table created by the current DDL would pass even with the defect
+/// present.
 #[tokio::test]
 async fn an_upgraded_table_with_the_old_default_still_gets_canonical_rows() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");

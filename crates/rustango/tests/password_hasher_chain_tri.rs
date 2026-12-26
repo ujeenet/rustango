@@ -46,7 +46,7 @@ fn unique(prefix: &str) -> String {
     )
 }
 
-/// The `$2a$`/`$2b$`/`$2y$` bcrypt an app would bring from Laravel.
+/// The `$2a$`/`$2b$`/`$2y$` bcrypt an app may bring from another stack.
 struct Bcrypt;
 
 impl PasswordHasher for Bcrypt {
@@ -66,7 +66,7 @@ impl PasswordHasher for Bcrypt {
     }
 }
 
-/// A Laravel-style `$2y$` hash of [`&secrets::password("laravel-pass-123")`].
+/// A `$2y$` hash of [`&secrets::password("laravel-pass-123")`].
 fn bcrypt_hash() -> String {
     bcrypt::hash_with_result(&secrets::password("laravel-pass-123"), 4)
         .unwrap()

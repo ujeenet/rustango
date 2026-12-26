@@ -2,7 +2,7 @@
 //! the extra columns, so the generated tenant-scope system migration
 //! (makemigrations → `system/migrations/`) creates them.
 //!
-//! The framework no longer emits a hand-built bootstrap
+//! The framework emits no hand-built bootstrap
 //! migration; its schema flows through `SchemaSnapshot::from_models`
 //! (the same path `makemigrations` uses). This test builds that
 //! snapshot directly from `AppUser::SCHEMA`.

@@ -562,7 +562,7 @@ let ids: Vec<i64> = Post::objects()
 
 **Tri-dialect: identical projection emission across PG / MySQL / SQLite** (only the identifier quoting differs). For `.values_list_flat::<U>(...)`, `U` must implement sqlx's `Decode + Type` on every backend the binary targets. Common picks (`i64`, `i32`, `String`, `bool`, `f64`) work universally.
 
-**Why not change the existing `.values()` to do pure projection?** `QuerySet::values(cols)` already promotes to [`AggregateBuilder`] for the GROUP BY auto-inference path. Renaming would break ~20 existing call sites. The new `.values_dict()` / `.values_list()` / `.values_list_flat()` chain methods sit alongside, leaving the aggregate path untouched. The pre-existing `QueryError::ValuesRequiresAggregate` error still fires for `.values(cols).compile()` without a subsequent `.annotate(...)`. Its message now points callers at the new pure-projection methods.
+**`.values()` is for totals.** `QuerySet::values(cols)` starts a GROUP BY and needs an `.annotate(...)` after it; without one, `.compile()` gives `QueryError::ValuesRequiresAggregate`. To read only some columns, use `.values_dict()`, `.values_list()` or `.values_list_flat()`.
 
 ### Including or excluding columns
 
@@ -1353,7 +1353,7 @@ let frame = WindowFrame::rows(FrameBoundary::Preceding(5), FrameBoundary::Follow
 
 **Caveats:**
 
-- **`FILTER` + `Window` not yet supported**: combining `.filter(...)` with a window function raises `SqlError::NestedAggregateWrapper { wrapper: "Filtered(Window)" }`. The underlying syntax varies by function kind (PG allows `agg_fn() FILTER (WHERE …) OVER (…)` for aggregate-window funcs but not for ranking ones), and the writer hasn't been taught the dispatch. Filed for a follow-up if demand surfaces.
+- **No `FILTER` on a window function.** `.filter(...)` together with a window raises `SqlError::NestedAggregateWrapper { wrapper: "Filtered(Window)" }`. Filter the rows before the window instead.
 - **`PercentRank` / `CumeDist` / `NthValue`** aren't built in. The fourteen above are; the missing three are not available yet.
 
 ### Filtering on aggregates (HAVING)

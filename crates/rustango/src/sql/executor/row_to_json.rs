@@ -20,10 +20,7 @@ use crate::sql::Pool;
 /// says NOT NULL because of a manual SQL edit). Strict
 /// row-to-T decoding lives on the Model derive's `from_row` path
 /// and is the right tool when you control the data shape.
-// Single `hex_encode` implementation lives in `crate::hex`;
-// the `row_to_json` family used to ship a verbatim copy. Re-export
-// so the local `hex_encode(...)` call sites in the `Binary` arm
-// stay byte-identical.
+// `hex_encode` lives in `crate::hex`.
 use crate::hex::hex_encode;
 
 /// True when the cell is SQL NULL or missing. sqlx-sqlite decodes NULL

@@ -1,10 +1,9 @@
 #![cfg(feature = "postgres")]
-//! Closes the P10 gap from `orm-improvements.md`: until v0.26
-//! `fetch_with_prefetch` collected parent PKs as `Vec<i64>` and
-//! silently dropped non-integer-keyed parents. This test parents over
+//! `fetch_with_prefetch` must not collect parent PKs as `Vec<i64>`, which
+//! would drop non-integer-keyed parents. This test parents over
 //! a `String` PK (slug-keyed `Tenant`), prefetches its `Doc` children,
-//! and asserts every parent gets its own children — the path that
-//! pre-fix would have returned empty `Vec<C>` for every parent.
+//! and asserts every parent gets its own children rather than an empty
+//! `Vec<C>`.
 //!
 //! Same shape as `prefetch_related_live.rs` but with String PKs end
 //! to end.

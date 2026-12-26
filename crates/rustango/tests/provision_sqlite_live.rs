@@ -349,12 +349,12 @@ async fn provisioning_unobserved_works_the_same() {
     );
 }
 
-/// The half-provisioned-tenant bug, closed.
+/// No half-provisioned tenant.
 ///
 /// A database URL that cannot be reached must be caught at
-/// `CheckConnection` — before the `Org` row exists. Previously the row
-/// landed first and the failure surfaced at migration time, leaving a
-/// tenant the resolver matches in front of a database with no schema.
+/// `CheckConnection` — before the `Org` row exists. A row written first
+/// would fail at migration time, leaving a tenant the resolver matches in
+/// front of a database with no schema.
 #[tokio::test]
 async fn an_unreachable_database_is_caught_before_the_org_row_is_written() {
     let (pools, url, _tmp) = registry().await;

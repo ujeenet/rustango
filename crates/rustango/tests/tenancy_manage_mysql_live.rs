@@ -105,12 +105,9 @@ async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_mysql() {
             "--mode".to_owned(),
             "database".to_owned(),
             "--database-url".to_owned(),
-            // The same MySQL server, a *different* database. This line
-            // used to pass `url` — the registry's own — which is the
-            // one target provisioning now refuses, because it runs the
-            // tenant migration chain over the registry. The comment
-            // already said "a parallel DATABASE name"; the code did not
-            // do it.
+            // The same MySQL server, a *different* database. Provisioning
+            // refuses the registry's own URL, because it would run the tenant
+            // migration chain over the registry.
             tenant_url.clone(),
         ],
         &mut buf,

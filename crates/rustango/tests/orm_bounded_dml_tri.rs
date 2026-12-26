@@ -1,5 +1,5 @@
 //! `update()` / `delete()` honour `limit`, `offset` and `order_by` on
-//! every backend. They used to drop them and touch every row.
+//! every backend. Dropping them would touch every row.
 //! A set operation is refused outright, with or without a bound.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
@@ -574,7 +574,7 @@ async fn nested_in_wraps_once(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, "bdml_child").await;
 }
 
-/// `difference` used to be dropped, so the excluded rows went too.
+/// A dropped `difference` would delete the excluded rows too.
 async fn set_operation_dml_is_refused(pool: &Pool) {
     let pinned = || Item::objects().filter("id", 1_i64);
     let e = Item::objects()
@@ -601,7 +601,7 @@ async fn set_operation_dml_is_refused(pool: &Pool) {
     assert!(ids_tagged(pool, "x").await.is_empty());
 }
 
-/// A join used to be dropped, so the write reached every row.
+/// A dropped join would let the write reach every row.
 async fn join_dml_is_refused(pool: &Pool) {
     use rustango::core::joins::aliased;
     use rustango::core::{Join, Model as _, Op, WhereExpr};
@@ -652,7 +652,7 @@ fn newest_per_tag() -> rustango::query::QuerySet<Item> {
         .order_by(&[("tag", false), ("rank", true)])
 }
 
-/// `distinct_on` used to be dropped, so the write reached every row.
+/// A dropped `distinct_on` would let the write reach every row.
 async fn distinct_on_dml_is_refused(pool: &Pool) {
     use rustango::orm::prunable::{prune_all, prune_pretend, PruneOptions};
     use rustango::sql::ExecError;

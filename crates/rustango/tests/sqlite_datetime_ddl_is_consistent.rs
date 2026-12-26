@@ -82,12 +82,11 @@ fn no_sqlite_ddl_defaults_a_datetime_to_current_timestamp() {
             // are real datetime types, compare as instants, and a bare
             // `DEFAULT CURRENT_TIMESTAMP` on those is correct.
             //
-            // Keyed on the **quoting style**, not the column type. The
-            // first version required `TEXT` on the line, which let
-            // `DATETIME`, `TIMESTAMP` and untyped SQLite columns
-            // through — every one of them valid SQLite storing the same
-            // broken text, and SQLite's type affinity means the
-            // declared type does not even decide how it is stored.
+            // Keyed on the **quoting style**, not the column type. Requiring
+            // `TEXT` on the line would let `DATETIME`, `TIMESTAMP` and untyped
+            // SQLite columns through — every one of them valid SQLite storing the
+            // same broken text, and SQLite's type affinity means the declared
+            // type does not even decide how it is stored.
             //
             // MySQL DDL in this crate is backtick-quoted; SQLite and PG
             // use double quotes or bare identifiers. PG is then
@@ -222,12 +221,12 @@ fn the_canonical_format_is_still_what_the_crate_uses() {
 fn the_scan_still_recognises_the_defect() {
     let sqlite_shape = r#"    "created_at" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"#;
     let mysql_fractional = "    `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),";
-    // The shape that made the first version of this guard fail on
-    // correct code: MySQL's `TIMESTAMP` with a bare default.
+    // Correct code that a looser guard would fail: MySQL's `TIMESTAMP`
+    // with a bare default.
     let mysql_bare = "    `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,";
     let comment = "    // was DEFAULT CURRENT_TIMESTAMP before #1464";
 
-    // SQLite columns the old `TEXT`-keyed rule let through. SQLite's
+    // SQLite columns a `TEXT`-keyed rule would let through. SQLite's
     // type affinity means all three store the same broken text.
     let sqlite_datetime_typed = r#"    "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,"#;
     let sqlite_untyped = r#"    "created_at" NOT NULL DEFAULT CURRENT_TIMESTAMP,"#;

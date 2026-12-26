@@ -3,7 +3,7 @@
 //!
 //! One app can hold several storages at once: `"avatars"` on S3
 //! behind a CDN, `"docs"` in a private bucket, `"cache"` on local
-//! disk. Laravel calls these filesystem disks.
+//! disk.
 //!
 //! ## Quick start
 //!

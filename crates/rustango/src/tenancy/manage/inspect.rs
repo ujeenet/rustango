@@ -90,9 +90,8 @@ pub(super) async fn list_runs<W: Write + Send, DB: TenantDb>(
     while let Some(flag) = iter.next() {
         match flag.as_str() {
             "--limit" => limit = parse_limit(&mut iter, "--limit")?,
-            // Validated, not passed through: a typo used to come back as
-            // "(no runs)", which reads as "there are none" — the wrong
-            // answer to "did that migration run?".
+            // Validated, not passed through: a typo would print "(no runs)",
+            // which reads as "there are none".
             "--kind" => kind = Some(one_of(&next_value(&mut iter, "--kind")?, "--kind", KINDS)?),
             "--state" => {
                 state = Some(one_of(

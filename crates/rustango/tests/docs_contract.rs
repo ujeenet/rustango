@@ -74,7 +74,7 @@ const UNBACKED: &[(&str, usize)] = &[
     // `admin.md` moved to `admin_frame_doc.rs`, which keeps its limit of 9.
     ("query-method.md", 4),
     ("operator-console.md", 1),
-    // `why-rustango.md` came off with its Laravel comparison: `why_rustango_doc.rs`
+    // `why-rustango.md` is off the list: `why_rustango_doc.rs`
     // compiles the page's Rust examples.
     // `scaffolding.md` is off this list: a test holds its
     // `--features` table to what `cargo rustango new --help` prints.

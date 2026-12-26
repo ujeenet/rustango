@@ -17,7 +17,7 @@
 //! deleted. That is the class that reached the loop, and the class the
 //! loop handled worst.
 //!
-//! Run on all three backends, because the fix is a transaction and
+//! Run on all three backends, because atomicity needs a transaction and
 //! transaction semantics are where dialects differ. SQLite always runs;
 //! Postgres and MySQL run when their URL is set, and **fail loudly**
 //! when it is set but unreachable.
@@ -103,8 +103,7 @@ async fn row_count(pool: &Pool) -> i64 {
 /// The whole issue, on one pool.
 ///
 /// Entry 2 duplicates entry 0's label. The batch must be refused **and
-/// leave the table empty** — before the fix, entries 0 and 1 were
-/// committed and only the 400 came back.
+/// leave the table empty**, not commit entries 0 and 1 and answer 400.
 async fn assert_atomic(pool: &Pool, ddl: &str, backend: &str) {
     prepare(pool, ddl).await;
 

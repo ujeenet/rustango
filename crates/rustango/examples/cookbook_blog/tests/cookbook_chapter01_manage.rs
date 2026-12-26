@@ -17,7 +17,7 @@ fn layout_matches_scaffolder_shape() {
         "src/settings.rs",
         "src/apps/mod.rs",
         "config/default.toml",
-        // The framework's own tables are no longer shipped as hardcoded
+        // The framework's own tables are not hardcoded
         // bootstrap JSON: they flow through `makemigrations` into a
         // `system/migrations/` folder (generated from the compiled
         // models). The app's own migrations dir carries only user

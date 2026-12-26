@@ -95,7 +95,7 @@ fn parts_value_threads_through_to_the_processor() {
 }
 
 /// The class-based views merge the registered processors; a layout
-/// reading a processor key used to fail to render.
+/// reading a processor key must render.
 #[cfg(feature = "template_views")]
 mod class_based_views {
     use std::sync::Arc;

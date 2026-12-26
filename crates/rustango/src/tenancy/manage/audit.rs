@@ -116,10 +116,9 @@ pub(super) async fn audit_cleanup_cmd<W: Write + Send, DB: TenantDb>(
         swept = 1;
     } else if !registry_only {
         // `for_each_tenant` resolves each pool the right way per storage
-        // mode and — the reason for using it here — collects outcomes
-        // instead of aborting. A single tenant whose schema is missing
-        // used to end the sweep with a raw SQL error, leaving every
-        // later tenant untrimmed.
+        // mode and, the reason for using it here, collects outcomes
+        // instead of aborting: one tenant with a missing schema must not
+        // leave every later tenant untrimmed.
         let sweep = super::super::sweep::for_each_tenant(pools, |_org, pool| async move {
             rule.prune(&pool).await.map_err(TenancyError::from)
         })

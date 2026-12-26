@@ -658,7 +658,7 @@ pub struct SelectQuery {
     pub search: Option<SearchClause>,
     pub joins: Vec<Join>,
     /// Derived-table joins — `JOIN [LATERAL] (<subquery>) AS alias ON
-    /// …` (Eloquent `joinSub` / `joinLateral`). Emitted in the `FROM`
+    /// …`. Emitted in the `FROM`
     /// clause after the model [`Self::joins`]. Empty by default.
     pub subquery_joins: Vec<SubqueryJoin>,
     /// `ORDER BY` items, in the order they appear in SQL. Emitted
@@ -1316,8 +1316,8 @@ impl From<AggregateQuery> for DerivedSource {
 }
 
 /// A JOIN whose right side is a **derived table** (a subquery) rather
-/// than a model table — Eloquent's `joinSub` / `leftJoinSub`, or, with
-/// `lateral = true`, `joinLateral` / `leftJoinLateral`.
+/// than a model table. With `lateral = true` the subquery may read
+/// columns of the outer query.
 ///
 /// The writer emits `<kind> JOIN [LATERAL] (<subquery>) AS "<alias>"
 /// ON <on>`. There is no model schema behind the derived table, so
@@ -2191,8 +2191,8 @@ pub enum AggregateExpr {
     /// PG `jsonb_agg(column)`, collecting values into a JSONB array.
     /// **Postgres-only**.
     JsonbAgg { column: &'static str },
-    /// Correlated relation aggregate — `withCount` / `withSum` /
-    /// `withAvg` / `withMax` / `withMin` by relation name.
+    /// Correlated relation aggregate (count, sum, average, max or min),
+    /// by relation name.
     ///
     /// It wraps the correlated subquery [`Expr`] (always an
     /// [`Expr::AggregateSubquery`]) built by the

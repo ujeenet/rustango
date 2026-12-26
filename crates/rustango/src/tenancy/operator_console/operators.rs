@@ -1,11 +1,8 @@
 //! Managing who can sign in to the operator console, from the console.
 //!
-//! The page used to be a table with a paragraph telling the reader to
-//! leave: *"Mutations go through `cargo run -- create-operator`"*. So
-//! onboarding a colleague, locking out someone who left, or rescuing an
-//! operator who forgot their password all required shell access to the
-//! production host — for the one surface whose entire job is
-//! administering the deployment.
+//! Onboarding a colleague, locking out someone who left or rescuing an
+//! operator who forgot their password must not need shell access to the
+//! production host.
 //!
 //! ## Deactivate, never delete
 //!

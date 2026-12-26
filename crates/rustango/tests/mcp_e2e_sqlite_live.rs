@@ -6,7 +6,7 @@
 //!     → tools/list (only granted) → tools/call → prompts/get → resources/read
 //!
 //! The JSON-RPC transport itself (initialize/ping over HTTP) is covered
-//! in `mcp_slice1`.
+//! in `mcp_transport`.
 #![cfg(all(feature = "sqlite", feature = "mcp", feature = "testkit"))]
 #![allow(irrefutable_let_patterns)]
 

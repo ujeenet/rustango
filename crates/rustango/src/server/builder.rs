@@ -1263,14 +1263,11 @@ impl<DB: TenantDb> Builder<DB> {
         // or hard-coded links.
         //
         // Crucially we do NOT attach `tenant_admin` as a fallback
-        // here. That used to mean "the admin owns every unmatched
-        // URL", which clobbered any `.fallback()` set inside the
-        // user's API router (axum semantics) — most visibly:
-        // `/` on a CMS tenant rendered the admin index instead of
-        // the public CMS home, and `/<slug>` rendered the admin's
-        // `/{table}` catch-all ("table not found"). With explicit
-        // routes, the user's API router fallback is free to take
-        // every URL the admin doesn't claim.
+        // here. "The admin owns every unmatched URL" would clobber any
+        // `.fallback()` set inside the user's API router (axum semantics):
+        // a CMS tenant's `/` would render the admin index, and `/<slug>` the
+        // admin's `/{table}` catch-all. With explicit routes, the user's
+        // fallback takes every URL the admin doesn't claim.
         let admin_routes = build_admin_routes(&tenant_admin, &self.routes);
         #[cfg(feature = "_http_layers")]
         let admin_routes = limits(

@@ -217,8 +217,8 @@ async fn role_membership_cmd<W: Write + Send, DB: TenantDb>(
 
 // ------------------------------------------------------------------ grant-perm / revoke-perm
 
-/// `<slug> <target> <codename> [--role]`. A typo'd `--rol` used to be
-/// ignored and grant to a *user* of that name.
+/// `<slug> <target> <codename> [--role]`. A typo'd `--rol` must not be
+/// ignored, or it grants to a *user* of that name.
 fn perm_args(args: &[String], verb: &str) -> Result<(String, String, String, bool), TenancyError> {
     let usage = format!("{verb} <slug> <role-name|username> <codename> [--role]");
     let parsed = parse(
@@ -331,7 +331,7 @@ pub(super) async fn create_api_key_cmd<W: Write + Send, DB: TenantDb>(
     let expires_at = parsed
         .value("--expires-days")?
         .map(|raw| {
-            // Checked: a huge count used to panic in chrono.
+            // Checked: a huge count would panic in chrono.
             raw.parse::<i64>()
                 .ok()
                 .filter(|d| *d > 0)

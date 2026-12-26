@@ -1199,7 +1199,7 @@ impl ::rustango::__rt::core::__PkKey for RhPost {
     type Col = __rustango_cols_RhPost::id_col;
 }
 impl RhPost {
-    ///Eloquent `$model->comments` accessor — returns a `QuerySet<Comment>` filtered to rows whose `post_id` matches this `RhPost` instance's `id`. **Chainable**: compose `.filter()` / `.order_by()` / `.limit()` etc. on top, then call `.fetch(&pool)` (the QuerySet trait method) when done. For the simple "fetch all" hot path with no further composition, prefer the bare-name `comments_fetch(&pool)` companion.
+    ///Returns a `QuerySet<Comment>` filtered to rows whose `post_id` matches this `RhPost` instance's `id`. **Chainable**: compose `.filter()` / `.order_by()` / `.limit()` etc. on top, then call `.fetch(&pool)` (the QuerySet trait method) when done. For the simple "fetch all" hot path with no further composition, prefer the bare-name `comments_fetch(&pool)` companion.
     pub fn comments(&self) -> ::rustango::__rt::query::QuerySet<Comment> {
         ::rustango::__rt::query::QuerySet::<Comment>::new()
             .filter(
@@ -1209,7 +1209,7 @@ impl RhPost {
                 >::into(::core::clone::Clone::clone(&self.id)),
             )
     }
-    ///Eloquent `$model->comments->get()` — bare-name hot-path over `comments(&self).fetch(&pool)`. Use this when you don't need further `.filter()` / `.order_by()` composition; falls back to the chainable accessor when you do. Avoids the `_pool` suffix on the most common call-site shape.
+    ///Fetches every related row: a shortcut for `comments(&self).fetch(&pool)`. Use this when you don't need further `.filter()` / `.order_by()` composition; falls back to the chainable accessor when you do.
     pub async fn comments_fetch(
         &self,
         pool: &::rustango::__rt::sql::Pool,
@@ -1220,8 +1220,7 @@ impl RhPost {
         use ::rustango::__rt::sql::FetcherPool as _;
         self.comments().fetch(pool).await
     }
-    /// Eloquent `$model->relation->first()` / `hasOne`
-    /// semantics — bare-name shortcut over
+    /// The first related row: a shortcut for
     /// `self.<name>().first(&pool)`. Returns `None` when no
     /// child rows match. Useful when the relation is
     /// nominally many-to-one in shape but at most one row is
@@ -1235,8 +1234,7 @@ impl RhPost {
     > {
         self.comments().first(pool).await
     }
-    /// Eloquent `$model->relation->pluck($col)` — project a
-    /// single column from the child rows into a `Vec<U>`.
+    /// Read a single column of the child rows into a `Vec<U>`.
     /// Skips the typed `Child` decode, which is cheaper when
     /// you only need one column (e.g. `post.comments_pluck::<String>("body", &pool)`).
     pub async fn comments_pluck<U>(
@@ -1249,7 +1247,7 @@ impl RhPost {
     {
         self.comments().values_list_flat(col).fetch::<U>(pool).await
     }
-    ///Eloquent `whereHas` analog — yields `EXISTS (SELECT 1 FROM <Comment> WHERE post_id = <outer>.id)`. Drop into `QuerySet::<RhPost>::where_raw(...)` to filter to RhPosts with at least one matching child.
+    ///Yields `EXISTS (SELECT 1 FROM <Comment> WHERE post_id = <outer>.id)`. Drop into `QuerySet::<RhPost>::where_raw(...)` to filter to RhPosts with at least one matching child.
     pub fn comments_exists_expr() -> ::rustango::__rt::core::WhereExpr {
         use ::rustango::__rt::core::{Expr, Model as _, Op, SelectQuery, WhereExpr};
         let child_schema = <Comment as ::rustango::__rt::core::Model>::SCHEMA;
@@ -1262,7 +1260,7 @@ impl RhPost {
             .with_global_scopes();
         WhereExpr::Exists(::std::boxed::Box::new(inner))
     }
-    ///Eloquent `whereDoesntHave` analog — yields `NOT EXISTS (SELECT 1 FROM <Comment> WHERE post_id = <outer>.id)`. Drop into `QuerySet::<RhPost>::where_raw(...)` to filter to RhPosts with **no** matching child.
+    ///Yields `NOT EXISTS (SELECT 1 FROM <Comment> WHERE post_id = <outer>.id)`. Drop into `QuerySet::<RhPost>::where_raw(...)` to filter to RhPosts with **no** matching child.
     pub fn comments_not_exists_expr() -> ::rustango::__rt::core::WhereExpr {
         use ::rustango::__rt::core::{Expr, Model as _, Op, SelectQuery, WhereExpr};
         let child_schema = <Comment as ::rustango::__rt::core::Model>::SCHEMA;
@@ -1275,7 +1273,7 @@ impl RhPost {
             .with_global_scopes();
         WhereExpr::NotExists(::std::boxed::Box::new(inner))
     }
-    ///Eloquent `$model->comments->count()` analog — returns the number of `Comment` rows whose `post_id` matches this `RhPost` instance's `id`. Issued as `SELECT COUNT(*) FROM <Comment> WHERE post_id = <self.id>`.
+    ///Returns the number of `Comment` rows whose `post_id` matches this `RhPost` instance's `id`. Issued as `SELECT COUNT(*) FROM <Comment> WHERE post_id = <self.id>`.
     pub async fn comments_count(
         &self,
         pool: &::rustango::__rt::sql::Pool,

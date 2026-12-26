@@ -1,7 +1,7 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 //! Fake-initial reconcile for system migrations.
 //!
-//! When a subsystem that used to build its tables via lazy `ensure_table`
+//! When a subsystem that builds its tables via lazy `ensure_table`
 //! DDL becomes managed by a system migration, the first `migrate` after the
 //! upgrade must NOT fail on the freshly-generated `CREATE TABLE` colliding
 //! with the already-present table. `migrate_with_ledger_fake_initial`

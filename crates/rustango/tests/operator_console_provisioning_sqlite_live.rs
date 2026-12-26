@@ -805,9 +805,8 @@ async fn the_stream_resumes_from_a_given_seq() {
 
 /// Without a provisioner the routes are simply absent — the console
 /// built the old way cannot create tenants at all.
-/// A run used to be reachable only by its id, which meant only from
-/// the redirect that created it: navigate away and the record was
-/// stranded in a table nobody could enumerate.
+/// A run reachable only by its id would be reachable only from the
+/// redirect that created it, so the index must list it.
 #[tokio::test]
 async fn the_run_index_lists_runs_and_links_to_each() {
     let b = boot().await;

@@ -1,4 +1,4 @@
-//! Live regression for the `M2MManager` CRUD methods
+//! Live test for the `M2MManager` CRUD methods
 //! against a SQLite junction table. Proves all six operations
 //! (`all`, `add`, `remove`, `set`, `clear`, `contains`) work
 //! end-to-end on sqlite without any Postgres dependency.

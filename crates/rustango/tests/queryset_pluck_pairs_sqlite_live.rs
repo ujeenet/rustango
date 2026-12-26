@@ -1,7 +1,7 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for
-//! `QuerySet::pluck_pairs::<K, V>(key_col, value_col, &pool)` —
-//! Eloquent `Builder::pluck($value, $key)` parity. Returns
+//! `QuerySet::pluck_pairs::<K, V>(key_col, value_col, &pool)`.
+//! It returns
 //! `Vec<(K, V)>` so the caller can collect into any map shape.
 
 use std::collections::BTreeMap;

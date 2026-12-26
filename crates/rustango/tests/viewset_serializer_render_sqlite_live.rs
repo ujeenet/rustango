@@ -1,10 +1,7 @@
 //! Live integration test proving the ViewSet renders list / retrieve /
 //! create responses **through a registered serializer**, tri-dialect
-//! (here on SQLite). Before v0.45 `.serializer::<S>()` stored a dead
-//! PG-only `row_render` closure that was never invoked — output was
-//! always the default field-level projection. This test pins the new
-//! behavior: `method` fields appear, `write_only` fields are hidden,
-//! and the response shape is the serializer's, not the raw model's.
+//! (here on SQLite): `method` fields appear, `write_only` fields are
+//! hidden, and the response shape is the serializer's, not the raw model's.
 
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "serializer"))]
 

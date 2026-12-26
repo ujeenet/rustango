@@ -2,7 +2,7 @@
 //!
 //! The `.well-known/*` metadata endpoints require no `TenantContext`, so we
 //! drive them over HTTP via `oneshot`. (The `client_credentials` token
-//! endpoint shares the agent-token mint path, covered by `mcp_slice2`.)
+//! endpoint shares the agent-token mint path, covered by `mcp_agent_tokens`.)
 #![cfg(all(feature = "sqlite", feature = "mcp"))]
 #![allow(irrefutable_let_patterns)]
 

@@ -366,7 +366,7 @@ pub(super) async fn after_chains<W: Write>(
     ensure_bootstrap_tables(pool).await?;
     ensure_tenant_bootstrap_tables(pool).await?;
 
-    // Rows written by the pre-fix SQLite default are stored as
+    // Rows written by a `CURRENT_TIMESTAMP` SQLite default are stored as
     // `YYYY-MM-DD HH:MM:SS` and do not compare or sort against a
     // timestamp bound from Rust. Correcting the DDL fixes new rows and
     // leaves every existing database silently wrong, so the stored

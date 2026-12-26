@@ -1,9 +1,8 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for `QuerySet::where_exists(subquery)` /
-//! `QuerySet::where_not_exists(subquery)` — Eloquent
-//! `Builder::whereExists` / `whereNotExists` parity. Routes through
-//! the existing `subquery::exists` / `not_exists` free functions but
-//! drops the `where_raw(...)` wrapper from call sites.
+//! `QuerySet::where_not_exists(subquery)`. They route through
+//! the `subquery::exists` / `not_exists` free functions and
+//! drop the `where_raw(...)` wrapper from call sites.
 
 use rustango::core::subquery::outer_ref;
 use rustango::core::Column as _;

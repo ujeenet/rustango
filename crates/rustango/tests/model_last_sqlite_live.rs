@@ -1,6 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite test for `Model::last(&pool) -> Option<Self>` —
-//! Eloquent `Model::query()->latest('id')->first()` shortcut.
+//! Live SQLite test for `Model::last(&pool) -> Option<Self>`.
 
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};

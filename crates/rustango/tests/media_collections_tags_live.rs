@@ -865,10 +865,9 @@ async fn paging_a_collection_partitions_it() {
     // Force the tie explicitly rather than hoping for one. `save_bytes`
     // opens a transaction per call, and `now()` is the *transaction*
     // timestamp, so seeding in a loop gives 60 distinct values and no
-    // collision at all — the first version of this test seeded that way,
-    // passed with the bug present, and proved nothing. A real bulk
-    // import (one transaction, or a backfill copying timestamps) is what
-    // produces the tie, and this is that state.
+    // collision at all, and the test would pass with the defect present. A
+    // real bulk import (one transaction, or a backfill copying timestamps) is
+    // what produces the tie, and this is that state.
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
     let raw = PgPool::connect(&url).await.expect("connect");
     sqlx::query("UPDATE rustango_media SET uploaded_at = $1 WHERE collection_id = $2")

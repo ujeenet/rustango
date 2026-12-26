@@ -1191,10 +1191,9 @@ async fn provision_reported<DB: TenantDb>(
 
     // ---- 2. Check the connection ----
     //
-    // Before anything is written. A database-mode URL that is wrong —
-    // typo'd host, wrong password, database not created yet — used to
-    // be discovered *after* the `Org` row landed, leaving a tenant the
-    // resolver matches in front of a database with no schema.
+    // Before anything is written: a wrong database-mode URL found *after*
+    // the `Org` row lands would leave a tenant the resolver matches in
+    // front of a database with no schema.
     check_connection(&checked, &registry, rep).await?;
 
     let schema = match schema_name_for(request)
@@ -3917,7 +3916,7 @@ async fn migrate_new_tenant<DB: TenantDb>(
     let forward: Option<&dyn tenant_migrate::TenantMigrationObserver> = Some(&forward);
 
     // No backend branch: `migrate_one_tenant` owns the
-    // schema-mode-is-PG-only dispatch that used to be duplicated here,
+    // schema-mode-is-PG-only dispatch,
     // and walks the app folders.
     match tenant_migrate::migrate_one_tenant(pools, org, dir, registry_url, forward).await {
         Ok(applied) => MigrationsOutcome::Applied(applied),

@@ -298,7 +298,7 @@ jobs:
             --test every_structural_guard_runs_in_ci \
             --test exported_code_has_no_feature_cfg \
             --test stability_promise \
-            --test issue_refs_in_comments_only_shrink \
+            --test comments_state_the_rule \
             --test registration_structs_can_grow \
             --test live_profile_stays_serial \
             --test live_suites_fail_loudly \
@@ -1695,7 +1695,7 @@ jobs:
           binary(=audit_mysql_live) |
           binary(=fixtures_mysql_live) |
           binary(=inspectdb_mysql_live) |
-          binary(=funcs_batch1_mysql_live) |
+          binary(=funcs_text_math_mysql_live) |
           binary(=json_path_tri) |
           binary(=orm_aggregation) |
           binary(=orm_subquery) |

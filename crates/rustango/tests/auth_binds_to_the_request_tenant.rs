@@ -1,8 +1,8 @@
 //! A credential must not authenticate on another tenant's host.
 //!
-//! `require_auth` used to take a `Pool` captured when the router was
-//! built, so every request authenticated against that one database
-//! whatever host it arrived on.
+//! A `require_auth` holding a `Pool` captured when the router is built
+//! would authenticate every request against that one database, whatever
+//! host it arrived on.
 //!
 //! Two tenants, two SQLite databases, one router. The credential exists
 //! in `alpha` only.

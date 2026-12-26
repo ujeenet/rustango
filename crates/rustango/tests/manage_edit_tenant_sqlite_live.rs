@@ -301,8 +301,8 @@ async fn only_a_real_url_change_evicts_the_pool() {
     );
 }
 
-/// `--activate --deactivate` used to resolve last-wins and take the tenant
-/// **offline** while printing `updated` and exiting 0.
+/// `--activate --deactivate` is refused. Resolving last-wins would take the
+/// tenant **offline** while printing `updated` and exiting 0.
 #[tokio::test]
 async fn contradictory_activation_flags_are_refused() {
     let b = boot().await;
@@ -329,8 +329,8 @@ async fn contradictory_activation_flags_are_refused() {
     assert!(!b.org("acme").await.active);
 }
 
-/// `menu` off a terminal used to print 50 lines and exit 0, so a mistyped
-/// command in CI looked like a successful step.
+/// `menu` off a terminal is an error. Printing 50 lines and exiting 0 would
+/// make a mistyped command in CI look like a successful step.
 #[tokio::test]
 async fn the_menu_refuses_to_run_without_a_terminal() {
     let b = boot().await;

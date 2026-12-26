@@ -6,7 +6,7 @@
 //! syntactically plausible. Functions that require
 //! `SQLITE_ENABLE_MATH_FUNCTIONS` (Log, LogWithBase, Exp) are skipped
 //! because sqlx-sqlite's default build does not enable the flag — the
-//! emission tests in `funcs_batch2.rs` pin the `OpNotSupportedInDialect`
+//! emission tests in `funcs_log_random_time.rs` pin the `OpNotSupportedInDialect`
 //! error path for those.
 
 use rustango::core::funcs;
@@ -16,7 +16,7 @@ use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "funcs_b2_demo")]
-#[rustango(app = "funcs_batch2_sqlite_live")]
+#[rustango(app = "funcs_log_random_time_sqlite_live")]
 #[allow(dead_code)]
 pub struct Demo {
     #[rustango(primary_key)]
@@ -90,5 +90,5 @@ async fn trunc_with_tz_strftime_form_executes_on_sqlite() {
 // Log / LogWithBase / Exp / MakeInterval are intentionally not
 // exercised here — Log/LogWithBase/Exp need SQLITE_ENABLE_MATH_FUNCTIONS
 // (not enabled in sqlx-sqlite's default build); MakeInterval is PG-only.
-// The emission tests in `funcs_batch2.rs` cover the
+// The emission tests in `funcs_log_random_time.rs` cover the
 // `OpNotSupportedInDialect` error path for all four.

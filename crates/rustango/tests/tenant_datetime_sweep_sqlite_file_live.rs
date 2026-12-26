@@ -125,8 +125,7 @@ async fn migrate_normalises_every_tenant_database_on_disk() {
     }
 
     // The sweep as the tenancy migrator runs it, once per tenant
-    // database. This is the call the fix adds; before it, this loop was
-    // the thing that never happened.
+    // database.
     for org in [&acme, &beta] {
         let pool = pools.scoped_pool(org).await.expect("acquire");
         let p: rustango::sql::Pool = pool.as_sqlite().unwrap().clone().into();
@@ -149,8 +148,8 @@ async fn migrate_normalises_every_tenant_database_on_disk() {
             "{}: the space-separated legacy shape must be converted",
             org.slug
         );
-        // sqlx's old variable-width shape — the one the first version
-        // of the sweep's LIKE mask missed entirely.
+        // sqlx's variable-width shape, which a LIKE mask for the
+        // space-separated one misses.
         assert_eq!(
             created_at_for(&pools, org, "fr").await,
             "2026-09-11T11:00:00.000000+00:00",

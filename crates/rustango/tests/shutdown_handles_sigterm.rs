@@ -13,11 +13,10 @@
 //!
 //! ## Why this asserts the whole chain
 //!
-//! The first fix pinned only that `shutdown_signal()` resolves, and
-//! that half worked. The half that was broken — serve returning so the
-//! next line runs — had no test, and shipped broken through two serve
-//! paths. A test covering the easy half of a two-part mechanism is a
-//! test of the part that was never in doubt.
+//! Pinning only that `shutdown_signal()` resolves covers half. The other
+//! half, serve returning so the next line runs, needs its own test: a
+//! test covering the easy half of a two-part mechanism is a test of the
+//! part that was never in doubt.
 //!
 //! So: real listener, real `axum::serve(..).with_graceful_shutdown(..)`,
 //! real SIGTERM, and an assertion that the statement *after* the serve

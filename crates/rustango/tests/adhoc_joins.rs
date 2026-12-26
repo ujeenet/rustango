@@ -318,9 +318,9 @@ fn sqlite_uses_double_quotes_like_pg() {
 
 // ---------- Paranoid-review regressions ----------
 
-/// Empty `on` (`WhereExpr::And(vec![])`) used to emit `ON ` with a
-/// literal hole — a parse error on every backend. Mirror of
-/// `EmptyCaseWhenCondition`; rejected at emit time now.
+/// Empty `on` (`WhereExpr::And(vec![])`) would emit `ON ` with a literal
+/// hole, a parse error on every backend. Mirror of
+/// `EmptyCaseWhenCondition`; it is rejected at emit time.
 #[test]
 fn empty_on_predicate_is_rejected_at_emit_time() {
     let join = Join::inner(Comment::SCHEMA, "c", WhereExpr::And(vec![]));
@@ -333,11 +333,9 @@ fn empty_on_predicate_is_rejected_at_emit_time() {
     );
 }
 
-/// Bare `F("col")` (an `Expr::Column`) inside an ON predicate used to
-/// emit UNqualified — e.g. `ON "c"."post_id" = "id"`, which PG flags
-/// as ambiguous when both tables have an `id`. Fix routes through
-/// `Sql.current_qualify_alias` so bare Column refs in ON resolve to
-/// the joined alias.
+/// A bare `F("col")` (an `Expr::Column`) inside an ON predicate resolves
+/// to the joined alias. Unqualified, as in `ON "c"."post_id" = "id"`, PG
+/// flags it as ambiguous when both tables have an `id`.
 #[test]
 fn bare_f_column_inside_on_qualifies_to_joined_alias() {
     let join = Join::inner(
@@ -471,8 +469,7 @@ fn self_join_emits_two_independent_clauses() {
 
 /// `select_related("…")` + `.join(...)` combine — the FK-driven join
 /// emits first (preserving column ordering for legacy decoders), the
-/// ad-hoc join after. Regression for the `lower_select_related`
-/// migration.
+/// ad-hoc join after.
 #[test]
 fn select_related_combined_with_ad_hoc_join() {
     // Note: Post doesn't have an FK column on this test model — use

@@ -1,17 +1,15 @@
 //! `JwtLifecycle` issues actual JWTs.
 //!
-//! It used to emit `base64url(payload).base64url(signature)` — two
-//! segments, no JOSE header, no `alg`, signed over the payload alone.
-//! Every doc called them JWTs, the types are called `JwtLifecycle` /
-//! `JwtBackend`, the route is `jwt_router`, and `/api/auth/login`
-//! returned them. Nothing outside rustango could read one: not jwt.io,
-//! not any language's standard library, not an API gateway asked to
-//! validate a JWT — and not `rustango::auth::jwt::decode`, which rejected the
-//! framework's own tokens as malformed.
+//! A token of the form `base64url(payload).base64url(signature)` has two
+//! segments, no JOSE header, no `alg`, and signs the payload alone.
+//! The types are called `JwtLifecycle` / `JwtBackend` and the route is
+//! `jwt_router`, so nothing else may come out of them: jwt.io, a standard
+//! library, an API gateway and `rustango::auth::jwt::decode` must all be
+//! able to read the token.
 //!
 //! The decisive test is `rustangos_own_decoder_accepts_the_token`. Two
 //! JWT implementations in one crate, only one of them producing JWTs,
-//! is what made this invisible: each had tests, and neither had a test
+//! can drift apart unseen if each has tests and neither has a test
 //! that crossed.
 
 #![cfg(feature = "tenancy")]

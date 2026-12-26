@@ -322,14 +322,13 @@ fn vary_on_emits_comma_separated_list() {
 // ---------- Paranoid-review fixes ----------
 
 /// Multi-value `Set-Cookie` headers survive the cache round-trip.
-/// Pre-fix: HashMap dedup truncated to one cookie.
+/// A dedup through a HashMap would truncate them to one cookie.
 #[tokio::test]
 async fn multi_value_headers_survive_round_trip() {
-    // Regression for the JSON header round-trip: a response with two
+    // The JSON header round-trip: a response with two
     // values of the same header must come back with both after a
     // cache HIT. Uses `Link` — a legitimately multi-valued *and*
-    // cacheable header. (This test used to use `Set-Cookie`, which is
-    // now deliberately never cached — see
+    // cacheable header. (`Set-Cookie` is never cached, see
     // `response_setting_a_cookie_is_never_cached`.)
     use axum::http::{HeaderName, HeaderValue};
     let link = HeaderName::from_static("link");
@@ -430,7 +429,7 @@ async fn content_type_round_trips_through_cache() {
 }
 
 /// Oversized response bodies pass through with `X-Cache-Status: BYPASS`
-/// instead of becoming a 500. Pre-fix: turned a successful 200 into 500.
+/// instead of turning a successful 200 into a 500.
 #[tokio::test]
 async fn oversize_body_bypasses_cache_not_500() {
     let cache = Arc::new(InMemoryCache::new());

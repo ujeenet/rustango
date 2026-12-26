@@ -8,8 +8,8 @@
 //!
 //! That is precisely what the documented web + worker topology does —
 //! both processes call `DatabaseJobQueue::ensure_table` at boot.
-//! Before the fix the loser's error propagated and killed the process;
-//! under a container restart policy the only evidence was a restart
+//! An unhandled loser's error would kill the process; under a container
+//! restart policy the only evidence would be a restart
 //! count:
 //!
 //! ```text

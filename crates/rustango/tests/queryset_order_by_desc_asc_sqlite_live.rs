@@ -1,8 +1,7 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for `QuerySet::order_by_desc(col)` /
 //! `QuerySet::order_by_asc(col)` — single-column ORDER BY shortcuts
-//! (chainable Eloquent `Builder::latest(col)` / `Builder::oldest(col)`
-//! shape; rustango's `latest` / `earliest` are async fetchers, so the
+//! (rustango's `latest` / `earliest` are async fetchers, so the
 //! chainable form lives under the explicit names).
 
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};

@@ -8,20 +8,19 @@
 //! column "uploaded_by_id" is of type bigint but expression is of type text
 //! ```
 //!
-//! So writing NULL to any non-text column failed outright. Media upload
-//! was broken on Postgres — `uploaded_by_id: None` is the ordinary case
-//! for an anonymous or system upload — and 50-odd other sites across
-//! `soft_delete`, `audit`, `fixtures`, `forms`, `viewset`, `admin` and
-//! `migrate` share the same expression.
+//! So writing NULL to any non-text column would fail, and
+//! `uploaded_by_id: None` is the ordinary case for an anonymous or system
+//! upload. `soft_delete`, `audit`, `fixtures`, `forms`, `viewset`, `admin`
+//! and `migrate` bind NULL the same way.
 //!
 //! MySQL and SQLite type parameters loosely enough to accept a text NULL
-//! in a bigint column, which is why this was Postgres-only and why it
-//! survived a tri-dialect test suite: the two backends that pass tell you
+//! in a bigint column, so this is Postgres-only and can survive a
+//! tri-dialect test suite: the two backends that pass tell you
 //! nothing about the one that does not. The Postgres arm below is the
 //! test that matters; the SQLite arm is there so the property is pinned
 //! somewhere that runs without a service.
 //!
-//! The fix binds an OID-0 NULL — the wire protocol's "unspecified" — so
+//! The writer binds an OID-0 NULL — the wire protocol's "unspecified" — so
 //! the server infers the type from the column during Parse.
 
 #![cfg(feature = "sqlite")]

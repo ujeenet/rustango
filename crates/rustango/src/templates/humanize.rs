@@ -1856,7 +1856,7 @@ mod tests {
         assert_eq!(intcomma(-1_234_567), "-1,234,567");
     }
 
-    /// `i64::MIN.abs()` overflows; this used to panic.
+    /// `i64::MIN.abs()` overflows and must not panic.
     #[test]
     fn intcomma_handles_i64_min() {
         assert_eq!(intcomma(i64::MIN), "-9,223,372,036,854,775,808");

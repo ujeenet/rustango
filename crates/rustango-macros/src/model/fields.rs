@@ -322,7 +322,7 @@ pub(crate) fn collect_fields(
                 });
             }
             if info.default_uuid_v7 {
-                // Rust-side UUIDv7 generation (Eloquent `HasUuids`).
+                // Rust-side UUIDv7 generation.
                 // Auto::Unset → fill with `Uuid::now_v7()`
                 // and bind; Auto::Set → bind the user's value. The
                 // column is ALWAYS present in the INSERT statement —

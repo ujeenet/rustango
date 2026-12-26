@@ -456,11 +456,10 @@ async fn database_mode_resolves_secret_reference_via_resolver() {
 }
 
 // ----------------------------------------------------------------
-// Schema-mode scoped pools are cached per tenant. They used to be
-// rebuilt on every call, and the `Tenant` extractor calls
-// `scoped_pool` once per request — so a schema-mode app paid a full
-// connection establishment per request, in the mode that exists to
-// reduce per-tenant connection overhead.
+// Schema-mode scoped pools are cached per tenant. The `Tenant` extractor
+// calls `scoped_pool` once per request, so rebuilding it each time would
+// cost a full connection establishment per request, in the mode that
+// exists to reduce per-tenant connection overhead.
 //
 // These lean on `PgPool::size()` (connections the pool currently
 // owns) as the observable: a cached pool carries its predecessor's
@@ -1002,8 +1001,8 @@ async fn schema_mode_tenants_using_pool_do_not_starve_it() {
     drop_schema(&admin, "acme_tp_many").await;
 }
 
-/// The same in database mode: each held `Tenant` used to pin a slot of the
-/// pool `t.pool()` queries, so at its max size every query timed out.
+/// The same in database mode: a held `Tenant` must not pin a slot of the
+/// pool `t.pool()` queries, or at its max size every query times out.
 #[tokio::test]
 async fn database_mode_tenants_using_pool_do_not_starve_it() {
     use axum::extract::FromRequestParts as _;

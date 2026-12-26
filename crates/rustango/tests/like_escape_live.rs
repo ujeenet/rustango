@@ -3,8 +3,8 @@
 //! proves the `ESCAPE '!'` clause actually makes `%` / `_` match
 //! literally against a real backend.
 //!
-//! SQLite (embedded) always runs — it was the previously-broken dialect
-//! (no default LIKE escape char). Postgres runs when `DATABASE_URL` is
+//! SQLite (embedded) always runs: it has no default LIKE escape char.
+//! Postgres runs when `DATABASE_URL` is
 //! set, MySQL when `MYSQL_TEST_URL` is set; both skip silently otherwise.
 
 #![cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]

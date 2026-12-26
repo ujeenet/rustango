@@ -143,8 +143,7 @@ async fn limit_offset_clamps_hostile_bounds() {
     seed(&app, 4).await;
 
     // A hostile `limit` clamps to the ViewSet's ceiling — `max_page_size`,
-    // which defaults to 100. It used to be a hard-coded 1000 that no
-    // app could lower. `offset` below 0 clamps to 0.
+    // which defaults to 100. `offset` below 0 clamps to 0.
     let body = body_json(
         app.clone()
             .oneshot(get("/posts?limit=999999&offset=-5"))

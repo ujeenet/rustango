@@ -454,8 +454,8 @@ fn user_table_with_age_i64() -> TableSnapshot {
 
 #[test]
 fn type_change_emits_alter_column_type_op() {
-    // i32 → i64 used to be the v0.3.1 hard error;
-    // now `make_migrations_from` produces a concrete `AlterColumnType` op.
+    // i32 → i64:
+    // `make_migrations_from` produces a concrete `AlterColumnType` op.
     let dir = fresh_dir("type_change");
     let prev = snapshot_with(vec![user_table_with_age_i32()]);
     make_migrations_from(&dir, &prev, None).unwrap().unwrap();

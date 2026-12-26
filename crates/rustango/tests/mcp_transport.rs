@@ -1,7 +1,7 @@
 //! MCP transport: an MCP client completes `initialize` +
 //! `ping` over the Streamable-HTTP transport, and the router mounts.
 //!
-//! Run: `cargo test -p rustango --features mcp --test mcp_slice1`.
+//! Run: `cargo test -p rustango --features mcp --test mcp_transport`.
 #![cfg(feature = "mcp")]
 
 use axum::body::Body;
@@ -46,7 +46,7 @@ async fn initialize_handshake_returns_protocol_and_server_info() {
         rustango::mcp::PROTOCOL_VERSION
     );
     assert_eq!(body["result"]["serverInfo"]["name"], "rustango");
-    // Slices 3 + 5 advertise tools / prompts / resources (asserted
+    // Tools, prompts and resources are advertised (asserted
     // individually so new capabilities don't break this).
     assert_eq!(body["result"]["capabilities"]["tools"]["listChanged"], true);
     assert!(body["result"]["capabilities"]["prompts"].is_object());

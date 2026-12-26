@@ -59,10 +59,9 @@ async fn post_with_headers(app: Router, host: &str, origin: Option<&str>) -> Sta
 /// An empty `trusted_origins` checks the Origin against the request's
 /// own Host instead of skipping the check.
 ///
-/// This test used to assert the opposite — that a cross-origin POST
-/// with a matching token pair returned 200 — which is the attack
-/// itself: the pair is forgeable by anyone who can write a cookie on
-/// the parent domain, and Origin is what catches it.
+/// A cross-origin POST with a matching token pair is the attack itself:
+/// the pair is forgeable by anyone who can write a cookie on the parent
+/// domain, and Origin is what catches it.
 #[tokio::test]
 async fn empty_trusted_origins_still_checks_against_host() {
     let app = app(CsrfConfig::default().allow_insecure_for_dev());
@@ -197,8 +196,8 @@ async fn post_with_proto(
 
 #[tokio::test]
 async fn an_origin_without_a_scheme_is_not_same_origin() {
-    // The same-origin test used to fall back to comparing the raw
-    // header against Host, so anything spelling the host matched.
+    // Comparing the raw header against Host as a fallback would let
+    // anything spelling the host match.
     let app = app(CsrfConfig::default()
         .allow_insecure_for_dev()
         .trust_origin("https://app.example.com"));

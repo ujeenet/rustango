@@ -535,10 +535,10 @@ async fn deactivating_an_already_inactive_operator_says_so_rather_than_crying_lo
     assert!(out.starts_with("redirect:"), "should succeed: {out}");
     assert!(!b.find(&name).await.unwrap().active);
 
-    // Second: a no-op. It must not be reported as a lockout — the
-    // lockout check used to run first and counted the target itself,
-    // so it answered "this is the last active operator" about an
-    // operator who was not active at all.
+    // Second: a no-op. It must not be reported as a lockout: a lockout
+    // check that runs first and counts the target itself would answer
+    // "this is the last active operator" about an operator who is not
+    // active at all.
     let resp = b.post(&format!("/operators/{id}/active"), "").await;
     let loc = resp
         .headers()

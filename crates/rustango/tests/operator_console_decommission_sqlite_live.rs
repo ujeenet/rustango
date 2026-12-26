@@ -448,9 +448,8 @@ async fn the_tenant_page_offers_both_and_explains_the_difference() {
 }
 
 /// The create form's probe takes a URL from the form, which an
-/// existing tenant cannot use — its URL carries a password. Testing a
-/// tenant used to mean starting to create a different one just to
-/// borrow that button.
+/// existing tenant cannot use — its URL carries a password. So an
+/// existing tenant needs its own connection test.
 #[tokio::test]
 async fn an_existing_tenant_can_have_its_connection_tested() {
     let b = boot().await;

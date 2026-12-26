@@ -584,7 +584,7 @@ fn loaded<T>(fk: &Option<ForeignKey<T>>) -> Option<&T> {
     fk.as_ref().and_then(|fk| fk.value())
 }
 
-/// Two chains under one hop both load; the second used to re-decode
+/// Two chains under one hop both load; the second must not re-decode
 /// `editor` and drop what the first stitched on.
 async fn sibling_chains_under_one_hop_both_load(pool: &Pool) {
     seed_articles(pool).await;

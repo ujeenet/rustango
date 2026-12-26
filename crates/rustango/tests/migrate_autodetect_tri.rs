@@ -175,7 +175,7 @@ async fn exec(pool: &Pool, sql: &str, names: &[&str]) -> Result<(), String> {
 
 /// Dropping `unique` on a table+column too long for a plain
 /// `{table}_{column}_key`: PG shortened the inline name, so the DROP
-/// used to miss it.
+/// must still find it.
 async fn unique_drops_on_long_names(pool: &Pool) {
     let t = "mad_un_subscription_notification_preferences";
     let c = "primary_contact_email_address";
@@ -224,7 +224,7 @@ async fn unique_drops_on_long_names(pool: &Pool) {
 // ----------------------------------------------------------------
 
 /// A new FK column references its target and a new unique column is
-/// unique. Both used to land as a bare `ADD COLUMN`.
+/// unique. Neither may land as a bare `ADD COLUMN`.
 async fn add_column_keeps_fk_and_unique(pool: &Pool) {
     let (a, b) = ("mad_ac_author", "mad_ac_book");
     let chain = Chain::new(pool, "ac", &[b, a]).await;
@@ -281,7 +281,7 @@ async fn add_column_keeps_fk_and_unique(pool: &Pool) {
         pool.dialect().name()
     );
 
-    // MySQL refused to drop the FK column (1828).
+    // MySQL refuses to drop an FK column while the FK stands (1828).
     chain
         .undo(pool, &added)
         .await
@@ -751,7 +751,7 @@ async fn composite_fk_drops_before_its_parent(pool: &Pool) {
 // ----------------------------------------------------------------
 
 /// `String(max_length = 50)` → `i32` ends as an integer column. The
-/// length change used to run after the type change and put TEXT back.
+/// length change must not run after the type change and put TEXT back.
 async fn type_change_is_not_undone_by_max_length(pool: &Pool) {
     let t = "mad_tc_item";
     let chain = Chain::new(pool, "tc", &[t]).await;
@@ -4624,7 +4624,7 @@ async fn undo_after_an_empty_rename(pool: &Pool) {
 }
 
 /// `--empty` chains onto its own scope: a registry file last in the dir
-/// used to become its parent, and the next tenant diff dropped a column.
+/// must not become its parent, or the next tenant diff drops a column.
 async fn empty_migration_keeps_its_scope(pool: &Pool) {
     use rustango::core::ModelScope;
     use rustango::migrate::make::make_migrations_scoped;
@@ -4685,7 +4685,7 @@ async fn empty_migration_keeps_its_scope(pool: &Pool) {
 }
 
 /// `add-data-op` chains onto its own scope, as `--empty` does: a registry
-/// file last in the dir used to become its parent and lend its snapshot.
+/// file last in the dir must not become its parent and lend its snapshot.
 async fn data_op_keeps_its_scope(pool: &Pool) {
     use rustango::core::ModelScope;
     use rustango::migrate::make::make_migrations_scoped;

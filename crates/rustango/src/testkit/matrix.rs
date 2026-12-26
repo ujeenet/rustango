@@ -320,7 +320,7 @@ async fn connect_isolated(var: &str, url: &str) -> Pool {
 /// test then runs against SQLite and reports `ok`, which is the
 /// failure this module exists to close, arriving through the one door
 /// it had left open: unset is a skip and unreachable is a panic, but
-/// "set to a different engine" was silently accepted.
+/// "set to a different engine" must not be accepted silently.
 ///
 /// # Panics
 ///
@@ -500,9 +500,7 @@ pub async fn pg_extension(pool: &Pool, name: &str) -> bool {
 /// tables, exactly as before.
 ///
 /// What it does buy is one lock per suite instead of one per file that
-/// remembered to declare one — the per-file `OnceLock<Mutex>` these
-/// files used to carry protected a suite from itself, and so does this,
-/// with less to forget.
+/// has to remember to declare one.
 ///
 /// Cross-process isolation comes from [`Backend::pool`] instead: under
 /// nextest each slot runs on its own database.
@@ -819,9 +817,7 @@ pub struct Divergence<T> {
     ///
     /// Never empty: `by_dialect!` has one rule and `because` is
     /// mandatory on all three arms, so an omitted one is a compile
-    /// error rather than an empty string. The doc used to say "empty
-    /// when none was given", which contradicted the macro’s own
-    /// `compile_fail` doctest and invited a dead `if why.is_empty()`.
+    /// error rather than an empty string.
     pub why: &'static str,
 }
 
@@ -836,12 +832,9 @@ impl<T> Divergence<T> {
 /// Fan a list of scenario functions out into one `#[tokio::test]` per
 /// backend.
 ///
-/// Replaces the three near-identical `mod pg_live / mysql_live /
-/// sqlite_live` blocks each converted file used to carry — about 55
-/// lines each, of which the only real content was the DDL and the pool
-/// URL. Both of those now come from [`Backend::pool`](self::Backend::pool) and
-/// [`fresh_table`], so what is left is the scenario list, written once
-/// instead of three times.
+/// This writes the per-backend modules once: the pool comes from
+/// [`Backend::pool`](self::Backend::pool) and the table from
+/// [`fresh_table`], so what is left is the scenario list.
 ///
 /// Each scenario is an `async fn(&Pool)`. The generated test takes the
 /// shared [`live_lock`], opens the backend's pool, skips with a message

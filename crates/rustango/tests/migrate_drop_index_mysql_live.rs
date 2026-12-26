@@ -39,8 +39,7 @@ fn unique(prefix: &str) -> String {
 
 /// The rendered `DROP INDEX … ON …` executes on MySQL.
 ///
-/// The old renderer refused to emit anything here, so there was no SQL
-/// to run — this test could not have existed before the fix.
+/// A renderer that emits nothing here leaves no SQL to run.
 #[tokio::test]
 async fn rendered_drop_index_executes_on_mysql() {
     let Ok(url) = std::env::var("MYSQL_TEST_URL") else {

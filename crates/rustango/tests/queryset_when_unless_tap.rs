@@ -1,4 +1,4 @@
-//! Eloquent-shape conditional / side-effect builder helpers on
+//! Conditional / side-effect builder helpers on
 //! `QuerySet`: `.when(cond, f)` / `.unless(cond, f)` / `.tap(f)`.
 //! Unit tests verify the conditional semantics without touching
 //! a real DB — the goal is to assert the closure ran or didn't

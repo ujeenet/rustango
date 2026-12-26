@@ -1,4 +1,4 @@
-//! Tri-dialect coverage — MySQL parallel of [`funcs_batch1_sqlite_live.rs`].
+//! Tri-dialect coverage — MySQL parallel of [`funcs_text_math_sqlite_live.rs`].
 //!
 //! The DB-functions library at `core::funcs` emits dialect-divergent
 //! SQL: `INSTR` vs `LOCATE` for `position()`, `CAST(x AS …)` with
@@ -22,7 +22,7 @@ use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "funcs_b1_my_demo")]
-#[rustango(app = "funcs_batch1_mysql_live")]
+#[rustango(app = "funcs_text_math_mysql_live")]
 #[allow(dead_code)]
 pub struct Demo {
     #[rustango(primary_key)]

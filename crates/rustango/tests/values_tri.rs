@@ -337,7 +337,7 @@ async fn joined_projection_bool_keeps_its_type(pool: &Pool) {
 }
 
 /// NULL must error into a bare `i64` and read as `None` into
-/// `Option<i64>`; SQLite used to hand back `0`.
+/// `Option<i64>`, never as `0`.
 async fn values_list_flat_null_needs_an_option(pool: &Pool) {
     let flat = || {
         Post::objects()

@@ -8114,7 +8114,7 @@ mod lookup_tests {
         }
     }
 
-    /// These used to drop the filter and widen the response.
+    /// Dropping the filter would widen the response.
     #[test]
     fn an_unknown_lookup_or_a_bad_value_is_an_error() {
         static DATE: FieldSchema = FieldSchema::new("on", "on", FieldType::Date);

@@ -244,13 +244,10 @@ impl ContentType {
 ///
 /// # Keyed by pool scope, natural key second
 ///
-/// Entries used to be keyed on `(app_label, model_name)` alone, and
-/// the doc here called surviving "across tenants" a feature. It is the
-/// bug: a `ContentType.id` is drawn from its own database's
-/// sequence, so the same natural key is a different number in every
-/// tenant. The first tenant to warm an entry decided what every other
-/// tenant was handed, and three public generic-FK entry points reach
-/// this — so it mis-typed real writes rather than sitting latent.
+/// A `ContentType.id` is drawn from its own database's sequence, so
+/// the same `(app_label, model_name)` is a different number in every
+/// tenant. A cache keyed on the natural key alone would let the first
+/// tenant decide what every other tenant gets, and mis-type writes.
 ///
 /// Two further reasons the id cannot be treated as global, both
 /// verified: `ensure_seeded` walks `inventory::iter::<ModelEntry>`,
@@ -575,8 +572,7 @@ impl GenericForeignKey {
     }
 
     /// Load the related object as a JSON map keyed by Rust field
-    /// names. Equivalent to the Python `gfk.content_object`
-    /// descriptor, but since the target type is unknown at compile
+    /// names. The target type is unknown at compile
     /// time we return a `serde_json::Value` (`Object` shape) instead
     /// of a typed `T: Model`.
     ///

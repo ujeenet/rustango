@@ -202,11 +202,9 @@ impl Config {
     }
 
     fn signing_key(&self) -> crate::auth::signed_cookie::SessionSecret {
-        // `RUSTANGO_SESSION_SECRET` is base64, and this used to take the
-        // raw string bytes. A 32-character base64 secret is 24
-        // bytes of key — it cleared the 32-byte floor below while the
-        // cookie layer, which decodes, rejected the same value. One
-        // variable, two keys, and the assert measuring the wrong thing.
+        // `RUSTANGO_SESSION_SECRET` is base64 and must be decoded, as the
+        // cookie layer does. Taking the raw string bytes gives a different
+        // key and lets a 24-byte secret pass the 32-byte floor below.
         let secret = match &self.session_secret {
             Some(explicit) => explicit.clone(),
             None => {

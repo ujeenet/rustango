@@ -183,8 +183,7 @@ fn the_generated_worker_reclaims_while_running_not_on_exit() {
 
 /// A generated binary is the first thing an operator runs, usually with
 /// something misconfigured. `std::env::var(..)?` surfaces as the bare
-/// word `NotPresent`, which names neither the variable nor the fix —
-/// the template said exactly that until this test was written.
+/// word `NotPresent`, which names neither the variable nor the fix.
 #[test]
 fn the_generated_worker_names_the_env_var_it_is_missing() {
     let body = generate("envvar");

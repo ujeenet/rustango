@@ -1,6 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite test for `QuerySet::pks::<K>(&pool)` — Eloquent
-//! `Collection::modelKeys()` / `$query->pluck($model->getKeyName())`
+//! Live SQLite test for `QuerySet::pks::<K>(&pool)`, a
 //! shortcut that plucks the model's PK column without spelling it.
 
 use rustango::sql::{sqlx, Auto, Pool};

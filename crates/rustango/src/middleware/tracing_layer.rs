@@ -20,12 +20,10 @@
 //! redact_query_params` is hidden on the span too, whether or not
 //! `[logging] access_log` is on.
 //!
-//! That independence is the point. The span used to take its list
-//! *from* the access-log layer, so turning the log off left the span
-//! on `default_redact_params()` and wrote a configured key in clear
-//! text — one config section quietly narrowing another. The
-//! list now reaches the span directly, and `server::Builder` derives
-//! it from the access log only when no explicit list was given.
+//! That independence is the point: a span that took its list from the
+//! access-log layer would write a configured key in clear text when the
+//! log is off. `server::Builder` derives the list from the access log
+//! only when no explicit list was given.
 //!
 //! [`crate::middleware::tenant_log::record`] and [`crate::middleware::request_id::record`] set
 //! `tenant` and `request_id` partway through the request, so every

@@ -3,8 +3,7 @@
 //! schema-meta helpers:
 //! `where_not_like_pool` / `where_not_ilike_pool` /
 //! `where_not_between_pool` / `table_name` / `primary_key_column`
-//! / `get_key`. Eloquent `whereNotLike` / `whereNotILike` /
-//! `whereNotBetween` / `getTable` / `getKeyName` / `getKey` parity.
+//! / `get_key`.
 
 use rustango::core::SqlValue;
 use rustango::prelude::*;

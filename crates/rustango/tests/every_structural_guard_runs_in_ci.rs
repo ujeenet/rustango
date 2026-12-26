@@ -29,11 +29,10 @@
 //!    compiles out under the `guards` job's feature set cannot run
 //!    there.
 //!
-//! The first version of this file keyed on the `every_*` / `docs_*`
-//! filename convention instead. That closed the hole for one file and
-//! left four open while reporting green — `pool_construction` and
-//! `tracing_targets` are structural guards whose names say nothing of
-//! the sort. It also needed a hard-coded exception for
+//! Keying on the `every_*` / `docs_*` filename convention instead would
+//! miss structural guards such as `pool_construction` and
+//! `tracing_targets`, whose names say nothing of the sort. It would also
+//! need a hard-coded exception for
 //! `logging_fields_agree`, which was the signal the convention did not
 //! hold.
 //!
@@ -46,9 +45,7 @@
 //! Naming every guard in a job that is itself gated proves nothing. Two
 //! lines of YAML on `guards:` — `needs: gate`, or
 //! `continue-on-error: true` — put every listed guard back out of reach
-//! while this file still passed, because an earlier version asserted
-//! only that the names were *listed*. It was called
-//! `..._is_ungated` and never checked that.
+//! while a check that the names are merely *listed* still passes.
 
 use std::path::{Path, PathBuf};
 
@@ -94,7 +91,7 @@ fn every_test_ignored(src: &str) -> bool {
 /// Trailing comments are cut too, not only whole-line ones: a step
 /// carrying `# … --test foo` in prose would otherwise vouch for a
 /// guard that is not named. Both sibling parsers strip them and each
-/// documents why; the first version of this file dropped that.
+/// documents why.
 fn guards_job(yaml: &str) -> String {
     let start = yaml
         .find("\n  guards:\n")
@@ -198,8 +195,7 @@ fn every_structural_guard_is_named_in_the_guards_job() {
 /// Naming a guard in a job that cannot run, or cannot fail, proves
 /// nothing.
 ///
-/// This is the half the first version of this file left out while its
-/// own name claimed it. `every_test_suite_compiles_in_ci` carries the
+/// `every_test_suite_compiles_in_ci` carries the
 /// same check for its own job, and the shape is deliberately identical.
 #[test]
 fn the_guards_job_is_actually_ungated() {

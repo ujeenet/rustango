@@ -102,7 +102,7 @@ fn range_into_sqlvalue_is_range_literal() {
 
 #[test]
 fn insert_casts_range_literal_to_its_pg_type() {
-    // Regression for the CI failure: PG rejects `INSERT … VALUES ($1)`
+    // PG rejects `INSERT … VALUES ($1)`
     // when $1 is bound as text but the column is `int4range` (no
     // assignment cast). The writer must emit `$N::int4range`.
     use rustango::core::InsertQuery;

@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Regression: a model that declares fields colliding with the
-//! Eloquent-style inherent shortcuts (`count`, `first`, …) must still
+//! inherent shortcuts (`count`, `first`, …) must still
 //! compile **and** keep the always-emitted helpers that internally
 //! relied on those shortcuts working.
 //!
@@ -9,7 +9,7 @@
 //! exists — but `Model::paginate` / `first_or_fail` / `first_or` were
 //! still emitting `Self::count(...)` / `Self::first(...)` calls, which
 //! then resolved to the per-field column const → E0618 "expected
-//! function, found <field>_col". This pins the fix: those helpers route
+//! function, found <field>_col". Those helpers must route
 //! through `QuerySet` directly, independent of the guarded methods.
 
 use rustango::prelude::*;

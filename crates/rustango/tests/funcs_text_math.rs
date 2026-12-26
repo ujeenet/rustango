@@ -6,7 +6,7 @@
 //! function (MD5/SHA1/SHA256/Reverse on SQLite) the writer must error
 //! with `OpNotSupportedInDialect`, not silently emit wrong SQL.
 //!
-//! Live regression: covered by `funcs_batch1_sqlite_live.rs` (sqlite
+//! Live regression: covered by `funcs_text_math_sqlite_live.rs` (sqlite
 //! tier) + the existing PG/MySQL live tests pick this up via the
 //! `--all-features` `postgres_test` job.
 
@@ -41,7 +41,7 @@ fn write_expr_for_test(dialect: &dyn Dialect, e: &Expr) -> Result<String, SqlErr
 }
 
 #[derive(rustango::Model, Debug, Clone)]
-#[rustango(table = "funcs_batch1_demo")]
+#[rustango(table = "funcs_text_math_demo")]
 #[allow(dead_code)]
 pub struct NoModel {
     #[rustango(primary_key)]

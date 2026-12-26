@@ -173,7 +173,7 @@ async fn setting_the_state_it_already_has_is_not_an_error() {
     assert!(out.contains("already active"), "{out}");
 }
 
-/// Passing both directions used to resolve last-wins, which is the same
+/// Passing both directions is refused: resolving last-wins is the same
 /// guess the required-direction rule exists to prevent.
 #[tokio::test]
 async fn contradictory_directions_are_refused() {

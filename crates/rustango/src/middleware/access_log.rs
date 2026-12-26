@@ -297,10 +297,9 @@ pub(crate) fn observability(
     request_id: Option<crate::middleware::request_id::RequestIdLayer>,
 ) -> Observability {
     use crate::middleware::request_id::IdLayer;
-    // One arm, not two. The span used to fall back to the default
-    // list whenever the access log was off, so `[logging]
-    // access_log = false` silently narrowed an `[audit]` setting
-    // and a configured param was logged in clear text.
+    // One arm, not two: if the span fell back to the default list with
+    // the access log off, `[logging] access_log = false` would narrow an
+    // `[audit]` setting and log a configured param in clear text.
     let span = crate::middleware::tracing_layer::TracingLayer::new()
         .redact(redact.query)
         .redact_paths(redact.paths);
@@ -1139,8 +1138,8 @@ mod observability_mount_tests {
         captured_handler_line_redacting(access_log, default_redact_params()).await
     }
 
-    /// As above, with an explicit span redact list — the thing that
-    /// used to be unreachable when the access log was off.
+    /// As above, with an explicit span redact list, which works with the
+    /// access log off.
     async fn captured_handler_line_redacting(
         access_log: Option<AccessLogLayer>,
         redact: Vec<String>,
@@ -1197,7 +1196,7 @@ mod observability_mount_tests {
         let _l = lock().lock().unwrap_or_else(|e| e.into_inner());
         let (status, out) = captured_handler_line_for(
             "/?invite_token=s3cr3t-invite",
-            // access log OFF — the path that used to fall back.
+            // access log OFF.
             None,
             vec!["invite_token".to_owned()],
         )

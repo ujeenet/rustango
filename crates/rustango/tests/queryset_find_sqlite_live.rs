@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite test for `QuerySet::find(pk, &pool)` — Eloquent
-//! `Builder::find($pk)` on a (possibly-scoped) queryset. Unlike
+//! Live SQLite test for `QuerySet::find(pk, &pool)` on a
+//! (possibly-scoped) queryset. Unlike
 //! `Model::find` (table-wide lookup), this honors the queryset's
 //! pre-applied filters.
 

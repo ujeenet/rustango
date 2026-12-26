@@ -43,8 +43,8 @@ async fn open_writes_refuse_unless_acknowledged() {
         open.contains("create") && open.contains("update") && open.contains("destroy"),
         "{open}"
     );
-    // The fix it names exists in this build; the no-tenancy text is a
-    // unit test in `viewset`, which the `sqlite,admin` lib run covers.
+    // The remedy it names exists in this build; the no-tenancy text is a
+    // unit test in `viewset`
     assert!(
         open.contains("allow_anonymous") && open.contains("read_only"),
         "{open}"

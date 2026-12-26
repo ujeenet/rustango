@@ -126,14 +126,14 @@ async fn get(pool: &Pool, uri: &str) -> (StatusCode, Vec<String>, String) {
     (status, names, body)
 }
 
-/// `?category_id=` used to compare to NULL and return no rows.
+/// `?category_id=` must not compare to NULL and return no rows.
 async fn an_empty_value_is_no_filter(pool: &Pool) {
     let (status, names, body) = get(pool, "/items?category_id=").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(names, ["alpha", "beta", "gamma"], "{body}");
 }
 
-/// A bad value or an unknown lookup used to drop the filter.
+/// A bad value or an unknown lookup must not drop the filter.
 async fn a_bad_filter_is_400_naming_the_param(pool: &Pool) {
     for uri in [
         "/items?category_id=abc",

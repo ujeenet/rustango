@@ -1,6 +1,6 @@
 #![cfg(all(feature = "sqlite", feature = "signals"))]
-//! Live SQLite test for polymorphic many-to-many — Eloquent
-//! `morphToMany`. Two unrelated models (`Post`, `Video`)
+//! Live SQLite test for polymorphic many-to-many.
+//! Two unrelated models (`Post`, `Video`)
 //! share one `taggables` pivot + one `Tag` set, isolated by the
 //! ContentType discriminator. Exercises add / remove / set / clear /
 //! contains / all + `m2m_changed`.

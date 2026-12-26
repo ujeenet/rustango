@@ -151,7 +151,7 @@ async fn fixture() -> Option<(String, rustango::sql::PgPool, axum::Router)> {
         SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-x".to_vec()),
         SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-y".to_vec()),
         // v0.30 unification: the registry pool now lives inside `pools`
-        // (TenantPools); TenantContext no longer has a `registry` field.
+        // (TenantPools), so TenantContext has no `registry` field.
     ));
 
     // §9.116 / §9.116b — same builder chain that works for the static

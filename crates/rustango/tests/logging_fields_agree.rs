@@ -9,20 +9,15 @@
 //! (redaction lists, thresholds, IP resolution) and none asserts an
 //! emitted field name.
 //!
-//! ## The first version of this file could not detect that
+//! ## Why only the macro invocations are read
 //!
-//! It did `file.contains("http.request.method")` over the whole source.
-//! Every name it looked for also appears in the module doc-comment, so
-//! the prose alone satisfied it: renaming all six *emitted* fields to
-//! `verb` / `route` / `code` / … left both tests green. The negative
-//! test hardcoded three exact legacy spellings, so any new wrong name
-//! passed it too — and `http_method = %method` contains
-//! `method = %method`, so it false-positived on a name that was fine.
-//!
-//! The header claimed source-scanning "cannot pass vacuously". It could,
-//! and it did. This version reads **only the macro invocations** and
-//! compares the field-name sets, so prose cannot vouch for code and an
-//! unknown wrong name fails by absence rather than by blocklist.
+//! Searching a whole source file for a field name is satisfied by the
+//! module doc-comment alone, so the *emitted* fields could all be renamed
+//! and the test would stay green. A hardcoded list of wrong spellings lets
+//! any new wrong name pass, and `http_method = %method` contains
+//! `method = %method`, so it also flags a name that is fine. So this reads
+//! **only the macro invocations** and compares the field-name sets: prose
+//! cannot vouch for code, and an unknown wrong name fails by absence.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

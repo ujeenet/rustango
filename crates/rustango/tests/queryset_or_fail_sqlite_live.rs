@@ -1,7 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for `QuerySet::first_or_fail(&pool)` /
-//! `QuerySet::find_or_fail(pk, &pool)` — Eloquent
-//! `Builder::firstOrFail()` / `Builder::findOrFail($pk)` parity that
+//! `QuerySet::find_or_fail(pk, &pool)`, which
 //! converts `None` to `sqlx::Error::RowNotFound` and honors the
 //! queryset's accumulated scope.
 

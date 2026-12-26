@@ -709,10 +709,9 @@ fn flipping_unique_flag_emits_drop_then_create() {
 /// re-running failed differently (1051). Nothing reconciled that
 /// without `migrate --fake`.
 ///
-/// The first fix *suppressed* the index drop. That stopped the failure
-/// and broke rollback instead — see
+/// *Suppressing* the index drop stops the failure and breaks rollback, see
 /// `dropping_a_table_round_trips_through_invert_with_its_indexes`.
-/// Ordering is the fix that does both: every dialect accepts dropping
+/// Ordering does both: every dialect accepts dropping
 /// an index while its table is still there.
 #[test]
 fn dropping_a_table_drops_its_indexes_first() {

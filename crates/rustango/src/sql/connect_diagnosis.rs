@@ -549,8 +549,8 @@ mod tests {
             !rendered.contains("rustango:rustango"),
             "credentials leaked: {rendered}"
         );
-        // The driver's own text is still there for anyone who wants it —
-        // just no longer the headline.
+        // The driver's own text is still there for anyone who wants it,
+        // but not as the headline.
         assert!(rendered.contains("lc_messages"), "{rendered}");
     }
 

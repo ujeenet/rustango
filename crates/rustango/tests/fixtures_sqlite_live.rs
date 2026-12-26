@@ -1,6 +1,6 @@
 #![allow(irrefutable_let_patterns, unreachable_patterns)]
 // Pool enum is single-variant in sqlite-only builds; patterns become refutable / reachable on multi-backend builds.
-//! Live regression for `Fixture::load_into` +
+//! Live test for `Fixture::load_into` +
 //! `load_all` against SQLite. Proves fixture loading works on
 //! any backend without Postgres.
 

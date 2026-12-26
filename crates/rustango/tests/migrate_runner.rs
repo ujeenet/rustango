@@ -770,11 +770,9 @@ async fn unapply_then_reapply_round_trip() {
 
 #[tokio::test]
 async fn migration_with_two_create_tables_one_having_fk_to_other_applies() {
-    // Regression for the bug where the runner emitted FK ALTERs
-    // immediately after their CREATE TABLE — failing because the
-    // referenced sibling table hadn't been created yet. Fixed by
-    // deferring all FK ALTERs to the end of the migration's forward
-    // execution.
+    // FK ALTERs are deferred to the end of the migration's forward
+    // execution: right after their CREATE TABLE, the referenced sibling
+    // table may not exist yet.
     let _g = live_lock().lock().await;
     let Some(pool) = pool().await else {
         return;

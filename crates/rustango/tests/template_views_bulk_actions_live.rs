@@ -443,9 +443,8 @@ async fn list_get_stamps_bulk_actions_into_template_context() {
 /// Regression test for v0.30.17 — `handle_list` must call
 /// `stamp_csrf` so the `{{ csrf_token }}` Tera variable is
 /// non-empty AND the response carries a `Set-Cookie:
-/// rustango_csrf=…` header. Pre-fix the CSRF middleware would
-/// reject every legitimate POST because the rendered form had
-/// `value=""`.
+/// rustango_csrf=…` header. Otherwise the form renders `value=""` and
+/// the CSRF middleware rejects every legitimate POST.
 ///
 /// The test mounts a custom template that prints the csrf_token
 /// on its own line, then asserts:

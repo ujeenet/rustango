@@ -160,9 +160,8 @@ impl Job for InventoryReconciliation {
             // constraint violation.
             //
             // The ORM emits each dialect's own placeholder and arithmetic;
-            // this file previously built the statement by hand, which meant
-            // the example demonstrated string formatting rather than the
-            // framework.
+            // a hand-written statement would demonstrate string formatting rather
+            // than the framework.
             InventoryItem::objects()
                 .filter("product_id", self.product_id)
                 .where_(InventoryItem::on_hand.gt(0_i64))

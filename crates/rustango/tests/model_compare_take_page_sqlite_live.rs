@@ -2,8 +2,7 @@
 //! Live SQLite tests for the macro-emitted comparison + pagination
 //! shortcuts: `where_gt_pool` / `where_gte_pool` / `where_lt_pool` /
 //! `where_lte_pool` / `where_ne_pool` / `take_pool` /
-//! `for_page_pool`. Eloquent `where(col, ">", val)` / `take(n)` /
-//! `forPage(p, pp)` parity.
+//! `for_page_pool`.
 
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};

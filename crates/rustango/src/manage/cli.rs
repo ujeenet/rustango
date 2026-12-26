@@ -834,10 +834,8 @@ impl Cli {
     /// returns — draining a job queue, flushing a metrics exporter,
     /// closing a pool.
     ///
-    /// This is where `queue.shutdown()` belongs. Putting it
-    /// *after* `run()` — as `docs/jobs.md` used to — could never work:
-    /// nothing handled SIGTERM, so the process was killed outright and
-    /// no line after `run()` ever executed.
+    /// This is where `queue.shutdown()` belongs. Put *after* `run()` it
+    /// is not reached on a signal that nothing handles.
     ///
     /// ```ignore
     /// let queue = Arc::new(InMemoryJobQueue::with_workers(4));
@@ -2442,12 +2440,8 @@ impl Cli {
     /// and a multi-backend build on a non-PG URL — and each used
     /// to assemble its own router from the same list of steps.
     ///
-    /// That duplication once broke `/health`. One copy never read
-    /// `health_endpoints`, so `/health` 404'd; the fix corrected two of
-    /// the three, and the third — the one the soak fleet's own
-    /// `--features postgres,mysql,sqlite` image takes on a `sqlite://`
-    /// URL — went on answering 404. Three copies of a list of steps is
-    /// a list of steps that will drift again, so there is one now.
+    /// One list means a step such as `health_endpoints` cannot be missed
+    /// on one path and `/health` answer 404 there.
     ///
     /// Every path extends the same `crate::sql::Pool`, so handlers extract
     /// one type on every backend.
@@ -5317,7 +5311,7 @@ mod tests {
     /// of the user's API router. Without `.with_settings`, the
     /// handle stays None — projects not using the layered loader
     /// pay no overhead.
-    /// One bad value used to boot on Cli defaults — no allowed_hosts,
+    /// One bad value must not boot on Cli defaults, with no allowed_hosts,
     /// headers or login limits. Only a missing file falls back.
     #[cfg(feature = "config")]
     #[tokio::test]
@@ -6077,11 +6071,8 @@ mod tests {
 /// `Cli::with_health()` must reach every serving path.
 ///
 /// Tested on the assembled router rather than on the source text of one
-/// `runserver` arm. The source-slicing guard this replaces was wrong
-/// three times — it matched the fix's own explanatory comment, then it
-/// matched the *Postgres* arm, then it could not see the third serving
-/// path at all — because each version checked a proxy for the property
-/// instead of the property, which is that a request gets a 200.
+/// `runserver` arm: a source check tests a proxy, and the property is
+/// that a request gets a 200.
 #[cfg(all(
     test,
     feature = "admin",

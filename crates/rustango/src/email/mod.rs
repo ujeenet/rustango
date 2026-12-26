@@ -1011,7 +1011,7 @@ fn smtp_from_settings(_s: &crate::config::MailSettings) -> Result<BoxedMailer, M
 #[cfg(all(feature = "email", feature = "jobs"))]
 pub mod jobs;
 
-/// Laravel-shape `Mailable` trait — an email type as a struct that owns its
+/// `Mailable` trait — an email type as a struct that owns its
 /// template and recipient logic. Pairs with
 /// [`templates::EmailRenderer`] and [`jobs`].
 /// See [`mailable::Mailable`].

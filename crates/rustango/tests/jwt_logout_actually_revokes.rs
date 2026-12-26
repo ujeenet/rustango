@@ -1,14 +1,14 @@
 //! Logout ends the session, and `JwtBackend` still accepts the
 //! tokens the docs tell you to pair it with.
 //!
-//! Three defects composed into a logout that did nothing:
+//! Logout does nothing if any of these holds:
 //!
-//! 1. the revocation list was never read on the authentication path, so
-//!    `revoke()` wrote to a blacklist nothing consulted;
-//! 2. the token type was never checked, and access and refresh tokens are
-//!    wire-identical — so a refresh token authenticated as a bearer, with
+//! 1. the revocation list is not read on the authentication path, so
+//!    `revoke()` writes to a blacklist nothing consults;
+//! 2. the token type is not checked, and access and refresh tokens are
+//!    wire-identical, so a refresh token authenticates as a bearer, with
 //!    its much longer life;
-//! 3. logout never touched the refresh token at all.
+//! 3. logout does not touch the refresh token.
 //!
 //! A user clicked log out, the request succeeded, and the session survived
 //! for the full refresh TTL — seven days by default — on a credential the

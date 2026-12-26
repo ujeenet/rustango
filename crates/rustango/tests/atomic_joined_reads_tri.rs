@@ -260,8 +260,8 @@ async fn read_with_guard_held_is_refused(pool: &Pool) {
     .unwrap();
 }
 
-/// In-memory SQLite: a read after a write in the block used to wait on the
-/// block's table lock from a second connection, forever.
+/// In-memory SQLite: a read after a write in the block must not wait on
+/// the block's table lock from a second connection, forever.
 async fn in_memory_sqlite_read_after_write_does_not_hang(pool: &Pool) {
     if dialect(pool) != rustango::sql::DialectKind::Sqlite {
         return;

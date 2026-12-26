@@ -594,13 +594,10 @@ pub(crate) fn generic_m2m_accessor_tokens(
 /// `QuerySet::<Self>::where_raw(...)`:
 ///
 /// - `<name>_exists_expr()` → `EXISTS (SELECT 1 FROM <child> WHERE
-///   <child_fk_column> = OuterRef("<self_pk_column>"))`. Eloquent
-///   `whereHas` parity (without the closure-style sub-predicate
-///   refinement — that's a follow-up; users can layer additional
-///   predicates by constructing the `SelectQuery` themselves and
-///   calling `where_raw(exists(query))` from `crate::core::subquery`).
-/// - `<name>_not_exists_expr()` → same but `NOT EXISTS`. Eloquent
-///   `whereDoesntHave` parity.
+///   <child_fk_column> = OuterRef("<self_pk_column>"))`. To narrow
+///   it with more predicates, build the `SelectQuery` yourself and
+///   call `where_raw(exists(query))` from `crate::core::subquery`.
+/// - `<name>_not_exists_expr()` → same but `NOT EXISTS`.
 ///
 /// Tri-dialect: `EXISTS` / `NOT EXISTS` over a correlated subquery
 /// is portable across PG / MySQL / SQLite. The writer's scope-stack
@@ -649,20 +646,20 @@ pub(crate) fn reverse_has_accessor_tokens(
                 },
             );
         let exists_doc = format!(
-            "Eloquent `whereHas` analog — yields `EXISTS (SELECT 1 \
+            "Yields `EXISTS (SELECT 1 \
              FROM <{child}> WHERE {child_fk_column} = <outer>.{self_pk_column})`. \
              Drop into `QuerySet::<{struct_name}>::where_raw(...)` to \
              filter to {struct_name}s with at least one matching child.",
         );
         let not_exists_doc = format!(
-            "Eloquent `whereDoesntHave` analog — yields `NOT EXISTS \
+            "Yields `NOT EXISTS \
              (SELECT 1 FROM <{child}> WHERE {child_fk_column} = \
              <outer>.{self_pk_column})`. Drop into \
              `QuerySet::<{struct_name}>::where_raw(...)` to filter to \
              {struct_name}s with **no** matching child.",
         );
         let count_doc = format!(
-            "Eloquent `$model->{name}->count()` analog — returns \
+            "Returns \
              the number of `{child}` rows whose `{child_fk_column}` \
              matches this `{struct_name}` instance's `{self_pk_column}`. \
              Issued as `SELECT COUNT(*) FROM <{child}> WHERE \
@@ -670,7 +667,7 @@ pub(crate) fn reverse_has_accessor_tokens(
             name = rel.name,
         );
         let accessor_doc = format!(
-            "Eloquent `$model->{name}` accessor — returns a \
+            "Returns a \
              `QuerySet<{child}>` filtered to rows whose \
              `{child_fk_column}` matches this `{struct_name}` \
              instance's `{self_pk_column}`. **Chainable**: compose `.filter()` \
@@ -682,12 +679,11 @@ pub(crate) fn reverse_has_accessor_tokens(
             name = rel.name,
         );
         let fetch_doc = format!(
-            "Eloquent `$model->{name}->get()` — bare-name hot-path \
-             over `{name}(&self).fetch(&pool)`. Use this when \
+            "Fetches every related row: a shortcut for \
+             `{name}(&self).fetch(&pool)`. Use this when \
              you don't need further `.filter()` / `.order_by()` \
              composition; falls back to the chainable accessor when \
-             you do. Avoids the `_pool` suffix on the most common \
-             call-site shape.",
+             you do.",
             name = rel.name,
         );
         quote! {
@@ -709,8 +705,7 @@ pub(crate) fn reverse_has_accessor_tokens(
                 self.#accessor_ident().fetch(pool).await
             }
 
-            /// Eloquent `$model->relation->first()` / `hasOne`
-            /// semantics — bare-name shortcut over
+            /// The first related row: a shortcut for
             /// `self.<name>().first(&pool)`. Returns `None` when no
             /// child rows match. Useful when the relation is
             /// nominally many-to-one in shape but at most one row is
@@ -725,8 +720,7 @@ pub(crate) fn reverse_has_accessor_tokens(
                 self.#accessor_ident().first(pool).await
             }
 
-            /// Eloquent `$model->relation->pluck($col)` — project a
-            /// single column from the child rows into a `Vec<U>`.
+            /// Read a single column of the child rows into a `Vec<U>`.
             /// Skips the typed `Child` decode, which is cheaper when
             /// you only need one column (e.g. `post.comments_pluck::<String>("body", &pool)`).
             pub async fn #pluck_ident<U>(
@@ -841,7 +835,7 @@ pub(crate) fn through_accessor_tokens(
         let intermediate_fk_column = rel.intermediate_fk_column.as_str();
         let intermediate_pk_column = rel.intermediate_pk_column.as_str();
         let doc = format!(
-            "Eloquent `hasManyThrough` accessor — returns a \
+            "Returns a \
              `QuerySet<{far}>` whose rows reach this `{struct_name}` \
              instance through the intermediate `{intermediate}` table. \
              Generated SQL shape: \
@@ -852,12 +846,9 @@ pub(crate) fn through_accessor_tokens(
              `.limit()` etc. on top.",
         );
         let count_doc = format!(
-            "Eloquent `$model->{name}->count()` analog for the \
-             through-relation — returns the number of `{far}` rows \
+            "Returns the number of `{far}` rows \
              reachable through `{intermediate}`. Equivalent to \
-             `self.{name}_through().count(pool)` but spelled \
-             as a bare instance method for parity with the \
-             `reverse_has` `<name>_count` shape.",
+             `self.{name}_through().count(pool)`.",
             name = rel.name,
         );
         quote! {
@@ -896,13 +887,11 @@ pub(crate) fn through_accessor_tokens(
                 self.#method_ident().count(pool).await
             }
 
-            /// Eloquent `$model->relation->get()` for the
-            /// through-relation — bare-name hot-path over
+            /// Fetches every row of the through-relation: a shortcut for
             /// `self.<name>_through().fetch(&pool)`. Use this
             /// when you don't need further `.filter()` /
             /// `.order_by()` composition; falls back to the
-            /// chainable accessor when you do. Avoids the `_pool`
-            /// suffix on the most common call-site shape.
+            /// chainable accessor when you do.
             pub async fn #fetch_ident(
                 &self,
                 pool: &#root::__rt::sql::Pool,
@@ -914,8 +903,8 @@ pub(crate) fn through_accessor_tokens(
                 self.#method_ident().fetch(pool).await
             }
 
-            /// Eloquent `hasOneThrough` analog — bare-name shortcut
-            /// over `self.<name>_through().first(&pool)`. Returns
+            /// The first far row: a shortcut for
+            /// `self.<name>_through().first(&pool)`. Returns
             /// `None` when no far rows are reachable through the
             /// intermediate. Useful when at most one row is
             /// expected (latest comment by country, primary tag,

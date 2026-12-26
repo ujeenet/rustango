@@ -33,17 +33,15 @@ pub struct Evt {
     pub created_at: Auto<DateTime<Utc>>,
     /// A `Date`, declared on the model **on purpose**.
     ///
-    /// `a_bare_date_column_is_not_rewritten` used to build its own
-    /// table with a `born_on` column that belonged to no model, so the
-    /// registry never saw it and the exclusion it claimed to test was
-    /// unreachable: making `targets()` sweep `Date` columns left all 14
-    /// tests green. Declaring it here puts the column in the registry,
-    /// which is what makes the exclusion observable.
+    /// A `born_on` column that belongs to no model is never seen by the
+    /// registry, so the exclusion would be unreachable and a `targets()` that
+    /// sweeps `Date` columns would pass. Declaring it here puts the column in
+    /// the registry, which is what makes the exclusion observable.
     pub born_on: chrono::NaiveDate,
 }
 
-/// A table holding exactly what a pre-fix database holds: values
-/// written by the old `CURRENT_TIMESTAMP` default.
+/// A table holding exactly what a legacy database holds: values
+/// written by a `CURRENT_TIMESTAMP` default.
 async fn legacy_db() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
     rustango::testkit::create_tables_for::<Evt>(&pool)

@@ -166,13 +166,13 @@ pub(crate) struct ContainerAttrs {
     /// plural form. Threaded into `ModelSchema::verbose_name_plural`.
     /// When unset, `display_label_plural()` auto-suffixes `s`.
     pub(crate) verbose_name_plural: Option<String>,
-    /// Eloquent-shape **global scopes** from `#[rustango(global_scope(name
+    /// **Global scopes** from `#[rustango(global_scope(name
     /// = "...", apply = path::to::fn))]`. Each entry pairs
     /// a name (used by `QuerySet::without_global_scope`) with a
     /// `fn() -> WhereExpr` path that the macro emits into
     /// `ModelSchema::global_scopes`. Multiple attributes accumulate.
     pub(crate) global_scopes: Vec<GlobalScopeAttr>,
-    /// Eloquent `hasManyThrough` / `hasOneThrough` declarations from
+    /// Through-relation declarations from
     /// `#[rustango(through(name, far, far_fk_column, intermediate,
     /// intermediate_fk_column, intermediate_pk_column))]`. Each
     /// entry emits an inherent `<name>_through(&self)` accessor that
@@ -180,7 +180,7 @@ pub(crate) struct ContainerAttrs {
     /// (`WHERE far_fk_column IN (SELECT intermediate_pk_column FROM
     /// intermediate WHERE intermediate_fk_column = <my_pk>)`).
     pub(crate) through_relations: Vec<ThroughAttr>,
-    /// Eloquent `whereHas` / `whereDoesntHave` declarations from
+    /// Reverse-relation declarations from
     /// `#[rustango(reverse_has(name, child, child_fk_column))]` —
     /// Each entry emits two associated functions on the parent —
     /// `<name>_exists_expr()` and `<name>_not_exists_expr()` —
@@ -205,10 +205,10 @@ pub(crate) struct GlobalScopeAttr {
     pub(crate) apply: syn::Path,
 }
 
-/// Parsed `#[rustango(through(...))]` declaration, Eloquent
-/// `hasManyThrough` / `hasOneThrough` parity.
+/// Parsed `#[rustango(through(...))]` declaration: rows reached
+/// through an intermediate table.
 ///
-/// `Country hasManyThrough Post via User` declares as:
+/// "A country has many posts through its users" is declared as:
 ///
 /// ```ignore
 /// #[rustango(through(
@@ -262,10 +262,10 @@ pub(crate) struct ThroughAttr {
 }
 
 /// Parsed `#[rustango(reverse_has(name = "...", child = "...",
-/// child_fk_column = "..."))]` declaration, Eloquent
-/// `whereHas` / `whereDoesntHave` parity.
+/// child_fk_column = "..."))]` declaration: finds parents that have,
+/// or lack, child rows.
 ///
-/// `Post hasMany Comment` declares as:
+/// A post with many comments declares it as:
 ///
 /// ```ignore
 /// #[rustango(reverse_has(
@@ -282,7 +282,7 @@ pub(crate) struct ThroughAttr {
 ///   `EXISTS (SELECT … FROM comment WHERE comment.post_id =
 ///   <outer>.<self_pk_column>)`.
 /// - `Post::comments_not_exists_expr() -> WhereExpr` — same shape
-///   but `NOT EXISTS`, the `whereDoesntHave` analog.
+///   but `NOT EXISTS`.
 ///
 /// User code:
 ///
@@ -465,7 +465,7 @@ impl M2MThrough {
 }
 
 /// Parsed form of one `#[rustango(generic_m2m(...))]` declaration —
-/// polymorphic many-to-many (Eloquent `morphToMany`). The
+/// polymorphic many-to-many. The
 /// junction carries a `ContentType` discriminator so unrelated models
 /// share one pivot + related set.
 pub(crate) struct GenericM2MAttr {

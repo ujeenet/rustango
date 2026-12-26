@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite tests for `ValuesFlatQuerySet::first` —
-//! one-row-one-column shortcut. Eloquent `Builder::value()` parity.
+//! one-row-one-column shortcut.
 
 use rustango::query::QuerySet;
 use rustango::sql::{sqlx, Auto, Pool};

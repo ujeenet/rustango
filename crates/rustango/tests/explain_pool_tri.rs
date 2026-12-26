@@ -111,9 +111,8 @@ async fn returns_plan_json(pool: &Pool) {
 /// do something.
 ///
 /// PostgreSQL and MySQL both execute the plan on `EXPLAIN ANALYZE` and
-/// report real timings — the MySQL arm below used to claim otherwise,
-/// and the claim survived because the assertion sat in a one-sided `if`
-/// that skipped it. SQLite has no equivalent and the framework promises
+/// report real timings. The assertion must run on both, not sit in a
+/// one-sided `if`. SQLite has no equivalent and the framework promises
 /// to ignore the flag rather than reject it. Asserting only
 /// "did not error" would let a silent PG regression through, which is why
 /// the timing marker is per-dialect rather than dropped.

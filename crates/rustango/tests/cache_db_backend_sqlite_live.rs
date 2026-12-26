@@ -440,10 +440,8 @@ async fn a_sub_second_ttl_survives_its_own_duration_on_every_backend() {
 
 /// `get` and `purge_expired` must not disagree about the same row.
 ///
-/// With `>=` in `get`, an entry whose `expires` equalled the current
-/// millisecond read as a miss and was deleted, while the sweep's
-/// `expires < now` kept it. One of the two was wrong by a millisecond;
-/// `>` makes them the same rule.
+/// `get` uses `>` and not `>=`, so an entry whose `expires` equals the
+/// current millisecond is treated the same way by both.
 #[tokio::test]
 async fn a_live_entry_is_not_swept_and_not_missed() {
     let pool = fresh_pool().await;

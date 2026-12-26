@@ -1,6 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite test for `Model::insert_or_ignore(&pool)` —
-//! Eloquent `Model::insertOrIgnore()` parity.
+//! Live SQLite test for `Model::insert_or_ignore(&pool)`.
 
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};

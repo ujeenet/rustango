@@ -2,10 +2,9 @@
 //!
 //! The documented custom-user-model path has a project declare
 //! `rustango_users` with extra columns. The built-in `User` derive is
-//! unconditional, so both models land in the inventory — and the system
-//! snapshot used to take *both*, producing a duplicate/ambiguous
-//! `CREATE TABLE rustango_users`. Net effect: no supported way to add a
-//! column to the tenant user, and the documented extension point was dead.
+//! unconditional, so both models land in the inventory. A system snapshot
+//! taking *both* would produce a duplicate `CREATE TABLE rustango_users`,
+//! leaving no way to add a column to the tenant user.
 //!
 //! Exactly one model must own a table, and when a project spells out a
 //! framework table it is overriding it on purpose — so the downstream model

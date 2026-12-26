@@ -2,7 +2,7 @@
 //! hidden form field or a header.
 //!
 //! An HTML `<form>` can only send GET or POST. The usual workaround,
-//! from Laravel and Express, is a hidden `_method` field or an
+//! is a hidden `_method` field or an
 //! `X-HTTP-Method-Override` header naming the real verb, which the
 //! server applies before routing.
 //!
@@ -502,7 +502,7 @@ mod tests {
         assert_eq!(&bytes[..], b"get");
     }
 
-    /// An over-limit form used to reach the handler with an empty body.
+    /// An over-limit form must not reach the handler with an empty body.
     #[tokio::test]
     async fn body_above_limit_is_413_and_never_reaches_the_handler() {
         let p = StdArc::new(AtomicBool::new(false));

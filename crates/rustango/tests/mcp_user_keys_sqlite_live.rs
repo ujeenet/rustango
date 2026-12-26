@@ -241,7 +241,7 @@ async fn without_the_permission_a_key_gets_nothing() {
         .expect("key");
     let agent_id = issued.agent.id.get().copied().unwrap();
 
-    // Bob was never granted `mcp.coach`.
+    // Bob has no `mcp.coach` grant.
     let (skills, tools) = resolve_user_agent_grants(&pool, agent_id, uid)
         .await
         .expect("resolve");

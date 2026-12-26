@@ -1,6 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite test for `QuerySet::value<U>(col, &pool)` — Eloquent
-//! `Builder::value($col)` parity.
+//! Live SQLite test for `QuerySet::value<U>(col, &pool)`.
 
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;

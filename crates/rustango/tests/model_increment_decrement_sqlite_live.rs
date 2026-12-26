@@ -1,8 +1,7 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite tests for the macro-emitted
 //! `Model::increment(col, by, pool)` /
-//! `Model::decrement(col, by, pool)` shortcuts — Eloquent
-//! `Model::increment` / `decrement` parity.
+//! `Model::decrement(col, by, pool)` shortcuts.
 
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
