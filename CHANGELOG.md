@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- `rustango::observe` is final: the [stability promise](docs/stability.md) covers it from 1.0.
+
 ## [0.99.2] — 2026-12-26
 
 ### Added
