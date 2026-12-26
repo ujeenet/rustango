@@ -285,3 +285,25 @@ async fn repair_to_schema_mode_refuses_a_claimed_schema() {
     r.expect("repair to database mode");
     assert!(out.contains("repaired tenant `bad`"), "{out}");
 }
+
+/// The login and re-seal sweeps do the readable tenants, name the bad row
+/// and fail at the end.
+#[tokio::test]
+async fn role_and_reseal_sweeps_skip_the_bad_row() {
+    let _g = lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", "unreadable-org-key-0123456789abcdef");
+    let reg = registry("storage_mode", "Database").await;
+    for (verb, at_the_end) in [
+        ("ensure-tenant-roles", "cannot be read"),
+        ("reseal-tenant-secrets", "1 secret(s) could not be resealed"),
+    ] {
+        let (r, out) = manage(&reg, &[verb]).await;
+        let e = r.expect_err("the bad row was not done");
+        assert!(e.contains(at_the_end), "{verb}: {e}");
+        assert!(out.contains("tenant `bad` cannot be read"), "{verb}: {out}");
+    }
+    let (_, out) = manage(&reg, &["ensure-tenant-roles"]).await;
+    assert!(out.contains("  good: "), "{out}");
+    let (r, _) = manage(&reg, &["ensure-tenant-roles", "--tenant", "good"]).await;
+    r.expect("the asked tenant reads");
+}

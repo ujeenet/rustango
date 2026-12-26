@@ -1380,7 +1380,7 @@ async fn provision_on_server<DB: TenantDb>(
     db.attach(&registry, org_id).await;
     registered(org_id, rep).await;
 
-    if let Err(e) = db.prepare_siblings(&registry, &org).await {
+    if let Err(e) = db.prepare_siblings(&registry, pools.secrets(), &org).await {
         let failed: Result<ProvisionOutcome, _> = rep.fail(ProvisionStep::Grant, e).await;
         let undone = db.roll_back(pools, Some(&org), rep).await;
         return failed.map_err(|e| with_undone(e, &undone));
@@ -3737,6 +3737,7 @@ impl ServerDatabase {
     pub(super) async fn prepare_siblings(
         &mut self,
         registry: &crate::sql::Pool,
+        secrets: &TenantSecrets,
         org: &Org,
     ) -> Result<(), TenancyError> {
         use super::siblings::{self, SiblingGrant};
@@ -3765,7 +3766,7 @@ impl ServerDatabase {
         let done = &mut self.siblings;
         let r = async {
             let placement = crate::migrate::places::Placement::for_run(&pool).await?;
-            let taken = siblings::Taken::build(registry).await?;
+            let taken = siblings::Taken::build(registry, secrets).await?;
             // A new tenant's sibling that exists is not its own.
             let existing = siblings::Existing::Refuse;
             siblings::prepare(

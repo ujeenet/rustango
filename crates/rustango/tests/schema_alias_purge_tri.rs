@@ -498,6 +498,49 @@ async fn pg_claims_follow_the_registry_to_a_new_host_name() {
     assert!(org(&reg, &c).await.is_none());
 }
 
+/// One row that cannot be read stops neither `migrate` nor `create-tenant`,
+/// and no new tenant takes a schema that may be its own.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn pg_an_unreadable_row_stops_no_other_tenant() {
+    use rustango::testkit::matrix::Backend;
+    let Some(admin) = Backend::Postgres.admin_url("pg_an_unreadable_row_stops_no_other_tenant")
+    else {
+        return;
+    };
+    let _rule = install().await;
+    let (db, reg, pools) = pg_registry(&admin, false).await;
+    pg_tenant(&reg, 'a').await;
+    // Its own schema is `c`'s sibling, and nothing claims it.
+    let mut bad = Org::new("bad".to_owned());
+    bad.storage_mode = "schema".parse().unwrap();
+    bad.backend_kind = "postgres".parse().unwrap();
+    bad.schema_name = Some(dw('c'));
+    bad.host_pattern = Some("bad.localhost".into());
+    bad.insert(&reg).await.unwrap();
+    exec(
+        &reg,
+        "UPDATE rustango_orgs SET storage_mode = 'Schema' WHERE slug = 'bad'",
+    )
+    .await;
+
+    let ran = manage(&pools, db.url(), &["migrate-tenants"]).await;
+    let text = ran.unwrap_or_else(|e| e);
+    assert!(text.contains("bad"), "the bad row is reported: {text}");
+    assert_eq!(claims(&reg).await.len(), 2, "a claimed its names: {text}");
+    let b = own('b');
+    manage(&pools, db.url(), &["create-tenant", &b, "--mode", "schema"])
+        .await
+        .expect("create b");
+    let c = own('c');
+    let err = manage(&pools, db.url(), &["create-tenant", &c, "--mode", "schema"])
+        .await
+        .unwrap_err();
+    collision(&err, &dw('c'), "whose row cannot be read");
+    assert!(org(&reg, &c).await.is_none());
+    assert!(!pg_schema_exists(&reg, &c).await);
+}
+
 /// A view outside the sibling that `DROP SCHEMA … CASCADE` would take
 /// refuses the purge before anything is claimed or dropped.
 #[cfg(feature = "postgres")]

@@ -697,7 +697,7 @@ async fn migrate_tenants_opts(
     }
 
     // Every tenant's names claimed before any tenant runs.
-    let taken = super::siblings::Taken::build(pools.registry()).await?;
+    let taken = super::siblings::Taken::build(pools.registry(), pools.secrets()).await?;
     Box::pin(super::siblings::backfill(pools, &taken)).await?;
     let mut report = TenantMigrationReport::unreadable(unreadable);
     for (i, org) in orgs.iter().enumerate() {
@@ -841,7 +841,7 @@ pub async fn migrate_one_tenant<DB: TenantDb>(
     let project = ScopedProject::of(dir, MigrationScope::Tenant).await?;
     refuse_shared_names(&project)?;
     let chain = project.system_chain(crate::core::ModelScope::Tenant)?;
-    let taken = super::siblings::Taken::build(pools.registry()).await?;
+    let taken = super::siblings::Taken::build(pools.registry(), pools.secrets()).await?;
 
     // Schema-mode is PG-only by language, and only the PG runner knows
     // how to build a `search_path`-scoped pool for it. Route the same
@@ -923,7 +923,7 @@ async fn migrate_tenants_db_opts<DB: TenantDb>(
     }
 
     // Every tenant's names claimed before any tenant runs.
-    let taken = super::siblings::Taken::build(&registry_pool).await?;
+    let taken = super::siblings::Taken::build(&registry_pool, pools.secrets()).await?;
     Box::pin(super::siblings::backfill(pools, &taken)).await?;
     let mut report = TenantMigrationReport::unreadable(unreadable);
     for (i, org) in orgs.iter().enumerate() {
