@@ -389,6 +389,20 @@ jobs:
         run: |
           sed -i '0,/^\[features\]/s//[lib]\ncrate-type = ["rlib", "dylib"]\n\n[features]/' crates/rustango/Cargo.toml
           grep -q '"dylib"' crates/rustango/Cargo.toml
+      # The unit tests of `rustango` call SQLite's C functions, which a shared
+      # library does not export: that one binary gets its own static copy.
+      - name: Keep the unit tests static
+        run: |
+          wrapper="$RUNNER_TEMP/rustc-static-unit-tests"
+          cat > "$wrapper" <<'EOF'
+          #!/bin/sh
+          case " $* " in
+            *" --crate-name rustango "*" --test "*) exec "$@" -C prefer-dynamic=no ;;
+          esac
+          exec "$@"
+          EOF
+          chmod +x "$wrapper"
+          echo "RUSTC_WORKSPACE_WRAPPER=$wrapper" >> "$GITHUB_ENV"
       - run: cargo nextest archive --workspace --all-features --archive-file ${{ runner.temp }}/nextest-archive.tar.zst
       - uses: actions/upload-artifact@v7
         with:
