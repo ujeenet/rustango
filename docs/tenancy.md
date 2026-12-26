@@ -660,8 +660,10 @@ If a tenant's stored `storage_mode` or `backend_kind` is not a value this
 version knows (a typo written by hand, say `Schema`), that tenant fails to
 resolve with a clear error. Other tenants keep working, and a bad row never
 opens the registry's fail-fast breaker. Sweeps (migrate all tenants, pre-warm,
-the tenant list in the console and the CLI, the per-tenant job fan-out) skip
-the row and report it.
+the tenant list in the console and the CLI, the per-tenant job fan-out,
+`ensure-tenant-roles`, `reseal-tenant-secrets`) skip the row and report it.
+With [schema aliases](schema-aliases.md), a new tenant cannot take a name that
+the bad row may own. The error says to repair the row first.
 
 ```bash
 cargo run -- check-tenants                                # lists bad rows (fails) and old spellings
@@ -672,3 +674,7 @@ cargo run -- repair-tenant globex                         # rewrites an old spel
 `repair-tenant` reads the row as raw text and only fixes a value that cannot
 be read, is an old spelling, or names another backend than the tenant's own
 database URL. It never moves a tenant to another mode or backend.
+
+On Postgres it also compares the mode you give with the row. `schema` is
+refused when the row has a `database_url`, and `database` is refused when it
+has none. The message names the mode that fits.

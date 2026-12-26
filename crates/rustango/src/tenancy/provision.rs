@@ -1380,7 +1380,7 @@ async fn provision_on_server<DB: TenantDb>(
     db.attach(&registry, org_id).await;
     registered(org_id, rep).await;
 
-    if let Err(e) = db.prepare_siblings(&registry, &org).await {
+    if let Err(e) = db.prepare_siblings(&registry, pools.secrets(), &org).await {
         let failed: Result<ProvisionOutcome, _> = rep.fail(ProvisionStep::Grant, e).await;
         let undone = db.roll_back(pools, Some(&org), rep).await;
         return failed.map_err(|e| with_undone(e, &undone));
@@ -1748,7 +1748,14 @@ async fn resumed_on_registry<DB: TenantDb>(
     org: &Org,
 ) -> Result<(), TenancyError> {
     let Some(reference) = org.database_url.as_deref() else {
-        return Ok(());
+        if org.storage_mode == StorageMode::Schema || pools.has_url_template() {
+            return Ok(());
+        }
+        return Err(TenancyError::Validation(format!(
+            "tenant `{}` has no database: its failed create was undone. Purge the tenant, then \
+             create it again",
+            org.slug
+        )));
     };
     // An unresolvable URL fails at migrate, with its own error.
     let Ok(url) = pools.resolve_secret(reference).await else {
@@ -2901,19 +2908,25 @@ pub(crate) async fn release_schema<DB: TenantDb>(pools: &TenantPools<DB>, schema
     if let Some(pg_pools) =
         (pools as &dyn std::any::Any).downcast_ref::<TenantPools<sqlx::Postgres>>()
     {
-        let sql = schema.drop_sql(super::SchemaDrop::Restrict);
-        let schema = schema.as_str();
-        let Ok(registry) = pg_pools.pg_registry(schema) else {
-            return;
-        };
-        if let Err(e) = crate::sql::audited::query(sql).execute(registry).await {
-            tracing::warn!(target: "rustango::tenancy::provision", schema, error = %e, "could not drop the new schema");
-        } else if let Err(e) = pg_pools.drop_tenant_role(schema).await {
-            tracing::warn!(target: "rustango::tenancy::provision", schema, error = %e, "could not drop the new schema's role");
+        if let Err(e) = drop_empty_schema(pg_pools, schema).await {
+            tracing::warn!(target: "rustango::tenancy::provision", schema = %schema, error = %e, "could not drop the new schema or its role");
         }
     }
     #[cfg(not(feature = "postgres"))]
     let _ = (pools, schema);
+}
+
+/// [`release_schema`], telling the caller when it could not.
+#[cfg(feature = "postgres")]
+pub(crate) async fn drop_empty_schema(
+    pools: &TenantPools<sqlx::Postgres>,
+    schema: &SchemaName,
+) -> Result<(), TenancyError> {
+    let sql = schema.drop_sql(super::SchemaDrop::Restrict);
+    crate::sql::audited::query(sql)
+        .execute(pools.pg_registry(schema.as_str())?)
+        .await?;
+    pools.drop_tenant_role(schema.as_str()).await
 }
 
 /// Flip the tenant live.
@@ -2973,8 +2986,22 @@ pub(super) struct RolledBack {
     siblings_dropped: Vec<String>,
     /// The ones it created and could not drop.
     siblings_left: Vec<String>,
-    dropped: bool,
-    row_removed: bool,
+    left: Left,
+}
+
+/// What of a failed run is still there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    Nothing,
+    /// The tenant row, without a URL.
+    Row,
+    /// The login, recorded: the database is gone. `row`: the tenant row
+    /// stays too, without a URL.
+    Login {
+        row: bool,
+    },
+    /// The database and login, recorded.
+    Database,
 }
 
 impl RolledBack {
@@ -2994,13 +3021,26 @@ impl RolledBack {
             [] => what,
             left => format!("{what} (siblings `{}` remain)", left.join("`, `")),
         };
-        match (self.dropped, self.row_removed) {
-            (true, true) => format!("the new {what} were dropped and the tenant removed"),
-            (true, false) => format!(
+        let database = &self.database;
+        let login = self
+            .login
+            .as_ref()
+            .map_or_else(String::new, |l| format!(" `{l}`"));
+        match self.left {
+            Left::Nothing => format!("the new {what} were dropped and the tenant removed"),
+            Left::Row => format!(
                 "the new {what} were dropped, but the tenant row could not be removed; it \
                  was left inactive without a database URL"
             ),
-            (false, _) => format!(
+            Left::Login { row: true } => format!(
+                "the new database `{database}` is gone, but its login{login} could not be \
+                 dropped and remains; the tenant cannot be resumed: purge it, then create it again"
+            ),
+            Left::Login { row: false } => format!(
+                "the new database `{database}` is gone, but its login{login} could not be \
+                 dropped and remains, recorded in rustango_tenant_databases; a retry reclaims it"
+            ),
+            Left::Database => format!(
                 "the new {what} could not be dropped and remain, recorded in \
                  rustango_tenant_databases; a retry reclaims them"
             ),
@@ -3113,7 +3153,10 @@ async fn collation_for(
 /// operator-facing is logged and replaced, so the leftovers always show.
 pub(super) fn with_undone(e: TenancyError, undone: &RolledBack) -> TenancyError {
     // Nothing of this run is left, so it may go on under another slug.
-    if matches!(e, TenancyError::Taken(_)) && undone.dropped && undone.siblings_left.is_empty() {
+    if matches!(e, TenancyError::Taken(_))
+        && matches!(undone.left, Left::Nothing | Left::Row)
+        && undone.siblings_left.is_empty()
+    {
         return e;
     }
     match e.refusal() {
@@ -3144,6 +3187,14 @@ async fn forget_database(
         .execute(registry)
         .await?;
     Ok(())
+}
+
+/// [`forget_database`] for a rollback: never leave a row pointing at a
+/// dropped database.
+async fn forget_dropped(registry: &crate::sql::Pool, org: &Org) {
+    if let Err(e) = forget_database(registry, org).await {
+        tracing::error!(target: "rustango::tenancy::provision", org = %org.slug, error = %e, "could not empty the database URL of a rolled-back tenant");
+    }
 }
 
 /// Note that the database now exists. A failure leaves `created = false`,
@@ -3737,6 +3788,7 @@ impl ServerDatabase {
     pub(super) async fn prepare_siblings(
         &mut self,
         registry: &crate::sql::Pool,
+        secrets: &TenantSecrets,
         org: &Org,
     ) -> Result<(), TenancyError> {
         use super::siblings::{self, SiblingGrant};
@@ -3765,7 +3817,7 @@ impl ServerDatabase {
         let done = &mut self.siblings;
         let r = async {
             let placement = crate::migrate::places::Placement::for_run(&pool).await?;
-            let taken = siblings::Taken::build(registry).await?;
+            let taken = siblings::Taken::build(registry, secrets).await?;
             // A new tenant's sibling that exists is not its own.
             let existing = siblings::Existing::Refuse;
             siblings::prepare(
@@ -3793,7 +3845,8 @@ impl ServerDatabase {
 
     /// Drop the database and login, then the record and `org` if given.
     /// When the drop fails both rows stay, so a resuming retry or a purge
-    /// still finds the database.
+    /// still finds the database. When only the login is left, the row loses
+    /// its URL: a purge drops the login, and nothing opens a gone database.
     pub(super) async fn roll_back<DB: TenantDb>(
         self,
         pools: &TenantPools<DB>,
@@ -3807,8 +3860,7 @@ impl ServerDatabase {
             login: self.created.login.as_ref().map(|l| l.name().clone()),
             siblings_dropped: Vec::new(),
             siblings_left: Vec::new(),
-            dropped: false,
-            row_removed: false,
+            left: Left::Database,
         };
         if let Some(org) = org {
             // Its pool holds sessions in the database about to go.
@@ -3831,31 +3883,45 @@ impl ServerDatabase {
             Ok(()) => self.admin.roll_back(self.created).await.map_err(Into::into),
             Err(e) => Err(e),
         };
+        // Asked, not guessed: unsure counts as still there.
+        let gone = dropped.is_err()
+            && undone.login.is_some()
+            && matches!(
+                self.admin.database_exists(&undone.database).await,
+                Ok(false)
+            );
         self.admin.close().await;
         if let Err(e) = dropped {
             tracing::error!(
                 target: "rustango::tenancy::provision",
                 database = %undone.database,
                 error = %e,
-                "could not drop the tenant database a failed run created"
+                "could not drop the tenant database a failed run created, or its login"
             );
+            if gone {
+                undone.left = Left::Login { row: org.is_some() };
+                if let Some(org) = org {
+                    forget_dropped(&registry, org).await;
+                }
+            }
             let text = RunText::about_database(
-                "could not drop what this run created; it remains",
+                if gone {
+                    "the database is gone, but its login could not be dropped and remains"
+                } else {
+                    "could not drop what this run created; it remains"
+                },
                 &undone.database,
                 undone.login.as_ref(),
             );
             rep.failed_with(ProvisionStep::Rollback, text).await;
             return undone;
         }
-        undone.dropped = true;
+        undone.left = Left::Row;
         let tenant_row = match org {
             Some(org) => match super::decommission::remove_org_row(&registry, org).await {
                 Ok(()) => Ok(()),
                 Err(e) => {
-                    // Never leave a resumable row pointing at a dropped database.
-                    if let Err(e) = forget_database(&registry, org).await {
-                        tracing::error!(target: "rustango::tenancy::provision", org = %org.slug, error = %e, "could not empty the database URL of a rolled-back tenant");
-                    }
+                    forget_dropped(&registry, org).await;
                     Err(e)
                 }
             },
@@ -3867,7 +3933,7 @@ impl ServerDatabase {
         let rows = tenant_row.and(record.map_err(TenancyError::from));
         match rows {
             Ok(()) => {
-                undone.row_removed = true;
+                undone.left = Left::Nothing;
                 let text = RunText::about_database(
                     "dropped and the tenant removed",
                     &undone.database,

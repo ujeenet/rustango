@@ -4,7 +4,8 @@
 //! Such a row fails every read of it, so both verbs read the two columns
 //! as raw text. Repair only rewrites a cell that is unreadable or on an
 //! alias, or a backend the tenant's own database URL contradicts; it never
-//! moves a tenant to another mode or backend.
+//! moves a tenant to another mode or backend, so a mode the row's
+//! `database_url` contradicts is refused.
 
 use std::io::Write;
 
@@ -77,10 +78,17 @@ pub(super) async fn repair_tenant<W: Write + Send, DB: TenantDb>(
     }
     let rows = Org::objects()
         .where_(Org::slug.eq(slug.clone()))
-        .values_list(&["id", "storage_mode", "backend_kind", "schema_name"])
+        .values_list(&[
+            "id",
+            "storage_mode",
+            "backend_kind",
+            "schema_name",
+            "database_url",
+        ])
         .fetch(&registry)
         .await?;
-    let Some([SqlValue::I64(id), mode, backend, schema_name]) = rows.first().map(Vec::as_slice)
+    let Some([SqlValue::I64(id), mode, backend, schema_name, database_url]) =
+        rows.first().map(Vec::as_slice)
     else {
         return Err(TenancyError::Validation(format!("no tenant `{slug}`")));
     };
@@ -107,6 +115,12 @@ pub(super) async fn repair_tenant<W: Write + Send, DB: TenantDb>(
             )));
         }
     }
+    // A readable mode is not a guess. Only Postgres has two modes to mix up.
+    if mode.asked && backend.value == BackendKind::Postgres {
+        let has_url = matches!(database_url, SqlValue::String(s) if !s.trim().is_empty());
+        let has_url = has_url || (mode.value == StorageMode::Database && pools.has_url_template());
+        refuse_contradiction(&slug, mode.value, has_url)?;
+    }
     Org::objects()
         .where_(Org::id.eq(*id))
         .update()
@@ -127,6 +141,22 @@ pub(super) async fn repair_tenant<W: Write + Send, DB: TenantDb>(
 struct Repaired<E> {
     value: E,
     changed: bool,
+    /// The cell reads as nothing, so `value` is the operator's word.
+    asked: bool,
+}
+
+/// Only a database tenant has a URL: `mode` must agree with that, as a later
+/// repair cannot change a mode that reads.
+fn refuse_contradiction(slug: &str, mode: StorageMode, has_url: bool) -> Result<(), TenancyError> {
+    let (why, other) = match (mode, has_url) {
+        (StorageMode::Schema, true) => ("it has a database_url", StorageMode::Database),
+        (StorageMode::Database, false) => ("it has no database_url", StorageMode::Schema),
+        _ => return Ok(()),
+    };
+    Err(TenancyError::Validation(format!(
+        "tenant `{slug}` does not look like a {mode} tenant: {why}. Nothing was changed. Use \
+         `--storage-mode {other}`, or correct database_url in rustango_orgs first"
+    )))
 }
 
 /// The value to store for one cell: what it reads as, or `flag` when it
@@ -154,10 +184,12 @@ fn repaired<E: TextEnum>(
         (Ok(v), _) => Ok(Repaired {
             value: v,
             changed: v.as_str() != text,
+            asked: false,
         }),
         (Err(_), Some(w)) => Ok(Repaired {
             value: w,
             changed: true,
+            asked: true,
         }),
         (Err(e), None) => Err(TenancyError::Validation(format!(
             "{column}: {e}; pass the value it should hold"

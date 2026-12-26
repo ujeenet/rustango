@@ -2927,6 +2927,77 @@ async fn a_shared_app_database_stops_the_purge_early(pool: &Pool) {
     assert!(!named_database_exists(&env, &extra).await);
 }
 
+/// A session that is not the tenant's keeps the app's database, and that
+/// keeps the login. The tenant's own database is gone: the row stops naming
+/// it, a resume is refused, other tenants purge, and so does this one.
+async fn a_failed_create_that_leaves_its_login_can_be_purged(pool: &Pool) {
+    use rustango::tenancy::decommission::decommission;
+    let name = "a_failed_create_that_leaves_its_login_can_be_purged";
+    if Needs::TenantDatabases.unmet(pool, name).await {
+        return;
+    }
+    // Only Postgres refuses to drop a database that others are in.
+    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    rustango::testkit::skip_purge_settle();
+    let env = Env::new(pool).await;
+    let (a, b) = (slug("stuck"), slug("stuckb"));
+    let extra = format!("{a}_extra");
+    env.clean(&[&extra, &a, &b]).await;
+    env.add_server("main").await;
+    let foreign = std::sync::Arc::new(tokio::sync::Mutex::new(None::<Pool>));
+    typed!(env.registry, p => {
+        provision_with(&env, &p, &b).await.expect("another tenant");
+        let (url, held) = (on_db(&env.url, &extra), foreign.clone());
+        let p = p.on_tenant_provisioned(move |ctx| {
+            let (url, held) = (url.clone(), held.clone());
+            async move {
+                ctx.create_database("{own}_extra").await?;
+                let session = Pool::connect(&url).await?;
+                assert_eq!(count(&session, "SELECT COUNT(*) FROM pg_class WHERE false").await, 0);
+                *held.lock().await = Some(session);
+                Err("the search service is away".into())
+            }
+        });
+        let e = provision_with(&env, &p, &a).await.expect_err("the hook failed").to_string();
+        assert!(e.contains("is gone") && e.contains("purge it"), "{e}");
+        assert!(!env.database_exists(&a).await, "the own database is gone");
+        let left = env.org(&a).await.expect("the row stays");
+        assert!(!left.active && left.database_url.is_none(), "{left:?}");
+
+        let args = ["create-tenant", a.as_str(), "--server", "main", "--resume"];
+        let e = env.run(&env.dir("good"), &args).await.expect_err("nothing to resume");
+        assert!(e.to_string().contains("Purge the tenant"), "{e}");
+
+        decommission(&p, &b, PURGE).await.expect("another tenant's purge");
+        if let Some(session) = foreign.lock().await.take() {
+            session.close().await;
+        }
+        // Someone else's database of that name is not the tenant's.
+        let admin = env.admin().await;
+        let spare = Login::new(tenant_login_name(&db_name(&a)));
+        admin
+            .create_tenant_database(&db_name(&a), &spare, &LoginPassword::generate())
+            .await
+            .expect("a database of that name");
+        let e = decommission(&p, &a, PURGE).await.expect_err("not ours").to_string();
+        assert!(e.contains("may be someone else's"), "{e}");
+        admin.drop_tenant_database(&db_name(&a), &spare).await.unwrap();
+        admin.close().await;
+
+        let done = decommission(&p, &a, PURGE).await.expect("purge");
+        assert_eq!(done.app_databases_dropped, vec![extra.clone()]);
+        assert!(done.login_dropped.is_some(), "{done:?}");
+    });
+    assert!(env.org(&a).await.is_none());
+    assert!(env.records(&a).await.is_empty());
+    assert!(!named_database_exists(&env, &extra).await);
+    assert!(env.nothing_left(&a).await, "the login is left");
+}
+
 /// A hook that gives up on a create, as a timeout does: the server may still
 /// make the database, so the rollback waits for it and drops it.
 async fn a_create_the_hook_gave_up_on_is_undone(pool: &Pool) {
@@ -3667,6 +3738,7 @@ tri_dialect_test! {
         a_purge_stopped_at_any_step_finishes_later,
         a_shared_app_database_stops_the_purge_early,
         a_create_the_hook_gave_up_on_is_undone,
+        a_failed_create_that_leaves_its_login_can_be_purged,
         an_interrupted_app_database_can_be_made_again,
         asking_again_repairs_an_app_database,
         a_leftover_under_another_name_is_reclaimed,

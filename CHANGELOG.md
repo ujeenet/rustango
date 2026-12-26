@@ -30,6 +30,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Fixed
 
 - Audit: on PostgreSQL, an upsert of a runtime table row that another writer just added is logged as `update`, with its old values.
+- Tenants: sibling claims follow a server that gets a new host name, when both names are proven to be one server.
+- Tenants: one unreadable tenant row no longer stops migrate, create, `ensure-tenant-roles` or `reseal-tenant-secrets` for the others.
+- Tenants: a `migrate-tenant-storage --to schema` that fails late drops the schema it made, so a rerun works.
+- Tenants: `migrate-tenant-storage --dry-run` runs every check of the real move.
+- Tenants: `repair-tenant` refuses a storage mode that the row's `database_url` contradicts.
+- Tenants: a failed create that leaves only its login can be purged.
 
 ## [0.99.1] — 2026-12-25
 
