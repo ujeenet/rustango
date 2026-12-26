@@ -351,13 +351,12 @@ jobs:
     if: needs.already_green.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # Strip symbols: each test binary links rustango statically, and symbols are
-    # most of the archive. `postgres_doctest` sets the same to match the cache.
+    # `postgres_doctest` sets the same, to match the cache.
     env:
       CARGO_PROFILE_DEV_STRIP: symbols
       CARGO_PROFILE_TEST_STRIP: symbols
       # lld links the many test binaries faster than GNU ld.
-      RUSTFLAGS: -C link-arg=-fuse-ld=lld
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld -C prefer-dynamic
     steps:
       # The archive sits next to target/, so make room first. SHA-pinned, see `e2e`.
       - name: Free disk space
@@ -382,6 +381,12 @@ jobs:
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
+      # Some 900 test binaries share one `librustango.so`; with a static copy in each,
+      # the archive was 10 GB. Only here: the published crate stays an rlib.
+      - name: Build rustango as a shared library too
+        run: |
+          sed -i '0,/^\[features\]/s//[lib]\ncrate-type = ["rlib", "dylib"]\n\n[features]/' crates/rustango/Cargo.toml
+          grep -q '"dylib"' crates/rustango/Cargo.toml
       - run: cargo nextest archive --workspace --all-features --archive-file ${{ runner.temp }}/nextest-archive.tar.zst
       - uses: actions/upload-artifact@v7
         with:
@@ -535,7 +540,7 @@ jobs:
       # As `tests_compile`, so the build matches its cache.
       CARGO_PROFILE_DEV_STRIP: symbols
       CARGO_PROFILE_TEST_STRIP: symbols
-      RUSTFLAGS: -C link-arg=-fuse-ld=lld
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld -C prefer-dynamic
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
@@ -1414,7 +1419,7 @@ jobs:
       fail-fast: false
       matrix:
         # Must be 1..N for the N in `slice:…/N` below, or tests go unrun.
-        partition: [1, 2]
+        partition: [1, 2, 3]
         # MariaDB speaks the same protocol, but not the same SQL.
         db: [mysql, mariadb]
         # Migrations engine v2 supports MySQL 8 only: on MariaDB its lib tests and the
@@ -1470,7 +1475,7 @@ jobs:
           --archive-file ${{ runner.temp }}/nextest-archive.tar.zst
           --workspace-remap ${{ github.workspace }}
           --extract-to ${{ github.workspace }}
-          --partition slice:${{ matrix.partition }}/2
+          --partition slice:${{ matrix.partition }}/3
           -E '(binary(=jobs_mysql_live) |
           binary(=jobs_worker_survives_tri) |
           binary(=jobs_clock_chain_tri) |
@@ -1713,7 +1718,7 @@ jobs:
           --archive-file ${{ runner.temp }}/nextest-archive.tar.zst
           --workspace-remap ${{ github.workspace }}
           --extract-to ${{ github.workspace }} --extract-overwrite
-          --partition slice:${{ matrix.partition }}/2
+          --partition slice:${{ matrix.partition }}/3
           -E 'binary(=server_tenant_tri) |
           binary(=schedules_chain_tri) |
           binary(=dyn_chain_tri) |
