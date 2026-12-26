@@ -1,7 +1,7 @@
 //! Live, multi-dialect tests for the relation eager-aggregate family
 //! `QuerySet::annotate_count` / `annotate_sum` / `annotate_avg` /
 //! `annotate_max` / `annotate_min` / `annotate_exists`
-//! slice 4/5 (`withCount`/`withSum`/`withExists`/… by relation name).
+//! (`withCount`/`withSum`/`withExists`/… by relation name).
 //!
 //! Exercises the correlated aggregate projection end-to-end against real
 //! engines: seed authors with differing book counts and page totals, then

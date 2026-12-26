@@ -1,4 +1,4 @@
-//! Issue #344 — `#[rustango(citext)]` field attribute that
+//! `#[rustango(citext)]` field attribute that
 //! routes the migration DDL through `dialect.ci_text_type` instead
 //! of the plain `column_type` mapping.
 //!

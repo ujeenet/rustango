@@ -1,8 +1,7 @@
-//! Issue #560 — `ListView::tenant_action_pool` builder.
-//! Before this fix `ListView::tenant_action` only accepted a
-//! PG-only `&mut PgConnection` handler, gated behind
-//! `#[cfg(feature = "postgres")]`, so MySQL / SQLite tenants
-//! couldn't register a per-request bulk action at all.
+//! `ListView::tenant_action_pool` builder.
+//! `ListView::tenant_action` takes a PG-only `&mut PgConnection`
+//! handler, gated behind `#[cfg(feature = "postgres")]`, so MySQL /
+//! SQLite tenants need this builder to register a per-request bulk action.
 //!
 //! This test verifies the new builder is callable on a non-PG
 //! build and chains correctly with [`ListView::bulk_actions`].

@@ -417,8 +417,7 @@ mod tests {
 /// installs an old rustango while every other page describes the new
 /// one.
 ///
-/// Nothing checked them, and they had drifted accordingly — `0.44` on
-/// two pages while 0.57 shipped, thirteen releases (#1407 audit D-22).
+/// Without this check they drift, several releases behind the crate.
 ///
 /// Scoped to lines naming `rustango`, so the `axum = "0.8"` and
 /// `serde = "1"` pins beside them are left alone.

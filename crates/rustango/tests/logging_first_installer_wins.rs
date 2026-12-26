@@ -17,11 +17,11 @@
 //! subscriber installed here is process-wide and irreversible — the same
 //! reason `logging_file_appender_live.rs` is separate. A second test in
 //! this file would install first and this one would then measure that
-//! test's subscriber instead, which is how the first draft failed.
+//! test's subscriber instead.
 //!
-//! **On measuring this.** The first version of this test asserted on
-//! `LevelFilter::current()` and reported that the *second* installer
-//! had won. It hadn't: `current()` is tracing's process-global max-level
+//! **On measuring this.** Asserting on `LevelFilter::current()` would
+//! report that the *second* installer had won. It has not: `current()`
+//! is tracing's process-global max-level
 //! hint, and merely *constructing* an `EnvFilter` raises it — installed
 //! or not. The hint answers "could anything want this level", not "whose
 //! subscriber is active". Giving each subscriber its own writer answers
@@ -83,10 +83,10 @@ fn the_second_installer_is_discarded_and_setup_says_so() {
         second.contents()
     );
 
-    // #1465. The framework's own installer is the one a project
+    // The framework's own installer is the one a project
     // actually reaches, via `Cli::with_logging()`. It loses the same
-    // way — and used to lose in silence, which is why `format =
-    // "json"` stayed pretty with nothing to explain it.
+    // way, and losing in silence would leave `format =
+    // "json"` staying pretty with nothing to explain it.
     let before = first.contents().len();
     let guard = rustango::logging::Setup::new()
         .with_format(rustango::logging::Format::Json)

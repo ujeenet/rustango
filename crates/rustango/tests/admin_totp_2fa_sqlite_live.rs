@@ -1,6 +1,6 @@
 #![cfg(all(feature = "sqlite", feature = "admin", feature = "totp"))]
-//! Live SQLite test for the admin TOTP 2FA store + gating logic —
-//! issue #367. Covers the security-critical invariants the login
+//! Live SQLite test for the admin TOTP 2FA store + gating logic.
+//! Covers the security-critical invariants the login
 //! challenge relies on:
 //! - only a **confirmed** device gates login (`confirmed_secret_checked`
 //!   returns `None` for a pending enrollment);

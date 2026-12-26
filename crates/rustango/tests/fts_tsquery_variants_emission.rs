@@ -1,7 +1,6 @@
 //! Emission tests for the Postgres FTS `tsquery` parser family +
-//! `ts_rank_cd`. Issue #28 follow-up — fills out the FTS scalar-
-//! function surface alongside `to_tsvector` / `plainto_tsquery` /
-//! `ts_rank` and `ts_headline`.
+//! `ts_rank_cd`. Fills out the FTS scalar-function surface alongside
+//! `to_tsvector` / `plainto_tsquery` / `ts_rank` and `ts_headline`.
 
 use rustango::core::funcs::{
     phraseto_tsquery, to_tsquery, to_tsvector, ts_rank_cd, websearch_to_tsquery,

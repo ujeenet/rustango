@@ -1,8 +1,8 @@
-//! Issue #406 — `LocaleMiddleware` end-to-end through a real
+//! `LocaleMiddleware` end-to-end through a real
 //! axum router. Verifies the tower layer injects `ActiveLocale` into
 //! request extensions and respects cookie / Accept-Language fallback
 //! order, plus the documented `Router::nest("/<lang>", ...)` pattern
-//! for per-URL-prefix locales (#424, by composition).
+//! for per-URL-prefix locales (by composition).
 //!
 //! The cookie name in these requests is the middleware's
 //! `DEFAULT_COOKIE`. It is wire format — deployed clients already

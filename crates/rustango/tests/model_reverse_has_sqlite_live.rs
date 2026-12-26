@@ -1,7 +1,6 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite tests for the Eloquent `whereHas` / `whereDoesntHave`
-//! family — closes issue
-//! [#830](https://github.com/ujeenet/rustango/issues/830).
+//! Live SQLite tests for the `whereHas` / `whereDoesntHave`
+//! family.
 //!
 //! `Post hasMany Comment` declared via `#[rustango(reverse_has(...))]`
 //! emits two associated functions on `Post`:
@@ -174,7 +173,7 @@ async fn empty_child_table_returns_zero_via_where_has() {
 
 #[tokio::test]
 async fn comments_accessor_returns_chainable_queryset() {
-    // Eloquent `$post->comments` analog — bare-name accessor
+    // The bare-name accessor
     // returns a `QuerySet<Comment>` pre-filtered to this post's
     // children. Chainable like any other queryset.
     let pool = make_pool().await;
@@ -201,7 +200,7 @@ async fn comments_accessor_returns_chainable_queryset() {
 
 #[tokio::test]
 async fn comments_pluck_returns_one_column_per_child() {
-    // Eloquent `$post->comments->pluck('body')` analog.
+    // Pluck one column from the post's children.
     let pool = make_pool().await;
     let (p1_id, _, _) = seed(&pool).await;
     let p1 = Post::find(p1_id, &pool).await.unwrap().unwrap();
@@ -212,7 +211,7 @@ async fn comments_pluck_returns_one_column_per_child() {
 
 #[tokio::test]
 async fn comments_first_returns_first_child_or_none() {
-    // Eloquent `$post->comments->first()` analog — `post.comments_first()`
+    // `post.comments_first()`
     // returns Some(first child) or None.
     let pool = make_pool().await;
     let (p1_id, _p2_id, p3_id) = seed(&pool).await;
@@ -244,7 +243,7 @@ async fn comments_fetch_bare_name_hot_path() {
 
 #[tokio::test]
 async fn comments_count_returns_per_post_count() {
-    // Eloquent `$post->comments->count()` analog — the emitted
+    // The emitted
     // `comments_count(&pool)` instance method returns the number
     // of comment rows whose `post_id` matches this post.
     let pool = make_pool().await;

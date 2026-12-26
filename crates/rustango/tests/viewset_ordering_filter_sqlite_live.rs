@@ -1,12 +1,11 @@
 //! End-to-end live test for `ViewSet::ordering` + new
-//! `ordering_fields(...)` whitelist on SQLite (issue #439 — the
-//! `?ordering=` query filter).
+//! `ordering_fields(...)` whitelist on SQLite (the `?ordering=`
+//! query filter).
 //!
-//! The DSL (`ViewSet::ordering` for the default sort) + the `?ordering=`
-//! query-param parse have shipped since v0.30. This PR closed the
-//! remaining gap: the `ordering_fields` whitelist that limits which
-//! columns clients can sort by. Live tests cover both the new
-//! whitelist enforcement and the previously-untested asc/desc query
+//! `ViewSet::ordering` sets the default sort and `?ordering=` overrides
+//! it; the `ordering_fields` whitelist limits which
+//! columns clients can sort by. Live tests cover both the
+//! whitelist enforcement and the asc/desc query
 //! parsing on a non-PG dialect.
 //!
 //! Covers:

@@ -344,9 +344,8 @@ async fn list_view_search_filters_results() {
     }
 
     let app = rustango::admin::router(pool);
-    // First verify the list works without search (regression guard
-    // — slice 3 should already cover this but easier to debug if a
-    // future change breaks it).
+    // First verify the list works without search: easier to debug if a
+    // future change breaks it.
     let resp_all = app
         .clone()
         .oneshot(

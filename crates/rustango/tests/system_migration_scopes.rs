@@ -48,7 +48,7 @@ fn with_tenancy_the_registry_scope_owns_tables() {
 
 /// The end-to-end assertion: `make_migrations_system` must write no
 /// registry file. Everything above tests the predicate; this tests
-/// the caller, which is where #1307 actually lived.
+/// the caller, which is where the bug would actually live.
 #[cfg(not(feature = "tenancy"))]
 #[test]
 fn no_registry_migration_is_written_without_tenancy() {
@@ -114,7 +114,7 @@ fn a_non_empty_snapshot_does_not_mean_the_scope_is_in_use() {
             "without tenancy the registry snapshot should be shared-only: {names:?}",
         );
         // The pair that matters: non-empty snapshot, unowned scope.
-        // Anything deciding from the snapshot alone reintroduces #1307.
+        // Anything deciding from the snapshot alone writes the wrong file.
         assert!(!names.is_empty());
         assert!(!scope_owns_system_tables(ModelScope::Registry));
     }

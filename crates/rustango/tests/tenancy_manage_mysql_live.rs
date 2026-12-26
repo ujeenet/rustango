@@ -5,7 +5,7 @@
 //! Pins the dialect-aware migration DDL emission contract on MySQL —
 //! the generated system migration must emit `BIGINT NOT NULL AUTO_INCREMENT`
 //! for `Auto<i64>` PKs (the MySQL equivalent of the SQLite
-//! `INTEGER PRIMARY KEY AUTOINCREMENT` fix in slice 30).
+//! `INTEGER PRIMARY KEY AUTOINCREMENT` on SQLite).
 //!
 //! Skip-on-unset via `MYSQL_TEST_URL`.
 

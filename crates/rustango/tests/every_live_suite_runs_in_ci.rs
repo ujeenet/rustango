@@ -42,7 +42,7 @@
 //! bites", which is exactly right and exactly why nobody noticed it was
 //! never asked.
 //!
-//! This is #1437 repeating: a suite reported green because it was never
+//! A suite can report green because it was never
 //! executed. A glob target (`--test '*_mysql_live'`) would not fix it —
 //! the suites need different feature sets (`tenancy`, `mcp`,
 //! `jobs-postgres`), so the list has to stay explicit. What can be
@@ -76,9 +76,8 @@ fn repo_root() -> PathBuf {
 /// Is this line a job header — a key at exactly two spaces of indent?
 ///
 /// Keys *inside* a job (`runs-on:`, `steps:`, `env:`) sit at four, so two
-/// is unambiguous. The hyphen matters: `deny-examples` is a job, and an
-/// earlier version of this parse used `[a-z_0-9]+` and silently skipped
-/// it.
+/// is unambiguous. The hyphen matters: `deny-examples` is a job, and
+/// `[a-z_0-9]+` would silently skip it.
 fn is_job_header(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("  ") else {
         return false;
@@ -234,10 +233,10 @@ fn listed_features(cmd: &str) -> Vec<String> {
 /// Every `--test <target>` in the block, and whether the command naming
 /// it actually builds with MySQL.
 ///
-/// The `bool` is the point. An earlier version of this guard collected
-/// target names and nothing else, so a suite named in a step that did
-/// not enable `mysql` satisfied it while compiling no `tri_mysql` module
-/// and running no MySQL arm — the guard's own failure mode, one level
+/// The `bool` is the point. A guard that collects
+/// target names and nothing else is satisfied by a suite named in a step
+/// that does not enable `mysql`, which compiles no `tri_mysql` module
+/// and runs no MySQL arm, the guard's own failure mode, one level
 /// down. Checking the name is checking a proxy; checking the name
 /// alongside the feature set is checking the thing.
 fn named_test_targets(block: &str) -> BTreeMap<String, bool> {
@@ -599,8 +598,7 @@ fn the_runtime_model_crate_runs_in_the_mysql_job() {
 /// `mysql_live` and every other guard here stays green — each named
 /// suite skips, the `*_mysql_live` files by their own skip branch and
 /// the `*_tri` files by `Backend::pool()` returning `None` on an unset
-/// var — and the job reports green having executed nothing (#1437,
-/// #1440).
+/// var, and the job reports green having executed nothing.
 ///
 /// `DATABASE_URL` in `postgres_test` matters more, not less: it is the
 /// single source of every tri-dialect PostgreSQL arm in the tree.
@@ -1290,7 +1288,7 @@ fn the_s3_job_sets_every_variable_its_suites_read() {
 /// nothing else, so an unnamed suite runs there, finds no Redis / no S3
 /// credentials / no PostGIS extension (the image is
 /// `pgvector/pgvector:pg16`), returns early, and reports green having
-/// exercised nothing. That is #1437, and it is why this is worth a
+/// exercised nothing. That is why this is worth a
 /// guard rather than a convention.
 #[test]
 fn every_env_gated_live_suite_is_named_in_its_job() {

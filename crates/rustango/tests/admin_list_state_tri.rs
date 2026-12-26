@@ -1,7 +1,7 @@
 //! Admin list paging order, filter-keeping links, the mounted prefix,
 //! bool checkboxes, soft-deleted rows, filtered facet counts, encoded PK
 //! redirects, URL filter allow-list, NULL and empty facets and capped actions on
-//! every backend (#1917 #1916 #1765 #1730 #1918 #2004 #1862 #2031 #2006 #2049 #2081).
+//! every backend.
 
 #![cfg(all(
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),

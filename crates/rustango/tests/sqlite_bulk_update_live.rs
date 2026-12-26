@@ -1,11 +1,7 @@
-//! Issue #560 — SQLite `bulk_update_pool` runtime failure. Previously
-//! `Sqlite::compile_bulk_update` returned
-//! `DialectQueryCompilationNotImplemented` so any call to the
-//! framework's `bulk_update_pool(&query, &pool)` against a SQLite
-//! `Pool` errored at execution time. SQLite's UPDATE-FROM doesn't
+//! SQLite `bulk_update_pool` at run time. SQLite's UPDATE-FROM doesn't
 //! accept the column-list-alias on an inline `VALUES` the way
 //! Postgres does (`AS __data(pk, …)` → `near "(": syntax error`),
-//! so the fix routes through a CTE + correlated-subquery writer
+//! so it routes through a CTE + correlated-subquery writer
 //! (`write_bulk_update_sqlite`) that parses on every SQLite with
 //! CTE support (3.8.3, 2014).
 

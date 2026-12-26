@@ -524,7 +524,7 @@ async fn a_missing_renamed_field_is_reported_by_its_published_name() {
     );
 }
 
-// ── #1995: PATCH validates only the sent fields, over the stored row ──
+// ── PATCH validates only the sent fields, over the stored row ──
 
 fn patch(uri: &str, json: &str) -> Request<Body> {
     Request::builder()

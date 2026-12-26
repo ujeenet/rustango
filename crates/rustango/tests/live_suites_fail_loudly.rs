@@ -10,15 +10,13 @@
 //! Unset means "no database configured here", and skipping is right. Set
 //! but unreachable means a wrong port, a service that never came up, or a
 //! container that died mid-run — and the suite then reports `ok. N passed`
-//! having done nothing at all. 66 suites and 204 test functions did that,
-//! after #1434 and #1444 fixed the eight ORM scenario files. (60 of them were
-//! found by a single-line grep; the last six build the pool through
-//! `PoolOptions` across several lines and this guard is what caught them.)
+//! having done nothing at all. A single-line grep is not enough to find
+//! this: some suites build the pool through `PoolOptions` across several
+//! lines.
 //!
-//! Not hypothetical: #1437 turned on 22 media tests that had never
-//! executed, and all 22 failed on first contact with a real database —
-//! #1450, a live break in media upload. A green wall hides real defects,
-//! not just untested code.
+//! Not hypothetical: media tests that had never executed all failed on
+//! first contact with a real database, on a live break in media upload.
+//! A green wall hides real defects, not just untested code.
 //!
 //! Recomputed from the tree rather than pinned to a number, so it fails
 //! on a suite added tomorrow. Scoped by the **defect's shape**, not by

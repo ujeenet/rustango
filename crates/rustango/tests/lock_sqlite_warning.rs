@@ -1,6 +1,6 @@
 #![cfg(all(feature = "sqlite", feature = "runtime"))]
 //! `.select_for_update()` / `.skip_locked()` / `.nowait()` on SQLite —
-//! issue #290 / T2.9. Pins that the writer emits a `tracing::warn!`
+//! Pins that the writer emits a `tracing::warn!`
 //! when a queryset with a `LockMode` compiles against SQLite, and
 //! that `.silent_on_sqlite()` suppresses it.
 //!

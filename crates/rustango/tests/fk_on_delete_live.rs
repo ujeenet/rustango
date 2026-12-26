@@ -397,7 +397,7 @@ fn snapshot_without_on_delete() -> SchemaSnapshot {
     ];
     let current = SchemaSnapshot::from_models(&models);
     // Round-trip through JSON with the key stripped — exactly the bytes
-    // a pre-#1549 release produced, rather than a hand-built struct that
+    // an older release produced, rather than a hand-built struct that
     // could drift from the real serialized form.
     let mut v: serde_json::Value = serde_json::to_value(&current).expect("snapshot serializes");
     fn strip(v: &mut serde_json::Value) {
@@ -548,8 +548,8 @@ fn a_new_snapshot_is_readable_by_the_old_shape() {
 /// `SchemaSnapshot`, and that is the direction that matters: snapshots
 /// are written to disk as JSON and loaded again on the next
 /// `make_migrations`, and `#[serde(default)]` means a deserialize that
-/// misses the field produces `None` **silently** — the exact shape of
-/// #1549, one release later and harder to see, because the in-memory
+/// misses the field produces `None` **silently**: the action is lost a
+/// release later, and the in-memory
 /// `from_models` test would still pass.
 #[test]
 fn on_delete_survives_a_json_round_trip() {

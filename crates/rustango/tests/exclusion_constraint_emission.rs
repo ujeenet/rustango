@@ -161,7 +161,7 @@ fn add_exclusion_round_trips_through_json() {
 
 #[test]
 fn add_exclusion_defaults_using_to_gist_when_absent() {
-    // Older migration files (pre-#32) won't have the `using` key.
+    // Older migration files won't have the `using` key.
     // The serde `default = "default_exclusion_method"` should fill
     // it with "gist".
     let json = r#"{"AddExclusionConstraint":{"name":"n","table":"t","elements":[["a","="]]}}"#;

@@ -642,7 +642,7 @@ async fn fk_facet_hides_a_hidden_targets_name(pool: &Pool) {
     assert!(!body.contains("secret-title"), "detail leaked: {body}");
 }
 
-/// A visible target's name still shows in the FK cell (#2080 control).
+/// A visible target's name still shows in the FK cell (control case).
 async fn fk_cell_shows_a_visible_targets_name(pool: &Pool) {
     let mine = seed(pool, "shown-title", 1).await;
     // An id unlike the item's, so a JOIN-ON / WHERE bind swap shows.

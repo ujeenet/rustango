@@ -1,8 +1,8 @@
-//! PG array-column operators (`@>`, `<@`, `&&`) — issue #30 ops slice.
+//! PG array-column operators (`@>`, `<@`, `&&`).
 //!
-//! Ships the Op variants + Column trait helpers + string-lookup parser
-//! routes. A `FieldType::Array(elem)` declaration shape follows in a
-//! separate slice — for v1 the column is declared via raw migration
+//! Covers the Op variants + Column trait helpers + string-lookup parser
+//! routes. There is no `FieldType::Array(elem)` declaration shape here:
+//! the column is declared via raw migration
 //! SQL (`tags TEXT[]`) and referenced by the typed-IR `Column::array_*`
 //! methods, mirroring how trigram lookups land before the
 //! `TrigramSimilarity` annotation.

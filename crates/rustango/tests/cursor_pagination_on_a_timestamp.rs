@@ -161,9 +161,9 @@ async fn the_timestamp_cursor_actually_walks_the_table() {
 /// caller iterating `next` sees three rows and concludes that is the
 /// table.
 ///
-/// The first fix made that a 500 per request. This makes it a panic at
-/// the call that creates it, which is the same move #1459 made for an
-/// unusable cursor *type* — the field list and the cursor column are
+/// A per-request 500 would be too late. This is a panic at
+/// the call that creates it, as for an unusable cursor *type*: the
+/// field list and the cursor column are
 /// both static properties of the builder.
 #[test]
 #[should_panic(expected = "projected away")]
@@ -222,7 +222,7 @@ async fn a_malformed_cursor_is_a_client_error() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
-/// The other half of #1459: an unusable column must fail where it is
+/// An unusable column must fail where it is
 /// **configured**, so the mistake is found at start-up rather than by
 /// every request for the life of the deployment.
 #[test]
@@ -258,17 +258,15 @@ async fn tied_pool() -> Pool {
         .await
         .expect("create");
     for i in 0..9 {
-        // The fraction is explicit because #1464 made the stored
-        // spelling part of the contract: SQLite compares these as text,
-        // and the canonical shape is a fixed six digits. This literal
-        // was `T10:00:00+00:00` — the variable-width form sqlx used to
-        // write, which is what a database from before that release
-        // holds. That form no longer equals the value the ORM binds, so
-        // the tiebreaker's `occurred_at = ?` leg missed and paging
-        // skipped the rest of each tie group.
+        // The fraction is explicit because the stored spelling is part of
+        // the contract: SQLite compares these as text, and the canonical
+        // shape is a fixed six digits. The variable-width form
+        // `T10:00:00+00:00` does not equal the value the ORM binds, so
+        // the tiebreaker's `occurred_at = ?` leg would miss and paging
+        // would skip the rest of each tie group.
         //
-        // Changed here rather than "fixed" in the code, because the
-        // property under test is the tiebreaker and the old literal was
+        // The property under test is the tiebreaker, so this literal uses
+        // the canonical form. The upgrade path the old form really
         // incidental to it. The upgrade path that old literal really
         // represents is covered by `old_shape_rows_page_correctly_after_the_sweep`
         // below, which seeds exactly that spelling on purpose.
@@ -405,7 +403,7 @@ async fn paging_descending_through_ties_visits_every_row() {
     assert_eq!(seen.len(), 9, "exactly once each: {seen:?}");
 }
 
-/// A pre-#1459 token — a bare base64 value with no tiebreaker — must
+/// A token without a tiebreaker (a bare base64 value) must
 /// still be accepted, because a client can be mid-pagination across the
 /// upgrade that introduced the composite form.
 #[tokio::test]
@@ -428,10 +426,10 @@ async fn a_legacy_single_value_token_is_still_accepted() {
 }
 
 // ---------------------------------------------------------------------
-// The upgrade path: a database written before #1464 (2026-09-19).
+// The upgrade path: a database holding the older datetime spelling.
 //
 // `tied_pool` above now seeds the canonical spelling, because the
-// tiebreaker is what it tests. This seeds what a real pre-#1464
+// tiebreaker is what it tests. This seeds what such a
 // database actually holds — sqlx's old variable-width RFC3339, where a
 // whole-second instant carries no fractional part at all — and proves
 // two things in order: that such a database pages *wrongly* until the
@@ -448,7 +446,7 @@ async fn a_legacy_single_value_token_is_still_accepted() {
 /// rather than the process.
 const MAX_PAGES: usize = 20;
 
-/// Nine rows in the pre-#1464 spelling, three per timestamp.
+/// Nine rows in the legacy spelling, three per timestamp.
 async fn legacy_shape_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
     rustango::sql::raw_execute_pool(DDL, Vec::new(), &pool)
@@ -507,10 +505,9 @@ async fn walk_all_labels(pool: &Pool) -> Vec<String> {
         }
     }
 
-    // The walk must END, and must not repeat a row. Both were invisible
-    // before: this returned `seen.sort(); seen.dedup()`, so a re-emitted
-    // row and a cursor that never terminates — the two canonical #1464
-    // symptoms — were erased by the helper before any assertion saw them.
+    // The walk must END, and must not repeat a row. Do not sort and dedup
+    // the result: that erases a re-emitted row and a cursor that never
+    // terminates before any assertion sees them.
     assert!(
         exhausted,
         "the cursor did not terminate within {MAX_PAGES} pages; it is \

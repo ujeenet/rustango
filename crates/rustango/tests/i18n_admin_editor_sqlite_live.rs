@@ -1,8 +1,8 @@
 #![cfg(all(feature = "sqlite", feature = "admin"))]
-//! Live SQLite tests for the i18n admin editor — issue #532 Slices 2 + 3.
+//! Live SQLite tests for the i18n admin editor.
 //!
 //! The save → store → re-render round-trip end-to-end against
-//! the Slice 1 override layer — `apply_edits` upserts what the editor
+//! the DB override layer, `apply_edits` upserts what the editor
 //! POSTs, `editor_rows` reads it back, `pivot` builds the grid, and
 //! `render_editor` produces inputs that round-trip the values.
 //!

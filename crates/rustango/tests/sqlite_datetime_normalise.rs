@@ -1,5 +1,5 @@
-//! Rows written before #1464 must be converted, not just newly-written
-//! ones.
+//! Rows written in the legacy datetime shape must be converted, not just
+//! newly-written ones.
 //!
 //! Fixing the DDL stops the framework producing `YYYY-MM-DD HH:MM:SS`,
 //! and does nothing for the rows already on disk. A database carrying
@@ -392,14 +392,13 @@ async fn audit_table(pool: &Pool) {
 
 /// A row the **fixed bind path** wrote must survive the sweep exactly.
 ///
-/// This is the defect that made the first predicate unusable. It asked
-/// `col <> strftime(FMT, col)`, which reads as "not already canonical"
+/// A predicate asking
+/// `col <> strftime(FMT, col)` reads as "not already canonical"
 /// and is not: SQLite's `%f` is milliseconds, `encode_datetime`'s
 /// chrono `%.6f` is microseconds, so `strftime` is not the identity on
 /// a canonical value — `.413681` renders back as `.414000`. Roughly 999
 /// in 1000 correct rows matched, and every `migrate` rewrote them,
-/// rounding each one forward and reporting it as a legacy conversion
-/// (#1616 rework review, correctness-002 / dialects-001).
+/// rounding each one forward and reporting it as a legacy conversion.
 ///
 /// The microseconds are the whole point of the fixture. A whole-
 /// millisecond value passes against the broken predicate too.
@@ -453,15 +452,14 @@ async fn a_microsecond_value_is_not_touched_by_the_sweep() {
 /// `targets()` is built from the model registry, so a new `DateTime`
 /// field is a sweep target the moment the binary is built — before the
 /// migration adding it has been applied. SQLite answers that with a
-/// **prepare** error, `no such column: <name>`, which the classifier
-/// matched only for tables. The sweep returned `Err`, and because it
-/// runs at the *end* of `migrate`, the run aborted **after earlier
-/// migrations had already committed** (#1616 review, correctness-002 —
-/// carried unfixed into the rework and handed over by four peers).
+/// **prepare** error, `no such column: <name>`, which a classifier
+/// matching only tables misses. The sweep would return `Err`, and because
+/// it runs at the *end* of `migrate`, the run would abort **after earlier
+/// migrations had already committed**.
 ///
 /// The table exists here and the column does not. A fixture with no
-/// table at all passes against the old classifier too, so it would
-/// have proved nothing.
+/// table at all passes against such a classifier too, so it would
+/// prove nothing.
 #[tokio::test]
 async fn a_declared_column_that_does_not_exist_yet_is_skipped() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");

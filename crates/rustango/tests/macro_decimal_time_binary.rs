@@ -1,9 +1,6 @@
-//! Issue #524 — `#[derive(Model)]` accepts `Decimal` / `NaiveTime` /
+//! `#[derive(Model)]` accepts `Decimal` / `NaiveTime` /
 //! `Vec<u8>` and maps each to the right `FieldType` (`Decimal`,
-//! `Time`, `Binary`). Before this fix, the macro rejected these
-//! types outright in `detect_type` (`rustango-macros/src/lib.rs`)
-//! and showcase apps had to fall back to `i64` for money columns.
-//!
+//! `Time`, `Binary`), so money columns need no `i64` fallback.
 //! The test is a pure macro-emission check — never touches a DB.
 //! Build-only is enough to prove the macro accepts the types and
 //! emits the right `FieldType`, without entangling the test with

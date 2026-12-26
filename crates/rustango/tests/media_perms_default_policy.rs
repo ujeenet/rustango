@@ -291,8 +291,7 @@ async fn collection_with_media(mgr: &MediaManager) -> (i64, i64) {
 /// `rustango_media`, so a caller who may not change media rows must not
 /// be able to do it by deleting the folder they sit in.
 ///
-/// #1558 made this a distinct target; this is the same point in
-/// codenames.
+/// The same point in codenames.
 #[tokio::test]
 async fn deleting_a_subtree_also_needs_the_media_change_codename() {
     let (mgr, pool) = setup().await;
@@ -872,7 +871,7 @@ async fn a_superuser_upload_without_an_owner_stays_ownerless() {
     assert_eq!(owner, None);
 }
 
-// #2343 also covers a superuser, who may attribute an upload to anyone.
+// The rule also covers a superuser, who may attribute an upload to anyone.
 #[tokio::test]
 async fn a_superuser_may_attribute_an_upload_to_someone_else() {
     let (mgr, pool) = setup().await;
@@ -899,7 +898,7 @@ async fn post_json(app: axum::Router, uri: &str, body: String) -> StatusCode {
     .status()
 }
 
-// Upload-then-move cannot file media into a collection #2343 refuses.
+// Upload-then-move cannot file media into a collection the upload refuses.
 #[tokio::test]
 async fn a_move_into_a_collection_needs_collection_view() {
     let (mgr, pool) = setup().await;

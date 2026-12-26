@@ -1,5 +1,4 @@
-//! `Q!()` compile-time-resolved filter macro — closes
-//! #269 / T1.7.
+//! `Q!()` compile-time-resolved filter macro.
 //!
 //! Each test exercises one lookup suffix end-to-end:
 //!   1. `Q!(Model.field__suffix = value)` expands to the same

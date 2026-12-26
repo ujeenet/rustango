@@ -220,7 +220,7 @@ mod scenarios {
 
     /// After `save()`, generated columns refresh from the
     /// database via RETURNING (PG/SQLite; deferred on MySQL, which has no
-    /// `INSERT … RETURNING`). #1028.
+    /// `INSERT … RETURNING`).
     pub async fn check_generated_column_refreshed_on_save(pool: &Pool) {
         let mut inv = Invoice {
             id: Auto::default(),

@@ -130,13 +130,13 @@ async fn a_db_written_timestamp_compares_against_a_rust_bound_one() {
 /// for the row by equality. If the bind path and the write path encode
 /// the same instant differently, this matches nothing.
 ///
-/// That is not hypothetical — it is how the first version of this fix
-/// failed. The DDL default wrote a fixed 6-digit fraction while sqlx
+/// That is not hypothetical. A DDL default that writes a fixed 6-digit
+/// fraction while sqlx
 /// encoded a bound `DateTime<Utc>` with chrono's `AutoSi`, which emits
 /// 0, 3, 6 or 9 digits by value. `...869000+00:00` and `...869+00:00`
 /// are the same instant and different text, so equality found nothing
-/// and `>` found the row itself — which is exactly #1464's
-/// never-terminating cursor, reintroduced by its own fix.
+/// and `>` finds the row itself, which is a cursor that never
+/// terminates.
 ///
 /// Every other test here compares with `<` or `ORDER BY`, and all of
 /// them pass while this property is broken. Ordering across *distinct*
@@ -271,8 +271,8 @@ async fn rows_written_by_the_db_and_by_rust_sort_together() {
 ///
 /// `date_functions.rs` asserts the SQL string. That is a proxy: it
 /// proves the emitter changed, not that the value it produces can be
-/// used. #1464's whole lesson is that the two are different questions —
-/// the original format also looked right and could not be compared.
+/// used. Those are two different questions: a format can look right
+/// and still not be comparable.
 #[tokio::test]
 async fn a_value_written_by_now_compares_against_a_bound_timestamp() {
     let pool = seeded().await;
@@ -323,8 +323,7 @@ async fn a_value_written_by_now_compares_against_a_bound_timestamp() {
 /// against a hand-typed literal, because a unit test has no SQLite to
 /// run `strftime` in. That leaves the strftime side unexercised: the
 /// guard whose purpose is catching a divergence between the two
-/// spellings never evaluates one of them (#1616 rework review,
-/// tests-005). This closes that.
+/// spellings never evaluates one of them. This closes that.
 #[tokio::test]
 async fn the_two_engines_render_the_same_bytes() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
@@ -380,8 +379,7 @@ async fn the_two_engines_render_the_same_bytes() {
 /// that changes a column default. So every insert relying on that
 /// default wrote the legacy shape forever, while the migrate sweep
 /// converted the rows around it: the column went permanently mixed and
-/// `ORDER BY` inverted the admin audit log (#1616 rework review,
-/// correctness-001 / dialects-005).
+/// `ORDER BY` inverted the admin audit log.
 ///
 /// `auto_now_add` binds from Rust now, so the stale default is never
 /// reached. The fixture builds the table the **old** way on purpose — a
@@ -391,7 +389,7 @@ async fn the_two_engines_render_the_same_bytes() {
 async fn an_upgraded_table_with_the_old_default_still_gets_canonical_rows() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
 
-    // The pre-#1464 shape, exactly as an upgraded database holds it.
+    // The legacy shape, exactly as an upgraded database holds it.
     rustango::sql::raw_execute_pool(
         "CREATE TABLE auto_now_add_fmt (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

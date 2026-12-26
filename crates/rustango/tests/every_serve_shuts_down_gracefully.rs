@@ -1,14 +1,13 @@
 //! Every `axum::serve` in the crate installs graceful shutdown.
 //!
-//! The first pass at #1409 added `Cli::on_shutdown` and wired it into
-//! five call sites — and three of them worked. The other two sat behind
-//! `Builder::serve`, which was a bare `axum::serve(..).await?`. SIGTERM
-//! hit the default disposition there, the process died, and the
-//! `run_shutdown_hook` on the very next line never ran.
+//! It is not enough for `Cli::on_shutdown` to be wired into every call
+//! site. Behind a bare `axum::serve(..).await?`, SIGTERM hits the default
+//! disposition, the process dies, and the `run_shutdown_hook` on the very
+//! next line never runs.
 //!
-//! The reasoning that let it through is worth recording, because it is
-//! the same mistake the rest of this release is about. I verified the
-//! hook was **called** at five sites, not that it was **reachable** at
+//!
+//! Checking that the hook is **called** is not checking that it is
+//! **reachable**. Counting call sites is a proxy for "the shutdown path
 //! five sites. Counting call sites is a proxy for "the shutdown path
 //! works"; the property is whether the serve underneath ever returns.
 //!

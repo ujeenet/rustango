@@ -122,10 +122,9 @@ async fn by_natural_key_pool_returns_none_for_unknown_key() {
     assert!(row.is_none());
 }
 
-// ============================================================ slice 25/26c
-// New `_pool` companions added during the v0.38 audit pass — these need
-// runtime coverage on sqlite (the PG path is exercised via the back-compat
-// shims in `contenttypes_live.rs`).
+// ============================================================ `_pool` companions
+// These need runtime coverage on sqlite (the PG path is exercised via
+// the back-compat shims in `contenttypes_live.rs`).
 
 #[tokio::test]
 async fn for_model_pool_resolves_model_type_on_sqlite() {
@@ -244,7 +243,7 @@ pub struct Comment {
 
 #[tokio::test]
 async fn prefetch_soft_pool_groups_children_by_parent_pk_on_sqlite() {
-    // Coverage for `prefetch_soft_pool` — slice 26c. Takes a list of
+    // Coverage for `prefetch_soft_pool`. Takes a list of
     // parent PKs + a soft-FK column name, runs one SELECT against the
     // child table filtering `WHERE <fk_col> IN (...)`, returns a
     // HashMap<parent_pk, Vec<Child>>.
@@ -293,7 +292,7 @@ async fn prefetch_soft_pool_groups_children_by_parent_pk_on_sqlite() {
 
 #[tokio::test]
 async fn prefetch_generic_pool_hydrates_targets_on_sqlite() {
-    // Coverage for `prefetch_generic_pool` — slice 26c. Resolves the
+    // Coverage for `prefetch_generic_pool`. Resolves the
     // ContentType for `C`, runs one SELECT for every (ct_id, pk) pair
     // whose ct matches, returns `HashMap<(i64, i64), C>`.
     use rustango::sql::sqlx::Executor as _;

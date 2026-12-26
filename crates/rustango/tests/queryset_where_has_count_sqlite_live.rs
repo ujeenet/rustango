@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for `QuerySet::where_has_count(name, op, n)` —
-//! issue #830 slice 3 (count-comparator `has($rel, $op, $n)`).
+//! the count-comparator `has($rel, $op, $n)`.
 //!
 //! Exercises the correlated `(SELECT COUNT(*) FROM <child> WHERE
 //! <child_fk> = <outer>.<pk>) <op> n` predicate end-to-end against a

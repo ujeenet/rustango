@@ -1,6 +1,6 @@
-//! Issue #437 — the unique-together serializer validator. Pre-save
+//! The unique-together serializer validator. Pre-save
 //! check that a candidate row doesn't collide on any of the model's
-//! declared `unique_together` constraints. Tri-dialect since #1872.
+//! declared `unique_together` constraints. Tri-dialect.
 
 #![cfg(all(
     feature = "serializer",

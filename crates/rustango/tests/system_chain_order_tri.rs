@@ -1500,7 +1500,7 @@ async fn single_step_chain_converges_project_table(backend: Backend) {
     manage_migrate(&pool, &dir).await.expect("second run");
 }
 
-/// #2052 on the tenancy runner: a tenant project `0001` that creates an older
+/// On the tenancy runner: a tenant project `0001` that creates an older
 /// `rustango_users` must neither collide nor miss the newer column.
 async fn tenant_project_table_converges(backend: Backend) {
     let tmp = tempfile::tempdir().unwrap();
@@ -1563,7 +1563,7 @@ async fn tenant_project_table_converges(backend: Backend) {
 #[cfg(feature = "postgres")]
 static SIGNALS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// #2052 on a schema-mode tenant: its own `rustango_users` gets the column.
+/// A schema-mode tenant: its own `rustango_users` gets the column.
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn schema_mode_tenant_converges() {

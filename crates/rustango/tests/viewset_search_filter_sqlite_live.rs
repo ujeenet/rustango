@@ -1,11 +1,9 @@
 //! End-to-end live test for `ViewSet::search_fields(...)` on SQLite
-//! (issue #438 — the `?search=` query filter).
+//! (the `?search=` query filter).
 //!
-//! The DSL (`ViewSet::search_fields`) + the IR (`SearchClause`) +
-//! per-dialect writer (`Dialect::write_search` overrides for PG /
-//! MySQL / SQLite) + OpenAPI doc emission have shipped since v0.30+.
-//! The only material delta the audit flagged: no live test walked the
-//! HTTP end-to-end on SQLite. This PR adds that.
+//! Walks the HTTP path end to end: the DSL (`ViewSet::search_fields`),
+//! the IR (`SearchClause`) and the per-dialect writer
+//! (`Dialect::write_search` overrides for PG / MySQL / SQLite).
 
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "serializer"))]
 

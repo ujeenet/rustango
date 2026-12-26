@@ -1,6 +1,6 @@
 //! Idempotent seed for the gfk_demo example. Creates two posts, two
 //! articles, and attaches tags + comments to each target — exercising
-//! both the typed setter (`#240`) and reverse traversal.
+//! both the typed setter and reverse traversal.
 
 use rustango::admin::AdminUser;
 use rustango::orm::contenttypes;

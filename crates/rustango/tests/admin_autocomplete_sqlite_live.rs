@@ -1,4 +1,4 @@
-//! Issue #358 — admin `autocomplete_fields`.
+//! Admin `autocomplete_fields`.
 //!
 //! Verifies:
 //!   * macro attr + schema field

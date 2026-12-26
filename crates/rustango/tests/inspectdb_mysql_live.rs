@@ -211,7 +211,7 @@ async fn inspectdb_reads_column_type_and_quotes_defaults_on_mysql() {
     );
 }
 
-/// View-walking on MySQL — issue #293 / T2.10. Creates a view over
+/// View-walking on MySQL. Creates a view over
 /// `posts`, runs inspectdb, asserts the view emission carries the
 /// `view` marker and the view body lands in the doc comment.
 #[tokio::test]

@@ -1,6 +1,5 @@
-//! DB functions batch 1 — Cast / LPad / RPad / MD5 / SHA1 / SHA256 /
-//! Position / Repeat / Reverse / Sign / Mod / Power / Sqrt. Closes
-//! #266 / T1.4.
+//! DB text and math functions: Cast / LPad / RPad / MD5 / SHA1 / SHA256 /
+//! Position / Repeat / Reverse / Sign / Mod / Power / Sqrt.
 //!
 //! Per-dialect emission snapshots — each test pins the SQL token shape
 //! for each of PG / MySQL / SQLite. Where a backend genuinely lacks the

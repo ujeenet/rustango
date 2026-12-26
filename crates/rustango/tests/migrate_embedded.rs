@@ -307,7 +307,7 @@ fn embed_migrations_chain_is_validated_at_compile_time() {
     // The fact that this binary compiles is itself the test: the
     // `embed_migrations!("./tests/migrations_fixture")` invocation at
     // the top of this file walks the chain at macro-expansion time
-    // (slice 5: v0.4) and would emit a `compile_error!` for a broken
+    // and would emit a `compile_error!` for a broken
     // `prev` reference, a missing/orphaned predecessor, or a file
     // stem that disagreed with the embedded `name`. The fixture's
     // `0002_marker` declares prev="0001_initial" which exists, so

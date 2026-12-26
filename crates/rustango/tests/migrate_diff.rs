@@ -746,9 +746,8 @@ fn dropping_a_table_drops_its_indexes_first() {
 
 /// The same ordering for a table-level CHECK.
 ///
-/// #1588's fix reached one of three identical loops. This one and the
-/// EXCLUDE loop below still emitted their drop *after* `DropTable`, so
-/// a model carrying a CHECK reproduced the original failure exactly.
+/// All three drop loops must emit before `DropTable`. A CHECK drop
+/// emitted after it fails the migration.
 #[test]
 fn dropping_a_table_drops_its_check_constraints_first() {
     let mut prev = snap_with_index("uq", &["a", "b"], true);
@@ -862,7 +861,7 @@ fn unchanged_index_emits_nothing() {
     );
 }
 
-// ---------------- #1877–#1881 review follow-ups ----------------
+// ---------------- autodetector follow-ups ----------------
 
 fn snap(v: serde_json::Value) -> SchemaSnapshot {
     serde_json::from_value(v).expect("snapshot JSON")

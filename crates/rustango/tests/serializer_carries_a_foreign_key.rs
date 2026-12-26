@@ -38,7 +38,7 @@ pub struct Customer {
 /// A second target, only so the two foreign keys below point at
 /// different models. Two FKs to the *same* model collide on the
 /// derive's generated accessor name (`<target>_set_pool`) — a separate,
-/// pre-existing limitation that has nothing to do with #1454.
+/// limitation unrelated to this test.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "fk_ser_referrer", display = "code")]
 #[allow(dead_code)]
@@ -59,12 +59,11 @@ pub struct Order {
     pub reference: String,
     /// The column that could not be serialised.
     pub customer_id: ForeignKey<Customer, i64>,
-    /// And the nullable case — the shape #1450 was about, which had to
-    /// be written through a serializer-less ViewSet because of this.
+    /// And the nullable case.
     pub referred_by_id: Option<ForeignKey<Referrer, i64>>,
 }
 
-/// The whole point: this declaration did not compile before #1454.
+/// The whole point: this declaration must compile.
 #[derive(Serializer, serde::Deserialize, Default, Debug)]
 #[serializer(model = Order)]
 #[allow(dead_code)]

@@ -16,8 +16,7 @@
 //! of them ran at all. All five still passed when this was written, so
 //! nothing had rotted — but nothing would have said if it had.
 //!
-//! That is the same failure as #1437, #1548 and #1572, one level up:
-//! the guard reports green by not being asked.
+//! That way a guard reports green by not being asked.
 //!
 //! ## What counts as a structural guard — a property, not a name
 //!

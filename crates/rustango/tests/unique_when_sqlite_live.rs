@@ -1,6 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite regression for `#[rustango(unique_when(...))]` —
-//! closes #265 / T1.3.
+//! Live SQLite regression for `#[rustango(unique_when(...))]`.
 //!
 //! Pins that the partial unique constraint:
 //!   1. Allows multiple rows where the condition is FALSE (e.g.

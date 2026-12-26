@@ -1,4 +1,4 @@
-//! MCP follow-up #1090 — progress + cancellation for tools/call.
+//! MCP progress and cancellation for tools/call.
 #![cfg(all(feature = "sqlite", feature = "mcp"))]
 #![allow(irrefutable_let_patterns)]
 

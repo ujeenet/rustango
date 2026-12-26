@@ -1,7 +1,7 @@
-//! MCP Slice 2 — Agent identity + scoped-JWT auth.
+//! MCP agent tokens: agent identity + scoped-JWT auth.
 //!
 //! Covers the four acceptance points without standing up a full HTTP
-//! `TenantContext` (the end-to-end HTTP loop is Slice 6 / #1019):
+//! `TenantContext`:
 //!   1. an agent exchanges its secret for a JWT          → `issue_agent_token`
 //!   2. it authenticates within its tenant               → `verify_agent_token` ok
 //!   3. a token whose tenant ≠ request tenant is rejected → tenant pin

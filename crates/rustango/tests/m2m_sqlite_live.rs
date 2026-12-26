@@ -1,10 +1,10 @@
-//! Live regression for v0.35 slice 1 — the `M2MManager` CRUD methods
+//! Live regression for the `M2MManager` CRUD methods
 //! against a SQLite junction table. Proves all six operations
 //! (`all`, `add`, `remove`, `set`, `clear`, `contains`) work
 //! end-to-end on sqlite without any Postgres dependency.
 //!
 //! Pairs with the existing PG-side m2m tests (gated on `DATABASE_URL`)
-//! to confirm the tri-dialect rewrite preserves semantics across
+//! to confirm both preserve the same semantics across
 //! backends.
 
 #![cfg(feature = "sqlite")]

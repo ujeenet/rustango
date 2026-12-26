@@ -1,8 +1,7 @@
-//! Issue #329 — `.union()` / `.intersection()` / `.difference()`
+//! `.union()` / `.intersection()` / `.difference()`
 //! exercised against a real (sqlite) DB.
 //!
-//! The IR + writer paths have been in place since the issue-#25 work;
-//! this regression locks in that **all three operators** compile and
+//! Locks in that **all three operators** compile and
 //! execute correctly on SQLite. PG / MySQL parity rides on the same
 //! [`crate::core::SetOp::keyword`] tokens (UNION / INTERSECT / EXCEPT
 //! are SQL-standard); the MySQL caveat (8.0.31+ for INTERSECT/EXCEPT)

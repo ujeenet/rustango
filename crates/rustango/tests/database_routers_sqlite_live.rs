@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for `DATABASE_ROUTERS` + `QuerySet::routed()`
-//! (issue #401, building on the #332 registry).
+//! built on the database alias registry.
 //!
 //! Registers a router that sends one model's *reads* to a replica and
 //! its *writes* to the primary, then asserts `.routed().fetch()` lands

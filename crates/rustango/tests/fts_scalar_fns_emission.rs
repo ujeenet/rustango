@@ -3,7 +3,7 @@
 //! follow-up. PG emits the native calls; MySQL and SQLite reject
 //! at compile time with `OpNotSupportedInDialect`.
 //!
-//! Pairs with the `__search` WHERE-clause lookup shipped in PR #131.
+//! Pairs with the `__search` WHERE-clause lookup.
 
 use rustango::core::funcs::{plainto_tsquery, to_tsvector, ts_rank};
 use rustango::core::{

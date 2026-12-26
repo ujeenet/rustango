@@ -1,4 +1,4 @@
-//! Issue #351 — custom `SimpleListFilter`.
+//! Custom `SimpleListFilter`.
 
 #![cfg(all(feature = "sqlite", feature = "admin", feature = "tenancy"))]
 

@@ -129,10 +129,10 @@ async fn confirm_once(
 
 // ---------------------------------------------------------------- policy
 
-/// #1399 (1) — the passwords the old length check let through.
+/// Passwords that a length check alone lets through.
 ///
-/// Both are longer than the 8 characters that used to be the whole
-/// policy, and both are refused by the framework's own `strength_score`.
+/// Both are longer than 8 characters,
+/// and both are refused by the framework's own `strength_score`.
 #[tokio::test]
 async fn passwords_the_documented_policy_rejects_are_rejected_here() {
     for weak in ["12345678", "password1", "abcdefghijkl"] {
@@ -163,7 +163,7 @@ async fn a_strong_password_is_still_accepted() {
 
 // ---------------------------------------------------------------- replay
 
-/// #1399 (2) — the second use of a reset link is refused.
+/// The second use of a reset link is refused.
 #[tokio::test]
 async fn a_reset_link_cannot_be_used_twice() {
     let pool = pool_with_user().await;

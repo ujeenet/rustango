@@ -89,7 +89,7 @@ async fn an_old_table_gains_the_column(pool: &Pool) {
         .unwrap());
 }
 
-/// Back to the pre-#1672 table shape.
+/// Back to the table shape without the last-used-step column.
 async fn drop_last_used_step(pool: &Pool) {
     drop_column(pool, "last_used_step").await;
 }

@@ -1,13 +1,12 @@
-//! MCP end-to-end (epic #1013, Slice 6 / #1019) — the full agent loop on
+//! MCP end-to-end: the full agent loop on
 //! SQLite, exercised through the public API:
 //!
 //!   create-agent → create-skill(+tool,+resource) → grant-skill
 //!     → resolve grants → issue token → verify token
 //!     → tools/list (only granted) → tools/call → prompts/get → resources/read
 //!
-//! This is the "full agent loop is green" acceptance. (The JSON-RPC
-//! transport itself — initialize/ping over HTTP — is covered in
-//! `mcp_slice1`.)
+//! The JSON-RPC transport itself (initialize/ping over HTTP) is covered
+//! in `mcp_slice1`.
 #![cfg(all(feature = "sqlite", feature = "mcp", feature = "testkit"))]
 #![allow(irrefutable_let_patterns)]
 

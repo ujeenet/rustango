@@ -1,9 +1,9 @@
-//! Every path that applies migrations must also run the #1464 SQLite
+//! Every path that applies migrations must also run the SQLite
 //! datetime sweep.
 //!
-//! The sweep converts values written by the pre-0.57.11 default into
-//! the one shape the ORM now binds. It is not optional maintenance: the
-//! same release changed every write path, so a database that is
+//! The sweep converts values written by the old column default into
+//! the one shape the ORM binds. It is not optional maintenance: every
+//! write path uses that shape, so a database that is
 //! migrated but not swept holds a shape nothing compares against, and
 //! `migrate` reports success.
 //!
@@ -21,7 +21,7 @@
 //! a behavioural test would need a registry, orgs and per-tenant
 //! databases to demonstrate an omission that is plain in the source.
 //! A scan also covers the seam added next year by someone who has not
-//! read #1464, which is the case that matters.
+//! read about the sweep, which is the case that matters.
 
 use std::path::{Path, PathBuf};
 

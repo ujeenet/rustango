@@ -27,8 +27,8 @@ fn non_default() -> TenantPoolsConfig {
         .with_max_cached_database_pools(512)
 }
 
-/// Baseline: the defaults really are what the bug pinned everyone to.
-/// If these ever change, the numbers quoted in #1456 and in
+/// Baseline: the default pool settings.
+/// If these ever change, the numbers quoted in
 /// `docker/soak/README.md` need revisiting.
 #[test]
 fn the_defaults_are_the_ones_the_issue_describes() {

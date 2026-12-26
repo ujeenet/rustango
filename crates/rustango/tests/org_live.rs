@@ -4,8 +4,7 @@
 //! Reads `DATABASE_URL`. If unset, every test returns silently — same
 //! convention as the rest of the workspace's live suites.
 //!
-//! Slice 1 scope: insert + fetch + filter-by-slug round-trip. Resolver,
-//! TenantPools, and scoped migrations land in slices 2-3.
+//! Scope: insert + fetch + filter-by-slug round-trip.
 
 use rustango::core::tenant::{Org, StorageMode};
 use rustango::core::Column as _;
@@ -122,7 +121,7 @@ async fn org_filter_by_slug_returns_single_match() {
 #[tokio::test]
 async fn org_inactive_orgs_are_persistable_and_queryable() {
     // Soft-disable: `active = false` keeps the row but the eventual
-    // resolver will reject. Slice 1 just confirms the column persists.
+    // resolver will reject. This just confirms the column persists.
     let _g = live_lock().lock().await;
     let Some(pool) = pool().await else {
         return;

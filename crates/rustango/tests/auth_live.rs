@@ -203,9 +203,8 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     // Provision a schema-mode tenant. We need the rustango_users
-    // table in that schema — create it manually since slice 6 doesn't
-    // ship a bootstrap migration. (v0.6 will package one with the
-    // crate.)
+    // table in that schema, create it manually since there is no
+    // bootstrap migration for it.
     let slug = unique("acme");
     drop_schema(&pool, &slug).await;
 

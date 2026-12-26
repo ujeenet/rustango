@@ -48,8 +48,8 @@ impl Recorder {
         move |e: ProvisionEvent| self.0.lock().unwrap().push(e)
     }
 
-    /// Step transitions only — migration events are #1320's business
-    /// and are asserted there.
+    /// Step transitions only, migration events are asserted
+    /// elsewhere.
     fn steps(&self) -> Vec<String> {
         self.0
             .lock()

@@ -1,6 +1,6 @@
 // PG-only: raw `PgPool` and `ANY($1)` binds.
 #![cfg(all(feature = "postgres", feature = "template_views", feature = "tenancy"))]
-//! Live end-to-end test for `ListView::bulk_actions` (#80, v0.30.4).
+//! Live end-to-end test for `ListView::bulk_actions`.
 //!
 //! Mounts a `ListView` with bulk_actions enabled + a custom action,
 //! seeds a few rows, then POSTs `_selected_action=...` form data

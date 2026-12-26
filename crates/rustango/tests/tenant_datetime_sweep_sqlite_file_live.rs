@@ -1,13 +1,12 @@
 //! A tenant database on disk must actually be normalised by `migrate`.
 //!
-//! The fix for #1464 shipped wired into `manage::migrate::migrate`, the
-//! single-database path — and `tenancy::manage` intercepts the
+//! Wiring the SQLite datetime sweep into `manage::migrate::migrate` alone
+//! is not enough: `tenancy::manage` intercepts the
 //! `migrate` verb *before* the fall-through to it, deliberately, so
-//! migrations stay scope-aware. The result was that no tenancy
-//! deployment ran the sweep at all: not one tenant database, not even
-//! the registry, while the same release switched every write path to
-//! RFC3339. Tenants got the new assumption with none of the repair, and
-//! `migrate` reported success.
+//! migrations stay scope-aware. No tenancy
+//! deployment would run the sweep at all: not one tenant database, not
+//! even the registry, while every write path uses RFC3339, and
+//! `migrate` would report success.
 //!
 //! `every_migrate_path_normalises_datetimes` guards the call sites by
 //! reading the source. This is the other half: real files on disk, a

@@ -460,7 +460,7 @@ async fn begin_upload_signs_a_safe_type_and_the_declared_size() {
     assert!(mgr.begin_upload(neg).await.is_err(), "negative size signed");
 }
 
-/// security-001: a disk whose URL cannot hold the size and type (Azure
+/// A disk whose URL cannot hold the size and type (Azure
 /// SAS) gets no direct-upload ticket, and no Pending row.
 #[tokio::test]
 async fn begin_upload_refuses_a_disk_that_cannot_enforce_the_put() {

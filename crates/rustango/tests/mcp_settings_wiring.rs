@@ -1,4 +1,4 @@
-//! MCP follow-up #1098 — the `[mcp]` settings knobs are actually wired into
+//! The `[mcp]` settings knobs are actually wired into
 //! `secure_tenant_router_from_settings` (CORS / enable_sse / rate limit /
 //! body cap), not just parsed and ignored.
 #![cfg(all(feature = "sqlite", feature = "mcp", feature = "config"))]

@@ -309,8 +309,7 @@ async fn a_second_database_does_not_inherit_the_first_ones_id() {
     // lands on a different id from `a`'s. Doing this after seeding is
     // useless — the row already has its id, both pools agree, and a
     // shared cache entry is then indistinguishable from a correct one.
-    // The first draft did exactly that and passed with the fix
-    // reverted.
+    // Seeding first would let this test pass with the fix reverted.
     let b = sqlite_pool_with_offset(3).await;
     contenttypes::clear_cache();
 

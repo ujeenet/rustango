@@ -466,7 +466,7 @@ fn filtered_window_rejection_msg_consistent_across_dialects() {
     }
 }
 
-// ---------- Aggregate window functions (#1035 Part A) ----------
+// ---------- Aggregate window functions ----------
 
 #[test]
 fn pg_sum_over_emits_running_total_form() {

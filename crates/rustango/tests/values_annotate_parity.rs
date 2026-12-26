@@ -6,8 +6,7 @@
 //! Postgres, MySQL, and SQLite, plus that filtering by an `.annotate()`
 //! alias lands in HAVING (not WHERE) on every backend.
 //!
-//! Closes the audit gap T2.8 asked for: the inference path was
-//! tight but **undocumented across backends**.
+//! The inference path is tight on each backend; this pins it across them.
 
 use rustango::core::aggregates::{count_all, sum};
 use rustango::core::Op;

@@ -254,14 +254,14 @@ async fn fake_initial_creates_only_missing_tables_on_partial_state() {
     cleanup(pool, &path, &dir);
 }
 
-/// **Regression (cross-version proof, #1167):** a *real* generated initial
+/// **Regression (cross-version proof):** a *real* generated initial
 /// migration is not purely `CreateTable` — `makemigrations` emits the table
 /// and then its indexes as sibling ops (the media subsystem's is 4
-/// `CreateTable` + 6 `CreateIndex`). An earlier guard demanded literal
-/// `CreateTable`-purity, so it bailed on every real migration and
-/// fake-initial silently never fired: upgrading a pre-0.51 database still
-/// died with `relation "rustango_media" already exists`. This pins the
-/// realistic shape.
+/// `CreateTable` + 6 `CreateIndex`). A guard demanding literal
+/// `CreateTable`-purity would bail on every real migration, so
+/// fake-initial would silently never fire: upgrading a pre-0.51 database
+/// would die with `relation "rustango_media" already exists`. This pins
+/// the realistic shape.
 #[tokio::test]
 async fn fake_initial_handles_create_table_plus_indexes() {
     let (pool, path) = sqlite_pool().await;

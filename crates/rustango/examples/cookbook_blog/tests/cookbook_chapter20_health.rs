@@ -55,7 +55,7 @@ async fn ready_503_when_a_check_fails() {
         .skip_db_probe()
         .check("ok", || async { Ok(()) })
         .check("payments", || async { Err("gateway timeout".into()) })
-        // The error text is private by default since #1840.
+        // The error text is private by default.
         .show_errors()
         .into_router();
     let r = TestClient::new(app).get("/ready").send().await;

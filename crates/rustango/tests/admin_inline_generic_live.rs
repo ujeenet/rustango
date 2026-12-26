@@ -1,6 +1,5 @@
 //! Live test for `register_admin_inline_generic!` — read-only display
 //! of polymorphic children on the parent admin detail page.
-//! Issue #242 (slice 3 of epic #246).
 //!
 //! Mirrors the regular-inline test in `admin_inlines_live.rs`,
 //! but the child carries `(content_type_id, object_pk)` columns instead

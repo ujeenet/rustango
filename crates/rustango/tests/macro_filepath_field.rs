@@ -1,4 +1,4 @@
-//! Issue #338 — a filesystem-path field via
+//! A filesystem-path field via
 //! `#[rustango(validators = "filepath")]`. Structural-only check:
 //! non-empty, no NUL, no `..` segments.
 

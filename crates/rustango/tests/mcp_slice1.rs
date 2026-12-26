@@ -1,4 +1,4 @@
-//! MCP Slice 1 acceptance — an MCP client completes `initialize` +
+//! MCP transport: an MCP client completes `initialize` +
 //! `ping` over the Streamable-HTTP transport, and the router mounts.
 //!
 //! Run: `cargo test -p rustango --features mcp --test mcp_slice1`.

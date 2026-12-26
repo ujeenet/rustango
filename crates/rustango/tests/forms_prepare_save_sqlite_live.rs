@@ -1,4 +1,4 @@
-//! Issue #375 — `ModelForm::prepare_save()` returns a mutable
+//! `ModelForm::prepare_save()` returns a mutable
 //! `PreparedSave` the caller can adjust before
 //! `PreparedSave::commit` actually runs the INSERT.
 //!

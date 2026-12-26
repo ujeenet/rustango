@@ -1,4 +1,4 @@
-//! Issue #416 — `mail_admins` / `mail_managers` helpers.
+//! `mail_admins` / `mail_managers` helpers.
 //!
 //! Verifies the helper functions send to the right address list,
 //! respect the empty-list no-op, and apply the right subject prefix.

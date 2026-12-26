@@ -132,7 +132,7 @@ fn istartswith_iendswith_use_ilike() {
     );
 }
 
-// ---------- #1257: LIKE metacharacter escaping (tri-dialect) ----------
+// ---------- LIKE metacharacter escaping (tri-dialect) ----------
 
 #[test]
 fn escape_char_clause_and_helper_agree() {
@@ -216,8 +216,7 @@ fn icontains_escape_clause_survives_the_ilike_fallback() {
 #[test]
 fn iexact_escapes_wildcards_as_literal_equality() {
     // iexact is case-insensitive EQUALITY — a `%` in the value must not
-    // act as a wildcard (pre-#1257 fix, `email__iexact` with `%`
-    // matched every row).
+    // act as a wildcard and match every row.
     let qs = Post::objects().filter("title__iexact", "50%");
     let stmt = Postgres.compile_select(&qs.compile().unwrap()).unwrap();
     assert!(

@@ -1,7 +1,7 @@
 //! A panicking job does not kill its worker and counts as a run;
 //! a long job is not run twice by a reclaim, and a worker that lost its
 //! lease does not finish the row for the worker that holds it now.
-//! A queue restarts after `shutdown`. #1229: a job runs with
+//! A queue restarts after `shutdown`. A job runs with
 //! its enqueuer's audit source and timezone.
 
 #![cfg(all(

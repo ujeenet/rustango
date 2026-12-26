@@ -1,5 +1,5 @@
-//! DB functions batch 2 — Log / LogWithBase / Exp / Pi / Random /
-//! MakeInterval / Age / TruncWithTz.
+//! DB log, random and time functions: Log / LogWithBase / Exp / Pi /
+//! Random / MakeInterval / Age / TruncWithTz.
 //!
 //! Per-dialect emission snapshots, plus negative tests pinning the
 //! `OpNotSupportedInDialect` error path where a backend genuinely

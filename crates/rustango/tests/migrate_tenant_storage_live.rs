@@ -1,6 +1,6 @@
 #![cfg(feature = "postgres")]
-//! Integration test for the `migrate-tenant-storage` verb (item #58
-//! in the future-feature backlog). Most tests use `--dry-run`; the
+//! Integration test for the `migrate-tenant-storage` verb.
+//! Most tests use `--dry-run`; the
 //! restore test needs `pg_dump` / `psql` on PATH.
 
 #![cfg(all(feature = "tenancy", feature = "postgres"))]

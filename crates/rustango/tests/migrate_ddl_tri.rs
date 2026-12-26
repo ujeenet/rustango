@@ -312,9 +312,8 @@ async fn composite_fk_can_be_added_and_dropped(pool: &Pool) {
 /// `RenameTable` emitted `ALTER TABLE "old" RENAME TO "new"` with the
 /// double quotes written into the format string — no `quote_ident`, no
 /// dialect guard. On MySQL `"` delimits a string, so this is
-/// `ERROR 1064`, exactly the failure #1461 fixed two arms further down
-/// the same `match`. Every neighbouring `AlterColumn*` arm calls
-/// `guard_alter_column_dialect`; these two never did, and unlike those
+/// `ERROR 1064`. Every neighbouring `AlterColumn*` arm calls
+/// `guard_alter_column_dialect`; the renames never did, and unlike those
 /// arms they do not need a guard — both renames are portable, they just
 /// needed the dialect's quoting.
 ///

@@ -3,8 +3,7 @@
 //! The guide told readers to open a pool with `PgPool`, then call
 //! `.save(&pool)` and `.fetch_on(&pool)`. On SQLite none of that exists,
 //! and the multi-backend `.fetch(&pool)` it mentioned needs the
-//! `FetcherPool` trait in scope — which the guide never said (#1272,
-//! #1293).
+//! `FetcherPool` trait in scope, which the guide never said.
 //!
 //! This mirrors the snippet exactly. It never runs a query; compiling on
 //! each backend is the whole assertion, which is why it takes no

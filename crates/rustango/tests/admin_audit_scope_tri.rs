@@ -17,7 +17,7 @@ use rustango::sql::Pool;
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
 
-/// Its `{table}.view` is `audit.view`, the feed's pre-#1979 codename.
+/// Its `{table}.view` is `audit.view`, which was once the feed's codename.
 #[derive(Model, Debug)]
 #[rustango(table = "audit")]
 #[allow(dead_code)]

@@ -1,11 +1,11 @@
-//! Issues #372 + #373 — Form `clean_<field>` (per-field) and
+//! Form `clean_<field>` (per-field) and
 //! `clean()` (cross-field) validation hooks.
 //!
-//! Issue #372: `#[form(clean = "fn")]` on a field declares a
+//! `#[form(clean = "fn")]` on a field declares a
 //! per-field cleaning function called after the typed parse +
 //! length/range checks.
 //!
-//! Issue #373: `#[form(validate = "fn")]` on the container declares
+//! `#[form(validate = "fn")]` on the container declares
 //! a cross-field validation function called after every field
 //! parses successfully.
 

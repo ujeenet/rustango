@@ -7,15 +7,9 @@
 //! Live integration tests for `MediaManager` against Postgres + an
 //! S3-compatible bucket.
 //!
-//! These had never executed: the `RUSTANGO_S3_TEST_*` vars were set
-//! nowhere in CI, so all six were counted green on every build without
-//! touching a database or a bucket. Pointed at a real Postgres
-//! and MinIO for the first time, all six failed — on #1450, the bug they
-//! were written to catch and had never had the chance to: `SqlValue::Null`
-//! bound as text, so a NULL `uploaded_by_id` would not go into a `bigint`
-//! column on Postgres.
-//!
-//! Both are fixed, and the `s3_live` job runs this file now.
+//! The `s3_live` job runs this file. It matters that it really runs:
+//! among other things it catches `SqlValue::Null` bound as text, so a
+//! NULL `uploaded_by_id` would not go into a `bigint` column on Postgres.
 //!
 //! Both env-var contracts must be set or the tests skip silently:
 //!

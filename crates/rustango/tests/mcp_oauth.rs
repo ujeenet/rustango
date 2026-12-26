@@ -1,8 +1,8 @@
-//! MCP follow-up #1088 — OAuth 2.1 discovery interop.
+//! MCP OAuth 2.1 discovery interop.
 //!
 //! The `.well-known/*` metadata endpoints require no `TenantContext`, so we
 //! drive them over HTTP via `oneshot`. (The `client_credentials` token
-//! endpoint shares the Slice-2 mint path, covered by `mcp_slice2`.)
+//! endpoint shares the agent-token mint path, covered by `mcp_slice2`.)
 #![cfg(all(feature = "sqlite", feature = "mcp"))]
 #![allow(irrefutable_let_patterns)]
 

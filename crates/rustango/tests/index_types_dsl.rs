@@ -35,7 +35,7 @@ fn index_method_as_str_round_trips() {
 
 #[test]
 fn index_method_from_token_falls_back_to_btree() {
-    // Older snapshot (pre-#34) carries no method field → "" default.
+    // An older snapshot carries no method field → "" default.
     // Stray / unknown tokens also fall back to btree so we never
     // emit invalid SQL.
     assert_eq!(IndexMethod::from_token(""), IndexMethod::BTree);
@@ -83,7 +83,7 @@ fn mysql_honours_hash_drops_others() {
     assert_eq!(d.index_method_clause("btree"), "");
     assert_eq!(d.index_method_clause("hash"), " USING HASH");
     // Every other method silently degrades to MySQL's default btree
-    // (no clause emitted). Issue #34 docs cover the rationale.
+    // (no clause emitted). See the index method docs for the rationale.
     assert_eq!(d.index_method_clause("gin"), "");
     assert_eq!(d.index_method_clause("gist"), "");
     assert_eq!(d.index_method_clause("brin"), "");

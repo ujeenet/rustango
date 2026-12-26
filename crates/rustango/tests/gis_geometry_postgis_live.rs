@@ -1,6 +1,6 @@
 #![cfg(feature = "postgres")]
-//! Live Postgres + PostGIS test for the `Point` geometry column — issue
-//! #443 (gis.geos geometry types). Requires a PostGIS-enabled Postgres
+//! Live Postgres + PostGIS test for the `Point` geometry column.
+//! Requires a PostGIS-enabled Postgres
 //! (the `postgis_live` CI job runs `postgis/postgis:16-3.4`); skips when
 //! `DATABASE_URL` is unset or the `postgis` extension isn't installed
 //! (e.g. the plain `postgres_test` pgvector image), so it never breaks a
@@ -89,7 +89,7 @@ async fn point_column_round_trips_through_postgis() {
     );
 
     // And a spatial function works against the stored geometry, proving
-    // it's a usable PostGIS value (the broader ST_* query DSL is #58).
+    // it's a usable PostGIS value.
     let dist_km: f64 = sqlx::query_scalar(
         "SELECT ST_Distance(location::geography, \
          ST_SetSRID(ST_MakePoint(-79.3871, 43.6426), 4326)::geography) / 1000.0 \

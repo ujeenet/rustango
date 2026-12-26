@@ -1,6 +1,6 @@
 #![allow(irrefutable_let_patterns)] // Pool enum is single-variant in sqlite-only builds; pattern is refutable on multi-backend builds.
 //! Live integration tests for the tri-dialect `permissions::*_pool`
-//! family on SQLite — proves slice 25's new `_pool` companions
+//! family on SQLite, proves the `_pool` functions
 //! (`has_perm`, `has_any_perm`, `has_all_perms`,
 //! `grant_role_perm`, `revoke_role_perm`,
 //! `set_user_perm`, `clear_user_perm`,
@@ -466,7 +466,7 @@ async fn typed_facade_has_perm_for_model_pool_routes_through_codename() {
 async fn typed_facade_set_and_clear_user_perm_for_model_pool() {
     // Coverage for `set_user_perm_for_model` +
     // `clear_user_perm_for_model` — the typed counterparts of
-    // `set_user_perm` / `clear_user_perm` slice 25 helpers.
+    // `set_user_perm` / `clear_user_perm` helpers.
     let pool = sqlite_pool().await;
     let uid = make_user(&pool, "ivy_set_clear_typed").await;
 
@@ -517,7 +517,7 @@ async fn typed_facade_set_and_clear_user_perm_for_model_pool() {
 
 #[tokio::test]
 async fn auto_create_permissions_pool_seeds_codenames_on_sqlite() {
-    // Coverage for `auto_create_permissions`, slice 25. Walks the
+    // Coverage for `auto_create_permissions`. Walks the
     // global inventory and inserts a row into `rustango_permissions`
     // for every `(table, action)` pair from every `#[derive(Model)]`
     // that opts into permissions. Idempotent — re-running is a no-op.

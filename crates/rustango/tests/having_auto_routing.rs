@@ -206,7 +206,7 @@ fn sqlite_emits_having_with_double_quotes() {
 // ---------- Richer ops on alias-routed filter ----------
 
 /// `Op::In` against an annotation alias emits `HAVING <agg> = ANY($1)` on PG.
-/// Pre-#87 this rejected at `compile()` with `HavingOpNotSupported`.
+///
 #[test]
 fn op_in_against_alias_emits_having_in() {
     use rustango::core::SqlValue;

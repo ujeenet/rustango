@@ -229,7 +229,7 @@ async fn patch_checks_the_row_it_overwrites(pool: &Pool) {
     assert_eq!(stored(pool, id).await, (1, 8, 10));
 }
 
-// A file database: in-memory SQLite blocks the stale read #2010 needs.
+// A file database: in-memory SQLite blocks the stale read this test needs.
 tri_dialect_test! {
     setup: setup,
     sqlite: file,

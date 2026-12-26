@@ -608,7 +608,7 @@ fn poison_users_username(sys: &std::path::Path) {
     std::fs::write(&path, serde_json::to_string_pretty(&json).unwrap()).unwrap();
 }
 
-/// #2014 on the tenant runner: a chain that can't be generated fails it.
+/// On the tenant runner: a chain that can't be generated fails it.
 #[tokio::test]
 async fn migrate_tenants_fails_when_the_system_chain_cannot_be_generated() {
     use rustango::sql::Pool;

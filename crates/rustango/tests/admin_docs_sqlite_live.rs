@@ -1,5 +1,5 @@
-//! End-to-end live test for the in-admin model reference (`/__docs`,
-//! issue #1011). Builds an admin (no session auth →
+//! End-to-end live test for the in-admin model reference (`/__docs`).
+//! Builds an admin (no session auth →
 //! open routes), hits `/__docs`, and asserts the registered models +
 //! their fields / types / key-flags / relations render.
 

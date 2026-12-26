@@ -1,4 +1,4 @@
-//! MCP follow-up #1091 — logging/setLevel + completion/complete.
+//! MCP utilities: logging/setLevel + completion/complete.
 #![cfg(all(feature = "sqlite", feature = "mcp", feature = "testkit"))]
 #![allow(irrefutable_let_patterns)]
 

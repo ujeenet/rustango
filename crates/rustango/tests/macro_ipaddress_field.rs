@@ -1,10 +1,10 @@
-//! Issue #337 — an IP-address field via
+//! An IP-address field via
 //! `#[rustango(validators = "ip_address")]`. The validator accepts
 //! either IPv4 or IPv6 strings; `genericipaddress` is an accepted
 //! alias for the same validator.
 //!
 //! IPv4-only / IPv6-only protocols are covered by the existing
-//! `validate_ipv4` / `validate_ipv6` validators that shipped with #447.
+//! `validate_ipv4` / `validate_ipv6` validators.
 
 use rustango::core::{validate_value, FieldSchema, Model, QueryError, SqlValue};
 use rustango_macros::Model;

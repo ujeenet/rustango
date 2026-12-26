@@ -19,7 +19,7 @@
 //!
 //! A behavioural test can only check the tables that exist today. The
 //! failure this guards against is a *new* hand-written table added
-//! next year by someone who has not read #1464 — and the natural
+//! next year by someone who has not read about it, and the natural
 //! spelling for them to reach for is the one that is wrong. That
 //! defect is visible in the source and invisible to any test of
 //! current behaviour.

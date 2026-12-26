@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite tests for the macro-emitted soft-delete instance
-//! methods on the `_pool` family — closes #821's `restore` /
+//! methods on the `_pool` family, the `restore` /
 //! `forceDelete` parity items.
 //!
 //! * `Self::soft_delete(pool)` — set `deleted_at` to NOW().

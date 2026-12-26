@@ -57,7 +57,7 @@ pub struct Pair {
     pub second_id: i64,
 }
 
-/// A typed PK beside a unique field (correctness-002).
+/// A typed PK beside a unique field.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "wrerr_coded", admin(list_display = "slug"))]
 #[allow(dead_code)]

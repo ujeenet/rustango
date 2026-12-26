@@ -140,8 +140,7 @@ async fn delete_pool_removes_row() {
 #[tokio::test]
 async fn pool_connect_sqlite_in_memory() {
     // Confirms the public `Pool::connect("sqlite::memory:")` path
-    // returns a usable Pool::Sqlite. Phase 3 made this stop returning
-    // FeatureNotEnabled.
+    // returns a usable Pool::Sqlite rather than FeatureNotEnabled.
     let pool = Pool::connect("sqlite::memory:")
         .await
         .expect("Pool::connect sqlite::memory: should succeed in Phase 3");

@@ -1,7 +1,7 @@
 //! Tri-dialect emission tests for the relation eager-aggregate family
 //! `QuerySet::annotate_count` / `annotate_sum` / `annotate_avg` /
 //! `annotate_max` / `annotate_min` / `annotate_exists`
-//! slice 4/5 (`withCount`/`withSum`/`withExists`/… by relation name).
+//! (`withCount`/`withSum`/`withExists`/… by relation name).
 //!
 //! Each method resolves the named reverse-FK relation via
 //! `Model::reverse_relations()` and projects a **correlated** aggregate

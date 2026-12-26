@@ -1,13 +1,11 @@
 //! There is one hardened `?next=` rule, and everything else delegates
 //! to it.
 //!
-//! #1526 was fixed in `urls::url_has_allowed_host_and_scheme`, which
+//! Fixing only `urls::url_has_allowed_host_and_scheme` closes nothing: it
 //! has no callers. The two functions that actually decide what reaches
 //! a `Location` header — `tenancy::admin::sanitize_next_with_routes`
 //! and `tenancy::operator_console::sanitize_next` — were hand-rolled
-//! copies missing the `/\` case, so the open redirect stayed live
-//! through a release that claimed to close it. Found by the review of
-//!
+//! copies that can miss the `/\` case and leave the open redirect live.
 //! Each of those now delegates to `auth_decorators::safe_next`, and
 //! each has its own unit tests against the real function. This file
 //! guards the *structure*: a new hand-rolled copy is the failure mode
@@ -105,10 +103,9 @@ fn no_module_hand_rolls_the_redirect_check() {
 /// The canonical rule must actually reject what every other sanitizer
 /// now delegates to it for.
 ///
-/// This used to grep the source for the literal `starts_with("/\\")`,
-/// which survives *inverting the branch it guards* — the guard passed
-/// 2/2 against a build where the rule was reversed (#1604 review,
-/// tests-004). Calling the function is the only version of this check
+/// Grepping the source for the literal `starts_with("/\\")` is not
+/// enough: it survives *inverting the branch it guards*. Calling the
+/// function is the only version of this check
 /// that means anything.
 #[test]
 #[cfg(feature = "_axum")]

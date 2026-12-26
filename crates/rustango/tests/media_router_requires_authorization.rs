@@ -1432,8 +1432,8 @@ async fn each_create_grant_still_creates_its_own_kind() {
 // `authorize` returned `bool`, so every refusal was a 403 — including
 // one for a request carrying no identity at all. A token client treats
 // 401 as its cue to refresh; answering 403 means the refresh never
-// fires and the member is silently logged out. #1193 settled this for
-// ViewSets.
+// fires and the member is silently logged out. ViewSets follow the same
+// rule.
 
 /// 401 for anonymous, 403 for a principal without the permission —
 /// keyed off a header so the test can be either.

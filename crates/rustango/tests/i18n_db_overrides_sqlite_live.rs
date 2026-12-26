@@ -1,5 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite test for the i18n DB-override layer — issue #532 Slice 1.
+//! Live SQLite test for the i18n DB-override layer.
 //!
 //! Covers the full storage substrate: `ensure_table` is idempotent,
 //! `upsert` inserts then updates a `(locale, key)`, seeding from a

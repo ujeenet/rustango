@@ -30,11 +30,11 @@ use std::path::{Path, PathBuf};
 /// Variables a live suite reads to decide whether it can run.
 ///
 /// `MYSQL_URL` is here as a tripwire, not as a variable anyone should
-/// set. One suite read it instead of `MYSQL_TEST_URL` and so had never
-/// run anywhere (#1415, fixed). Nothing reads it now, so it contributes
+/// set. A suite that reads it instead of `MYSQL_TEST_URL` never
+/// runs anywhere. Nothing reads it now, so it contributes
 /// no count and needs no row — but if a suite starts reading it again,
 /// it appears in the measured set with no row to match and this fails
-/// naming it, which is how the original would have been caught.
+/// naming it.
 const GATING_VARS: &[&str] = &[
     "DATABASE_URL",
     "MYSQL_TEST_URL",
@@ -94,7 +94,7 @@ fn measured(root: &Path) -> BTreeMap<String, usize> {
         // `continue` here took the `MYSQL_URL` tripwire out of service
         // for every tri file — that entry exists so a suite reading the
         // wrong variable name lands in the measured set with no row to
-        // match and fails loudly, which is how #1415 was found. Skipping
+        // match and fails loudly. Skipping
         // the loop would let a converted suite reintroduce it unseen.
         let is_tri = name.ends_with("_tri.rs");
         let mut gated = is_tri;
@@ -140,8 +140,8 @@ fn measured(root: &Path) -> BTreeMap<String, usize> {
                 // `MYSQL_URL` is counted under its own name rather than
                 // folded into `MYSQL_TEST_URL`. Folding would hide the
                 // fact that setting the documented variable does not run
-                // that suite — which is the whole of #1415. The table
-                // lists it too, so the bug is visible until it is fixed.
+                // that suite. The table
+                // lists it too, so the mistake is visible.
                 *counts.entry((*var).to_owned()).or_default() += 1;
             }
         }
@@ -241,8 +241,7 @@ fn the_live_suite_table_matches_the_test_tree() {
 
 /// `testkit/matrix.rs`'s header states two counts that motivate the
 /// whole harness. They are checked here for the same reason the table
-/// above is: the first draft said 30 stems and 167 unpaired files
-/// against a tree holding 12 and 176, and nothing noticed.
+/// above is: nothing else would notice them going stale.
 ///
 /// A number written once in a doc comment and never recomputed is the
 /// defect this file exists to catch. It applies to the module that
@@ -318,7 +317,7 @@ fn the_matrix_header_counts_match_the_test_tree() {
     // not report it stale, and anchored on the preceding word so a
     // gained leading digit cannot satisfy it — `contains("188 …")` is
     // true of a header saying 1188, which is the exact shape the
-    // `claims` array above anchors against (#1606 review, tests).
+    // `claims` array above anchors against.
     let forms = std::fs::read_to_string(dir.join("testkit_matrix_forms_tri.rs"))
         .expect("read testkit_matrix_forms_tri.rs");
     let squashed: String = forms

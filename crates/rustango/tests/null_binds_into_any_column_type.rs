@@ -76,9 +76,9 @@ async fn sqlite_accepts_a_null_in_a_bigint_column() {
     assert_eq!(n, 1, "the row must hold real NULLs, not coerced values");
 }
 
-/// The arm that reproduces #1450. Skipped when `DATABASE_URL` is unset;
-/// **fails loudly** when it is set but unreachable, rather than passing
-/// silently — the failure mode of #1434 and #1440.
+/// The arm that reproduces a NULL bound as text. Skipped when
+/// `DATABASE_URL` is unset; **fails loudly** when it is set but
+/// unreachable, rather than passing silently.
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_accepts_a_null_in_a_bigint_column() {

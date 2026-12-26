@@ -65,8 +65,8 @@ use std::path::{Path, PathBuf};
 /// **This list may only shrink.** Entries are the documentation debt: 157
 /// Rust examples that nothing compiles or runs. Ordered worst-first.
 const UNBACKED: &[(&str, usize)] = &[
-    // `security.md` came off in #1443 — `admin_csrf_sqlite_live.rs`
-    // backs its CSRF section, which is the claim that was wrong.
+    // `security.md` is off the list: `admin_csrf_sqlite_live.rs`
+    // backs its CSRF section.
     // `orm.md` is compiled fence by fence (`docs_compile_orm.rs`), and
     // `serializers.md` came off with its `#[serde(...)]` section.
     // `getting-started.md` came off with Step 14: `getting_started_blog/tests/auth_flow.rs`.
@@ -76,7 +76,7 @@ const UNBACKED: &[(&str, usize)] = &[
     ("operator-console.md", 1),
     // `why-rustango.md` came off with its Laravel comparison: `why_rustango_doc.rs`
     // compiles the page's Rust examples.
-    // `scaffolding.md` came off this list in #1421, which holds its
+    // `scaffolding.md` is off this list: a test holds its
     // `--features` table to what `cargo rustango new --help` prints.
     ("addon-crates.md", 0),
     ("benchmarks.md", 0),
@@ -90,7 +90,7 @@ const UNBACKED: &[(&str, usize)] = &[
     ("migrations-v2-adopt.md", 0),
     ("migrations-v2-rollback.md", 0),
     ("migrations-v2-switch.md", 0),
-    // Added when #1391 published the page. Pure prose, links and a table —
+    // Pure prose, links and a table,
     // a zero row rather than a carve-out for fence-less pages, so that a
     // Rust example added here later is still caught by the budget.
     ("release-notes.md", 0),

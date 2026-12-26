@@ -146,7 +146,7 @@ async fn decr_goes_negative_through_the_same_script() {
     assert_eq!(redis.decr("bal", 8, None).await.unwrap(), -3);
 }
 
-/// `set_forever` must not take the backend default TTL (flag state, #1956).
+/// `set_forever` must not take the backend default TTL (flag state).
 #[tokio::test]
 async fn set_forever_ignores_the_default_ttl() {
     let _g = live_lock().lock().await;

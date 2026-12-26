@@ -7,11 +7,6 @@
 //! — `MYSQL_TEST_URL=mysql://user:pass@localhost:3306/rustango_test
 //! cargo test --features mysql,...` enables them.
 //!
-//! It read `MYSQL_URL` until #1415. Nothing sets that, so the two
-//! tests below that need a server had never run anywhere — while the
-//! file still reported `4 passed`, because the other two need no
-//! database and pass on their own.
-//!
 //! The tests run against ONE shared database (not per-test) for
 //! simplicity; they only do `SELECT 1`-style queries that don't
 //! mutate schema, so re-running is safe.

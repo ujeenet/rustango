@@ -1,4 +1,4 @@
-//! Live regression for v0.34 slice 3 — `TenantPools<sqlx::Sqlite>`
+//! Live regression: `TenantPools<sqlx::Sqlite>`
 //! works end-to-end. Proves the generalized struct can hold a SQLite
 //! registry, build per-tenant SQLite pools, and acquire connections —
 //! all without any Postgres dependency at the type level.

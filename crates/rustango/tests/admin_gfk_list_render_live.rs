@@ -144,7 +144,7 @@ async fn list_view_renders_gfk_pair_as_single_clickable_cell() {
     let article_pk = *article.id.get().unwrap();
 
     // Comment 1 → Post, Comment 2 → Article. Uses the typed setter
-    // from #240 to populate (content_type_id, object_pk).
+    // to populate (content_type_id, object_pk).
     let mut c1 = Comment {
         id: Auto::Unset,
         content_type_id: 0,

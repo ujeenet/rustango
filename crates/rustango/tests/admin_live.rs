@@ -53,7 +53,7 @@ pub struct AdminWidget {
     label: String,
 }
 
-/// Slice 10.2/10.3/10.4 fixture: model with `admin(...)` attribute set
+/// Fixture: model with `admin(...)` attribute set
 /// so we can assert `list_display`, `search_fields`, `ordering`, and
 /// `list_filter` flow into the rendered list view + executed SQL.
 #[derive(Model, Debug, Clone)]
@@ -1910,7 +1910,7 @@ async fn no_admin_attr_falls_back_to_all_scalar_fields() {
 
 #[tokio::test]
 async fn sidebar_renders_on_admin_pages() {
-    // Slice 10.1 regression: every admin page now embeds the sidebar
+    // Regression: every admin page embeds the sidebar
     // partial. Assert the sidebar's `<aside class="sidebar">` shell
     // appears on the index, list, and detail routes, and that the
     // active table gets `class="active"` highlighted.
@@ -2068,7 +2068,7 @@ async fn actions_attr_renders_action_picker_and_checkboxes() {
 
 #[tokio::test]
 async fn delete_selected_action_removes_named_rows() {
-    // Slice 10.6 round-trip: POST `/<table>/__action` with
+    // Round-trip: POST `/<table>/__action` with
     // action=delete_selected and the picked PKs. Targeted rows go
     // away in a single SQL round-trip (DELETE WHERE pk IN (...)).
     let _g = live_lock().lock().await;
@@ -2147,7 +2147,7 @@ async fn unknown_action_returns_400() {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
-/// Slice 10.7 fixtures: a parent with `display = "name"` and a child
+/// Fixtures: a parent with `display = "name"` and a child
 /// whose `list_filter` includes the FK column. The facet card for that
 /// FK should render the parent's `name` value, not the raw PK.
 #[derive(Model, Debug, Clone)]
@@ -2229,7 +2229,7 @@ async fn list_filter_renders_fk_target_display_name() {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
-/// Slice 10.5 fixture — model with `fieldsets` + `readonly_fields`.
+/// Fixture: model with `fieldsets` + `readonly_fields`.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "fs_doc", display = "title")]
 #[rustango(admin(
@@ -2386,7 +2386,7 @@ async fn readonly_fields_are_skipped_on_update_submit() {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
-/// Slice 11.0 fixture: model with a custom bulk action allowlisted.
+/// Fixture: model with a custom bulk action allowlisted.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "ua_post", display = "title")]
 #[rustango(admin(actions = "publish_selected, delete_selected"))]

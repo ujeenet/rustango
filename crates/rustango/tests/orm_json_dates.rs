@@ -6,8 +6,8 @@
 //! - `data__meta__kind` nested key traversal
 //! - `data__items__0__name` key + array-index traversal
 //! - JSON array length lookup (`tags__len__gte` shape)
-//! - negative array indexing — PG (native) + SQLite (`$[#-1]` anchor,
-//!   #1027); MySQL's `$[N]` path syntax genuinely can't express it
+//! - negative array indexing, PG (native) + SQLite (`$[#-1]` anchor);
+//!   MySQL's `$[N]` path syntax genuinely can't express it
 //!   (documented rejection)
 //! - `created__year__gte` / `__month` / `__quarter`
 //!   date-transform chains
@@ -159,7 +159,7 @@ mod scenarios {
     }
 
     /// Negative array index (`data__tags__-1`). PG (native `-> -1`) and
-    /// SQLite (the `$[#-1]` from-the-end anchor, #1027) both
+    /// SQLite (the `$[#-1]` from-the-end anchor) both
     /// resolve it; MySQL's `$[N]` path grammar has no negative form, so
     /// it stays a documented rejection.
     pub async fn check_negative_index_dialect_matrix(pool: &Pool) {
@@ -224,8 +224,7 @@ mod scenarios {
 
     /// `filter(created__quarter=N)` across all three dialects. PG/MySQL
     /// have native QUARTER extraction; SQLite synthesizes it from the
-    /// month (`((month + 2) / 3)`). Issue #1037 — was a
-    /// SQLite gap-pin, now uniform.
+    /// month (`((month + 2) / 3)`). Uniform on all three.
     pub async fn check_quarter_dialect_matrix(pool: &Pool) {
         // March (rows 1+2) is Q1 on every backend.
         let q1 = Doc::objects()

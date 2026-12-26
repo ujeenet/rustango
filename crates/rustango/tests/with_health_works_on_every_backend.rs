@@ -34,8 +34,7 @@
 //! What is left here is the *structural* invariant that makes that
 //! true: every serving path goes through that one assembly. A fourth
 //! path with its own hand-rolled router would pass the property test
-//! and 404 in production — that is precisely how #1457 survived its
-//! first fix — so it is checked, and checked as what it is.
+//! and 404 in production, so it is checked, and checked as what it is.
 
 #![cfg(all(feature = "admin", feature = "sqlite"))]
 
@@ -83,7 +82,7 @@ fn runserver_body() -> String {
 ///
 /// A serving path is one that binds a listener. If some path binds
 /// without having called `assemble_app`, it is building its own router
-/// — and the next step it forgets will be silent, exactly as #1457 was.
+/// and the next step it forgets will be silent.
 #[test]
 fn every_serving_path_goes_through_one_assembly() {
     let body = runserver_body();
@@ -130,7 +129,7 @@ fn the_health_merge_is_not_duplicated_across_arms() {
 // These prove `health_router` works when built from a `Pool` enum rather
 // than a driver-typed pool — a necessary condition for the fix, and the
 // reason it is a one-line merge rather than new plumbing. They cannot
-// fail on #1457 itself: they never go near `runserver`. Labelled so
+// fail on the missing mount itself: they never go near `runserver`. Labelled so
 // nobody reads a green here as "the mount works".
 // ---------------------------------------------------------------------
 

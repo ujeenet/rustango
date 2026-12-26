@@ -1,4 +1,4 @@
-//! Issue #415 — `setting_changed` signal fires from
+//! The `setting_changed` signal fires from
 //! [`rustango::testkit::settings::with_overridden`] on scope enter +
 //! exit.
 

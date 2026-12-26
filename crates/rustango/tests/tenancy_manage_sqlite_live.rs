@@ -72,7 +72,7 @@ async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_sqlite() {
     );
 
     // Verify the bootstrap migration emitted SQLite-flavored DDL
-    // (slice 30 regression): `INTEGER PRIMARY KEY AUTOINCREMENT` for
+    // (regression guard): `INTEGER PRIMARY KEY AUTOINCREMENT` for
     // `Auto<i64>` PKs, `TEXT` for strings — not the PG `BIGSERIAL` /
     // `TIMESTAMPTZ` types which SQLite accepts as columns but then
     // rejects NULL inserts into.

@@ -174,8 +174,8 @@ async fn mysql_really_does_reject_the_postgres_form() {
 /// the server, because the failure it replaces was a MySQL-only
 /// auto-commit behaviour that no other dialect can reproduce.
 ///
-/// Before #1598 this migration left the table dropped, the ledger
-/// empty, and the re-run failing 1051.
+/// A wrong order leaves the table dropped, the ledger empty, and the
+/// re-run failing 1051.
 #[tokio::test]
 async fn dropping_a_model_with_dependents_applies_in_one_go() {
     let Ok(url) = std::env::var("MYSQL_TEST_URL") else {

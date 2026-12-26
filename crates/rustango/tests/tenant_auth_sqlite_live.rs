@@ -1,11 +1,10 @@
 #![allow(irrefutable_let_patterns)] // Pool enum is single-variant in sqlite-only builds; pattern is refutable on multi-backend builds.
 //! Live integration tests for the tri-dialect tenant-auth `_pool`
-//! helpers on SQLite — slice 25 / 27.
+//! helpers on SQLite.
 //!
 //! Specifically:
 //!   * `tenancy::auth::authenticate_user` — verifies a tenant
-//!     user's password via the unified `crate::sql::Pool` enum (was
-//!     PG-only `&mut PgConnection` before slice 25).
+//!     user's password via the unified `crate::sql::Pool` enum.
 //!   * `tenancy::auth_backends::ensure_api_keys_table` — bootstraps
 //!     the `rustango_api_keys` table per-dialect.
 

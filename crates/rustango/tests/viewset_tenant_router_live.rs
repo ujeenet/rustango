@@ -1,5 +1,5 @@
 #![cfg(all(feature = "tenancy", feature = "postgres"))]
-//! Live integration test for `ViewSet::tenant_router(prefix)` (#80, v0.30).
+//! Live integration test for `ViewSet::tenant_router(prefix)`.
 //!
 //! Boots a single tenant in database storage mode (pointing at the same
 //! DB the test connects to — degenerate but sufficient to exercise the
@@ -8,7 +8,7 @@
 //! `Server::Builder` mounts in production, and round-trips every CRUD
 //! verb via `tower::ServiceExt::oneshot`.
 //!
-//! The test asserts the v0.30 unification — every builder knob that
+//! The test asserts that every builder knob that
 //! works for the static `router(prefix, pool)` path also works for
 //! `tenant_router(prefix)` — by configuring `filter_fields`,
 //! `search_fields`, `ordering`, and `page_size` and exercising each.
@@ -227,7 +227,7 @@ async fn throttled_with_dead_tenant() -> Option<(String, axum::Router)> {
     Some((dead, app))
 }
 
-/// Review of #2162 — the 429 comes before the tenant pool is touched.
+/// The 429 comes before the tenant pool is touched.
 #[tokio::test]
 async fn a_throttled_request_never_connects_to_the_tenant() {
     let _g = live_lock().lock().await;
@@ -241,7 +241,7 @@ async fn a_throttled_request_never_connects_to_the_tenant() {
     assert_eq!(second.unwrap().status(), StatusCode::TOO_MANY_REQUESTS);
 }
 
-/// Review of #2162 — unknown tenants share one throttled bucket per client.
+/// Unknown tenants share one throttled bucket per client.
 #[tokio::test]
 async fn unknown_tenants_are_throttled() {
     let _g = live_lock().lock().await;

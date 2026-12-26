@@ -67,7 +67,7 @@ fn compile_sqlite(qs: QuerySet<Post>) -> String {
     Sqlite.compile_select(&q).unwrap().sql
 }
 
-// ---------- Single-hop bit-identity with pre-T2.2 ----------
+// ---------- Single-hop bit-identity with the single-join form ----------
 
 #[test]
 fn single_hop_emits_one_left_join_unchanged_from_v041() {
@@ -270,8 +270,8 @@ fn repeated_select_related_joins_once() {
 
 // ---------- Decoder-side recursive stitching ----------
 //
-// T2.2 shipped the multi-hop JOIN *emission* (pinned above);
-// #451 is the decoder-side gap: a fetched `Post` must come back with
+// Multi-hop JOIN *emission* is pinned above; this is the decoder side:
+// a fetched `Post` must come back with
 // `post.author -> profile -> country` all populated as nested loaded
 // objects, not just the columns sitting in the row. Live on SQLite
 // (the cheapest dialect) so the recursive `__rustango_load_related*`
@@ -315,11 +315,11 @@ mod sqlite_live {
         assert_eq!(posts.len(), 1);
         let post = &posts[0];
 
-        // hop 1 — author (worked pre-#451).
+        // hop 1: author.
         let author = post.author.value().expect("hop 1: author stitched");
         assert_eq!(author.name, "Ada");
-        // hop 2 — THE #451 GAP: profile was never stitched onto author
-        // before the recursive `__rustango_load_related`.
+        // hop 2: profile must be stitched onto author by the
+        // recursive `__rustango_load_related`.
         let profile = author.profile.value().expect("hop 2: profile stitched");
         assert_eq!(profile.bio, "hello-bio");
         // hop 3 — country stitched onto profile.

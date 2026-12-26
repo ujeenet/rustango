@@ -1,4 +1,4 @@
-//! Issue #432 — test-data `Factory` + `Sequence`.
+//! Test-data `Factory` + `Sequence`.
 //!
 //! Verifies the `testkit::factory::Sequence` counter is deterministic
 //! across `build()` calls and that `Factory::build_batch` can drive

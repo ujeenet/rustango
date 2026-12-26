@@ -244,7 +244,7 @@ async fn partial_state_creates_only_missing_tables_on_mysql() {
     println!("MySQL partial-state reconcile OK");
 }
 
-/// #1988 on MySQL — a second dir regenerates a baseline the ledger
+/// On MySQL, a second dir regenerates a baseline the ledger
 /// already names; `migrate` must restore a dropped table and column.
 #[tokio::test]
 async fn migrate_from_a_dir_without_system_restores_the_schema_on_mysql() {
@@ -300,7 +300,7 @@ async fn migrate_from_a_dir_without_system_restores_the_schema_on_mysql() {
     assert_eq!(present, (1, 1), "the dropped table or column was skipped");
 }
 
-/// #1988 on MySQL — the registry run fills a fresh dir first; every later
+/// On MySQL, the registry run fills a fresh dir first; every later
 /// tenant must still converge, so a table and column dropped in the 2nd
 /// come back.
 #[tokio::test]

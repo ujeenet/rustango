@@ -1,6 +1,6 @@
 #![cfg(feature = "postgres")]
-//! Live Postgres + pgvector test for the vector column + k-NN search —
-//! issue #824. Requires a pgvector-enabled Postgres (the CI / local
+//! Live Postgres + pgvector test for the vector column + k-NN search.
+//! Requires a pgvector-enabled Postgres (the CI / local
 //! `docker-compose` Postgres is `pgvector/pgvector:pg16`); skips when
 //! `DATABASE_URL` is unset.
 //!

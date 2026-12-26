@@ -536,8 +536,8 @@ async fn scoped_pool_is_cached_per_tenant() {
     assert_eq!(first.size(), 2, "expected both connections established");
 
     // A cached pool IS the first one, so it reports the same size.
-    // Pre-#1235 this was a brand-new pool and reported 1 — the single
-    // connection `connect_with` opens eagerly.
+    // A brand-new pool would report 1, the single connection
+    // `connect_with` opens eagerly.
     let second = pools.scoped_pg(&acme).await.unwrap();
     assert_eq!(
         second.size(),

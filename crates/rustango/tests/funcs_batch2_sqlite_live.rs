@@ -1,5 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite regression for DB-functions batch 2.
+//! Live SQLite regression for the DB log, random and time functions.
 //!
 //! Runs each SQLite-compatible function against an in-memory database
 //! to prove the emitted SQL is actually executable, not just

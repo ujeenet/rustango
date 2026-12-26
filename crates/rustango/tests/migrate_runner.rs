@@ -1142,7 +1142,7 @@ async fn applied_set_returns_recorded_names() {
     delete_ledger_entry(&pool, &unique).await;
 }
 
-// ---------- v0.4 Slice 3: AlterField + Rename round-trip ----------
+// ---------- AlterField + Rename round-trip ----------
 
 #[tokio::test]
 async fn alter_column_type_applies_and_unapplies_round_trip() {

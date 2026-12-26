@@ -1,9 +1,9 @@
-//! MCP Slice 3 — tool registry + `tools/list` + `tools/call`.
+//! MCP tools: tool registry + `tools/list` + `tools/call`.
 //!
 //! Exercises the public `register_mcp_tool!` → `list_tools` / `call_tool`
 //! path directly (an `McpContext` is built from a sqlite pool + a synthetic
 //! `McpAgent`), so no HTTP `TenantContext` is needed — the full transport
-//! e2e is Slice 6. Acceptance:
+//! e2e is covered elsewhere. Acceptance:
 //!   * a registered tool is callable end-to-end                → `add`
 //!   * an unregistered tool name errors and never executes      → TOOL_NOT_FOUND
 //!   * a tool outside the agent's set is refused (fail-closed)  → TOOL_FORBIDDEN

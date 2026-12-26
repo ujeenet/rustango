@@ -1,4 +1,4 @@
-//! Issue #347 — data-migration callbacks: a migration step that runs
+//! Data-migration callbacks: a migration step that runs
 //! registered Rust code instead of SQL.
 //!
 //! Verifies:

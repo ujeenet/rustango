@@ -1,4 +1,4 @@
-//! Cookbook Chapter 9d — `ViewSet::tenant_router` for tenancy projects (#80, v0.30).
+//! Cookbook Chapter 9d, `ViewSet::tenant_router` for tenancy projects.
 //!
 //! `ViewSet::router(prefix, pool)` bakes a single `PgPool` at mount
 //! time — fine for single-tenant projects, broken for multi-tenant

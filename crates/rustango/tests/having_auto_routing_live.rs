@@ -91,7 +91,7 @@ fn get_i64(row: &std::collections::HashMap<String, SqlValue>, key: &str) -> i64 
     }
 }
 
-/// Issue #74 integration target: "authors with > 10 published posts".
+/// Integration target: "authors with > 10 published posts".
 /// WHERE filters published; HAVING filters by the COUNT alias.
 /// Expected: author 1 (12 published) and author 3 (15 published) — 2 rows.
 #[tokio::test]
@@ -159,7 +159,7 @@ async fn having_only_no_where_clause() {
     cleanup(&pool).await;
 }
 
-/// Issue #87: `Op::In` against an annotation alias.
+/// `Op::In` against an annotation alias.
 /// Authors whose post_count is in {0, 8, 15} → authors 2, 3, 4.
 #[tokio::test]
 async fn op_in_against_alias_routes_to_having_in() {
@@ -191,7 +191,7 @@ async fn op_in_against_alias_routes_to_having_in() {
     cleanup(&pool).await;
 }
 
-/// Issue #87: `Op::Between` against an annotation alias.
+/// `Op::Between` against an annotation alias.
 /// Authors whose total post count is between 6 and 12 inclusive → author 2 (10 posts).
 #[tokio::test]
 async fn op_between_against_alias_routes_to_having_between() {
@@ -225,7 +225,7 @@ async fn op_between_against_alias_routes_to_having_between() {
     cleanup(&pool).await;
 }
 
-/// Issue #87: `Op::NotIn` against an annotation alias.
+/// `Op::NotIn` against an annotation alias.
 /// Authors NOT in {5, 10} → author 1 (15 posts), author 3 (15 posts).
 #[tokio::test]
 async fn op_not_in_against_alias_routes_to_having_not_in() {

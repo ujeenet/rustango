@@ -178,7 +178,7 @@ fn iregex_flags_the_pattern_on_sqlite() {
 #[test]
 fn regex_lookup_via_filter_string_parser() {
     // `.filter("name__regex", pattern)` — the string-keyed form
-    // (issue #71 parser). Should route to Op::Regex.
+    // (string-keyed parser). Should route to Op::Regex.
     let q = User::objects()
         .filter("name__regex", "^foo.*")
         .compile()

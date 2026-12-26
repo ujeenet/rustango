@@ -1,4 +1,4 @@
-//! Issue #391 — the password-reset confirmation view.
+//! The password-reset confirmation view.
 //!
 //! Verifies `auth_flows::confirm_password_reset_into` against
 //! sqlite: token round-trips, password gets hashed + written, weak

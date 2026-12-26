@@ -5,7 +5,7 @@
 //! - `rank()` over a partition + ordering (+ dense_rank, ntile,
 //!   lag-with-default, first_value with a ROWS frame)
 //! - aggregates as window expressions — partitioned running total via
-//!   `sum_over` (#1035 Part A)
+//!   `sum_over`
 //! - `.distinct("tenant_id")` first-row-per-group (PG `DISTINCT ON`
 //!   native; MySQL/SQLite via the ROW_NUMBER fallback)
 //! - top-N-per-group via `join_lateral`
@@ -261,7 +261,7 @@ mod scenarios {
     }
 
     /// `sum_over("points")` partitioned by player, ordered by day —
-    /// a partitioned running total (#1035 Part A).
+    /// a partitioned running total.
     /// Tenant 1, per player by day: the cumulative points carry the
     /// default `RANGE UNBOUNDED PRECEDING .. CURRENT ROW` frame.
     pub async fn check_sum_over_running_total(pool: &Pool) {

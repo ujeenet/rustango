@@ -118,7 +118,7 @@ async fn a_deactivation_is_not_masked(pool: &Pool) {
     );
 }
 
-/// security-002 — more parallel cold logins than the lock allows all
+/// More parallel cold logins than the lock allows all
 /// pass with the right password.
 async fn parallel_cold_logins_all_pass(pool: &Pool) {
     let _g = SUITE.lock().await;
@@ -137,7 +137,7 @@ async fn parallel_cold_logins_all_pass(pool: &Pool) {
     }
 }
 
-/// security-003 — a locked account is refused even on a cache hit.
+/// A locked account is refused even on a cache hit.
 async fn a_locked_account_is_refused_on_a_cache_hit(pool: &Pool) {
     let _g = SUITE.lock().await;
     let name = unique(pool, "locked");

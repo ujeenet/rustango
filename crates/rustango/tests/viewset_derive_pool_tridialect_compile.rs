@@ -1,6 +1,6 @@
-//! #1273 regression: `#[derive(ViewSet)]`'s `router()` must not name a
-//! backend-specific pool, so a derive compiles on ANY single backend.
-//! It previously named `rustango::sql::PgPool` and broke every sqlite/mysql-only
+//! `#[derive(ViewSet)]`'s `router()` must not name a backend-specific
+//! pool, so a derive compiles on ANY single backend. Naming
+//! `rustango::sql::PgPool` would break every sqlite/mysql-only
 //! project. One `router()` fn per dialect, each cfg'd to its feature so
 //! it is exercised in that backend's build (the sqlite/mysql arms are
 //! the ones that regress without postgres present).

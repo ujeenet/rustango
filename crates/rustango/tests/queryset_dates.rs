@@ -1,4 +1,4 @@
-//! Issue #327 — `QuerySet::dates(field, kind)` returns the
+//! `QuerySet::dates(field, kind)` returns the
 //! distinct truncated date values matching the queryset, ordered.
 
 #![cfg(feature = "sqlite")]

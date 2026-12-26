@@ -105,10 +105,9 @@ async fn cleanup_older_than_clears_when_cutoff_zero() {
     // also keeps the assertion stable on slow CI runners where the
     // emit + cleanup land in the same wall-clock second.
     //
-    // Pre-#560 the test "worked" only because the bound RFC3339
-    // cutoff lex-compared as later than every `CURRENT_TIMESTAMP`
-    // space-shape value (space `0x20` < `T` `0x54`); post-fix both
-    // sides bind in the same space format, so we need rows that
+    // A bound RFC3339 cutoff would lex-compare as later than every
+    // `CURRENT_TIMESTAMP` space-shape value (space `0x20` < `T` `0x54`).
+    // Both sides bind in the same space format, so we need rows that
     // genuinely sit before the cutoff.
     let sq = pool.as_sqlite().expect("sqlite pool");
     for i in 0..5 {
@@ -133,9 +132,9 @@ async fn cleanup_older_than_clears_when_cutoff_zero() {
     assert_eq!(removed, 5);
 }
 
-/// #560 regression — SQLite's `CURRENT_TIMESTAMP` emits
-/// `"YYYY-MM-DD HH:MM:SS"` (space separator), but until the v0.43 fix
-/// `cleanup_older_than` bound the chrono cutoff as an RFC3339
+/// Regression: SQLite's `CURRENT_TIMESTAMP` emits
+/// `"YYYY-MM-DD HH:MM:SS"` (space separator), so `cleanup_older_than`
+/// must not bind the chrono cutoff as an RFC3339
 /// string `"YYYY-MM-DDTHH:MM:SSZ"`. SQLite compared those two as TEXT
 /// lex-by-byte, and space (0x20) sorts BEFORE T (0x54). So a row from
 /// `CURRENT_TIMESTAMP` later in the same calendar day as the cutoff
@@ -143,8 +142,7 @@ async fn cleanup_older_than_clears_when_cutoff_zero() {
 ///
 /// Reproduce by inserting a row at the very end of today's UTC day,
 /// then running `cleanup_older_than(pool, 0)` — cutoff = now —
-/// and assert the future-today row survives. Pre-fix this assertion
-/// failed deterministically; post-fix it passes.
+/// and assert the future-today row survives.
 #[tokio::test]
 async fn cleanup_older_than_compares_apples_to_apples_on_sqlite() {
     use sqlx::Row as _;
@@ -392,9 +390,9 @@ async fn facet_counts_rejects_non_allowlisted_column() {
 
 /// The retention DELETE must use the `occurred_at` index.
 ///
-/// The first #1464 fix wrapped the column in a `CASE`/`strftime` to
-/// make the comparison correct for not-yet-swept rows. It was correct
-/// and it turned `SEARCH` into `SCAN`: measured on a steady
+/// Wrapping the column in a `CASE`/`strftime` also makes the
+/// comparison correct for not-yet-swept rows,
+/// but it turns `SEARCH` into `SCAN`: measured on a steady
 /// keep-last-N-days sweep, 1 ms to 97 ms and 35 to 17,864 pages read,
 /// O(table) rather than O(rows deleted).
 ///

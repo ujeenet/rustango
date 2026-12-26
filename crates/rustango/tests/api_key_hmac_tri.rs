@@ -106,7 +106,7 @@ async fn a_new_key_is_an_hmac_and_skips_argon2(pool: &Pool) {
     assert!(!wrong, "a wrong secret was accepted");
 }
 
-/// An argon2 key from before #2617 verifies once and is rewritten.
+/// An argon2 key verifies once and is rewritten.
 async fn a_legacy_argon2_key_is_upgraded_on_use(pool: &Pool) {
     let _g = SUITE.lock().await;
     let uid = seed_user(pool, &unique(pool, "legacy")).await;
@@ -193,7 +193,7 @@ async fn a_key_maced_with_the_raw_secret_still_verifies(pool: &Pool) {
     );
 }
 
-/// tenancy-001 — more parallel calls from one IP than the per-IP limit
+/// More parallel calls from one IP than the per-IP limit
 /// all pass with a valid key.
 async fn parallel_calls_from_one_ip_all_pass(pool: &Pool) {
     let _g = SUITE.lock().await;

@@ -14,12 +14,11 @@
 //! for the full refresh TTL — seven days by default — on a credential the
 //! endpoint never looked at.
 //!
-//! One test here is a regression guard rather than part of #1402
-//! (`the_backend_accepts_a_lifecycle_access_token`): #1397 made
-//! `JwtLifecycle` issue three-segment JWTs, and `JwtBackend` required
-//! *exactly one dot* before it would even attempt verification. Between
-//! those two changes the documented pairing silently stopped
-//! authenticating anyone.
+//! One test here is a regression guard of its own
+//! (`the_backend_accepts_a_lifecycle_access_token`):
+//! `JwtLifecycle` issues three-segment JWTs, and a `JwtBackend` that
+//! requires *exactly one dot* before attempting verification would leave
+//! the documented pairing authenticating no one.
 
 #![cfg(all(feature = "tenancy", feature = "sqlite"))]
 
@@ -106,10 +105,10 @@ async fn auth_on(
         .map(|u| u.id().get())
 }
 
-/// The regression guard. `JwtLifecycle` issues three-segment JWTs since
-/// #1397; `JwtBackend` demanded exactly one dot and returned "not my
+/// The regression guard. `JwtLifecycle` issues three-segment JWTs; a
+/// `JwtBackend` that demands exactly one dot returns "not my
 /// token" before verifying. `docs/auth-jwt-api.md` tells you to pair
-/// them, so that window broke the documented setup for everyone.
+/// them, so that would break the documented setup for everyone.
 #[tokio::test]
 async fn the_backend_accepts_a_lifecycle_access_token() {
     let pool = pool().await;
@@ -125,7 +124,7 @@ async fn the_backend_accepts_a_lifecycle_access_token() {
     );
 }
 
-/// #1402 (2) — a refresh token is not an access credential.
+/// A refresh token is not an access credential.
 ///
 /// The two are wire-identical apart from `typ`, so without the check a
 /// stolen refresh token is a bearer credential with days of life instead
@@ -144,7 +143,7 @@ async fn a_refresh_token_is_refused_as_a_bearer() {
     );
 }
 
-/// #1402 (1) — the blacklist is read on the authentication path.
+/// The blacklist is read on the authentication path.
 ///
 /// Without this, `revoke()` writes to a store nothing consults: a
 /// deployment can wire a shared Redis `JtiStore`, watch it fill with
@@ -221,7 +220,7 @@ async fn two_separate_stores_do_not_share_revocations() {
     );
 }
 
-/// #1402 (3) — revoking the refresh token ends the session.
+/// Revoking the refresh token ends the session.
 ///
 /// This is the mechanism `/api/auth/logout` now invokes for the refresh
 /// half of the pair, and the reason the endpoint had to start reading a

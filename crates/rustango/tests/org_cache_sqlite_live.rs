@@ -242,8 +242,7 @@ async fn suspending_a_tenant_also_clears_the_extra_host_cache() {
     // ONLY the org-level invalidation — exactly what `drop-tenant` and
     // the operator console call. Calling `invalidate_host_cache()` here
     // as well would make this pass no matter what
-    // `invalidate_org_cache` does, which is how an earlier version of
-    // this test managed to cover nothing.
+    // `invalidate_org_cache` does, so the test would cover nothing.
     rustango::tenancy::invalidate_org_cache();
 
     assert!(

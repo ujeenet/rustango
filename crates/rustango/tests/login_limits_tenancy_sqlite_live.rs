@@ -1497,8 +1497,8 @@ async fn api_keys_sharing_a_prefix_each_authenticate() {
     );
 }
 
-/// An expired key costs the same as an unknown prefix; since
-/// #2617 neither needs a hashing slot, so a full queue answers both 401.
+/// An expired key costs the same as an unknown prefix;
+/// neither needs a hashing slot, so a full queue answers both 401.
 #[cfg(feature = "testkit")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_expired_api_key_costs_a_verify_like_an_unknown_one() {

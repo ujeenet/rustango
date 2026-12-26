@@ -138,8 +138,7 @@ async fn insert_or_ignore_skips_conflicts(pool: &Pool) {
 /// An empty batch is a no-op, not an error and not a malformed statement
 /// with an empty `VALUES` list.
 ///
-/// Only the SQLite file covered this. It is dialect-agnostic behaviour,
-/// so all three get it now — which is the cheap half of #1461: a
+/// Dialect-agnostic behaviour, so all three backends get it: a
 /// scenario written once runs everywhere it applies.
 async fn empty_batch_is_a_noop(pool: &Pool) {
     Post::bulk_upsert(&[], &["slug"], &["title"], pool)

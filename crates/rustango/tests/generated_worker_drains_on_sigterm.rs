@@ -5,8 +5,8 @@
 //! **not** SIGTERM. SIGTERM is what `docker stop`, Kubernetes and
 //! systemd actually send, so such a worker never drains: the container
 //! is SIGKILLed when its grace period expires, in-flight jobs are lost,
-//! and nothing is logged — the process exits 0. That is #1409 in a
-//! worker rather than a server, and it is invisible until production.
+//! and nothing is logged, the process exits 0. It is invisible until
+//! production.
 //!
 //! The assertion is therefore not "the template mentions shutdown" but
 //! "the template does not await ctrl_c directly", which is the mistake

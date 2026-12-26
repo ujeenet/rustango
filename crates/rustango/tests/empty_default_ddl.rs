@@ -1,4 +1,4 @@
-//! Regression for #1161 — a field with `#[rustango(default = "")]` must
+//! A field with `#[rustango(default = "")]` must
 //! produce **appliable** `CREATE TABLE` DDL: the empty-string default has to
 //! render as the quoted literal `''`, not as nothing (which collapses to
 //! `DEFAULT  NOT NULL` and the driver rejects with `near "NOT": syntax error`).

@@ -1,21 +1,19 @@
 #![cfg(all(feature = "sqlite", feature = "forms"))]
 //! A schema-driven INSERT stamps `auto_now_add` / `auto_now` itself.
 //!
-//! The derive macro's own INSERT path was fixed for #1464, but the
+//! It is not enough for the derive macro's own INSERT path to do it: the
 //! ViewSet, the admin's create view and `ModelForm` do not use it.
 //! They build an `InsertQuery` from [`ModelSchema`] and the client
 //! payload — and a server-assigned timestamp is in no payload, so the
 //! column was omitted and the database default fired.
 //!
-//! That is not a small difference on SQLite. A database created before
-//! #1464 still defaults to `CURRENT_TIMESTAMP`, `ALTER TABLE` there
+//! That is not a small difference on SQLite. A database created by an
+//! older release still defaults to `CURRENT_TIMESTAMP`, `ALTER TABLE` there
 //! cannot replace a column default, and `YYYY-MM-DD HH:MM:SS` sorts
 //! below the canonical `…T…` spelling. A cursor keyed on such a column
-//! matches every row, so page two is page one — which is exactly what
-//! the commerce soak reported, on a fleet built from the *fixed* tree,
-//! after 7572 unit tests had passed.
+//! matches every row, so page two is page one.
 //!
-//! The fixture therefore builds its table the **pre-#1464** way. A
+//! The fixture therefore builds its table the **old** way. A
 //! table built by today's DDL writes canonical rows whichever path
 //! inserts them, so it would pass without the fix.
 
@@ -143,9 +141,8 @@ async fn a_schema_driven_insert_writes_canonical_text() {
 /// **The seed shares the fresh row's date, deliberately.** A seed a day
 /// back is decided at index 8 and the comparison never reaches the
 /// `' '` / `'T'` separator at index 10 — so it sorts correctly even
-/// with the defect present, and the guard passes on broken code. The
-/// first draft of this test did exactly that; the revert drill caught
-/// it. Reading the date back from the stored row keeps the two aligned
+/// with the defect present, and the guard passes on broken code.
+/// Reading the date back from the stored row keeps the two aligned
 /// without a fixture that breaks at midnight.
 #[tokio::test]
 async fn the_newest_row_sorts_first() {

@@ -172,7 +172,7 @@ async fn revoked_key_is_refused_immediately() {
 
 /// Rotation, which nothing covered.
 ///
-/// This is the case #1539 was filed for and the only one the
+/// This is the only case the
 /// verification cache could actually get wrong: deletion and
 /// deactivation are caught by the liveness check on every request, so
 /// `revoked_key_is_refused_immediately` above passes with or without

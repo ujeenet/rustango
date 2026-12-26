@@ -6,16 +6,12 @@
 //! The fourth is `runserver_tenancy`, which never calls
 //! `assemble_app` at all: it hands its router to `server::Builder`.
 //!
-//! The first cut of the observability mount went into `assemble_app`
-//! only, with a commit message calling it "the single serving path". It
-//! is not. And because that change also removed the access log from
-//! `apply_settings_layers`, the miss was a *regression* for exactly the
-//! project shape #1480 was opened about: a multi-tenant app that called
-//! `.with_settings_from_env()` had a request log before and none after.
+//! Mounting observability in `assemble_app` only would miss the fourth,
+//! and since `apply_settings_layers` adds no access log, a multi-tenant
+//! app that calls `.with_settings_from_env()` would have no request log.
 //!
-//! This is the same failure as #1457 — three copies of a serving path,
-//! a fix that reached some of them — so it gets the same kind of guard
-//! that one did: a structural invariant, checked as what it is.
+//! With several copies of a serving path, a fix can reach only some of
+//! them, so this is a structural invariant, checked as what it is.
 //!
 //! ## The invariant, and why it changed shape
 //!

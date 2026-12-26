@@ -1,5 +1,5 @@
-//! `makemigrations` → `migrate` on every backend, for the autodetector
-//! fixes in #1877–#1881.
+//! `makemigrations` → `migrate` on every backend, for the
+//! autodetector.
 //!
 //! Each scenario writes real migration files from two snapshots and
 //! applies them with the runner, so the ops, their order and their DDL
@@ -1207,7 +1207,7 @@ async fn on_delete_reaches(pool: &Pool, tag: &str, atomic: bool) {
     let (a, b, c) = (a.as_str(), b.as_str(), c.as_str());
     let idx = format!("{tag}_title_idx");
     let chain = Chain::new(pool, tag, &[c, b, a]).await;
-    // `None` is how a snapshot from before #1549 reads.
+    // `None` is how a snapshot without the `on_delete` key reads.
     let with = |on_delete: Option<&str>| {
         let mut rel = json!({"kind": "fk", "to": a, "on": "id"});
         if let Some(action) = on_delete {

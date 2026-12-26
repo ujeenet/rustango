@@ -115,7 +115,7 @@ async fn assert_atomic(pool: &Pool, ddl: &str, backend: &str) {
             {"label":"alpha","priority":3}]"#,
     )
     .await;
-    // A duplicate key is a 409 since #2075.
+    // A duplicate key is a 409.
     assert_eq!(
         status,
         StatusCode::CONFLICT,

@@ -344,8 +344,8 @@ fn every_locale_page_has_every_english_section() {
 /// `main` does not have yet, and the link is dead until the next
 /// promote.
 ///
-/// Making them relative is not the fix — that is exactly what #1248
-/// removed, because `../crates/…` resolves on GitHub and nowhere else.
+/// Making them relative is not the fix: `../crates/…` resolves on GitHub
+/// and nowhere else.
 /// Absolute is right; naming a path that exists is the missing half.
 ///
 /// This cannot see whether `main` has the path yet, only whether the

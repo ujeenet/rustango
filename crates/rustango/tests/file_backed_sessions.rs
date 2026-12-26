@@ -1,4 +1,4 @@
-//! Issue #394 — file-based session backend.
+//! File-based session backend.
 //!
 //! Rustango's `SessionStore` is a thin wrapper over the `Cache`
 //! trait, so any `Cache` implementation becomes a session backend

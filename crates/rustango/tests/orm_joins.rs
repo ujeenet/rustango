@@ -19,12 +19,11 @@
 //! NOTES:
 //! - Two relation aggregates in ONE query now compose —
 //!   `AggregateBuilder::annotate_count` / `annotate_sum` / … chain off
-//!   the first relation annotate (#1038, shipped). Each lowers to its own
+//!   the first relation annotate. Each lowers to its own
 //!   correlated subquery, so neither inflates.
 //! - Ad-hoc `.join()` now composes with `.aggregate()` —
 //!   `AggregateQuery` carries `joins`, so the join + GROUP BY shape
-//!   works via an explicit join + aliased `group_by` (#1040, shipped).
-//!   The `author__name` sugar will ride #1031's `resolve_span_chain`.
+//!   works via an explicit join + aliased `group_by`.
 
 #[cfg(any(feature = "postgres", feature = "sqlite", feature = "mysql"))]
 mod scenarios {
@@ -182,7 +181,7 @@ mod scenarios {
 
     /// `order_by("author__name")` implicit-join ordering —
     /// relation-spanning order keys now resolve the FK chain into LEFT
-    /// JOINs + an aliased ORDER BY term (#1031 Part 2), reusing the same
+    /// JOINs + an aliased ORDER BY term, reusing the same
     /// `resolve_span_chain` walk as the `filter()` path.
     pub async fn check_relation_spanning_order_by_joins(pool: &Pool) {
         // ASC by the related author name: Ada < Bob → "Hello" then "World".
@@ -229,7 +228,7 @@ mod scenarios {
         );
     }
 
-    /// #1031 Part 3 — non-binary ops on relation spans: `__in` /
+    /// Non-binary ops on relation spans: `__in` /
     /// `__between` / `__isnull` against a JOINed alias column. The span
     /// resolver builds `ExprCompare { AliasedColumn, op, … }` for any op,
     /// and the writer emits `IN` / `BETWEEN` / `IS [NOT] NULL` for an
@@ -322,8 +321,8 @@ mod scenarios {
     /// The join-duplication trap: counting two relations in one query
     /// off a shared JOIN returns 6/6 for a post with 3 comments × 2
     /// likes. rustango lowers relation aggregates to
-    /// correlated subqueries — structurally immune — and #1038 lets two
-    /// of them chain in ONE query (`AggregateBuilder::annotate_count`).
+    /// correlated subqueries, structurally immune, and two of them
+    /// chain in ONE query (`AggregateBuilder::annotate_count`).
     pub async fn check_relation_counts_never_inflate(pool: &Pool) {
         // Two relation counts in ONE query. Post 1 has 3 comments
         // + 2 likes, Post 2 has 0 comments + 1 like — never 6/6.
@@ -365,9 +364,9 @@ mod scenarios {
     }
 
     /// The common reporting shape — group by a RELATED column:
-    /// "posts per author name". #1040.
+    /// "posts per author name".
     /// Explicit `.join()` + aliased `group_by("author.name")` (the
-    /// `__`-sugar will ride #1031's resolver later). Each author has one
+    /// `__`-sugar is not used here). Each author has one
     /// post (Ada → "Hello", Bob → "World"), so the grouped counts are 1/1.
     pub async fn check_group_by_related_column(pool: &Pool) {
         let rows = Post::objects()

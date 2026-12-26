@@ -1,6 +1,6 @@
 //! Emission tests for derived-table joins — `join_sub` / `left_join_sub`
 //! / `join_lateral` / `left_join_lateral` (Eloquent joinSub / joinLateral,
-//! issue #828). `join_sub` is portable (a `JOIN (subquery) AS alias`);
+//! `join_sub` is portable (a `JOIN (subquery) AS alias`);
 //! `LATERAL` is PG / MySQL only and errors cleanly on SQLite.
 
 use rustango::core::joins::aliased;
