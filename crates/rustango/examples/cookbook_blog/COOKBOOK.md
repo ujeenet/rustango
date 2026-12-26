@@ -13,7 +13,7 @@ Recipe:       minimal code from cookbook_blog
 Verified by:  the test that exercises the recipe
 ```
 
-The blog app under [src/](src/) is the source of truth — every recipe
+The blog app under [src/](src/) is the source of truth: every recipe
 quotes from a real, compiling, test-covered file.
 
 Two honest caveats about that shape, so the console blocks below are not
@@ -26,7 +26,7 @@ read for more than they say:
   [`tests/a_green_run_without_a_database_proves_little.rs`](tests/a_green_run_without_a_database_proves_little.rs)
   is the difference: it fails and names those suites when `DATABASE_URL` is
   unset, so the two runs no longer look alike. Run the book's recipes the way
-  CI does — `docker compose up -d postgres`, export `DATABASE_URL`, then
+  CI does: `docker compose up -d postgres`, export `DATABASE_URL`, then
   `cargo test -- --test-threads=1`.
 - **`Verified by` is per-section only through Chapter 14.** Chapters 15–21
   either cite their tests in the shorter `→ \`fn\`` form or, for 15–17, cite
@@ -35,36 +35,36 @@ read for more than they say:
 
 ## Table of contents
 
-1. [Project shape & manage commands](#chapter-1--project-shape--manage-commands)
-2. [Models & schema](#chapter-2--models--schema)
-3. [ORM](#chapter-3--orm)
-4. [Migrations](#chapter-4--migrations)
-5. [Multi-tenancy](#chapter-5--multi-tenancy)
-6. [Auth + permissions](#chapter-6--auth--permissions)
-7. [Forms + serializer](#chapter-7--forms--serializer)
-8. [Admin](#chapter-8--admin)
-9. [ViewSets / REST APIs / OpenAPI](#chapter-9--viewsets--rest-apis--openapi)
-10. [Templates + static](#chapter-10--templates--static)
-11. [Async / IO / extensions](#chapter-11--async--io--extensions)
-12. [Tri-dialect + cross-cutting](#chapter-12--tri-dialect--cross-cutting)
-13. [SQLite backend](#chapter-13--sqlite-backend)
-14. [Doing less work](#chapter-14--doing-less-work) — `inspectdb`, `wizard`, ListView bulk + fk_display, admin COUNT skip, settings-driven logging
-15. [Tenant admin URL scoping](#chapter-15--tenant-admin-url-scoping)
-16. [Every feature on every backend](#chapter-16--every-feature-on-every-backend)
-17. [MCP server](#chapter-17--mcp-server-expose-tools-to-ai-agents)
-18. [Internationalization (i18n)](#chapter-18--internationalization-i18n)
-19. [Rate limiting](#chapter-19--rate-limiting)
-20. [Health checks](#chapter-20--health-checks)
-21. [Secrets manager](#chapter-21--secrets-manager)
+1. [Project shape & manage commands](#chapter-1-project-shape--manage-commands)
+2. [Models & schema](#chapter-2-models--schema)
+3. [ORM](#chapter-3-orm)
+4. [Migrations](#chapter-4-migrations)
+5. [Multi-tenancy](#chapter-5-multi-tenancy)
+6. [Auth + permissions](#chapter-6-auth--permissions)
+7. [Forms + serializer](#chapter-7-forms--serializer)
+8. [Admin](#chapter-8-admin)
+9. [ViewSets / REST APIs / OpenAPI](#chapter-9-viewsets--rest-apis--openapi)
+10. [Templates + static](#chapter-10-templates--static)
+11. [Async / IO / extensions](#chapter-11-async--io--extensions)
+12. [Tri-dialect + cross-cutting](#chapter-12-tri-dialect--cross-cutting)
+13. [SQLite backend](#chapter-13-sqlite-backend)
+14. [Doing less work](#chapter-14-doing-less-work): `inspectdb`, `wizard`, ListView bulk + fk_display, admin COUNT skip, settings-driven logging
+15. [Tenant admin URL scoping](#chapter-15-tenant-admin-url-scoping)
+16. [Every feature on every backend](#chapter-16-every-feature-on-every-backend)
+17. [MCP server](#chapter-17-mcp-server-expose-tools-to-ai-agents)
+18. [Internationalization (i18n)](#chapter-18-internationalization-i18n)
+19. [Rate limiting](#chapter-19-rate-limiting)
+20. [Health checks](#chapter-20-health-checks)
+21. [Secrets manager](#chapter-21-secrets-manager)
 
 Sub-chapters (9b, 9d, 9e) are not listed separately; they sit under their parent
 chapter's heading.
 
 ---
 
-## Chapter 1 — Project shape & manage commands
+## Chapter 1: Project shape & manage commands
 
-Everything a project needs — scaffolding, migrations, users, config — runs
+Everything a project needs (scaffolding, migrations, users, config) runs
 through one CLI: `cargo run -- <verb>`. Here's the verb list (`cargo run -- --help`):
 
 ```console
@@ -96,19 +96,19 @@ The rest of this chapter walks the verbs you'll reach for most.
 
 ### 1.1 `cargo rustango startproject` / `manage startapp`
 
-**What**: Scaffolder that emits the canonical project layout — one binary, an `apps/` tree, migrations, and config.
+**What**: Scaffolder that emits the canonical project layout: one binary, an `apps/` tree, migrations, and config.
 
 **When**: Brand-new project, or adding a new sub-app to an existing one.
 
 **API**: [`cargo-rustango`](../../../cargo-rustango/src/main.rs) for `startproject`; [`migrate::scaffold::startapp`](../../src/migrate/scaffold.rs) for `startapp`.
 
-**Recipe**: this project matches the layout `cargo rustango new --template tenant` produces. A single `Cli::new()` dispatcher means there's no separate `manage` binary — `cargo run` starts the server, and `cargo run -- <verb>` runs everything else.
+**Recipe**: this project matches the layout `cargo rustango new --template tenant` produces. A single `Cli::new()` dispatcher means there's no separate `manage` binary: `cargo run` starts the server, and `cargo run -- <verb>` runs everything else.
 
 **Generated starter app**: `manage startapp <name>` ships:
 
-- A **singularized starter model** — `startapp posts` produces `pub struct Post` on table `"post"`. Conservative trailing-`s` strip on names of length ≥ 5 (`comments → comment`, `users → user`); `news` / `address` / `bus` / short names stay untouched. Rename the struct or table literal freely.
+- A **singularized starter model**. `startapp posts` produces `pub struct Post` on table `"post"`. Conservative trailing-`s` strip on names of length ≥ 5 (`comments → comment`, `users → user`); `news` / `address` / `bus` / short names stay untouched. Rename the struct or table literal freely.
 - An `admin(...)` config block (`list_display = "name, active, created_at"`, `search_fields = "name"`, `ordering = "-created_at"`) so the list view is usable out of the box.
-- A `created_at: DateTime<Utc>` field with `#[rustango(auto_now_add)]` — the insert stamps it for you.
+- A `created_at: DateTime<Utc>` field with `#[rustango(auto_now_add)]`. The insert stamps it for you.
 - A `starter_model_registered_in_inventory` smoke test in `tests.rs` asserting the model lands in `inventory::iter::<ModelEntry>` (the canonical signal that the auto-admin will pick it up).
 - Doc comments calling out that `permissions = true` is the default and the four CRUD codenames (`{table}.add`, `.change`, `.delete`, `.view`) are auto-seeded by `auto_create_permissions` during the next `migrate`.
 
@@ -137,7 +137,7 @@ cookbook_blog/
 
 **What**: Apply / rewind / point-target migrations against a `Pool`.
 
-**When**: Boot, deploy, local dev — anywhere schema needs to track code.
+**When**: Boot, deploy, local dev, anywhere schema needs to track code.
 
 **API**: [`manage::Cli`](../../src/manage.rs) wraps [`migrate::runner`](../../src/migrate/runner.rs).
 
@@ -169,35 +169,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 **Recipe**: forwarded by `Cli::run()` to `manage::migrate::run`. `cargo run -- makemigrations [<name>]`. `--empty <name>` emits a stub for hand-written `Operation::Data` work (e.g. `RenameTable`).
 
-**Not verified**: the `manage` dispatcher builds the pool *before* it dispatches, so a verb cannot be exercised without a live database — and `cargo run` with no args serves until killed. There is no in-process harness for either, so this recipe has no backing test. `cli_help_works_without_database_url` covers only that the verb is listed in `--help`.
+**Not verified**: the `manage` dispatcher builds the pool *before* it dispatches, so a verb cannot be exercised without a live database: and `cargo run` with no args serves until killed. There is no in-process harness for either, so this recipe has no backing test. `cli_help_works_without_database_url` covers only that the verb is listed in `--help`.
 
 ---
 
 ### 1.4 `cargo run -- check`
 
-**What**: Static configuration sanity check — model registry + settings + migration ledger.
+**What**: Static configuration sanity check: model registry + settings + migration ledger.
 
 **When**: CI gate before running tests.
 
 **API**: [`manage::migrate::run`](../../src/manage/migrate/mod.rs) `check` arm.
 
-**Recipe**: `cargo run -- check` — runs the bundled checks (system warnings, unapplied migrations).
+**Recipe**: `cargo run -- check`. Runs the bundled checks (system warnings, unapplied migrations).
 
-**Not verified**: the `manage` dispatcher builds the pool *before* it dispatches, so a verb cannot be exercised without a live database — and `cargo run` with no args serves until killed. There is no in-process harness for either, so this recipe has no backing test. `cli_help_works_without_database_url` covers only that the verb is listed in `--help`.
+**Not verified**: the `manage` dispatcher builds the pool *before* it dispatches, so a verb cannot be exercised without a live database, and `cargo run` with no args serves until killed. There is no in-process harness for either, so this recipe has no backing test. `cli_help_works_without_database_url` covers only that the verb is listed in `--help`.
 
 ---
 
-### 1.5 `cargo run` (no args) — runserver via `Cli`
+### 1.5 `cargo run` (no args): runserver via `Cli`
 
 **What**: Default verb. Opens the pool, applies migrations, mounts the user's API router, serves on `RUSTANGO_BIND` (default `127.0.0.1:8080`, all interfaces on prod and staging). Tenancy variant defers to [`server::Builder`](../../src/server/mod.rs) which wires the apex/subdomain host split + operator console.
 
-**When**: Always — this one entry point replaces hand-rolled axum wiring.
+**When**: Always. This one entry point replaces hand-rolled axum wiring.
 
 **API**: [`manage::Cli::run`](../../src/manage.rs)
 
-**Recipe** ([src/main.rs](src/main.rs)) — same one-liner as §1.2.
+**Recipe** ([src/main.rs](src/main.rs)): same one-liner as §1.2.
 
-**Not verified**: the `manage` dispatcher builds the pool *before* it dispatches, so a verb cannot be exercised without a live database — and `cargo run` with no args serves until killed. There is no in-process harness for either, so this recipe has no backing test. `cli_help_works_without_database_url` covers only that the verb is listed in `--help`.
+**Not verified**: the `manage` dispatcher builds the pool *before* it dispatches, so a verb cannot be exercised without a live database, and `cargo run` with no args serves until killed. There is no in-process harness for either, so this recipe has no backing test. `cli_help_works_without_database_url` covers only that the verb is listed in `--help`.
 
 ---
 
@@ -213,7 +213,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 **First-user auto-superuser**: when `create-user <slug> <name>` runs and a tenant has no users yet, the new row is forced to `is_superuser = true` regardless of `--superuser`. This avoids the cold-start trap where the first user lands on an admin with an empty sidebar (no permissions or roles assigned yet). A `note: auto-promoted because first user of tenant` line is printed so onboarding scripts can detect it.
 
-**Not verified**: the `manage` dispatcher builds the pool *before* it dispatches, so a verb cannot be exercised without a live database — and `cargo run` with no args serves until killed. There is no in-process harness for either, so this recipe has no backing test. `cli_help_works_without_database_url` covers only that the verb is listed in `--help`.
+**Not verified**: the `manage` dispatcher builds the pool *before* it dispatches, so a verb cannot be exercised without a live database, and `cargo run` with no args serves until killed. There is no in-process harness for either, so this recipe has no backing test. `cli_help_works_without_database_url` covers only that the verb is listed in `--help`.
 
 ---
 
@@ -260,10 +260,10 @@ either idempotent or refuses on conflict.
 
 | Verb | Purpose |
 |---|---|
-| `make:api_routes <app> [--tenant]` | Scaffold `src/<app>/api_routes.rs` — the per-app composer that `.merge(...)`-es every viewset's router into a single `Router<()>`. `--tenant` emits the no-arg shape (each viewset resolves its own per-request connection); default emits the `pool: Pool` shape (`rustango::sql::Pool`, any backend), with one commented `.merge(...)` per app model at its table's route. Refuses to overwrite existing files. |
+| `make:api_routes <app> [--tenant]` | Scaffold `src/<app>/api_routes.rs`, the per-app composer that `.merge(...)`-es every viewset's router into a single `Router<()>`. `--tenant` emits the no-arg shape (each viewset resolves its own per-request connection); default emits the `pool: Pool` shape (`rustango::sql::Pool`, any backend), with one commented `.merge(...)` per app model at its table's route. Refuses to overwrite existing files. |
 | `forget-pending <name>` | Delete a single un-applied migration JSON so the next `makemigrations` regenerates against current models. Accepts exact name or unique substring; refuses if the named migration is already in the ledger. |
 | `migrate --squash` | Delete every pending JSON and re-run `makemigrations` to produce a single fresh diff. Dev-iteration escape hatch when an evolving model produces a migration the validator rejects (e.g. `AddColumn NOT NULL no default`). Refuses with zero pending or only one pending (`forget-pending` is the right verb for the single-file case). |
-| `seed-permissions [--slug <s>]` | Re-run `auto_create_permissions` against one (`--slug`) or every active tenant. Idempotent — `UNIQUE (content_type_id, codename)` makes re-running on a populated catalog a no-op. Useful after adding `#[rustango(permissions)]` to a model without a fresh migrate cycle. |
+| `seed-permissions [--slug <s>]` | Re-run `auto_create_permissions` against one (`--slug`) or every active tenant. Idempotent: `UNIQUE (content_type_id, codename)` makes re-running on a populated catalog a no-op. Useful after adding `#[rustango(permissions)]` to a model without a fresh migrate cycle. |
 
 **API**:
 [`manage::migrate::make_api_routes_cmd`](../../src/manage/migrate/generate.rs),
@@ -323,12 +323,12 @@ const EMBEDDED: &[rustango::migrate::Migration] =
 
 **What**: Tiered TOML config loader. Three layers, last writer wins:
 
-1. `config/default.toml` — required. Shared knobs across every environment.
-2. `config/<RUSTANGO_ENV>_settings.toml` — tier overlay (`dev_settings.toml`,
+1. `config/default.toml`: required. Shared knobs across every environment.
+2. `config/<RUSTANGO_ENV>_settings.toml`: tier overlay (`dev_settings.toml`,
    `staging_settings.toml`, `prod_settings.toml`). A plain `<env>.toml`
    (without the `_settings` suffix) also loads when no `_settings` variant
    exists; the `_settings` form wins when both are present.
-3. `RUSTANGO__SECTION__KEY=value` env vars — final override. Double
+3. `RUSTANGO__SECTION__KEY=value` env vars: final override. Double
    underscore is the path separator (`RUSTANGO__DATABASE__URL` overrides
    `[database] url`).
 
@@ -382,10 +382,10 @@ rustango::manage::Cli::new()
 
 Today `with_settings` consumes:
 
-- **`Settings.server.bind`** — bind address. Resolution: explicit
+- **`Settings.server.bind`**: bind address. Resolution: explicit
   `.bind(...)` after `.with_settings(...)` → `RUSTANGO_BIND` env →
   `Settings.server.bind` → the tier fallback (`127.0.0.1:8080` off prod/staging).
-- **`Settings.routes`** (tenancy projects) — pick the preset
+- **`Settings.routes`** (tenancy projects): pick the preset
   (`legacy_preset = true` → `RouteConfig::legacy()`, otherwise the
   friendly `default()`), then layer per-field overrides
   (`login_url`, `admin_url`, …) on top. An explicit `.routes(rc)`
@@ -396,7 +396,7 @@ Today `with_settings` consumes:
 + access_log + body_limit layers automatically** at `runserver` time
 in this innermost-first order: `body_limit → access_log → CORS →
 security_headers → handler`. So for the typical case, the one-liner
-above is all you need — no per-layer wiring required.
+above is all you need. No per-layer wiring required.
 
 For projects that build the server outside `Cli`, or want to swap
 in custom layer construction, each section also exposes a typed
@@ -451,14 +451,14 @@ must connect) and on an unknown name. For redis use
 errors; build `DatabaseCache` where the pool is.
 
 The operator console **automatically** picks up `[brand]` from the
-loaded settings at boot — no wiring call needed. Resolution
+loaded settings at boot. No wiring call needed. Resolution
 priority: defaults → `Settings.brand.*` (TOML) → `RUSTANGO_OPERATOR_*`
 env vars (which still win for deploy-time overrides). Empty strings
 in TOML skip (so `name = ""` falls through to the default rather
 than rendering as a blank brand name); invalid hex / theme_mode
 values are dropped.
 
-Future fields land here as the wiring catches up — every
+Future fields land here as the wiring catches up. Every
 `Settings` field is `Option`-typed (missing keys fall through,
 don't reset).
 
@@ -485,7 +485,7 @@ overlays) when you run `cargo rustango new <name>`. A fresh
 `cargo run` works without env vars (tier defaults to `dev`).
 
 **Deploy audit**: `cargo run -- check --deploy` flags dev-defaults left
-in the prod tier — `headers_preset = "dev"`, `hsts_max_age_secs = 0`,
+in the prod tier: `headers_preset = "dev"`, `hsts_max_age_secs = 0`,
 `argon2_memory_kib < 19456`, `access_ttl_secs > 3600`, loopback bind, etc.
 
 **Verified by**: `tests/cookbook_chapter01_manage.rs::settings_layer_resolves_env_overrides`
@@ -515,7 +515,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> { ... }
 
 **What**: Default `GET /` landing page when no route is registered.
 
-**When**: First boot of a brand-new project — confirms the server is alive.
+**When**: First boot of a brand-new project: confirms the server is alive.
 
 **API**: [`welcome`](../../src/server/welcome.rs)
 
@@ -525,7 +525,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> { ... }
 
 ---
 
-## Chapter 2 — Models & schema
+## Chapter 2: Models & schema
 
 Models live in [src/apps/blog/models.rs](src/apps/blog/models.rs).
 Live tests against docker PG in
@@ -533,7 +533,7 @@ Live tests against docker PG in
 Run with `DATABASE_URL=... cargo test --test cookbook_chapter02_models -- --test-threads=1`.
 
 Every recipe below is a real, executable test. Running the chapter's two
-suites against a live Postgres exercises each schema feature — auto PKs,
+suites against a live Postgres exercises each schema feature: auto PKs,
 FKs, one-to-one, many-to-many, generic FKs, JSON columns, table/column
 checks, soft-delete, and composite unique indexes:
 
@@ -617,7 +617,7 @@ pub struct Author {
 
 ### 2.16 `#[rustango(min = N, max = M)]` → CHECK + client validation
 
-**What**: Defense in depth — the macro adds a CHECK constraint to DDL **and** a client-side range validator. `save()` rejects out-of-range values before the round-trip with `ExecError::OutOfRange`.
+**What**: Defense in depth: the macro adds a CHECK constraint to DDL **and** a client-side range validator. `save()` rejects out-of-range values before the round-trip with `ExecError::OutOfRange`.
 
 **Recipe**: `#[rustango(min = 1, max = 5)] pub score: i64`.
 
@@ -645,9 +645,9 @@ pub struct Author {
 
 ---
 
-### 2.18b `#[rustango(unique_together = "col1, col2")]` — composite UNIQUE
+### 2.18b `#[rustango(unique_together = "col1, col2")]`: composite UNIQUE
 
-**What**: Container-level `unique_together`. Emits `CREATE UNIQUE INDEX <table>_<col1>_<col2>_uq ON <table> (col1, col2)` so the DB rejects duplicate pairs even though neither column on its own is unique. Sister attr `index_together = "..."` for non-unique composite indexes. Both auto-derive the index name from the column list **unless you pass `name =`** — see §2.18c.
+**What**: Container-level `unique_together`. Emits `CREATE UNIQUE INDEX <table>_<col1>_<col2>_uq ON <table> (col1, col2)` so the DB rejects duplicate pairs even though neither column on its own is unique. Sister attr `index_together = "..."` for non-unique composite indexes. Both auto-derive the index name from the column list **unless you pass `name =`**, see §2.18c.
 
 **Recipe** ([models.rs](src/apps/blog/models.rs)):
 
@@ -672,22 +672,21 @@ pub struct Membership {
 **Caveat**: today the duplicate surfaces as the raw Postgres
 `duplicate key value violates unique constraint "..."` message. For
 friendly per-field errors at validation time instead, use the
-serializer's `validate_unique_together` (see Chapter 7 — Forms &
+serializer's `validate_unique_together` (see Chapter 7: Forms &
 serializers).
 
 > **Note**: `#[rustango(index = "col1, col2")]` declares a composite,
 > *non-unique* index. For a unique composite constraint use
-> `unique_together` (above) — not trailing flags on `index`.
+> `unique_together` (above), not trailing flags on `index`.
 
 ---
 
-### 2.18c `unique_together(columns = "...", name = "...")` — explicit index name
+### 2.18c `unique_together(columns = "...", name = "...")`: explicit index name
 
 **What**: The parenthesized form of §2.18b, which names the index yourself instead of
 taking the auto-derived `<table>_<col1>_<col2>_uq`. Reach for it when the derived name
 exceeds the backend's identifier limit (PostgreSQL truncates at 63 bytes) or when the
 constraint has to match an index that already exists in a database you are adopting.
-Shipped in v0.19.2.
 
 **Recipe** ([models.rs](src/apps/blog/models.rs)):
 
@@ -712,11 +711,11 @@ takes the same parenthesized form.
 
 ---
 
-### 2.20 `#[rustango(fk = "table")]` — basic foreign key
+### 2.20 `#[rustango(fk = "table")]`: basic foreign key
 
 **What**: Adds a `BIGINT` FK column and a `REFERENCES <table>(id)` constraint. The `on = "..."` sub-attr overrides the target column name.
 
-**Tree shapes.** `#[rustango(fk = "self")]` points a column at its own table — a
+**Tree shapes.** `#[rustango(fk = "self")]` points a column at its own table: a
 `parent_id` on a category or comment tree. The sentinel resolves to the model's own
 table name at derive time, so you do not repeat it. No cookbook chapter covers it; the
 framework's own [`tests/self_fk_live.rs`](../../tests/self_fk_live.rs) is the worked
@@ -748,7 +747,7 @@ example (`schema_self_fk_resolves_to_own_table`, `live_self_fk_round_trip`).
 
 ---
 
-### 2.21 `#[rustango(o2o = "table")]` — one-to-one (UNIQUE FK)
+### 2.21 `#[rustango(o2o = "table")]`: one-to-one (UNIQUE FK)
 
 **What**: Same shape as `fk` but enforces a UNIQUE constraint so the relation is 1:1. Duplicate inserts into the FK column fail.
 
@@ -758,7 +757,7 @@ example (`schema_self_fk_resolves_to_own_table`, `live_self_fk_round_trip`).
 
 ---
 
-### 2.22 `#[rustango(m2m(name, to, through, src, dst))]` — M2M through
+### 2.22 `#[rustango(m2m(name, to, through, src, dst))]`: M2M through
 
 **What**: Container-level attribute that emits a junction-table accessor `<name>_m2m()` returning an `M2MManager`. The macro doesn't auto-create the through table; you create it by adding a regular junction model + migration. Reads/writes go through the junction table directly.
 
@@ -786,15 +785,15 @@ let has = post.tags_m2m().contains(42, &pool).await?;
 
 ---
 
-### 2.22b `#[rustango(through(name, far, far_fk_column, intermediate, intermediate_fk_column))]` — Eloquent `hasManyThrough`
+### 2.22b `#[rustango(through(name, far, far_fk_column, intermediate, intermediate_fk_column))]`: rows through an intermediate table
 
 **What**: Container-level attribute that emits **three** items per relation traversing the source → intermediate → far chain:
 
-| Method | Type | Eloquent analog |
+| Method | Type | Use it to |
 |---|---|---|
-| `<name>_through(&self) -> QuerySet<Far>` | chainable accessor | `$model->relation` |
-| `<name>_through_fetch(&self, &pool) -> Vec<Far>` | bare-name hot path | `$model->relation->get()` |
-| `<name>_through_count(&self, &pool) -> i64` | scalar | `$model->relation->count()` |
+| `<name>_through(&self) -> QuerySet<Far>` | chainable accessor | add filters, order or a limit first |
+| `<name>_through_fetch(&self, &pool) -> Vec<Far>` | bare-name hot path | load the related rows |
+| `<name>_through_count(&self, &pool) -> i64` | scalar | count the related rows |
 
 Generated SQL shape:
 
@@ -805,9 +804,9 @@ WHERE <far_fk_column> IN (
 )
 ```
 
-Built via `WhereExpr::InSubquery` — portable across PG / MySQL / SQLite, no LATERAL or backend-specific syntax.
+Built via `WhereExpr::InSubquery`, portable across PG / MySQL / SQLite, no LATERAL or backend-specific syntax.
 
-**Recipe** (`Country hasManyThrough Post via User`):
+**Recipe** (a `Country` reaches its `Post` rows through `User`):
 
 ```rust
 #[derive(Model)]
@@ -835,27 +834,27 @@ country.posts_through()
     .fetch(&pool).await?;
 ```
 
-Identifiers are **SQL column / table names** (not Rust field names) — sidesteps the multi-hop filter substrate gap. A Rust-field-name shorthand can sit on top once that substrate lands without breaking this surface. Optional `intermediate_pk_column = "..."` defaults to `"id"`.
+Identifiers are **SQL column / table names**, not Rust field names. Optional `intermediate_pk_column = "..."` defaults to `"id"`.
 
 **Verified by**: [`tests/model_through_relation_sqlite_live.rs`](../../tests/model_through_relation_sqlite_live.rs)
 
 ---
 
-### 2.22c `#[rustango(reverse_has(name, child, child_fk_column))]` — Eloquent `whereHas` / `whereDoesntHave` + relation accessor
+### 2.22c `#[rustango(reverse_has(name, child, child_fk_column))]`: has-child filters and a relation accessor
 
-**What**: Container-level attribute that emits **five** items per relation — the full Eloquent `$model->relation` family for FK-reverse:
+**What**: Container-level attribute that emits **five** items per relation, covering the reverse side of a foreign key:
 
-| Method | Type | Eloquent analog |
+| Method | Type | Use it to |
 |---|---|---|
-| `<name>(&self) -> QuerySet<Child>` | bare chainable accessor | `$model->relation` |
-| `<name>_fetch(&self, &pool) -> Vec<Child>` | bare hot path | `$model->relation->get()` |
-| `<name>_count(&self, &pool) -> i64` | scalar | `$model->relation->count()` |
-| `<name>_exists_expr()` | `WhereExpr` | `whereHas` |
-| `<name>_not_exists_expr()` | `WhereExpr` | `whereDoesntHave` |
+| `<name>(&self) -> QuerySet<Child>` | bare chainable accessor | add filters, order or a limit first |
+| `<name>_fetch(&self, &pool) -> Vec<Child>` | bare hot path | load the children |
+| `<name>_count(&self, &pool) -> i64` | scalar | count the children |
+| `<name>_exists_expr()` | `WhereExpr` | keep parents that have a child |
+| `<name>_not_exists_expr()` | `WhereExpr` | keep parents that have no child |
 
-Built via `WhereExpr::Exists` + `Expr::OuterRef` (whereHas branch) and `QuerySet::filter` (accessor / count / fetch branch) — both portable across PG / MySQL / SQLite. The writer's scope-stack resolves `OuterRef(col)` to the outer queryset's table at SQL-emit time.
+Built via `WhereExpr::Exists` + `Expr::OuterRef` (the exists filters) and `QuerySet::filter` (accessor / count / fetch branch), both portable across PG / MySQL / SQLite. The writer's scope-stack resolves `OuterRef(col)` to the outer queryset's table at SQL-emit time.
 
-**Recipe** (`Post hasMany Comment`):
+**Recipe** (a `Post` has many `Comment` rows):
 
 ```rust
 #[derive(Model)]
@@ -877,30 +876,30 @@ post.comments()
     .limit(10)
     .fetch(&pool).await?;
 
-// whereHas — posts with at least one comment:
+// Posts with at least one comment:
 Post::objects()
     .where_raw(Post::comments_exists_expr())
     .fetch(&pool).await?;
 
-// whereDoesntHave — posts with no comments:
+// Posts with no comments:
 Post::objects()
     .where_raw(Post::comments_not_exists_expr())
     .fetch(&pool).await?;
 ```
 
-Same SQL-column-name convention as `through(...)` — sidesteps the multi-hop filter gap. Optional `self_pk_column = "..."` defaults to the primary-key column.
+Identifiers follow the same SQL-column-name convention as `through(...)`. Optional `self_pk_column = "..."` defaults to the primary-key column.
 
-**Status**: FK-reverse subset only — M2M / GFK `whereHas`, sub-predicate closures, `has(rel, '>', N)` count comparisons, and `withCount`-style annotate-by-relation remain follow-up slices.
+**Status**: reverse foreign keys only. M2M and GFK relations, sub-predicate closures, count comparisons such as "more than N children", and annotating a count per relation are not supported.
 
 **Verified by**: [`tests/model_reverse_has_sqlite_live.rs`](../../tests/model_reverse_has_sqlite_live.rs)
 
 ---
 
-### 2.22d `#[rustango(global_scope(name, apply))]` — Eloquent global scopes
+### 2.22d `#[rustango(global_scope(name, apply))]`: global scopes
 
-**What**: Container-level attribute that declares an auto-applied filter — every `QuerySet` built for that model implicitly carries the scope's `WHERE` without the caller chaining `.filter(...)`. The substrate Eloquent uses for soft-delete hiding, tenant isolation, "published only" lenses, etc.
+**What**: Container-level attribute that declares an auto-applied filter: every `QuerySet` built for that model implicitly carries the scope's `WHERE` without the caller chaining `.filter(...)`. Use it for soft-delete hiding, tenant isolation, "published only" lenses and the like.
 
-Scopes fold in at **every compile entry** — SELECT (`fetch` / `Model::all`), DELETE (`compile_delete`), aggregate (`count` / `Model::count`), UPDATE. `ValuesQuerySet` / dates / etc. inherit via their delegating `compile()`.
+Scopes fold in at **every compile entry**: SELECT (`fetch` / `Model::all`), DELETE (`compile_delete`), aggregate (`count` / `Model::count`), UPDATE. `ValuesQuerySet` / dates / etc. inherit via their delegating `compile()`.
 
 **Recipe**:
 
@@ -923,10 +922,10 @@ Post::objects().fetch(&pool).await?;
 Post::all(&pool).await?;     // bare-name shortcut, also scoped
 Post::count(&pool).await?;   // aggregate also scoped
 
-// Per-name opt-out (Eloquent withoutGlobalScope):
+// Opt out of one scope by name:
 Post::objects().without_global_scope("active").fetch(&pool).await?;
 
-// Wholesale opt-out (Eloquent withoutGlobalScopes):
+// Opt out of all scopes:
 Post::objects().without_global_scopes().fetch(&pool).await?;
 ```
 
@@ -936,7 +935,7 @@ Repeated `#[rustango(global_scope(...))]` attributes accumulate; duplicate names
 
 ---
 
-### 2.27 `Auto<uuid::Uuid>` + `auto_uuid` — UUID PKs
+### 2.27 `Auto<uuid::Uuid>` + `auto_uuid`: UUID PKs
 
 **What**: `#[rustango(auto_uuid)]` is sugar for `primary_key + auto + DEFAULT gen_random_uuid()`. Postgres' `pgcrypto` extension supplies the v4. Macro skips the column on INSERT; the returning value lands in `Auto<Uuid>`.
 
@@ -956,7 +955,7 @@ pub struct Session {
 
 ---
 
-### 2.30 `#[rustango(soft_delete)]` — tombstone deletes
+### 2.30 `#[rustango(soft_delete)]`: tombstone deletes
 
 **What**: Mark an `Option<DateTime<Utc>>` field as the soft-delete tombstone. `soft_delete(&pool)` stamps it (once; a second call changes nothing), `restore(&pool)` clears it, and `QuerySet::active()` filters on it. `delete()` still runs a real `DELETE FROM`.
 
@@ -977,7 +976,7 @@ pub struct ArchiveNote {
 
 ---
 
-### 2.19 `#[rustango(check(name, expr))]` — table-level CHECK
+### 2.19 `#[rustango(check(name, expr))]`: table-level CHECK
 
 **What**: Container-level CHECK constraint with a chosen name and a raw SQL boolean expression. Rejects inserts that violate the predicate at the DB.
 
@@ -997,7 +996,7 @@ pub struct InventoryItem { ... }
 
 ---
 
-### 2.23 `#[rustango(fk_composite(name, to, from, on))]` — composite FK
+### 2.23 `#[rustango(fk_composite(name, to, from, on))]`: composite FK
 
 **What**: Multi-column foreign key. The `from = (...)` columns on this model reference the `on = (...)` columns on the target table. The DDL emits a single `CONSTRAINT … FOREIGN KEY (a, b) REFERENCES tgt (x, y)` so the DB rejects unmatched pairs.
 
@@ -1023,7 +1022,7 @@ pub struct PairLink { ... }
 
 ### 2.24 / 2.25 `#[rustango(generic_fk(name, ct_column, pk_column))]` + ContentType lookup
 
-**What**: Generic foreign key — pairs a `target_content_type_id BIGINT` column with a `target_object_pk BIGINT` column. The framework knows the pair logically points at "any registered model's row." `Model::SCHEMA.generic_relations` exposes the metadata; admin uses it to render clickable links via `render_generic_fk_link`.
+**What**: Generic foreign key: pairs a `target_content_type_id BIGINT` column with a `target_object_pk BIGINT` column. The framework knows the pair logically points at "any registered model's row." `Model::SCHEMA.generic_relations` exposes the metadata; admin uses it to render clickable links via `render_generic_fk_link`.
 
 `ContentType::for_model::<T>()` looks up the ContentType row for any registered model after `ensure_seeded(&pool)` populates the registry.
 
@@ -1059,7 +1058,7 @@ act.save(&pool).await?;
 **Verified by**: `generic_fk_schema_and_content_type_lookup`
 
 ### 2.24b Typed `<name>_pool` accessor on the GFK target
-**What**: The `Model` derive emits one `<name>_pool(&pool)` async method per `#[rustango(generic_fk(name = "..."))]` declaration. Reads `self.<ct_column>` + `self.<pk_column>`, calls `ContentType::by_id`, and fetches the target row as a `serde_json::Value` — one lazy `activity.target` read, whatever type the row turns out to be.
+**What**: The `Model` derive emits one `<name>_pool(&pool)` async method per `#[rustango(generic_fk(name = "..."))]` declaration. Reads `self.<ct_column>` + `self.<pk_column>`, calls `ContentType::by_id`, and fetches the target row as a `serde_json::Value`, one lazy `activity.target` read, whatever type the row turns out to be.
 
 **Recipe**:
 
@@ -1073,12 +1072,12 @@ if let Some(target_json) = activity.target_pool(&pool).await? {
 }
 ```
 
-Returns `Ok(None)` gracefully when the ContentType is stale or the target row was deleted — never panics on a dangling polymorphic pointer.
+Returns `Ok(None)` gracefully when the ContentType is stale or the target row was deleted; never panics on a dangling polymorphic pointer.
 
 **Verified by**: `tests/gfk_typed_accessors.rs::typed_accessor_resolves_to_target_row_as_json`. Live in [`examples/gfk_demo`](../gfk_demo/).
 
 ### 2.24c Typed `set_<name>_for::<T>` setter
-**What**: Companion to 2.24b — `Model` derive emits `set_<name>_for::<T: Model>(&pool, target_pk)` per declaration. Resolves the ContentType for `T` via the cached registry and assigns both columns on `self` — `activity.set_target_for::<Post>(&pool, pk)` in place of writing the two columns by hand.
+**What**: Companion to 2.24b: `Model` derive emits `set_<name>_for::<T: Model>(&pool, target_pk)` per declaration. Resolves the ContentType for `T` via the cached registry and assigns both columns on `self`: `activity.set_target_for::<Post>(&pool, pk)` in place of writing the two columns by hand.
 
 **Recipe**:
 
@@ -1094,12 +1093,12 @@ act.set_target_for::<Post>(&pool, post_pk).await?;
 act.insert(&pool).await?;
 ```
 
-Two columns assigned in one call — caller never deals with the integer CT id by hand.
+Two columns assigned in one call; caller never deals with the integer CT id by hand.
 
 **Verified by**: `tests/gfk_typed_accessors.rs::typed_setter_assigns_ct_and_pk_for_target_model`. Live in [`examples/gfk_demo`](../gfk_demo/).
 
 ### 2.24d Admin list view collapses GFK pair into one link
-**What**: When `list_display` names a `generic_fk` relation by its `name`, the admin renders a single column whose cells are `<a href="/{target_table}/{pk}">{app_label}.{model_name} #{pk}</a>` — same shape `contenttypes::render_generic_fk_link` emits on the detail page.
+**What**: When `list_display` names a `generic_fk` relation by its `name`, the admin renders a single column whose cells are `<a href="/{target_table}/{pk}">{app_label}.{model_name} #{pk}</a>`, same shape `contenttypes::render_generic_fk_link` emits on the detail page.
 
 **Recipe**:
 
@@ -1119,7 +1118,7 @@ Implementation prefetches the page's distinct CT ids once before the row loop (u
 **Verified by**: `tests/admin_gfk_list_render_live.rs`.
 
 ### 2.25 Model metadata attributes
-One recipe per attr — a set of container-level metadata attributes that say something about the *table* rather than a column. Every one is parsed by `#[derive(Model)]`, validated at compile time, and exposed on `ModelSchema::<field>` so codegen / admin / API surfaces can read the metadata without re-parsing.
+One recipe per attr: a set of container-level metadata attributes that say something about the *table* rather than a column. Every one is parsed by `#[derive(Model)]`, validated at compile time, and exposed on `ModelSchema::<field>` so codegen / admin / API surfaces can read the metadata without re-parsing.
 
 #### 2.25.1 `#[rustango(managed = false)]`
 **What**: `makemigrations` skips the model entirely (the operator owns the table's DDL). Useful for views, partitioned tables, foreign tables, or any schema the framework shouldn't touch.
@@ -1212,7 +1211,7 @@ Granted via the usual `set_user_perm` / role machinery.
 **PG-only**: MySQL/SQLite have no equivalent; the migration writer skips emission with a `tracing::warn!` so the rest of the migration applies cleanly.
 
 #### 2.25.9 `#[rustango(index_when(...))]`
-**What**: A non-unique partial index — indexes only the rows matching a condition. Sibling of `unique_when` (UNIQUE variant). Container-level.
+**What**: A non-unique partial index: indexes only the rows matching a condition. Sibling of `unique_when` (UNIQUE variant). Container-level.
 
 ```rust
 #[rustango(
@@ -1232,7 +1231,7 @@ Granted via the usual `set_user_perm` / role machinery.
 #### 2.25.10 `#[rustango(default_related_name = "...")]`
 **What**: The accessor name reverse-relation managers use when an FK / M2M field doesn't override it. Validated at compile time as snake_case ASCII.
 
-**Recipe**: `#[rustango(table = "post", default_related_name = "posts")]`. Stored on `ModelSchema::default_related_name`. Declarative-only today (rustango doesn't auto-emit reverse managers yet) — the metadata is the foundation for that work.
+**Recipe**: `#[rustango(table = "post", default_related_name = "posts")]`. Stored on `ModelSchema::default_related_name`. Declarative-only today (rustango doesn't auto-emit reverse managers yet). The metadata is the foundation for that work.
 
 #### 2.25.11 `#[rustango(base_manager_name = "...")]`
 **What**: The manager type `<instance>.<relation>_set` uses when resolving reverse-relation managers. Distinct from `default_manager_name` (what `Model.objects` returns at the class level).
@@ -1240,7 +1239,7 @@ Granted via the usual `set_user_perm` / role machinery.
 **Recipe**: `#[rustango(base_manager_name = "PostManagerExt")]`. Validated as a Rust identifier so it's safe to re-emit as code later. Same declarative-only posture as `default_related_name`.
 
 #### 2.25.12 `#[rustango(required_db_vendor = "...")]`
-**What**: Declares which DB backend the model is intended to run against. `manage check --deploy` walks every model and warns when the declared vendor doesn't match the active `pool.dialect().name()` — catches "I forgot to switch DATABASE_URL" at deploy time rather than the first runtime hit on a backend-specific feature.
+**What**: Declares which DB backend the model is intended to run against. `manage check --deploy` walks every model and warns when the declared vendor doesn't match the active `pool.dialect().name()`: catches "I forgot to switch DATABASE_URL" at deploy time rather than the first runtime hit on a backend-specific feature.
 
 **Accepted values**: `postgres` (aliases: `postgresql`, `pg`) / `mysql` (alias: `mariadb`) / `sqlite` (alias: `sqlite3`). Macro normalizes to the canonical dialect name.
 
@@ -1274,7 +1273,7 @@ Run `manage check --deploy` against a SQLite pool:
 pub struct EventOutbox { /* PG `LISTEN` channel + JSON path queries */ }
 ```
 
-Composes with `required_db_vendor` — set both for fail-fast deploy validation:
+Composes with `required_db_vendor`. Set both for fail-fast deploy validation:
 
 ```rust
 #[rustango(
@@ -1290,7 +1289,7 @@ Composes with `required_db_vendor` — set both for fail-fast deploy validation:
 **What**: Turns the index into a covering index. Optional sub-attr on both `index_when(...)` and `unique_when(...)`. Lists non-key columns that travel along with the index leaf so PG can serve queries entirely from the index without a heap visit (index-only scans).
 
 **Render shape**:
-- **PG 11+**: `CREATE INDEX <name> ON <table> (key_cols) INCLUDE (non_key_cols)` — emitted before the WHERE-suffix.
+- **PG 11+**: `CREATE INDEX <name> ON <table> (key_cols) INCLUDE (non_key_cols)`, emitted before the WHERE-suffix.
 - **MySQL / SQLite**: clause dropped with a `tracing::warn!`. Operators wanting covers on those backends should add a redundant non-key column to the key tuple.
 
 ```rust
@@ -1314,7 +1313,7 @@ Composes with `required_db_vendor` — set both for fail-fast deploy validation:
 Reads `SELECT title, created_at FROM post WHERE status = 'published' AND deleted_at IS NULL` get index-only scans without touching the heap.
 
 #### 2.25.15 `#[rustango(order_with_respect_to = "...")]`
-**What**: Names the FK field this model's instances are ordered relative to — rows are sequenced within their parent, not globally.
+**What**: Names the FK field this model's instances are ordered relative to: rows are sequenced within their parent, not globally.
 
 ```rust
 #[derive(Model)]
@@ -1334,7 +1333,7 @@ Stored on `ModelSchema::order_with_respect_to: Option<&'static str>`. Macro vali
 
 ---
 
-## Chapter 3 — ORM
+## Chapter 3: ORM
 
 13 live recipes against the Author / Post fixture from Chapter 2.
 Run with `DATABASE_URL=... cargo test --test cookbook_chapter03_orm -- --test-threads=1`.
@@ -1359,7 +1358,7 @@ test result: ok. 17 passed; 0 failed; 0 ignored
 * §3.31 `Post::objects().filter_op("published", Op::Eq, true).fetch_on(&pool)` →
   `filter_eq_fetch_returns_matching_rows`
 * §3.34 `Op::Gt` / `Op::Lt` / `Op::ILike` / `Op::In` / `Op::Between` /
-  `Op::IsNull` — six tests covering the full Op surface.
+  `Op::IsNull`: six tests covering the full Op surface.
 * §3.35 `.order_by(&[("col", desc)])` (`true = DESC`, `false = ASC`) →
   `order_by_view_count_desc`
 * §3.36 `.limit(N).offset(M)` for pagination → `limit_offset_paginates`
@@ -1377,7 +1376,7 @@ test result: ok. 17 passed; 0 failed; 0 ignored
   take `rustango::sql::Pool` and run on all three backends.
 * §3.46 raw `sqlx::query_scalar / query_as` for SQL the QuerySet
   doesn't cover → `raw_sql_escape_via_sqlx`
-* §3.47 manual `pool.begin() ... tx.rollback()` — atomic rollback on
+* §3.47 manual `pool.begin() ... tx.rollback()`: atomic rollback on
   UNIQUE violation → `manual_transaction_rolls_back_on_error`
 * §3.48 PG JSONB `@>` containment operator on the `metadata` column →
   `json_operator_on_jsonb_column`
@@ -1388,7 +1387,7 @@ test result: ok. 17 passed; 0 failed; 0 ignored
 > surprise `NULL`.
 
 ### 3.50 QuerySet inspection + introspection
-Eloquent-shape builder helpers covering the common
+Builder helpers covering the common
 "inspect or branch a queryset" patterns:
 
 ```rust
@@ -1430,7 +1429,7 @@ let sql = Post::objects().filter("published", true).to_sql(&pool)?;
 `tests/queryset_is_empty_sqlite_live.rs`,
 `tests/queryset_to_sql_sqlite_live.rs`.
 
-### 3.51 Eloquent shortcuts — find_or_new / find_many_or_fail / insert_or_ignore / aggregates / locking
+### 3.51 Queryset shortcuts: find_or_new / find_many_or_fail / insert_or_ignore / aggregates / locking
 ```rust
 // Find-or-default in one call. Returns (row, exists: bool) so
 // edit-or-create form handlers know which path was taken.
@@ -1471,7 +1470,7 @@ let row = Post::objects()
 ### 3.52 Pagination + find-or-insert + single-value reach
 ```rust
 // Model::paginate(page, per_page, &pool) -> (rows, total) —
-// Eloquent paginate over the whole table.
+// Pages through the whole table.
 let (posts, total) = Post::paginate(2, 10, &pool).await?;
 
 // QuerySet::paginate — filtered counterpart. `total` reflects
@@ -1480,8 +1479,8 @@ let (drafts, total_drafts) = Post::objects()
     .filter("status", "draft")
     .paginate(1, 10, &pool).await?;
 
-// Model::find_or_insert(pk, &pool, fallback) — Eloquent
-// findOrCreate. Persists the fallback if not found. Returns
+// Model::find_or_insert(pk, &pool, fallback)
+// Persists the fallback if not found. Returns
 // (row, exists: bool).
 let (post, found) = Post::find_or_insert(
     pk,
@@ -1489,7 +1488,7 @@ let (post, found) = Post::find_or_insert(
     || Post { id: Auto::default(), title: "new".into() },
 ).await?;
 
-// QuerySet::value<U>(col, &pool) — Eloquent Builder::value().
+// QuerySet::value<U>(col, &pool)
 // Single column from the first row of a filtered queryset.
 let email: Option<String> = User::objects()
     .filter("id", 1_i64)
@@ -1501,7 +1500,7 @@ let email: Option<String> = User::objects()
 [`tests/model_find_or_insert_sqlite_live.rs`](../../tests/model_find_or_insert_sqlite_live.rs),
 [`tests/queryset_value_sqlite_live.rs`](../../tests/queryset_value_sqlite_live.rs).
 
-## Chapter 4 — Migrations
+## Chapter 4: Migrations
 
 5 live recipes against a live database verifying the migration lifecycle.
 Run with `DATABASE_URL=... cargo test --test cookbook_chapter04_migrations -- --test-threads=1`.
@@ -1522,26 +1521,26 @@ test composite_fk_ops_serialize_round_trip ... ok
 test result: ok. 5 passed; 0 failed; 0 ignored
 ```
 
-* §4.51 / 4.53 / 4.54 / 4.61 — `migrate(&pool, &dir)` applies pending,
+* §4.51 / 4.53 / 4.54 / 4.61: `migrate(&pool, &dir)` applies pending,
   `unapply(&pool, &dir, name)` rolls back. Verifies schema catalog
   before + after. → `apply_then_unapply_round_trip`
-* §4.55 / 4.57 / 4.58 — `Migration { name, prev, scope, atomic, snapshot,
+* §4.55 / 4.57 / 4.58: `Migration { name, prev, scope, atomic, snapshot,
   forward: Vec<Operation> }` with `Operation::Schema(SchemaChange)` +
   `Operation::Data(DataOp { sql, reverse_sql, reversible })`.
   Externally-tagged JSON: `{"schema": {"CreateTable": "..."}}` /
   `{"data": {"sql": "...", "reverse_sql": "...", "reversible": true}}`.
   → `migration_serde_round_trips_schema_and_data_ops`
-* §4.56 — `embed_migrations!("migrations")` baked into the binary at
+* §4.56: `embed_migrations!("migrations")` baked into the binary at
   compile time; `EMBEDDED.iter()` enumerates the migrations the
   current cookbook ships with. → `embedded_migrations_const_is_loaded`
-* §4.59 — `AlterColumnType` / `AlterColumnNullable` /
+* §4.59: `AlterColumnType` / `AlterColumnNullable` /
   `AlterColumnDefault` (and friends) round-trip via the same
   externally-tagged JSON. → `alter_column_ops_serialize_with_external_tag`
-* §4.64 — `AddCompositeFk { table, name, to, from, on }` /
+* §4.64: `AddCompositeFk { table, name, to, from, on }` /
   `DropCompositeFk { table, name }` round-trip.
   → `composite_fk_ops_serialize_round_trip`
 
-## Chapter 5 — Multi-tenancy
+## Chapter 5: Multi-tenancy
 
 One comprehensive live test that provisions two tenants in schema
 mode, then exercises every resolver against the seeded registry.
@@ -1557,40 +1556,40 @@ test result: ok. 1 passed; 0 failed; 0 ignored
 ```
 
 The admin RBAC and change-password recipes (§5.83–§5.84) are each
-covered by their own live browser test — see the **Verified by**
+covered by their own live browser test, see the **Verified by**
 pointers on those sections.
 
-* §5.66 `SubdomainResolver::new(apex)` — extracts `acme` from
+* §5.66 `SubdomainResolver::new(apex)`: extracts `acme` from
   `acme.cookbook-test.local` then DB-loads the matching `Org`.
-* §5.68 `HeaderResolver::default()` — reads `X-Org` header slug.
-* §5.70 `ChainResolver::new().push(...).push(...)` — first hit wins
+* §5.68 `HeaderResolver::default()`: reads `X-Org` header slug.
+* §5.70 `ChainResolver::new().push(...).push(...)`: first hit wins
   (Subdomain → Header fallback when no subdomain present).
-* §5.71 schema-per-tenant — `create_tenant_if_missing(...)` creates a
+* §5.71 schema-per-tenant: `create_tenant_if_missing(...)` creates a
   PG schema named after the slug + INSERTs the `Org` row + applies
   tenant-scoped migrations.
-* §5.73 `TenantPools::scoped_pool(&org)` — returns a tenant-scoped
+* §5.73 `TenantPools::scoped_pool(&org)`: returns a tenant-scoped
   pool whose `search_path` lands on the tenant's schema.
-* §5.74 `tenancy::migrate_registry / migrate_tenants` — registry-
+* §5.74 `tenancy::migrate_registry / migrate_tenants`: registry-
   scoped vs tenant-scoped migration passes.
 
 → `provision_two_tenants_then_resolve_and_lazy_pool`
 
 The tenant Builder + apex/subdomain HTTP host split is exercised
-implicitly by the `Cli::new().tenancy().run()` runserver path —
+implicitly by the `Cli::new().tenancy().run()` runserver path:
 covered by Chapter 1 §1.5 and the framework's own `tenant_admin_live`
 test.
 
-* §5.77 **Extras on tenant users** — three escalating options when the
+* §5.77 **Extras on tenant users**: three escalating options when the
   framework's seven `rustango_users` columns aren't enough:
-  1. **JSONB `data` column** — stuff sparse attributes into
+  1. **JSONB `data` column**: stuff sparse attributes into
      `user.data["display_name"]`. Zero migration, no override. Right
      answer for preferences / onboarding flags.
-  2. **Sibling `UserProfile` model with FK** — typed, indexable extras
+  2. **Sibling `UserProfile` model with FK**: typed, indexable extras
      without touching `rustango_users`. Define a regular
      `#[derive(Model)]` with `#[rustango(fk = "rustango_users")]`,
      then `cargo run -- makemigrations && cargo run -- migrate`. Works
      on any project, including ones already in production.
-  3. **`Cli::user_model::<AppUser>()`** — extras inline on
+  3. **`Cli::user_model::<AppUser>()`**: extras inline on
      `rustango_users` itself (greenfield only).
      `impl rustango::tenancy::TenantUserModel for AppUser {}` on a
      `#[derive(Model)] #[rustango(table = "rustango_users")]` struct
@@ -1604,7 +1603,7 @@ test.
      the generated `CREATE TABLE rustango_users`. Caveats:
      - Only one model may claim `table = "rustango_users"`. Register
        `AppUser` *instead of* the framework `User` (don't register
-       both) — two models on the same table make `makemigrations`
+       both): two models on the same table make `makemigrations`
        ambiguous.
      - Validation (`validate_tenant_user_schema`) rejects a wrong
        table name or a missing required column.
@@ -1613,7 +1612,7 @@ test.
   → see [docs/manage.md "Custom user model"](../../../../docs/manage.md#custom-user-model-extra-columns-on-rustango_users)
     for the full step-by-step recipe.
 
-### 5.78 `TenantPoolsConfig` — pool tuning
+### 5.78 `TenantPoolsConfig`: pool tuning
 **What**: Knobs on the database-mode pool builder. Pre-0.27.7 every tenant pool was `PgPoolOptions::new().max_connections(N)` and nothing else, leaving sqlx defaults to drive timeouts / lifetimes. Apps hitting slow upstreams (vault-resolved DSNs, distant databases) had no way to tune them without bypassing `TenantPools` entirely.
 
 **When**: Production tenants that get regular traffic and want sub-second first-request latency; deployments behind PG load balancers with `idle_in_transaction_session_timeout`; clouds with rotating IAM credentials.
@@ -1646,7 +1645,7 @@ Defaults are conservative: `min_connections = 0`, `prewarm_active_tenants = fals
 
 ---
 
-### 5.79 `RouteConfig` — configurable URL prefixes
+### 5.79 `RouteConfig`: configurable URL prefixes
 **What**: One struct that drives every framework-mounted URL prefix on the tenant admin (login, logout, admin, audit, static, brand). The default is `/login`, `/admin`, `/audit`, `/_static`, `/_brand` (`RouteConfig::friendly()` is the same); `RouteConfig::legacy()` switches to the old `__login` / `__admin` / `__static__` / `__brand__` paths.
 
 **When**: Apps whose own routes already use `/admin/...` or `/login`, or deployments that keep the pre-0.29 `__` URLs for bookmarks and integrations.
@@ -1680,13 +1679,13 @@ Also exposes session TTLs (`tenant_session_ttl`, `operator_session_ttl` (at most
 ---
 
 ### 5.80 Operator-as-superuser tenant impersonation
-**What**: From the operator console org-edit page (`/orgs/{slug}/edit`), an operator can click "Open admin as superuser →" to get an HMAC-signed, single-use handoff token in the redirect URL, which the tenant admin redeems for a host-scoped cookie that logs them into that tenant's admin with implicit superuser rights. No password reset, no shadow account. The tenant admin renders a sticky warning banner ("You are impersonating tenant `acme` as operator `admin` — [End impersonation]") on every page so the privileged context is visible at all times.
+**What**: From the operator console org-edit page (`/orgs/{slug}/edit`), an operator can click "Open admin as superuser →" to get an HMAC-signed, single-use handoff token in the redirect URL, which the tenant admin redeems for a host-scoped cookie that logs them into that tenant's admin with implicit superuser rights. No password reset, no shadow account. The tenant admin renders a sticky warning banner ("You are impersonating tenant `acme` as operator `admin`", with an "End impersonation" button) on every page so the privileged context is visible at all times.
 
-**When**: Customer support — operator needs to reproduce a tenant-side bug; admin maintenance — fix a malformed model row in a tenant DB; onboarding — sanity-check a freshly-provisioned tenant before handing it over.
+**When**: Customer support. An operator can reproduce a tenant-side bug, fix a malformed model row in a tenant DB, or sanity-check a freshly provisioned tenant before handing it over.
 
 **API**: [`tenancy::tenant_console::TenantSessionPayload::impersonation`](../../src/tenancy/tenant_console.rs); [`operator_console::OperatorConsole::impersonation`](../../src/tenancy/operator_console/mod.rs); [`admin::Builder::impersonated_by`](../../src/admin/urls.rs).
 
-**Recipe**: enabled automatically by `server::Builder` when both an operator session secret and a tenant session secret are configured. The operator-side form posts to `/orgs/{slug}/impersonate`; the response sets a slug-pinned tenant cookie with TTL `RouteConfig::impersonation_ttl` (default 1h), which `RUSTANGO_OPERATOR_IMPERSONATION_TTL_SECS` overrides; a value that is not a whole number of seconds of at least 1 stops the server at boot. The cookie payload carries an `imp` field (operator user id) — distinguishable from native tenant sessions and audit-logged into `rustango_audit_log` on issue. Clicking "End impersonation" in the banner clears the cookie.
+**Recipe**: enabled automatically by `server::Builder` when both an operator session secret and a tenant session secret are configured. The operator-side form posts to `/orgs/{slug}/impersonate`; the response sets a slug-pinned tenant cookie with TTL `RouteConfig::impersonation_ttl` (default 1h), which `RUSTANGO_OPERATOR_IMPERSONATION_TTL_SECS` overrides; a value that is not a whole number of seconds of at least 1 stops the server at boot. The cookie payload carries an `imp` field (operator user id), distinguishable from native tenant sessions and audit-logged into `rustango_audit_log` on issue. Clicking "End impersonation" in the banner clears the cookie.
 
 ```env
 # Optional — override the 1h impersonation cookie TTL:
@@ -1698,13 +1697,13 @@ RUSTANGO_OPERATOR_IMPERSONATION_TTL_SECS=900   # 15 min
 ---
 
 ### 5.81 Registry-scope filter on tenant admin
-**What**: A `tenant_mode()` Builder flag on `admin::Builder` that filters out registry-scoped models (Org, Operator, Permission registry, etc.) from the tenant-side admin sidebar and request resolver. Without it, a tenant superuser would see — and could route to — `Org` / `Operator` rows that live in the registry DB; the request would actually resolve those rows out of the tenant pool's `search_path` fallback, leaking cross-tenant data.
+**What**: A `tenant_mode()` Builder flag on `admin::Builder` that filters out registry-scoped models (Org, Operator, Permission registry, etc.) from the tenant-side admin sidebar and request resolver. Without it, a tenant superuser would see, and could route to, `Org` / `Operator` rows that live in the registry DB; the request would actually resolve those rows out of the tenant pool's `search_path` fallback, leaking cross-tenant data.
 
-**When**: Always — `server::Builder` sets it for you. Only call manually if you're hand-rolling the inner admin router (e.g. mounting the admin alongside an unusual host shape).
+**When**: Always. `server::Builder` sets it for you. Only call manually if you're hand-rolling the inner admin router (e.g. mounting the admin alongside an unusual host shape).
 
 **API**: [`admin::Builder::tenant_mode`](../../src/admin/urls.rs); [`admin::AppState::is_visible`](../../src/admin/urls.rs); [`ModelScope::Registry` / `Tenant`](../../src/core/schema.rs).
 
-**Recipe**: opt-out only — most apps don't touch this. The check fires both on inventory-walk (sidebar enumeration) and on URL resolution (`lookup_model`), so a hand-typed `/admin/rustango_orgs` URL on the tenant side returns 404 instead of leaking registry rows.
+**Recipe**: opt-out only. Most apps don't touch this. The check fires both on inventory-walk (sidebar enumeration) and on URL resolution (`lookup_model`), so a hand-typed `/admin/rustango_orgs` URL on the tenant side returns 404 instead of leaking registry rows.
 
 **Verified by**: `admin::urls::tests::*` (6 unit tests covering scope filter + `admin_prefix` Builder variants).
 
@@ -1728,14 +1727,14 @@ RUSTANGO_OPERATOR_IMPERSONATION_TTL_SECS=900   # 15 min
 
 **When**: Operators want to inspect or edit role memberships, role-level codename grants, and per-user overrides without reaching for SQL or the `assign_role` / `grant_role_perm` / `set_user_perm` Rust APIs.
 
-**API**: [`auth::permissions`](../../src/auth/permissions.rs) — Models `Role`, `RolePermission`, `UserRole`, `UserPermission` plus the `User` model from [`auth::user`](../../src/auth/user.rs).
+**API**: [`auth::permissions`](../../src/auth/permissions.rs): Models `Role`, `RolePermission`, `UserRole`, `UserPermission` plus the `User` model from [`auth::user`](../../src/auth/user.rs).
 
 Plus a **Roles & permissions panel** rendered on the user detail page (`/{admin_url}/rustango_users/{id}`):
 
 - Lists each assigned role with a link to its detail page.
-- Lists the user's effective codenames — union of role grants + direct grants minus explicit denials. Computed by the same SQL the runtime [`has_perm`](../../src/auth/permissions.rs) check uses, so what you see is what `has_perm` enforces.
+- Lists the user's effective codenames: union of role grants + direct grants minus explicit denials. Computed by the same SQL the runtime [`has_perm`](../../src/auth/permissions.rs) check uses, so what you see is what `has_perm` enforces.
 - Quick links to the four manage-able junction tables for inline editing of memberships, role-level grants, and per-user overrides.
-- Hides itself silently when the permission tables haven't been seeded — same posture as the audit-trail panel.
+- Hides itself silently when the permission tables haven't been seeded, same posture as the audit-trail panel.
 
 ```sh
 # Bootstrap the perm tables on a fresh tenant (idempotent):
@@ -1748,19 +1747,19 @@ cargo run -- create-user acme alice --password Hunter2-alice-pw
 
 **Verified by**: `tests/admin_user_roles_panel_live.rs::user_detail_page_renders_roles_and_effective_perms` (provisions a user with one role granting two codenames, one direct grant, one explicit denial; asserts the panel renders the role + effective grants and that the denial suppresses the role-granted codename); plus `auth::permissions::admin_config_tests` (asserts every junction model carries `admin(...)` and stays in `ModelScope::Tenant`).
 
-**Out of scope**: inline assign/revoke buttons on the user detail panel (currently read-only — manage via junction tables); `rustango_permissions` catalog as an admin page (it has no Rust `Model` today; adding one would diff against existing tenants' bootstrap snapshots — needs a schema-aware migration).
+**Out of scope**: inline assign/revoke buttons on the user detail panel (currently read-only; manage via junction tables); `rustango_permissions` catalog as an admin page (it has no Rust `Model` today; adding one would diff against existing tenants' bootstrap snapshots; needs a schema-aware migration).
 
 ---
 
 ### 5.84 Self-serve change-password page + `--generate`
-**What**: A self-serve change-password flow on the tenant admin (`/change-password`) — the user enters their current password plus a new one and the framework verifies + rotates without operator involvement. Plus a `change-password` / `change-operator-password` CLI counterpart and a `--generate` flag on every password verb.
+**What**: A self-serve change-password flow on the tenant admin (`/change-password`). The user enters their current password plus a new one and the framework verifies + rotates without operator involvement. Plus a `change-password` / `change-operator-password` CLI counterpart and a `--generate` flag on every password verb.
 
 **When**: Whenever the user remembers their current password (rotation, periodic refresh, switching from a generated bootstrap password). Operator-driven recovery for locked-out users still uses `reset-password` / `reset-operator-password`.
 
 **API**:
 - [`tenancy::routes::RouteConfig::change_password_url`](../../src/tenancy/routes.rs) (default `/change-password`; `legacy()` → `/__change-password`).
-- [`admin::Builder::change_password_url`](../../src/admin/urls.rs) — surfaces the link in the standalone admin sidebar; tenant admin Builder threads it through automatically.
-- [`auth::passwords::generate(length)`](../../src/auth/passwords.rs) — `OsRng`-backed generator over a 58-character unambiguous alphabet (no `0/O`, `1/l/I`).
+- [`admin::Builder::change_password_url`](../../src/admin/urls.rs): surfaces the link in the standalone admin sidebar; tenant admin Builder threads it through automatically.
+- [`auth::passwords::generate(length)`](../../src/auth/passwords.rs): `OsRng`-backed generator over a 58-character unambiguous alphabet (no `0/O`, `1/l/I`).
 
 **Recipe** (tenant admin):
 
@@ -1791,14 +1790,14 @@ cargo run -- reset-password acme alice --generate
 
 **Out of scope**: operator-driven password reset on a tenant user via the operator console UI (the `reset-password` CLI verb already covers this path; UI sugar deferred); password strength enforcement at the form layer (the `passwords::strength_score` helper exists but isn't wired in).
 
-**Password rotation invalidates older sessions**: a `password_changed_at` column on `User` / `Operator` is stamped to `NOW()` on every password change. Session cookies carry an issued-at (`iat`) claim, and `validate_session` / `require_session` reject any cookie whose `iat` predates `password_changed_at` — so changing a password logs out every session minted before the change.
+**Password rotation invalidates older sessions**: a `password_changed_at` column on `User` / `Operator` is stamped to `NOW()` on every password change. Session cookies carry an issued-at (`iat`) claim, and `validate_session` / `require_session` reject any cookie whose `iat` predates `password_changed_at`, so changing a password logs out every session minted before the change.
 
 **Verified by**: `tenant_console::tests::new_payload_stamps_iat_at_construction_time` and the live test `admin_change_password_ui_live::session_minted_before_password_rotation_is_rejected`.
 
-## Chapter 6 — Auth + permissions
+## Chapter 6: Auth + permissions
 
 7 live tests on the password / API-key / JWT / permission primitives.
-No DB needed — pure crypto. Run with `cargo test --test cookbook_chapter06_auth`.
+No DB needed: pure crypto. Run with `cargo test --test cookbook_chapter06_auth`.
 
 ```console
 $ cargo test --test cookbook_chapter06_auth
@@ -1823,7 +1822,7 @@ test result: ok. 7 passed; 0 failed; 0 ignored
   → `<table>.<action>` codename strings (`cookbook_author.view`).
   → `permission_codename_for_model_resolves_app_action_model`
 
-## Chapter 7 — Forms + serializer
+## Chapter 7: Forms + serializer
 
 6 tests covering `ModelFormFor<T>` parse/from_json/error aggregation/
 bound-validation/null handling/insert-query emission. No DB needed.
@@ -1848,9 +1847,9 @@ cookbook_chapter07h_many_serializer ....................... ok (4)
 ```
 
 Three further Chapter 7 suites need a live database, so they are not in the block
-above — run them with `DATABASE_URL` set and `--test-threads=1`.
+above; run them with `DATABASE_URL` set and `--test-threads=1`.
 
-### 7c / 7d — the non-admin, user-facing form route
+### 7c / 7d: the non-admin, user-facing form route
 
 `/authors/new` and its edit counterpart are tenant-aware form routes outside the admin:
 they boot a real server, submit real form bodies over HTTP, and assert the redirect and
@@ -1863,7 +1862,7 @@ database error.
 (create), [`tests/cookbook_chapter07d_edit_form.rs`](tests/cookbook_chapter07d_edit_form.rs)
 (open + edit an existing record).
 
-### 7e `validate_unique_together` — friendly errors for a composite UNIQUE
+### 7e `validate_unique_together`: friendly errors for a composite UNIQUE
 
 **What**: The composite UNIQUE index from §2.18b rejects a duplicate `(org_id, user_id)`
 pair at the database, and without a pre-check the form re-render carries the raw
@@ -1875,21 +1874,21 @@ hit into per-field `FormErrors` keyed by every column in the conflict.
 **When**: Any form over a model carrying `unique_together`. This is the call §2.18b's
 caveat sends you here for.
 
-`pk_value` is what excludes the row being edited from its own conflict check — pass the
+`pk_value` is what excludes the row being edited from its own conflict check. Pass the
 current PK on update, and `None` on create.
 
-**Verified by**: [`tests/cookbook_chapter07e_unique_together_validator.rs`](tests/cookbook_chapter07e_unique_together_validator.rs)
-— `validator_accepts_when_no_existing_pair`,
+**Verified by**: [`tests/cookbook_chapter07e_unique_together_validator.rs`](tests/cookbook_chapter07e_unique_together_validator.rs):
+`validator_accepts_when_no_existing_pair`,
 `validator_rejects_with_per_field_errors_on_create`, `validator_accepts_different_pair`,
 `validator_excludes_own_row_on_update`.
 
-* §7.95 `ModelFormFor::<T>::parse(&HashMap<String,String>)` — form-
+* §7.95 `ModelFormFor::<T>::parse(&HashMap<String,String>)`: form-
   encoded payload → `(columns, values)` with per-field bound
   validation. Auto<T> PK and `auto_now_add` columns are skipped
   (DB fills them). → `modelform_parses_form_encoded_into_typed_values`
 * §7.95 missing required fields aggregate into `FormErrors`, one
   entry per field. → `modelform_missing_required_fields_aggregate_errors`
-* §7.96 `ModelFormFor::<T>::from_json(&serde_json::Value)` — JSON
+* §7.96 `ModelFormFor::<T>::from_json(&serde_json::Value)`: JSON
   request body. Null values on `Option<T>` write explicit
   `SqlValue::Null`. → `modelform_from_json_parses_object`,
   `modelform_from_json_null_writes_explicit_null`
@@ -1899,102 +1898,102 @@ current PK on update, and `None` on create.
 * §7.99 `into_insert_query()` emits an `InsertQuery` against the
   model's table. → `modelform_into_insert_query_targets_model_table`
 
-> **Note**: `ModelFormFor::parse` skips every auto-populated field —
-> `auto_now_add` timestamps like `joined_at: Auto<DateTime<Utc>>` and
-> `Auto<T>` primary keys, generated columns — and `into_insert_query` fills
+> **Note**: `ModelFormFor::parse` skips every auto-populated field
+> (`auto_now_add` timestamps like `joined_at: Auto<DateTime<Utc>>` and
+> `Auto<T>` primary keys, generated columns) and `into_insert_query` fills
 > the timestamps and `default_uuid_v7` keys itself.
 > Your form only has to carry the fields a user actually enters.
 
-### 7.99b `#[derive(Serializer)]` — a JSON façade over a model
+### 7.99b `#[derive(Serializer)]`: a JSON façade over a model
 
 6 tests in `tests/cookbook_chapter07b_serializer.rs` exercise the
 serializer derive against the cookbook's `Author` model. Run with
 `cargo test --test cookbook_chapter07b_serializer`.
 
-* `from_model` + `to_value` round-trip — every field maps from the
+* `from_model` + `to_value` round-trip: every field maps from the
   model and lands in the JSON output. → `serializer_from_model_then_to_value_round_trip`
-* `#[serializer(read_only)]` — excluded from `writable_fields()`,
+* `#[serializer(read_only)]`: excluded from `writable_fields()`,
   still appears in JSON output. → `read_only_field_omitted_from_writable_fields`
-* `#[serializer(write_only)]` — excluded from JSON output, accepted
+* `#[serializer(write_only)]`: excluded from JSON output, accepted
   on input. → `write_only_field_excluded_from_json_output`
-* `#[serializer(source = "x")]` — renames the JSON key to a
+* `#[serializer(source = "x")]`: renames the JSON key to a
   different model field. → `source_attribute_renames_json_key`
-* `#[serializer(skip)]` — uses `Default::default()`, leaves the field
+* `#[serializer(skip)]`: uses `Default::default()`, leaves the field
   in JSON but excludes it from `writable_fields()`. →
   `skip_field_uses_default_and_appears_in_json_unchanged`
-* `many_to_value` — batches a `Vec<Model>` into a JSON array. →
+* `many_to_value`: batches a `Vec<Model>` into a JSON array. →
   `many_to_value_batches_into_json_array`
 
 **Beyond the core derive**, `#[derive(Serializer)]` also supports:
 
-1. **Nested FK** — `#[serializer(nested)]` on a field whose type is
+1. **Nested FK**: `#[serializer(nested)]` on a field whose type is
    itself a serializer and whose model source is a `ForeignKey<Parent>`
    emits the nesting glue. The FK must be loaded first (`.get(&pool)`
    or `.select_related(...)`).
    → `tests/cookbook_chapter07g_nested_serializer.rs`
-2. **Computed fields** — `#[serializer(method = "fn_name")]` calls an
+2. **Computed fields**: `#[serializer(method = "fn_name")]` calls an
    inherent `fn(model: &T) -> FieldType` during `from_model`.
    → `tests/cookbook_chapter07f_serializer_method_and_validators.rs`
-3. **ViewSet ↔ Serializer wiring** —
+3. **ViewSet ↔ Serializer wiring**:
    `ViewSet::for_model(...).serializer::<S>()` runs list/detail output
    through the serializer instead of the bare model.
    → `tests/cookbook_chapter09b_viewset_serializer.rs`
-4. **Collections (M2M / one-to-many)** —
+4. **Collections (M2M / one-to-many)**:
    `#[serializer(many = ChildSerializer)]` emits a typed
    `set_<field>(&mut self, &[ChildModel])` setter; fetch the children
    (accessors are async), call the setter, then serialize.
    → `tests/cookbook_chapter07h_many_serializer.rs`
-5. **Per-field validators** — `#[serializer(validate = "fn_name")]`
+5. **Per-field validators**: `#[serializer(validate = "fn_name")]`
    runs a per-field validator, on top of model-level
    `min`/`max`/`max_length`.
    → `tests/cookbook_chapter07f_serializer_method_and_validators.rs`
 
-## Chapter 8 — Admin
+## Chapter 8: Admin
 
 Two parts: in-process router smoke + a real-browser playwright session.
 
 **What it looks like.** These are live captures of the auto-admin
 served by the [`admin_demo`](../admin_demo) companion (a plain,
-non-tenanted admin so the pages render without tenant host-routing —
+non-tenanted admin so the pages render without tenant host-routing,
 see [screenshots/README.md](screenshots/README.md)). The same widgets
 back the cookbook's own admin.
 
 The model index groups every registered model by app and lists a
 recent-actions log:
 
-![Admin dashboard — models grouped by app, recent actions](screenshots/ch08-admin-dashboard.png)
+![Admin dashboard: models grouped by app, recent actions](screenshots/ch08-admin-dashboard.png)
 
-A model's `admin(...)` block drives the list view — `list_display`
+A model's `admin(...)` block drives the list view: `list_display`
 columns, a `list_filter` sidebar, `search_fields` with help text, bulk
 actions, and pagination:
 
-![Post list view — columns, filters, search, bulk actions, pagination](screenshots/ch08-post-list.png)
+![Post list view: columns, filters, search, bulk actions, pagination](screenshots/ch08-post-list.png)
 
 The detail page renders the record, an inline child table
-(`register_admin_inline!` — the post's comments), and an audit trail
+(`register_admin_inline!`: the post's comments), and an audit trail
 with a per-write JSON diff:
 
-![Post detail — inline comments and audit trail](screenshots/ch08-post-edit.png)
+![Post detail: inline comments and audit trail](screenshots/ch08-post-edit.png)
 
-### Part A — in-process smoke (no socket, no browser)
+### Part A: in-process smoke (no socket, no browser)
 
 `tests/cookbook_chapter08_admin.rs` boots `admin::Builder::new(pool)
 .build()` and hits routes via `tower::ServiceExt::oneshot`. 2 tests:
 
-* §8.100 / 8.101 `admin_builder_serves_list_page_for_registered_model`
-  — `GET /cookbook_author` returns 200 with the table name in the body.
-* §8.103 `admin_create_form_renders_input_for_each_writable_field` —
+* §8.100 / 8.101 `admin_builder_serves_list_page_for_registered_model`:
+  `GET /cookbook_author` returns 200 with the table name in the body.
+* §8.103 `admin_create_form_renders_input_for_each_writable_field`:
   `GET /cookbook_author/new` returns 200; HTML contains `name="name"`,
   `name="email"`, `name="bio"`; does NOT contain `name="id"` (Auto<i64>
   PK is server-assigned and hidden from the create form).
 
 Run: `DATABASE_URL=... cargo test --test cookbook_chapter08_admin -- --test-threads=1`.
 
-### Part B/C — real-binary HTTP loop (Chapter 8b)
+### Part B/C: real-binary HTTP loop (Chapter 8b)
 
 `tests/cookbook_chapter08b_browser_forms.rs` boots the actual
 `cookbook_blog` binary against an isolated DB and drives the full
-admin form + ViewSet flow over HTTP — the closest a Rust integration
+admin form + ViewSet flow over HTTP, the closest a Rust integration
 test comes to a real browser session without playwright in the loop.
 1 test:
 
@@ -2011,12 +2010,12 @@ test comes to a real browser session without playwright in the loop.
 Run: `DATABASE_URL=... cargo test --test cookbook_chapter08b_browser_forms -- --test-threads=1`.
 
 > **Note**: the admin's create/edit handler skips auto-populated
-> fields server-side — `auto_now_add` timestamps and `Auto<T>` PKs
+> fields server-side: `auto_now_add` timestamps and `Auto<T>` PKs
 > are filled by the database, so posting a new Author through the
 > admin never asks for `joined_at`. (Same rule as `ModelForm::parse`
 > in Chapter 7.)
 
-### Part D — real-browser session (playwright MCP)
+### Part D: real-browser session (playwright MCP)
 
 Reproducible by hand:
 
@@ -2044,11 +2043,11 @@ cargo run -- migrate
 
 Verified browser-side via playwright MCP:
 
-* §8.0 `http://localhost:8765/login` — operator login form renders
+* §8.0 `http://localhost:8765/login`: operator login form renders
   with username/password/Sign in. Logging in as `admin / Letmein-admin-1`
   lands on the operator console (sidebar nav: Home, Operators,
   Organizations).
-* §8.0 `http://acme.localhost:8765/login` — tenant login form
+* §8.0 `http://acme.localhost:8765/login`: tenant login form
   renders titled "Sign in to **acme**". Logging in as `alice /
   Tenant-pw-2026` lands on the tenant admin index showing every registered
   model split by app group: `apps` (the cookbook's blog/auth/etc.
@@ -2059,10 +2058,10 @@ Verified browser-side via playwright MCP:
 "cookbook_author" does not exist`) when a tenant-scoped model's table
 isn't materialized in the tenant's schema. The cookbook's models live
 in inventory but no `make-migrations` has been run for them, so the
-admin lists them on the index then errors on browse — run
+admin lists them on the index then errors on browse; run
 `migrate-tenants` first to materialize the tables.
 
-### 8.112 `register_admin_inline!` — read-only inline display
+### 8.112 `register_admin_inline!`: read-only inline display
 **What**: Render N child rows under a parent's admin detail page,
 keyed on a single FK column. Each row links into the child's admin
 detail. Foundation for the editable variant in 8.113.
@@ -2082,16 +2081,16 @@ rustango::register_admin_inline!(
 
 The parent's `/admin/blog_post/<pk>` page renders a "Comments"
 panel below the parent fields. Multiple inlines per parent are
-supported — each registration produces a separate panel.
+supported; each registration produces a separate panel.
 
 **Verified by**: `tests/admin_inlines_live.rs`.
 
-### 8.113 `register_admin_inline!` — editable inlines + FormSet POST
+### 8.113 `register_admin_inline!`: editable inlines + FormSet POST
 **What**: Same registration shape as 8.112; rows on the **edit** page
 become editable inputs. `extra` blank rows let the operator add new
 children, each existing row gets a hidden PK + a `DELETE` checkbox.
 On POST the handler dispatches per row: PK+DELETE → `delete_pool`;
-PK → `update_pool` (FK column skipped — no reparenting); no PK +
+PK → `update_pool` (FK column skipped, no reparenting); no PK +
 non-empty → `insert_pool` with FK pinned to the parent.
 
 ```rust
@@ -2110,7 +2109,7 @@ The full management-form shape is rendered: `<prefix>-TOTAL_FORMS`,
 
 **Verified by**: `tests/admin_inlines_edit_live.rs`.
 
-### 8.114 `register_admin_inline_generic!` — generic admin inlines
+### 8.114 `register_admin_inline_generic!`: generic admin inlines
 **What**: Generic variant of 8.112/8.113. Keys on a
 `(content_type_id, object_pk)` pair instead of a single FK column, so
 one inline serves children that can hang off any parent model.
@@ -2148,15 +2147,15 @@ pages render the `ct_column` as a `<select>` populated from
 `<app_label>.<model_name>`; the row's current CT is pre-selected
 on edit.
 
-No extra wiring required — the picker is automatic when the schema
+No extra wiring required. The picker is automatic when the schema
 declares a `generic_fk`. Operators no longer have to memorize
 integer CT ids.
 
 **Verified by**: `tests/admin_gfk_picker_live.rs`.
 
 ### 8.116 Full GFK demo
-The complete polymorphic-relations surface — declaration, accessor,
-setter, list-view link, both inline variants, and the picker — is
+The complete polymorphic-relations surface (declaration, accessor,
+setter, list-view link, both inline variants, and the picker) is
 exercised end-to-end in [`examples/gfk_demo`](../gfk_demo/). Run
 locally with:
 
@@ -2168,17 +2167,17 @@ DATABASE_URL='sqlite:./var/gfk_demo.db?mode=rwc' \
 ```
 
 Visit `http://localhost:8080/` and click through:
-- `/gfkdemo_post/1` — Tags + Comments inline panels (read-only display)
-- `/gfkdemo_post/1/edit` — editable inlines with `extra` blank rows
-- `/gfkdemo_tag` — list view with the `target` column as one clickable link
-- `/gfkdemo_tag/new` — create form with the CT `<select>` picker
+- `/gfkdemo_post/1`: Tags + Comments inline panels (read-only display)
+- `/gfkdemo_post/1/edit`: editable inlines with `extra` blank rows
+- `/gfkdemo_tag`: list view with the `target` column as one clickable link
+- `/gfkdemo_tag/new`: create form with the CT `<select>` picker
 
 One sqlite file, no tenancy, ~150 LOC across `main.rs` + `models.rs` + `seed.rs`.
 
-## Chapter 9b — Template views (class-based views)
+## Chapter 9b: Template views
 
-**Verified by**: [`tests/cookbook_chapter09c_template_views.rs`](tests/cookbook_chapter09c_template_views.rs)
-— `list_paginates_and_renders_search_context`, `detail_renders_object_context`,
+**Verified by**: [`tests/cookbook_chapter09c_template_views.rs`](tests/cookbook_chapter09c_template_views.rs):
+`list_paginates_and_renders_search_context`, `detail_renders_object_context`,
 `create_view_inserts_then_redirects_to_pk_url`, `delete_view_two_step_flow`. Note the
 file is numbered **09c**, not 09b; `cookbook_chapter09b_viewset_serializer.rs` is a
 different subject (Chapter 9's serializer marriage).
@@ -2189,7 +2188,7 @@ different subject (Chapter 9's serializer marriage).
 [`templates::views::UpdateView`](../../src/templates/views.rs),
 [`templates::views::DeleteView`](../../src/templates/views.rs).
 
-The `template_views` module is the HTML-side sibling of `viewset` —
+The `template_views` module is the HTML-side sibling of `viewset`:
 generic class-based views that build a Tera-rendered `axum::Router`
 over any `#[derive(Model)]` schema. The full CRUD surface ships:
 `ListView`, `DetailView`, `CreateView`, `UpdateView`, `DeleteView`.
@@ -2240,23 +2239,23 @@ Tera context (consistent across views so templates port cleanly):
 
 | view | context vars |
 |------|--------------|
-| `ListView` | `object_list` (Vec of row-as-JSON), `page`, `page_size`, `total`, `total_pages`, `has_next`, `has_prev`, `filters` (Map), `search` (String), `ordering` (String — active spec or `""`), `next_page_url` / `prev_page_url` (Option<String> — query strings preserving filter/search/ordering across pagination) |
+| `ListView` | `object_list` (Vec of row-as-JSON), `page`, `page_size`, `total`, `total_pages`, `has_next`, `has_prev`, `filters` (Map), `search` (String), `ordering` (String: active spec or `""`), `next_page_url` / `prev_page_url` (Option<String>, query strings preserving filter/search/ordering across pagination) |
 | `DetailView` | `object` (single row as JSON) |
 | `CreateView` (GET) | `form: { fields, errors }`, `is_create=true`, `is_update=false` |
 | `UpdateView` (GET) | `form: { fields, errors }`, `object`, `pk`, `is_create=false`, `is_update=true` |
 | `DeleteView` (GET confirm) | `object` (single row as JSON) |
 
 `form.fields` is a list of `{name, column, ty, required, max_length, value}`
-records — branch on `ty` (`"string" | "i16" | "i32" | "i64" | "f32" |
+records; branch on `ty` (`"string" | "i16" | "i32" | "i64" | "f32" |
 "f64" | "bool" | "datetime" | "date" | "uuid" | "json"`) to pick
 `<input type=…>` markup. The PK and `Auto<T>` columns are skipped
 automatically (DB-assigned). Validation failures re-render the form
 with `form.errors` populated and a 422 status code, preserving what
 the user typed:
 
-- **Required-missing** — empty value on a NOT NULL non-bool field
-- **Type coercion** — `"abc"` submitted for an `i64` column
-- **Bounds** — `max_length` exceeded on a string, `min`/`max`
+- **Required-missing**: empty value on a NOT NULL non-bool field
+- **Type coercion**: `"abc"` submitted for an `i64` column
+- **Bounds**: `max_length` exceeded on a string, `min`/`max`
   violated on an integer (uses `core::validate_value` so the
   error matches what the SQL layer would have caught on insert,
   but surfaced server-side without a round-trip)
@@ -2340,8 +2339,8 @@ Template glue:
 Tenancy projects use `.tenant_action(name, label, handler)` (the
 handler takes `&mut PgConnection` from `Tenant::conn()` instead of
 a captured pool) and mount via `.tenant_router(...)` instead of
-`.router(...)`. Mixing kinds — registering a `.action()` then
-mounting via `.tenant_router()` — surfaces a clear runtime error
+`.router(...)`. Mixing kinds (registering a `.action()` then
+mounting via `.tenant_router()`) surfaces a clear runtime error
 on dispatch.
 
 #### FK display in list rows
@@ -2387,10 +2386,10 @@ context. The confirm button submits the same form with
 back to the list.
 
 Custom actions registered via `.action(...)` are NOT gated by the
-flag — only `delete_selected` is confirmed. Build your own
+flag; only `delete_selected` is confirmed. Build your own
 confirm-then-submit shape if a custom action needs it.
 
-### Business validation — `.validator(...)` and `.form::<T>()`
+### Business validation: `.validator(...)` and `.form::<T>()`
 Schema-level checks (`max_length`, `min`, `max`) ship for free.
 Business validation (`min_length`, `regex`, custom validator fns,
 cross-field checks) hooks in via two builder methods on
@@ -2427,7 +2426,7 @@ under `form.errors.__all__` for top-of-form rendering.
 
 For multi-tenant projects (subdomain / schema / per-tenant database)
 every CBV ships a `tenant_router(prefix, tera)` variant that drops
-the `pool` argument — each request resolves its own connection via
+the `pool` argument. Each request resolves its own connection via
 the [`crate::tenancy::extractors::Tenant`] extractor instead of capturing a
 single pool at mount time. Mirrors `viewset::ViewSet::tenant_router`.
 
@@ -2459,21 +2458,21 @@ across without edits. Available behind the combined `template_views`
 
 ---
 
-## Chapter 9 — ViewSets / REST APIs / OpenAPI
+## Chapter 9: ViewSets / REST APIs / OpenAPI
 
 4 live tests against `ViewSet::for_model(...).router(...)` mounted
 in-process. Run with
 `DATABASE_URL=... cargo test --test cookbook_chapter09_viewsets -- --test-threads=1`.
 
-* §9.112 / 9.113 — `GET /authors` returns paginated list payload;
+* §9.112 / 9.113: `GET /authors` returns paginated list payload;
   `POST /authors` with JSON body creates a row and returns the
   serialized object with the assigned id.
   → `viewset_list_create_round_trip`
-* §9.113 — `GET /authors/{id}` returns the single object;
+* §9.113: `GET /authors/{id}` returns the single object;
   `PUT /authors/{id}` updates it; `DELETE /authors/{id}` removes it
   and a subsequent GET 404s. → `viewset_retrieve_returns_single_object_by_pk`,
   `viewset_update_then_destroy`
-* §9.115 — `?name=bob` query param narrows the list to matching rows
+* §9.115: `?name=bob` query param narrows the list to matching rows
   when `filter_fields(&["name", ...])` is configured.
   → `viewset_filter_query_param_narrows_list`
 
@@ -2481,32 +2480,32 @@ The ViewSet builder also exposes `.search_fields` (?search=…),
 `.ordering` (default ORDER BY), `.page_size`, `.cursor_pagination`,
 `.pagination(PaginationStyle)`, and `.permissions_for_model::<T>()`
 (which derives the four `{app}.{action}_{model}` codenames from the
-model — Chapter 6 §6.78 / 6.79 covers `permissions::codename_for::<T>`,
+model; Chapter 6 §6.78 / 6.79 covers `permissions::codename_for::<T>`,
 the same derivation used one call at a time). All exercised
 live in rustango's own viewset / order_by_annotate_live tests.
 
-## Chapter 9d — `tenant_router` for tenancy projects
+## Chapter 9d: `tenant_router` for tenancy projects
 5 live tests against `ViewSet::for_model(...).tenant_router(...)`
 mounted under a real `TenantContext` extension with header-based
 tenant resolution. Run with
 `DATABASE_URL=... cargo test --test cookbook_chapter09d_viewset_tenant_router -- --test-threads=1`.
 
-* §9.116 — paginated list against the per-request tenant connection.
+* §9.116: paginated list against the per-request tenant connection.
   → `tenant_router_lists_paginated_payload`
-* §9.116 — `?search=…` ILIKE narrowing matches `count` to results
+* §9.116: `?search=…` ILIKE narrowing matches `count` to results
   (the paginated `count` reflects the search filter, not the whole table).
   → `tenant_router_search_param_narrows_count_and_results`
-* §9.116 — `?{field}=…` exact filter via `filter_fields`.
+* §9.116: `?{field}=…` exact filter via `filter_fields`.
   → `tenant_router_filter_param_exact_match`
-* §9.116 — full CRUD round-trip (POST → GET → PUT → DELETE → GET 404).
+* §9.116: full CRUD round-trip (POST → GET → PUT → DELETE → GET 404).
   → `tenant_router_full_crud_round_trip`
-* §9.116 — missing `x-org` header → 404 from the `Tenant`
+* §9.116: missing `x-org` header → 404 from the `Tenant`
   extractor before any SQL runs.
   → `tenant_router_missing_header_yields_404_not_500`
 
 ### Why a separate router builder
 
-`router(prefix, pool)` bakes a single pool at mount time — fine for
+`router(prefix, pool)` bakes a single pool at mount time: fine for
 single-tenant projects, broken for multi-tenant ones. Schema-mode
 tenants share the registry pool but rely on a per-checkout `SET
 search_path`, and database-mode tenants live in entirely separate
@@ -2531,18 +2530,18 @@ axum::Router::new().merge(posts_router)
 ```
 
 Every builder knob that works for `router(...)` works identically for
-`tenant_router(...)` — including permissions (the `has_perm` check
+`tenant_router(...)`, including permissions (the `has_perm` check
 runs against the same per-request connection, with no second pool
 acquire).
 
-## Chapter 9e — Searching with the HTTP `QUERY` method (RFC 10008)
+## Chapter 9e: Searching with the HTTP `QUERY` method (RFC 10008)
 
-3 tests, **no DB** — one product-search handler serving both `GET` and
+3 tests, **no DB**: one product-search handler serving both `GET` and
 `QUERY` from the same code. Run with
 `cargo test --test cookbook_chapter09e_query_search`.
 
 `QUERY` is the "safe GET with a body": safe + idempotent like `GET`, but
-the search criteria travel in the request body — so a search too big or
+the search criteria travel in the request body, so a search too big or
 too structured for a querystring (long filter lists, arrays, nested
 criteria) doesn't have to masquerade as a `POST`. Two pieces combine:
 `QueryRouterExt::query` routes `QUERY` alongside `GET` on one path, and
@@ -2559,19 +2558,19 @@ async fn search(Params(q): Params<ProductQuery>) -> Json<Value> { /* filter */ }
 Router::new().route("/products", get(search).query(search));
 ```
 
-* §9.119 — `GET /products?q=cable&max_price=15` and the same criteria in
+* §9.119: `GET /products?q=cable&max_price=15` and the same criteria in
   a urlencoded `QUERY` body return identical results.
   → `get_and_query_urlencoded_agree`
-* §9.119 — a `QUERY` JSON body carries a real array (`{"tags":["usb","hdmi"]}`)
-  — awkward in a querystring, natural in a body. → `query_json_body_matches_multiple_tags`
-* §9.119 — an empty `QUERY` body returns the whole catalog.
+* §9.119: a `QUERY` JSON body carries a real array (`{"tags":["usb","hdmi"]}`),
+  awkward in a querystring, natural in a body. → `query_json_body_matches_multiple_tags`
+* §9.119: an empty `QUERY` body returns the whole catalog.
   → `empty_query_returns_everything`
 
 See the [QUERY method guide](../../../../docs/query-method.md) for the
 full framework surface (routing, CSRF/CORS, caching, ViewSet `query`
 action, OpenAPI 3.2).
 
-## Chapter 10 — Templates + static
+## Chapter 10: Templates + static
 
 3 tests on the Tera template surface that the admin (Chapter 8) +
 operator console use. No DB needed.
@@ -2584,15 +2583,15 @@ test result: ok. 3 passed; 0 failed; 0 ignored
 
 * §10.119 `tera::Tera::default() + add_raw_template + render(name, ctx)`
   → `tera_template_renders_with_context`
-* §10.119 `t.autoescape_on(vec!["html"])` — HTML special chars in
+* §10.119 `t.autoescape_on(vec!["html"])`: HTML special chars in
   context get escaped. → `tera_template_autoescapes_html`
-* §10.122 `{% extends %} + {% block %}` template inheritance — child
+* §10.122 `{% extends %} + {% block %}` template inheritance: child
   blocks override parent fallbacks. → `tera_extends_inherits_blocks_from_base`
 
 The `render_generic_fk_link` helper (§10.121) is exercised live in
 Chapter 2's `generic_fk_schema_and_content_type_lookup`.
 
-### Auto-mounting `/static` — no boilerplate
+### Auto-mounting `/static`: no boilerplate
 Same builder shape as `with_health()`:
 
 ```rust,ignore
@@ -2604,7 +2603,7 @@ rustango::manage::Cli::new()
 ```
 
 Repeating `with_static` mounts more than one directory. Mount order is
-preserved — the first registered prefix is checked first when paths
+preserved: the first registered prefix is checked first when paths
 overlap. Defaults from `StaticFiles::new` apply: `Cache-Control:
 public, max-age=3600`, dotfiles 404, symlink escapes blocked, traversal
 rejected.
@@ -2613,7 +2612,7 @@ For finer control (immutable hash-named bundles, `.well-known`
 whitelisting), keep mounting `static_router` directly on your own
 router and skip the shortcut.
 
-### Auto-mounting CSRF — for hand-written form handlers
+### Auto-mounting CSRF: for hand-written form handlers
 The `template_views` routers check the token themselves. Your own
 form-posting handlers need the layer on the API router:
 
@@ -2634,9 +2633,9 @@ rustango::manage::Cli::new()
 ```
 
 Pure JSON APIs that authenticate via `Authorization: Bearer ...`
-don't need this — `with_csrf()` is opt-in for that reason.
+don't need this; `with_csrf()` is opt-in for that reason.
 
-## Chapter 11 — Async / IO / extensions
+## Chapter 11: Async / IO / extensions
 
 7 tests on the most-used extension surfaces. No DB / network needed.
 Run with `cargo test --test cookbook_chapter11_extensions`.
@@ -2646,7 +2645,7 @@ $ cargo test --test cookbook_chapter11_extensions
 test result: ok. 7 passed; 0 failed; 0 ignored
 ```
 
-* §11.135 `cache::get_or_set(&dyn Cache, key, factory, ttl)` —
+* §11.135 `cache::get_or_set(&dyn Cache, key, factory, ttl)`:
   loader runs once; subsequent reads hit the cached value.
   → `cache_get_or_set_memoizes_loader`,
   `cache_set_get_json_round_trips`
@@ -2671,7 +2670,7 @@ backends, filesystem + S3 storage, media uploads, notifications,
 signals (wiring receivers to model save/delete events), compression
 middleware, and CSP-nonce injection.
 
-## Chapter 12 — Tri-dialect + cross-cutting
+## Chapter 12: Tri-dialect + cross-cutting
 
 3 live tests against a docker MySQL 8.0 container, exercising the
 same cookbook model that PG tests use through the dialect-agnostic
@@ -2700,37 +2699,37 @@ test mysql_decodes_multi_row_select ... ok
 test result: ok. 3 passed; 0 failed; 0 ignored
 ```
 
-* §12.140 / §12.141 — `Rating` model save + fetch + multi-row decode
+* §12.140 / §12.141: `Rating` model save + fetch + multi-row decode
   via `Pool::Mysql` and `save` / `fetch`. Exercises
   AUTO_INCREMENT for `Auto<i64>`, BIGINT round-trip, and per-backend
   trait dispatch.
   → `cookbook_rating_round_trips_against_mysql`,
   `mysql_decodes_multi_row_select`
 
-**Dialect note — multi-`Auto` models on MySQL**: the cookbook's
+**Dialect note: multi-`Auto` models on MySQL**: the cookbook's
 `Author` has two `Auto<T>` columns (`id: Auto<i64>` PK + `joined_at:
 Auto<DateTime>` from `auto_now_add`). Postgres fills both in one
 `INSERT ... RETURNING`; MySQL has only single-column
 `LAST_INSERT_ID()`, so `save` fills the PK and leaves the other
 `Auto` fields `Unset`. Re-fetch the row by PK to materialize the
-DB-defaulted timestamp — the usual move whenever you need a
+DB-defaulted timestamp, the usual move whenever you need a
 server-set value right after the save.
-(This used to error hard; it now succeeds on both backends.)
+(This succeeds on both backends.)
 
 ---
 
-## Chapter 13 — SQLite backend
+## Chapter 13: SQLite backend
 
 SQLite is a third dialect alongside Postgres and MySQL. Same `Pool`
-enum, same ORM surface — the macro emits `FromRow<SqliteRow>` +
+enum, same ORM surface; the macro emits `FromRow<SqliteRow>` +
 `LoadRelatedSqlite` + a SQLite arm in `AssignAutoPkPool` so every
 existing model with an `Auto<T>` PK or `ForeignKey<T>` works against
 `Pool::Sqlite` with no change to the model itself, only a flip of the
 rustango feature set.
 
 Cookbook-grade smoke test for the dialect lives at
-[crates/rustango/examples/sqlite_orm_demo.rs](../sqlite_orm_demo.rs)
-— a single-file, runnable example that bootstraps an in-memory DB
+[crates/rustango/examples/sqlite_orm_demo.rs](../sqlite_orm_demo.rs),
+a single-file, runnable example that bootstraps an in-memory DB
 and exercises 12 ORM features end-to-end. No docker, no env vars,
 no setup:
 
@@ -2739,10 +2738,10 @@ PATH="$HOME/.cargo/bin:$PATH" \
   cargo run -p rustango --example sqlite_orm_demo --features sqlite
 ```
 
-### 13.151 `Pool::connect("sqlite::memory:")` — opening an in-memory pool
+### 13.151 `Pool::connect("sqlite::memory:")`: opening an in-memory pool
 
 What:        Construct a `Pool::Sqlite` from a sqlite URL.
-When:        Anywhere a `Pool` works — tests, dev bootstrap, CLI
+When:        Anywhere a `Pool` works: tests, dev bootstrap, CLI
              tools, embedded systems where shipping a sqlx
              postgres binary is awkward.
 API:         [`crates/rustango/src/sql/pool.rs`](../../src/sql/pool.rs)
@@ -2752,9 +2751,9 @@ let pool = rustango::sql::Pool::connect("sqlite::memory:").await?;
 assert_eq!(pool.backend_name(), "sqlite");
 ```
 Accepted URL forms (sqlx-sqlite):
-- `sqlite::memory:` — anonymous in-memory DB
-- `sqlite:./relative.db` / `sqlite:///abs/path.db` — file-backed
-- `sqlite:?mode=memory&cache=shared` — query-string options
+- `sqlite::memory:`: anonymous in-memory DB
+- `sqlite:./relative.db` / `sqlite:///abs/path.db`: file-backed
+- `sqlite:?mode=memory&cache=shared`: query-string options
 Verified by:  [`tests/sqlite_live.rs`](../../tests/sqlite_live.rs)
               `pool_connect_sqlite_in_memory`
 
@@ -2763,7 +2762,7 @@ Verified by:  [`tests/sqlite_live.rs`](../../tests/sqlite_live.rs)
 What:        SQLite ≥ 3.35 supports `INSERT … RETURNING <cols>` with
              the same shape as Postgres. The macro emits
              `__rustango_assign_from_sqlite_row` mirroring the PG
-             arm — `insert` populates every `Auto<T>` field
+             arm; `insert` populates every `Auto<T>` field
              from the returned row in one round trip.
 API:         [`crates/rustango/src/sql/backend.rs`](../../src/sql/backend.rs)
 Recipe:
@@ -2798,8 +2797,8 @@ Every `_pool` executor function has a SQLite arm now. The
 | Raw SQL (typed)               | `raw_query_pool::<T>(sql, binds, &pool)`     |
 | Raw SQL (rows affected)       | `raw_execute_pool(sql, binds, &pool)`        |
 
-> **Tip**: for a table-wide *scalar* aggregate — one row, `MIN(age)` over
-> the whole table — call `.values(&[])` before `.annotate(...)`.
+> **Tip**: for a table-wide *scalar* aggregate (one row, `MIN(age)` over
+> the whole table) call `.values(&[])` before `.annotate(...)`.
 > `.annotate(...)` on its own groups by every model column, giving you
 > each row plus a derived aggregate instead.
 
@@ -2837,14 +2836,14 @@ Three frictions surface when running on SQLite:
 
 3. **No advisory-lock primitive.** PG has `pg_advisory_lock`,
    MySQL has `GET_LOCK`, SQLite has nothing comparable. The
-   migrate runner's `with_migrate_lock_pool` is a no-op on SQLite
-   — adequate because SQLite's single-writer file-lock semantics
+   migrate runner's `with_migrate_lock_pool` is a no-op on SQLite,
+   adequate because SQLite's single-writer file-lock semantics
    already serialize concurrent migrations.
 
 ### 13.156 In-memory SQLite as a unit-test database
 
 What:        Anonymous `sqlite::memory:` is the fastest way to spin
-             up a real DB inside a `#[tokio::test]` — sub-millisecond
+             up a real DB inside a `#[tokio::test]`, sub-millisecond
              pool open, no docker, no port conflicts, parallel
              tests get isolated DBs by default. Pin
              `max_connections = 1` if you want one DB per pool
@@ -2864,10 +2863,10 @@ async fn fresh_pool() -> Pool {
     pool
 }
 ```
-Verified by:  [`tests/sqlite_live.rs`](../../tests/sqlite_live.rs)
-              — 5 live tests using exactly this harness.
+Verified by:  [`tests/sqlite_live.rs`](../../tests/sqlite_live.rs):
+              5 live tests using exactly this harness.
 
-### 13.157 `AppBuilder::from_env()` — bootstrap the app on SQLite
+### 13.157 `AppBuilder::from_env()`: bootstrap the app on SQLite
 
 What:        Single-pool bi-dialect builder. Reads `DATABASE_URL`,
              constructs a `Pool` (sqlite / postgres / mysql), runs
@@ -2878,8 +2877,8 @@ What:        Single-pool bi-dialect builder. Reads `DATABASE_URL`,
 When:        You want the rustango framework to bootstrap your app
              on SQLite (or any backend) without rolling your own
              axum + pool wiring.
-API:         [`crates/rustango/src/server/app.rs`](../../src/server/app.rs)
-             — gated on the `runserver` feature (in defaults).
+API:         [`crates/rustango/src/server/app.rs`](../../src/server/app.rs):
+             gated on the `runserver` feature (in defaults).
 Recipe (full app, runs and serves):
 ```rust,ignore
 use std::sync::Arc;
@@ -2925,10 +2924,10 @@ session middleware. For a multi-tenant app on any of the three
 backends, use `server::Builder::from_pool` with a registry pool instead.
 
 The pool is injected as `Extension<Arc<Pool>>` into every request,
-so handlers extract it directly — no per-app `with_state(...)`
+so handlers extract it directly, no per-app `with_state(...)`
 ceremony.
 
-### 13.158 `AppBuilder::from_pool` — inject any `Pool`
+### 13.158 `AppBuilder::from_pool`: inject any `Pool`
 
 When `from_env` is too rigid (custom `SqlitePoolOptions`,
 `max_connections(1)` for in-memory tests, dependency injection in
@@ -2954,7 +2953,7 @@ rustango = { version = "0.99", features = ["postgres", "sqlite"] }
 ```
 
 The macro emits per-backend trait impls only when the feature is
-on — `MaybeSqliteFromRow` / `MaybeSqliteLoadRelated` are blanket-
+on: `MaybeSqliteFromRow` / `MaybeSqliteLoadRelated` are blanket-
 implemented for every `T` when `sqlite` is off, so existing
 PG-only consumers compile unchanged. Verified by the macro
 hygiene regression test:
@@ -2962,13 +2961,13 @@ hygiene regression test:
 
 ---
 
-## Chapter 14 — Doing less work
+## Chapter 14: Doing less work
 
 This chapter collects the shortcuts that collapse a multi-step setup
 or config write into a single call. Each recipe below maps a 4–5 step
 chain to one line.
 
-### 14.1 `manage inspectdb` — adopt rustango against an existing DB
+### 14.1 `manage inspectdb`: adopt rustango against an existing DB
 
 > Does the table change, or is it made by your users at run time? Then skip the
 > generated structs and use a **dynamic model** (`DynModel::reflect`, in the
@@ -3004,13 +3003,13 @@ cargo run -- inspectdb > src/legacy/models.rs
 `varchar(N)` → `max_length = N`; FK references → `fk = "..."`;
 DEFAULT values echoed (typecast suffix stripped).
 
-**Verified by**: `tests/inspectdb_live.rs` — full Author/Post
+**Verified by**: `tests/inspectdb_live.rs`: full Author/Post
 fixture round-trip, FK + uuid + jsonb, unknown-schema friendly
 empty comment.
 
 ---
 
-### 14.2 `manage wizard` — interactive one-call setup
+### 14.2 `manage wizard`: interactive one-call setup
 **What**: Five opt-in prompts: scaffold app → init tenancy →
 migrate registry → create operator → create tenant + first
 superuser. Each step is `[Y/n]`-skippable. Defaults echoed
@@ -3090,7 +3089,7 @@ fields.
 > Verified by
 > `tests/template_views_bulk_actions_live::list_get_stamps_csrf_token_into_context`.
 
-#### `with_delete_confirmation(true)` — bulk-confirm page
+#### `with_delete_confirmation(true)`: bulk-confirm page
 
 When on, the first POST with `action=delete_selected` renders
 `<table>_confirm_bulk_delete.html` instead of running the
@@ -3100,7 +3099,7 @@ data so the template can show *what* will be deleted),
 which short-circuits the render and runs the DELETE → 303 to
 the list.
 
-#### `with_fk_display(true)` — resolve FK ints to display
+#### `with_fk_display(true)`: resolve FK ints to display
 
 For every FK column on the schema, runs one batched
 `SELECT pk, <display_field> FROM <target> WHERE pk = ANY(...)`
@@ -3170,7 +3169,7 @@ rustango::manage::Cli::new()
 `access_log` middleware emits per-request lines like
 `method=GET path=/items status=200 duration_ms=43 ip=192.168.65.1`.
 
-The client IP is captured via `ConnectInfo` — both `manage.rs` and
+The client IP is captured via `ConnectInfo`; both `manage.rs` and
 `server/builder.rs` serve with
 `into_make_service_with_connect_info::<SocketAddr>()`, so the access
 log records the real peer address rather than `"-"`.
@@ -3216,32 +3215,27 @@ wrote src/new_product_view_set.rs
 - Admin `AdminError::Internal` redacts DB errors before responding;
   the raw text goes to `tracing::error!` with a `correlation_id` the
   user can quote in a bug report.
-- The admin pager total matches the visible rows when `?q=...` is set
-  — the count honors the search filter.
+- The admin pager total matches the visible rows when `?q=...` is set;
+  the count honors the search filter.
 
 ---
 
-## Chapter 15 — Tenant admin URL scoping
+## Chapter 15: Tenant admin URL scoping
 
 The tenant admin claims only an explicit set of routes; every other
 URL falls through to your API router's `.fallback()`. That is what
 lets a CMS-style public site live at `/` on the same tenant subdomain
 as the admin.
 
-(The admin used to be attached as `Router::fallback_service(...)` on
-the merged router, which by axum's semantics **overrides** any
-`.fallback()` in your API router — so every unmatched URL hit the
-admin's `/{table}` catch-all and returned `{"error":"table not
-found"}`. Explicit routes fix that; the design rationale below still
-applies.)
+The admin is not attached with `Router::fallback_service(...)`. Under axum's semantics a fallback service **overrides** any `.fallback()` in your API router, so every unmatched URL would hit the admin's `/{table}` catch-all.
 
-### What changed
+### How the admin is mounted
 
-The framework now mounts the admin via **explicit routes** (see
+The framework mounts the admin via **explicit routes** (see
 [`build_admin_routes`](../../src/server/builder.rs)).
-The fallback_service is gone. Routes claimed by the admin:
+Routes claimed by the admin:
 
-- `routes.admin_url` + `routes.admin_url/` + `routes.admin_url/{*rest}` — admin proper
+- `routes.admin_url` + `routes.admin_url/` + `routes.admin_url/{*rest}`: admin proper
 - `routes.login_url`, `routes.logout_url`, `routes.change_password_url`, `routes.impersonation_handoff_url`
 - `routes.static_url/{*rest}`, `routes.brand_url/{*rest}`
 - `/__end-impersonation` (hardcoded fallback inside `handle_request`)
@@ -3285,15 +3279,15 @@ After this:
 - `/random-thing` → CMS resolver returns `Page not found: …`
   (404, not the admin's `{"error":"table not found"}`)
 
-### Migration
+### What each app sees
 
-| App shape | Behavior change |
+| App shape | Behaviour |
 | --- | --- |
-| Custom routes + `.fallback()` (CMS-style) | Fallback now runs for unmatched URLs. If you worked around the bug with explicit `/{*path}` wildcards, you can simplify. |
-| Just rustango admin, no custom routes | `/random-url` now returns `404` instead of admin's `{"error":"table not found"}` JSON. |
-| Custom routes, no `.fallback()` | Same as above — `404` for unclaimed URLs. |
-| Hardcoded `/admin/*` or `/__admin/*` links | Unchanged. |
-| Apps that *intentionally* relied on the admin catching random URLs | Will break — set a custom `.fallback()` on your API router to keep the old behavior. |
+| Custom routes + `.fallback()` (CMS-style) | The fallback runs for unmatched URLs. No explicit `/{*path}` wildcard is needed. |
+| Just rustango admin, no custom routes | `/random-url` returns `404`. |
+| Custom routes, no `.fallback()` | Same as above: `404` for unclaimed URLs. |
+| Hardcoded `/admin/*` or `/__admin/*` links | Served by the admin routes. |
+| Apps that *intentionally* relied on the admin catching random URLs | Those URLs return `404`. Set a custom `.fallback()` on your API router to handle them. |
 
 ### Integrating a CMS-style site (`rustango-cms`)
 
@@ -3301,13 +3295,13 @@ A few things worth knowing when you wire `rustango-cms` (or any
 template-driven site) alongside the tenant admin:
 
 - **`Auto<T>` serializes as the bare value** (`1`), not an enum-tagged
-  `{"Set": 1}` — so templates reference `{{ x.id }}`, not
+  `{"Set": 1}`, so templates reference `{{ x.id }}`, not
   `{{ x.id.Set }}`.
-- **CMS edit forms POST to `/cms-admin/pages/{id}/edit`** — the edit
+- **CMS edit forms POST to `/cms-admin/pages/{id}/edit`**: the edit
   route carries the `/edit` suffix.
 - **Root pages use an empty slug** (the resolver matches
   `WHERE slug = ''`), so the `slug` field's `required` attribute is
-  conditional on having a `parent` — root creation submits an empty
+  conditional on having a `parent`; root creation submits an empty
   slug.
 - **`AdminError` walks `Error::source()`** so Tera errors surface the
   actual cause line instead of a generic "Failed to render
@@ -3325,17 +3319,17 @@ template-driven site) alongside the tenant admin:
 
 ---
 
-## Chapter 16 — Every feature on every backend
+## Chapter 16: Every feature on every backend
 
 "Tri-dialect everywhere": every framework surface runs on
-PostgreSQL, MySQL 8+, and SQLite out of the box, with one exception —
+PostgreSQL, MySQL 8+, and SQLite out of the box, with one exception:
 **schema-mode tenancy is Postgres-only**, because it dispatches on
 Postgres schemas, which the other two do not have. 16.221 gives the
 detail; `database` mode is the default and runs on all three.
 
 Concretely:
 
-### 16.220 — Multi-tenant runserver on any backend
+### 16.220: Multi-tenant runserver on any backend
 
 **What**: `Cli::tenancy().run().await` and `server::Builder` boot
 the operator console + tenant admin + host-based dispatch on PG,
@@ -3361,7 +3355,7 @@ On SQLite: `DATABASE_URL=sqlite:./var/registry.db?mode=rwc`.
 `Builder::<DB>::from_pool(pool, url, apex)` is the explicit-backend
 constructor for non-PG.
 
-### 16.221 — Storage modes — pick the right one
+### 16.221: Storage modes, pick the right one
 
 | Mode | Backends | Use when |
 |---|---|---|
@@ -3370,11 +3364,11 @@ constructor for non-PG.
 
 On MySQL/SQLite, `Org.storage_mode = "schema"` returns a clear
 runtime validation error pointing the user at `database` (semantics
-equivalent on those backends — one DB / file per tenant).
+equivalent on those backends: one DB / file per tenant).
 
-### 16.222 — Jobs queue, per-backend pickup
+### 16.222: Jobs queue, per-backend pickup
 
-`PgJobQueue` (name kept for back-compat) now runs on PG / MySQL 8+ /
+`PgJobQueue` runs on PG / MySQL 8+ /
 SQLite. PG + MySQL 8+ use `FOR UPDATE SKIP LOCKED` for atomic
 multi-worker pickup; SQLite uses a transaction-bounded
 `UPDATE … WHERE id = (SELECT id … LIMIT 1) RETURNING …` (SQLite
@@ -3393,10 +3387,10 @@ queue.dispatch(&SendWelcomeEmail { user_id: 42 }).await?;
 ```
 
 `Cargo.toml`: `rustango = { features = ["sqlite", "jobs-postgres"] }`.
-The feature name is preserved for back-compat — the queue itself is
-no longer PG-only.
+Despite the `postgres` in the feature name, the queue works on every
+backend listed above.
 
-### 16.223 — `manage inspectdb` on any backend
+### 16.223: `manage inspectdb` on any backend
 
 PG/MySQL use `information_schema`; SQLite uses `PRAGMA table_info`
 + `sqlite_master`. Emits per-dialect type-mapped `#[derive(Model)]`
@@ -3413,9 +3407,9 @@ cargo run -- inspectdb
 cargo run -- inspectdb --table users
 ```
 
-### 16.224 — Media on any backend
+### 16.224: Media on any backend
 
-The `media` Cargo feature no longer requires `postgres`. Every
+The `media` Cargo feature does not require `postgres`. Every
 `MediaManager` method dispatches per-dialect; PG-specific SQL idioms
 (`ANY($1)`, `NOW() - INTERVAL`, `DELETE … USING`, `ON CONFLICT DO
 UPDATE`, `INSERT … RETURNING`) translated to portable equivalents.
@@ -3433,7 +3427,7 @@ let m = manager.save_bytes(opts).await?;
 let m = manager.get(m.id.get().copied().unwrap()).await?.unwrap();
 ```
 
-### 16.225 — Permissions facade, fixtures, auth
+### 16.225: Permissions facade, fixtures, auth
 
 The top-level `rustango::auth::permissions::*_for_model_pool<T>` typed
 helpers, `tenancy::auth::authenticate_user`, and `fixtures::
@@ -3441,41 +3435,32 @@ load_all` / `Fixture::load_into` all run on any backend.
 
 ### Tests covering this chapter
 
-* PG live tests — every existing suite still green (1386 lib tests
-  on PG; 22 PG media live; 4 PG jobs live; 3 PG inspectdb live).
+* PG live tests: the library suite plus the media, jobs and inspectdb
+  live tests.
 * SQLite live tests:
-  * `media_sqlite_live` — save → get → delete → purge round-trip;
+  * `media_sqlite_live`: save → get → delete → purge round-trip;
     collection CRUD; tag lifecycle (ON CONFLICT, IGNORE, subquery
     DELETE, popular_tags aggregate).
-  * `jobs_sqlite_live` — dispatch persists + drains; pending_count
+  * `jobs_sqlite_live`: dispatch persists + drains; pending_count
     sweep.
-  * `inspectdb_sqlite_live` — `Auto<i64>` PK + max_length + FK +
+  * `inspectdb_sqlite_live`: `Auto<i64>` PK + max_length + FK +
     `Option<String>` nullable; `--table` filtering.
 
 ---
 
-## Known backend limitations
+## SQLite schema notes
 
-Both limitations this section used to list have been fixed, and the
-section is kept only to say so — they were quoted often enough that
-their absence is worth stating.
-
-- **SQLite — adding foreign keys.** Fixed.
-  `create_constraints_sql_with_dialect` now returns nothing when the
-  dialect inlines FKs, and `inline_fk_clauses` emits them inside
-  `CREATE TABLE`. The earlier workaround skipped FKs on SQLite
-  entirely, which silently dropped referential integrity rather than
-  merely failing.
-- **SQLite — `apply_all` and framework models.** Fixed.
-  It walks `bootstrap_models()` and the DDL is emitted per dialect, so
-  the framework's own tables create cleanly on SQLite. Verified by
-  running it against `sqlite::memory:` with tenancy and batteries on —
-  all nineteen managed framework models (`rustango_orgs`,
-  `rustango_operators`, `rustango_audit_log`, …) applied without error.
+- **SQLite foreign keys.** `create_constraints_sql_with_dialect` returns
+  nothing when the dialect inlines FKs, and `inline_fk_clauses` emits them
+  inside `CREATE TABLE`.
+- **SQLite `apply_all` and framework models.** It walks `bootstrap_models()`
+  and emits the DDL per dialect, so the framework's own tables create cleanly
+  on SQLite. This includes the managed framework models (`rustango_orgs`,
+  `rustango_operators`, `rustango_audit_log`, …) with tenancy and batteries on.
 
 ---
 
-## Chapter 17 — MCP server: expose tools to AI agents
+## Chapter 17: MCP server: expose tools to AI agents
 
 The `mcp` feature turns a rustango app into a **Model Context Protocol**
 server: external AI agents authenticate as tenant-scoped identities, are
@@ -3541,7 +3526,7 @@ let api = axum::Router::new()
 guards the JSON-RPC `POST /mcp` behind a tenant-pinned agent JWT, signed
 with `RUSTANGO_SESSION_SECRET`.
 
-#### MCP is an optional feature — its tables are plug-and-play
+#### MCP is an optional feature: its tables are plug-and-play
 
 The agent/skill models (`rustango_agents`, `rustango_agent_skills`,
 `…_skill_tools`, `…_agent_grants`, `…_skill_resources`) are gated behind the
@@ -3551,12 +3536,12 @@ before the derive macro sees it, so it's simply absent from the model set when
 migration engine: the framework's own tables are generated into the project's
 `system/migrations/` folder from the compiled models, so **enabling** `mcp`
 makes the next `makemigrations` emit `CreateTable` for the agent/skill tables,
-and **disabling** it emits `DropTable` — no hand-written DDL, no bootstrap
+and **disabling** it emits `DropTable`, no hand-written DDL, no bootstrap
 JSON. The same mechanism governs every framework table (`rustango_orgs`,
 `rustango_users`, `content_types`, `audit_log`, `permissions`, …): they live
 in `system/migrations/`, generated by `makemigrations`, applied by `migrate`.
 Your app's own `makemigrations` never emits create/drop for `rustango_*`
-tables — the framework owns that prefix and routes it to `system/migrations/`.
+tables; the framework owns that prefix and routes it to `system/migrations/`.
 
 ### 3. Provision agents + skills (CLI)
 
@@ -3591,9 +3576,9 @@ minted for tenant A is refused on tenant B. Every `tools/call` is
 audited. Configure the mount prefix, token TTL, SSE, CORS, and rate
 limit under `[mcp]` in your settings file.
 
-## Chapter 18 — Internationalization (i18n)
+## Chapter 18: Internationalization (i18n)
 
-6 tests, **no DB** — `rustango::i18n::Translator`, a `gettext`-style
+6 tests, **no DB**: `rustango::i18n::Translator`, a `gettext`-style
 translation API. Run with `cargo test --test cookbook_chapter18_i18n`.
 
 ```console
@@ -3615,38 +3600,38 @@ let t = Translator::new(Locale::new("en"))
 t.translate("fr", "welcome", &[("name", "Ada")]); // "Bienvenue, Ada !"
 ```
 
-* §18.140 — `gettext` lookup + missing-key / unknown-locale / regional
+* §18.140: `gettext` lookup + missing-key / unknown-locale / regional
   (`fr-CA` → `fr`) fallback. → `gettext_lookup_and_fallback`
-* §18.141 — `{name}` placeholder substitution via `translate`.
+* §18.141: `{name}` placeholder substitution via `translate`.
   → `placeholder_substitution`
-* §18.142 — `ngettext` (singular/plural) + CLDR `plural_category` +
+* §18.142: `ngettext` (singular/plural) + CLDR `plural_category` +
   per-category `translate_plural` (Polish one/few/many).
   → `pluralization`
-* §18.143 — `Accept-Language` negotiation picks the best supported
+* §18.143: `Accept-Language` negotiation picks the best supported
   language (`negotiate_language`). → `accept_language_negotiation`
-* §18.144 — RTL detection + `text_direction` (`dir="rtl"`).
+* §18.144: RTL detection + `text_direction` (`dir="rtl"`).
   → `rtl_and_direction`
-* §18.145 — the `{% translate %}` Tera tag (function form) renders through
+* §18.145: the `{% translate %}` Tera tag (function form) renders through
   the same catalogs, driven by the active `LANG` locale.
   → `tera_translate_function`
 
-The **DB-override layer + admin translation editor** — file-seeded
-catalogs overridden per-tenant in the DB and edited live in the admin —
+The **DB-override layer + admin translation editor**: file-seeded
+catalogs overridden per-tenant in the DB and edited live in the admin,
 and `Accept-Language` middleware are documented in
 [docs/i18n.md](../../../../docs/i18n.md); this chapter covers the
 in-process `Translator` core.
 
-## Chapter 19 — Rate limiting
+## Chapter 19: Rate limiting
 
-2 tests, **no DB** — `rustango::middleware::rate_limit::RateLimitLayer`, a token-bucket
+2 tests, **no DB**: `rustango::middleware::rate_limit::RateLimitLayer`, a token-bucket
 middleware. Run with `cargo test --test cookbook_chapter19_rate_limit`.
 
-Three keying strategies: `per_ip` (needs `ConnectInfo` — mount with
+Three keying strategies: `per_ip` (needs `ConnectInfo`; mount with
 `into_make_service_with_connect_info`), `per_header` (e.g. `x-api-key`,
 one bucket per value), and `global` (one bucket for the whole route).
 Under the limit the request passes through with `X-RateLimit-Limit` /
 `X-RateLimit-Remaining` headers; over it you get `429 Too Many Requests`
-with `Retry-After` and a JSON body — the handler never runs.
+with `Retry-After` and a JSON body; the handler never runs.
 
 ```rust,ignore
 use std::time::Duration;
@@ -3657,21 +3642,21 @@ let app = Router::new()
     .rate_limit(RateLimitLayer::per_ip(5, Duration::from_secs(60))); // 5 req/min/IP
 ```
 
-* §19.146 — a `global` bucket allows N then returns `429` + `Retry-After`;
+* §19.146: a `global` bucket allows N then returns `429` + `Retry-After`;
   success responses carry the `X-RateLimit-*` budget headers.
   → `global_bucket_allows_then_blocks`
-* §19.147 — `per_header` buckets are independent — one client exhausting
+* §19.147: `per_header` buckets are independent: one client exhausting
   its quota doesn't block another (`x-api-key` = `alice` vs `bob`).
   → `per_header_buckets_are_independent`
-## Chapter 20 — Health checks
+## Chapter 20: Health checks
 
-3 tests, **no DB** — `rustango::http::health::HealthRouter`. Run with
+3 tests, **no DB**: `rustango::http::health::HealthRouter`. Run with
 `cargo test --test cookbook_chapter20_health`.
 
-`/health` is liveness (always `200 {"status":"ok"}`, probes nothing —
+`/health` is liveness (always `200 {"status":"ok"}`, probes nothing;
 point your load balancer here). `/ready` is readiness: it pings the DB
 (`SELECT 1`) and runs every registered check, returning `200` when all
-pass and `503` (with the failing check named) when any fails — the shape
+pass and `503` (with the failing check named) when any fails, the shape
 a rollout / deploy gate wants.
 
 ```rust,ignore
@@ -3684,17 +3669,17 @@ let health = HealthRouter::new(pool)
 app.merge(health);
 ```
 
-* §20.148 — `/health` liveness → 200 `{"status":"ok"}`. → `health_liveness_is_ok`
-* §20.149 — `/ready` with all checks passing → 200, each check reports
+* §20.148: `/health` liveness → 200 `{"status":"ok"}`. → `health_liveness_is_ok`
+* §20.149: `/ready` with all checks passing → 200, each check reports
   `status` + `latency_ms`. → `ready_ok_when_all_checks_pass`
-* §20.150 — a failing check flips `/ready` to `503` and names the
+* §20.150: a failing check flips `/ready` to `503` and names the
   unhealthy downstream. → `ready_503_when_a_check_fails`
 
 (`.tcp_probe` / `.cache_probe` / `.http_probe` add ready-probes for
 downstreams; `.skip_db_probe()` drops the built-in `SELECT 1`.)
-## Chapter 21 — Secrets manager
+## Chapter 21: Secrets manager
 
-2 tests, **no DB** — `rustango::crypto::secrets::Secrets`, a pluggable secrets
+2 tests, **no DB**: `rustango::crypto::secrets::Secrets`, a pluggable secrets
 backend. Run with `cargo test --test cookbook_chapter21_secrets`.
 
 Pull secrets out of code and config: `EnvSecrets` (env vars, optional
@@ -3712,11 +3697,11 @@ let secrets: BoxedSecrets = Arc::new(EnvSecrets::with_prefix("MYAPP_"));
 let db_pw = secrets.require("DB_PASSWORD").await?; // reads MYAPP_DB_PASSWORD
 ```
 
-* §21.151 — pluggable backend: `get` is `Option`, `require` errors on a
+* §21.151: pluggable backend: `get` is `Option`, `require` errors on a
   missing key. → `in_memory_backend_get_and_require`
-* §21.152 — the env backend applies its prefix
+* §21.152: the env backend applies its prefix
   (`with_prefix("COOKBOOK_")` + `get("DB_PASSWORD")` → `COOKBOOK_DB_PASSWORD`).
   → `env_backend_with_prefix`
 
-A custom backend is just an `impl Secrets` — the app depends only on
+A custom backend is just an `impl Secrets`; the app depends only on
 `BoxedSecrets`, so swapping backends never touches call sites.

@@ -34,6 +34,10 @@ const CANONICAL: &str = "src/auth/decorators.rs";
 /// Files that may legitimately mention the weak shape for a reason
 /// other than sanitising a redirect, with that reason.
 const ALLOWED: &[(&str, &str)] = &[
+    (
+        "src/migrate/scaffold.rs",
+        "skips comment lines of a source file",
+    ),
     (CANONICAL, "the one hardened implementation"),
     (
         "src/http/urls.rs",

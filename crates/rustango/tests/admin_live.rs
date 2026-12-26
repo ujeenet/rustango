@@ -1750,7 +1750,7 @@ async fn pager_links_preserve_search_and_filters() {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
-// ============================================================== SLICE 10.2 + 10.3
+// ---- `admin(...)` on a model ----
 //
 // Per-model `#[rustango(admin(...))]` attribute drives `list_display`,
 // `search_fields`, `list_per_page`, and `ordering` on the list view.

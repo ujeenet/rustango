@@ -490,7 +490,11 @@ fn install_pins(text: &str) -> Vec<(usize, String)> {
 /// A changelog entry recording "scaffolder bumped to `rustango = 0.29`"
 /// is a true statement about 0.29. Rewriting it to say 0.57 would make
 /// it false, so this is the one place a stale-looking pin is correct.
-const PINS_ARE_HISTORY: &[&str] = &["CHANGELOG.md"];
+const PINS_ARE_HISTORY: &[&str] = &[
+    "CHANGELOG.md",
+    "history/CHANGELOG.md",
+    "history/UPGRADING.md",
+];
 
 /// Every tracked `.md` in the repo, minus the ones above.
 ///

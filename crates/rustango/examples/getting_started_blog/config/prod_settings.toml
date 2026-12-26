@@ -1,7 +1,7 @@
-# getting_started_blog — production tier
-# Loaded when RUSTANGO_ENV=prod. Strict-by-default; sensitive values
+# getting_started_blog: production tier
+# Loaded when RUSTANGO_ENV=prod. Settings are strict. Sensitive values
 # (database address, secret key) come from the environment or your secrets
-# manager — leaving them out of source control.
+# manager, so they stay out of source control.
 
 # The database address comes from the environment: DB_DRIVER, DB_HOST,
 # DB_USER, DB_PASSWORD_FILE and DB_NAME, or one DATABASE_URL. On this tier an
@@ -29,8 +29,8 @@ retention_days = 365
 # Read by `Cli::with_logging()`, which this project does NOT call. To make
 # this section live: add `.with_logging()`, and change `src/main.rs` to
 # `#[rustango::main(logging = false)]` so the macro's own subscriber steps
-# aside — `tracing` keeps the first one installed, so without that the
-# settings here are read and discarded.
+# aside. `tracing` keeps the first subscriber installed, so without that
+# the settings here are read and then ignored.
 # `RUST_LOG` overrides `level` either way, and works today.
 # [logging]
 # level  = "info"

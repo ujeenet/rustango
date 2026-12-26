@@ -1,4 +1,4 @@
-# getting_started_blog — local development tier
+# getting_started_blog: local development tier
 # Loaded when RUSTANGO_ENV=dev (the default when unset).
 
 [database]

@@ -1,4 +1,4 @@
-//! `cargo rustango new <name>` — project scaffolder.
+//! `cargo rustango new <name>`: the project scaffolder.
 //!
 //! Cargo invokes external subcommands by spawning a binary called
 //! `cargo-rustango` and passing `rustango` as the first argv. We
@@ -15,17 +15,17 @@
 //!
 //! Three axes, independent:
 //!
-//! * `--template` — which files get written.
-//! * `--backend`  — which database the project defaults to, shaping
+//! * `--template`: which files get written.
+//! * `--backend`: which database the project defaults to, shaping
 //!                  `Cargo.toml`'s `default`, `.env.example`, the compose
 //!                  file, and the settings tiers together.
-//! * `--features` — rustango opt-ins no template turns on.
+//! * `--features`: rustango opt-ins no template turns on.
 //!
 //! The three templates correspond to the three rustango shapes:
 //!
-//! * `api`        — bare ORM + axum, no admin. For JSON-only services.
-//! * `fullstack`  — ORM + auto-admin (the default; matches the README quickstart).
-//! * `tenant`     — multi-tenancy enabled, operator console wired,
+//! * `api`: bare ORM + axum, no admin. For JSON-only services.
+//! * `fullstack`: ORM + auto-admin (the default; matches the README quickstart).
+//! * `tenant`: multi-tenancy enabled, operator console wired,
 //!                  apex/subdomain host dispatch via `Cli::tenancy()`.
 //!
 //! Each template writes a self-contained Cargo project into `<cwd>/<name>/`:
@@ -37,7 +37,7 @@
 //!   docker-compose.yml
 //!   migrations/
 //!   src/
-//!     main.rs        ← Cli::new()[.tenancy()].api(...).run() — single binary
+//!     main.rs        ← Cli::new()[.tenancy()].api(...).run(), a single binary
 //!     models.rs
 //!     views.rs
 //!     urls.rs
@@ -63,7 +63,7 @@ pub(crate) fn main() -> ExitCode {
     // Cargo passes the subcommand name as the first real argv when
     // called as `cargo rustango ...` or its alias `cargo rgo ...`. Strip
     // it so we see `["new", "myapp", ...]`. Allow direct invocation
-    // `cargo-rustango new ...` too — useful in tests and for users who
+    // `cargo-rustango new ...` too, useful in tests and for users who
     // installed the binary.
     let args: Vec<String> = match raw.get(1).map(String::as_str) {
         Some("rustango" | "rgo") => raw[2..].to_vec(),
@@ -94,7 +94,7 @@ pub(crate) fn main() -> ExitCode {
 }
 
 fn print_help() {
-    println!("cargo-rustango — project scaffolder for the rustango web framework");
+    println!("cargo-rustango: project scaffolder for the rustango web framework");
     println!();
     println!("USAGE:");
     println!("  cargo rustango new <name> [--template api|fullstack|tenant]");
@@ -165,7 +165,7 @@ impl DepName {
             "rustango" => Ok(Self::Rustango),
             "rgo" => Ok(Self::Rgo),
             other => Err(format!(
-                "unknown alias `{other}` — `rgo` is the one alias `#[rgo(...)]` understands"
+                "unknown alias `{other}`: `rgo` is the one alias `#[rgo(...)]` understands"
             )),
         }
     }
@@ -211,7 +211,7 @@ impl DepName {
 
 /// Database backend a generated project builds and runs with by default.
 ///
-/// Only `default` in the project's own `[features]` changes — all three
+/// Only `default` in the project's own `[features]` changes. All three
 /// forwards stay defined, so switching later is still one flag away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
@@ -253,7 +253,7 @@ impl Backend {
             "mysql" => Ok(Self::Mysql),
             "mariadb" => Ok(Self::Mariadb),
             other => Err(format!(
-                "unknown backend `{other}` — must be `postgres`, `sqlite`, `mysql` or `mariadb`"
+                "unknown backend `{other}`: must be `postgres`, `sqlite`, `mysql` or `mariadb`"
             )),
         }
     }
@@ -404,7 +404,7 @@ impl Template {
             "fullstack" => Ok(Self::Fullstack),
             "tenant" => Ok(Self::Tenant),
             other => Err(format!(
-                "unknown template `{other}` — must be `api`, `fullstack`, or `tenant`"
+                "unknown template `{other}`: must be `api`, `fullstack`, or `tenant`"
             )),
         }
     }
@@ -426,7 +426,7 @@ impl Template {
 
     /// rustango features this template needs, before `--features` extras.
     ///
-    /// The backend is deliberately absent — see [`Template::rustango_dep`].
+    /// The backend is absent on purpose. See [`Template::rustango_dep`].
     pub fn base_features(self) -> &'static [&'static str] {
         match self {
             // Bare ORM + axum + manage dispatcher; no auto-admin UI.
@@ -479,7 +479,7 @@ impl Template {
     }
 }
 
-/// `"a", "b"` — a template's own features plus `--features` extras, deduped,
+/// `"a", "b"`: a template's own features plus `--features` extras, deduped,
 /// order preserved so the emitted manifest is stable.
 fn feature_list(base: &[&str], extras: &[String]) -> String {
     let mut all: Vec<&str> = base.to_vec();
@@ -503,7 +503,7 @@ fn validate_features(extras: &[String], template: Template) -> Result<(), String
     for f in extras {
         if ["postgres", "sqlite", "mysql"].contains(&f.as_str()) {
             return Err(format!(
-                "`{f}` is a database backend — pass `--backend {f}` instead. \
+                "`{f}` is a database backend. Pass `--backend {f}` instead. \
                  The project switches its backend through its own feature; \
                  naming it here would pin it on for good."
             ));
@@ -513,15 +513,15 @@ fn validate_features(extras: &[String], template: Template) -> Result<(), String
         }
         if f == "tenancy" {
             return Err(format!(
-                "`tenancy` needs the tenant `main.rs` (tenant routing, operator console) — \
-                 pass `--template tenant` instead of `--template {}`",
+                "`tenancy` needs the tenant `main.rs` (tenant routing, operator console). \
+                 Pass `--template tenant` instead of `--template {}`",
                 template.name()
             ));
         }
         if !template.offers(f) {
             return Err(format!(
                 "`{f}` needs the tenant template: MCP agents live in tenant databases \
-                 (`create-agent <slug> <name>`) — pass `--template tenant` instead of \
+                 (`create-agent <slug> <name>`). Pass `--template tenant` instead of \
                  `--template {}`",
                 template.name()
             ));
@@ -529,7 +529,7 @@ fn validate_features(extras: &[String], template: Template) -> Result<(), String
         if !OPTIONAL_FEATURES.iter().any(|(n, _)| n == f) {
             let known: Vec<&str> = OPTIONAL_FEATURES.iter().map(|(n, _)| *n).collect();
             return Err(format!(
-                "unknown feature `{f}` — available: {}.\n\
+                "unknown feature `{f}`. Available: {}.\n\
                  Anything else can be added to the generated Cargo.toml by hand.",
                 known.join(", ")
             ));
@@ -538,7 +538,7 @@ fn validate_features(extras: &[String], template: Template) -> Result<(), String
     Ok(())
 }
 
-/// Major.minor of the current `cargo-rustango` build — e.g.
+/// Major.minor of the current `cargo-rustango` build, e.g.
 /// `"0.28.4"` → `"0.28"`. Cargo's caret semantics pin the same
 /// way (`"0.28"` = `"^0.28.0"`), so newly scaffolded projects
 /// resolve to whatever 0.28.x is current on crates.io.
@@ -637,7 +637,7 @@ fn cmd_new(args: &[String]) -> Result<(), NewError> {
     let root = PathBuf::from(&parsed.name);
     if root.exists() {
         return Err(format!(
-            "destination directory `{}` already exists — pick a fresh name or remove it first",
+            "destination directory `{}` already exists. Pick a new name or remove it first",
             root.display()
         )
         .into());
@@ -691,8 +691,8 @@ fn parse_new_args(args: &[String], interactive: bool) -> Result<NewArgs, String>
 
 /// Parse `new`'s arguments.
 ///
-/// `interactive` relaxes the one requirement the flags impose — a project
-/// name — because the wizard asks for it. Absent flags stay `None`;
+/// `interactive` relaxes the one requirement the flags impose, a project
+/// name, because the wizard asks for it. Absent flags stay `None`;
 /// [`NewFlags::resolve`] or the wizard fills them in.
 fn parse_new_flags(args: &[String], interactive: bool) -> Result<NewFlags, String> {
     let mut name: Option<String> = None;
@@ -737,7 +737,7 @@ fn parse_new_flags(args: &[String], interactive: bool) -> Result<NewFlags, Strin
                 template = Some(Template::parse(v)?);
             }
             // The equals form is universal CLI convention (cargo's own
-            // flags take it) and used to be rejected as an unknown flag.
+            // flags take it).
             _ if arg.starts_with("--template=") => {
                 template = Some(Template::parse(&arg["--template=".len()..])?);
             }
@@ -748,7 +748,7 @@ fn parse_new_flags(args: &[String], interactive: bool) -> Result<NewFlags, Strin
             // Every in-repo example has to hand-rewrite the dependency line
             // otherwise, and without this the "does a generated project
             // compile?" test can only ever validate the last *release*, not
-            // the working tree — which is how a broken template shipped.
+            // the working tree.
             "--rustango-path" => {
                 let v = iter
                     .next()
@@ -836,7 +836,7 @@ fn split_features(raw: &str) -> Vec<String> {
 /// Names cargo refuses as a **binary target**, which every template emits.
 ///
 /// These pass the identifier check but produce a project whose manifest
-/// cargo will not even load — "the binary target name `build` is forbidden,
+/// cargo will not even load: "the binary target name `build` is forbidden,
 /// it conflicts with cargo's build directory names". Better to refuse before
 /// writing fifteen files the user then has to delete.
 const RESERVED_TARGET_NAMES: &[&str] = &["build", "deps", "examples", "incremental"];
@@ -844,7 +844,7 @@ const RESERVED_TARGET_NAMES: &[&str] = &["build", "deps", "examples", "increment
 fn validate_name(name: &str) -> Result<(), String> {
     if RESERVED_TARGET_NAMES.contains(&name) {
         return Err(format!(
-            "`{name}` cannot be a project name — cargo forbids it as a binary target \
+            "`{name}` cannot be a project name: cargo forbids it as a binary target \
              because it conflicts with its own build directory names"
         ));
     }
@@ -858,7 +858,7 @@ fn validate_name(name: &str) -> Result<(), String> {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
     if !valid {
         return Err(format!(
-            "`{name}` is not a valid Cargo crate name — use [A-Za-z_][A-Za-z0-9_-]*"
+            "`{name}` is not a valid Cargo crate name: use [A-Za-z_][A-Za-z0-9_-]*"
         ));
     }
     // The templates write `use <crate>::urls` and `mod <name>`: a keyword
@@ -866,14 +866,14 @@ fn validate_name(name: &str) -> Result<(), String> {
     let ident = name.replace('-', "_");
     if RESERVED_IDENTS.contains(&ident.as_str()) {
         return Err(format!(
-            "`{name}` cannot be a project name — `{ident}` is a Rust keyword or a \
+            "`{name}` cannot be a project name: `{ident}` is a Rust keyword or a \
              built-in crate name, so the generated code would not compile"
         ));
     }
     // The library would share its name with a dependency.
     if let Some(dep) = templates::dependency_names().find(|d| d.replace('-', "_") == ident) {
         return Err(format!(
-            "`{name}` cannot be a project name — the generated project depends on \
+            "`{name}` cannot be a project name: the generated project depends on \
              `{dep}`, and a crate cannot share a name with its own dependency"
         ));
     }
@@ -884,7 +884,7 @@ fn validate_name(name: &str) -> Result<(), String> {
 fn validate_alias(name: &str, dep: DepName) -> Result<(), String> {
     if templates::crate_name(name) == dep.ident() {
         return Err(format!(
-            "`{name}` cannot be a project name with `--alias {}` — a crate cannot share \
+            "`{name}` cannot be a project name with `--alias {}`: a crate cannot share \
              a name with its own dependency",
             dep.ident()
         ));
@@ -997,7 +997,7 @@ fn write_project(root: &Path, args: &NewArgs) -> Result<(), String> {
         &templates::readme(name, template, backend),
     )?;
 
-    // Tiered settings — config/default.toml for shared knobs +
+    // Tiered settings: config/default.toml for shared values and
     // one <env>_settings.toml per tier. Runtime picks the tier from
     // RUSTANGO_ENV (default `dev`), so a fresh `cargo run` works
     // without any TOML edits.
@@ -1102,7 +1102,7 @@ mod tests {
     #[test]
     fn mm_version_strips_patch() {
         let v = mm_version();
-        // Must look like "MAJOR.MINOR" — no trailing ".PATCH" component.
+        // Must look like "MAJOR.MINOR", with no trailing ".PATCH" component.
         assert!(
             v.matches('.').count() == 1 || (v.matches('.').count() == 0 && !v.is_empty()),
             "expected `major.minor` shape, got `{v}`"
@@ -1171,14 +1171,14 @@ mod tests {
         }
     }
 
-    /// Tiered settings — every fresh project must
+    /// Tiered settings: every new project must
     /// ship `default.toml` + the three `<env>_settings.toml` tiers.
     /// The runtime auto-selects via `RUSTANGO_ENV`, defaulting to
     /// `dev`, so `cargo run` Just Works without explicit env vars.
     #[test]
     fn config_templates_emit_default_plus_three_tiers() {
-        // Test the rendered bodies, not the on-disk write — keeps
-        // this a pure-string regression that doesn't need a tempdir.
+        // Test the rendered bodies, not the files on disk, so no
+        // tempdir is needed.
         for name in ["acme", "demo_app"] {
             let default_body = templates::config_default_toml(name, Backend::Postgres);
             assert!(
@@ -1415,7 +1415,7 @@ mod tests {
     // ---- Dockerfile + cargo-watch rust service in scaffolder ----
 
     /// `Dockerfile.dev` emits a working rust toolchain image with
-    /// `cargo-watch` preinstalled — the foundation of the hot-reload
+    /// `cargo-watch` preinstalled, the base of the hot-reload
     /// dev loop the docker-compose.yml expects.
     #[test]
     fn dockerfile_dev_emits_rust_toolchain_with_cargo_watch() {
@@ -1548,10 +1548,7 @@ mod tests {
         }
     }
 
-    /// The deployable image is the one a generated project was missing:
-    /// for a long time the only Dockerfile installed a toolchain and
-    /// waited for a bind mount, so a project could be developed in
-    /// Docker but not shipped in it.
+    /// The `Dockerfile` used to deploy, as opposed to `Dockerfile.dev`.
     /// The deploy image probes `/health`, so every template must mount it.
     #[test]
     fn every_template_mounts_the_dockerfile_health_path() {
@@ -1589,7 +1586,7 @@ mod tests {
             body.contains(r#"CMD ["myapp"]"#),
             "CMD must name the generated binary, got: {body}"
         );
-        // Both stages must agree on libc — a bookworm-built binary will
+        // Both stages must agree on libc: a bookworm-built binary will
         // not start on bullseye, and the failure is at run time.
         assert!(
             body.contains("rust:1-bookworm") && body.contains("debian:bookworm-slim"),
@@ -1661,8 +1658,7 @@ mod tests {
     #[test]
     fn docker_compose_bundles_rust_service_with_cargo_watch() {
         let body = templates::docker_compose("myapp", Backend::Postgres);
-        // Postgres half (regression guard — don't lose the original
-        // service when adding the rust one).
+        // The Postgres service stays next to the rust one.
         assert!(body.contains("image: postgres:"), "{body}");
         assert!(body.contains("POSTGRES_DB: myapp_dev"), "{body}");
         // Rust half.
@@ -1678,8 +1674,8 @@ mod tests {
             body.contains("dockerfile: Dockerfile.dev"),
             "rust service must build from Dockerfile.dev, got: {body}"
         );
-        // Cargo cache volumes — without these, every `up` triggers
-        // a full from-scratch rebuild (the worst dev UX possible).
+        // Cargo cache volumes: without them every `up` rebuilds
+        // from scratch.
         for vol in ["cargo-target", "cargo-registry", "cargo-git"] {
             assert!(
                 body.contains(vol),
@@ -1739,7 +1735,7 @@ mod tests {
         parse_new_args(&owned, false)
     }
 
-    /// `--backend` moves `default`, and only `default` — all three forwards
+    /// `--backend` moves `default`, and only `default`. All three forwards
     /// stay so the project can still be built the other two ways.
     #[test]
     fn backend_picks_the_default_feature_only() {
@@ -1811,7 +1807,7 @@ mod tests {
     }
 
     /// Comma-separated, space-separated, and repeated all mean the same thing
-    /// — and a feature named twice lands once.
+    /// and a feature named twice lands once.
     #[test]
     fn features_accumulate_without_duplicates() {
         for argv in [
@@ -1883,7 +1879,7 @@ mod tests {
         validate_features(&args.features, args.template).expect("api has manage");
     }
 
-    /// Caught at parse time, where the message can name the flag — not at
+    /// Caught at parse time, where the message can name the flag, not at
     /// dependency resolution, where it names the framework.
     #[test]
     fn features_rejects_unknown_names() {
@@ -1898,7 +1894,7 @@ mod tests {
     }
 
     /// Four names pass the identifier check and then produce a manifest
-    /// cargo refuses to load — "the binary target name `build` is
+    /// cargo refuses to load: "the binary target name `build` is
     /// forbidden". Refused before anything is written.
     #[test]
     fn names_cargo_forbids_as_a_binary_target_are_refused() {
@@ -1910,7 +1906,7 @@ mod tests {
                 "should say why cargo objects: {err}"
             );
         }
-        // Not reserved — these load fine, so they stay accepted.
+        // Not reserved: these load fine, so they stay accepted.
         for n in ["myblog", "test", "crate_thing", "my-type"] {
             validate_name(n).unwrap_or_else(|e| panic!("{n} should be allowed: {e}"));
         }
@@ -2175,7 +2171,7 @@ mod tests {
                 "{dev}"
             );
         }
-        // SQLite is a file — compose must not invent a server for it.
+        // SQLite is a file: compose must not invent a server for it.
         let lite = templates::docker_compose(name, Backend::Sqlite);
         assert!(!lite.contains("image: "), "no db image for sqlite:\n{lite}");
         assert!(

@@ -224,7 +224,7 @@ fn the_scan_still_recognises_the_defect() {
     // Correct code that a looser guard would fail: MySQL's `TIMESTAMP`
     // with a bare default.
     let mysql_bare = "    `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,";
-    let comment = "    // was DEFAULT CURRENT_TIMESTAMP before #1464";
+    let comment = "    // was DEFAULT CURRENT_TIMESTAMP once";
 
     // SQLite columns a `TEXT`-keyed rule would let through. SQLite's
     // type affinity means all three store the same broken text.

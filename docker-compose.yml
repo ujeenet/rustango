@@ -1,9 +1,7 @@
 services:
   postgres:
-    # pgvector/pgvector:pg16 is postgres:16 + the `vector` extension
-    # preinstalled (issue #824). A drop-in superset of the stock image —
-    # every existing PG test runs unchanged; the vector live tests can
-    # `CREATE EXTENSION vector`.
+    # postgres:16 with the `vector` extension preinstalled, so that the vector
+    # tests can `CREATE EXTENSION vector`.
     image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: rustango
@@ -17,16 +15,12 @@ services:
       timeout: 2s
       retries: 20
 
-  # MySQL 8.0+ test target. Mirrors the `postgres` service for symmetry.
-  # Live MySQL tests skip when MYSQL_TEST_URL is unset, so the suite
-  # stays green offline; CI / local devs run `docker compose up -d mysql`
-  # and `export MYSQL_TEST_URL=mysql://rustango:rustango@127.0.0.1:3406/rustango_test`
-  # to actually exercise the MySQL code paths.
+  # MySQL for the live tests. They skip when MYSQL_TEST_URL is unset. To run
+  # them: `docker compose up -d mysql`, then
+  # `export MYSQL_TEST_URL=mysql://rustango:rustango@127.0.0.1:3406/rustango_test`.
   #
-  # Port 3406 (not 3306) so it doesn't collide with a local MySQL.
-  # 8.0 is required for `FOR UPDATE SKIP LOCKED` (used by the jobs queue)
-  # and `JSON` column type. 8.0.19+ for `INSERT … ON CONFLICT DO NOTHING`
-  # (the framework uses `INSERT IGNORE` on MySQL which works on every 8.0).
+  # Port 3406 avoids a clash with a local MySQL. Version 8.0 is needed for
+  # `FOR UPDATE SKIP LOCKED` (the job queue) and the `JSON` column type.
   mysql:
     image: mysql:8.0
     environment:

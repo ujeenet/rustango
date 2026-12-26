@@ -112,9 +112,7 @@ use crate::http::api_errors::{ApiError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{
-    Media, MediaCollection, MediaError, MediaManager, MediaTag, UploadIntent,
-};
+use super::{Media, MediaCollection, MediaError, MediaManager, MediaTag, UploadIntent};
 
 const DEFAULT_PRESIGN_TTL_SECS: u64 = 3600;
 

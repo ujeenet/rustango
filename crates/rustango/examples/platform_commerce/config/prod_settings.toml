@@ -1,7 +1,7 @@
-# platform_commerce — production tier
-# Loaded when RUSTANGO_ENV=prod. Strict-by-default; sensitive values
+# platform_commerce: production tier
+# Loaded when RUSTANGO_ENV=prod. Settings are strict. Sensitive values
 # (database address, secret key) come from the environment or your secrets
-# manager — leaving them out of source control.
+# manager, so they stay out of source control.
 
 # The database address comes from the environment: DB_DRIVER, DB_HOST,
 # DB_USER, DB_PASSWORD_FILE and DB_NAME, or one DATABASE_URL. On this tier an

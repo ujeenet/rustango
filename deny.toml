@@ -1,10 +1,8 @@
 # cargo-deny configuration. Run `cargo deny check` in CI.
 
 [graph]
-# Scan the FULL feature graph, not just default features (#1237).
-# With `all-features = false` nothing behind an optional feature was ever
-# checked — the whole mysql backend included — so an advisory in an
-# optional dep would go unreported.
+# Check every optional feature too. With `all-features = false`, an advisory
+# in an optional dependency (the MySQL backend, for one) goes unreported.
 all-features = true
 no-default-features = false
 
@@ -24,17 +22,13 @@ allow = [
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
-    # v0.30.22 — CDLA-Permissive-2.0 is the license on
-    # `webpki-roots` (TLS root certificate bundle). It's an
-    # OSI-tracked permissive license; allowed to keep
-    # `--all-features` builds lint-clean.
+    # The license of `webpki-roots`, the TLS root certificate bundle.
+    # It is permissive and needed by `--all-features` builds.
     "CDLA-Permissive-2.0",
     "ISC",
     "MIT",
-    # 0BSD is the "Zero-Clause BSD" (Free Public License 1.0.0) —
-    # effectively public domain with no restrictions. Added for
-    # `quoted_printable` (v0.5.2), a transitive dep of `lettre`
-    # (the SMTP transport added in PR #94 / issue #48).
+    # Zero-Clause BSD, close to public domain. Used by `quoted_printable`,
+    # a dependency of `lettre` (SMTP).
     "0BSD",
     "Unicode-3.0",
     "Zlib",

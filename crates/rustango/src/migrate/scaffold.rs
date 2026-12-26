@@ -4,10 +4,10 @@
 //!
 //! ```text
 //! src/<app>/
-//!   mod.rs       — re-exports models / views / urls
-//!   models.rs    — #[derive(Model)] structs (admin-visible automatically)
-//!   views.rs     — request handlers ("views")
-//!   urls.rs      — Router builder mapping paths → views
+//!   mod.rs       re-exports models / views / urls
+//!   models.rs    #[derive(Model)] structs (admin-visible automatically)
+//!   views.rs     request handlers ("views")
+//!   urls.rs      Router builder mapping paths → views
 //! ```
 //!
 //! Safe to re-run: an existing file is listed in
@@ -275,7 +275,7 @@ fn register_in_crate_root(
             .to_string();
         match try_register_app_in_entry(&path, app)? {
             EntryEditOutcome::Patched => report.patched.push(rel),
-            EntryEditOutcome::AlreadyRegistered => {} // silent — idempotent
+            EntryEditOutcome::AlreadyRegistered => {} // already there, nothing to do
             EntryEditOutcome::CouldNotFindAnchor => {
                 // Suggest the same spelling the patcher would use, so
                 // the manual edit lands where urls.rs can see it.
@@ -630,14 +630,14 @@ fn validate_app_name(name: &str) -> Result<(), MigrateError> {
             .all(|b| b.is_ascii_alphanumeric() || *b == b'_');
     if !valid || name == "_" {
         return Err(MigrateError::Validation(format!(
-            "app name `{name}` is not a valid Rust identifier — \
+            "app name `{name}` is not a valid Rust identifier: it \
              must match [A-Za-z_][A-Za-z0-9_]*"
         )));
     }
     // `startapp type` once wrote `mod type;`, which does not compile.
     if name == "Self" || is_reserved_module_name(name) {
         return Err(MigrateError::Validation(format!(
-            "app name `{name}` is a Rust keyword or shadows a built-in crate — pick another name"
+            "app name `{name}` is a Rust keyword or shadows a built-in crate. Pick another name"
         )));
     }
     Ok(())
@@ -708,7 +708,7 @@ pub(crate) fn is_reserved_module_name(name: &str) -> bool {
 
 fn render_mod_template(app_name: &str) -> String {
     format!(
-        "//! `{app_name}` — app module.\n\
+        "//! `{app_name}`: an app module.\n\
          //!\n\
          //! Its models register in the `inventory` registry once\n\
          //! `src/lib.rs` (or `main.rs`) declares this module; `startapp`\n\
@@ -737,7 +737,7 @@ fn render_models_template(app_name: &str, crate_root: &str) -> String {
     let singular = singularize(app_name);
     let struct_name = pascal_case(&singular);
     format!(
-        "//! App models — every `#[derive(Model)]` lives here.
+        "//! App models. Every `#[derive(Model)]` lives here.
 //!
 //! Adding a struct here makes it admin-visible automatically: the
 //! macro populates the `inventory` registry that
@@ -808,22 +808,22 @@ fn pascal_case(name: &str) -> String {
 /// The project root already serves `GET /` and `GET /healthz`, so a
 /// new app starts with no real routes. Adding them here would panic
 /// on a duplicate route when the scaffolder merges the app's router.
-const VIEWS_TEMPLATE: &str = "//! App views — request handlers (\"views\").
+const VIEWS_TEMPLATE: &str = "//! App views: request handlers (\"views\").
 //!
 //! Each handler is a stateless async fn; `urls.rs` mounts them
 //! under their HTTP paths. For pure-CRUD admin needs you don't
-//! need any custom views — `rustango::admin::router(pool)` covers
+//! need any custom views: `rustango::admin::router(pool)` covers
 //! that. Replace the stub below with your own handlers and add
 //! corresponding `.route(...)` lines in `urls.rs`.
 
 use axum::response::Html;
 
-/// `GET /<app-prefix>/hello` — placeholder. Wire the actual path
+/// `GET /<app-prefix>/hello`: a placeholder. Wire the actual path
 /// in `urls.rs` once you decide on the app's URL prefix.
 ///
 /// `dead_code` is allowed because the matching `.route(...)` line in
-/// `urls.rs` ships commented out on purpose — the stub is there to be
-/// wired up, so until you do, nothing references it. Without this a
+/// `urls.rs` is commented out on purpose. The stub is there to be
+/// wired up, and until you do that nothing references it. Without this a
 /// freshly generated app warns before you have written a line.
 #[allow(dead_code)]
 pub async fn hello() -> Html<&'static str> {
@@ -837,14 +837,14 @@ pub async fn hello() -> Html<&'static str> {
 /// app's own routes.
 const URLS_TEMPLATE: &str = "//! App URL routing.
 //!
-//! `pub fn api() -> Router<()>` — every route this app exposes.
+//! `pub fn api() -> Router<()>`: every route this app exposes.
 //! The project-root `src/urls.rs` aggregator calls
 //! `.merge(crate::<this_app>::urls::api())` so these routes show up
 //! at the project's root. Handlers can take
 //! `rustango::tenancy::extractors::Tenant` (in tenancy projects) or extract
 //! state via axum's normal `State<...>` mechanism.
 //!
-//! Starts empty — uncomment the example or add your own routes.
+//! Starts empty. Uncomment the example or add your own routes.
 //! Defining `/` or `/healthz` here would clash with the project-
 //! root router, so prefer an app-specific prefix like `/blog/...`.
 
@@ -872,11 +872,11 @@ fn render_tests_template(crate_root: &str) -> String {
         "//! App-level integration tests.
 //!
 //! Run with `cargo test`. Uses `{crate_root}::testkit::client::TestClient` to
-//! exercise the app's router in-process — no network, no real socket.
+//! exercise the app's router in-process, with no network and no real socket.
 
 use super::urls::api;
 
-/// Smoke test — the empty router builds without panicking.
+/// Smoke test: the empty router builds without panicking.
 /// Replace with real route assertions once you add `.route(...)`
 /// lines in `urls.rs`.
 #[tokio::test]
@@ -884,7 +884,7 @@ async fn router_builds() {{
     let _router = api();
 }}
 
-/// Smoke test — every `#[derive(Model)]` in `models.rs` registers
+/// Smoke test: every `#[derive(Model)]` in `models.rs` registers
 /// itself in `inventory` at link time. The auto-admin walks that
 /// registry, so seeing a model here is the canonical confirmation
 /// that the admin will pick it up.

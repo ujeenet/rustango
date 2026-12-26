@@ -2594,10 +2594,8 @@ fn deploy_audit_rejects_a_32_char_base64_secret_the_runtime_refuses() {
     );
 }
 
-/// The scaffolder used to write
-/// `RUSTANGO_SESSION_SECRET=change-me-base64-encoded-32-bytes-or-more`
-/// to `.env.example`; it now ships the line commented out, because the
-/// value is not 32 bytes of base64 and was discarded silently.
+/// `.env.example` ships `RUSTANGO_SESSION_SECRET` commented out: a
+/// placeholder that is not 32 bytes of base64 is discarded.
 ///
 /// This check stays regardless: every `.env` copied from an older
 /// scaffold still carries it, and shipping a known-public "secret" to

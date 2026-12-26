@@ -664,7 +664,6 @@ pub(crate) fn reverse_has_accessor_tokens(
              matches this `{struct_name}` instance's `{self_pk_column}`. \
              Issued as `SELECT COUNT(*) FROM <{child}> WHERE \
              {child_fk_column} = <self.{self_pk_column}>`.",
-            name = rel.name,
         );
         let accessor_doc = format!(
             "Returns a \

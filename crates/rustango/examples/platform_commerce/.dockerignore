@@ -1,5 +1,5 @@
-# Build output — the image builds its own, and this is the single
-# biggest thing that would otherwise be uploaded to the daemon.
+# Build output. The image builds its own, and this is the largest
+# thing that would otherwise be uploaded to the daemon.
 target/
 **/target/
 
@@ -11,7 +11,7 @@ target/
 # Runtime state: generated session keys and the MCP agent secret.
 var/
 
-# Local databases — a SQLite file here would be baked into the image.
+# Local databases. A SQLite file here would be baked into the image.
 *.db
 *.db-wal
 *.db-shm

@@ -15,23 +15,18 @@ keywords = ["web-framework", "orm", "migrations", "sqlite", "async"]
 categories = ["web-programming::http-server", "database", "asynchronous"]
 
 [workspace.dependencies]
-# Internal — collapsed shape: one library facade `rustango` (with
-# feature flags for admin / tenancy) plus the proc-macro crate which
-# Rust requires to live separately.
+# The library `rustango`, plus the proc-macro crate that Rust requires to be
+# separate.
 rustango-macros     = { version = "=0.99.1", path = "crates/rustango-macros" }
 rustango            = { version = "0.99.1", path = "crates/rustango" }
 
 # Async runtime
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "signal", "net"] }
 
-# DB — backends are turned on via rustango's own `postgres` /
-# `mysql` features so apps can pick a single backend (smaller dep
-# tree) or both (one binary serving either). `json` is a fan-out
-# feature that wires `sqlx::types::Json<T>: Type<DB>` for whichever
-# backend(s) are enabled — needed for MySQL bind() of JSON columns.
-# `rust_decimal` fans out `rust_decimal::Decimal ↔ NUMERIC/DECIMAL`
-# for every backend so the universal `FieldType::Decimal` round-
-# trips through bind/decode without per-dialect special-cases.
+# Database backends are turned on by rustango's `postgres` and `mysql`
+# features, so an app picks one or both. `json` enables `sqlx::types::Json<T>`
+# for them (MySQL needs it to bind JSON columns). `rust_decimal` enables
+# `Decimal` for `NUMERIC`/`DECIMAL` on every backend.
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "chrono", "uuid", "json", "rust_decimal"] }
 
 # Schema collection + collections
@@ -48,8 +43,8 @@ chrono       = { version = "0.4", default-features = false, features = ["serde",
 uuid         = { version = "1", features = ["serde", "v4", "v7"] }
 rust_decimal = { version = "1.36", default-features = false, features = ["serde", "std"] }
 
-# Layered config (slice 8.3). `toml` is parser-only; we hand-roll the
-# layering + env-var override pass so we don't pull figment in.
+# Layered config. `toml` only parses; rustango does the layering and the
+# environment overrides itself.
 toml = { version = "1.1", default-features = false, features = ["std", "serde", "parse"] }
 # Names the key of a config shape error; already in the tree via axum.
 serde_path_to_error = "0.1"
@@ -73,13 +68,13 @@ time = "0.3.47"
 # Async-trait for dyn-dispatchable async traits (e.g. OrgResolver)
 async-trait = "0.1"
 
-# SSE stream macro — used by the `mcp` feature's server→client channel.
+# SSE stream macro for the server-to-client channel of the `mcp` feature.
 async-stream = "0.3"
 
 # HTTP types — used by rustango-tenancy resolvers to inspect request parts
 http = "1"
 
-# Password hashing for the 2-domain auth (Operator + per-tenant User)
+# Password hashing for operators and tenant users
 argon2        = "0.5"
 password-hash = "0.5"
 
@@ -87,26 +82,22 @@ password-hash = "0.5"
 hmac    = "0.12"
 sha1    = "0.10"   # TOTP / RFC 6238 default
 sha2    = "0.10"
-# Advisory file locks for FileCache (#1811); drop for std `File::lock` at MSRV 1.89.
+# Advisory file locks for FileCache; use std `File::lock` once MSRV is 1.89.
 fs4     = { version = "1", default-features = false, features = ["sync"] }
 # `O_NOFOLLOW` for FileCache lock files (unix only).
 libc    = "0.2"
 subtle  = "2"      # constant-time eq for MAC verify
 cookie  = "0.18"
 rand    = "0.8.6"  # session-secret auto-gen fallback; floor past an advisory
-# XChaCha20-Poly1305 AEAD for the `encrypted` attribute cast (#819).
-# 24-byte nonce → random per-write nonces are reuse-safe.
+# XChaCha20-Poly1305 for the `encrypted` attribute cast. The 24-byte nonce
+# makes a random nonce per write safe.
 chacha20poly1305 = "0.10"
 
 # Interactive manage CLI
 dotenvy   = "0.15"
-# Was pinned `=7.3.1`: 7.4 used `libc::__errno_location`, which is
-# Linux-only and broke macOS builds. Upstream made the errno call
-# portable, and 7.5.4 compiles clean on macOS aarch64 — verified before
-# lifting the pin. The pin had become a liability: GHSA-2p6r-x3vv-xqm2
-# (partial password reveal when input is interrupted) covers `<= 7.4.0`,
-# so holding 7.3.1 held us on the vulnerable side of it. Keep this at
-# `>= 7.5`.
+# Keep at 7.5 or newer. Versions up to 7.4.0 can reveal part of a password
+# when input is interrupted (GHSA-2p6r-x3vv-xqm2), and 7.4 did not build on
+# macOS.
 rpassword = "7.5"
 
 # Admin (HTTP)
@@ -118,9 +109,8 @@ http-body = "1"
 http-body-util = "0.1"
 serde_urlencoded = "0.7"
 base64 = "0.22"
-# Passkey / WebAuthn ceremony crypto (#392) — pure-Rust, no C dep.
-# `ciborium` parses CBOR (attestationObject / COSE keys); `ring` verifies
-# ES256 assertion signatures, as it does JWKS tokens.
+# Passkey (WebAuthn) crypto, pure Rust. `ciborium` parses CBOR
+# (attestation objects and COSE keys); `ring` verifies ES256 signatures.
 ciborium = "0.2"
 tera = { version = "2.4", default-features = false, features = ["preserve_order", "glob_fs"] }
 
@@ -149,7 +139,7 @@ unsafe_code = "forbid"
 # A `cfg(feature = "...")` naming no real feature compiles the code out silently.
 # `inventory` 0.3.26 names `target_os = "qnx"`, which older rustc (1.94, 1.96) does not know.
 unexpected_cfgs = { level = "deny", check-cfg = ['cfg(target_os, values("qnx"))'] }
-# missing_docs lints are deferred to week 8 hardening.
+# missing_docs lints are not turned on yet.
 
 [workspace.lints.clippy]
 all      = { level = "warn", priority = -1 }

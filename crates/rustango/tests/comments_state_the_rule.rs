@@ -83,7 +83,11 @@ fn comments_name_no_issue_and_tell_no_history() {
 
 #[test]
 fn the_matchers_read_comments_only() {
-    for yes in ["// see #142", "    /// Fixed (#2010).", "let a = 1; // #999"] {
+    for yes in [
+        "// see #142",
+        "    /// Fixed (#2010).",
+        "let a = 1; // #999",
+    ] {
         assert!(names_an_issue(yes), "{yes}");
     }
     for no in [
