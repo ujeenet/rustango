@@ -230,10 +230,14 @@ impl Scopes {
     /// # Errors
     /// A tenant that cannot be read: its grants could not be taken back.
     pub(crate) async fn read<DB: TenantDb>(pools: &TenantPools<DB>) -> Result<Self, TenancyError> {
-        let orgs: Vec<Org> = Org::objects()
-            .where_(Org::storage_mode.eq(crate::core::tenant::StorageMode::Database))
-            .fetch(&pools.registry_pool())
-            .await?;
+        let of_databases =
+            Org::objects().where_(Org::storage_mode.eq(crate::core::tenant::StorageMode::Database));
+        let (orgs, bad) = Org::fetch_reporting(of_databases, &pools.registry_pool()).await?;
+        if let Some(row) = bad.first() {
+            return Err(TenancyError::Validation(format!(
+                "{row}; until then no login can be kept off its database"
+            )));
+        }
         let mut out = Vec::with_capacity(orgs.len());
         for org in orgs {
             let read = async {

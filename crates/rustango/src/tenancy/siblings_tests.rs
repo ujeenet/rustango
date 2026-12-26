@@ -39,6 +39,10 @@ fn the_taken_set_holds_shared_and_logical_names() {
     assert!(strict.check("acme_dw").is_err());
 }
 
+fn secrets() -> crate::tenancy::TenantSecrets {
+    crate::tenancy::TenantSecrets::standard()
+}
+
 fn sibling(org: &str, place: &str, logical: Option<&str>, physical: &str) -> TenantSibling {
     TenantSibling {
         id: crate::sql::Auto::default(),
@@ -198,7 +202,7 @@ async fn the_backfill_claims_every_tenants_names_once() {
     add_org(&pool, "b", &mysql_url("app_bbbbbbbbbbbb_web")).await;
     // Off the pattern: left to its own run, which refuses it.
     add_org(&pool, "legacy", &mysql_url("legacy")).await;
-    let taken = Taken::build(&pool).await.unwrap();
+    let taken = Taken::build(&pool, &secrets()).await.unwrap();
     assert_eq!(backfill(&pools, &taken).await.unwrap(), 4);
     let at = "db.example:3306".to_owned();
     let row = |org: &str, logical: Option<&str>, physical: &str| {
@@ -230,6 +234,84 @@ async fn the_backfill_claims_every_tenants_names_once() {
     assert_eq!(claims(&pool).await.len(), 4);
 }
 
+/// Give `slug`'s row a storage mode no version reads.
+#[cfg(all(feature = "sqlite", feature = "mysql"))]
+async fn spoil(pool: &Pool, slug: &str) {
+    crate::sql::raw_execute_pool(
+        "UPDATE rustango_orgs SET storage_mode = 'Database' WHERE slug = ?",
+        vec![slug.to_owned().into()],
+        pool,
+    )
+    .await
+    .unwrap();
+}
+
+/// A row that cannot be read is skipped by the backfill and by the check of
+/// a new tenant, but a name it may own is never claimed for another.
+#[cfg(all(feature = "sqlite", feature = "mysql"))]
+#[tokio::test]
+async fn an_unreadable_row_is_skipped_and_its_names_stay_its_own() {
+    let _s = SERIAL.lock().await;
+    let _rule = test_rule::warehouse(NoTenant::Error).await;
+    let new = |own: &str| NewTenant {
+        slug: "new".into(),
+        place: ServerPlace("db.example:3306".into()),
+        own: own.into(),
+        claim_own: true,
+        schema_mode: false,
+    };
+    let refused = |e: TenancyError, name: &str| {
+        assert!(
+            matches!(&e, TenancyError::SchemaAlias(SchemaAliasError::Collision { name: n, with })
+                if n == name && with.contains("cannot be read")),
+            "{e:?}"
+        );
+    };
+
+    let (pool, pools) = sqlite_registry().await;
+    add_org(&pool, "bad", &mysql_url("app_bbbbbbbbbbbb_web")).await;
+    spoil(&pool, "bad").await;
+    add_org(&pool, "a", &mysql_url("app_aaaaaaaaaaaa_web")).await;
+    let taken = Taken::build(&pool, &secrets()).await.unwrap();
+    assert_eq!(backfill(&pools, &taken).await.unwrap(), 2, "only a's");
+    check_unique(&pool, &secrets(), &new("app_cccccccccccc_web"))
+        .await
+        .expect("nothing in common with the bad row");
+    // The bad row's sibling, as a new tenant's own database.
+    let e = check_unique(&pool, &secrets(), &new("app_bbbbbbbbbbbb_dw"))
+        .await
+        .unwrap_err();
+    refused(e, "app_bbbbbbbbbbbb_dw");
+
+    // The bad row's own database is `a`'s sibling.
+    let (pool, pools) = sqlite_registry().await;
+    add_org(&pool, "bad", &mysql_url("app_aaaaaaaaaaaa_dw")).await;
+    spoil(&pool, "bad").await;
+    add_org(&pool, "a", &mysql_url("app_aaaaaaaaaaaa_web")).await;
+    let taken = Taken::build(&pool, &secrets()).await.unwrap();
+    refused(
+        backfill(&pools, &taken).await.unwrap_err(),
+        "app_aaaaaaaaaaaa_dw",
+    );
+    assert!(claims(&pool).await.is_empty(), "nothing claimed");
+
+    // Its URL does not resolve, so any new name may be its own; a tenant
+    // with its claims goes on.
+    let (pool, pools) = sqlite_registry().await;
+    add_org(&pool, "a", &mysql_url("app_aaaaaaaaaaaa_web")).await;
+    let taken = Taken::build(&pool, &secrets()).await.unwrap();
+    assert_eq!(backfill(&pools, &taken).await.unwrap(), 2);
+    add_org(&pool, "bad", "env://RUSTANGO_SIBLINGS_UNSET_URL").await;
+    spoil(&pool, "bad").await;
+    let taken = Taken::build(&pool, &secrets()).await.unwrap();
+    assert_eq!(backfill(&pools, &taken).await.unwrap(), 0);
+    add_org(&pool, "c", &mysql_url("app_cccccccccccc_web")).await;
+    refused(
+        backfill(&pools, &taken).await.unwrap_err(),
+        "app_cccccccccccc_web",
+    );
+}
+
 /// Counts URL lookups; each reference is its own URL.
 #[cfg(all(feature = "sqlite", feature = "mysql"))]
 struct CountingSecrets(std::sync::Arc<std::sync::atomic::AtomicUsize>);
@@ -255,7 +337,7 @@ async fn the_backfill_resolves_only_tenants_with_missing_claims() {
     let raw = pool.as_sqlite().unwrap().clone();
     let pools = TenantPools::with_secrets(raw, CountingSecrets(lookups.clone()));
     add_org(&pool, "a", &mysql_url("app_aaaaaaaaaaaa_web")).await;
-    let taken = Taken::build(&pool).await.unwrap();
+    let taken = Taken::build(&pool, &secrets()).await.unwrap();
     assert_eq!(backfill(&pools, &taken).await.unwrap(), 2);
     assert_eq!(lookups.load(Ordering::SeqCst), 1);
     assert_eq!(backfill(&pools, &taken).await.unwrap(), 0);
@@ -286,7 +368,7 @@ async fn the_backfill_refuses_a_changed_rule() {
     .insert(&pool)
     .await
     .unwrap();
-    let taken = Taken::build(&pool).await.unwrap();
+    let taken = Taken::build(&pool, &secrets()).await.unwrap();
     let e = backfill(&pools, &taken).await.unwrap_err();
     assert!(
         matches!(&e, TenancyError::SchemaAlias(SchemaAliasError::RuleChanged { logical, claimed, now })
@@ -310,7 +392,7 @@ async fn the_backfill_refuses_a_shared_or_logical_name() {
     ] {
         let (pool, pools) = sqlite_registry().await;
         add_org(&pool, slug, &mysql_url(db)).await;
-        let taken = Taken::build(&pool).await.unwrap();
+        let taken = Taken::build(&pool, &secrets()).await.unwrap();
         let e = backfill(&pools, &taken).await.unwrap_err();
         assert!(
             matches!(&e, TenancyError::SchemaAlias(SchemaAliasError::Collision { name, .. })
@@ -365,7 +447,7 @@ async fn prepare_claims_before_it_creates(b: Backend) {
     let placement = crate::migrate::places::Placement::for_run(&tenant)
         .await
         .unwrap();
-    let taken = Taken::build(&registry).await.unwrap();
+    let taken = Taken::build(&registry, &secrets()).await.unwrap();
     let place = ServerPlace::of_pool(&tenant).unwrap();
     let sib = SiblingName::new(&dw).unwrap();
     let exists = || async {
@@ -558,7 +640,7 @@ async fn prepare_refuses_a_login_without_sibling_rights_mysql() {
     let placement = crate::migrate::places::Placement::for_run(&tenant)
         .await
         .unwrap();
-    let taken = Taken::build(&registry).await.unwrap();
+    let taken = Taken::build(&registry, &secrets()).await.unwrap();
     let sib = SiblingName::new(&dw).unwrap();
     let exists = || async {
         let n: Vec<(i64,)> =

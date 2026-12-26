@@ -153,6 +153,11 @@ untouched.
 
 ---
 
+## Unreleased
+
+- `ensure-tenant-roles` and `reseal-tenant-secrets` skip a tenant row they
+  cannot read, do the others, and still exit with an error.
+
 ## 0.99.1
 
 Nothing in your code changes. Run your migrations as usual: `dbmigrate apply` (engine v1: `migrate`).

@@ -251,14 +251,29 @@ pub(crate) fn separate(org: &Org) -> bool {
 
 /// Names no tenant may own, built once per run: every shared name, every
 /// logical name under `no_tenant = "logical"`, and the schemas (MySQL: the
-/// database) the registry reads.
+/// database) the registry reads. Also the names of tenants whose row cannot
+/// be read, which nobody may newly claim.
 #[derive(Debug, Default)]
-pub(crate) struct Taken(BTreeMap<String, &'static str>);
+pub(crate) struct Taken {
+    names: BTreeMap<String, &'static str>,
+    unreadable: Vec<UnreadableTenant>,
+}
+
+/// The names a tenant with an unreadable row may own.
+#[derive(Debug)]
+struct UnreadableTenant {
+    slug: String,
+    /// `(place, name)`; `None` when its URL does not tell, so any name may be its.
+    names: Option<Vec<(String, String)>>,
+}
 
 impl Taken {
     /// # Errors
-    /// Driver errors reading the registry's schemas.
-    pub(crate) async fn build(registry: &Pool) -> Result<Self, TenancyError> {
+    /// Driver errors reading the registry.
+    pub(crate) async fn build(
+        registry: &Pool,
+        secrets: &super::TenantSecrets,
+    ) -> Result<Self, TenancyError> {
         let Some(rule) = crate::sql::schema_alias::schema_alias_rule() else {
             return Ok(Self::default());
         };
@@ -266,7 +281,9 @@ impl Taken {
             Some(sql) => crate::sql::raw_query_pool(sql, Vec::new(), registry).await?,
             None => Vec::new(),
         };
-        Ok(Self::of(&rule, own.into_iter().filter_map(|(n,)| n)))
+        let mut taken = Self::of(&rule, own.into_iter().filter_map(|(n,)| n));
+        taken.unreadable = unreadable_tenants(registry, secrets, &rule).await?;
+        Ok(taken)
     }
 
     fn of(
@@ -283,11 +300,14 @@ impl Taken {
         for n in registry {
             out.entry(n).or_insert("a schema the registry reads");
         }
-        Self(out)
+        Self {
+            names: out,
+            unreadable: Vec::new(),
+        }
     }
 
     fn check(&self, name: &str) -> Result<(), SchemaAliasError> {
-        match self.0.get(name) {
+        match self.names.get(name) {
             Some(with) => Err(SchemaAliasError::Collision {
                 name: name.to_owned(),
                 with: (*with).to_owned(),
@@ -295,6 +315,124 @@ impl Taken {
             None => Ok(()),
         }
     }
+
+    /// Refuse a new claim of `name` at `place` that a tenant with an
+    /// unreadable row may own.
+    fn check_new(&self, scope: Scope, place: &str, name: &str) -> Result<(), SchemaAliasError> {
+        let owner = self.unreadable.iter().find(|t| match &t.names {
+            None => true,
+            Some(names) => names
+                .iter()
+                .any(|(p, n)| n == name && scope.key(p) == scope.key(place)),
+        });
+        let Some(owner) = owner else {
+            return Ok(());
+        };
+        tracing::warn!(target: "rustango::tenancy", name = %name, owner = %owner.slug,
+            "schema aliases: a tenant whose row cannot be read may own the name");
+        Err(SchemaAliasError::Collision {
+            name: name.to_owned(),
+            with: "a tenant whose row cannot be read (`check-tenants` lists it, \
+                   `repair-tenant` fixes it)"
+                .to_owned(),
+        })
+    }
+}
+
+/// Each tenant whose row cannot be read, with the names it may own. One that
+/// claims all its names is left out: its claims protect them.
+async fn unreadable_tenants(
+    registry: &Pool,
+    secrets: &super::TenantSecrets,
+    rule: &crate::sql::schema_alias::SchemaAliasRule,
+) -> Result<Vec<UnreadableTenant>, TenancyError> {
+    use crate::core::{SqlValue, TextEnum as _};
+    let mut ids: Vec<i64> = Org::check_stored_values(registry)
+        .await?
+        .bad
+        .iter()
+        .map(|b| b.id)
+        .collect();
+    ids.dedup();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let claims: Vec<TenantSibling> = TenantSibling::objects().fetch(registry).await?;
+    let rows = Org::objects()
+        .where_(Org::id.is_in(ids))
+        .values_list(&["slug", "schema_name", "database_url", "storage_mode"])
+        .fetch(registry)
+        .await?;
+    let text = |v: &SqlValue| match v {
+        SqlValue::String(s) => Some(s.clone()),
+        _ => None,
+    };
+    let postgres = registry.dialect().kind() == crate::sql::DialectKind::Postgres;
+    let mut out = Vec::new();
+    for row in rows {
+        let [slug, schema_name, url, mode] = row.as_slice() else {
+            continue;
+        };
+        let slug = text(slug).unwrap_or_default();
+        let has = |logical: Option<&str>| {
+            claims
+                .iter()
+                .any(|c| c.org_slug == slug && c.logical.as_deref() == logical)
+        };
+        // A Postgres database tenant claims no own name.
+        if (postgres || has(None)) && rule.per_tenant().all(|l| has(Some(l))) {
+            continue;
+        }
+        let mode = text(mode).and_then(|m| StorageMode::from_db(&m).ok());
+        let mut names = Some(Vec::new());
+        if postgres && mode != Some(StorageMode::Database) {
+            if let (Some(place), Some(names)) = (ServerPlace::of_pool(registry), &mut names) {
+                let own =
+                    crate::core::tenant::effective_schema(text(schema_name).as_deref(), &slug)
+                        .to_owned();
+                names.extend(owned_names(rule, &place, own, true));
+            }
+        }
+        if mode != Some(StorageMode::Schema) {
+            match own_database(secrets, text(url).as_deref()).await {
+                Some((place, own)) => {
+                    if let Some(names) = &mut names {
+                        names.extend(owned_names(rule, &place, own, !postgres));
+                    }
+                }
+                // On Postgres its siblings are inside its own database.
+                None if postgres => {}
+                None => names = None,
+            }
+        }
+        out.push(UnreadableTenant { slug, names });
+    }
+    Ok(out)
+}
+
+/// The names the tenant on `own` owns at `place`; `own` itself when it
+/// shares a namespace with its siblings.
+fn owned_names(
+    rule: &crate::sql::schema_alias::SchemaAliasRule,
+    place: &ServerPlace,
+    own: String,
+    with_own: bool,
+) -> Vec<(String, String)> {
+    let siblings = rule.rendered_siblings(&own);
+    let own = with_own.then_some(own);
+    let at = |n: String| (place.as_str().to_owned(), n);
+    siblings.into_iter().chain(own).map(at).collect()
+}
+
+/// Where a stored `database_url` points, and the database it names; `None`
+/// when it is empty or cannot be resolved.
+async fn own_database(
+    secrets: &super::TenantSecrets,
+    reference: Option<&str>,
+) -> Option<(ServerPlace, String)> {
+    use super::secrets::SecretsResolver as _;
+    let url = secrets.resolve(reference?).await.ok()?;
+    ServerPlace::of_url(&url).zip(super::db_identity::url_database(&url))
 }
 
 /// A name a tenant needs claimed: `logical` `None` is its own name.
@@ -841,6 +979,9 @@ pub(crate) async fn prepare(
     .await?;
     let mine: Vec<&TenantSibling> = claims.iter().collect();
     let new = unclaimed(&place, &wants, &mine)?;
+    for w in &new {
+        taken.check_new(Scope::of(registry), place.as_str(), &w.physical)?;
+    }
     claim(
         registry,
         new.into_iter().map(|w| claim_row(org, &place, w)).collect(),
@@ -981,7 +1122,8 @@ pub(crate) fn forget_claims(slug: &str) -> Result<crate::core::DeleteQuery, Tena
 ///
 /// A tenant whose URL cannot be read or whose names the rule refuses is
 /// left to its own run, whose `prepare` refuses it. So is a database
-/// tenant with every name claimed: its URL is not looked up.
+/// tenant with every name claimed: its URL is not looked up. A row that
+/// cannot be read is skipped, and nobody may claim a name it may own.
 ///
 /// # Errors
 /// [`SchemaAliasError::Collision`], [`SchemaAliasError::RuleChanged`],
@@ -1009,7 +1151,8 @@ pub(crate) async fn backfill<DB: TenantDb>(
         })
         .collect();
     let mut rows = Vec::new();
-    for org in Org::objects().fetch(registry).await? {
+    let (orgs, _) = Org::fetch_reporting(Org::objects(), registry).await?;
+    for org in orgs {
         let mut mine: Vec<TenantSibling> = claims
             .iter()
             .filter(|c| c.org_slug == org.slug)
@@ -1046,6 +1189,7 @@ pub(crate) async fn backfill<DB: TenantDb>(
         settle(registry, &org, place, target.reach(), &mut mine).await?;
         let mine: Vec<&TenantSibling> = mine.iter().collect();
         for w in unclaimed(place, &wants, &mine)? {
+            taken.check_new(scope, place.as_str(), &w.physical)?;
             let key = (scope.key(place.as_str()).to_owned(), w.physical.clone());
             if let Some(other) = owner.get(&key).filter(|o| **o != org.slug) {
                 return Err(taken_by_other(w.physical, other).into());
@@ -1175,11 +1319,12 @@ pub(crate) async fn check_unique(
     if wants.is_empty() {
         return Ok(());
     }
-    let taken = Taken::build(registry).await?;
+    let taken = Taken::build(registry, secrets).await?;
+    let scope = Scope::of(registry);
     for w in &wants {
         taken.check(&w.physical)?;
+        taken.check_new(scope, new.place.as_str(), &w.physical)?;
     }
-    let scope = Scope::of(registry);
     let mut claims: Vec<TenantSibling> = TenantSibling::objects().fetch(registry).await?;
     at_registry(registry, &mut claims);
     if let Some(h) = claims.iter().find(|h| {
@@ -1209,7 +1354,8 @@ pub(crate) async fn check_unique(
 /// Refuse a name of `new` that an existing tenant owns but has not claimed
 /// yet (its run claims it later): `new`'s own name as one of its rendered
 /// siblings, or a sibling of `new` as its own database (off the pattern,
-/// it never claims one), which `new`'s first run would adopt.
+/// it never claims one), which `new`'s first run would adopt. A row that
+/// cannot be read is [`Taken::check_new`]'s.
 async fn refuse_unclaimed_names(
     registry: &Pool,
     secrets: &super::TenantSecrets,
@@ -1221,7 +1367,8 @@ async fn refuse_unclaimed_names(
 ) -> Result<(), TenancyError> {
     use super::secrets::SecretsResolver as _;
     let registry_place = ServerPlace::of_pool(registry);
-    for org in Org::objects().fetch(registry).await? {
+    let (orgs, _) = Org::fetch_reporting(Org::objects(), registry).await?;
+    for org in orgs {
         let claimed = |l: &str| {
             claims
                 .iter()
@@ -1339,7 +1486,10 @@ pub(crate) async fn for_purge<DB: TenantDb>(
                 .collect();
         }
     }
-    let taken = Taken::build(registry).await?;
+    let taken = Taken::build(registry, pools.secrets()).await?;
+    for c in &new {
+        taken.check_new(Scope::of(registry), &c.place, &c.physical)?;
+    }
     let mut drop = Vec::new();
     for c in claims.iter().chain(&new).filter(|c| c.logical.is_some()) {
         if c.place != place.as_str() {

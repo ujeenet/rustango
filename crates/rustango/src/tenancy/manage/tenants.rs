@@ -895,10 +895,16 @@ pub(crate) async fn ensure_tenant_roles<W: Write + Send, DB: TenantDb>(
     writer: &mut W,
 ) -> Result<(), TenancyError> {
     let (action, tenant) = parse_roles_args(args)?;
-    let mut orgs: Vec<Org> = Org::objects().fetch(&pools.registry_pool()).await?;
+    let mut wanted = Org::objects();
     if let Some(slug) = &tenant {
-        orgs.retain(|o| &o.slug == slug);
-        if orgs.is_empty() {
+        wanted = wanted.where_(Org::slug.eq(slug.clone()));
+    }
+    let (orgs, bad) = Org::fetch_reporting(wanted, &pools.registry_pool()).await?;
+    for row in &bad {
+        writeln!(writer, "  unreadable: {row}")?;
+    }
+    if let Some(slug) = &tenant {
+        if orgs.is_empty() && bad.is_empty() {
             return Err(TenancyError::Validation(format!(
                 "no tenant with slug `{slug}`"
             )));
@@ -908,7 +914,7 @@ pub(crate) async fn ensure_tenant_roles<W: Write + Send, DB: TenantDb>(
         .iter()
         .filter(|o| o.storage_mode == StorageMode::Schema)
         .collect();
-    let mut not_isolated = Vec::new();
+    let mut not_isolated: Vec<String> = bad.iter().map(|b| b.slug.clone()).collect();
     if !schema.is_empty() {
         schema_roles(pools, action, &schema, writer, &mut not_isolated).await?;
     }
@@ -982,6 +988,13 @@ pub(crate) async fn ensure_tenant_roles<W: Write + Send, DB: TenantDb>(
         return Err(TenancyError::Validation(format!(
             "ensure-tenant-roles --check: not isolated: {}",
             not_isolated.join(", ")
+        )));
+    }
+    if !bad.is_empty() {
+        return Err(TenancyError::Validation(format!(
+            "ensure-tenant-roles: {} tenant value(s) cannot be read, so those tenants were skipped; fix them \
+             with `repair-tenant` and run it again",
+            bad.len()
         )));
     }
     Ok(())
