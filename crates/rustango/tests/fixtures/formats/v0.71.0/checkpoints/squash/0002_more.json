@@ -1,0 +1,31 @@
+{
+  "app": "project",
+  "engine": 2,
+  "format": 1,
+  "id": "0002_more",
+  "operations": [
+    {
+      "column": {
+        "column": "rank",
+        "nullable": true,
+        "ty": "i32"
+      },
+      "op": "add_column",
+      "table": "fmt_post",
+      "v": 1
+    },
+    {
+      "columns": [
+        "rank"
+      ],
+      "name": "fmt_post_rank_idx",
+      "op": "add_index",
+      "table": "fmt_post",
+      "v": 1
+    }
+  ],
+  "parents": [
+    "0001_initial"
+  ],
+  "target": "tenant"
+}
