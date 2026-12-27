@@ -353,6 +353,8 @@ jobs:
     if: needs.already_green.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      warnings: ${{ steps.archive.outputs.warnings }}
     # `postgres_doctest` sets the same, to match the cache.
     env:
       CARGO_PROFILE_DEV_STRIP: symbols
@@ -407,7 +409,14 @@ jobs:
           EOF
           chmod +x "$wrapper"
           echo "RUSTC_WORKSPACE_WRAPPER=$wrapper" >> "$GITHUB_ENV"
-      - run: cargo nextest archive --workspace --all-features --archive-file ${{ runner.temp }}/nextest-archive.tar.zst
+      # Warnings go to `no_warnings_all_features`: failing here would stop every
+      # database job. `generated N warnings` is rustc's line; cargo's own differ.
+      - id: archive
+        shell: bash
+        run: |
+          cargo nextest archive --workspace --all-features --archive-file ${{ runner.temp }}/nextest-archive.tar.zst 2>&1 | tee "$RUNNER_TEMP/build.log"
+          count=$(sed -E 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/build.log" | grep -cE '^warning: .* generated [0-9]+ warnings?' || true)
+          echo "warnings=$count" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
           name: nextest-archive
@@ -416,6 +425,18 @@ jobs:
           # Already zstd.
           compression-level: 0
           if-no-files-found: error
+
+  # The all-features half of `no_warnings`, read from the archive build.
+  no_warnings_all_features:
+    needs: [gate, tests_compile]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          WARNINGS: ${{ needs.tests_compile.outputs.warnings }}
+        run: |
+          [ "$WARNINGS" = 0 ] && exit 0
+          echo "::error::${WARNINGS:-unknown} crates have warnings with --all-features; see the archive step of tests_compile"
+          exit 1
 
   # Feature sets `--all-features` cannot reach (negated gates). Separate so the
   # archive is not delayed. Ungated, like `tests_compile`.
@@ -969,10 +990,19 @@ jobs:
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
-      - run: cargo check -p rustango --no-default-features --features ${{ matrix.features }}
+      # Up to one feature beside the backend: `no_warnings` checks the lib alone.
+      - name: Check the library
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          case "$FEATURES" in
+            *,*,*) cargo check -p rustango --no-default-features --features "$FEATURES" ;;
+            *) echo "checked by no_warnings (each-feature)" ;;
+          esac
       # Also run the unit tests: `cargo check` misses `#[cfg(test)]` code, where gate
-      # mismatches hide.
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features ${{ matrix.features }} --lib
+      # mismatches hide. `guards` runs them for a backend alone.
+      - if: contains(matrix.features, ',')
+        run: cargo nextest run --profile ci -p rustango --no-default-features --features ${{ matrix.features }} --lib
       # Check `tests/**` on every row: a test gated on a feature the row lacks leaves
       # dead code or a wrong `#![cfg]`. Nothing is linked.
       - run: cargo check -p rustango --no-default-features --features ${{ matrix.features }} --tests
@@ -999,10 +1029,10 @@ jobs:
             run: cargo hack check -p rustango --each-feature --features postgres --exclude-features sqlite,mysql --lib
           - name: each-feature-mysql
             run: cargo hack check -p rustango --each-feature --features mysql --exclude-features sqlite,postgres --lib
-          - name: all-features
-            run: cargo check --workspace --all-features --all-targets
-          - name: default
-            run: cargo check -p rustango --all-targets
+          # `no_warnings_all_features` covers the tests and examples; the default
+          # set is a `feature_combos` row.
+          - name: benches
+            run: cargo check -p rustango --all-features --bench '*'
           - name: schedules
             run: >-
               cargo check -p rustango-schedules --features sqlite --all-targets &&
@@ -1066,11 +1096,10 @@ jobs:
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
-      - run: cargo build -p rustango --no-default-features --features sqlite,tenancy
       - run: cargo nextest run --profile ci -p rustango --lib --no-default-features --features sqlite,tenancy
-      # Compile every test target first, so a Windows build break is reported as
-      # itself and not as a missing test.
-      - run: cargo test -p rustango --no-default-features --features sqlite,tenancy --no-run
+      # Check every test target first, so a Windows build break is reported as
+      # itself and not as a missing test. Not linked: that took 17 minutes.
+      - run: cargo check -p rustango --no-default-features --features sqlite,tenancy --tests
       # The migration suites, where Windows-only bugs have shown up.
       - run: cargo nextest run --profile live -p rustango --no-default-features --features sqlite,tenancy --test sqlite_pragmas_live --test macro_fk_no_postgres
       # A new project's first commands, as a Windows user runs them: a main-stack
@@ -1154,7 +1183,6 @@ jobs:
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
-      - run: cargo check -p rustango --no-default-features --features sqlite,tenancy
       - run: cargo clippy -p rustango --no-default-features --features sqlite,tenancy --lib --no-deps
       # `tests_compile_narrow` already compiles every test under this feature set.
       # The getting-started example feeds the guide's snippets and must build on
@@ -1170,50 +1198,57 @@ jobs:
       # `*_sqlite_live` and `*_tri` suites run in `sqlite_live`, not here.
       # The `rust` fences of `docs/orm.md`, `docs/runtime-models.md` and the
       # cookbook, generated by the `docs_compile` guard, must compile without Postgres.
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test docs_compile --test docs_compile_orm --test docs_compile_cookbook
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,jobs,manage,serializer,template_views,test-client --test docs_compile_django
+      # Some are gated `not(postgres)`: only a build without Postgres can run them.
+      - run: |
+          cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy \
+            --test docs_compile \
+            --test docs_compile_orm \
+            --test docs_compile_cookbook \
+            --test auth_decorators_non_pg_build \
+            --test macro_fk_no_postgres \
+            --test macro_choices \
+            --test auth_signals \
+            --test macro_db_comment \
+            --test macro_verbose_name \
+            --test macro_meta_verbose_name \
+            --test macro_editable \
+            --test macro_blank \
+            --test macro_validators \
+            --test got_request_exception_signal \
+            --test queryset_reverse \
+            --test queryset_contains \
+            --test macro_ipaddress_field \
+            --test macro_filepath_field \
+            --test queryset_none \
+            --test sqlmigrate \
+            --test queryset_set_ops \
+            --test set_algebra_emission \
+            --test positive_int_field \
+            --test queryset_dates \
+            --test form_clean_methods \
+            --test m2m_through_model \
+            --test factories \
+            --test locale_middleware
+      # One wider build for the suites that need more features.
+      - run: |
+          cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,jobs,manage,serializer,template_views,test-client,config,email,passwords,auth_flows,cache,sessions,notifications,http-client \
+            --test docs_compile_django \
+            --test setting_changed_signal \
+            --test serializer_cross_validate \
+            --test mail_admins_managers \
+            --test password_reset_confirm \
+            --test file_cache_backend \
+            --test file_email_backend \
+            --test file_backed_sessions \
+            --test template_view \
+            --test slack_notification \
+            --test reqwest_tls
       - run: cargo nextest run --profile ci -p rustango-dynmodels --features sqlite,tenancy,jobs,admin-staff,schedules
-      # Gated `not(postgres)`: only a build without Postgres can run it.
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test auth_decorators_non_pg_build
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_fk_no_postgres
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_choices
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test auth_signals
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_db_comment
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_verbose_name
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_meta_verbose_name
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_editable
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_blank
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_validators
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test got_request_exception_signal
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test queryset_reverse
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test queryset_contains
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,config,email --test setting_changed_signal
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_ipaddress_field
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_filepath_field
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,serializer --test serializer_cross_validate
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test queryset_none
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test sqlmigrate
       # `derive(ViewSet)` must compile with no postgres feature.
       - run: cargo test -p rustango --no-default-features --features sqlite,admin --test viewset_derive_pool_tridialect_compile --no-run
       - run: cargo test -p rustango --no-default-features --features mysql,admin --test viewset_derive_pool_tridialect_compile --no-run
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test queryset_set_ops
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test set_algebra_emission
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test positive_int_field
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test queryset_dates
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,config,email --test mail_admins_managers
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test form_clean_methods
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test m2m_through_model
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,passwords,auth_flows --test password_reset_confirm
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,cache,config --test file_cache_backend
       # No `tenancy`: the default page cache layer still caches.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,cache-page --test cache_page
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test factories
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,config,email --test file_email_backend
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,cache,sessions --test file_backed_sessions
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,template_views --test template_view
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test locale_middleware
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,notifications,http-client --test slack_notification
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,http-client --test reqwest_tls
 
   # Every `*_sqlite_live` and `*_tri` target, on every feature except the PG and
   # MySQL backends: the `not(postgres)` paths that `--all-features` cannot run.
@@ -2385,6 +2420,7 @@ jobs:
       - scaffolded_projects
       - feature_combos
       - no_warnings
+      - no_warnings_all_features
       - windows_test
       - sqlite_litmus
       - sqlite_live
