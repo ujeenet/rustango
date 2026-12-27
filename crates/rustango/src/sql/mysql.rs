@@ -10,7 +10,7 @@ use std::borrow::Cow;
 
 use crate::core::{
     AggregateQuery, BulkInsertQuery, BulkUpdateQuery, ConflictClause, CountQuery, DeleteQuery,
-    FieldSchema, FieldType, InsertQuery, ModelSchema, SelectQuery, UpdateQuery,
+    FieldSchema, FieldType, InsertQuery, ModelSchema, SelectQuery, SqlValue, UpdateQuery,
 };
 
 use super::dialect::{datetime_bucket_mask, ListBind};
@@ -1294,14 +1294,20 @@ impl Dialect for MySql {
         true
     }
 
-    fn write_json_contains(&self, sql: &mut String, qualified_col: &str, placeholder: &str) {
+    fn write_json_contains(
+        &self,
+        sql: &mut String,
+        qualified_col: &str,
+        value: &serde_json::Value,
+        bind: &mut dyn FnMut(SqlValue) -> String,
+    ) {
         // `JSON_CONTAINS(target, candidate)` is true when every
         // value in the candidate is in the target, the same as
         // Postgres' `target @> candidate`.
         sql.push_str("JSON_CONTAINS(");
         sql.push_str(qualified_col);
         sql.push_str(", ");
-        sql.push_str(placeholder);
+        sql.push_str(&bind(SqlValue::Json(value.clone())));
         sql.push(')');
     }
 

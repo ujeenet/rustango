@@ -303,16 +303,16 @@ async fn span_lookups_take_regex_and_json_contains(pool: &Pool) {
             .await
             .unwrap();
         assert_eq!(titles(ann), ["by-ann"]);
-        let admin = Book::objects()
-            .filter(
-                "author__profile__contains",
-                serde_json::json!({ "role": "admin" }),
-            )
-            .fetch(pool)
-            .await
-            .expect("json contains over a span");
-        assert_eq!(titles(admin), ["by-ann"]);
     }
+    let admin = Book::objects()
+        .filter(
+            "author__profile__contains",
+            serde_json::json!({ "role": "admin" }),
+        )
+        .fetch(pool)
+        .await
+        .expect("json contains over a span");
+    assert_eq!(titles(admin), ["by-ann"]);
 }
 
 // ---- MySQL: SET expressions read the row's old values ----

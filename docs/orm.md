@@ -1868,6 +1868,42 @@ let adults = Event::objects()
 
 Read/write Rust types via `serde_json::from_value` / `to_value`.
 
+### What `json_contains` finds
+
+`json_contains(value)` asks: is all of `value` in the column? It works on every database.
+
+```rust
+use serde_json::json;
+
+// The column holds {"tags": ["a", "b"], "n": 1, "o": {"k": "v", "x": 2}}.
+let found = Event::objects()
+    .where_(Event::data.json_contains(json!({"tags": ["b"], "o": {"k": "v"}})))
+    .fetch(&pool)
+    .await?;
+// By name, below a key: `n` must hold 1.
+let one = Event::objects()
+    .filter("data__n__contains", json!(1))
+    .fetch(&pool)
+    .await?;
+```
+
+- **Objects:** the column has every key of `value`, and what is under each key matches too. More keys are fine.
+- **Arrays:** every item of `value` is somewhere in the array. The order does not count, and `["a", "a"]` asks the same as `["a"]`.
+- **One plain value:** the column is that value, or an array with it.
+- **Numbers:** `1` is `1.0`. It is not `"1"` and not `true`.
+- **null:** `{"a": null}` finds a key that holds `null`, not a missing key.
+- **Empty:** `{}` finds every object, `[]` every array.
+
+A row where the column itself is `NULL` is not found, and `exclude` does not return it either.
+
+Where the databases differ:
+
+- **MySQL and MariaDB find more.** They also look for a plain value or an object inside an array. `{"tags": "a"}` finds `{"tags": ["a"]}` there, and `[1]` finds `[[1, 2]]`. PostgreSQL and SQLite do not find these. Write the value with the shape of the column (`{"tags": ["a"]}`) and all of them agree.
+- **MariaDB finds even more.** It mixes the arrays inside an array: `[[1, 3]]` finds `[[1, 2], [3]]`, and `[[]]` finds `["a"]`. It reads whole numbers above 9007199254740992 as a double, so two of them can look the same.
+- **SQLite** reads whole numbers above 9223372036854775807 and all fractions as a double, so two very long numbers can look the same. JSON null below a key (`data__a__contains` with `null`) is not found; ask with `{"a": null}` on the column. Each object or array inside `value` makes the query longer: SQLite refuses a value with more than about 450 of them side by side, or more than 25 inside each other, with an error. A long list of plain values is fine. No index helps, so SQLite reads each row.
+
+The opposite question, `json_contained_by`, and the key tests (`JsonHasKey` and its siblings) do not work on SQLite. They fail with `SqlError::OpNotSupportedInDialect`.
+
 ### Key-path lookups
 
 `filter` reads into a JSON field with `__`: the middle segments are keys and
@@ -1909,9 +1945,8 @@ Indexes that serve these lookups:
 | MySQL / MariaDB | no index matches the key path; add an indexed generated column for the key and filter on that column | same |
 | SQLite | `CREATE INDEX ON event (json_extract(data, '$.user.age'))` | same |
 
-Backends differ in two places:
+Backends also differ in [what `json_contains` finds](#what-json_contains-finds) and here:
 
-- `json_contains` gives the same rows on PostgreSQL and MySQL when the value has the column's shape at each key (`{"tags": ["a"]}` against `{"tags": ["a", "b"]}`). MySQL also matches a scalar inside an array (`{"tags": "a"}`); PostgreSQL does not. SQLite has no containment.
 - `Event::data.contains(..)` / `icontains(..)` and admin `search_fields` match the stored JSON text. That agrees only inside one key or string value (`icontains("alice")`): SQLite stores `{"a":1}`, PostgreSQL and MySQL print `{"a": 1}`, keys ordered shortest first, then bytewise; SQLite keeps the text rustango wrote.
 
 ---

@@ -57,7 +57,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Options
 
-- Filters: `eq ne gt gte lt lte is_in not_in like ilike between is_null`; as strings `views__gte`, `title__icontains`, `author__name`.
+- Filters: `eq ne gt gte lt lte is_in not_in like ilike between is_null`; as strings `views__gte`, `title__icontains`, `author__name`. In JSON: `Event::data.json_contains(json!({"tags": ["a"]}))` or `data__a__b__gte`.
 - Related rows: `.select_related(Comment::post)` joins a `ForeignKey`; `fetch_with_prefetch_related(qs, "tags", &pool)` loads many-to-many and reverse rows.
 - Partial save: `post.save_partial(&["title"], &pool)`. Upsert: `Post::bulk_upsert(&rows, &["key"], &["title"], &pool)`.
 - Groups: `.values(&["status"]).annotate("n", count_all().into())`. A total takes a formula: `sum(Sale::price.f() * Sale::qty)`.

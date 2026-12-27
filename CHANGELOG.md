@@ -7,6 +7,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Added
 
 - ORM: `.for_share()` takes a shared row lock.
+- ORM: `json_contains` works on SQLite.
 
 ### Changed
 

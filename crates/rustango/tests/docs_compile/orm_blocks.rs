@@ -1044,6 +1044,28 @@ mod b_27f41daf {
     }
 }
 
+// use serde_json::json;
+mod b_1b5449cf {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use serde_json::json;
+
+            // The column holds {"tags": ["a", "b"], "n": 1, "o": {"k": "v", "x": 2}}.
+            let found = Event::objects()
+                .where_(Event::data.json_contains(json!({"tags": ["b"], "o": {"k": "v"}})))
+                .fetch(&pool)
+                .await?;
+            // By name, below a key: `n` must hold 1.
+            let one = Event::objects()
+                .filter("data__n__contains", json!(1))
+                .fetch(&pool)
+                .await?;
+        };
+        Ok(())
+    }
+}
+
 // #[derive(Model)]
 mod b_b394cd47 {
     use crate::prelude::*;

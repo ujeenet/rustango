@@ -17,7 +17,7 @@ use std::borrow::Cow;
 
 use crate::core::{
     AggregateQuery, BulkInsertQuery, BulkUpdateQuery, ConflictClause, CountQuery, DeleteQuery,
-    FieldType, InsertQuery, ModelSchema, Op, SelectQuery, UpdateQuery,
+    FieldType, InsertQuery, ModelSchema, Op, SelectQuery, SqlValue, UpdateQuery,
 };
 use crate::core::{DateKind, WeekStart};
 use crate::query::DateTimeKind;
@@ -1393,12 +1393,20 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     }
 
     /// JSON containment: `<col> @> <p>::jsonb` (Postgres) /
-    /// `JSON_CONTAINS(<col>, <p>)` (MySQL).
+    /// `JSON_CONTAINS(<col>, <p>)` (MySQL) / `json_each` tests shaped by
+    /// `value` (SQLite). `bind` adds a bind and returns its placeholder;
+    /// call it in text order.
     #[doc(hidden)]
-    fn write_json_contains(&self, sql: &mut String, qualified_col: &str, placeholder: &str) {
+    fn write_json_contains(
+        &self,
+        sql: &mut String,
+        qualified_col: &str,
+        value: &serde_json::Value,
+        bind: &mut dyn FnMut(SqlValue) -> String,
+    ) {
         sql.push_str(qualified_col);
         sql.push_str(" @> ");
-        sql.push_str(placeholder);
+        sql.push_str(&bind(SqlValue::Json(value.clone())));
         sql.push_str("::jsonb");
     }
 

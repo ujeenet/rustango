@@ -447,35 +447,248 @@ async fn count_contains(pool: &Pool, v: serde_json::Value) -> Result<i64, String
         .map_err(|e| e.to_string())
 }
 
-/// `json_contains` agrees on PG and MySQL when the candidate has the
-/// target's shape at each key; SQLite has no containment operator.
-async fn json_containment_agrees_on_matching_shapes(pool: &Pool) {
-    Demo {
+/// `(stored, value, want, want on MySQL)`: `want` is PG's `@>`, and SQLite's.
+/// MySQL also looks inside nested arrays, which the last column shows.
+const CONTAINS: &[(&str, &str, bool, bool)] = &[
+    // Objects, nested ones and key order.
+    (r#"{"a": 1, "b": 2}"#, r#"{"b": 2}"#, true, true),
+    (r#"{"a": 1, "b": 2}"#, r#"{"b": 2, "a": 1}"#, true, true),
+    (r#"{"a": 1}"#, r#"{"a": 1, "b": 2}"#, false, false),
+    (r#"{"a": 1}"#, r#"{"a": 2}"#, false, false),
+    (
+        r#"{"o": {"k": "v", "x": 1}}"#,
+        r#"{"o": {"k": "v"}}"#,
+        true,
+        true,
+    ),
+    (r#"{"o": {"k": "v"}}"#, r#"{"k": "v"}"#, false, false),
+    (
+        r#"{"o": {"p": {"q": [1, 2]}}}"#,
+        r#"{"o": {"p": {"q": [2]}}}"#,
+        true,
+        true,
+    ),
+    (
+        r#"{"a\"b'c\n é": {"k": 1}}"#,
+        r#"{"a\"b'c\n é": {"k": 1}}"#,
+        true,
+        true,
+    ),
+    (r#"{"0": {"k": 1}}"#, r#"[{"k": 1}]"#, false, false),
+    // Arrays: order and repeats do not count.
+    (
+        r#"{"tags": ["a", "b"]}"#,
+        r#"{"tags": ["b", "a"]}"#,
+        true,
+        true,
+    ),
+    (
+        r#"{"tags": ["a", "b"]}"#,
+        r#"{"tags": ["a", "a"]}"#,
+        true,
+        true,
+    ),
+    (
+        r#"{"tags": ["a", "b"]}"#,
+        r#"{"tags": ["a", "c"]}"#,
+        false,
+        false,
+    ),
+    ("[1, 2]", "[2, 2, 1]", true, true),
+    ("[1, 1]", "[1]", true, true),
+    ("[[1, 2], [3]]", "[[2]]", true, true),
+    ("[[1, 2], [3]]", "[[1, 3]]", false, false),
+    (r#"[{"a": 1, "b": 2}]"#, r#"[{"b": 2}]"#, true, true),
+    (
+        r#"[{"a": 1}, {"b": 2}]"#,
+        r#"[{"a": 1, "b": 2}]"#,
+        false,
+        false,
+    ),
+    // Plain values, alone and in an array.
+    (r#""x""#, r#""x""#, true, true),
+    (r#""x""#, r#""X""#, false, false),
+    ("5", "5", true, true),
+    ("[5, 6]", "6", true, true),
+    ("5", "[5]", false, false),
+    (r#"{"a": 5}"#, "5", false, false),
+    // 1 is 1.0, but not "1" and not true.
+    ("1", "1.0", true, true),
+    (r#"{"n": 1.0}"#, r#"{"n": 1}"#, true, true),
+    ("[1.5]", "[1.50]", true, true),
+    (r#"{"n": 1}"#, r#"{"n": "1"}"#, false, false),
+    (r#"{"n": 1}"#, r#"{"n": true}"#, false, false),
+    (r#"{"n": true}"#, r#"{"n": 1}"#, false, false),
+    (
+        r#"{"n": 9007199254740993}"#,
+        r#"{"n": 9007199254740992}"#,
+        false,
+        false,
+    ),
+    // JSON null is a value; a missing key is not.
+    ("null", "null", true, true),
+    ("[null, 1]", "null", true, true),
+    (r#"{"n": null}"#, r#"{"n": null}"#, true, true),
+    (r#"{"m": 1}"#, r#"{"n": null}"#, false, false),
+    (r#"{"n": 0}"#, r#"{"n": null}"#, false, false),
+    (r#"{"n": 0}"#, r#"{"n": false}"#, false, false),
+    // Empty objects and arrays ask for the type only.
+    (r#"{"a": 1}"#, "{}", true, true),
+    ("[1]", "[]", true, true),
+    ("{}", "{}", true, true),
+    ("[]", "[]", true, true),
+    ("[]", "{}", false, false),
+    ("{}", "[]", false, false),
+    ("5", "[]", false, false),
+    (r#"{"a": []}"#, r#"{"a": []}"#, true, true),
+    (r#"{"a": {}}"#, r#"{"a": []}"#, false, false),
+    (r#"{"a": 1}"#, r#"{"a": {}}"#, false, false),
+    // MySQL looks for a value in an array where PG and SQLite want an array.
+    (r#"{"tags": ["a"]}"#, r#"{"tags": "a"}"#, false, true),
+    ("[[1, 2]]", "1", false, true),
+    ("[[1, 2]]", "[1]", false, true),
+    (r#"[{"a": 1}]"#, r#"{"a": 1}"#, false, true),
+];
+
+/// MariaDB says yes here: it mixes the arrays inside an array, and reads long
+/// whole numbers as doubles.
+const MARIADB_FINDS: [&str; 2] = ["[[1, 3]]", r#"{"n": 9007199254740992}"#];
+
+/// One table of cases for every backend; `exclude` finds the other rows.
+async fn json_contains_agrees_on_every_backend(pool: &Pool) {
+    use rustango::sql::CounterPool as _;
+    let parse = |text: &str| serde_json::from_str::<serde_json::Value>(text).expect(text);
+    let mysql = pool.dialect().kind() == rustango::sql::DialectKind::Mysql;
+    let mariadb = mysql && {
+        let sql = "SELECT CAST(VERSION() AS CHAR)";
+        let v: Vec<(String,)> = rustango::sql::raw_query_pool(sql, vec![], pool)
+            .await
+            .expect("version");
+        v[0].0.contains("MariaDB")
+    };
+    let mut wrong = Vec::new();
+    for (stored, value, want, want_mysql) in CONTAINS {
+        let all = rustango::query::QuerySet::<Demo>::default();
+        all.clone().delete_on(pool).await.expect("clear");
+        Demo {
+            id: Auto::Unset,
+            data: parse(stored),
+        }
+        .insert(pool)
+        .await
+        .expect("seed");
+        let want = if mysql { *want_mysql } else { *want };
+        let want = Ok(i64::from(want || mariadb && MARIADB_FINDS.contains(value)));
+        let got = count_contains(pool, parse(value)).await;
+        let not = all
+            .exclude("data__contains", SqlValue::Json(parse(value)))
+            .count(pool)
+            .await
+            .map(|n| 1 - n)
+            .map_err(|e| e.to_string());
+        if got != want || not != want {
+            wrong.push(format!(
+                "{stored} @> {value}: {got:?}, exclude {not:?}, want {want:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Containment below a key: a string stays a string, `true` is not 1, and
+/// binds before and after it keep their order.
+async fn json_contains_below_a_key(pool: &Pool) {
+    seed_key_paths(pool).await;
+    let hits =
+        |v: serde_json::Value| labels(pool, "data__a__b__contains", SqlValue::Json(v), false);
+    assert_eq!(hits(serde_json::json!("Hello")).await, ["hello"]);
+    assert_eq!(hits(serde_json::json!(true)).await, ["true"]);
+    assert_eq!(hits(serde_json::json!(5)).await, ["array", "dec5", "int5"]);
+    assert_eq!(hits(serde_json::json!([6, 5])).await, ["array"]);
+
+    use rustango::sql::FetcherPool as _;
+    let v = serde_json::json!({"a": {"b": [5]}, "t": "array"});
+    let rows: Vec<Demo> = rustango::query::QuerySet::<Demo>::default()
+        .filter("data__t__ne", "int5")
+        .filter("data__contains", SqlValue::Json(v))
+        .filter("data__t", "array")
+        .fetch(pool)
+        .await
+        .expect("fetch");
+    assert_eq!(rows.len(), 1);
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "json_path_tri_maybe", app = "json_path_tri")]
+pub struct Maybe {
+    #[rustango(primary_key)]
+    pub id: i64,
+    /// Also the name of a column inside the SQLite containment SQL.
+    pub value: Option<serde_json::Value>,
+}
+
+/// Long lists, many keys, long text and deep nesting; `json_contained_by`
+/// stays refused on SQLite.
+async fn json_contains_of_a_large_value(pool: &Pool) {
+    use serde_json::{json, Value};
+    let long = "é'\"\\".repeat(20_000);
+    let deep = |leaf: i64| (0..20).fold(json!([leaf]), |v, _| json!({ "d": v }));
+    let rows: Vec<Value> = (0..40).map(|i| json!({"i": i, "in": [i]})).collect();
+    let data = json!({
+        "ids": (0..5_000).collect::<Vec<_>>(),
+        "keys": (0..500).map(|i| (format!("k{i}"), json!(i))).collect::<serde_json::Map<_, _>>(),
+        "long": long,
+        "deep": deep(1),
+        "rows": rows.clone(),
+    });
+    let row = Demo {
         id: Auto::Unset,
-        data: serde_json::json!({"tags": ["a", "b"], "n": 1, "o": {"k": "v"}}),
-    }
-    .insert(pool)
-    .await
-    .expect("seed");
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
-        let err = count_contains(pool, serde_json::json!({"n": 1})).await;
-        assert!(err.is_err(), "SQLite refuses containment: {err:?}");
-        return;
-    }
-    for (v, want) in [
-        (serde_json::json!({"tags": ["a"]}), 1),
-        (serde_json::json!({"tags": ["b", "a"]}), 1),
-        (serde_json::json!({"o": {"k": "v"}}), 1),
-        (serde_json::json!({"n": 1}), 1),
-        (serde_json::json!({"n": 2}), 0),
-        (serde_json::json!({"tags": ["c"]}), 0),
+        data: data.clone(),
+    };
+    row.clone().insert(pool).await.expect("seed");
+    assert_eq!(count_contains(pool, data).await, Ok(1), "itself");
+    for (value, want) in [
+        (json!({"ids": (0..5_000).rev().collect::<Vec<_>>()}), 1),
+        (json!({"ids": (1..5_001).collect::<Vec<_>>()}), 0),
+        (json!({"keys": {"k0": 0, "k499": 499}}), 1),
+        (json!({"keys": {"k0": 0, "k499": 0}}), 0),
+        (json!({ "long": long }), 1),
+        (json!({ "long": format!("{long}x") }), 0),
+        (json!({ "deep": deep(1) }), 1),
+        (json!({ "deep": deep(2) }), 0),
+        (json!({ "rows": rows }), 1),
     ] {
-        assert_eq!(count_contains(pool, v.clone()).await, Ok(want), "{v}");
+        assert_eq!(count_contains(pool, value).await, Ok(want));
     }
-    // Outside the subset: MySQL matches a scalar inside an array, PG does not.
-    let loose = count_contains(pool, serde_json::json!({"tags": "a"})).await;
-    let want = i64::from(pool.dialect().kind() == rustango::sql::DialectKind::Mysql);
-    assert_eq!(loose, Ok(want), "documented MySQL difference");
+    // Past SQLite's expression depth the query fails, never answers wrong.
+    let wide = json!({ "rows": vec![json!({ "i": 0 }); 1_000] });
+    let got = count_contains(pool, wide).await;
+    let sqlite = pool.dialect().kind() == rustango::sql::DialectKind::Sqlite;
+    match got {
+        Err(e) if sqlite => assert!(e.contains("too large"), "{e}"),
+        got => assert_eq!((got, sqlite), (Ok(1), false)),
+    }
+    let by = rustango::query::QuerySet::<Demo>::default()
+        .filter_op("data", Op::JsonContainedBy, SqlValue::Json(json!({})))
+        .to_sql(pool);
+    assert_eq!(by.is_err(), sqlite, "{by:?}");
+}
+
+/// A NULL column is neither in `filter` nor in `exclude`, as `@>` gives NULL.
+async fn json_contains_of_a_null_column_is_null(pool: &Pool) {
+    use rustango::sql::CounterPool as _;
+    rustango::testkit::matrix::fresh_table::<Maybe>(pool).await;
+    for (id, value) in [(1, None), (2, Some(serde_json::json!({"a": 1})))] {
+        Maybe { id, value }.insert(pool).await.expect("seed");
+    }
+    let one = || SqlValue::Json(serde_json::json!({"a": 1}));
+    let two = || SqlValue::Json(serde_json::json!({"a": 2}));
+    let has = Maybe::objects().filter("value__contains", one());
+    assert_eq!(has.count(pool).await.expect("has"), 1);
+    let not = Maybe::objects().exclude("value__contains", two());
+    assert_eq!(not.count(pool).await.expect("not"), 1);
+    let gone = Maybe::objects().filter("value__contains", one());
+    assert_eq!(gone.delete_on(pool).await.expect("delete"), 1);
 }
 
 /// The string lookup `data__contains` agrees with the typed one: a text
@@ -505,15 +718,7 @@ async fn string_contains_lookup_on_a_json_column(pool: &Pool) {
         Ok(1)
     );
     let json = SqlValue::Json(serde_json::json!({"tags": ["red"]}));
-    let contained = count("data__contains", json).await;
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
-        assert!(
-            contained.is_err(),
-            "SQLite refuses containment: {contained:?}"
-        );
-    } else {
-        assert_eq!(contained, Ok(1));
-    }
+    assert_eq!(count("data__contains", json).await, Ok(1));
 }
 
 /// Rows for the key-path matrix, each labelled by `t`.
@@ -704,14 +909,12 @@ async fn json_valued_lookups_have_an_exact_complement(pool: &Pool) {
         let miss = labels(pool, key, SqlValue::Json(val), true).await;
         assert_eq!(hit.len() + miss.len(), all, "{key}: {hit:?} + {miss:?}");
     }
-    // `contains` has no SQLite form. "digit" and "gt" have no `a` key: `exclude` keeps them.
-    if pool.dialect().kind() != rustango::sql::DialectKind::Sqlite {
-        let val = || SqlValue::Json(serde_json::json!({"b": 5}));
-        let hit = labels(pool, "data__a__contains", val(), false).await;
-        let miss = labels(pool, "data__a__contains", val(), true).await;
-        assert_eq!(hit.len() + miss.len(), all, "{hit:?} + {miss:?}");
-        assert!(miss.contains(&"digit".to_owned()), "{miss:?}");
-    }
+    // "digit" and "gt" have no `a` key: `exclude` keeps them.
+    let val = || SqlValue::Json(serde_json::json!({"b": 5}));
+    let hit = labels(pool, "data__a__contains", val(), false).await;
+    let miss = labels(pool, "data__a__contains", val(), true).await;
+    assert_eq!(hit.len() + miss.len(), all, "{hit:?} + {miss:?}");
+    assert!(miss.contains(&"digit".to_owned()), "{miss:?}");
 }
 
 /// A key named like a lookup needs `funcs::json_path`; then it matches.
@@ -789,6 +992,14 @@ async fn invalid_json_reads_as_missing_on_sqlite(pool: &Pool) {
             .expect("isnull"),
         6
     );
+    let any = || SqlValue::Json(serde_json::json!({}));
+    let objects = count("data__contains", any()).await.expect("contains");
+    let others = rustango::query::QuerySet::<Demo>::default()
+        .exclude("data__contains", any())
+        .count(pool)
+        .await
+        .expect("exclude");
+    assert_eq!((objects, others), (12, 1), "invalid JSON contains nothing");
     // Nested in OR / NOT the guard still holds: no raise, invalid reads as missing.
     let typed = |op, v| WhereExpr::ExprCompare {
         lhs: json_path(F("data"), &["a", "b"], JsonAs::Number),
@@ -832,7 +1043,10 @@ tri_dialect_test! {
         json_column_equality_compares_values,
         json_as_text_is_text,
         json_text_search_agrees_inside_a_value,
-        json_containment_agrees_on_matching_shapes,
+        json_contains_agrees_on_every_backend,
+        json_contains_below_a_key,
+        json_contains_of_a_large_value,
+        json_contains_of_a_null_column_is_null,
         string_contains_lookup_on_a_json_column,
         key_path_lookups_match_the_null_table,
         json_valued_lookups_have_an_exact_complement,

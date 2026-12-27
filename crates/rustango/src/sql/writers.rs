@@ -4340,6 +4340,30 @@ fn json_path_text(
     Ok(json_path)
 }
 
+/// A SQLite JSON path as JSON text: `json_extract` would turn `"a"` into
+/// `a` and `true` into `1`. Invalid JSON reads as a missing key. Whether
+/// `lhs` was one.
+fn write_sqlite_json_node(b: &mut Sql<'_>, lhs: &crate::core::Expr) -> Result<bool, SqlError> {
+    let (
+        DialectKind::Sqlite,
+        crate::core::Expr::JsonPath {
+            source,
+            path,
+            as_: crate::core::JsonAs::Json,
+        },
+    ) = (b.d.kind(), lhs)
+    else {
+        return Ok(false);
+    };
+    let p = json_path_text(path, DialectKind::Sqlite)?;
+    b.sql.push_str("CASE WHEN json_valid(");
+    write_expr(b, source, None)?;
+    b.sql.push_str(") THEN ");
+    write_expr(b, source, None)?;
+    b.sql.push_str(&format!(" -> '{p}' END"));
+    Ok(true)
+}
+
 /// SQLite `json_path = <JSON null, object or array>` by value, as PG's
 /// `jsonb` compares: `json_extract` gives NULL for a JSON null and the
 /// stored text for an object, key order included. `Ok(false)`
@@ -6932,7 +6956,9 @@ fn write_expr_compare(
                 });
             };
             let lhs_start = b.sql.len();
-            write_expr(b, lhs, None)?;
+            if op != Op::JsonContains || !write_sqlite_json_node(b, lhs)? {
+                write_expr(b, lhs, None)?;
+            }
             let lhs_str = b.sql.split_off(lhs_start);
             let ty = expr_type(b, lhs);
             write_lhs_op(b, &lhs_str, op, v, ty, None)
@@ -7340,11 +7366,12 @@ fn write_lhs_op(
         }
         Op::JsonContains => {
             require_op(b.d, op)?;
-            let SqlValue::Json(_) = value else {
+            let SqlValue::Json(json) = value else {
                 return Err(SqlError::JsonOpRequiresJson);
             };
-            let p = b.bind_bare(value.clone());
-            b.d.write_json_contains(&mut b.sql, &qualified_col, &p);
+            let (d, mut out) = (b.d, String::new());
+            d.write_json_contains(&mut out, qualified_col, json, &mut |v| b.bind_bare(v));
+            b.sql.push_str(&out);
         }
         Op::JsonContainedBy => {
             require_op(b.d, op)?;
