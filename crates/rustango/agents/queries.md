@@ -73,7 +73,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - "`QuerySet` is not an iterator" means a missing `use rustango::prelude::*;`.
 - Bulk deletes remove rows for real, even on a soft-delete model.
 - `fetch` has no limit of its own: add `.limit(n)`. `qs.to_sql(&pool)?` gives the SQL; `to_sql_with_binds` adds the values, secrets too, for reading only.
-- MySQL leaves the ids unset after `bulk_insert`.
+- MySQL leaves the ids unset after `bulk_insert`. SQLite lacks `sin`, `cos`, `tan`, `atan2`, `sqrt`, `power`, `exp`, `ln` and `log`: they give `SqlError::OpNotSupportedInDialect`. Work it out in Rust. `radians` and `degrees` work.
 
 ## Full guide
 
