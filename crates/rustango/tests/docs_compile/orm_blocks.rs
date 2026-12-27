@@ -55,6 +55,27 @@ mod b_bda3ad9f {
     }
 }
 
+// let drafts = Post::objects().where_(Post::status.eq("draft")).limit(10);
+mod b_db4737dc {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            let drafts = Post::objects().where_(Post::status.eq("draft")).limit(10);
+
+            // The text `fetch` sends, with placeholders: … WHERE "status" = $1 …
+            let sql = drafts.clone().to_sql(&pool)?;
+
+            // The text and the values.
+            let stmt = drafts.clone().to_compiled(&pool)?;
+            println!("{} takes {} values", stmt.sql, stmt.params().len());
+
+            // The values in the text, for a log line: … WHERE "status" = 'draft' …
+            tracing::debug!(sql = %drafts.to_sql_with_binds(&pool)?);
+        };
+        Ok(())
+    }
+}
+
 // use rustango::core::funcs::lower;
 mod b_56bb4f5f {
     use crate::prelude::*;

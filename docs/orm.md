@@ -140,6 +140,29 @@ let either_but_not_both = Post::objects()
 // `% 2 = 1`; a NULL operand counts as false.
 ```
 
+### See the SQL of a query
+
+Do you wonder what a query sends to the database? Ask it. Nothing runs.
+
+```rust
+let drafts = Post::objects().where_(Post::status.eq("draft")).limit(10);
+
+// The text `fetch` sends, with placeholders: … WHERE "status" = $1 …
+let sql = drafts.clone().to_sql(&pool)?;
+
+// The text and the values.
+let stmt = drafts.clone().to_compiled(&pool)?;
+println!("{} takes {} values", stmt.sql, stmt.params().len());
+
+// The values in the text, for a log line: … WHERE "status" = 'draft' …
+tracing::debug!(sql = %drafts.to_sql_with_binds(&pool)?);
+```
+
+Scopes, soft delete, joins, the order and row locks are all in the text, in the dialect of the pool.
+
+- **Never run the text of `to_sql_with_binds`.** It is for your eyes only. The values are not escaped for every server setting, and bytes are only described, like `'<binary 12 bytes>'`.
+- **It shows secrets.** A password or token you filter by is in that text. `to_sql` has no values in it, and printing the result of `to_compiled` with `{:?}` shows how many values there are, not what they are.
+
 ### Comparison filters
 
 The everyday filter methods, one per SQL operator. These are the field lookups (`__gt`, `__in`, `__icontains`, and so on) in typed form.

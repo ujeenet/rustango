@@ -1,7 +1,8 @@
 //! Query shapes on every backend: `.aggregate()` returns one row,
 //! `last()` under DISTINCT ON, counts over DISTINCT + relation order +
 //! LIMIT, empty IN lists, DISTINCT with an expression order, SQLite LIKE
-//! against a column, `where_raw` / `Q` checks, and `refresh_from_db`.
+//! against a column, `where_raw` / `Q` checks, `refresh_from_db`, and the
+//! SQL text with its binds shown.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
@@ -282,6 +283,63 @@ async fn refresh_ignores_global_scopes(pool: &Pool) {
     assert!(doc.fresh(pool).await.expect("fresh").is_some());
 }
 
+/// `to_sql_with_binds` is the statement `fetch` runs: run as text it finds
+/// the same rows, scope, join and order included. `Debug` hides the values.
+async fn sql_with_binds_shown_is_what_fetch_runs(pool: &Pool) {
+    seed(pool).await;
+    for (id, shown) in [(1, true), (2, false)] {
+        let doc = Doc { id, shown, n: 7 };
+        doc.insert(pool).await.expect("doc");
+    }
+    let run = |sql: String| async move {
+        let rows: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
+            .await
+            .unwrap_or_else(|e| panic!("{e}: {sql}"));
+        rows.into_iter().map(|(id,)| id).collect::<Vec<_>>()
+    };
+    let wrapped = |sql: String| format!("SELECT q.id FROM ({sql}) q ORDER BY q.id");
+
+    let docs = || {
+        let sevens = SqlValue::List(vec![SqlValue::I64(7), SqlValue::I64(8)]);
+        Doc::objects().filter("n__in", sevens)
+    };
+    let sql = docs().to_sql_with_binds(pool).expect("render");
+    assert_eq!(run(wrapped(sql)).await, [1], "the global scope is in");
+
+    let posts = || {
+        Post::objects()
+            .filter("author__name__startswith", "a")
+            .filter("title__ne", "o'b? $1 -- \"`")
+            .order_by(&[("rank", true)])
+            .limit(1)
+    };
+    let sql = posts().to_sql_with_binds(pool).expect("render");
+    let fetched = ids(&posts().fetch(pool).await.expect("fetch"));
+    assert_eq!(run(wrapped(sql.clone())).await, fetched, "{sql}");
+    assert!(sql.contains("'o''b? $1 -- \"`'"), "{sql}");
+
+    let none = || Doc::objects().filter("n__in", SqlValue::List(Vec::new()));
+    let sql = none().to_sql_with_binds(pool).expect("render");
+    assert_eq!(run(wrapped(sql)).await, [] as [i64; 0], "an empty list");
+    let many = SqlValue::List((0..2_000).map(SqlValue::I64).collect());
+    let sql = Doc::objects().filter("n__in", many).to_sql_with_binds(pool);
+    let sql = sql.expect("render");
+    assert!(sql.contains("1999"), "{sql}");
+    assert_eq!(run(wrapped(sql)).await, [1], "a long list");
+    let typo = Doc::objects().filter("nn", 1_i64).to_sql_with_binds(pool);
+    assert!(matches!(typo, Err(ExecError::Query(_))), "{typo:?}");
+
+    let plain = posts().to_sql(pool).expect("render");
+    let compiled = posts().to_compiled(pool).expect("render");
+    assert_eq!(plain, compiled.sql);
+    assert!(!plain.contains("o''b"), "{plain}");
+    let shown = format!("{compiled:?}");
+    assert!(
+        shown.contains("BindParams(") && !shown.contains("o'b"),
+        "{shown}"
+    );
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -293,5 +351,6 @@ tri_dialect_test! {
         like_against_a_column,
         raw_and_q_checked_at_compile,
         refresh_ignores_global_scopes,
+        sql_with_binds_shown_is_what_fetch_runs,
     ],
 }

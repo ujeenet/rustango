@@ -40,6 +40,7 @@ Status values:
 |---|---|---|---|
 | ORM | Models, relations, filters, transactions, soft delete | done | PostgreSQL, MySQL 8 and SQLite from one model. See the [ORM guide](orm.md). |
 | ORM | Aggregates, window functions, SQL functions | done | Trigonometric functions are missing; use the raw SQL escape hatch. |
+| ORM | See the SQL of a query | done | `to_sql`, `to_compiled`, and `to_sql_with_binds` for logs. See [the SQL of a query](orm.md#see-the-sql-of-a-query). |
 | ORM | Row locks | done | `select_for_update` and the shared `for_share`, with `skip_locked`, `nowait` and `of`. SQLite has no row locks. See [locking rows](orm.md#locking-rows-for-update). |
 | ORM | Expression aggregates, group by date, join projections | planned | 1.4.0. |
 | ORM | JSON columns | partial | A key path reads as text, a number or a bool on every backend. `json_contains` works on every backend; `json_contained_by` and the key tests not on SQLite. See [JSON](orm.md#json--jsonb). |

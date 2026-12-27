@@ -72,7 +72,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - "`QuerySet` is not an iterator" means a missing `use rustango::prelude::*;`.
 - Bulk deletes remove rows for real, even on a soft-delete model.
-- `fetch` has no limit of its own: add `.limit(n)`.
+- `fetch` has no limit of its own: add `.limit(n)`. `qs.to_sql(&pool)?` gives the SQL; `to_sql_with_binds` adds the values, secrets too, for reading only.
 - MySQL leaves the ids unset after `bulk_insert`.
 
 ## Full guide

@@ -8,10 +8,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - ORM: `.for_share()` takes a shared row lock.
 - ORM: `json_contains` works on SQLite.
+- ORM: `QuerySet::to_sql_with_binds` shows a query with its values in the text, for logs.
 
 ### Changed
 
 - ORM: a share lock with `.of(…)` locks only the named tables on MySQL too.
+- ORM: `Debug` of a `CompiledStatement` shows how many binds it has, not their values.
 - `rustango::observe` is final: the [stability promise](docs/stability.md) covers it from 1.0.
 
 ## [0.99.2] — 2026-12-26

@@ -153,6 +153,12 @@ untouched.
 
 ---
 
+## Unreleased
+
+Nothing to change in your code. There is no migration.
+
+- `{:?}` of a `CompiledStatement` or `BindParams` no longer prints the bound values. Read them with `params()`.
+
 ## 0.99.2
 
 Without tenants and without `rustango-telemetry`, nothing in your code changes. There is no migration of its own.
