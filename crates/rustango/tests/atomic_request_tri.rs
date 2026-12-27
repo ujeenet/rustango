@@ -388,8 +388,16 @@ async fn a_failed_commit_is_never_replayed(pool: &Pool) {
     raw_execute_pool("INSERT INTO areq_parent (id) VALUES (1), (2)", vec![], pool)
         .await
         .unwrap();
-    let again = routes.clone().oneshot(keyed()).await.unwrap();
-    assert_eq!(again.status(), StatusCode::OK);
+    // The dropped block frees the key on a spawned task; until then it is a 409.
+    let mut status = StatusCode::CONFLICT;
+    for _ in 0..100 {
+        status = routes.clone().oneshot(keyed()).await.unwrap().status();
+        if status != StatusCode::CONFLICT {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(
         items(pool).await,
         vec![1, 2],
