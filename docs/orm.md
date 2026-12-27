@@ -330,12 +330,13 @@ tx.commit().await?;
 **Builder methods**: chain them to opt in:
 
 - `.select_for_update()`: plain `FOR UPDATE`.
+- `.for_share()`: a shared lock, see [below](#a-shared-lock).
 - `.skip_locked()`: append `SKIP LOCKED`; rows held by another tx are silently filtered out instead of blocking.
 - `.nowait()`: append `NOWAIT`; surface a driver error immediately if any matching row is locked. Mutually exclusive with `skip_locked` (writer picks the more permissive `SKIP LOCKED` if both are set).
 - `.no_key()`: emit `FOR NO KEY UPDATE` instead (PG 9.3+). Weaker lock that doesn't block writers touching only non-key columns.
 - `.of(&["table_or_alias", …])`: restrict the lock to specific tables when the query JOINs.
 
-Calling `.skip_locked()` / `.nowait()` / `.no_key()` / `.of(…)` without a prior `.select_for_update()` implicitly enables the lock.
+Calling `.skip_locked()` / `.nowait()` / `.no_key()` / `.of(…)` without a prior `.select_for_update()` or `.for_share()` implicitly enables the `FOR UPDATE` lock.
 
 **Tri-dialect behaviour:**
 
@@ -343,9 +344,38 @@ Calling `.skip_locked()` / `.nowait()` / `.no_key()` / `.of(…)` without a prio
 |---|---|
 | PostgreSQL | Full support: every flag emits its native syntax. |
 | MySQL 8.0.1+ | Supports everything except `NO KEY`. That flag falls back to plain `FOR UPDATE` (the stricter lock). |
+| MariaDB | Like MySQL, but it has no `OF`: every table the query reads is locked. `SKIP LOCKED` needs MariaDB 10.6. |
 | SQLite | No row-level lock syntax; the writer emits no clause. Open the transaction with `rustango::sql::write_transaction(&pool)`: it takes the database write lock at `BEGIN`, so a second worker waits and then sees the claimed row. A `transaction_pool` one locks nothing until it writes, and the second writer fails with `SQLITE_BUSY`. An `atomic` block does the same: its outermost SQLite block starts with `BEGIN IMMEDIATE`. |
 
 **Must run inside a transaction.** `FOR UPDATE` outside a tx is a no-op on PostgreSQL (the implicit single-statement tx releases the lock immediately) and an error on MySQL. Open it with `rustango::sql::write_transaction(&pool)` and read with `.fetch_on(&mut tx)`; that works on every backend.
+
+#### A shared lock
+
+Sometimes you only read a row, but it must not change until you are done. Call `.for_share()`. Others can still read the row and take a shared lock too. Nobody can change or delete it until your transaction ends.
+
+```rust
+use rustango::sql::{write_transaction, FetcherPool as _};
+
+let mut tx = write_transaction(&pool).await?;
+// The author cannot be deleted while we add a post.
+let author = Author::objects()
+    .where_(Author::name.eq("Ada"))
+    .for_share()
+    .fetch_on(&mut tx)
+    .await?;
+// ... insert the post on `tx` ...
+tx.commit().await?;
+```
+
+It works with `.skip_locked()`, `.nowait()` and `.of(…)`. `.no_key()` changes nothing here. If you call both `.for_share()` and `.select_for_update()`, the last one wins.
+
+| Database | What is sent |
+|---|---|
+| PostgreSQL, MySQL 8 | `FOR SHARE` |
+| MariaDB | `LOCK IN SHARE MODE` |
+| SQLite | nothing, as for `.select_for_update()`; `write_transaction` keeps other writers out |
+
+Do you want to change the row itself? Then use `.select_for_update()`. Two transactions that share a row and both try to write it wait for each other, and the database stops one with a deadlock error.
 
 ### Limiting how long a write waits for a busy table
 

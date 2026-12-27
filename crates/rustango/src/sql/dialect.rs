@@ -1514,13 +1514,6 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
-    /// The suffix for a `SELECT` that takes shared row locks until the
-    /// transaction ends. `None` where there are no row locks (SQLite).
-    #[doc(hidden)]
-    fn share_lock_suffix(&self) -> Option<&'static str> {
-        None
-    }
-
     /// The suffix for a `SELECT` that locks its rows for a write until the
     /// transaction ends. `None` where there are no row locks (SQLite).
     #[doc(hidden)]

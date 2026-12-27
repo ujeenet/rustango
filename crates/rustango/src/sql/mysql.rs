@@ -1411,11 +1411,6 @@ impl Dialect for MySql {
 
     // ---- advisory locks ----
 
-    /// Not `FOR SHARE`: MariaDB has only this older form, which MySQL 8 keeps.
-    fn share_lock_suffix(&self) -> Option<&'static str> {
-        Some(" LOCK IN SHARE MODE")
-    }
-
     fn update_lock_suffix(&self) -> Option<&'static str> {
         Some(" FOR UPDATE")
     }

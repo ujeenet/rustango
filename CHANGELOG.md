@@ -4,8 +4,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- ORM: `.for_share()` takes a shared row lock.
+
 ### Changed
 
+- ORM: a share lock with `.of(…)` locks only the named tables on MySQL too.
 - `rustango::observe` is final: the [stability promise](docs/stability.md) covers it from 1.0.
 
 ## [0.99.2] — 2026-12-26

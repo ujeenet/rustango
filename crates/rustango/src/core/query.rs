@@ -928,7 +928,7 @@ impl PartialEq for CompoundBranch {
 /// It is `#[non_exhaustive]`, so a new per-backend flag can be added
 /// without breaking code that builds a `LockMode` directly. Build one
 /// with [`LockMode::default`] plus field assignment, or chain the
-/// [`crate::query::QuerySet`] methods (`.select_for_update()`,
+/// [`crate::query::QuerySet`] methods (`.select_for_update()`, `.for_share()`,
 /// `.skip_locked()`, `.nowait()`, `.no_key()`, `.of(…)`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -955,8 +955,8 @@ pub struct LockMode {
     pub of: Vec<&'static str>,
     /// PG / MySQL: a shared lock (`FOR SHARE` / `LOCK IN SHARE MODE`)
     /// instead of `FOR UPDATE`. In a repeatable-read transaction it reads
-    /// the latest committed row, not the snapshot. `skip_locked` and `nowait`
-    /// apply as for `FOR UPDATE`; `of` applies on PG only; `no_key` is ignored.
+    /// the latest committed row, not the snapshot. `skip_locked`, `nowait`
+    /// and `of` apply as for `FOR UPDATE`; `no_key` is ignored.
     pub share: bool,
     /// Do not log the `tracing::warn!` the writer emits when this
     /// `LockMode` reaches a SQLite query. SQLite has no row-level

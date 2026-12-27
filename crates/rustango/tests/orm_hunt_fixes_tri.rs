@@ -836,17 +836,14 @@ async fn routed_locking_read_uses_the_write_pool(pool: &Pool) {
         }
         .insert_tx(&mut *tx.lock().await?)
         .await?;
-        let locked = Job::objects()
-            .filter("state", "new")
-            .select_for_update()
-            .silent_on_sqlite()
-            .routed()
-            .first()
-            .await?;
-        assert!(
-            locked.is_some(),
-            "the locking read left the block for the replica"
-        );
+        let new = || Job::objects().filter("state", "new").silent_on_sqlite();
+        for locking in [new().select_for_update(), new().for_share()] {
+            let locked = locking.routed().first().await?;
+            assert!(
+                locked.is_some(),
+                "the locking read left the block for the replica"
+            );
+        }
         Ok(())
     })
     .await;

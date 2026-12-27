@@ -166,6 +166,27 @@ mod b_8ce5df71 {
     }
 }
 
+// use rustango::sql::{write_transaction, FetcherPool as _};
+mod b_85f8e896 {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use rustango::sql::{write_transaction, FetcherPool as _};
+
+            let mut tx = write_transaction(&pool).await?;
+            // The author cannot be deleted while we add a post.
+            let author = Author::objects()
+                .where_(Author::name.eq("Ada"))
+                .for_share()
+                .fetch_on(&mut tx)
+                .await?;
+            // ... insert the post on `tx` ...
+            tx.commit().await?;
+        };
+        Ok(())
+    }
+}
+
 // use std::time::Duration;
 mod b_de61216e {
     use crate::prelude::*;

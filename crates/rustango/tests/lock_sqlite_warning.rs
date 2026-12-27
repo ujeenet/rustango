@@ -62,6 +62,18 @@ fn select_for_update_against_sqlite_emits_warning() {
 }
 
 #[test]
+fn for_share_against_sqlite_names_itself() {
+    let captured = compile_with_capture(|| {
+        let q = QuerySet::<Job>::default().for_share().compile().unwrap();
+        assert!(!Sqlite.compile_select(&q).unwrap().sql.contains("SHARE"));
+    });
+    assert!(
+        captured.contains("for_share modifier dropped"),
+        "{captured}"
+    );
+}
+
+#[test]
 fn skip_locked_warning_includes_modifier_fields() {
     let captured = compile_with_capture(|| {
         let qs = QuerySet::<Job>::default().select_for_update().skip_locked();
