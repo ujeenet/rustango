@@ -534,6 +534,22 @@ pub enum ScalarFn {
     /// has the same build-flag limit as [`Self::Power`].
     Sqrt,
 
+    // --- Trigonometry, angles in radians ---
+    /// `SIN(x)`. Arity 1. Same SQLite build-flag limit as [`Self::Power`].
+    Sin,
+    /// `COS(x)`. Arity 1. Same SQLite build-flag limit as [`Self::Power`].
+    Cos,
+    /// `TAN(x)`. Arity 1. Same SQLite build-flag limit as [`Self::Power`].
+    Tan,
+    /// `ATAN2(y, x)` — the angle of the point `(x, y)`. Arity 2. Same
+    /// SQLite build-flag limit as [`Self::Power`].
+    Atan2,
+    /// `RADIANS(x)` — degrees to radians. Arity 1. Works on every
+    /// backend; SQLite multiplies by the constant.
+    Radians,
+    /// `DEGREES(x)` — radians to degrees. Same rules as [`Self::Radians`].
+    Degrees,
+
     // --- Logs, constants, intervals ---
     /// `LN(x)` — natural log (base e). Arity 1. Native on PG / MySQL;
     /// same SQLite build-flag limit as [`Self::Power`].

@@ -39,9 +39,11 @@ Status values:
 | Area | Feature | Status | Note |
 |---|---|---|---|
 | ORM | Models, relations, filters, transactions, soft delete | done | PostgreSQL, MySQL 8 and SQLite from one model. See the [ORM guide](orm.md). |
-| ORM | Aggregates, window functions, SQL functions | done | Trigonometric functions are missing; use the raw SQL escape hatch. |
+| ORM | Aggregates, window functions, SQL functions | done | `sin`, `cos`, `tan` and `atan2` do not work on SQLite, as `sqrt` and `power`. |
+| ORM | See the SQL of a query | done | `to_sql`, `to_compiled`, and `to_sql_with_binds` for logs. See [the SQL of a query](orm.md#see-the-sql-of-a-query). |
+| ORM | Row locks | done | `select_for_update` and the shared `for_share`, with `skip_locked`, `nowait` and `of`. SQLite has no row locks. See [locking rows](orm.md#locking-rows-for-update). |
 | ORM | Expression aggregates, group by date, join projections | planned | 1.4.0. |
-| ORM | JSON columns | partial | A key path reads as text, a number or a bool on every backend. `json_contains` works on PostgreSQL and MySQL, not on SQLite (planned, 1.4.0). |
+| ORM | JSON columns | partial | A key path reads as text, a number or a bool on every backend. `json_contains` works on every backend; `json_contained_by` and the key tests not on SQLite. See [JSON](orm.md#json--jsonb). |
 | Migrations | Engine v2 (`dbmigrate`) | done | Recommended. PostgreSQL 11+, SQLite and MySQL 8.0.16+. See [migrations v2](migrations-v2.md). |
 | Migrations | Engine v1 (`makemigrations`, `migrate`) | done | Frozen: kept for MariaDB and for projects not yet switched; `dbmigrate adopt` moves a project to v2. |
 | Multi-tenancy | Schema mode | done | PostgreSQL only; a login role per tenant. See [multi-tenancy](tenancy.md). |

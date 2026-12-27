@@ -75,6 +75,19 @@ pub(crate) fn write(d: &dyn Dialect, value: &SqlValue) -> Result<String, &'stati
     })
 }
 
+/// `value` as text for a person to read: [`write`], or a quoted description
+/// of what that refuses. Not for a statement that runs.
+pub(crate) fn shown(d: &dyn Dialect, value: &SqlValue) -> String {
+    match value {
+        SqlValue::Null => "NULL".to_owned(),
+        SqlValue::Array(items) if d.kind() == DialectKind::Postgres => {
+            let items: Vec<String> = items.iter().map(|v| shown(d, v)).collect();
+            format!("ARRAY[{}]", items.join(", "))
+        }
+        _ => write(d, value).unwrap_or_else(|_| quoted(d, &value.to_display_string())),
+    }
+}
+
 /// `E'…'` on PostgreSQL once a `\` is present, whatever the server's settings.
 fn quoted(d: &dyn Dialect, text: &str) -> String {
     if d.kind() == DialectKind::Postgres {

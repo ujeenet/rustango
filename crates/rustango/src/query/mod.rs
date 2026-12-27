@@ -542,6 +542,26 @@ impl<T: Model> QuerySet<T> {
         self
     }
 
+    /// Take a shared row lock: others can still read the rows and lock them
+    /// with `for_share` too, but nobody can change them until your
+    /// transaction ends. Emits `FOR SHARE` on Postgres and MySQL 8,
+    /// `LOCK IN SHARE MODE` on MariaDB, and nothing on SQLite.
+    ///
+    /// It goes with the same methods and needs a transaction like
+    /// [`Self::select_for_update`], and keeps `skip_locked`, `nowait` and
+    /// `of` set before it. [`Self::no_key`] has no effect on it. When both
+    /// are called, the last one picks the kind of lock.
+    ///
+    /// Do not change the rows yourself under it: two transactions that
+    /// share a row and both write it deadlock. Use `select_for_update` there.
+    #[must_use]
+    pub fn for_share(mut self) -> Self {
+        let mut lock = self.lock_mode.take().unwrap_or_default();
+        lock.share = true;
+        self.lock_mode = Some(lock);
+        self
+    }
+
     /// Whether a `union`, `intersection` or `difference` was called.
     pub(crate) fn has_set_operation(&self) -> bool {
         self.head_shape.is_some()
@@ -555,7 +575,7 @@ impl<T: Model> QuerySet<T> {
     /// PG / MySQL 8+: add `SKIP LOCKED` — the "claim the next free row"
     /// pattern. Rows another transaction holds are skipped instead of
     /// blocking. No effect on SQLite. Implies
-    /// [`Self::select_for_update`].
+    /// [`Self::select_for_update`] unless [`Self::for_share`] is set.
     #[must_use]
     pub fn skip_locked(mut self) -> Self {
         let mut lock = self.lock_mode.take().unwrap_or_default();
@@ -567,7 +587,8 @@ impl<T: Model> QuerySet<T> {
     /// PG / MySQL 8+: add `NOWAIT` — return a driver error at once if
     /// any matching row is locked. The database forbids it together
     /// with `SKIP LOCKED`, so if both are set the writer emits
-    /// `SKIP LOCKED`. Implies [`Self::select_for_update`].
+    /// `SKIP LOCKED`. Implies [`Self::select_for_update`]
+    /// unless [`Self::for_share`] is set.
     #[must_use]
     pub fn nowait(mut self) -> Self {
         let mut lock = self.lock_mode.take().unwrap_or_default();

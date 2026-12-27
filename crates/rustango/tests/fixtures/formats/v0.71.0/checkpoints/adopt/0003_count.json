@@ -1,0 +1,37 @@
+{
+  "app": "project",
+  "engine": 2,
+  "format": 1,
+  "id": "0003_count",
+  "operations": [
+    {
+      "batch": {
+        "key": "id",
+        "size": 2,
+        "sleep_ms": 300,
+        "table": "fmt_post"
+      },
+      "down": {
+        "any": "UPDATE {{t:fmt_post}} SET {{c:views}} = {{c:views}} - 1 WHERE {{batch_range}}"
+      },
+      "id": "count",
+      "op": "data_sql",
+      "tables": {
+        "read": [
+          "fmt_post"
+        ],
+        "write": [
+          "fmt_post.views"
+        ]
+      },
+      "up": {
+        "any": "UPDATE {{t:fmt_post}} SET {{c:views}} = {{c:views}} + 1 WHERE {{batch_range}}"
+      },
+      "v": 1
+    }
+  ],
+  "parents": [
+    "0002_adopt"
+  ],
+  "target": "tenant"
+}

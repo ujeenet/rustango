@@ -684,10 +684,6 @@ impl Dialect for Postgres {
         ))
     }
 
-    fn share_lock_suffix(&self) -> Option<&'static str> {
-        Some(" FOR SHARE")
-    }
-
     fn update_lock_suffix(&self) -> Option<&'static str> {
         Some(" FOR UPDATE")
     }

@@ -232,7 +232,7 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     ///
     /// Read terminals only, as with [`Self::using`]. For writes call
     /// `fetch(&write_pool_for(T::SCHEMA))`. A locking read
-    /// (`select_for_update`) goes to the write pool, where its
+    /// (`select_for_update`, `for_share`) goes to the write pool, where its
     /// lock holds.
     ///
     /// # Panics

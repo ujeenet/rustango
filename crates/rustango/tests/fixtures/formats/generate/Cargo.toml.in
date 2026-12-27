@@ -7,11 +7,13 @@ publish = false
 [workspace]
 
 [features]
+before_0_80 = []
 v2 = []
 aliases = ["v2"]
 aliases_moved = ["aliases"]
 aliases_v1 = []
 ledger = ["v2", "rustango/mysql"]
+checkpoints = ["v2"]
 payloads = ["rustango/tenancy", "rustango/admin", "rustango/email", "rustango/jobs", "rustango/webhook-delivery", "rustango/sessions", "rustango/oauth2", "rustango/sso"]
 
 [dependencies]

@@ -131,6 +131,7 @@ mod prelude {
         pub user_id: i64,
         pub day: chrono::NaiveDate,
         pub count: i64,
+        pub data: serde_json::Value,
     }
 
     #[derive(Model, Debug, Clone)]
