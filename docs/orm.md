@@ -27,7 +27,7 @@ Recent releases added a batch of features that aren't yet woven into every secti
 - **`.distinct_on(&["author"])`**: PG native; portable window-function fallback on MySQL / SQLite. "Latest per group" patterns.
 - **`bulk_upsert(rows, unique_fields, update_fields, &pool)`**: insert many rows, updating the ones that already exist. Tri-dialect ON CONFLICT / ON DUPLICATE KEY UPDATE. Rows that repeat a key: the last one wins.
 - **`explain_pool()`**: tri-dialect EXPLAIN. PG `EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS)` / MySQL `EXPLAIN ANALYZE` / SQLite `EXPLAIN QUERY PLAN`.
-- **DB function library**: `Cast`, `LPad`, `RPad`, `MD5`, `SHA1`, `SHA256`, `Position`, `Repeat`, `Reverse`, `Sign`, `Mod`, `Power`, `Sqrt`. Per-dialect emission with clear errors where SQLite lacks the function.
+- **DB function library**: `Cast`, `LPad`, `RPad`, `MD5`, `SHA1`, `SHA256`, `Position`, `Repeat`, `Reverse`, `Sign`, `Mod`, `Power`, `Sqrt`, `Sin`, `Cos`, `Tan`, `Atan2`, `Radians`, `Degrees`. Per-dialect emission with clear errors where SQLite lacks the function.
 - **Field types**: `rust_decimal::Decimal` (PG/MySQL native, SQLite via Decode shim), `chrono::NaiveTime`, `Vec<u8>` (`FieldType::Binary`) now accepted by `#[derive(Model)]` (v0.42).
 - **`ModelForm::prepare_save()` / `PreparedSave`** (v0.42): validate now, mutate the prepared write set, commit when ready.
 - **`#[rustango(unique_when(columns = "...", condition = "..."))]`**: partial unique constraints. "Unique email per non-deleted row" / "Unique slug per tenant".
@@ -752,12 +752,13 @@ The `*_expr` family (`eq_expr`, `ne_expr`, `lt_expr`, `lte_expr`, `gt_expr`, `gt
 
 ### Scalar functions — text, math, NULL handling
 
-`rustango::core::funcs` ships 72 scalar builders. The most-used ones, grouped:
+`rustango::core::funcs` ships 77 scalar builders. The most-used ones, grouped:
 
 | Group | Builders |
 |---|---|
 | **Text** | `lower`, `upper`, `length`, `trim`, `ltrim`, `rtrim`, `concat`, `substr`, `replace` |
 | **Math** | `abs`, `ceil`, `floor`, `round` (1-arg) / `round_to` (2-arg precision) |
+| **Trigonometry** | `sin`, `cos`, `tan`, `atan2`, `radians`, `degrees` |
 | **NULL** | `coalesce`, `greatest`, `least`, `nullif` |
 
 ```rust
@@ -813,6 +814,33 @@ Most functions emit identical SQL across PG / MySQL / SQLite. The divergent shap
 | `substr(s, 1, 3)` | `SUBSTRING(s FROM 1 FOR 3)` | `SUBSTRING(s, 1, 3)` | `SUBSTR(s, 1, 3)` |
 | `greatest([a, b])` | `GREATEST(a, b)` | `GREATEST(a, b)` | `MAX(a, b)` scalar |
 | `least([a, b])` | `LEAST(a, b)` | `LEAST(a, b)` | `MIN(a, b)` scalar |
+| `sin(x)`, `cos(x)`, `tan(x)`, `atan2(y, x)` | `SIN(x)`, … | `SIN(x)`, … | an error, see below |
+| `radians(x)`, `degrees(x)` | `RADIANS(x)`, … | `RADIANS(x)`, … | `(x * 0.017453292519943295)`, … |
+
+### Sines and angles
+
+`sin`, `cos` and `tan` read an angle in radians, not in degrees. A full circle is 360 degrees, or 2π radians. `radians` turns degrees into radians, `degrees` turns them back. `atan2(y, x)` gives the angle of the point `(x, y)`; `y` comes first.
+
+```rust
+use rustango::core::funcs::{degrees, radians, sin};
+use rustango::core::F;
+use rustango::sql::UpdaterPool as _;
+
+// How high does the ball go up? `angle` is in degrees.
+Player::objects()
+    .update()
+    .set_expr("lift", sin(radians(F("angle"))) * F("speed"))
+    .execute(&pool).await?;
+
+// And back: radians to degrees. This one also works on SQLite.
+Player::objects()
+    .update()
+    .set_expr("angle", degrees(F("angle_rad")))
+    .execute(&pool).await?;
+```
+
+- The result is a floating point number, and `NULL` gives `NULL`. The last digits may differ between databases, so compare with a small tolerance.
+- **SQLite has no `sin`, `cos`, `tan` and `atan2`.** The SQLite inside `sqlx` is built without its math functions, as for `sqrt` and `power`. You get `SqlError::OpNotSupportedInDialect` before anything runs. Read the row and work it out in Rust.
 
 ### Passing mixed arguments to a function
 
@@ -1042,7 +1070,7 @@ let featured = Author::objects()
 
 ### When to drop to raw SQL instead
 
-The table above is a selection, not the whole set. `funcs` also has `cast`, the full-text family (`to_tsvector`, `plainto_tsquery`, `websearch_to_tsquery`, `ts_rank`, `ts_headline`), JSON path (`json_path`, `json_path_indexed`, `json_array_length`) and hashes (`md5`, `sha1`, `sha256`). Window functions are a separate module, `rustango::core::window`, documented below. Trigonometric functions are the notable gap. For those, and anything else the expression tree doesn't reach, see the [Raw SQL escape hatch](#raw-sql-escape-hatch).
+The table above is a selection, not the whole set. `funcs` also has `cast`, the full-text family (`to_tsvector`, `plainto_tsquery`, `websearch_to_tsquery`, `ts_rank`, `ts_headline`), JSON path (`json_path`, `json_path_indexed`, `json_array_length`) and hashes (`md5`, `sha1`, `sha256`). Window functions are a separate module, `rustango::core::window`, documented below. For anything else the expression tree doesn't reach, see the [Raw SQL escape hatch](#raw-sql-escape-hatch).
 
 ---
 

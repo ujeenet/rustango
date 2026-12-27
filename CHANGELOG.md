@@ -9,6 +9,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - ORM: `.for_share()` takes a shared row lock.
 - ORM: `json_contains` works on SQLite.
 - ORM: `QuerySet::to_sql_with_binds` shows a query with its values in the text, for logs.
+- ORM: SQL functions `sin`, `cos`, `tan`, `atan2`, `radians` and `degrees`.
 
 ### Changed
 

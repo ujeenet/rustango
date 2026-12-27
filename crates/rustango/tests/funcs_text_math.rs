@@ -1,5 +1,6 @@
 //! DB text and math functions: Cast / LPad / RPad / MD5 / SHA1 / SHA256 /
-//! Position / Repeat / Reverse / Sign / Mod / Power / Sqrt.
+//! Position / Repeat / Reverse / Sign / Mod / Power / Sqrt, and the
+//! trigonometric ones.
 //!
 //! Per-dialect emission snapshots — each test pins the SQL token shape
 //! for each of PG / MySQL / SQLite. Where a backend genuinely lacks the
@@ -264,4 +265,83 @@ fn sqrt_native_on_pg_mysql_sqlite_errors() {
             ..
         }
     ));
+}
+
+// ---------- Trigonometry ----------
+
+#[test]
+fn trigonometry_native_on_pg_mysql_sqlite_errors() {
+    for (e, name) in [
+        (funcs::sin(F("amount")), "SIN"),
+        (funcs::cos(F("amount")), "COS"),
+        (funcs::tan(F("amount")), "TAN"),
+    ] {
+        assert!(pg(&e).unwrap().contains(&format!(r#"{name}("amount")"#)));
+        assert!(my(&e).unwrap().contains(&format!("{name}(`amount`)")));
+        refused_on_sqlite(&e, name);
+    }
+    let e = funcs::atan2(F("amount"), F("id"));
+    assert!(pg(&e).unwrap().contains(r#"ATAN2("amount", "id")"#));
+    assert!(my(&e).unwrap().contains("ATAN2(`amount`, `id`)"));
+    refused_on_sqlite(&e, "ATAN2");
+}
+
+fn refused_on_sqlite(e: &Expr, name: &str) {
+    match sqlite(e).unwrap_err() {
+        SqlError::OpNotSupportedInDialect {
+            op,
+            dialect: "sqlite",
+            ..
+        } => assert!(op.starts_with(&format!("{name} (")), "{op}"),
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+#[test]
+fn radians_and_degrees_multiply_on_sqlite() {
+    for (e, name, factor) in [
+        (
+            funcs::radians(F("amount")),
+            "RADIANS",
+            "0.017453292519943295",
+        ),
+        (funcs::degrees(F("amount")), "DEGREES", "57.29577951308232"),
+    ] {
+        assert!(pg(&e).unwrap().contains(&format!(r#"{name}("amount")"#)));
+        assert!(my(&e).unwrap().contains(&format!("{name}(`amount`)")));
+        let sql = sqlite(&e).unwrap();
+        assert!(sql.contains(&format!(r#"("amount" * {factor})"#)), "{sql}");
+    }
+}
+
+#[test]
+fn trigonometry_checks_its_arity_on_every_backend() {
+    use rustango::core::ScalarFn as S;
+    let args = |n: usize| vec![Expr::Column("amount"); n];
+    for (kind, name, want) in [
+        (S::Sin, "SIN", 1),
+        (S::Cos, "COS", 1),
+        (S::Tan, "TAN", 1),
+        (S::Atan2, "ATAN2", 2),
+        (S::Radians, "RADIANS", 1),
+        (S::Degrees, "DEGREES", 1),
+    ] {
+        for n in (0..4).filter(|n| *n != want) {
+            let e = Expr::Function {
+                kind,
+                args: args(n),
+            };
+            for r in [pg(&e), my(&e), sqlite(&e)] {
+                match r.unwrap_err() {
+                    SqlError::FunctionArityMismatch {
+                        func,
+                        expected,
+                        got,
+                        ..
+                    } => assert_eq!((func, expected, got), (name, &*want.to_string(), n)),
+                    other => panic!("{name}: {other:?}"),
+                }
+            }
+        }
+    }
 }

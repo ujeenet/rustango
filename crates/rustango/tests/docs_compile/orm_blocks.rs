@@ -503,6 +503,31 @@ mod b_f728f8a9 {
     }
 }
 
+// use rustango::core::funcs::{degrees, radians, sin};
+mod b_2f3992d4 {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use rustango::core::funcs::{degrees, radians, sin};
+            use rustango::core::F;
+            use rustango::sql::UpdaterPool as _;
+
+            // How high does the ball go up? `angle` is in degrees.
+            Player::objects()
+                .update()
+                .set_expr("lift", sin(radians(F("angle"))) * F("speed"))
+                .execute(&pool).await?;
+
+            // And back: radians to degrees. This one also works on SQLite.
+            Player::objects()
+                .update()
+                .set_expr("angle", degrees(F("angle_rad")))
+                .execute(&pool).await?;
+        };
+        Ok(())
+    }
+}
+
 // use rustango::core::funcs::{
 mod b_ce4e94c6 {
     use crate::prelude::*;

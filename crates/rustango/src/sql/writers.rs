@@ -5173,6 +5173,9 @@ fn write_function(
             }
             write_call_unary(b, "SQRT", args)
         }
+        F::Sin | F::Cos | F::Tan | F::Atan2 => write_trig(b, kind, args),
+        F::Radians => write_angle(b, "RADIANS", "0.017453292519943295", args),
+        F::Degrees => write_angle(b, "DEGREES", "57.29577951308232", args),
 
         // -------- more math and date helpers --------
         F::Log => write_log(b, args),
@@ -5509,6 +5512,57 @@ fn write_exp(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError
         });
     }
     write_call_unary(b, "EXP", args)
+}
+
+/// `SIN`, `COS`, `TAN` and `ATAN2`. Native on PG and MySQL; SQLite errors,
+/// see [`write_log`].
+fn write_trig(
+    b: &mut Sql<'_>,
+    kind: crate::core::ScalarFn,
+    args: &[crate::core::Expr],
+) -> Result<(), SqlError> {
+    use crate::core::ScalarFn as F;
+    let (name, op) = match kind {
+        F::Sin => ("SIN", "SIN (SQLite needs SQLITE_ENABLE_MATH_FUNCTIONS at build time; not enabled in sqlx-sqlite default build)"),
+        F::Cos => ("COS", "COS (SQLite needs SQLITE_ENABLE_MATH_FUNCTIONS at build time; not enabled in sqlx-sqlite default build)"),
+        F::Tan => ("TAN", "TAN (SQLite needs SQLITE_ENABLE_MATH_FUNCTIONS at build time; not enabled in sqlx-sqlite default build)"),
+        F::Atan2 => ("ATAN2", "ATAN2 (SQLite needs SQLITE_ENABLE_MATH_FUNCTIONS at build time; not enabled in sqlx-sqlite default build)"),
+        _ => unreachable!("write_trig only handles SIN, COS, TAN and ATAN2"),
+    };
+    let two = matches!(kind, F::Atan2);
+    if args.len() != 1 + usize::from(two) {
+        return Err(SqlError::FunctionArityMismatch {
+            func: name,
+            expected: if two { "2" } else { "1" },
+            got: args.len(),
+        });
+    }
+    if b.d.kind() == DialectKind::Sqlite {
+        return Err(SqlError::OpNotSupportedInDialect {
+            op,
+            dialect: b.d.name(),
+        });
+    }
+    write_call(b, name, args)
+}
+
+/// `RADIANS(x)` and `DEGREES(x)`. SQLite has neither, so `x` is multiplied by
+/// `factor`.
+fn write_angle(
+    b: &mut Sql<'_>,
+    name: &'static str,
+    factor: &str,
+    args: &[crate::core::Expr],
+) -> Result<(), SqlError> {
+    if b.d.kind() != DialectKind::Sqlite || args.len() != 1 {
+        return write_call_unary(b, name, args);
+    }
+    b.sql.push('(');
+    write_expr(b, &args[0], None)?;
+    b.sql.push_str(" * ");
+    b.sql.push_str(factor);
+    b.sql.push(')');
+    Ok(())
 }
 
 /// `PI()`. SQLite has no such function, so the constant is inlined.
