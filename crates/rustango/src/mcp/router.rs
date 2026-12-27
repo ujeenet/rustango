@@ -87,7 +87,7 @@ pub struct AuthedMcpState {
 }
 
 /// JSON-RPC only: the SSE stream needs an agent token, which these
-/// routers never check (#1802).
+/// routers never check.
 fn routes(state: McpState) -> Router {
     Router::new()
         .route("/", post(post_handler))
@@ -316,7 +316,7 @@ pub fn tenant_router_authed(jwt: Arc<JwtLifecycle>) -> Router {
 }
 
 /// [`tenant_router_authed`] for a `Tenant<DB>` other than the default,
-/// e.g. SQLite in a build that also enables `postgres` (#1787).
+/// e.g. SQLite in a build that also enables `postgres`.
 #[must_use]
 pub fn tenant_router_authed_for<DB>(jwt: Arc<JwtLifecycle>) -> Router
 where

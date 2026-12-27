@@ -1,6 +1,6 @@
 #![allow(irrefutable_let_patterns)] // Pool enum is single-variant in sqlite-only builds.
-//! The template views' `tenant_router()` copies apply global scopes too (#1746),
-//! and audit their writes (#1794), and honour soft delete (#2082).
+//! The template views' `tenant_router()` copies apply global scopes too,
+//! and audit their writes, and honour soft delete.
 
 // No `not(postgres)`: `tenant_router()` serves whichever backend is mounted.
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "template_views"))]
@@ -406,7 +406,7 @@ async fn memo(pool: &Pool, pk: i64) -> Memo {
         .expect("memo row kept")
 }
 
-/// The tenant copies soft-delete and hide deleted rows too (#2082).
+/// The tenant copies soft-delete and hide deleted rows too.
 #[tokio::test]
 async fn tenant_views_soft_delete_and_hide_deleted_rows() {
     let (app, pool, _, _) = app("softdel").await;

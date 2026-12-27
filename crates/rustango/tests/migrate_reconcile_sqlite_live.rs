@@ -1,5 +1,5 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
-//! Squash reconciliation (#1167) — `Migration.replaces`.
+//! Squash reconciliation — `Migration.replaces`.
 //!
 //! A squash collapses historical migrations into one file that recreates the
 //! same end state. The runner must therefore behave differently depending on
@@ -297,7 +297,7 @@ async fn plain_migration_is_not_faked_when_table_exists() {
 }
 
 /// `migrate <target>` after `migrate --squash` deleted the replaced files:
-/// the squash must reconcile, not re-CREATE its tables (#2243).
+/// the squash must reconcile, not re-CREATE its tables.
 #[tokio::test]
 async fn migrate_to_reconciles_a_squash() {
     let (pool, path) = sqlite_pool().await;
@@ -323,7 +323,7 @@ async fn migrate_to_reconciles_a_squash() {
 }
 
 /// As above with the replaced files still on disk, so `migrate_to` goes
-/// forward from a head (#2243).
+/// forward from a head.
 #[tokio::test]
 async fn migrate_to_reconciles_a_squash_after_its_predecessors() {
     let (pool, path) = sqlite_pool().await;

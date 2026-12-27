@@ -1,11 +1,9 @@
 //! Sample output in the docs must show the version that is actually
 //! shipping.
 //!
-//! `docs/manage.md` told readers that `manage version` prints
-//! `rustango 0.44.0`, and `docs/mcp.md` showed an MCP handshake
-//! answering `"version": "0.44.0"` — in all four locales, thirteen
-//! releases after 0.44.0. Nothing was wrong with the prose; the
-//! transcripts had simply been frozen when they were written.
+//! A transcript such as `manage version` printing a version number, or an
+//! MCP handshake answering `"version": "…"`, is frozen when it is written,
+//! and the page still reads correctly after the next release.
 //!
 //! That is what a release checklist is bad at. It decays silently, and
 //! nobody notices, because the page still reads correctly. So this is a
@@ -417,8 +415,7 @@ mod tests {
 /// installs an old rustango while every other page describes the new
 /// one.
 ///
-/// Nothing checked them, and they had drifted accordingly — `0.44` on
-/// two pages while 0.57 shipped, thirteen releases (#1407 audit D-22).
+/// Without this check they drift, several releases behind the crate.
 ///
 /// Scoped to lines naming `rustango`, so the `axum = "0.8"` and
 /// `serde = "1"` pins beside them are left alone.
@@ -493,7 +490,11 @@ fn install_pins(text: &str) -> Vec<(usize, String)> {
 /// A changelog entry recording "scaffolder bumped to `rustango = 0.29`"
 /// is a true statement about 0.29. Rewriting it to say 0.57 would make
 /// it false, so this is the one place a stale-looking pin is correct.
-const PINS_ARE_HISTORY: &[&str] = &["CHANGELOG.md"];
+const PINS_ARE_HISTORY: &[&str] = &[
+    "CHANGELOG.md",
+    "history/CHANGELOG.md",
+    "history/UPGRADING.md",
+];
 
 /// Every tracked `.md` in the repo, minus the ones above.
 ///

@@ -1,11 +1,7 @@
-//! Issue #560 — SQLite `bulk_update_pool` runtime failure. Previously
-//! `Sqlite::compile_bulk_update` returned
-//! `DialectQueryCompilationNotImplemented` so any call to the
-//! framework's `bulk_update_pool(&query, &pool)` against a SQLite
-//! `Pool` errored at execution time. SQLite's UPDATE-FROM doesn't
+//! SQLite `bulk_update_pool` at run time. SQLite's UPDATE-FROM doesn't
 //! accept the column-list-alias on an inline `VALUES` the way
 //! Postgres does (`AS __data(pk, …)` → `near "(": syntax error`),
-//! so the fix routes through a CTE + correlated-subquery writer
+//! so it routes through a CTE + correlated-subquery writer
 //! (`write_bulk_update_sqlite`) that parses on every SQLite with
 //! CTE support (3.8.3, 2014).
 
@@ -53,7 +49,6 @@ async fn fresh_pool() -> Pool {
 
 #[test]
 fn compile_bulk_update_emits_cte_correlated_subquery_shape() {
-    // Previously this errored with DialectQueryCompilationNotImplemented.
     // The PG `FROM (VALUES …) AS __data(...)` shape doesn't parse on
     // SQLite (column-list-alias on inline VALUES → `near "(": syntax
     // error`), so SQLite gets its own CTE + correlated-subquery
@@ -77,7 +72,7 @@ fn compile_bulk_update_emits_cte_correlated_subquery_shape() {
     );
     let stmt = Sqlite
         .compile_bulk_update(&q)
-        .expect("sqlite bulk_update must compile post-#560");
+        .expect("sqlite bulk_update must compile");
     assert!(
         stmt.sql
             .starts_with("WITH __data(\"id\", \"name\", \"age\")"),
@@ -125,7 +120,7 @@ async fn bulk_update_round_trips_against_sqlite_live_pool() {
     );
     let affected = bulk_update_pool(&q, &pool)
         .await
-        .expect("bulk_update_pool must succeed on sqlite post-#560");
+        .expect("bulk_update_pool must succeed on sqlite");
     assert_eq!(affected, 2, "two rows in the VALUES set, two updates");
 
     // Verify the round-trip — alice + carol got updated; bob untouched.

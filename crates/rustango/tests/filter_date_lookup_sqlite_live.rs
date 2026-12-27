@@ -1,7 +1,7 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite end-to-end test for the date-part field lookups
 //! (`__year` / `__month` / `__day` / `__date` / `__week_day` /
-//! `__hour`) on `.filter()` — issue #829.
+//! `__hour`) on `.filter()`.
 //!
 //! Emission already pinned by [`filter_date_lookup.rs`]; this file
 //! proves the SQL the parser produces actually returns the expected
@@ -175,7 +175,7 @@ async fn quarter_lookup_works_on_sqlite() {
     let pool = make_pool().await;
     seed(&pool).await;
 
-    // #1037 — quarter is synthesized from the month on SQLite. Q2
+    // Quarter is synthesized from the month on SQLite. Q2
     // (Apr–Jun) matches only the June row.
     let rows = QuerySet::<Event>::default()
         .filter("created__quarter", 2_i64)

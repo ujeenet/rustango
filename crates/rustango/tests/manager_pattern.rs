@@ -1,5 +1,5 @@
 //! Compile + type-check coverage for the `manager` extension-trait
-//! pattern (Issue #52). Uses a real `#[derive(Model)]` type so the
+//! pattern. Uses a real `#[derive(Model)]` type so the
 //! chain `Article::objects().<custom>().<framework>()` is verified
 //! end-to-end without needing a live database.
 //!

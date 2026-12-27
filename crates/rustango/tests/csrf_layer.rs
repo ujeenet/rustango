@@ -1,4 +1,4 @@
-//! Integration tests for the CSRF middleware (slice 8.4C).
+//! Integration tests for the CSRF middleware.
 //!
 //! Boots a tiny axum router with the `csrf::layer()` applied, drives
 //! it through `tower::ServiceExt::oneshot` (no socket), and asserts

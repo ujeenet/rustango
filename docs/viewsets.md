@@ -244,8 +244,10 @@ pub struct PostViewSet;
 ```
 
 The generator writes `src/post_view_set.rs`, starting `read_only` and importing
-`Post` from `crate::blog::models`. Move it to `src/blog/post_view_set.rs` as
-shown and add `pub mod post_view_set;` to `src/blog/mod.rs`.
+`Post` from `crate::blog::models`. It also declares the module in `src/lib.rs` and mounts it
+in `src/main.rs`. Move the file to `src/blog/post_view_set.rs` as shown, move
+`pub mod post_view_set;` to `src/blog/mod.rs`, and take the new `.nest_with("/api", …)` out of
+`src/main.rs`.
 
 > `fields` is required: it is the write allow-list, so a body cannot set any
 > other column (say `author_id` on a model that should own it). A serializer

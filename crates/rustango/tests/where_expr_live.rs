@@ -1,6 +1,5 @@
 #![cfg(feature = "postgres")]
-//! Live test for `WhereExpr` OR / nested filter semantics
-//! (v0.7 slice 4).
+//! Live test for `WhereExpr` OR / nested filter semantics.
 //!
 //! Models: `Person { id, name, age, active }`. Verifies:
 //!

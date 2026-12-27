@@ -1,5 +1,5 @@
 //! End-to-end live test for `assert_num_queries` against a real
-//! SQLite pool (issue #431). Verifies the per-task counter
+//! SQLite pool. Verifies the per-task counter
 //! actually fires from every instrumented `_pool` and `_tx` entry
 //! point in [`rustango::sql`].
 //!
@@ -7,11 +7,9 @@
 //! counter mechanics; this file proves the integration with real SQL
 //! execution paths.
 //!
-//! The header used to claim "every instrumented entry point" while
-//! covering writes and two of the seven read paths. What it did not
-//! cover was not instrumented, so the file agreed with itself and said
-//! nothing. The uncovered ones are now named and asserted below; the
-//! PG-only `_on` family is still uncounted and is #1561.
+//! Every read and write path is named and asserted below, since a path
+//! that is not instrumented would otherwise go unnoticed. The PG-only
+//! `_on` family is still uncounted.
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
@@ -218,7 +216,7 @@ async fn a_raw_read_is_counted() {
 
 /// N raw reads in a loop is the exact shape `assert_num_queries` exists
 /// to catch, and it is what `MediaResponse::from_row` was doing per row
-/// (#1551 A). Asserting 1 here must fail loudly, not pass at 0.
+/// Asserting 1 here must fail loudly, not pass at 0.
 #[tokio::test]
 #[should_panic(expected = "expected 1 queries, observed 4")]
 async fn a_raw_read_per_row_is_visible_as_an_n_plus_1() {

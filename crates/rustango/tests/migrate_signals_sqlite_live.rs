@@ -1,4 +1,4 @@
-//! Issue #411 — `pre_migrate` / `post_migrate` signals fire
+//! `pre_migrate` / `post_migrate` signals fire
 //! around `apply_all` on a live SQLite pool.
 //!
 //! Verifies the integration end-to-end: a real bootstrap walk runs,

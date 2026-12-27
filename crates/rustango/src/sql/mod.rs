@@ -280,10 +280,9 @@ pub(crate) use executor::{select_rows_as_json_with, CellDecode, OnBadCell};
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
 pub(crate) use executor::{stored_key, stored_keys};
 pub use executor::{truncate, truncate_cascade, SaveIf, TruncateMode};
-// PG-typed back-compat surface gone (issue #270 / T1.8 waves 1–4):
-// the entire family of `_on` functions + `&PgPool` wrappers + the
-// `Fetcher`/`Counter`/`Updater`/`Deleter` extension traits is deleted
-// from the public API. Use the tri-dialect `_pool` family
+// The public API has no `&PgPool` wrappers and no
+// `Fetcher`/`Counter`/`Updater`/`Deleter` extension traits.
+// Use the tri-dialect `_pool` family
 // (`insert_pool`, `update_pool`, `select_rows_pool`, `count_rows_pool`,
 // …) or the inherent `_on` methods on QuerySet / UpdateBuilder
 // (`fetch_on`, `count_on`, `delete_on`, `execute_on`). `row_to_json` is

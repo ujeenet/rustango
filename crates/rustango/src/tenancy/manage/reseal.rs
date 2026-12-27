@@ -9,13 +9,20 @@ use std::io::Write;
 use crate::core::tenant::{Org, StorageMode};
 use crate::core::SqlValue;
 use crate::sql::connect_diagnosis::{redact, SEALED_SCHEME};
-use crate::sql::FetcherPool as _;
 use crate::tenancy::db_server::{self, Resealed};
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::org_edit::apply_values_if;
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::SecretsResolver as _;
 use crate::tenancy::TenantDb;
+
+/// The tenants whose rows read, by slug, and the rows that do not.
+async fn tenants_by_slug(
+    registry: &crate::sql::Pool,
+) -> Result<(Vec<Org>, Vec<crate::core::tenant::BadOrgRow>), TenancyError> {
+    let by_slug = Org::objects().order_by(&[("slug", false)]);
+    Ok(Org::fetch_reporting(by_slug, registry).await?)
+}
 
 pub(super) async fn reseal_tenant_secrets<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
@@ -42,11 +49,14 @@ pub(super) async fn reseal_tenant_secrets<W: Write + Send, DB: TenantDb>(
     // Never write a value back unsealed: that would downgrade an `enc:` row.
     let secrets = pools.secrets().clone().require_sealed();
     let registry = pools.registry_pool();
-    let mut orgs: Vec<Org> = Org::objects().fetch(&registry).await?;
-    orgs.sort_by(|a, b| a.slug.cmp(&b.slug));
+    let (orgs, bad) = tenants_by_slug(&registry).await?;
 
     let (mut todo, mut done, mut skipped, mut failed) = (0usize, 0usize, 0usize, 0usize);
     let mut left_alone = 0usize;
+    for row in &bad {
+        failed += 1;
+        writeln!(w, "  {row}")?;
+    }
     for org in orgs {
         let Some(stored) = org.database_url.as_deref() else {
             continue;
@@ -137,8 +147,7 @@ pub(super) async fn reseal_tenant_secrets<W: Write + Send, DB: TenantDb>(
             &mut tally,
         )
         .await?;
-        let mut orgs: Vec<Org> = Org::objects().fetch(&registry).await?;
-        orgs.sort_by(|a, b| a.slug.cmp(&b.slug));
+        let (orgs, _) = tenants_by_slug(&registry).await?;
         for org in orgs {
             let (Some(tenant), Ok((pool, own))) = (
                 crate::core::tenant::TenantSlug::of(&org),
@@ -179,8 +188,7 @@ pub(super) async fn reseal_tenant_secrets<W: Write + Send, DB: TenantDb>(
             .await;
             reseal_sso("shared", rows, &registry, apply, w, &mut tally).await?;
         }
-        let mut orgs: Vec<Org> = Org::objects().fetch(&registry).await?;
-        orgs.sort_by(|a, b| a.slug.cmp(&b.slug));
+        let (orgs, _) = tenants_by_slug(&registry).await?;
         for org in orgs {
             use crate::auth::sso::SsoProvider as P;
             let Ok((pool, own)) = pools.operator_pool_dyn(&org).await else {
@@ -230,8 +238,7 @@ pub(super) async fn reseal_tenant_secrets<W: Write + Send, DB: TenantDb>(
         .await?;
         // No such column: no tenant needs opening.
         if !tenant_columns.is_empty() {
-            let mut orgs: Vec<Org> = Org::objects().fetch(&registry).await?;
-            orgs.sort_by(|a, b| a.slug.cmp(&b.slug));
+            let (orgs, _) = tenants_by_slug(&registry).await?;
             for org in orgs {
                 let (pool, own) = match pools.operator_pool_dyn(&org).await {
                     Ok(p) => p,

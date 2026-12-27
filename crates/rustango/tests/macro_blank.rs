@@ -1,4 +1,4 @@
-//! `#[rustango(blank)]` field attribute (#445).
+//! `#[rustango(blank)]` field attribute.
 //!
 //! Covers:
 //! - macro threads the value through to `FieldSchema::blank`

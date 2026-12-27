@@ -119,7 +119,7 @@ async fn insert_user(
 
 fn build_app(pools: Arc<TenantPools<rustango::sql::sqlx::Postgres>>, url: String) -> axum::Router {
     // Opt into the legacy `/__login` / `/__admin` URL preset — this
-    // suite was written against the pre-v0.29 (#85) route shape and its
+    // suite was written against the pre-v0.29 route shape and its
     // `Location: /__login?...` assertions assume the legacy paths. The
     // friendly default (`/login`) is exercised by other tests; here we
     // pin the `__`-prefixed surface to keep this file self-consistent.
@@ -206,7 +206,7 @@ async fn login_form_renders_for_anon() {
 
 /// GET the login form and take both halves of the double-submit CSRF
 /// pair off the response: the `rustango_csrf` cookie and the token to
-/// post back in `_csrf`. They are the same value (#1607).
+/// post back in `_csrf`. They are the same value.
 ///
 /// Returns `None` when the build has no `csrf` feature, in which case
 /// there is no cookie to read and nothing to verify against.
@@ -229,14 +229,14 @@ async fn login_csrf(app: &axum::Router, slug: &str) -> Option<String> {
                 .map(str::to_owned)
         })
         .collect();
-    // One cookie, not two different ones (#1711).
+    // One cookie, not two different ones.
     assert!(tokens.len() <= 1, "two CSRF cookies: {tokens:?}");
     tokens.into_iter().next()
 }
 
 /// A login POST with no CSRF token is refused, and refused *before*
 /// the credentials are looked at — so a third-party page cannot sign
-/// the victim's browser into an attacker-controlled account (#1607).
+/// the victim's browser into an attacker-controlled account.
 ///
 /// `SameSite=Lax` does not cover this: login CSRF mints a **new**
 /// session rather than replaying an existing one.
@@ -311,7 +311,7 @@ async fn login_without_a_csrf_token_is_refused() {
         "cookie alone is not enough; the form must echo the token"
     );
 
-    // A full pair from a foreign Origin is refused (#1695): tenants
+    // A full pair from a foreign Origin is refused: tenants
     // share an apex, so another tenant's page can plant the cookie.
     let body = serde_urlencoded::to_string([
         ("username", "alice"),
@@ -379,7 +379,7 @@ async fn login_with_wrong_credentials_redirects_to_error() {
     let app = build_app(pools, url);
 
     // Carry a real CSRF token so this test still exercises the
-    // credential path rather than stopping at the 403 (#1607).
+    // credential path rather than stopping at the 403.
     let token = login_csrf(&app, &slug).await.unwrap_or_default();
     let body = serde_urlencoded::to_string([
         ("username", "alice"),
@@ -448,7 +448,7 @@ async fn superuser_login_grants_read_write_admin() {
     let pools = Arc::new(TenantPools::new(pool.clone()));
     let app = build_app(pools, url);
 
-    // Login — with the CSRF pair, as a browser would (#1607).
+    // Login — with the CSRF pair, as a browser would.
     let token = login_csrf(&app, &slug).await.unwrap_or_default();
     let form = serde_urlencoded::to_string([
         ("username", "alice"),
@@ -706,7 +706,7 @@ async fn admin_write_records_user_source_via_with_source_install() {
     let pools = Arc::new(TenantPools::new(pool.clone()));
     let app = build_app(pools, url);
 
-    // Login — with the CSRF pair, as a browser would (#1607).
+    // Login — with the CSRF pair, as a browser would.
     let token = login_csrf(&app, &slug).await.unwrap_or_default();
     let form = serde_urlencoded::to_string([
         ("username", "alice"),
@@ -732,7 +732,7 @@ async fn admin_write_records_user_source_via_with_source_install() {
     ])
     .unwrap();
 
-    // #1713 — a forged update riding the session cookie is refused: no
+    // A forged update riding the session cookie is refused: no
     // token, or the full pair planted from a sibling tenant's Origin.
     for extra in [
         vec![],
@@ -773,7 +773,7 @@ async fn admin_write_records_user_source_via_with_source_install() {
         .uri(format!("/tenauth_widget/{widget_pk}"))
         .header("x-org", &slug)
         .header("cookie", &cookie)
-        // Admin writes need the CSRF pair too (#1713).
+        // Admin writes need the CSRF pair too.
         .header("cookie", format!("rustango_csrf={token}"))
         .header("x-csrf-token", &token)
         .header("content-type", "application/x-www-form-urlencoded")

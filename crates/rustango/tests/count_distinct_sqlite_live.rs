@@ -1,4 +1,4 @@
-//! v0.45 — live SQLite coverage for `AggregateExpr::CountDistinct`.
+//! Live SQLite coverage for `AggregateExpr::CountDistinct`.
 //!
 //! Proves the new variant emits `COUNT(DISTINCT col)` and decodes
 //! to an i64. Same dialect writer arms for PG / MySQL 8+ / SQLite —

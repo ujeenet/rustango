@@ -63,6 +63,7 @@ pub mod redis_backend;
 pub use db_backend::DatabaseCache;
 
 pub(crate) mod keyspace;
+mod observed;
 #[cfg(feature = "tenancy")]
 mod scope;
 pub mod scoped;
@@ -70,6 +71,9 @@ pub mod semaphore;
 mod shared;
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 mod stamped;
+pub use observed::observed;
+#[allow(unused_imports)] // each is used under some feature set
+pub(crate) use observed::unobserved;
 #[cfg(feature = "tenancy")]
 pub use scope::CacheScope;
 pub use scoped::{ScopedCache, TENANT_PREFIX};
@@ -213,6 +217,18 @@ pub trait Cache: Send + Sync + 'static {
     #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
     #[doc(hidden)]
     fn as_database(&self) -> Option<&DatabaseCache> {
+        None
+    }
+
+    /// The cache inside [`observed()`], itself and no wrapper around it.
+    #[doc(hidden)]
+    fn as_observed(&self) -> Option<&BoxedCache> {
+        None
+    }
+
+    /// This cache with no [`observed()`] in it; `None` when it has none.
+    #[doc(hidden)]
+    fn without_observer(&self) -> Option<BoxedCache> {
         None
     }
 
@@ -495,7 +511,7 @@ fn settings_backend(s: &crate::config::CacheSettings) -> Result<SettingsBackend<
 }
 
 /// Build a [`BoxedCache`] from a loaded
-/// [`crate::config::CacheSettings`] section (#87 wiring, v0.29).
+/// [`crate::config::CacheSettings`] section.
 ///
 /// Backend selection from `s.backend`:
 /// - `"memory"` (default) / unset → [`InMemoryCache`]
@@ -524,7 +540,7 @@ fn settings_backend(s: &crate::config::CacheSettings) -> Result<SettingsBackend<
 #[cfg(feature = "config")]
 #[must_use]
 pub fn from_settings(s: &crate::config::CacheSettings) -> BoxedCache {
-    match settings_backend(s) {
+    let cache: BoxedCache = match settings_backend(s) {
         // Like `redis` and `db` below: a per-process stand-in would void
         // every protection that needs a shared cache.
         Err(e) => panic!("{e}; fix [cache] or use `from_settings_async`, which returns it"),
@@ -558,7 +574,8 @@ pub fn from_settings(s: &crate::config::CacheSettings) -> BoxedCache {
              every protection that depends on the cache being shared across replicas."
         ),
         Ok(SettingsBackend::Memory) => Arc::new(InMemoryCache::new()),
-    }
+    };
+    observed(cache)
 }
 
 /// A [`FileCache`] at `dir` with the `[cache]` caps.
@@ -616,9 +633,9 @@ pub async fn from_settings_async(
                     ms(s.redis_connect_timeout_ms, defaults.connect),
                     ms(s.redis_command_timeout_ms, defaults.response),
                 );
-                Ok(Arc::new(
+                Ok(observed(Arc::new(
                     redis_backend::RedisCache::with_timeouts(url, None, timeouts).await?,
-                ))
+                )))
             }
             #[cfg(not(feature = "cache-redis"))]
             {
@@ -767,7 +784,7 @@ struct CacheEntry {
     last_used: AtomicU64,
     /// `key.len() + value.len()`: this entry's share of the byte budget.
     size: usize,
-    /// Written by `set_forever` within the pinned budget: never evicted (#2009).
+    /// Written by `set_forever` within the pinned budget: never evicted.
     pinned: bool,
 }
 
@@ -863,7 +880,7 @@ impl Store {
     }
 }
 
-/// Eviction stops at 90% of a budget, so the sets after it skip the scan (#1906).
+/// Eviction stops at 90% of a budget, so the sets after it skip the scan.
 fn low_water(limit: usize) -> usize {
     limit - limit / 10
 }
@@ -1181,7 +1198,7 @@ impl Cache for InMemoryCache {
         Ok(())
     }
 
-    /// Pinned: no TTL, outside both budgets, never evicted while within the pinned caps (#2009).
+    /// Pinned: no TTL, outside both budgets, never evicted while within the pinned caps.
     async fn set_forever(&self, key: &str, value: &str) -> Result<(), CacheError> {
         check_text(value)?;
         self.insert(key, value.as_bytes(), None, true).await;
@@ -1226,7 +1243,7 @@ impl Cache for InMemoryCache {
         Ok(true)
     }
 
-    /// Under the write lock, so a racing `delete` is never undone (#2300).
+    /// Under the write lock, so a racing `delete` is never undone.
     async fn touch(&self, key: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
         Ok(self.rewrite_live(key, None, None, ttl).await)
     }
@@ -1647,7 +1664,7 @@ impl FileCache {
     const LOCK_WAIT: Duration = Duration::from_secs(5);
 
     /// Run `op` on tokio's blocking pool. Every method's file I/O goes
-    /// through here, so none of it parks an async worker (#1530).
+    /// through here, so none of it parks an async worker.
     /// Outside a tokio runtime it runs inline, as before.
     async fn blocking<T, F>(&self, op: F) -> Result<T, CacheError>
     where
@@ -1882,7 +1899,7 @@ impl FileCache {
         if !path.exists() {
             return Ok(());
         }
-        // Locked, so a `touch` mid-rewrite cannot put the entry back (#2300).
+        // Locked, so a `touch` mid-rewrite cannot put the entry back.
         // A lock failure still deletes: a logout must never fail.
         let _lock = self.lock_entry(&path).ok();
         match std::fs::remove_file(&path) {
@@ -2482,7 +2499,7 @@ mod file_cache_tests {
     /// Run `op` beside a probe task on a current-thread runtime and report
     /// whether the probe ran while `op` waited on the FIFO. The FIFO is fed
     /// only after the probe runs, so an `op` that blocks the only worker
-    /// (#1530) starves the probe until the feeder gives up.
+    ///  starves the probe until the feeder gives up.
     #[cfg(unix)]
     async fn worker_stays_free<F>(path: std::path::PathBuf, key: &str, op: F) -> bool
     where
@@ -2612,7 +2629,7 @@ mod file_cache_tests {
         assert_eq!(tmps, 0, "temp file left behind");
     }
 
-    /// #2300 — `delete` waits for a `touch` holding the stripe, so it is not undone.
+    /// `delete` waits for a `touch` holding the stripe, so it is not undone.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn delete_waits_for_the_stripe_lock() {
         let dir = tmp_dir("del-lock");
@@ -2787,7 +2804,7 @@ mod bound_tests {
         assert_eq!(cache.inner.read().await.map.len(), 1000);
     }
 
-    /// Over budget, eviction goes down to the 90% mark, not to the cap (#1906).
+    /// Over budget, eviction goes down to the 90% mark, not to the cap.
     #[tokio::test]
     async fn eviction_stops_at_the_low_water_mark() {
         let cache = InMemoryCache::new().with_max_bytes(0).with_max_entries(100);
@@ -2798,7 +2815,7 @@ mod bound_tests {
         assert_eq!(cache.get("k100").await.unwrap().as_deref(), Some("v"));
     }
 
-    /// `set_forever` entries survive a flood and use none of the budget (#2009).
+    /// `set_forever` entries survive a flood and use none of the budget.
     #[tokio::test]
     async fn set_forever_is_never_evicted() {
         let cache = InMemoryCache::new().with_max_bytes(64).with_max_entries(3);
@@ -2847,7 +2864,7 @@ mod bound_tests {
         assert_eq!(cache.inner.read().await.used_bytes, 0);
     }
 
-    /// #2302 — `clear` frees the pinned budget, so later `set_forever` still pins.
+    /// `clear` frees the pinned budget, so later `set_forever` still pins.
     #[tokio::test]
     async fn clear_resets_the_pinned_budget() {
         let cache = InMemoryCache::new().with_max_pinned_entries(2);
@@ -2881,7 +2898,7 @@ mod bound_tests {
         assert_eq!((store.evictable, store.used_bytes), (1, "flagon".len()));
     }
 
-    /// #2300 — `touch` extends a live entry and never brings back a gone one.
+    /// `touch` extends a live entry and never brings back a gone one.
     #[tokio::test]
     async fn touch_extends_only_live_entries() {
         let cache = InMemoryCache::new();

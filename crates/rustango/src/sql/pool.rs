@@ -559,6 +559,36 @@ impl Pool {
         }
     }
 
+    /// This pool's login and database at another address: one connection,
+    /// opened on first use. `None` on SQLite.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn at_address(&self, host: &str, port: u16, timeout: Duration) -> Option<Self> {
+        #[cfg(not(any(feature = "postgres", feature = "mysql")))]
+        let _ = (host, port, timeout);
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(p) => {
+                let opts = (*p.connect_options()).clone();
+                let pool = super::PgPoolOptions::new()
+                    .max_connections(1)
+                    .acquire_timeout(timeout)
+                    .connect_lazy_with(opts.host(host).port(port));
+                Some(Self::Postgres(pool))
+            }
+            #[cfg(feature = "mysql")]
+            Self::Mysql(p) => {
+                let opts = (*p.connect_options()).clone();
+                let pool = super::MySqlPoolOptions::new()
+                    .max_connections(1)
+                    .acquire_timeout(timeout)
+                    .connect_lazy_with(opts.host(host).port(port));
+                Some(Self::Mysql(pool))
+            }
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(_) => None,
+        }
+    }
+
     /// Read connection details from environment variables and connect.
     /// See [`crate::env::database_url_from_env`] for the var resolution
     /// order: a complete set of `DB_DRIVER` / `DB_HOST` / `DB_PORT` /

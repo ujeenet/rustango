@@ -1,7 +1,7 @@
 //! Result cells to [`SqlValue`]. Each column gets a [`Cell`] once per
 //! result set, so a cell costs one typed read instead of a chain of
-//! failing ones, each of which built an sqlx error (#2655). The plan
-//! follows the type the database reports or the model declares (#2486).
+//! failing ones, each of which built an sqlx error. The plan
+//! follows the type the database reports or the model declares.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -79,7 +79,7 @@ struct RowPlan {
 
 impl RowPlan {
     /// Only the leading `typed` columns count: an alias that shares a
-    /// column name (`SUM(x) AS flag`) is not that column (#2296).
+    /// column name (`SUM(x) AS flag`) is not that column.
     /// A column written under a shortened label keeps its full name.
     fn new<R: DecodeRow>(first: &R, typed: &[TypedCol], width: usize, use_types: bool) -> Self {
         use sqlx::Column as _;
@@ -448,7 +448,7 @@ impl DecodeRow for sqlx::mysql::MySqlRow {
         // sqlx's i64 and bool decode every integer width, so the name sets
         // the width; `COUNT(*)` and ranks are BIGINT UNSIGNED.
         match ty.name() {
-            // A JSON column decodes neither as String nor as bytes (#2296).
+            // A JSON column decodes neither as String nor as bytes.
             "JSON" => return Cell::Json,
             "SMALLINT" => return Cell::I16,
             "INT" | "MEDIUMINT" => return Cell::I32,
@@ -534,7 +534,7 @@ impl DecodeRow for sqlx::sqlite::SqliteRow {
         let Ok(raw) = self.try_get_raw(i) else {
             return SqlValue::Null;
         };
-        // A NULL would decode as `0` (#1766).
+        // A NULL would decode as `0`.
         if raw.is_null() {
             return SqlValue::Null;
         }

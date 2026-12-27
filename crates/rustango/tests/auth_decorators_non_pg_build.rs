@@ -1,9 +1,8 @@
-//! Issue #560 — `auth_decorators::*` (login_required / permission_required /
-//! superuser_required / user_passes_test*) previously gated each
-//! public function on `#[cfg(all(feature = "tenancy", feature = "postgres"))]`,
-//! so a SQLite-only or MySQL-only build couldn't gate any route. This
-//! test exercises the public surface on a non-PG `--features sqlite,
-//! tenancy,template_views` build to lock the compile-gap closed.
+//! `auth_decorators::*` (login_required / permission_required /
+//! superuser_required / user_passes_test*) must not be gated on
+//! `postgres`, or a SQLite-only or MySQL-only build can't gate any route.
+//! This test exercises the public surface on a non-PG `--features sqlite,
+//! tenancy,template_views` build.
 //!
 //! Runtime behavior (the actual `next.run(req)` dispatch) is covered
 //! by the framework's PG e2e suite; here we just nail down the API.

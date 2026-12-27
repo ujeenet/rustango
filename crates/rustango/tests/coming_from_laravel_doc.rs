@@ -5,9 +5,10 @@
 //!
 //! Run: `cargo test -p rustango --test coming_from_laravel_doc`
 
-use std::path::{Path, PathBuf};
+#[path = "support/coming_from.rs"]
+mod coming_from;
 
-const PAGE: &str = "coming-from-laravel.md";
+use coming_from::FrameworkMap;
 
 /// Every Rustango API name the page cites, with the keyword that defines it.
 const CITED: &[(&str, &str)] = &[
@@ -67,84 +68,25 @@ const VERBS: &[&str] = &[
     "make:form",
 ];
 
-fn docs_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs")
-}
-
-fn rust_sources(dir: &Path, out: &mut String) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            rust_sources(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push_str(&std::fs::read_to_string(&path).unwrap());
-            out.push('\n');
-        }
-    }
-}
-
-fn defines(src: &str, keyword: &str, name: &str) -> bool {
-    src.lines().any(|l| {
-        let t = l.trim_start();
-        let t = t
-            .strip_prefix("pub(crate) ")
-            .or_else(|| t.strip_prefix("pub "))
-            .unwrap_or(t);
-        let t = t.strip_prefix("async ").unwrap_or(t);
-        t.strip_prefix(keyword)
-            .and_then(|r| r.trim_start().strip_prefix(name))
-            .is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
-    })
-}
+const MAP: FrameworkMap = FrameworkMap {
+    crate_dir: env!("CARGO_MANIFEST_DIR"),
+    page: "coming-from-laravel.md",
+    locales: &["", "de", "es", "fr"],
+    cited: CITED,
+    verbs: VERBS,
+};
 
 #[test]
-fn page_is_in_every_locale_and_the_index() {
-    for dir in ["", "de", "es", "fr"] {
-        let path = docs_dir().join(dir).join(PAGE);
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("{} is missing: {e}", path.display()));
-        assert!(text.starts_with("# "), "{} has no title", path.display());
-    }
-    let index = std::fs::read_to_string(docs_dir().join("index.toml")).unwrap();
-    assert!(
-        index.contains(&format!("\"{PAGE}\"")),
-        "docs/index.toml does not list {PAGE}"
-    );
+fn page_is_published() {
+    MAP.assert_published();
 }
 
 #[test]
 fn every_locale_cites_the_same_api_names() {
-    for dir in ["", "de", "es", "fr"] {
-        let text = std::fs::read_to_string(docs_dir().join(dir).join(PAGE)).unwrap();
-        for (name, _) in CITED {
-            assert!(
-                text.contains(name),
-                "docs/{dir}/{PAGE} does not cite `{name}`"
-            );
-        }
-        for verb in VERBS {
-            assert!(
-                text.contains(verb),
-                "docs/{dir}/{PAGE} does not cite `{verb}`"
-            );
-        }
-    }
+    MAP.assert_every_locale_cites_the_names();
 }
 
 #[test]
 fn every_cited_api_name_exists_in_the_source() {
-    let mut src = String::new();
-    rust_sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut src);
-    for (name, keyword) in CITED {
-        assert!(
-            defines(&src, keyword, name),
-            "`{keyword} {name}` is not defined under crates/rustango/src"
-        );
-    }
-    for verb in VERBS {
-        assert!(
-            src.contains(&format!("\"{verb}\"")),
-            "CLI verb `{verb}` is not in crates/rustango/src"
-        );
-    }
+    MAP.assert_every_name_exists();
 }

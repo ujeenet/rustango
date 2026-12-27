@@ -25,7 +25,7 @@
 //! [`ERROR_BODY_MAX`] bytes of the body as the error string.
 //!
 //! [`webhook_callback`] refuses private and metadata addresses and never
-//! follows redirects (#1716). List private hosts or CIDRs it may reach in
+//! follows redirects. List private hosts or CIDRs it may reach in
 //! `RUSTANGO_OUTBOUND_ALLOW`.
 //!
 //! Requires the `http-client` feature.
@@ -207,7 +207,7 @@ mod tests {
         assert!(err.starts_with("slack returned 302"), "{err}");
     }
 
-    /// Calls share a pooled client, so a second post reuses the connection (#1792).
+    /// Calls share a pooled client, so a second post reuses the connection.
     #[tokio::test]
     async fn calls_reuse_one_connection() {
         use axum::extract::ConnectInfo;

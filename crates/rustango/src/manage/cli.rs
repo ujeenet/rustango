@@ -265,12 +265,14 @@ async fn start_services(
     services: Option<super::app_services::AppServices>,
 ) -> Result<(Router, Option<super::app_services::RunningServices>), Box<dyn std::error::Error>> {
     let Some(services) = services else {
+        crate::observe::announce();
         return Ok((app, None));
     };
     let mut running = services
         .start(pool)
         .await
         .map_err(|e| -> Box<dyn std::error::Error> { e })?;
+    crate::observe::announce();
     Ok((running.layer(app), Some(running)))
 }
 
@@ -359,7 +361,7 @@ pub struct Cli {
     /// Optional override for the framework's reserved URL prefixes
     /// (`/__login`, `/__admin`, `/__audit`, …). Plumbed through to
     /// [`crate::server::Builder::routes`] when [`Cli::tenancy`] is on.
-    /// `None` keeps the v0.27 defaults.
+    /// `None` keeps the defaults.
     #[cfg(feature = "tenancy")]
     routes: Option<crate::tenancy::RouteConfig>,
     /// See [`Cli::request_id`]; `None` = the default layer.
@@ -462,8 +464,8 @@ pub struct Cli {
     /// [`Cli::with_welcome`].
     welcome_page: bool,
     /// When `true`, install `tracing-subscriber` from the loaded
-    /// `Settings.logging` section before serving (roadmap #8,
-    /// v0.30.11). Default off so existing projects that call
+    /// `Settings.logging` section before serving.
+    /// Default off so existing projects that call
     /// `rustango::logging::setup()` themselves don't get a double
     /// init. The returned `WorkerGuard` (when a file sink is
     /// configured) is stashed on `Cli` for the lifetime of the
@@ -834,10 +836,8 @@ impl Cli {
     /// returns — draining a job queue, flushing a metrics exporter,
     /// closing a pool.
     ///
-    /// This is where `queue.shutdown()` belongs. Putting it
-    /// *after* `run()` — as `docs/jobs.md` used to — could never work:
-    /// nothing handled SIGTERM, so the process was killed outright and
-    /// no line after `run()` ever executed.
+    /// This is where `queue.shutdown()` belongs. Put *after* `run()` it
+    /// is not reached on a signal that nothing handles.
     ///
     /// ```ignore
     /// let queue = Arc::new(InMemoryJobQueue::with_workers(4));
@@ -1250,6 +1250,8 @@ impl Cli {
             #[cfg(not(feature = "config"))]
             None => None,
         };
+        // Outside `[mail] allow_recipients`, so a mail it refuses shows too.
+        let mailer = mailer.map(crate::email::observed);
         if let Some(m) = &mailer {
             crate::weak_store::require_shared(
                 crate::weak_store::SecurityStore::Mailer,
@@ -1505,7 +1507,7 @@ impl Cli {
     /// time. Equivalent to calling
     /// [`crate::logging::Setup::from_settings`] yourself + holding
     /// onto the returned `WorkerGuard` for the process lifetime —
-    /// just removes the boilerplate. Roadmap #8, v0.30.11.
+    /// just removes the boilerplate.
     ///
     /// ```ignore
     /// rustango::manage::Cli::new()
@@ -1533,8 +1535,8 @@ impl Cli {
         self
     }
 
-    /// Apply values from a loaded `Settings` struct (#87 wiring,
-    /// v0.29). Honors:
+    /// Apply values from a loaded `Settings` struct.
+    /// Honors:
     ///
     /// - `Settings.server.bind` → bind address. The `RUSTANGO_BIND`
     ///   env var still wins (deploy-time overrides need to beat
@@ -1645,7 +1647,7 @@ impl Cli {
         let _ = crate::sql::configure_pools(s.database.pool_tuning());
 
         // Settings.routes → RouteConfig. Build the right preset
-        // (friendly default / legacy v0.28) and apply per-field
+        // (friendly default / legacy) and apply per-field
         // overrides on top, so the TOML can mix-and-match.
         // Single-tenant builds (no `tenancy` feature) skip this
         // branch — RouteConfig is a tenancy-only construct.
@@ -1886,7 +1888,7 @@ impl Cli {
                     .map_err(|e| -> Box<dyn std::error::Error> { e })?;
             }
         }
-        // v0.30.11 — install logging here (the outermost dispatch
+        // Install logging here (the outermost dispatch
         // point) so the WorkerGuard outlives BOTH the runserver
         // future AND the management-verb dispatch path. Installing
         // inside `runserver` would let the guard drop early when
@@ -1925,12 +1927,11 @@ impl Cli {
         let run = async move {
             let verb = args.first().map_or("", String::as_str);
             match verb {
-                // v0.31.1 (#1): the hyphenated `run-server` form is what
+                // The hyphenated `run-server` form is what
                 // `--help` has advertised since the start, but only the
                 // unhyphenated `runserver` reached `runserver()` — the
-                // hyphenated form fell through to `dispatch()` →
+                // hyphenated form would otherwise fall through to `dispatch()` →
                 // `tenancy::manage::run_with_init`, which **silently
-                // skipped the `.seed()` hook**. Accept both forms.
                 v if crate::logging::is_long_running_verb(v) => {
                     // One `serve` await for both verbs: two would double the future's size.
                     let (role, rest) = (
@@ -2243,7 +2244,7 @@ impl Cli {
             return Err("Cli::tenancy() requires the `tenancy` feature".into());
         }
 
-        // v0.38 — `manage::migrate::run` accepts `&Pool` now, so the
+        // `manage::migrate::run` accepts `&Pool` now, so the
         // non-tenancy dispatch path opens through `Pool::connect()`
         // which routes by URL scheme to PG / MySQL / SQLite. This is
         // what makes `cargo run -- migrate` work against a sqlite
@@ -2443,12 +2444,8 @@ impl Cli {
     /// and a multi-backend build on a non-PG URL — and each used
     /// to assemble its own router from the same list of steps.
     ///
-    /// That duplication once broke `/health`. One copy never read
-    /// `health_endpoints`, so `/health` 404'd; the fix corrected two of
-    /// the three, and the third — the one the soak fleet's own
-    /// `--features postgres,mysql,sqlite` image takes on a `sqlite://`
-    /// URL — went on answering 404. Three copies of a list of steps is
-    /// a list of steps that will drift again, so there is one now.
+    /// One list means a step such as `health_endpoints` cannot be missed
+    /// on one path and `/health` answer 404 there.
     ///
     /// Every path extends the same `crate::sql::Pool`, so handlers extract
     /// one type on every backend.
@@ -2456,9 +2453,17 @@ impl Cli {
         &mut self,
         pool: crate::sql::Pool,
     ) -> Result<Router, Box<dyn std::error::Error>> {
-        let mut api = std::mem::take(&mut self.api);
+        // The app's routes, before every layer and page of ours.
+        let mut api = crate::observe::routes(std::mem::take(&mut self.api));
+        let admin = self.admin_prefix();
         for (path, build) in std::mem::take(&mut self.nested) {
             let router = build(pool.clone()).map_err(|e| -> Box<dyn std::error::Error> { e })?;
+            // The admin is known by its prefix: its routes would name tables.
+            let router = if path.trim_end_matches('/') == admin {
+                router
+            } else {
+                crate::observe::routes(router)
+            };
             api = api.nest(&path, router);
             api = with_trailing_slash_redirect(api, &path);
         }
@@ -2520,6 +2525,19 @@ impl Cli {
         self.mount_observability(api)
     }
 
+    /// Where an admin given to [`Cli::nest_with`] is, without a trailing slash.
+    fn admin_prefix(&self) -> String {
+        #[cfg(feature = "config")]
+        if let Some(prefix) = self
+            .settings_for_layers
+            .as_ref()
+            .and_then(crate::config::Settings::admin_prefix)
+        {
+            return prefix.to_owned();
+        }
+        "/admin".to_owned()
+    }
+
     /// The layered router `runserver` serves, for the request-path
     /// allocation tests. Skips the boot gate and the app services, so it
     /// is not a way to serve; `testkit` only.
@@ -2575,7 +2593,8 @@ impl Cli {
             builder = builder.header_resolver(h.clone());
         }
         if let Some(r) = &self.unresolved_tenant {
-            builder = builder.unresolved_tenant(self.with_api_layers(r.clone()));
+            builder = builder
+                .observed_unresolved(self.with_api_layers(crate::observe::routes(r.clone())));
         }
         if let Some(s) = &self.brand_storage {
             builder = builder.brand_storage(s.clone());
@@ -3013,6 +3032,7 @@ impl Cli {
             ),
             None => None,
         };
+        crate::observe::announce();
         let stop = stop_services(running);
         super::workers::run_until_stopped(&on_signal.flag(), probes, pool, Vec::new(), stop).await;
         run_shutdown_hook(self.on_shutdown.take()).await;
@@ -3100,7 +3120,7 @@ impl Cli {
         };
         // `take` rather than a move: `mount_observability` below needs
         // `&self`, and moving the field out would partially move `self`.
-        let api = std::mem::take(&mut self.api);
+        let api = crate::observe::routes(std::mem::take(&mut self.api));
         #[cfg(feature = "_http_layers")]
         let api = if self.welcome_page {
             try_mount_welcome(api)
@@ -3135,7 +3155,7 @@ impl Cli {
             .as_ref()
             .map_or_else(|| registry_pool.clone(), |(p, _)| DB::into_pool(p.clone()));
         let mut builder =
-            crate::server::Builder::<DB>::from_pool(registry, registry_url, apex).api(api);
+            crate::server::Builder::<DB>::from_pool(registry, registry_url, apex).observed_api(api);
         if let Some(apex) = apex_flag {
             builder = builder.with_apex(apex);
         }
@@ -3279,19 +3299,18 @@ impl Default for Cli {
 /// spinning up a TCP listener.
 /// Try to merge `welcome_router()` into the user's API router.
 /// `Router::merge` panics when both sides claim the same route
-/// (the documented v0.29.12 footgun a tenancy project hit during
-/// the v0.30.x exercise: tango's `urls::api()` already routed
-/// `GET /` for a per-tenant index handler, and merging welcome's
-/// `GET /` triggered axum's "Overlapping method route" panic).
+/// (for example a tenancy project whose `urls::api()` already routes
+/// `GET /` for a per-tenant index handler, while welcome's
+/// `GET /` triggers axum's "Overlapping method route" panic).
 ///
-/// v0.30.15 — wrap the merge in `catch_unwind` so the conflict
+/// Wrap the merge in `catch_unwind` so the conflict
 /// surfaces as a `tracing::warn!` instead of a process abort.
 /// `Router` implements `UnwindSafe` so the catch is sound; the
 /// fallback returns the original router unchanged.
 #[cfg(feature = "_http_layers")]
 fn try_mount_welcome(api: Router) -> Router {
     let api_for_probe = api.clone();
-    // v0.37 (#5) — axum's `Router::merge` panics with "Overlapping
+    // axum's `Router::merge` panics with "Overlapping
     // method route" when both sides route `GET /`. We use
     // `catch_unwind` to convert that panic into a friendly tracing
     // warn. The default Rust panic hook still prints the panic line
@@ -3335,7 +3354,7 @@ fn mount_static_dirs(
 
 /// Apply security_headers + CORS + access_log + body_limit layers
 /// derived from a loaded [`crate::config::Settings`] handle to the
-/// user's API router (#87 wiring). Called from `runserver` /
+/// user's API router. Called from `runserver` /
 /// `runserver_tenancy` when the user threaded settings via
 /// [`Cli::with_settings`] / [`Cli::with_settings_from_env`].
 ///
@@ -3725,7 +3744,7 @@ fn apply_login_settings(a: &crate::config::AuthSettings) {
 ///
 /// Resolution order:
 /// 1. Pick the base preset — `legacy()` if `legacy_preset = true`,
-///    `default()` (friendly, post-#85) otherwise.
+///    `default()` (friendly) otherwise.
 /// 2. If `existing` is supplied (the user already called
 ///    [`Cli::routes`]), use it as the base instead — explicit
 ///    code-side calls win over `with_settings`.
@@ -5129,7 +5148,7 @@ mod tests {
     }
 
     /// `Cli::with_settings` honors `Settings.server.bind` when
-    /// `RUSTANGO_BIND` env isn't set (#87 wiring).
+    /// `RUSTANGO_BIND` env isn't set.
     #[cfg(feature = "config")]
     #[test]
     fn with_settings_picks_up_server_bind() {
@@ -5252,7 +5271,7 @@ mod tests {
     }
 
     /// `Settings.routes.legacy_preset = true` makes
-    /// `Cli::with_settings` produce a RouteConfig matching the v0.28
+    /// `Cli::with_settings` produce a RouteConfig matching the legacy
     /// `__`-prefixed shape — without any code-side .routes() call.
     #[cfg(all(feature = "config", feature = "tenancy"))]
     #[test]
@@ -5319,7 +5338,7 @@ mod tests {
     /// of the user's API router. Without `.with_settings`, the
     /// handle stays None — projects not using the layered loader
     /// pay no overhead.
-    /// One bad value used to boot on Cli defaults — no allowed_hosts,
+    /// One bad value must not boot on Cli defaults, with no allowed_hosts,
     /// headers or login limits. Only a missing file falls back.
     #[cfg(feature = "config")]
     #[tokio::test]
@@ -5828,10 +5847,10 @@ mod tests {
         assert!(cli_with.welcome_page);
     }
 
-    /// v0.30.15 fix — `try_mount_welcome` returns the original
+    /// `try_mount_welcome` returns the original
     /// router unchanged (no panic) when the user's api already
-    /// routes `GET /`. Pre-fix this aborted the process at boot
-    /// for any tenancy project with a per-tenant `/` handler.
+    /// routes `GET /`, so a tenancy project with a per-tenant `/` handler
+    /// still boots.
     // `try_mount_welcome` is `#[cfg(feature = "admin")]`, so these two follow
     // it. Only visible once `postgres,manage` compiled at all.
     #[cfg(feature = "admin")]
@@ -6079,11 +6098,8 @@ mod tests {
 /// `Cli::with_health()` must reach every serving path.
 ///
 /// Tested on the assembled router rather than on the source text of one
-/// `runserver` arm. The source-slicing guard this replaces was wrong
-/// three times — it matched the fix's own explanatory comment, then it
-/// matched the *Postgres* arm, then it could not see the third serving
-/// path at all — because each version checked a proxy for the property
-/// instead of the property, which is that a request gets a 200.
+/// `runserver` arm: a source check tests a proxy, and the property is
+/// that a request gets a 200.
 #[cfg(all(
     test,
     feature = "admin",

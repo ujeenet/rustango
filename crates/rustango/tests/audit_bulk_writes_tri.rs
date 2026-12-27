@@ -1,6 +1,5 @@
 //! Bulk writes on audited models write their audit rows in the write's
-//! transaction: one per affected row, or one bulk entry for `truncate`
-//! (#1747).
+//! transaction: one per affected row, or one bulk entry for `truncate`.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
@@ -328,7 +327,7 @@ fn tag(slug: &str, label: &str) -> Tag {
 }
 
 /// `bulk_upsert` / `bulk_insert_or_ignore` audit each row they
-/// wrote, as `create` or `update` (#1795).
+/// wrote, as `create` or `update`.
 async fn conflict_bulk_inserts_audit_each_written_row(pool: &Pool) {
     if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
         return;
@@ -376,7 +375,7 @@ async fn bulk_upsert_on_unmatched_target_inserts_once(pool: &Pool) {
     assert_eq!(ops(pool, ITEM, "update").await, 0);
 }
 
-/// A PG `upsert` on a non-PK target records `create`, then `update` (#1795).
+/// A PG `upsert` on a non-PK target records `create`, then `update`.
 async fn upsert_on_unique_target_records_its_op(pool: &Pool) {
     let _ = pool;
     #[cfg(feature = "postgres")]
@@ -408,7 +407,7 @@ async fn upsert_on_unique_target_records_its_op(pool: &Pool) {
     }
 }
 
-/// An audited `bulk_update` past the bind cap is split, not rejected (#1795).
+/// An audited `bulk_update` past the bind cap is split, not rejected.
 async fn large_bulk_update_is_chunked(pool: &Pool) {
     // Three binds per row: the PK, `name` and `score`.
     let rows = (pool.dialect().max_bind_params() / 3 + 1) as i64;

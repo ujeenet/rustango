@@ -1,5 +1,4 @@
-//! `#[rustango(validators = "...")]` model-side validators
-//! (#447).
+//! `#[rustango(validators = "...")]` model-side validators.
 //!
 //! Covers:
 //! - macro threads comma-separated names onto `FieldSchema::validators`

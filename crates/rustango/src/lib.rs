@@ -1,4 +1,7 @@
-//! **rustango** — a batteries-included web framework for Rust.
+//! **Rustango** is the Rust web framework for SaaS: write one struct, get an admin
+//! panel, a REST API and the database table. Built on axum and tokio.
+//!
+//! Guides and tutorials: <https://rustango.com>.
 //!
 //! It is built on one derive macro and one connection type, and ships a typed
 //! ORM with auto-migrations, an auto-generated admin, multi-tenancy, auth
@@ -290,6 +293,8 @@ pub mod __dynmodels;
 pub mod text;
 
 pub mod metrics;
+
+pub mod observe;
 
 #[cfg(any(
     feature = "_http_layers",

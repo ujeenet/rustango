@@ -1,5 +1,5 @@
 //! `test_db` truncate helpers, `Fixture` loading and `create_tables`
-//! re-runs on every backend (#1959).
+//! re-runs on every backend.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
@@ -273,7 +273,7 @@ async fn every_arm_holds_the_suite_lock(_pool: &Pool) {
 }
 
 /// An `atomic()` inside `with_rollback` is a savepoint of it, so its
-/// insert is undone too (#1761).
+/// insert is undone too.
 async fn with_rollback_undoes_a_nested_atomic(pool: &Pool) {
     let insert =
         rustango::core::InsertQuery::new(Parent::SCHEMA, vec!["name"], vec!["nested".into()]);

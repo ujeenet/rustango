@@ -1,4 +1,4 @@
-//! v0.41 — MySQL parity for `Fixture::load_into` +
+//! MySQL parity for `Fixture::load_into` +
 //! `load_all`. Mirrors `fixtures_sqlite_live.rs`.
 //!
 //! Reads `MYSQL_TEST_URL`. Tests skip silently when unset.

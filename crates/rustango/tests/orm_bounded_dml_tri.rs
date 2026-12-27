@@ -1,6 +1,6 @@
 //! `update()` / `delete()` honour `limit`, `offset` and `order_by` on
-//! every backend (#1666). They used to drop them and touch every row.
-//! A set operation is refused outright, with or without a bound (#2452).
+//! every backend. Dropping them would touch every row.
+//! A set operation is refused outright, with or without a bound.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
@@ -217,7 +217,7 @@ async fn unbounded_paths_unchanged(pool: &Pool) {
 }
 
 async fn anti_join_delete(pool: &Pool) {
-    // The media orphan-link sweep (#1578): delete links whose item is gone.
+    // The media orphan-link sweep: delete links whose item is gone.
     use rustango::core::{subquery::outer_ref, Column as _};
     rustango::testkit::matrix::fresh_table::<Link>(pool).await;
     for (id, item_id) in [(1, 1), (2, 99), (3, 5), (4, 98)] {
@@ -574,7 +574,7 @@ async fn nested_in_wraps_once(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, "bdml_child").await;
 }
 
-/// `difference` used to be dropped, so the excluded rows went too (#2452).
+/// A dropped `difference` would delete the excluded rows too.
 async fn set_operation_dml_is_refused(pool: &Pool) {
     let pinned = || Item::objects().filter("id", 1_i64);
     let e = Item::objects()
@@ -601,7 +601,7 @@ async fn set_operation_dml_is_refused(pool: &Pool) {
     assert!(ids_tagged(pool, "x").await.is_empty());
 }
 
-/// A join used to be dropped, so the write reached every row.
+/// A dropped join would let the write reach every row.
 async fn join_dml_is_refused(pool: &Pool) {
     use rustango::core::joins::aliased;
     use rustango::core::{Join, Model as _, Op, WhereExpr};
@@ -652,7 +652,7 @@ fn newest_per_tag() -> rustango::query::QuerySet<Item> {
         .order_by(&[("tag", false), ("rank", true)])
 }
 
-/// `distinct_on` used to be dropped, so the write reached every row.
+/// A dropped `distinct_on` would let the write reach every row.
 async fn distinct_on_dml_is_refused(pool: &Pool) {
     use rustango::orm::prunable::{prune_all, prune_pretend, PruneOptions};
     use rustango::sql::ExecError;

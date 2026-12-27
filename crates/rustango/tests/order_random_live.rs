@@ -1,5 +1,5 @@
 #![cfg(feature = "postgres")]
-//! Live PG randomness sanity check for `.order_random()` (issue #77).
+//! Live PG randomness sanity check for `.order_random()`.
 //! Probabilistic: with 100 rows + LIMIT 10, the probability that two
 //! consecutive `.fetch()` calls return identical orderings is
 //! C(100,10) ⁻¹ ≈ 5.8e-14. We assert "not identical across two

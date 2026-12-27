@@ -1,4 +1,4 @@
-//! Raw-credential bearer (epic #1013) — the copy-paste key path.
+//! Raw-credential bearer — the copy-paste key path.
 //!
 //! A user-owned key's show-once `prefix.secret` token works directly as the
 //! Bearer credential: [`rustango::mcp::verify_raw_agent_credential`] verifies
@@ -172,7 +172,7 @@ async fn revoked_key_is_refused_immediately() {
 
 /// Rotation, which nothing covered.
 ///
-/// This is the case #1539 was filed for and the only one the
+/// This is the only case the
 /// verification cache could actually get wrong: deletion and
 /// deactivation are caught by the liveness check on every request, so
 /// `revoked_key_is_refused_immediately` above passes with or without
@@ -394,7 +394,7 @@ async fn credential_does_not_cross_tenants() {
     //
     // Without that row this assertion passed for the wrong reason:
     // `agent_auth_state` returned `None` and the refusal proved
-    // nothing about re-binding (#1604 review, tenancy-001).
+    // nothing about re-binding.
     let g_uid = make_user(&globex, "mallory").await;
     let g_issued = create_user_key(&globex, g_uid, "mallory's key", &[])
         .await

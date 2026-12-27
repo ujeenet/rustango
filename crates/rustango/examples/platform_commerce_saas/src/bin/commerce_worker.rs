@@ -14,9 +14,11 @@ use platform_commerce_saas::commerce::job_pool;
 use platform_commerce_saas::Db;
 use rustango::tenancy::TenantPools;
 
-#[rustango::main]
+// As in the server: `init()` sets up the logs, and traces the jobs.
+#[rustango::main(logging = false)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     rustango::env::load_dotenv();
+    let _telemetry = rustango_telemetry::init()?;
 
     let url = rustango::env::database_url_from_env()
         .map_err(|e| format!("{e}. Set it in your shell, or copy '.env.example' to '.env'."))?;

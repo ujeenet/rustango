@@ -57,7 +57,9 @@ use async_trait::async_trait;
 
 #[cfg(any(test, not(feature = "email-smtp")))]
 mod address;
+mod observed;
 mod recipients;
+pub use observed::observed;
 pub use recipients::RecipientAllowList;
 
 #[cfg(feature = "email-smtp")]
@@ -412,7 +414,7 @@ pub enum MailError {
 }
 
 impl MailError {
-    /// Only a transport failure can succeed on a later try (#1923).
+    /// Only a transport failure can succeed on a later try.
     #[must_use]
     pub fn is_retryable(&self) -> bool {
         matches!(self, Self::Transport(_))
@@ -481,6 +483,12 @@ pub trait Mailer: Send + Sync + 'static {
     /// `true` when mail stays in this process (printed or captured), so it
     /// never reaches anyone. The prod tier refuses such a mailer in `Cli`.
     fn is_process_local(&self) -> bool {
+        false
+    }
+
+    /// `true` when [`observed()`] is in it already.
+    #[doc(hidden)]
+    fn is_observed(&self) -> bool {
         false
     }
 }
@@ -929,7 +937,7 @@ async fn send_to_list(
 /// [`MailError::Config`] when `backend = "smtp"` cannot be built: no
 /// `smtp_host`, a bad `from_address` or `smtp_tls`, or no `email-smtp`
 /// feature; also for `file` without `file_email_dir` or an unknown
-/// backend. Falling back to the console put reset links in logs (#1923).
+/// backend. Falling back to the console put reset links in logs.
 /// On the prod tier an unset backend is an error too; `console` must be
 /// named. A bad `allow_recipients` entry is one as well.
 #[cfg(feature = "config")]
@@ -955,7 +963,7 @@ fn from_settings_on_tier(
         Some("null" | "none") => Arc::new(NullMailer),
         Some("file") => match s.file_email_dir.as_deref() {
             Some(dir) => Arc::new(FileMailer::new(dir)),
-            // An error, like smtp: the console would put mail in logs (#1948).
+            // An error, like smtp: the console would put mail in logs.
             None => {
                 return Err(MailError::Config(
                     "mail.backend = \"file\" but [mail].file_email_dir is unset".into(),
@@ -969,7 +977,8 @@ fn from_settings_on_tier(
             )))
         }
     };
-    limit_recipients(s, mailer)
+    // Outside the list, so a mail the list refuses shows too.
+    limit_recipients(s, mailer).map(observed)
 }
 
 /// `mailer` behind `[mail] allow_recipients`, when it is set.
@@ -1011,7 +1020,7 @@ fn smtp_from_settings(_s: &crate::config::MailSettings) -> Result<BoxedMailer, M
 #[cfg(all(feature = "email", feature = "jobs"))]
 pub mod jobs;
 
-/// Laravel-shape `Mailable` trait — an email type as a struct that owns its
+/// `Mailable` trait — an email type as a struct that owns its
 /// template and recipient logic. Pairs with
 /// [`templates::EmailRenderer`] and [`jobs`].
 /// See [`mailable::Mailable`].
@@ -1043,7 +1052,7 @@ mod tests {
     }
 
     /// Two mailers on one directory stand in for two processes: each
-    /// starts at seq 0, so neither may overwrite the other (#2335).
+    /// starts at seq 0, so neither may overwrite the other.
     #[tokio::test]
     async fn file_mailers_sharing_a_dir_never_overwrite() {
         let dir = tempfile::tempdir().unwrap();
@@ -1325,7 +1334,7 @@ mod tests {
         assert!(result.is_err());
     }
 
-    // ---- #87 wiring: from_settings ----
+    // ---- from_settings ----
 
     /// Memory backend captures sends so tests can assert on them.
     /// Other backends would either print to stdout or no-op, so
@@ -1367,7 +1376,7 @@ mod tests {
     }
 
     /// A `file` backend with no directory, or an unknown backend, is an
-    /// error rather than a console that logs the mail (#1948).
+    /// error rather than a console that logs the mail.
     #[cfg(feature = "config")]
     #[test]
     fn a_file_backend_without_a_dir_or_an_unknown_backend_is_an_error() {
@@ -1419,7 +1428,7 @@ mod tests {
     }
 
     /// A broken `smtp` section is an error, not a console that sends
-    /// reset links to the log (#1923).
+    /// reset links to the log.
     #[cfg(feature = "config")]
     #[test]
     fn a_broken_smtp_section_is_an_error() {

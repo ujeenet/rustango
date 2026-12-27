@@ -8,8 +8,8 @@ use super::*;
 ///
 /// Most emit a **type** (`make:viewset Widget` → `struct WidgetViewSet`), so
 /// PascalCase is the right rule. `make:test` emits a **file of test functions**
-/// — `tests/post_smoke.rs` — where snake_case is the Rust convention and the
-/// name `docs/manage.md` itself documents (#1214).
+/// (`tests/post_smoke.rs`), where snake_case is the Rust convention and the
+/// name `docs/manage.md` itself documents.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum NameShape {
     /// PascalCase, e.g. `PostViewSet`.
@@ -30,8 +30,8 @@ pub(super) fn parse_name_and_model_as(
 ) -> Result<(String, Option<String>, String), MigrateError> {
     let mut name: Option<String> = None;
     let mut model: Option<String> = None;
-    // Phase 2b of #145 — every `make:*` scaffolder emits `use rustango::…`
-    // in its template. A `rustango-orm` consumer (post-#144) needs the
+    // Every `make:*` scaffolder emits `use rustango::…`
+    // in its template. A `rustango-orm` consumer needs the
     // emit to read `use rustango_orm::…` instead. Default stays
     // `"rustango"` so today's invocations stay bit-identical.
     let mut crate_root: Option<String> = None;
@@ -92,12 +92,12 @@ pub(super) fn parse_name_and_model_as(
         }
         _ => {}
     }
-    // The file becomes `pub mod <snake>;`: `pub mod type;` does not parse (#1913).
+    // The file becomes `pub mod <snake>;`: `pub mod type;` does not parse.
     let module = pascal_to_snake(&name);
     if name == "Self" || crate::migrate::scaffold::is_reserved_module_name(&module) {
         return Err(MigrateError::Validation(format!(
             "`{name}` would make the module `{module}`, which is a Rust keyword or \
-             shadows a built-in crate — pick another name"
+             shadows a built-in crate. Pick another name"
         )));
     }
     Ok((name, model, crate_root.unwrap_or_else(|| "rustango".into())))
@@ -112,7 +112,7 @@ pub(super) fn is_valid_type_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
 }
 
-/// A Rust identifier — any case. Used by `make:test`, whose output is a file of
+/// A Rust identifier in any case. Used by `make:test`, whose output is a file of
 /// `#[test] fn`s rather than a type.
 pub(super) fn is_valid_identifier(name: &str) -> bool {
     crate::core::is_plain_identifier(name)
@@ -143,24 +143,51 @@ pub(super) fn write_generated<W: Write>(
     file_name: &str,
     contents: String,
 ) -> Result<(), MigrateError> {
+    write_module(w, file_name, &contents, true)
+}
+
+/// [`write_generated`] for a file that cannot compile yet: the module line
+/// is printed, not added.
+fn write_undeclared<W: Write>(
+    w: &mut W,
+    file_name: &str,
+    contents: String,
+) -> Result<(), MigrateError> {
+    write_module(w, file_name, &contents, false)
+}
+
+fn write_module<W: Write>(
+    w: &mut W,
+    file_name: &str,
+    contents: &str,
+    declare: bool,
+) -> Result<(), MigrateError> {
     let path = std::path::PathBuf::from("src").join(file_name);
     refuse_overwrite(&path)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    write_source(&path, &contents)?;
+    write_source(&path, contents)?;
     writeln!(w, "wrote {}", path.display())?;
-    // Lead with whichever entry the project actually has. A scaffolded
-    // project keeps its modules in the library so that binaries under
-    // `src/bin/` can reach them — `mod` there would hide it from them.
     let module = file_name.trim_end_matches(".rs");
-    if std::path::Path::new("src/lib.rs").exists() {
-        writeln!(w, "  add `pub mod {module};` to src/lib.rs")?;
+    let declared = if declare {
+        crate::migrate::scaffold::register_module(std::path::Path::new("."), module)?
     } else {
-        writeln!(
+        None
+    };
+    match declared {
+        Some(entry) => {
+            let vis = if entry.ends_with("lib.rs") {
+                "pub mod"
+            } else {
+                "mod"
+            };
+            writeln!(w, "  added `{vis} {module};` to {entry}")?;
+        }
+        None => writeln!(
             w,
-            "  add `mod {module};` to src/main.rs (or `pub mod ...;` to src/lib.rs)"
-        )?;
+            "  add `pub mod {module};` to src/lib.rs (or `mod {module};` to src/main.rs)"
+        )?,
     }
     Ok(())
 }
@@ -321,8 +348,8 @@ pub(super) fn make_viewset_cmd<W: Write>(
     w: &mut W,
     has_feature: impl Fn(&str) -> bool,
 ) -> Result<(), MigrateError> {
-    // Tenancy projects need a different scaffold shape — the
-    // single-pool `#[derive(ViewSet)]` is fatal for them (#80) — so
+    // Tenancy projects need a different scaffold, because the
+    // single-pool `#[derive(ViewSet)]` does not work for them. So
     // this command toggles between two templates. Resolution order:
     //
     //   1. `--no-tenant` flag → pool template (escape hatch when
@@ -350,9 +377,8 @@ pub(super) fn make_viewset_cmd<W: Write>(
     }
     let (tenant_aware, echoed_auto_detect) =
         resolve_viewset_tenant_mode(explicit_tenant, explicit_no_tenant, project_uses_tenancy());
-    // Echo when auto-detection picked tenant mode — silent
-    // auto-config surprises users; one informational line points
-    // them at the override flag without being noisy.
+    // Say so when auto-detection picked tenant mode, and name
+    // the flag that overrides it.
     if echoed_auto_detect {
         writeln!(
             w,
@@ -375,9 +401,11 @@ pub(super) fn make_viewset_cmd<W: Write>(
         std::path::Path::new("src"),
     );
     let app_crate = project_crate_name();
-    let (route, registered) = viewset_route(&model, &app_crate, registered_models());
+    let schema = registered_model(&model, &app_crate, registered_models());
+    let route = viewset_route(&model, schema.map(|s| s.table));
+    let (fields, left_out) = schema.map_or_else(|| (vec!["id"], Vec::new()), viewset_fields);
     let body = if tenant_aware {
-        viewset_template_tenant(&name, &model, &snake, &route, &crate_root)
+        viewset_template_tenant(&name, &model, &snake, &route, &crate_root, &fields)
     } else {
         viewset_template_pool(
             &name,
@@ -387,69 +415,121 @@ pub(super) fn make_viewset_cmd<W: Write>(
             &crate_root,
             &app_crate,
             has_feature("tenancy"),
+            &fields,
         )
     };
-    write_generated(w, &format!("{snake}.rs"), body)?;
-    writeln!(
-        w,
-        "  answers at /api{route} after you mount it as the end of the file shows"
-    )?;
-    if !registered {
+    // Declared before its model exists, the file would stop the project compiling.
+    if schema.is_none() {
+        write_undeclared(w, &format!("{snake}.rs"), body)?;
         writeln!(
             w,
-            "  `{}` is not compiled in yet, so the route is guessed from its name; use its `table` if it sets one",
+            "  answers at /api{route} after you mount it as the end of the file shows\n  \
+             `{}` is not compiled in yet: the route is guessed from its name (use its `table` if it sets one) and `fields` holds only `id`",
             model.name
         )?;
+        return Ok(());
+    }
+    write_generated(w, &format!("{snake}.rs"), body)?;
+    let root = std::path::Path::new(".");
+    let mounted = if tenant_aware {
+        crate::migrate::scaffold::merge_into_urls(root, &format!("crate::{snake}::router()"))?
+            .then_some("src/urls.rs")
+    } else {
+        let call = pool_mount(&app_crate, &snake, &name, &route);
+        crate::migrate::scaffold::add_cli_nest(root, "/api", &call)?.then_some("src/main.rs")
+    };
+    match mounted {
+        Some(file) if tenant_aware => writeln!(
+            w,
+            "  mounted in {file}: /api{route} answers a signed-in tenant user who has the permission"
+        )?,
+        Some(file) => writeln!(
+            w,
+            "  mounted in {file}: anyone can read /api{route}; writes are off, the new file says how to allow them"
+        )?,
+        None => writeln!(
+            w,
+            "  answers at /api{route} after you mount it as the end of the file shows"
+        )?,
+    }
+    if !left_out.is_empty() {
+        writeln!(w, "  left out, as secrets: {}", left_out.join(", "))?;
     }
     Ok(())
 }
 
-/// `(module_path, name, table)` of every model compiled into this binary.
-pub(super) fn registered_models() -> Vec<(&'static str, &'static str, &'static str)> {
+/// The model's fields a new ViewSet lists, and the credentials it leaves out.
+pub(super) fn viewset_fields(
+    schema: &'static crate::core::ModelSchema,
+) -> (Vec<&'static str>, Vec<&'static str>) {
+    let (secret, shown): (Vec<_>, Vec<_>) =
+        schema.fields.iter().partition(|f| f.stores_credential());
+    let names = |fields: Vec<&crate::core::FieldSchema>| fields.iter().map(|f| f.name).collect();
+    (names(shown), names(secret))
+}
+
+/// The router expression of a pool ViewSet, given the server's `pool`.
+fn pool_router(app_crate: &str, snake: &str, name: &str, route: &str) -> String {
+    format!(r#"{app_crate}::{snake}::{name}::router("{route}", pool)"#)
+}
+
+/// The `Cli` call that serves a pool ViewSet, laid out as rustfmt does:
+/// arguments over 60 characters go on their own line.
+pub(super) fn pool_mount(app_crate: &str, snake: &str, name: &str, route: &str) -> String {
+    let router = pool_router(app_crate, snake, name, route);
+    if r#""/api", |pool| "#.len() + router.len() <= 60 {
+        format!(r#".nest_with("/api", |pool| {router})"#)
+    } else {
+        format!(".nest_with(\"/api\", |pool| {{\n    {router}\n}})")
+    }
+}
+
+/// `(module_path, name, schema)` of every model compiled into this binary.
+pub(super) fn registered_models() -> Vec<(
+    &'static str,
+    &'static str,
+    &'static crate::core::ModelSchema,
+)> {
     inventory::iter::<crate::core::ModelEntry>
         .into_iter()
-        .map(|e| (e.module_path, e.schema.name, e.schema.table))
+        .map(|e| (e.module_path, e.schema.name, e.schema))
         .collect()
 }
 
 /// The path a ViewSet over `model` serves under `/api`: its registered table,
-/// else a guess from its name (`false` flags the guess).
-pub(super) fn viewset_route<'a>(
-    model: &ModelRef,
-    app_crate: &str,
-    entries: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
-) -> (String, bool) {
-    match registered_table(model, app_crate, entries) {
-        Some(table) => (format!("/{table}"), true),
-        None => (format!("/{}", pascal_to_snake(&model.name)), false),
+/// as the admin does, else a guess from its name.
+fn viewset_route(model: &ModelRef, table: Option<&str>) -> String {
+    match table {
+        Some(table) => format!("/{table}"),
+        None => format!("/{}", pascal_to_snake(&model.name)),
     }
 }
 
-/// The table of the project's model `model`, from the registered inventory
-/// of `(module_path, name, table)`. The ViewSet route follows it, as the
-/// admin does. Framework models of the same name are not the project's.
-pub(super) fn registered_table<'a>(
+/// What the registered inventory of `(module_path, name, T)` holds for the
+/// project's model `model`. Framework models of the same name are not the
+/// project's.
+pub(super) fn registered_model<'a, T: Copy>(
     model: &ModelRef,
     app_crate: &str,
-    entries: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
-) -> Option<&'a str> {
+    entries: impl IntoIterator<Item = (&'a str, &'a str, T)>,
+) -> Option<T> {
     let rel = model.path.strip_prefix("crate::").unwrap_or(&model.path);
     let module = rel.rsplit_once("::").map_or("", |(m, _)| m);
-    let own: Vec<(&str, &str)> = entries
+    let own: Vec<(&str, T)> = entries
         .into_iter()
         .filter(|(_, name, _)| *name == model.name)
-        .filter_map(|(path, _, table)| {
+        .filter_map(|(path, _, found)| {
             let rest = path.strip_prefix(app_crate)?;
             let module = if rest.is_empty() {
                 ""
             } else {
                 rest.strip_prefix("::")?
             };
-            Some((module, table))
+            Some((module, found))
         })
         .collect();
     match own.iter().find(|(m, _)| *m == module) {
-        Some((_, table)) => Some(table),
+        Some((_, found)) => Some(*found),
         // `--model Post` resolved by guess: one project model of that name.
         None if own.len() == 1 => Some(own[0].1),
         None => None,
@@ -457,7 +537,7 @@ pub(super) fn registered_table<'a>(
 }
 
 /// Template emitted by `make:viewset <Name>` (default). Uses the
-/// `#[derive(ViewSet)]` shape with a mount-time `PgPool` —
+/// `#[derive(ViewSet)]` shape with a mount-time `PgPool`,
 /// appropriate for single-tenant projects (api / fullstack
 /// templates).
 pub(super) fn viewset_template_pool(
@@ -468,11 +548,14 @@ pub(super) fn viewset_template_pool(
     crate_root: &str,
     app_crate: &str,
     codenames: bool,
+    fields: &[&str],
 ) -> String {
     let ModelRef {
         path: model_path,
         name: model,
     } = model;
+    let fields = fields.join(", ");
+    let router = pool_router(app_crate, snake, name, route);
     // Codenames are checked only with `tenancy`; without it they refuse to mount.
     let guard = if codenames {
         "// Writes need a guard: add `permissions(create = \"...\", ...)` behind\n    \
@@ -492,7 +575,7 @@ use {model_path};
 #[viewset(
     model        = {model},
     // Required: the only fields the API renders and a body may write.
-    fields       = "id, ",
+    fields       = "{fields}",
     filter_fields = "",
     search_fields = "",
     page_size    = 20,
@@ -504,18 +587,18 @@ pub struct {name};
 // Mount in src/main.rs: `urls::api()` has no pool, `nest_with` passes
 // the server's. Nest a prefix once; merge more viewsets in one closure.
 //
-//   .nest_with("/api", |pool| {app_crate}::{snake}::{name}::router("{route}", pool))
+//   .nest_with("/api", |pool| {router})
 "#
     )
 }
 
 /// Template emitted by `make:viewset <Name> --tenant`. Uses the
 /// runtime-built `ViewSet::for_model(...).tenant_router(...)` shape
-/// (#80) so each request resolves the per-tenant connection via the
+///  so each request resolves the per-tenant connection via the
 /// `Tenant` extractor instead of capturing a single pool at mount
 /// time. Required for tenancy projects.
 ///
-/// Since v0.30, `tenant_router` carries the full static-router builder
+/// `tenant_router` carries the full static-router builder
 /// chain (filter / search / ordering / pagination / permissions) so
 /// the scaffold demonstrates each knob, with `// uncomment to enable`
 /// markers next to each one.
@@ -525,11 +608,17 @@ pub(super) fn viewset_template_tenant(
     snake: &str,
     route: &str,
     crate_root: &str,
+    fields: &[&str],
 ) -> String {
     let ModelRef {
         path: model_path,
         name: model,
     } = model;
+    let fields = fields
+        .iter()
+        .map(|f| format!("\"{f}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
     format!(
         r#"//! Auto-scaffolded by `manage make:viewset {name} --tenant`.
 //!
@@ -537,8 +626,8 @@ pub(super) fn viewset_template_tenant(
 //! `{crate_root}::tenancy::extractors::Tenant`, so the same `router()` serves
 //! every tenant under their own subdomain / schema / database.
 //!
-//! Since v0.30 (#80), `tenant_router` carries the full static-router
-//! builder chain — filter_fields / search_fields / ordering /
+//! `tenant_router` carries the full static-router
+//! builder chain: filter_fields / search_fields / ordering /
 //! page_size / permissions_for_model all work in tenant mode too.
 
 use std::sync::Arc;
@@ -552,7 +641,7 @@ use {model_path};
 
 pub fn router() -> Router<()> {{
     // The only fields the API renders and a body may write.
-    ViewSet::for_model({model}::SCHEMA, &["id"])
+    ViewSet::for_model({model}::SCHEMA, &[{fields}])
         // .filter_fields(&["status", "owner_id"])    // ?status=draft&owner_id=42
         // .search_fields(&["name", "description"])   // ?search=foo (ILIKE)
         // .ordering(&[("created_at", true)])         // default ORDER BY
@@ -575,7 +664,7 @@ pub fn router() -> Router<()> {{
 }
 
 /// Detect whether the project the scaffolder is running inside enables
-/// the `tenancy` feature on its `rustango` dep — used to default
+/// the `tenancy` feature on its `rustango` dep, used to default
 /// `make:viewset` to `--tenant` when no explicit flag is given.
 /// Reads `./Cargo.toml` from the current working directory; returns
 /// `false` (single-tenant default) on any read/parse failure so the
@@ -586,10 +675,10 @@ pub fn router() -> Router<()> {{
 /// (`rustango = {{ version = "...", features = [..., "tenancy"] }}`).
 /// Cargo.toml syntax is well-defined; this is a substring check
 /// rather than a full TOML parse to keep the binary light, but it's
-/// strict enough — a `# tenancy` comment elsewhere wouldn't trigger.
+/// strict enough: a `# tenancy` comment elsewhere wouldn't trigger.
 /// Decide whether `make:viewset` should emit the tenant template
 /// and whether to echo a one-line auto-detect notice. Pure
-/// function — no I/O, no `cargo` introspection — so tests can
+/// function (no I/O, no `cargo` introspection), so tests can
 /// exercise every branch without chdir tricks. The actual Cargo.toml
 /// inspection happens once in [`project_uses_tenancy`] and gets
 /// passed in here.
@@ -635,7 +724,7 @@ pub(super) fn project_uses_tenancy() -> bool {
 /// A file under `src/bin/` is its own crate: `crate::jobs::X` written
 /// there names the *binary*, not the project, so a worker reaching into
 /// the app must spell it `my_app::jobs::X`. Falls back to `your_app`
-/// when there is no readable Cargo.toml — an obvious placeholder beats
+/// when there is no readable Cargo.toml: an obvious placeholder is better than
 /// a plausible-looking wrong path.
 pub(super) fn project_crate_name() -> String {
     std::fs::read_to_string("Cargo.toml")
@@ -673,18 +762,18 @@ pub(super) fn package_name_from_cargo_toml(src: &str) -> Option<String> {
     None
 }
 
-/// `manage make:api_routes <app> [--tenant]` — emit
+/// `manage make:api_routes <app> [--tenant]`: emit
 /// `src/<app>/api_routes.rs`, the per-app composer that merges
-/// every viewset's router into a single `Router<()>` (#82).
+/// every viewset's router into a single `Router<()>`.
 ///
 /// Mirrors the working pattern in tango/src/regions/api_routes.rs:
 /// each per-model file under `viewsets/` exposes a router fn, and
 /// `api_routes::api()` composes them with `.merge(...)`. The
-/// scaffold is intentionally minimal — placeholder comments mark
+/// scaffold is minimal: placeholder comments mark
 /// where to add `.merge(...)` lines as new viewsets are written.
 ///
 /// Refuses to overwrite an existing file. Errors clearly when the
-/// `src/<app>/` directory is missing — tells the user to run
+/// `src/<app>/` directory is missing and tells the user to run
 /// `manage startapp <app>` first.
 pub(super) fn make_api_routes_cmd<W: Write>(
     args: &[String],
@@ -698,8 +787,7 @@ pub(super) fn make_api_routes_cmd<W: Write>(
         if a == "--tenant" || a == "--tenant-aware" {
             tenant_aware = true;
         } else if a == "--crate" {
-            // Phase 2b of #145 — same shape as `parse_name_and_model`
-            // gained earlier in this PR; default stays `"rustango"`.
+            // Same shape as `parse_name_and_model`; default stays `"rustango"`.
             let v = iter
                 .next()
                 .cloned()
@@ -715,7 +803,7 @@ pub(super) fn make_api_routes_cmd<W: Write>(
             writeln!(w, "make:api_routes <app> [--tenant] [--crate <name>]")?;
             writeln!(
                 w,
-                "  Scaffold src/<app>/api_routes.rs — the per-app router composer."
+                "  Scaffold src/<app>/api_routes.rs, the per-app router composer."
             )?;
             writeln!(
                 w,
@@ -773,7 +861,11 @@ pub(super) fn make_api_routes_cmd<W: Write>(
     let body = if tenant_aware {
         api_routes_template_tenant(app)
     } else {
-        let mounts = app_viewset_mounts(app, &app_crate, &registered_models());
+        let models: Vec<_> = registered_models()
+            .into_iter()
+            .map(|(module, name, schema)| (module, name, schema.table))
+            .collect();
+        let mounts = app_viewset_mounts(app, &app_crate, &models);
         api_routes_template_pool(app, &crate_root, &mounts)
     };
     write_source(&path, &body)?;
@@ -802,7 +894,7 @@ pub(super) fn is_valid_app_name(s: &str) -> bool {
     chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// `--tenant` template — uses each viewset's `tenant_router(...)`,
+/// `--tenant` template: uses each viewset's `tenant_router(...)`,
 /// no `PgPool` threaded through `api()` since the per-tenant
 /// connection is resolved per-request via the `Tenant` extractor.
 pub(super) fn api_routes_template_tenant(app: &str) -> String {
@@ -842,13 +934,14 @@ pub(super) fn app_viewset_mounts(
                 path: format!("crate::{app}::models::{name}"),
                 name: (*name).to_owned(),
             };
-            let (route, _) = viewset_route(&model, app_crate, entries.iter().copied());
+            let table = registered_model(&model, app_crate, entries.iter().copied());
+            let route = viewset_route(&model, table);
             ((*name).to_owned(), route)
         })
         .collect()
 }
 
-/// Default template (no `--tenant`) — single-pool projects. The
+/// Default template (no `--tenant`), for single-pool projects. The
 /// `pool` argument is threaded into per-model `router(prefix, pool)`
 /// calls; the macro-derived ViewSet captures it at mount time.
 /// `mounts` gives one commented line per model, at its table's route.
@@ -881,7 +974,7 @@ pub(super) fn api_routes_template_pool(
 //! The pool is `sql::Pool`, not a driver-typed one: it dispatches on
 //! the database the app connects to, so this file compiles and runs on all
 //! three backends. A `PgPool` here would pin the whole app to
-//! Postgres — `ViewSet::router_pool` takes exactly this type.
+//! Postgres. `ViewSet::router_pool` takes exactly this type.
 //!
 //! Adding a resource:
 //!   1. Run `manage make:viewset <Model>ViewSet --model <Model>`.
@@ -910,11 +1003,13 @@ pub(super) fn make_serializer_cmd<W: Write>(
         model.as_deref().unwrap_or("Post"),
         std::path::Path::new("src"),
     );
-    write_generated(
-        w,
-        &format!("{snake}.rs"),
-        serializer_template(&name, &model, &crate_root),
-    )
+    let body = serializer_template(&name, &model, &crate_root);
+    let file = format!("{snake}.rs");
+    if registered_model(&model, &project_crate_name(), registered_models()).is_some() {
+        write_generated(w, &file, body)
+    } else {
+        write_undeclared(w, &file, body)
+    }
 }
 
 pub(super) fn serializer_template(name: &str, model: &ModelRef, crate_root: &str) -> String {
@@ -935,7 +1030,7 @@ use {model_path};
 pub struct {name} {{
     // A serializer field must match its model field's type **exactly**.
     // The scaffolders emit `pub id: Auto<i64>` for a primary key, so
-    // `pub id: i64` here does not compile — it fails inside the derive
+    // `pub id: i64` here does not compile: it fails inside the derive
     // with `expected &i64, found &Auto<i64>`, which does not obviously
     // point back to this line.
     //
@@ -972,18 +1067,10 @@ pub struct {name} {{
     write_generated(w, &format!("{snake}.rs"), body)
 }
 
-/// Scaffold a real [`crate::jobs::Job`] (#1455).
+/// Scaffold a real [`crate::jobs::Job`].
 ///
-/// This verb used to emit a struct holding a `PgPool` with an inherent
-/// `run(self: Arc<Self>)` and a comment wiring it to
-/// `scheduler::every(..)` — a *scheduler task*, which is a real thing
-/// the framework has, but not the one the verb is named after. Nothing
-/// it produced could be `dispatch`ed, `register`ed, retried, backed off
-/// or dead-lettered, and the hardcoded `PgPool` meant it did not compile
-/// in a `--features sqlite` project at all.
-///
-/// The scheduler shape now lives under `make:scheduled`, which is what
-/// it always was.
+/// A job can be `dispatch`ed, `register`ed, retried, backed off and
+/// dead-lettered. For a fixed-interval task use `make:scheduled`.
 pub(super) fn make_job_cmd<W: Write>(args: &[String], w: &mut W) -> Result<(), MigrateError> {
     let (name, _, crate_root) = parse_name_and_model(args)?;
     let snake = pascal_to_snake(&name);
@@ -997,8 +1084,8 @@ pub(super) fn make_job_cmd<W: Write>(args: &[String], w: &mut W) -> Result<(), M
 use {crate_root}::jobs::{{Job, JobError}};
 use serde::{{Deserialize, Serialize}};
 
-/// The payload. `run` receives **only this** — no pool, no tenant, no
-/// request context: workers are spawned tasks and inherit no
+/// The payload. `run` receives **only this**: no pool, no tenant and no
+/// request context. Workers are spawned tasks and inherit no
 /// task-local state. Carry everything the job needs in these fields.
 #[derive(Serialize, Deserialize)]
 pub struct {name} {{
@@ -1010,7 +1097,7 @@ impl Job for {name} {{
     /// queued row against. Two job types must not share one.
     const NAME: &'static str = "{snake}";
 
-    /// A ceiling on **total attempts**, not on retries — 5 is one run
+    /// A ceiling on **total attempts**, not on retries: 5 is one run
     /// plus four retries. Backoff between them is 1s, 2s, 4s, 8s.
     const MAX_ATTEMPTS: u32 = 5;
 
@@ -1022,7 +1109,7 @@ impl Job for {name} {{
     }}
 }}
 
-// Wire up wherever you build the queue — the web process, a worker
+// Wire this up where you build the queue: the web process, a worker
 // binary from `make:worker`, or both:
 //
 //   queue.register::<{name}>().await;   // BEFORE start(); every
@@ -1040,12 +1127,10 @@ impl Job for {name} {{
     write_generated(w, &format!("{snake}.rs"), body)
 }
 
-/// Scaffold a fixed-interval scheduler task (#1455).
+/// Scaffold a fixed-interval scheduler task.
 ///
-/// This is the shape `make:job` used to emit, under the name it should
-/// always have had — and routed through `sql::Pool` rather than the
-/// hardcoded `PgPool`, which made the old template uncompilable in a
-/// non-Postgres project.
+/// It goes through `sql::Pool`, so it compiles in a project without
+/// Postgres.
 pub(super) fn make_scheduled_cmd<W: Write>(args: &[String], w: &mut W) -> Result<(), MigrateError> {
     let (name, _, crate_root) = parse_name_and_model(args)?;
     let snake = pascal_to_snake(&name);
@@ -1068,8 +1153,8 @@ pub struct {name} {{
 impl {name} {{
     pub async fn run(self: Arc<Self>) {{
         // The scheduler isolates panics per task, but a task that
-        // returns early on error simply skips that tick — log, do not
-        // swallow silently.
+        // returns early on error skips that tick. Log the error;
+        // do not drop it.
         let _ = &self.pool;
     }}
 }}
@@ -1094,22 +1179,73 @@ impl {name} {{
 
 /// Scaffold a standalone worker binary.
 ///
-/// The shape is three lines long and easy to get wrong in a way that
-/// only shows up in production: a worker that awaits
-/// `tokio::signal::ctrl_c()` handles SIGINT but **not** SIGTERM, which
-/// is what `docker stop`, Kubernetes and systemd actually send — so the
-/// drain never runs, the container is `SIGKILL`ed after its grace period,
-/// and in-flight jobs are lost with nothing logged. `shutdown_signal()`
-/// takes both (#1409). Encoding that once is the whole point of this
-/// verb.
+/// A worker that awaits `tokio::signal::ctrl_c()` handles SIGINT but **not**
+/// SIGTERM, which `docker stop`, Kubernetes and systemd send. Then nothing
+/// drains, the container is killed after its grace period and running jobs are
+/// lost with nothing logged. The generated code uses `shutdown_signal()`,
+/// which takes both.
 pub(super) fn make_worker_cmd<W: Write>(args: &[String], w: &mut W) -> Result<(), MigrateError> {
     let (name, _, crate_root) = parse_name_and_model(args)?;
     let snake = pascal_to_snake(&name);
     // `src/bin/*.rs` is its own crate, so job types must be named
-    // through the project's library — `crate::` here would resolve to
+    // through the project's library. `crate::` here would resolve to
     // the worker binary itself and never compile.
-    let body = worker_template(&name, &snake, &crate_root, &project_crate_name());
+    let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+    let telemetry =
+        has_telemetry(&read("Cargo.toml")).then(|| telemetry_init(&read("src/main.rs")));
+    let body = worker_template(
+        &name,
+        &snake,
+        &crate_root,
+        &project_crate_name(),
+        telemetry.as_deref(),
+    );
     write_generated_bin(w, &snake, body)
+}
+
+/// Whether each build of the project has the add-on `rustango-telemetry`: a
+/// dev-dependency or an optional one is not there for a worker.
+pub(super) fn has_telemetry(manifest: &str) -> bool {
+    const NAME: &str = "rustango-telemetry";
+    let mut section = String::new();
+    let (mut found, mut optional) = (false, false);
+    for line in manifest.lines() {
+        let line = line.split('#').next().unwrap_or_default().replace(' ', "");
+        let line = line.trim();
+        if line.starts_with('[') {
+            section = line.replace('"', "");
+            found |= section == format!("[dependencies.{NAME}]");
+            continue;
+        }
+        let own = if section == "[dependencies]" {
+            line.replace('"', "")
+                .strip_prefix(NAME)
+                .filter(|rest| rest.starts_with(['=', '.']))
+                .map(str::to_owned)
+        } else {
+            (section == format!("[dependencies.{NAME}]")).then(|| line.to_owned())
+        };
+        if let Some(own) = own {
+            found = true;
+            optional |= own.contains("optional=true");
+        }
+    }
+    found && !optional
+}
+
+/// The call that starts the telemetry in a worker, with the name of the database
+/// program that `main.rs` gives: an address does not tell MariaDB from MySQL.
+pub(super) fn telemetry_init(main_rs: &str) -> String {
+    let code = main_rs
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"));
+    let named = code.filter_map(|l| l.split_once(".database_system(\"")?.1.split_once('"'));
+    match named.map(|(name, _)| name).next() {
+        Some(name) => format!(
+            "rustango_telemetry::Setup::new()\n        .database_system(\"{name}\")\n        .init()?"
+        ),
+        None => "rustango_telemetry::init()?".to_owned(),
+    }
 }
 
 pub(super) fn worker_template(
@@ -1117,7 +1253,19 @@ pub(super) fn worker_template(
     snake: &str,
     crate_root: &str,
     app_crate: &str,
+    telemetry: Option<&str>,
 ) -> String {
+    let (logging, init) = match telemetry {
+        Some(init) => (
+            "(logging = false)",
+            format!(
+                "    // Logs, traces and metrics. Keep the name: the value sends what is\n    \
+                 // left when `main` ends.\n    \
+                 let _telemetry = {init};\n"
+            ),
+        ),
+        None => ("", String::new()),
+    };
     format!(
         r#"//! Auto-scaffolded by `manage make:worker {name}`.
 //!
@@ -1134,11 +1282,11 @@ use {crate_root}::sql::Pool;
 // Uncomment with the `queue.register` line below:
 // use {crate_root}::jobs::JobRegistry as _;
 
-#[{crate_root}::main]
+#[{crate_root}::main{logging}]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {{
     // A worker never runs main.rs, so it loads `.env` itself.
     {crate_root}::env::load_dotenv();
-    // The DB_* variables, or DATABASE_URL; the error names both.
+{init}    // The DB_* variables, or DATABASE_URL; the error names both.
     let url = {crate_root}::env::database_url_from_env().map_err(|e| {{
         format!("{{e}}. Set it in your shell, or copy '.env.example' to '.env'.")
     }})?;
@@ -1159,7 +1307,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {{
 
     // Register EVERY job type this queue might see, not just the ones
     // this process dispatches. A worker that picks up a row whose name
-    // is unregistered here logs and returns *without unlocking it* — the
+    // is unregistered here logs and returns *without unlocking it*. The
     // row is then stranded until the reclaim sweep, and
     // it does not show up in `pending_count()`.
     //
@@ -1184,7 +1332,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {{
     )
 }
 
-/// Like [`write_generated`], but for `src/bin/` — where cargo
+/// Like [`write_generated`], but for `src/bin/`, where cargo
 /// auto-discovers the target, so the "add `mod ...`" advice
 /// `write_generated` prints would be wrong.
 pub(super) fn write_generated_bin<W: Write>(
@@ -1241,7 +1389,7 @@ impl {name} {{
             .to(&self.user_email)
             .from("noreply@example.com")
             .subject(&self.subject)
-            .body("Hello — this notification was generated by {name}.")
+            .body("Hello. This notification was generated by {name}.")
     }}
 }}
 "#
@@ -1253,7 +1401,7 @@ pub(super) fn make_middleware_cmd<W: Write>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), MigrateError> {
-    // Middleware template has no `rustango::` references today — the
+    // The middleware template has no `rustango::` references, but the
     // `--crate` flag is still parsed/validated so the args shape stays
     // uniform across the `make:*` family.
     let (name, _, _crate_root) = parse_name_and_model(args)?;
@@ -1280,8 +1428,8 @@ pub async fn {snake}(req: Request<Body>, next: Next) -> Response<Body> {{
 }
 
 pub(super) fn make_test_cmd<W: Write>(args: &[String], w: &mut W) -> Result<(), MigrateError> {
-    // Identifier, not type name (#1214). `docs/manage.md` documents
-    // `make:test post_smoke`, and that invocation used to be rejected — a test
+    // Identifier, not type name. `docs/manage.md` documents
+    // `make:test post_smoke`, and that invocation must be accepted: a test
     // file holds `#[test] fn`s, and `fn PostSmoke()` would warn under
     // `non_snake_case`. `PostSmoke` still works and still lands on
     // `tests/post_smoke.rs`, so the documented form and the old form agree.
@@ -1297,10 +1445,10 @@ use axum::Router;
 use axum::routing::get;
 
 fn app() -> Router {{
-    // This test touches no database. As soon as it does — the moment
-    // `app()` opens a pool from the environment — uncomment this. A test
+    // This test touches no database. Once `app()` opens a pool from
+    // the environment, uncomment this. A test
     // in `tests/` is its own crate and never runs `main`, so nothing has
-    // loaded `.env` for it and the variables read as unset (#1299).
+    // loaded `.env` for it and the variables read as unset.
     // {crate_root}::env::load_dotenv();
 
     Router::new().route("/hello", get(|| async {{ "hi" }}))

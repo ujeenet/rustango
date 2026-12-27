@@ -87,7 +87,7 @@ pub(crate) fn templates() -> &'static tera::Tera {
 /// are bugs the tests catch.
 pub(crate) fn render_template(template: &str, ctx: serde_json::Value) -> String {
     let mut tera_ctx = tera::Context::from_serialize(&ctx).expect("admin context is an object");
-    // Inline tags carry it so a strict `[security] csp` runs them (#1703).
+    // Inline tags carry it so a strict `[security] csp` runs them.
     tera_ctx.insert(
         "csp_nonce",
         &crate::middleware::csp_nonce::current().unwrap_or_default(),

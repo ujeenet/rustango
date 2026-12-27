@@ -121,6 +121,8 @@ use serde::{de::DeserializeOwned, Serialize};
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::task::JoinSet;
 
+use crate::observe::{self, End, TenantLabel, TraceLink, Watch, Work};
+
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum JobError {
@@ -578,6 +580,8 @@ pub struct JobCtx {
     stop: StopSignal,
     lease: LeaseSignal,
     origin: Origin,
+    /// Where it was queued, for the observer.
+    sender: Option<TraceLink>,
 }
 
 /// The queue a run came from, where [`JobCtx::enqueue`] sends a follow-up.
@@ -598,7 +602,37 @@ impl JobCtx {
             stop,
             lease: LeaseSignal::default(),
             origin,
+            sender: None,
         }
+    }
+
+    /// This run, with the link its queue stored.
+    pub(crate) fn with_sender(mut self, sender: Option<&TraceLink>) -> Self {
+        self.sender = sender.cloned();
+        self
+    }
+
+    /// Tell the observer that this run of the job `name` begins.
+    fn watch(&self, name: &'static str) -> Option<Watch> {
+        // The label is built only for somebody who reads it.
+        if !observe::is_on() {
+            return None;
+        }
+        let tenant = self.tenant_label();
+        let work = Work::job(name, self.attempt, self.sender.as_ref(), tenant.as_ref());
+        observe::begin(&work)
+    }
+
+    fn tenant_label(&self) -> Option<TenantLabel> {
+        #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
+        if let Origin::Tenant(run) = &self.origin {
+            let slug = run.tenant().slug();
+            return Some(TenantLabel {
+                slug: slug.slug.clone(),
+                id: Some(slug.org_id),
+            });
+        }
+        None
     }
 
     /// The tenant whose worker runs this job, with its pool; `None` on a
@@ -1338,6 +1372,23 @@ impl NameSet {
     }
 }
 
+/// How a run ended, for the observer: never the error's text.
+fn ended(out: &Result<(), JobError>, lease: Option<&LeaseSignal>) -> End {
+    if lease.is_some_and(LeaseSignal::is_lost) {
+        // Another worker has the job now, and this result is dropped.
+        return End::Failed("lease_lost");
+    }
+    End::Failed(match out {
+        Ok(()) => return End::done(),
+        Err(JobError::Retryable(_)) => "retryable",
+        Err(JobError::Fatal(_)) => "fatal",
+        Err(JobError::Queue(_)) => "queue",
+        Err(JobError::TableMissing { .. }) => "table_missing",
+        Err(JobError::Invalid { .. }) => "invalid",
+        Err(JobError::Store(_)) => "store",
+    })
+}
+
 #[derive(Default)]
 pub(crate) struct HandlerRegistry {
     handlers: HashMap<&'static str, Registered>,
@@ -1366,6 +1417,7 @@ impl HandlerRegistry {
     {
         sealed::require_sealable::<T>();
         sealed::note_registered::<T>();
+        observe::note_job(T::NAME);
         let run = Arc::new(run);
         let handler: HandlerFn = Arc::new(move |payload, ctx: JobCtx| {
             let run = run.clone();
@@ -1375,10 +1427,13 @@ impl HandlerRegistry {
                 let job: T = match sealed::decode(payload) {
                     Ok(job) => job,
                     Err(e) => {
+                        if let Some(watch) = ctx.watch(T::NAME) {
+                            watch.finish(&End::Failed("undecodable"));
+                        }
                         return Ran {
                             result: Err(e),
                             retry_in: cap_backoff(T::retry_backoff(failed_attempt)),
-                        }
+                        };
                     }
                 };
                 // A panicking override falls back to the type's backoff, not a dead worker.
@@ -1388,13 +1443,21 @@ impl HandlerRegistry {
                 .unwrap_or_else(|_| T::retry_backoff(failed_attempt));
                 let (result, asked) = RETRY_AFTER
                     .scope(std::cell::Cell::new(None), async move {
-                        // A panic is a failed run, not a dead worker (#1843).
-                        let result = crate::panic_guard::catch_unwind(run(job, ctx))
-                            .await
-                            .unwrap_or_else(|panic| {
-                                let msg = crate::panic_guard::panic_message(&*panic);
-                                Err(JobError::Retryable(format!("job panicked: {msg}")))
-                            });
+                        let watch = ctx.watch(T::NAME);
+                        let lease = watch.as_ref().map(|_| ctx.lease.clone());
+                        let run = observe::watched(
+                            watch,
+                            || run(job, ctx),
+                            |out| ended(out, lease.as_ref()),
+                        );
+                        // A panic is a failed run, not a dead worker.
+                        let result =
+                            crate::panic_guard::catch_unwind(run)
+                                .await
+                                .unwrap_or_else(|panic| {
+                                    let msg = crate::panic_guard::panic_message(&*panic);
+                                    Err(JobError::Retryable(format!("job panicked: {msg}")))
+                                });
                         (result, RETRY_AFTER.with(std::cell::Cell::get))
                     })
                     .await;
@@ -1490,7 +1553,7 @@ pub(crate) async fn deliver_dead_letter(cb: DeadLetterFn, dl: JobDeadLetter) {
     }
 }
 
-/// [`Job::max_attempts`] as the queues read it: 0 would never run (#2333).
+/// [`Job::max_attempts`] as the queues read it: 0 would never run.
 pub(crate) fn max_attempts<T: Job>(job: &T) -> u32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.max_attempts()))
         .unwrap_or(T::MAX_ATTEMPTS)
@@ -1668,7 +1731,7 @@ impl MemorySink {
             max_attempts: max_attempts(payload),
             // Captured here, at the hand-off. A worker is spawned at
             // boot and has no caller to inherit from.
-            context: crate::core::task_context::TaskContext::capture(),
+            context: crate::core::task_context::TaskContext::capture().with_trace(observe::link()),
             not_before,
             unique: opts.unique,
             limit: opts.limit,
@@ -1916,7 +1979,8 @@ async fn worker_loop(w: InMemoryWorker) {
             envelope.attempt + 1,
             stop.clone(),
             Origin::Memory(sink.clone()),
-        );
+        )
+        .with_sender(envelope.context.trace());
         // Run the handler inside the context the caller had at
         // `dispatch`. Without this the job sees none of it — an audit
         // row written here would record `system` and lose the actor.
@@ -1956,7 +2020,7 @@ async fn worker_loop(w: InMemoryWorker) {
 }
 
 /// Hold `job` until `until`, then queue it. A shutdown queues it at once
-/// with `until` kept, so the next run parks it again (#1255).
+/// with `until` kept, so the next run parks it again.
 fn park(
     retries: &std::sync::Mutex<JoinSet<()>>,
     tx: &mpsc::UnboundedSender<JobEnvelope>,
@@ -2085,7 +2149,7 @@ mod tests {
         let _ = chrono::Utc::now() + chrono::Duration::from_std(wait).unwrap();
     }
 
-    /// A job's own `retry_backoff` sets the wait before its retry (#2332).
+    /// A job's own `retry_backoff` sets the wait before its retry.
     #[tokio::test]
     async fn a_jobs_backoff_hook_sets_the_retry_delay() {
         static RUNS: AtomicUsize = AtomicUsize::new(0);
@@ -2406,7 +2470,7 @@ mod tests {
         q.shutdown().await;
     }
 
-    /// `MAX_ATTEMPTS = 0` runs once, then dead-letters its error (#2333).
+    /// `MAX_ATTEMPTS = 0` runs once, then dead-letters its error.
     #[tokio::test]
     async fn zero_max_attempts_runs_once() {
         static RUNS: AtomicUsize = AtomicUsize::new(0);
@@ -2438,7 +2502,7 @@ mod tests {
         assert_eq!((dl[0].attempts, dl[0].error.as_str()), (1, "again"));
     }
 
-    /// #1229 — the dead-letter callback runs as the job's enqueuer.
+    /// The dead-letter callback runs as the job's enqueuer.
     #[tokio::test]
     async fn dead_letter_callback_sees_the_enqueuer() {
         use crate::orm::audit::{current_source, with_source, AuditSource};
@@ -2511,7 +2575,7 @@ mod tests {
         }
     }
 
-    /// #1843: the one worker survives a panic, and the panic is a failed run.
+    /// The one worker survives a panic, and the panic is a failed run.
     #[tokio::test]
     async fn a_panicking_job_keeps_the_worker() {
         let q = InMemoryJobQueue::with_workers(1);
@@ -2618,7 +2682,7 @@ mod tests {
     // The tests below share the statics above.
     static LIFECYCLE: Mutex<()> = Mutex::const_new(());
 
-    /// #1255: shutdown lets a running job finish instead of aborting it.
+    /// Shutdown lets a running job finish instead of aborting it.
     #[tokio::test]
     async fn shutdown_drains_a_running_job() {
         let _g = LIFECYCLE.lock().await;
@@ -2637,7 +2701,7 @@ mod tests {
         assert_eq!(q.pending_count().await, 0);
     }
 
-    /// #1255: a job past the grace period is aborted and re-queued.
+    /// A job past the grace period is aborted and re-queued.
     #[tokio::test]
     async fn a_job_past_the_grace_is_requeued() {
         let _g = LIFECYCLE.lock().await;
@@ -2662,7 +2726,7 @@ mod tests {
         q.shutdown().await;
     }
 
-    /// #1255: a retry parked in backoff survives shutdown and runs on restart.
+    /// A retry parked in backoff survives shutdown and runs on restart.
     #[tokio::test]
     async fn a_parked_retry_survives_shutdown() {
         let _g = LIFECYCLE.lock().await;
@@ -2683,7 +2747,7 @@ mod tests {
         q.shutdown().await;
     }
 
-    /// #1677: `start` after `shutdown` runs jobs again.
+    /// `start` after `shutdown` runs jobs again.
     #[tokio::test]
     async fn start_after_shutdown_runs_jobs() {
         let _g = LIFECYCLE.lock().await;

@@ -1,5 +1,5 @@
 //! Live test for the typed GenericForeignKey accessor + setter
-//! emitted by `#[rustango(generic_fk(...))]` — issues #239 + #240.
+//! emitted by `#[rustango(generic_fk(...))]`.
 //!
 //! Runs against in-memory SQLite — no live DB infra needed.
 
@@ -101,7 +101,7 @@ async fn typed_setter_assigns_ct_and_pk_for_target_model() {
     let post_pk = *post.id.get().unwrap();
 
     // Build a comment and attach it to the Post via the generated setter.
-    // Without #240, the caller would have to manually call
+    // Without the setter, the caller would have to manually call
     // `GenericForeignKey::for_target::<Post>(&pool, post_pk).await?`
     // and assign both columns separately.
     let mut comment = Comment {

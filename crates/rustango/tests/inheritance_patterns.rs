@@ -1,5 +1,5 @@
 //! Compile + type-check coverage for the three model-inheritance
-//! shapes in Rust idioms (Issue #51). Lives alongside the
+//! shapes in Rust idioms. Lives alongside the
 //! `inheritance` module's rustdoc — proves the patterns compile
 //! end-to-end against real `#[derive(Model)]` types.
 //!

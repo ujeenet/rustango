@@ -134,7 +134,7 @@ impl StaticFiles {
 
     /// Serve files users uploaded: HTML, SVG and XML go out as
     /// `attachment`, JS, CSS and WASM as an untyped `attachment`, and
-    /// every response carries `nosniff` (#1849).
+    /// every response carries `nosniff`.
     #[must_use]
     pub fn user_content(mut self) -> Self {
         self.user_content = true;
@@ -176,7 +176,7 @@ impl StaticFiles {
 }
 
 /// Warn when a plain static mount looks like it serves user uploads,
-/// where HTML or SVG would run on the app origin (#1849).
+/// where HTML or SVG would run on the app origin.
 #[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]
 pub(crate) fn warn_if_uploads_prefix(prefix: &str) {
     let p = prefix.to_ascii_lowercase();
@@ -220,7 +220,7 @@ pub fn static_router(files: StaticFiles) -> Router {
         }))
 }
 
-/// A mount plus its canonical root, cached rather than resolved per request (#1531).
+/// A mount plus its canonical root, cached rather than resolved per request.
 struct Mount {
     files: StaticFiles,
     root: std::sync::RwLock<Option<(PathBuf, std::time::Instant)>>,
@@ -290,7 +290,7 @@ async fn serve(
             None => return not_found(),
         }
     } else {
-        // Every filesystem call runs off the async workers (#1531).
+        // Every filesystem call runs off the async workers.
         let m = Arc::clone(&mount);
         match tokio::task::spawn_blocking(move || open_file(&m, &rel)).await {
             Ok(Some(o)) => o,
@@ -1001,7 +1001,7 @@ mod tests {
         app.oneshot(req).await.unwrap()
     }
 
-    /// Uploaded HTML/SVG/XML must not run on the app origin (#1849).
+    /// Uploaded HTML/SVG/XML must not run on the app origin.
     #[tokio::test]
     async fn user_content_downloads_active_types() {
         let dir = TempDir::new().unwrap();
@@ -1075,7 +1075,7 @@ mod tests {
         assert_eq!(prefix_logs("/static"), "");
     }
 
-    /// #1531 — the body streams in chunks instead of one whole-file buffer.
+    /// The body streams in chunks instead of one whole-file buffer.
     #[tokio::test]
     async fn large_file_streams_in_chunks() {
         use http_body_util::BodyExt as _;
@@ -1121,7 +1121,7 @@ mod tests {
         app.oneshot(req).await.unwrap()
     }
 
-    /// #1531 — single byte ranges get a 206; bad ones a 416.
+    /// Single byte ranges get a 206; bad ones a 416.
     #[tokio::test]
     async fn range_requests_are_honoured() {
         let dir = TempDir::new().unwrap();

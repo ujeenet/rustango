@@ -1,10 +1,10 @@
-//! #1257 — LIKE metacharacter escaping must be honored by the database,
+//! LIKE metacharacter escaping must be honored by the database,
 //! on every dialect. Emission is pinned by `filter_lookup.rs`; this file
 //! proves the `ESCAPE '!'` clause actually makes `%` / `_` match
 //! literally against a real backend.
 //!
-//! SQLite (embedded) always runs — it was the previously-broken dialect
-//! (no default LIKE escape char). Postgres runs when `DATABASE_URL` is
+//! SQLite (embedded) always runs: it has no default LIKE escape char.
+//! Postgres runs when `DATABASE_URL` is
 //! set, MySQL when `MYSQL_TEST_URL` is set; both skip silently otherwise.
 
 #![cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
@@ -48,7 +48,7 @@ async fn names(pool: &Pool, lookup: &str, value: &str) -> Vec<String> {
     rows
 }
 
-/// The whole point (#1257): `%` and `_` in the search value match
+/// The whole point: `%` and `_` in the search value match
 /// literally, not as wildcards — on every dialect the caller ran.
 async fn run_matrix(pool: Pool, dialect: &str) {
     seed(&pool).await;

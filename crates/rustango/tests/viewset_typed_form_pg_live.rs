@@ -1,5 +1,5 @@
 //! A form body to a serializer ViewSet types array, hstore and bytes
-//! fields the way JSON would, so they validate and save (#1993 review).
+//! fields the way JSON would, so they validate and save.
 //!
 //! Skips locally when `DATABASE_URL` is unset or `hstore` can't be
 //! created; fails in CI.

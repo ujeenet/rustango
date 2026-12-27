@@ -78,7 +78,7 @@ async fn record_event(
     // `CURRENT_TIMESTAMP` and `datetime('now')`.
     //
     // `detail` is a nullable TEXT column, so its NULL was never the
-    // #1450 case — text is what the old binder assumed.
+    // NULL-typing case: the binder types NULL as text.
     // `Order::assigned_picker_id` is the one that mattered.
     let mut event = ShipmentEvent {
         id: Auto::Unset,
@@ -160,9 +160,8 @@ impl Job for InventoryReconciliation {
             // constraint violation.
             //
             // The ORM emits each dialect's own placeholder and arithmetic;
-            // this file previously built the statement by hand, which meant
-            // the example demonstrated string formatting rather than the
-            // framework.
+            // a hand-written statement would demonstrate string formatting rather
+            // than the framework.
             InventoryItem::objects()
                 .filter("product_id", self.product_id)
                 .where_(InventoryItem::on_hand.gt(0_i64))

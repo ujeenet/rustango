@@ -1,25 +1,24 @@
-//! Logout ends the session (#1402), and `JwtBackend` still accepts the
+//! Logout ends the session, and `JwtBackend` still accepts the
 //! tokens the docs tell you to pair it with.
 //!
-//! Three defects composed into a logout that did nothing:
+//! Logout does nothing if any of these holds:
 //!
-//! 1. the revocation list was never read on the authentication path, so
-//!    `revoke()` wrote to a blacklist nothing consulted;
-//! 2. the token type was never checked, and access and refresh tokens are
-//!    wire-identical — so a refresh token authenticated as a bearer, with
+//! 1. the revocation list is not read on the authentication path, so
+//!    `revoke()` writes to a blacklist nothing consults;
+//! 2. the token type is not checked, and access and refresh tokens are
+//!    wire-identical, so a refresh token authenticates as a bearer, with
 //!    its much longer life;
-//! 3. logout never touched the refresh token at all.
+//! 3. logout does not touch the refresh token.
 //!
 //! A user clicked log out, the request succeeded, and the session survived
 //! for the full refresh TTL — seven days by default — on a credential the
 //! endpoint never looked at.
 //!
-//! One test here is a regression guard rather than part of #1402
-//! (`the_backend_accepts_a_lifecycle_access_token`): #1397 made
-//! `JwtLifecycle` issue three-segment JWTs, and `JwtBackend` required
-//! *exactly one dot* before it would even attempt verification. Between
-//! those two changes the documented pairing silently stopped
-//! authenticating anyone.
+//! One test here is a regression guard of its own
+//! (`the_backend_accepts_a_lifecycle_access_token`):
+//! `JwtLifecycle` issues three-segment JWTs, and a `JwtBackend` that
+//! requires *exactly one dot* before attempting verification would leave
+//! the documented pairing authenticating no one.
 
 #![cfg(all(feature = "tenancy", feature = "sqlite"))]
 
@@ -106,10 +105,10 @@ async fn auth_on(
         .map(|u| u.id().get())
 }
 
-/// The regression guard. `JwtLifecycle` issues three-segment JWTs since
-/// #1397; `JwtBackend` demanded exactly one dot and returned "not my
+/// The regression guard. `JwtLifecycle` issues three-segment JWTs; a
+/// `JwtBackend` that demands exactly one dot returns "not my
 /// token" before verifying. `docs/auth-jwt-api.md` tells you to pair
-/// them, so that window broke the documented setup for everyone.
+/// them, so that would break the documented setup for everyone.
 #[tokio::test]
 async fn the_backend_accepts_a_lifecycle_access_token() {
     let pool = pool().await;
@@ -125,7 +124,7 @@ async fn the_backend_accepts_a_lifecycle_access_token() {
     );
 }
 
-/// #1402 (2) — a refresh token is not an access credential.
+/// A refresh token is not an access credential.
 ///
 /// The two are wire-identical apart from `typ`, so without the check a
 /// stolen refresh token is a bearer credential with days of life instead
@@ -144,7 +143,7 @@ async fn a_refresh_token_is_refused_as_a_bearer() {
     );
 }
 
-/// #1402 (1) — the blacklist is read on the authentication path.
+/// The blacklist is read on the authentication path.
 ///
 /// Without this, `revoke()` writes to a store nothing consults: a
 /// deployment can wire a shared Redis `JtiStore`, watch it fill with
@@ -221,7 +220,7 @@ async fn two_separate_stores_do_not_share_revocations() {
     );
 }
 
-/// #1402 (3) — revoking the refresh token ends the session.
+/// Revoking the refresh token ends the session.
 ///
 /// This is the mechanism `/api/auth/logout` now invokes for the refresh
 /// half of the pair, and the reason the endpoint had to start reading a
@@ -273,7 +272,7 @@ fn claims(pairs: &[(&str, &str)]) -> serde_json::Map<String, serde_json::Value> 
         .collect()
 }
 
-/// #1848 — one key signs every tenant, so the `tenant` claim is the binding.
+/// One key signs every tenant, so the `tenant` claim is the binding.
 #[tokio::test]
 async fn a_token_minted_on_tenant_a_is_refused_on_tenant_b() {
     let pool = pool().await;
@@ -303,7 +302,7 @@ async fn a_token_minted_on_tenant_a_is_refused_on_tenant_b() {
     );
 }
 
-/// #1848 — a tenantless token names no tenant, so no tenant accepts it.
+/// A tenantless token names no tenant, so no tenant accepts it.
 #[tokio::test]
 async fn a_tenantless_token_is_refused_where_a_tenant_is_resolved() {
     let pool = pool().await;
@@ -328,7 +327,7 @@ async fn a_tenantless_token_is_refused_where_a_tenant_is_resolved() {
     assert_eq!(auth_on(&backend, &pool, &bound, Some("globex")).await, None);
 }
 
-/// #1848 — an MCP agent token's `sub` is an agent id, not a user id.
+/// An MCP agent token's `sub` is an agent id, not a user id.
 #[tokio::test]
 async fn an_agent_token_is_not_a_user_token() {
     let pool = pool().await;

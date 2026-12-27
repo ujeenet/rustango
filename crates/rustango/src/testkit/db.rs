@@ -76,7 +76,7 @@ use crate::sql::{own_transaction, raw_execute_tx, AtomicTx, ExecError, Pool};
 /// the closure's value is captured, so you get that value back.
 ///
 /// The closure gets an [`AtomicTx`]: lock it per statement. An `atomic()`
-/// on `pool` inside it is a savepoint of this transaction (#1761).
+/// on `pool` inside it is a savepoint of this transaction.
 ///
 /// An `Err` from the closure passes straight through. An `Ok` turns
 /// into an error only if the rollback itself fails.
@@ -159,7 +159,7 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<T, ExecError>> + Send,
 {
-    // Catch a panic in the body so the clear still runs (#1959).
+    // Catch a panic in the body so the clear still runs.
     let mut body = Box::pin(async move { f().await });
     let result = std::future::poll_fn(|cx| {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body.as_mut().poll(cx))) {

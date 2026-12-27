@@ -389,7 +389,7 @@ async fn macro_emits_audit_with_user_source_inside_with_source_scope() {
 
 #[tokio::test]
 async fn macro_emits_audit_update_entry_with_before_after_diff() {
-    // v0.12.2: save_on UPDATE branch runs a before-SELECT and writes
+    // save_on UPDATE branch runs a before-SELECT and writes
     // a true diff via `diff_changes(before, after)`. Unchanged
     // columns drop out of the JSON entirely; changed ones land as
     // `{ "field": { "before": <v>, "after": <v> } }`.
@@ -517,7 +517,7 @@ async fn bulk_insert_on_emits_one_batched_audit_for_all_rows() {
 
 #[tokio::test]
 async fn cleanup_older_than_drops_rows_past_the_cutoff() {
-    // v0.12.6: insert three audit entries with explicit occurred_at
+    // Insert three audit entries with explicit occurred_at
     // values straddling a 7-day cutoff, run cleanup_older_than(7),
     // assert only the past-cutoff row was removed.
     let _g = lock().lock().await;
@@ -615,7 +615,7 @@ async fn cleanup_older_than_negative_treated_as_zero() {
 
 #[tokio::test]
 async fn cleanup_keep_last_n_keeps_n_per_row() {
-    // v0.12.8: keep_last_n retains the N most recent entries per
+    // keep_last_n retains the N most recent entries per
     // (entity_table, entity_pk) pair. With 4 entries on row "1" and
     // 2 entries on row "2", keep_last_n(2) should drop only the 2
     // oldest entries on row "1" (4-2 = 2 over the keep limit; row
@@ -771,7 +771,7 @@ async fn ensure_round(url: &str, round: u32) {
     pool.close().await;
 }
 
-/// #1642 — a repeat ensure sends nothing the server rejects; each
+/// A repeat ensure sends nothing the server rejects; each
 /// rejection is an ERROR in the PG log. Counted in a database of its own.
 #[tokio::test]
 async fn repeat_ensures_send_nothing_the_server_rejects() {

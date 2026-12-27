@@ -1,4 +1,4 @@
-//! Issue #354 — `admin.actions_on_top` / `actions_on_bottom`.
+//! `admin.actions_on_top` / `actions_on_bottom`.
 //! Position knobs for the action-bar on the list view.
 
 #![cfg(all(feature = "sqlite", feature = "admin", feature = "tenancy"))]

@@ -19,19 +19,19 @@ pub(crate) struct FormFieldAttrs {
     /// field's typed parse + length/range checks; it gets the parsed
     /// value by reference and returns `Result<<FieldType>, String>`.
     /// On Ok, the returned value replaces the parsed one; on Err, the
-    /// message is attached to the field error list. Issue #372.
+    /// message is attached to the field error list.
     clean: Option<syn::Ident>,
 }
 
 /// Container-level `#[form(...)]` attributes. Currently only the
-/// cross-field `validate` hook (issue #373).
+/// cross-field `validate` hook.
 #[derive(Default)]
 pub(crate) struct FormContainerAttrs {
     /// `#[form(validate = "fn_name")]` — whole-form clean hook.
     /// After every per-field parse succeeds, the named method on the
     /// form struct is called with `&self` and may return
     /// `Result<(), FormErrors>`. Errors merge into the field error
-    /// list. Issue #373.
+    /// list.
     validate: Option<syn::Ident>,
 }
 
@@ -89,7 +89,7 @@ pub(crate) fn expand_form(input: &DeriveInput) -> syn::Result<TokenStream2> {
         ));
     };
 
-    // #373 — container-level `#[form(validate = "fn")]` hook.
+    // Container-level `#[form(validate = "fn")]` hook.
     let container = parse_form_container_attrs(input)?;
     let post_field_clean: Vec<TokenStream2> = Vec::new();
     let _ = post_field_clean;
@@ -121,7 +121,7 @@ pub(crate) fn expand_form(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
         let name_lit = ident_name(ident);
         let parse_block = render_form_field_parse(ident, &name_lit, kind, nullable, &attrs);
-        // #372 — append the per-field `clean_<field>` call right after
+        // Append the per-field `clean_<field>` call right after
         // the parse block when the attribute is set. The clean fn
         // takes &T and returns Result<T, String>; on Err we attach
         // the message to the field error list without aborting, so
@@ -147,7 +147,7 @@ pub(crate) fn expand_form(input: &DeriveInput) -> syn::Result<TokenStream2> {
         field_idents.push(ident);
     }
 
-    // #373 — after every per-field parse + clean succeeds, call the
+    // After every per-field parse + clean succeeds, call the
     // cross-field validator if declared. Errors merge into the
     // outgoing FormErrors via the existing `FormErrors::merge` helper
     // (same primitive the serializer cross-field hook uses).
@@ -440,7 +440,7 @@ pub(crate) fn render_form_field_parse(
     let validators = render_form_validators(name_lit, kind, nullable, attrs);
 
     quote! {
-        // `mut` so the per-field `clean` hook (#372) can rewrite the
+        // `mut` so the per-field `clean` hook can rewrite the
         // parsed value in-place when it returns Ok with a normalized
         // form (e.g. trim / lowercase).
         let mut #ident = {

@@ -241,7 +241,7 @@ pub async fn add_host(
 
 /// Is `host` some tenant's base host or extra host, other than
 /// `except_org`'s own? Every path that writes a host asks this, since
-/// a host two tenants claim routes by row order (#1931).
+/// a host two tenants claim routes by row order.
 ///
 /// # Errors
 /// Driver / query failures.
@@ -705,7 +705,7 @@ pub(crate) async fn port_claimed(
 }
 
 /// Does another schema-mode tenant live in `schema`, by name or slug default?
-/// A purge drops the schema, so two tenants must never share one (#2290).
+/// A purge drops the schema, so two tenants must never share one.
 ///
 /// # Errors
 /// Driver / query failures.

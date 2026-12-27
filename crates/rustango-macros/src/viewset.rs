@@ -157,7 +157,7 @@ pub(crate) fn expand_viewset(input: &DeriveInput) -> syn::Result<TokenStream2> {
             ///
             /// Accepts any backend's pool — a `rustango::sql::PgPool`,
             /// `SqlitePool`, `MySqlPool`, or the [`rustango::sql::Pool`]
-            /// enum — because they all `Into<Pool>` (#1273). This is why
+            /// enum — because they all `Into<Pool>`. This is why
             /// the derive no longer names `PgPool`, which would not
             /// exist on a project built without the `postgres` feature.
             pub fn router(

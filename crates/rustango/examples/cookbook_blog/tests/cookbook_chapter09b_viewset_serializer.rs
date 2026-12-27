@@ -191,7 +191,7 @@ async fn create_response_uses_serializer_when_set() {
     let Some(pool) = pool().await else { return };
     fresh_author_table(&pool).await;
 
-    // The serializer's name: the hidden `email` column is refused (#1994).
+    // The serializer's name: the hidden `email` column is refused.
     let payload = r#"{"name": "dave", "contact_email": "dave@example.com"}"#;
     let (status, body) = json_request(
         router_with_serializer(pool), Method::POST, "/api", Some(payload),

@@ -12,13 +12,16 @@ goes. This crate sends traces, metrics and, if you want, logs to any collector t
 - Any number of pods or processes under one service name: each has an id of its own
 - A dead collector never slows a request, and holds up a stop for three seconds at most
 - The tenant on each request span, in an app with tenants
-- With one line each: spans for background jobs, calls to other services, the cache, files, mail and sign-ins
+- Spans for background jobs, scheduled tasks, the cache, files, mail and sign-ins, without a line in your app
+- One line each for calls to other services and for work of your own
 
 ## Start
 
+A new project gets all of this from the generator: `cargo rustango new shop --telemetry`. In your own project:
+
 ```toml
 [dependencies]
-rustango-telemetry = "0.1"
+rustango-telemetry = "0.2"
 ```
 
 ```rust
@@ -35,7 +38,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     rustango::env::load_dotenv();
     let _telemetry = rustango_telemetry::init()?;
     rustango::manage::Cli::new()
-        .api(rustango_telemetry::trace(my_app::urls::api()))
+        .api(my_app::urls::api())
         .with_health()
         .with_settings_from_env()
         .run()

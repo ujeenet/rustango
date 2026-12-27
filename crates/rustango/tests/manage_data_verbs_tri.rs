@@ -1,4 +1,4 @@
-//! `flush`, `dumpdata` and `loaddata` on every backend (#1911, #1912, #2285).
+//! `flush`, `dumpdata` and `loaddata` on every backend.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
@@ -674,7 +674,7 @@ async fn flush_yes_clears_the_table(pool: &Pool) {
     assert!(left.is_empty(), "flush left {} row(s)", left.len());
 }
 
-/// `flush` leaves unmanaged tables and views alone (#2285).
+/// `flush` leaves unmanaged tables and views alone.
 async fn flush_skips_unmanaged_tables_and_views(pool: &Pool) {
     let _ = raw_execute_pool("DROP VIEW IF EXISTS cli2285_view", vec![], pool).await;
     rustango::testkit::matrix::fresh_table::<Owned>(pool).await;

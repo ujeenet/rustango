@@ -1,8 +1,8 @@
-//! MCP follow-up #1088 — OAuth 2.1 discovery interop.
+//! MCP OAuth 2.1 discovery interop.
 //!
 //! The `.well-known/*` metadata endpoints require no `TenantContext`, so we
 //! drive them over HTTP via `oneshot`. (The `client_credentials` token
-//! endpoint shares the Slice-2 mint path, covered by `mcp_slice2`.)
+//! endpoint shares the agent-token mint path, covered by `mcp_agent_tokens`.)
 #![cfg(all(feature = "sqlite", feature = "mcp"))]
 #![allow(irrefutable_let_patterns)]
 
@@ -74,7 +74,7 @@ async fn localhost_origin_uses_http() {
     assert_eq!(body["issuer"], "http://localhost:8080");
 }
 
-// #1094: when the router is nested under a prefix, the advertised metadata
+// When the router is nested under a prefix, the advertised metadata
 // URLs must track that prefix (RFC-9728 clients fetch the wrong path
 // otherwise). Drives the real axum nest via `OriginalUri`.
 #[tokio::test]

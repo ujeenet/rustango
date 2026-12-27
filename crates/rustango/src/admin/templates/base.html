@@ -27,10 +27,9 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
 </head>
 <body>
 {% include "_icons.html" %}
-{# v0.27.8 — impersonation banner. Threaded through every
-   admin page so an operator who's impersonating a tenant can't
-   forget. The end-impersonation form posts to the tenant admin's
-   /__admin/__end-impersonation route which clears the cookie and
+{# Impersonation banner, on every admin page, so that an operator
+   impersonating a tenant cannot forget it. The form posts to the
+   admin's __end-impersonation route, which clears the cookie and
    redirects to the operator console. #}
 {% if impersonated_by_operator_id %}
 <div class="impersonation-banner" role="alert">

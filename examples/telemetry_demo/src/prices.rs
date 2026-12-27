@@ -27,6 +27,7 @@ pub struct Price {
 /// The address is taken, or the server fails.
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let addr = std::env::var("PRICES_BIND").unwrap_or_else(|_| "127.0.0.1:8081".into());
+    // Served without `Cli`, so nobody else gives its routes to the telemetry.
     let app = rustango_telemetry::trace(Router::new().route("/prices/{article}", get(price)))
         .route("/health", get(|| async { "ok" }));
     let listener = tokio::net::TcpListener::bind(&addr).await?;

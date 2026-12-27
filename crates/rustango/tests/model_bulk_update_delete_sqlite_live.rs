@@ -1,10 +1,7 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite tests for the macro-emitted bulk-update + bulk-delete
 //! shortcuts: `update_where_pool` / `delete_where_pool` /
-//! `update_all_pool`. Eloquent
-//! `Model::where($col, $val)->update([$col2 => $val2])` /
-//! `Model::where($col, $val)->delete()` /
-//! `Model::query()->update([$col => $val])` parity.
+//! `update_all_pool`.
 
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};

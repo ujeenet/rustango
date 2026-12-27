@@ -1,4 +1,4 @@
-//! Template views bind form, filter and FK-display values by field type, not as text (#1915).
+//! Template views bind form, filter and FK-display values by field type, not as text.
 
 #![cfg(all(
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
@@ -93,7 +93,7 @@ async fn slot_unique_index(pool: &Pool) {
     }
 }
 
-/// A Rust-filled v7 PK (#1725).
+/// A Rust-filled v7 PK.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "tv1725_doc", app = "tv1915")]
 pub struct Doc {
@@ -103,7 +103,7 @@ pub struct Doc {
     pub name: String,
 }
 
-/// `auto_now` beside `auto_now_add` (#2527).
+/// `auto_now` beside `auto_now_add`.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "tv2527_memo", app = "tv1915")]
 pub struct Memo {
@@ -662,7 +662,7 @@ async fn fk_display_binds_the_target_pk_type(pool: &Pool) {
     assert_eq!(body, "Rust;");
 }
 
-/// A URL PK that does not parse as the PK type is a 404, not a PG cast 500 (#1950).
+/// A URL PK that does not parse as the PK type is a 404, not a PG cast 500.
 async fn garbage_url_pk_is_a_404(pool: &Pool) {
     let (status, body) = send(pool, Method::GET, "/ev/not-a-number", "").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
@@ -708,8 +708,8 @@ async fn huge_page_is_an_empty_page(pool: &Pool) {
         .is_empty());
 }
 
-/// A duplicate unique value re-renders the form with a field error (#2033),
-/// without the driver text (#1955).
+/// A duplicate unique value re-renders the form with a field error,
+/// without the driver text.
 async fn a_duplicate_create_is_a_form_error(pool: &Pool) {
     let (status, body) = send(pool, Method::POST, "/labels/new", "code=rs").await;
     assert!(status.is_redirection(), "first create: {status} {body}");
@@ -738,7 +738,7 @@ async fn a_duplicate_create_is_a_form_error(pool: &Pool) {
     assert!(body.contains(r#""code":"a row with this value"#), "{body}");
 }
 
-/// UpdateView answers a taken unique value with a form error, not a 500 (#2073).
+/// UpdateView answers a taken unique value with a form error, not a 500.
 async fn a_duplicate_update_is_a_form_error(pool: &Pool) {
     for code in ["rs", "go"] {
         let (status, body) = send(pool, Method::POST, "/labels/new", &format!("code={code}")).await;
@@ -765,7 +765,7 @@ async fn a_duplicate_update_is_a_form_error(pool: &Pool) {
     assert!(status.is_redirection(), "own value: {status} {body}");
 }
 
-/// A composite-UNIQUE clash is a form-wide error on create and update (#2033, #2073).
+/// A composite-UNIQUE clash is a form-wide error on create and update.
 async fn a_composite_unique_clash_is_a_form_wide_error(pool: &Pool) {
     let all = r#"form {"__all__":"a row with this value already exists"}"#;
     for form in ["day=mon&hour=9", "day=mon&hour=10"] {
@@ -790,7 +790,7 @@ async fn a_composite_unique_clash_is_a_form_wide_error(pool: &Pool) {
     assert_eq!(body, all, "update");
 }
 
-/// CreateView inserts a natural PK from the form and fills a v7 one (#1725).
+/// CreateView inserts a natural PK from the form and fills a v7 one.
 async fn create_view_writes_natural_and_v7_pks(pool: &Pool) {
     let (status, body) = send(pool, Method::POST, "/tags/new", "code=go&name=Go").await;
     assert!(status.is_redirection(), "natural pk: {status} {body}");
@@ -806,7 +806,7 @@ async fn create_view_writes_natural_and_v7_pks(pool: &Pool) {
     assert_eq!(id.get_version_num(), 7, "{id}");
 }
 
-/// UpdateView restamps `auto_now` and leaves `auto_now_add` (#2527).
+/// UpdateView restamps `auto_now` and leaves `auto_now_add`.
 async fn update_view_restamps_auto_now(pool: &Pool) {
     use rustango::core::{Assignment, Filter, Op, SqlValue, UpdateQuery, WhereExpr};
     let mut memo = Memo {

@@ -1,5 +1,5 @@
-//! End-to-end live test for the ViewSet RFC 10008 QUERY action (#1112,
-//! epic #1107) on SQLite.
+//! End-to-end live test for the ViewSet RFC 10008 QUERY action
+//! on SQLite.
 //!
 //! `QUERY /posts` returns the same filtered / ordered / paginated list as
 //! `GET /posts?…`, but with the criteria in the request body — urlencoded

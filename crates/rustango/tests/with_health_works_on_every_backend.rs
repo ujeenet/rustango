@@ -1,32 +1,16 @@
 //! `Cli::with_health()` must mount `/health` and `/ready` on every
-//! serving path, not only Postgres (#1457).
+//! serving path, not only Postgres.
 //!
-//! ## This file was wrong three times; read before editing
+//! ## Why this does not search source text
 //!
-//! Every version searched the *source text* of `runserver` for the fix,
-//! and every version was fooled differently:
+//! `runserver` has **three** serving paths: Postgres, non-Postgres, and
+//! the `!pg_scheme` fallback *inside* the Postgres arm, taken by a
+//! multi-backend build on a `sqlite://` or `mysql://` URL. A search of the
+//! source text for the mount is fooled by a match in another arm, by a
+//! comment naming the same functions, or by a slice that misses the third
+//! path. **The property is that a request gets a 200.**
 //!
-//! 1. **v1** split on `fn runserver` and searched the whole body. Both
-//!    arms live in one function, so it found `health_endpoints` in the
-//!    Postgres arm and passed with the bug reintroduced.
-//! 2. **v2** sliced the correct arm but substring-searched raw text —
-//!    and the fix's own explanatory comment contains both
-//!    `health_endpoints` and `health_router`. Deleting the code and
-//!    leaving the comment passed all three tests.
-//! 3. **v3** stripped comments first, and still missed: `runserver` has
-//!    **three** serving paths, not two. The third is the `!pg_scheme`
-//!    fallback *inside* the Postgres arm (#560), taken by a
-//!    multi-backend build on a `sqlite://` or `mysql://` URL — exactly
-//!    what the soak fleet's own `--features postgres,mysql,sqlite`
-//!    image runs. The slice ended at the `#[cfg(feature = "postgres")]`
-//!    marker, so it could not see that path at all, and two of the six
-//!    soak instances went on answering 404.
-//!
-//! The lesson each time was the same one: **the property is that a
-//! request gets a 200**, and none of those versions ever issued a
-//! request.
-//!
-//! So the behaviour is now pinned where behaviour lives — a unit test
+//! So the behaviour is pinned where behaviour lives — a unit test
 //! in `manage.rs` (`assemble_app_tests`) builds the router and asks it
 //! for `/health`. All three paths assemble through one function, so one
 //! property test covers them by construction.
@@ -34,8 +18,7 @@
 //! What is left here is the *structural* invariant that makes that
 //! true: every serving path goes through that one assembly. A fourth
 //! path with its own hand-rolled router would pass the property test
-//! and 404 in production — that is precisely how #1457 survived its
-//! first fix — so it is checked, and checked as what it is.
+//! and 404 in production, so it is checked, and checked as what it is.
 
 #![cfg(all(feature = "admin", feature = "sqlite"))]
 
@@ -83,7 +66,7 @@ fn runserver_body() -> String {
 ///
 /// A serving path is one that binds a listener. If some path binds
 /// without having called `assemble_app`, it is building its own router
-/// — and the next step it forgets will be silent, exactly as #1457 was.
+/// and the next step it forgets will be silent.
 #[test]
 fn every_serving_path_goes_through_one_assembly() {
     let body = runserver_body();
@@ -102,9 +85,8 @@ fn every_serving_path_goes_through_one_assembly() {
         first_assembly.is_some_and(|a| Some(a) < first_bind) && !body.contains("Router::new("),
         "`runserver` binds a listener before calling `assemble_app`, or \
          builds a router of its own. A serving path that assembles its own \
-         router will drift from the others — that is #1457, where one of \
-         three paths never mounted the health endpoints and stayed 404 \
-         through the first fix. Route the new path through `assemble_app`.\n\n{body}"
+         router will drift from the others — one of them \
+         then has no health endpoints. Route the new path through `assemble_app`.\n\n{body}"
     );
 }
 
@@ -119,7 +101,7 @@ fn the_health_merge_is_not_duplicated_across_arms() {
     assert_eq!(
         merges, 1,
         "`health_router` is merged in {merges} places. One per serving path \
-         is how #1457 happened: the fix reached two of the three. It belongs \
+         is how one of them gets forgotten. It belongs \
          in `assemble_app` only."
     );
 }
@@ -128,9 +110,8 @@ fn the_health_merge_is_not_duplicated_across_arms() {
 // Preconditions, not the guard.
 //
 // These prove `health_router` works when built from a `Pool` enum rather
-// than a driver-typed pool — a necessary condition for the fix, and the
-// reason it is a one-line merge rather than new plumbing. They cannot
-// fail on #1457 itself: they never go near `runserver`. Labelled so
+// than a driver-typed pool, which the single mount relies on. They cannot
+// fail on the missing mount itself: they never go near `runserver`. Labelled so
 // nobody reads a green here as "the mount works".
 // ---------------------------------------------------------------------
 

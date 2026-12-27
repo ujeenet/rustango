@@ -1,6 +1,6 @@
 #![cfg(feature = "postgres")]
 //! Squash reconciliation on live Postgres, through the **legacy `PgPool`
-//! runner** (#1167).
+//! runner**.
 //!
 //! `migrate(&PgPool, dir)` is a separate entry point from the tri-dialect
 //! `migrate`, so reconcile is wired into it separately — this test is
@@ -146,7 +146,7 @@ async fn squash_reconciles_on_postgres_legacy_runner() {
     println!("Postgres (legacy runner) squash reconcile OK");
 }
 
-/// The legacy runner's `migrate_to` must reconcile a squash too (#2243).
+/// The legacy runner's `migrate_to` must reconcile a squash too.
 #[tokio::test]
 async fn migrate_to_reconciles_a_squash_on_postgres() {
     let Ok(url) = std::env::var("DATABASE_URL") else {
@@ -200,7 +200,7 @@ async fn migrate_to_reconciles_a_squash_on_postgres() {
 }
 
 /// As above with the replaced files still on disk, so `migrate_to` goes
-/// forward from a head (#2243).
+/// forward from a head.
 #[tokio::test]
 async fn migrate_to_reconciles_a_squash_after_its_predecessors_on_postgres() {
     let Ok(url) = std::env::var("DATABASE_URL") else {

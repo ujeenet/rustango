@@ -1,4 +1,4 @@
-//! `manage` verbs for MCP agents (epic #1013, Slice 2 / #1015):
+//! `manage` verbs for MCP agents:
 //! `create-agent`, `rotate-agent-secret`, `list-agents`. Tenant-scoped —
 //! each takes a `<slug>` and operates on that tenant's pool, mirroring the
 //! `create-user` verb. The generated secret is printed exactly once.

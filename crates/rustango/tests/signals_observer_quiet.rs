@@ -1,4 +1,4 @@
-//! Unit tests for issue #827 — `Observer<T>` trait grouping all four
+//! Unit tests for the `Observer<T>` trait grouping all four
 //! lifecycle hooks under one struct, and the `without_signals` /
 //! `save_quietly` / `delete_quietly` task-local suppression scope.
 

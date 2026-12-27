@@ -44,7 +44,7 @@ pub struct Post {
     pub published: bool,
 }
 
-/// #1936: an FK whose SQL column differs from the Rust field name.
+/// An FK whose SQL column differs from the Rust field name.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "adv_rpost")]
 pub struct RenamedFkPost {

@@ -620,7 +620,7 @@ mod tests {
             assert!(
                 src.contains(&arm),
                 "the menu offers `{}`, which no arm of `dispatch` matches — \
-                 it would fall through to the single-tenant runner (#1345)",
+                 it would fall through to the single-tenant runner",
                 action.verb
             );
         }
@@ -809,7 +809,7 @@ mod tests {
     }
 
     /// Control must come back from a verb that reached for stdin itself —
-    /// the menu used to deadlock there (#1360).
+    /// the menu must not deadlock there.
     ///
     /// A `Cursor` cannot drive the verb's *own* prompt: `manage_interactive`
     /// reads the process's stdin, which under `cargo test` is not a

@@ -1,5 +1,5 @@
 #![cfg(all(feature = "sqlite", feature = "admin", feature = "totp"))]
-//! End-to-end HTTP test for admin TOTP two-factor login — issue #367.
+//! End-to-end HTTP test for admin TOTP two-factor login.
 //!
 //! Builds the real admin router via the public `admin::Builder` API
 //! (session auth on) against a seeded SQLite database, then drives
@@ -188,7 +188,7 @@ async fn enrolled_user_is_gated_by_the_totp_code() {
     assert_eq!(status, StatusCode::SEE_OTHER, "success redirects");
 }
 
-/// #1672 — a code that signed in once cannot sign in again.
+/// A code that signed in once cannot sign in again.
 #[tokio::test]
 async fn a_used_code_cannot_sign_in_again() {
     let (pool, secret) = seed().await;
@@ -281,7 +281,7 @@ async fn the_enroll_page_is_never_cached() {
     }
 }
 
-/// #1672 — the code that confirms enrollment cannot then sign in.
+/// The code that confirms enrollment cannot then sign in.
 #[tokio::test]
 async fn the_enrollment_code_cannot_sign_in() {
     let (pool, _secret) = seed().await;
@@ -401,7 +401,7 @@ async fn totp_page(app: &axum::Router, cookies: &str, form: Option<String>) -> S
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
-/// #1776 — a session alone cannot start a re-enroll; a fresh code can.
+/// A session alone cannot start a re-enroll; a fresh code can.
 #[tokio::test]
 async fn reenroll_needs_a_current_code() {
     let (pool, _alice) = seed().await;
@@ -442,7 +442,7 @@ async fn reenroll_needs_a_current_code() {
     assert!(html.contains("Setup key"), "a fresh code must start it");
 }
 
-/// #1776 — wrong step-up codes lock the account like wrong login codes.
+/// Wrong step-up codes lock the account like wrong login codes.
 #[tokio::test]
 async fn wrong_reenroll_codes_lock_the_account() {
     let (pool, _alice) = seed().await;
@@ -520,7 +520,7 @@ async fn a_failing_database_does_not_judge_the_code() {
     );
 }
 
-/// #1756 — an unfinished re-enroll keeps the old factor in force.
+/// An unfinished re-enroll keeps the old factor in force.
 #[tokio::test]
 async fn an_unfinished_reenroll_keeps_the_old_code() {
     let (pool, _alice) = seed().await;
@@ -562,7 +562,7 @@ async fn an_unfinished_reenroll_keeps_the_old_code() {
     assert!(!sess, "a pending re-enroll let the password alone sign in");
 }
 
-/// #1756 — only the reset response shows a re-enroll's key; a code for
+/// Only the reset response shows a re-enroll's key; a code for
 /// it then swaps the factor.
 #[tokio::test]
 async fn a_pending_reenroll_key_is_shown_once_and_promotes() {
@@ -653,7 +653,7 @@ async fn non_enrolled_user_logs_in_without_a_code() {
     assert_eq!(status, StatusCode::SEE_OTHER);
 }
 
-/// #1695 — a valid pair and valid credentials from a foreign Origin
+/// A valid pair and valid credentials from a foreign Origin
 /// get no session.
 #[tokio::test]
 async fn login_from_a_foreign_origin_is_refused() {

@@ -8,20 +8,20 @@
 //! the runtime is built, so a `Cli::with_logging()` inside `main` is
 //! always second.
 //!
-//! `tracing` discards it silently. `Setup::install` no longer does —
+//! `tracing` discards it silently. `Setup::install` does not:
 //! it reports the discard and names `#[rustango::main(logging =
-//! false)]` (#1465). Both halves are asserted below: who wins, and
+//! false)]`. Both halves are asserted below: who wins, and
 //! that losing is now audible.
 //!
 //! Its own test binary with exactly **one** test, because the global
 //! subscriber installed here is process-wide and irreversible — the same
 //! reason `logging_file_appender_live.rs` is separate. A second test in
 //! this file would install first and this one would then measure that
-//! test's subscriber instead, which is how the first draft failed.
+//! test's subscriber instead.
 //!
-//! **On measuring this.** The first version of this test asserted on
-//! `LevelFilter::current()` and reported that the *second* installer
-//! had won. It hadn't: `current()` is tracing's process-global max-level
+//! **On measuring this.** Asserting on `LevelFilter::current()` would
+//! report that the *second* installer had won. It has not: `current()`
+//! is tracing's process-global max-level
 //! hint, and merely *constructing* an `EnvFilter` raises it — installed
 //! or not. The hint answers "could anything want this level", not "whose
 //! subscriber is active". Giving each subscriber its own writer answers
@@ -45,7 +45,7 @@ fn the_second_installer_is_discarded_and_setup_says_so() {
     let second = CaptureWriter::default();
 
     let w = first.clone();
-    // `with_ansi(false)`: enabling the `ansi` feature (#1480) made
+    // `with_ansi(false)`: enabling the `ansi` feature made
     // `fmt` colour by default, and escape codes land *between* the
     // characters a substring assertion looks for — `tenant=acme`
     // becomes `\x1b[3mtenant\x1b[0m\x1b[2m=\x1b[0macme`. A test that
@@ -83,10 +83,10 @@ fn the_second_installer_is_discarded_and_setup_says_so() {
         second.contents()
     );
 
-    // #1465. The framework's own installer is the one a project
+    // The framework's own installer is the one a project
     // actually reaches, via `Cli::with_logging()`. It loses the same
-    // way — and used to lose in silence, which is why `format =
-    // "json"` stayed pretty with nothing to explain it.
+    // way, and losing in silence would leave `format =
+    // "json"` staying pretty with nothing to explain it.
     let before = first.contents().len();
     let guard = rustango::logging::Setup::new()
         .with_format(rustango::logging::Format::Json)
@@ -98,8 +98,8 @@ fn the_second_installer_is_discarded_and_setup_says_so() {
     let warning = &first.contents()[before..];
     assert!(
         warning.contains("logging setup ignored"),
-        "a discarded `Setup::install` must say so — that silence was the \
-         whole of #1465. Emitted since the last assert: {warning:?}",
+        "a discarded `Setup::install` must say so. \
+         Emitted since the last assert: {warning:?}",
     );
     assert!(
         warning.contains("logging = false"),

@@ -1,7 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite tests for the macro-emitted `Model::count` /
-//! `Model::exists` shortcuts — Eloquent `Model::count()` /
-//! `Model::query()->exists()` parity.
+//! `Model::exists` shortcuts.
 
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};

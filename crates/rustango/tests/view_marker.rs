@@ -1,4 +1,4 @@
-//! `#[rustango(view)]` marker — closes #293 / T2.10.
+//! `#[rustango(view)]` marker.
 //!
 //! Pins:
 //!   1. The flag parses and lands on `ModelSchema::is_view`.

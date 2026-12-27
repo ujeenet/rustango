@@ -1,4 +1,4 @@
-//! Creating a tenant from an inbound webhook (#1323).
+//! Creating a tenant from an inbound webhook.
 //!
 //! A billing system fires `checkout.completed`; a tenant appears. The
 //! alternative today is that somebody notices and runs a CLI verb.
@@ -33,8 +33,8 @@
 //!
 //! Provisioning takes tens of seconds — well past any webhook
 //! provider's timeout — so the endpoint verifies, opens a run, spawns
-//! the work and returns `202` with the run id. The run is persisted
-//! (#1321), so the outcome is durable and readable from the operator
+//! the work and returns `202` with the run id. The run is persisted,
+//! so the outcome is durable and readable from the operator
 //! console even though the task itself is in-process. A pod that dies
 //! mid-run leaves the run in `running`, which is exactly the state
 //! that table was designed to make visible.
@@ -111,7 +111,7 @@ impl Default for UrlPolicy {
 }
 
 /// An HMAC key of at least [`WebhookSecret::MIN_LEN`] bytes, so an unset
-/// env var read as `""` can't become a key anyone can sign with (#1850).
+/// env var read as `""` can't become a key anyone can sign with.
 #[derive(Clone)]
 pub struct WebhookSecret(Arc<Vec<u8>>);
 
@@ -157,7 +157,7 @@ pub struct WebhookConfig {
     /// `None` takes the registry's; anything else must equal it.
     pub backend: Option<BackendKind>,
     /// A `running` run with no event for this long is taken as dead, so
-    /// a retry of its event starts over (#1883).
+    /// a retry of its event starts over.
     pub stale_run_after: Duration,
 }
 
@@ -398,7 +398,7 @@ async fn handle(
         .await
         .map_err(|e| Refusal::Internal(e.to_string()))?
     {
-        // A failed or interrupted run starts over under the same key (#1883).
+        // A failed or interrupted run starts over under the same key.
         let retry = store::release_for_retry(&registry, &existing, state.config.stale_run_after)
             .await
             .map_err(|e| Refusal::Internal(e.to_string()))?;
@@ -759,7 +759,7 @@ mod tests {
         assert_eq!(status(io), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
-    /// An unset env var read as `""` must not become a usable key (#1850).
+    /// An unset env var read as `""` must not become a usable key.
     #[test]
     #[should_panic(expected = "at least 32 bytes")]
     fn an_empty_secret_is_refused() {

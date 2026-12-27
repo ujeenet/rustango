@@ -1,5 +1,5 @@
 #![cfg(feature = "postgres")]
-//! Live PG test for QuerySet set algebra (issue #25). Verifies UNION
+//! Live PG test for QuerySet set algebra. Verifies UNION
 //! / INTERSECT / EXCEPT runtime semantics + that outer ORDER BY /
 //! LIMIT apply to the merged result. Skips silently when
 //! `DATABASE_URL` is unset.

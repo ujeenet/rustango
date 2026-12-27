@@ -1,5 +1,5 @@
 //! `DatabaseCache::add` set-if-absent semantics on **Postgres and
-//! MySQL** (#1281). The SQLite arm is covered in
+//! MySQL**. The SQLite arm is covered in
 //! `cache_db_backend_sqlite_live.rs`.
 //!
 //! Worth its own file because the two arms are *different SQL*. PG and

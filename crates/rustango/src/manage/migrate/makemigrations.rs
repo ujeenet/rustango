@@ -171,7 +171,7 @@ pub(super) fn makemigrations<W: Write>(
     }
 
     // Single-tenant (no registry-scoped models): one migration covering
-    // every registered model — the v0.24.x behavior.
+    // every registered model.
     match crate::migrate::make::make_migrations_with(dir, name.as_deref(), drops)? {
         Some(mig) => {
             writeln!(w, "wrote {}", file_path(dir, &mig.name).display())?;
@@ -185,7 +185,7 @@ pub(super) fn makemigrations<W: Write>(
 }
 
 /// A migrated registry model marks a tenancy project. Unmanaged ones
-/// don't: `Translation` is registry-scoped in every build (#2360).
+/// don't: `Translation` is registry-scoped in every build.
 pub(super) fn has_registry_models() -> bool {
     inventory::iter::<crate::core::ModelEntry>
         .into_iter()
@@ -220,7 +220,7 @@ pub(super) fn write_scoped_migration<W: Write>(
     Ok(())
 }
 
-/// `makemigrations --merge` — issue #346. Reconcile divergent
+/// `makemigrations --merge`. Reconcile divergent
 /// migration history by writing an empty-forward marker file.
 pub(super) fn run_merge<W: Write>(dir: &Path, w: &mut W) -> Result<(), MigrateError> {
     match crate::migrate::make::make_merge_migration(dir)? {

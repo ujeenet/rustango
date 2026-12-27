@@ -1,4 +1,4 @@
-//! The test this crate never had (#1207).
+//! The test this crate never had.
 //!
 //! `templates.rs` claimed "CI snapshot-tests the generated output by running
 //! `cargo check` on each template". Nothing did — the unit tests are
@@ -10,7 +10,7 @@
 //! These tests generate each template into a tempdir and compile it. They use
 //! `--rustango-path` so they validate the **working tree** rather than the last
 //! published release — checking against crates.io would have said "fine" while
-//! the tree was broken, and vice versa.
+//! the tree is broken, and vice versa.
 //!
 //! Marked `#[ignore]` because each case compiles rustango (minutes, not
 //! milliseconds) and `cargo test` should stay fast for everyone else. CI runs
@@ -90,7 +90,7 @@ fn scaffold_target() -> PathBuf {
 ///
 /// The bar matters because a project you have just generated is the one moment
 /// when there is nothing of yours to blame: anything the compiler says about it
-/// is the generator's (#1210).
+/// is the generator's.
 fn check(root: &Path, extra: &[&str]) -> (bool, usize, String) {
     let out = Command::new(env!("CARGO"))
         .current_dir(root)
@@ -100,7 +100,7 @@ fn check(root: &Path, extra: &[&str]) -> (bool, usize, String) {
         // per feature set rather than once per test.
         .env("CARGO_TARGET_DIR", scaffold_target())
         .env("CARGO_INCREMENTAL", "0")
-        // Pick deps the running toolchain supports; the repo pins 1.94 (#2310).
+        // Pick deps the running toolchain supports; the repo pins 1.94.
         .env("CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS", "fallback")
         .output()
         .expect("run cargo check");
@@ -142,7 +142,7 @@ fn assert_compiles_with(template: &str, scaffold: &[&str], extra: &[&str], label
     assert_eq!(
         warnings, 0,
         "`{template}` {label} compiled but emitted {warnings} warning(s) — a \
-         freshly generated project must be clean (#1210):\n{log}"
+         freshly generated project must be clean:\n{log}"
     );
 }
 
@@ -169,11 +169,10 @@ fn tenant_template_compiles() {
 // ------------------------------------------------- the advertised backend switch
 
 // The generated manifest documents `cargo run --no-default-features --features
-// sqlite`. That invocation used to be the one that *broke* the build: the
-// dependency pinned `rustango/postgres` while the project's own `postgres`
-// feature was off, and `#[derive(Model)]` gated its emissions on the project's
-// features — so rustango demanded `MaybePgFromRow` and the derive had skipped
-// it (#1211).
+// sqlite`. It breaks the build if the dependency pins `rustango/postgres`
+// while the project's own `postgres` feature is off and `#[derive(Model)]`
+// gates its emissions on the project's features: rustango then demands
+// `MaybePgFromRow` and the derive has skipped it.
 
 #[test]
 #[ignore = "compiles rustango; run with --ignored"]
@@ -215,7 +214,7 @@ fn tenant_template_compiles_on_sqlite() {
     );
 }
 
-// -------------------------------------------------------- `--backend` (#1345)
+// -------------------------------------------------------- `--backend`
 //
 // The switch above is what a project can *reach*; these are what it is
 // *generated as*. `--backend sqlite` has to compile with a bare `cargo check`,
@@ -239,7 +238,7 @@ fn tenant_on_sqlite_backend_compiles_as_generated() {
     assert_compiles_with("tenant", &["--backend", "sqlite"], &[], "tenant-sqlite");
 }
 
-// ------------------------------------------------------- `--features` (#1345)
+// ------------------------------------------------------- `--features`
 
 /// Opt-ins no template reaches — the reason the flag exists.
 #[test]
@@ -268,6 +267,20 @@ fn mcp_feature_compiles() {
 fn rgo_alias_compiles() {
     assert_compiles_with("tenant", &["--alias", "rgo"], &[], "alias-tenant");
     assert_compiles_with("fullstack", &["--alias", "rgo"], &[], "alias-fullstack");
+}
+
+#[test]
+#[ignore = "compiles rustango; run with --ignored"]
+fn telemetry_compiles_in_the_tenant_template() {
+    assert_compiles_with("tenant", &["--telemetry"], &[], "telemetry-tenant");
+}
+
+/// MariaDB gets its own `init()` line, the alias its own macro path.
+#[test]
+#[ignore = "compiles rustango; run with --ignored"]
+fn telemetry_compiles_on_mariadb_with_the_alias() {
+    let flags = ["--telemetry", "--backend", "mariadb", "--alias", "rgo"];
+    assert_compiles_with("api", &flags, &[], "telemetry-api");
 }
 
 // ------------------------------------------------------------ run it
@@ -445,4 +458,85 @@ fn fullstack_project_starts_on_engine_v2() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(text.contains("Applied 0001_initial"), "{text}");
+}
+
+/// A `--telemetry` project sends a trace to the address in its environment,
+/// and `make:worker` writes a worker that does the same.
+#[test]
+#[ignore = "compiles rustango; run with --ignored"]
+fn telemetry_project_sends_a_trace() {
+    use std::io::{Read, Write};
+    if !in_repo() {
+        eprintln!("skipping: crates/rustango not alongside — not a repo checkout");
+        return;
+    }
+    let flags = ["--backend", "sqlite", "--telemetry", "--features", "jobs"];
+    let (work, root) = generate("fullstack", &flags, "telemetry-run");
+    let cargo = |args: &[&str]| {
+        let done = Command::new(env!("CARGO"))
+            .current_dir(&root)
+            .args(args)
+            .env("CARGO_TARGET_DIR", scaffold_target())
+            .env("CARGO_INCREMENTAL", "0")
+            .env("CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS", "fallback")
+            .status()
+            .expect("run cargo");
+        assert!(done.success(), "cargo {args:?} failed");
+    };
+    cargo(&["run", "--", "make:worker", "Mailer"]);
+    let worker = std::fs::read_to_string(root.join("src/bin/mailer.rs")).expect("worker");
+    assert!(worker.contains("rustango_telemetry::init()"), "{worker}");
+    cargo(&["build", "--bins"]);
+
+    // A collector that only notes which addresses are asked for.
+    let collector = std::net::TcpListener::bind("127.0.0.1:0").expect("collector");
+    let endpoint = format!("http://{}", collector.local_addr().expect("address"));
+    let (seen, asked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in collector.incoming().flatten() {
+            let mut stream = stream;
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(300)));
+            let mut request = Vec::new();
+            let _ = stream.read_to_end(&mut request);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let text = String::from_utf8_lossy(&request);
+            let _ = seen.send(text.lines().next().unwrap_or_default().to_owned());
+        }
+    });
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("free port")
+        .port();
+    let log = work.join("server.log");
+    let mut server = Command::new(scaffold_target().join("debug").join("probe"))
+        .current_dir(&root)
+        .env("DATABASE_URL", "sqlite://./probe_dev.db?mode=rwc")
+        .env("RUSTANGO_BIND", format!("127.0.0.1:{port}"))
+        .env("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
+        .env("OTEL_BSP_SCHEDULE_DELAY", "200")
+        .stdout(std::fs::File::create(&log).expect("log file"))
+        .stderr(std::fs::File::create(work.join("server.err")).expect("log file"))
+        .spawn()
+        .expect("start the server");
+    // Any page will do: ask until a trace arrives.
+    let traced = (0..300).any(|_| {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            let _ = get_head(port, "/");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        asked
+            .try_iter()
+            .any(|line| line.starts_with("POST /v1/traces"))
+    });
+    let _ = server.kill();
+    let _ = server.wait();
+    let logs = format!(
+        "{}{}",
+        std::fs::read_to_string(&log).unwrap_or_default(),
+        std::fs::read_to_string(work.join("server.err")).unwrap_or_default()
+    );
+    let _ = std::fs::remove_dir_all(&work);
+    assert!(traced, "no trace arrived:\n{logs}");
 }

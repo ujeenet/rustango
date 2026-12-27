@@ -1,5 +1,4 @@
-//! Nothing outside the derive macro imports `sql::__macro_internals`
-//! (#1431).
+//! Nothing outside the derive macro imports `sql::__macro_internals`.
 //!
 //! The module carries "**Not part of the public API; do not import**"
 //! and had fourteen call sites across twelve files: nine in-tree
@@ -9,11 +8,8 @@
 //! copied an import the crate forbids, against a function `cargo doc`
 //! will not show them because the module is `#[doc(hidden)]`.
 //!
-//! (The breakdown used to read "ten in-tree tests, the cookbook's
-//! chapter-3 test, and two in the flagship example" — which sums to
-//! thirteen, counts `cookbook_blog` twice under two names, and omits
-//! the library's own call site, the one that most undermines the
-//! prohibition. That site is gone and the guard walks `src/` too, #1516.)
+//! The one in the library is the one that most undermines the
+//! prohibition, so the guard walks `src/` too.
 //!
 //! They were not misusing it. There was no public way to run an
 //! aggregate or a prefetch against a specific executor rather than a
@@ -74,12 +70,12 @@ fn nothing_outside_the_macro_imports_macro_internals() {
     assert!(
         offenders.is_empty(),
         "{} file(s) import `sql::__macro_internals`, which is `#[doc(hidden)]` and \
-         documented as \"do not import\" (#1431). The executor-taking operations are \
+         documented as \"do not import\". The executor-taking operations are \
          public — use `rustango::sql::{{fetch_aggregate_on, insert_on, update_on, \
          bulk_insert_on, annotate_count_children_on}}`. `delete_on` and \
          `insert_returning_on` are deliberately still hidden — nothing outside \
          codegen had asked for them. If you need one of those, that is a missing \
-         public API and belongs on #1431, not an import from here.\n  {}",
+         public API: add it there, do not import it from here.\n  {}",
         offenders.len(),
         offenders.join("\n  ")
     );

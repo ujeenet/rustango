@@ -1,5 +1,5 @@
 //! Live integration test for the MCP **user-owned-keys** + **skill↔permission**
-//! `manage` verbs on SQLite (epic #1013 follow-up).
+//! `manage` verbs on SQLite.
 //!
 //! Drives the full CLI dispatch — `migrate-registry` → `create-tenant`
 //! (database mode) → `create-user` → the new verbs:

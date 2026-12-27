@@ -103,7 +103,7 @@ impl Env {
     }
 
     /// `create_tenant` options for a tenant with storage of its own; the
-    /// registry's own database is refused (#2320).
+    /// registry's own database is refused.
     async fn tenant_opts(&mut self, tag: &str) -> CreateTenantOpts {
         let org = self.own_tenant(tag).await;
         CreateTenantOpts::default()
@@ -303,7 +303,7 @@ fn scoped_migration(dir: &Path, name: &str, sql: &str, scope: rustango::migrate:
 /// Fails on every backend and writes nothing.
 const BROKEN: &str = "SELECT * FROM rustango_no_such_table_2392";
 
-/// #2392 — a failed migration is an error, and the tenant stays inactive.
+/// A failed migration is an error, and the tenant stays inactive.
 async fn create_tenant_returns_a_failed_migration(pool: &Pool) {
     let mut env = Env::new(pool).await;
     let dir = env.dir("migrations");
@@ -321,7 +321,7 @@ async fn create_tenant_returns_a_failed_migration(pool: &Pool) {
     assert!(!org.active, "a half-migrated tenant must not resolve");
 }
 
-/// #2392 — `create_tenant_if_missing` finishes a create that failed at migrate.
+/// `create_tenant_if_missing` finishes a create that failed at migrate.
 async fn create_tenant_if_missing_finishes_a_failed_create(pool: &Pool) {
     let mut env = Env::new(pool).await;
     let dir = env.dir("migrations");
@@ -337,7 +337,7 @@ async fn create_tenant_if_missing_finishes_a_failed_create(pool: &Pool) {
     assert!(org.active, "the failed create was not finished");
 }
 
-/// #2392 — a suspended tenant is not reactivated by `create_tenant_if_missing`.
+/// A suspended tenant is not reactivated by `create_tenant_if_missing`.
 async fn create_tenant_if_missing_leaves_a_suspended_tenant(pool: &Pool) {
     let env = Env::new(pool).await;
     let mut org = rustango::testkit::org_with(|o| {
@@ -359,7 +359,7 @@ async fn create_tenant_if_missing_leaves_a_suspended_tenant(pool: &Pool) {
     assert!(!got.active, "a suspended tenant was reactivated");
 }
 
-/// #2392 — a clean run activates the tenant.
+/// A clean run activates the tenant.
 async fn create_tenant_activates_after_migrating(pool: &Pool) {
     let mut env = Env::new(pool).await;
     let opts = env.tenant_opts("clean").await;
@@ -370,7 +370,7 @@ async fn create_tenant_activates_after_migrating(pool: &Pool) {
     assert!(org.active);
 }
 
-/// #2392 — creating a tenant does not migrate the others.
+/// Creating a tenant does not migrate the others.
 async fn create_tenant_migrates_only_the_new_tenant(pool: &Pool) {
     let mut env = Env::new(pool).await;
     let mut other = env.own_tenant("other").await;
@@ -390,7 +390,7 @@ async fn create_tenant_migrates_only_the_new_tenant(pool: &Pool) {
     );
 }
 
-/// #2393 — a migration only an inactive tenant's ledger records is not forgotten.
+/// A migration only an inactive tenant's ledger records is not forgotten.
 async fn forget_pending_refuses_a_tenant_applied_migration(pool: &Pool) {
     let mut env = Env::new(pool).await;
     let mut org = env.own_tenant("fp").await;
@@ -552,7 +552,7 @@ async fn tenant_migrate_sends_migrate_signals(pool: &Pool) {
     assert_eq!(ours, ["pre", "post"], "{:?}", env.backend());
 }
 
-/// #2393 — a tenant whose ledger can't be read refuses, and a missing SQLite
+/// A tenant whose ledger can't be read refuses, and a missing SQLite
 /// file is not created by looking.
 async fn forget_pending_refuses_an_unreadable_tenant(pool: &Pool) {
     let env = Env::new(pool).await;
@@ -614,7 +614,7 @@ fn schema_request(slug: &str, schema: &str, host: Option<String>) -> ProvisionRe
     .with_run_migrations(false)
 }
 
-/// #2394 — a schema-mode tenant does not adopt a schema that exists. Off
+/// A schema-mode tenant does not adopt a schema that exists. Off
 /// Postgres, schema mode itself is refused and no row is written.
 async fn an_existing_schema_is_not_adopted(pool: &Pool) {
     let env = Env::new(pool).await;
@@ -765,7 +765,7 @@ where
     create.await.expect("join")
 }
 
-/// #2394 — when `create_tenant`'s Org row fails, the schema it made is dropped.
+/// When `create_tenant`'s Org row fails, the schema it made is dropped.
 async fn create_tenant_releases_its_schema_on_a_failed_insert(pool: &Pool) {
     let env = Env::new(pool).await;
     if env.backend() != BackendKind::Postgres {
@@ -792,7 +792,7 @@ async fn create_tenant_releases_its_schema_on_a_failed_insert(pool: &Pool) {
     }
 }
 
-/// #2394 — the same for `provision_tenant`.
+/// The same for `provision_tenant`.
 async fn provision_releases_its_schema_on_a_failed_insert(pool: &Pool) {
     let env = Env::new(pool).await;
     if env.backend() != BackendKind::Postgres {

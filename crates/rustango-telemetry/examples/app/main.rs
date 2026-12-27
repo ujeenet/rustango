@@ -40,9 +40,5 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::set_var("DATABASE_URL", "sqlite://telemetry-demo.db?mode=rwc");
     }
     let _telemetry = rustango_telemetry::init()?;
-    Cli::new()
-        .with_settings_from_env()
-        .api(rustango_telemetry::trace(api()))
-        .run()
-        .await
+    Cli::new().with_settings_from_env().api(api()).run().await
 }

@@ -1,5 +1,5 @@
 //! Login per-IP and global limits on a database cache are shared by every
-//! replica on it (#1809).
+//! replica on it.
 
 #![cfg(all(
     feature = "admin",

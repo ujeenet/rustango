@@ -1,14 +1,10 @@
-//! End-to-end live test for the `SessionUser` extractor on SQLite
-//! (rustango#317).
+//! End-to-end live test for the `SessionUser` extractor on SQLite.
 //!
-//! Before the fix, `crate::tenancy::extractors::session_user` was gated
-//! behind `#[cfg(feature = "postgres")]` because its inner
-//! User-fetch ran through `pools.acquire(&org)` + `fetch_on(&mut **conn)`,
-//! a PG-specific path. The tri-dialect lift swapped that for
-//! `scoped_pool` + `fetch`, matching `SessionOperator`'s
-//! shape and unblocking sqlite/mysql tenancy builds.
+//! `crate::tenancy::extractors::session_user` fetches the user through
+//! `scoped_pool` + `fetch`, matching `SessionOperator`, so it builds for
+//! sqlite and mysql tenancy as well as postgres.
 //!
-//! This test proves the new path compiles + runs end-to-end on
+//! This test proves the path compiles + runs end-to-end on
 //! SQLite by:
 //!
 //! 1. Building a `TenantContext<sqlx::Sqlite>` with an in-memory
@@ -126,7 +122,7 @@ async fn session_user_anon_path_returns_none_on_sqlite() {
     );
 }
 
-/// #1338: a password change in the same second as the login still ends
+/// A password change in the same second as the login still ends
 /// that session, and a login made after the change works.
 #[tokio::test]
 async fn a_password_change_in_the_login_second_ends_that_session() {
@@ -449,7 +445,7 @@ async fn current_member_ends_on_a_same_second_password_change() {
 }
 
 /// `member_auth::logout` ends the member and tenant cookies from before
-/// it, and a login in the same second still works (#1855).
+/// it, and a login in the same second still works.
 #[cfg(feature = "sso")]
 #[tokio::test]
 async fn a_member_logout_ends_member_and_tenant_sessions() {
@@ -537,7 +533,7 @@ async fn a_member_logout_ends_member_and_tenant_sessions() {
     );
 }
 
-/// `SessionOperator` refuses a session issued at or before the logout cut-off (#1855).
+/// `SessionOperator` refuses a session issued at or before the logout cut-off.
 #[tokio::test]
 async fn session_operator_ends_at_the_logout_cutoff() {
     use rustango::tenancy::extractors::SessionOperator;

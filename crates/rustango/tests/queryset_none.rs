@@ -1,4 +1,4 @@
-//! Issue #331 — `QuerySet::none()` returns an empty queryset.
+//! `QuerySet::none()` returns an empty queryset.
 //!
 //! Verifies that every terminal op short-circuits to the empty
 //! result without violating typing or panicking. Hits sqlite live so

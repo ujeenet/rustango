@@ -261,6 +261,7 @@ pub fn text(value: Option<&Value>) -> String {
     match value {
         Some(Value::StringValue(s)) => s.clone(),
         Some(Value::IntValue(n)) => n.to_string(),
+        Some(Value::BoolValue(b)) => b.to_string(),
         other => format!("{other:?}"),
     }
 }
@@ -270,6 +271,23 @@ pub fn attribute(span: &Span, key: &str) -> Option<String> {
         .iter()
         .find(|a| a.key == key)
         .map(|a| text(a.value.as_ref().and_then(|v| v.value.as_ref())))
+}
+
+/// One request to an app of rustango, with every layer it has.
+#[allow(dead_code)] // Not every test has an app in its own process.
+pub async fn ask(api: axum::Router, path: &str) {
+    use tower::ServiceExt as _;
+    let pool = rustango::sql::Pool::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let app = rustango::manage::Cli::new()
+        .with_settings(&rustango::config::Settings::default())
+        .api(api)
+        .__served_router(pool)
+        .unwrap();
+    let request = axum::http::Request::get(path).header("host", "localhost");
+    let request = request.body(axum::body::Body::empty()).unwrap();
+    assert_eq!(app.oneshot(request).await.unwrap().status(), 200);
 }
 
 /// The app, in a folder of its own.

@@ -211,7 +211,7 @@ pub fn configure_argon2(params: Argon2Params) -> bool {
 }
 
 /// The `[auth] argon2_*` values; `false` if app code already set them.
-// Only `manage` applies settings (#1948).
+// Only `manage` applies settings.
 #[cfg(all(feature = "config", feature = "manage"))]
 pub(crate) fn configure_argon2_from_settings(params: Argon2Params) -> bool {
     ARGON2.set_from_settings(params)
@@ -406,8 +406,8 @@ pub(crate) async fn stored_hash<'c, E: crate::sql::SqlExecutor<'c>>(
 }
 
 /// A password change: store `new` over `old` and stamp `password_changed_at`,
-/// writing no other column, so a deactivate or demote meanwhile stands
-/// (#2467). `false` when the password changed meanwhile.
+/// writing no other column, so a deactivate or demote meanwhile stands.
+/// `false` when the password changed meanwhile.
 ///
 /// # Errors
 /// [`crate::sql::ExecError::UnsavedRow`] for a row never saved; driver failures.
@@ -523,7 +523,7 @@ pub fn configure_hash_wait(wait: std::time::Duration) -> bool {
 }
 
 /// The `[auth] hash_wait_ms` value; `false` if app code already set one.
-// Only `manage` applies settings (#1948).
+// Only `manage` applies settings.
 #[cfg(all(feature = "config", feature = "manage"))]
 pub(crate) fn configure_hash_wait_from_settings(wait: std::time::Duration) -> bool {
     HASH_WAIT.set_from_settings(wait)
@@ -781,7 +781,7 @@ mod tests {
     }
 
     /// On a current-thread runtime an inline hash freezes every other
-    /// task; off the runtime a 1 ms ticker keeps running (#1709).
+    /// task; off the runtime a 1 ms ticker keeps running.
     #[tokio::test(flavor = "current_thread")]
     async fn async_variants_do_not_block_the_runtime() {
         let pw = crate::testkit::secrets::password("user");
@@ -819,7 +819,7 @@ mod tests {
     }
 
     /// A full queue answers `Busy` after the wait instead of queueing
-    /// forever, and a freed slot is usable again (#1732).
+    /// forever, and a freed slot is usable again.
     #[tokio::test]
     async fn a_full_queue_times_out_then_recovers() {
         let wait = std::time::Duration::from_millis(20);

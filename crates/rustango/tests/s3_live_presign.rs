@@ -223,7 +223,7 @@ async fn presigned_get_rejects_after_ttl_expires() {
     storage.delete(&key).await.ok();
 }
 
-/// #1851: a signed length caps the PUT, and `metadata` reports the
+/// A signed length caps the PUT, and `metadata` reports the
 /// object's real size and type.
 #[tokio::test]
 async fn presigned_put_refuses_another_size_and_metadata_reports_the_object() {

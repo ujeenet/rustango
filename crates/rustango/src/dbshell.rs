@@ -354,7 +354,7 @@ fn mysql_option_flags(url: &str) -> Result<Vec<OsString>, String> {
 }
 
 /// A libpq connection: the URL for argv, the password for `PGPASSWORD`,
-/// so it never shows in `ps` (#1864, #2324).
+/// so it never shows in `ps`.
 pub(crate) struct LibpqConn {
     url: String,
     password: Option<String>,
@@ -430,7 +430,7 @@ impl LibpqConn {
 mod tests {
     use super::*;
 
-    /// #1864 — the password goes to `PGPASSWORD`, never argv.
+    /// The password goes to `PGPASSWORD`, never argv.
     #[test]
     fn conn_keeps_the_password_out_of_the_url() {
         let conn = |url| LibpqConn::new(url).unwrap();

@@ -363,7 +363,7 @@ where
 /// Serve `app` until [`shutdown_signal`], then give open connections
 /// `drain` to finish. SSE and long-poll never finish on their own, so
 /// without a deadline SIGTERM waited for SIGKILL. This is the
-/// crate's only `axum::serve`, so no serve path can skip the drain (#1948).
+/// crate's only `axum::serve`, so no serve path can skip the drain.
 ///
 /// ```ignore
 /// serve_until_drained(listener, app, drain).await?;

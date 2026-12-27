@@ -1,14 +1,12 @@
-//! A tenant database on disk must actually be normalised by `migrate`
-//! (#1464).
+//! A tenant database on disk must actually be normalised by `migrate`.
 //!
-//! The fix for #1464 shipped wired into `manage::migrate::migrate`, the
-//! single-database path — and `tenancy::manage` intercepts the
+//! Wiring the SQLite datetime sweep into `manage::migrate::migrate` alone
+//! is not enough: `tenancy::manage` intercepts the
 //! `migrate` verb *before* the fall-through to it, deliberately, so
-//! migrations stay scope-aware. The result was that no tenancy
-//! deployment ran the sweep at all: not one tenant database, not even
-//! the registry, while the same release switched every write path to
-//! RFC3339. Tenants got the new assumption with none of the repair, and
-//! `migrate` reported success.
+//! migrations stay scope-aware. No tenancy
+//! deployment would run the sweep at all: not one tenant database, not
+//! even the registry, while every write path uses RFC3339, and
+//! `migrate` would report success.
 //!
 //! `every_migrate_path_normalises_datetimes` guards the call sites by
 //! reading the source. This is the other half: real files on disk, a
@@ -127,8 +125,7 @@ async fn migrate_normalises_every_tenant_database_on_disk() {
     }
 
     // The sweep as the tenancy migrator runs it, once per tenant
-    // database. This is the call the fix adds; before it, this loop was
-    // the thing that never happened.
+    // database.
     for org in [&acme, &beta] {
         let pool = pools.scoped_pool(org).await.expect("acquire");
         let p: rustango::sql::Pool = pool.as_sqlite().unwrap().clone().into();
@@ -151,8 +148,8 @@ async fn migrate_normalises_every_tenant_database_on_disk() {
             "{}: the space-separated legacy shape must be converted",
             org.slug
         );
-        // sqlx's old variable-width shape — the one the first version
-        // of the sweep's LIKE mask missed entirely.
+        // sqlx's variable-width shape, which a LIKE mask for the
+        // space-separated one misses.
         assert_eq!(
             created_at_for(&pools, org, "fr").await,
             "2026-09-11T11:00:00.000000+00:00",

@@ -183,7 +183,7 @@ struct CookiePayload {
     /// `""`, which never matches, so they need one fresh login.
     #[serde(default)]
     auth_hash: PasswordFingerprint,
-    /// Issued-at, Unix seconds; checked against `sessions_revoked_at` (#1855).
+    /// Issued-at, Unix seconds; checked against `sessions_revoked_at`.
     /// `0` for older cookies.
     #[serde(default)]
     iat: i64,

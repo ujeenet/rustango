@@ -41,8 +41,8 @@ pub(crate) fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
 }
 
 /// Turn a panicking handler into a logged, opaque 500 instead of a
-/// dropped connection (#1541). Layers added after this one see that 500,
-/// so call it before your own header or request-id layers (#2168):
+/// dropped connection. Layers added after this one see that 500,
+/// so call it before your own header or request-id layers:
 ///
 /// ```ignore
 /// let api = rustango::server::catch_panics(routes).layer(my_headers);

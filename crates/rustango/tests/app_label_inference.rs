@@ -1,4 +1,4 @@
-//! Integration test for slice 9.0g — verify the macro + inventory
+//! Integration test: verify the macro + inventory
 //! pipeline records `module_path!()` correctly and
 //! `ModelEntry::resolved_app_label` infers an app label
 //! from a model's module location, with the explicit

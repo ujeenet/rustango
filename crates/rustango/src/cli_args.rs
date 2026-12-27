@@ -62,7 +62,7 @@ impl From<ArgError> for crate::migrate::MigrateError {
 }
 
 /// What a verb accepts. Declared once so every verb refuses the same way:
-/// an ignored flag runs the bare verb and exits 0 (#1909, #1910).
+/// an ignored flag runs the bare verb and exits 0.
 pub(crate) struct Spec<'a> {
     pub(crate) verb: &'a str,
     pub(crate) usage: &'a str,
@@ -102,7 +102,7 @@ impl Parsed {
         self.switches.iter().any(|s| s == flag)
     }
 
-    /// `--on` / `--off`, refusing both rather than guessing (#1355).
+    /// `--on` / `--off`, refusing both rather than guessing.
     pub(crate) fn on_off(&self) -> Result<Option<bool>, ArgError> {
         match (self.has("--on"), self.has("--off")) {
             (true, true) => Err(ArgError::new(

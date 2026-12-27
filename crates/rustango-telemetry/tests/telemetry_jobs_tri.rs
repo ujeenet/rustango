@@ -1,12 +1,10 @@
-//! The wrapped database queue on each backend: a job sent through it obeys the
-//! block it is sent in, its unique key, its time and a cancel, and has the key.
+//! After `init()`, on each backend: a job sent in a request obeys the block it
+//! is sent in, its unique key, its time and a cancel, and has its link beside
+//! the payload.
 
-#![cfg(all(
-    feature = "jobs",
-    any(feature = "postgres", feature = "mysql", feature = "sqlite")
-))]
+#![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use opentelemetry::trace::{
@@ -21,15 +19,14 @@ use rustango::sql::sqlx::types::Json;
 use rustango::sql::{atomic, raw_query_pool, ExecError, Pool};
 use rustango::testkit::matrix::drop_table;
 use rustango::tri_dialect_test;
-use rustango_telemetry::{traced_queue, TracedQueue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-type Queue = Arc<TracedQueue<DatabaseJobQueue>>;
+type Queue = Arc<DatabaseJobQueue>;
 
 static RAN: Mutex<Vec<i64>> = Mutex::new(Vec::new());
 
-/// Refuses the key, so a run proves it was taken out.
+/// Refuses a key it does not know, so nothing of ours may be in its payload.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Note {
@@ -45,6 +42,8 @@ impl Job for Note {
 }
 
 async fn setup(pool: &Pool) {
+    static ON: OnceLock<rustango_telemetry::Telemetry> = OnceLock::new();
+    ON.get_or_init(|| rustango_telemetry::init().unwrap());
     for table in ["rustango_jobs", "rustango_jobs_failed", "rustango_job_runs"] {
         drop_table(pool, table).await;
     }
@@ -55,10 +54,11 @@ async fn setup(pool: &Pool) {
 async fn queue(pool: &Pool) -> Queue {
     let queue =
         DatabaseJobQueue::with_workers(pool.clone(), 1).poll_interval(Duration::from_millis(25));
-    let queue = traced_queue(queue);
     queue.register::<Note>().await;
     Arc::new(queue)
 }
+
+const REQUEST: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
 /// The span of a request, without an SDK.
 fn request() -> Context {
@@ -71,12 +71,14 @@ fn request() -> Context {
     ))
 }
 
-/// The `n` of each waiting job, in order. Each one has the key.
+/// The `n` of each waiting job, in order. Each one has the link.
 async fn waiting(pool: &Pool) -> Vec<i64> {
-    let sql = "SELECT payload FROM rustango_jobs ORDER BY id";
-    let rows: Vec<(Json<Value>,)> = raw_query_pool(sql, vec![], pool).await.unwrap();
-    let read = |(Json(payload),): (Json<Value>,)| {
-        assert!(payload["_trace"].is_string(), "{payload}");
+    let sql = "SELECT payload, context FROM rustango_jobs ORDER BY id";
+    let rows: Vec<(Json<Value>, Json<Value>)> = raw_query_pool(sql, vec![], pool).await.unwrap();
+    let read = |(Json(payload), Json(context)): (Json<Value>, Json<Value>)| {
+        assert_eq!(payload.as_object().unwrap().len(), 1, "{payload}");
+        let link = context["trace"].as_str().unwrap_or_default();
+        assert!(link.starts_with(REQUEST), "{context}");
         payload["n"].as_i64().unwrap()
     };
     rows.into_iter().map(read).collect()

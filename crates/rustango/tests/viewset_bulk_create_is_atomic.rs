@@ -1,4 +1,4 @@
-//! Bulk create is atomic in the writes, not just the validation (#1403).
+//! Bulk create is atomic in the writes, not just the validation.
 //!
 //! `docs/viewsets.md` said "validated atomically (one bad element
 //! rejects the whole batch)". Validation was atomic; the writes were
@@ -17,10 +17,10 @@
 //! deleted. That is the class that reached the loop, and the class the
 //! loop handled worst.
 //!
-//! Run on all three backends, because the fix is a transaction and
+//! Run on all three backends, because atomicity needs a transaction and
 //! transaction semantics are where dialects differ. SQLite always runs;
 //! Postgres and MySQL run when their URL is set, and **fail loudly**
-//! when it is set but unreachable (#1440).
+//! when it is set but unreachable.
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
@@ -103,8 +103,7 @@ async fn row_count(pool: &Pool) -> i64 {
 /// The whole issue, on one pool.
 ///
 /// Entry 2 duplicates entry 0's label. The batch must be refused **and
-/// leave the table empty** — before the fix, entries 0 and 1 were
-/// committed and only the 400 came back.
+/// leave the table empty**, not commit entries 0 and 1 and answer 400.
 async fn assert_atomic(pool: &Pool, ddl: &str, backend: &str) {
     prepare(pool, ddl).await;
 
@@ -115,7 +114,7 @@ async fn assert_atomic(pool: &Pool, ddl: &str, backend: &str) {
             {"label":"alpha","priority":3}]"#,
     )
     .await;
-    // A duplicate key is a 409 since #2075.
+    // A duplicate key is a 409.
     assert_eq!(
         status,
         StatusCode::CONFLICT,
@@ -152,7 +151,7 @@ async fn sqlite_bulk_create_is_atomic() {
 #[tokio::test]
 async fn postgres_bulk_create_is_atomic() {
     let Ok(url) = std::env::var("DATABASE_URL") else {
-        eprintln!("DATABASE_URL not set — skipping the PG arm of the #1403 guard");
+        eprintln!("DATABASE_URL not set — skipping the PG arm of the atomic bulk-create guard");
         return;
     };
     let pg = rustango::sql::PgPool::connect(&url)
@@ -165,7 +164,9 @@ async fn postgres_bulk_create_is_atomic() {
 #[tokio::test]
 async fn mysql_bulk_create_is_atomic() {
     let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
-        eprintln!("MYSQL_TEST_URL not set — skipping the MySQL arm of the #1403 guard");
+        eprintln!(
+            "MYSQL_TEST_URL not set — skipping the MySQL arm of the atomic bulk-create guard"
+        );
         return;
     };
     let my = rustango::sql::MySqlPool::connect(&url)

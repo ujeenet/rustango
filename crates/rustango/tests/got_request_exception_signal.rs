@@ -1,8 +1,7 @@
-//! Issue #413 — `got_request_exception` signal fires on 5xx
-//! responses passing through [`RequestSignalsLayer`]. Closes a
-//! partial gap: pre-#413, the signal was wired only to the
-//! `Service::Error` arm, which axum's `Infallible` bound makes
-//! effectively dead code; now 500/502/503 responses also trigger it.
+//! The `got_request_exception` signal fires on 5xx responses passing
+//! through [`RequestSignalsLayer`]. Wiring it only to the
+//! `Service::Error` arm would be dead code under axum's `Infallible`
+//! bound, so 500/502/503 responses trigger it too.
 
 #![cfg(all(feature = "signals", feature = "_axum", feature = "_tower"))]
 

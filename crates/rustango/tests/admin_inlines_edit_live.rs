@@ -1,4 +1,4 @@
-//! Live test for the editable inline flow (#50 slice 2).
+//! Live test for the editable inline flow.
 //!
 //! Spins up two models (`ile_blog` + `ile_blog_post`), registers an
 //! inline with `extra = 2` blank rows, then exercises the round-trip:

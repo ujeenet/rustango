@@ -355,7 +355,7 @@ mod tests {
         );
     }
 
-    /// v0.1 hashed `db\0<name>`, which is schema scope `{db, <name>}`.
+    /// Hashing `db\0<name>` would give the schema scope `{db, <name>}`.
     #[test]
     fn database_scope_never_equals_a_schema_scope() {
         assert_ne!(

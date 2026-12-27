@@ -1,4 +1,4 @@
-//! Login limits on the bare admin `POST /login` (#1609): per-IP limit,
+//! Login limits on the bare admin `POST /login`: per-IP limit,
 //! a per-username lock that treats unknown names like real ones, and
 //! a real user still getting in from another address.
 //!
@@ -41,7 +41,7 @@ async fn app_with(users: &[(&str, bool)]) -> (axum::Router, Pool) {
     rustango::testkit::create_tables_for::<AdminUser>(&pool)
         .await
         .unwrap();
-    // The 2FA check fails closed without its table (#1644).
+    // The 2FA check fails closed without its table.
     #[cfg(feature = "totp")]
     rustango::admin::totp_store::ensure_table(&pool)
         .await
@@ -365,7 +365,7 @@ async fn a_wrong_totp_code_counts_as_a_failure() {
 }
 
 /// The 2FA prompt (right password, no code yet) spends no per-IP
-/// tokens, so one address can log in more often than the limit (#1748).
+/// tokens, so one address can log in more often than the limit.
 #[cfg(feature = "totp")]
 #[tokio::test]
 async fn the_totp_prompt_spends_no_limit_tokens() {
@@ -403,7 +403,7 @@ async fn the_totp_prompt_spends_no_limit_tokens() {
     }
 }
 
-/// #1776 — a re-enroll without a code is no guess, so it spends no
+/// A re-enroll without a code is no guess, so it spends no
 /// per-IP tokens.
 #[cfg(feature = "totp")]
 #[tokio::test]
@@ -448,7 +448,7 @@ async fn a_codeless_reenroll_spends_no_limit_tokens() {
     }
 }
 
-/// #1791 — wrong enrollment codes count against the account like login ones.
+/// Wrong enrollment codes count against the account like login ones.
 #[cfg(feature = "totp")]
 #[tokio::test]
 async fn wrong_enrollment_codes_lock_the_account() {
@@ -528,7 +528,7 @@ async fn enrolling(
     (app, session, secret)
 }
 
-/// #1791 — a blank enrollment code is no guess, so it never locks.
+/// A blank enrollment code is no guess, so it never locks.
 #[cfg(feature = "totp")]
 #[tokio::test]
 async fn blank_enrollment_codes_never_lock() {
@@ -540,7 +540,7 @@ async fn blank_enrollment_codes_never_lock() {
     }
 }
 
-/// #1791 — a right enrollment code clears earlier wrong ones.
+/// A right enrollment code clears earlier wrong ones.
 #[cfg(feature = "totp")]
 #[tokio::test]
 async fn a_right_enrollment_code_clears_the_count() {
@@ -568,7 +568,7 @@ async fn a_right_enrollment_code_clears_the_count() {
     }
 }
 
-/// #1791 — a code sent with no enrollment in progress is not counted.
+/// A code sent with no enrollment in progress is not counted.
 #[cfg(feature = "totp")]
 #[tokio::test]
 async fn a_code_without_a_pending_enrollment_never_locks() {

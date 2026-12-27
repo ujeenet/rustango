@@ -103,7 +103,7 @@ where
 pub fn make_template_fragment_key(fragment_name: &str, vary_on: &[&str]) -> String {
     use sha2::{Digest, Sha256};
     // Length-prefixed, not `:`-joined: `["a:b","c"]` and `["a","b:c"]`
-    // must not share a key (#1884).
+    // must not share a key.
     let mut hasher = Sha256::new();
     for part in vary_on {
         hasher.update((part.len() as u64).to_le_bytes());

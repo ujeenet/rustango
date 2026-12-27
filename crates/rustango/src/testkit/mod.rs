@@ -9,8 +9,8 @@
 //! ## Why this module exists
 //!
 //! Adding a nullable column to a framework model (e.g. the SSO change
-//! that added `Org.sso_*` / `User.email` / `AdminUser.email`) used to
-//! break the test suite in two mechanical ways:
+//! that added `Org.sso_*` / `User.email` / `AdminUser.email`) breaks
+//! the test suite in two mechanical ways:
 //!
 //! * ~20 files that hand-write `CREATE TABLE rustango_users/orgs/…`
 //!   (in all three dialect quote styles) then fail at runtime with
@@ -35,7 +35,7 @@
 //! submodules carry their own gates.
 
 /// The tri-dialect harness: run one test body against every backend
-/// that is compiled in and configured (#1461).
+/// that is compiled in and configured.
 #[cfg(any(test, feature = "testkit"))]
 pub mod matrix;
 

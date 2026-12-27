@@ -1,5 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite tests for [`rustango::orm::prunable`] — issue #822.
+//! Live SQLite tests for [`rustango::orm::prunable`].
 //!
 //! Confirms:
 //! * `Prunable::prune_queryset` + `register_prunable!` register the

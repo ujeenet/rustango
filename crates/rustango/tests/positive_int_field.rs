@@ -1,4 +1,4 @@
-//! Issue #333 — a non-negative integer field via
+//! A non-negative integer field via
 //! `#[rustango(min = 0)]`. Verifies that the
 //! validation runs model-side at write time and rejects negatives.
 

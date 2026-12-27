@@ -1,5 +1,5 @@
 //! Some ungated CI job must **compile** every test suite, whatever
-//! features gate it (#1572).
+//! features gate it.
 //!
 //! ## The hole this guards
 //!
@@ -20,9 +20,8 @@
 //! signatures merged with a green tick and first failed post-merge, on
 //! develop's push run.
 //!
-//! That is #1437 and #1548 one layer down. Those are about a suite that
-//! *skips* silently; this is about a suite that is never *built* where
-//! anyone would look.
+//! A suite that *skips* silently is one problem; this is about a suite
+//! that is never *built* where anyone would look.
 //!
 //! ## What this asserts, and why each half is needed
 //!
@@ -52,14 +51,9 @@
 //! second covers the `not(postgres)` family, the third builds
 //! `oauth2_router_standalone`.
 //!
-//! An earlier version of this paragraph said that last one was "built
-//! only in the gated `feature_combos`". That was false —
-//! `feature_combos` runs `cargo check --lib` and `cargo test --lib`,
-//! neither of which builds `tests/**`, and no row of its matrix
-//! enables `oauth2`. The file was compiled by nothing. The claim was
-//! corrected in `ci.yml` and left standing here, which is why it is
-//! spelled out rather than quietly deleted: a retraction in one file
-//! and not its sibling is not a retraction.
+//! Do not assume `feature_combos` builds it: that job runs
+//! `cargo check --lib` and `cargo test --lib`, neither of which builds
+//! `tests/**`, and no row of its matrix enables `oauth2`.
 
 use std::path::{Path, PathBuf};
 
@@ -261,7 +255,7 @@ fn some_ungated_job_compiles_every_test_suite() {
          archive`/`run`) without a narrowing selector. \
          Roughly half the suites in tests/ are gated on a feature the default set omits, so they \
          compile to empty crates in the only jobs an unlabelled PR runs — and a test file that \
-         does not build merges green (#1572). Note that adding `--lib`, `--test <one>` or \
+         does not build merges green. Note that adding `--lib`, `--test <one>` or \
          `--exclude` to an existing job's command puts it in this state without removing it."
     );
 
@@ -275,7 +269,7 @@ fn some_ungated_job_compiles_every_test_suite() {
         !ungated.is_empty(),
         "every job building the full test surface is gated: {:?}. A gated job does not run on \
          an unlabelled pull request, which is exactly where a suite that does not compile slips \
-         through, so this reports green by not looking (#1572).\n\nAdd an ungated job that \
+         through, so this reports green by not looking.\n\nAdd an ungated job that \
          builds it — do NOT ungate one of the above: `postgres_test` and friends need a live \
          database and belong in the gated matrix, and dropping their `needs:` would run the \
          whole live suite on every pull request.",

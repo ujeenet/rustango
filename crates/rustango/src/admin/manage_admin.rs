@@ -118,7 +118,7 @@ pub async fn create_admin_cmd<W: Write + Send>(
     let (plain, generated) = if generate {
         (random_alphanum(20), true)
     } else {
-        // Same reader and validators as the tenancy verbs (#2589).
+        // Same reader and validators as the tenancy verbs.
         use manage_interactive::{NewPasswordError, PasswordInput};
         let err = |e: NewPasswordError| match e {
             NewPasswordError::Io(e) => MigrateError::Io(e),
@@ -134,7 +134,7 @@ pub async fn create_admin_cmd<W: Write + Send>(
     // A first run on a fresh project should not need a manual
     // `bootstrap` call, so make sure `rustango_admin_users` is there.
     // The shared ensure path: no ERROR in the PG log when the table is
-    // there, and a real failure is reported instead of swallowed (#1642).
+    // there, and a real failure is reported instead of swallowed.
     let snapshot = crate::migrate::SchemaSnapshot::from_models_forced(&[AdminUser::SCHEMA]);
     crate::migrate::apply_idempotent(pool, &snapshot).await?;
 

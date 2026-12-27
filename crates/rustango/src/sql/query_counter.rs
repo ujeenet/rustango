@@ -141,7 +141,7 @@ impl QueryCounter {
                 (out, total, begun)
             })
             .await;
-        // A nested scope's queries also count for the one around it (#1960).
+        // A nested scope's queries also count for the one around it.
         let _ = COUNTER.try_with(|c| {
             c.add(total);
             c.begun.set(c.begun.get() + begun);
@@ -282,7 +282,7 @@ mod tests {
         .await;
     }
 
-    /// The outer scope counts the inner one's queries, even ones it took (#1960).
+    /// The outer scope counts the inner one's queries, even ones it took.
     #[tokio::test]
     async fn nested_scope_counts_toward_the_outer_one() {
         assert_num_queries(3, async {

@@ -140,7 +140,7 @@ impl EventBus {
             // The downcast always succeeds: handlers are only ever
             // stored under their own TypeId.
             if let Ok(wrapper) = any.downcast::<TypedHandler<E>>() {
-                // One panicking subscriber must not skip the rest (#1957).
+                // One panicking subscriber must not skip the rest.
                 let event = event.clone();
                 let run = crate::panic_guard::catch_unwind(async move { (wrapper.f)(event).await });
                 if let Err(panic) = run.await {
@@ -197,7 +197,7 @@ mod tests {
         assert_eq!(counter.load(Ordering::SeqCst), 10);
     }
 
-    /// A panicking subscriber is skipped; later ones still run (#1957).
+    /// A panicking subscriber is skipped; later ones still run.
     #[tokio::test]
     async fn a_panicking_subscriber_does_not_stop_the_rest() {
         let bus = EventBus::new();

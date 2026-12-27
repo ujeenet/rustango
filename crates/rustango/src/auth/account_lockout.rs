@@ -111,7 +111,7 @@ impl Lockout {
     /// window → 15 min lock).
     #[must_use]
     pub fn new(cache: Arc<dyn Cache>) -> Self {
-        Self::with_cache_cell(std::sync::OnceLock::from(cache))
+        Self::with_cache_cell(std::sync::OnceLock::from(crate::cache::unobserved(cache)))
     }
 
     /// The default policy on the app's shared cache, picked at first use.
@@ -256,7 +256,7 @@ impl Lockout {
     }
 
     /// Count an attempt before its password is checked, so a parallel
-    /// burst cannot all pass [`Self::is_locked`] at once (#2378): at most
+    /// burst cannot all pass [`Self::is_locked`] at once: at most
     /// `max_attempts` are counted or in flight per window. Report a
     /// counted one with [`Self::reserved_failed`],
     /// [`Self::reserved_succeeded`] or [`Self::release`]. A cache error
@@ -675,7 +675,7 @@ pub(crate) const CHECK_DEPLOY_NOTE: &str =
      its own failed logins";
 
 /// The `[auth]` settings lockout; `false` if app code already set one.
-// Only `manage` applies settings (#1948).
+// Only `manage` applies settings.
 #[cfg(all(feature = "config", feature = "manage"))]
 pub(crate) fn configure_from_settings(lockout: Lockout) -> bool {
     SHARED_LOCKOUT.set_from_settings(lockout)
@@ -739,7 +739,7 @@ mod tests {
         assert!(l.is_locked("alice").await);
     }
 
-    /// #2378 — reservations count before the verify, so a burst stops at
+    /// Reservations count before the verify, so a burst stops at
     /// the limit and the last failure locks.
     #[tokio::test]
     async fn reserve_caps_a_burst_and_failures_lock() {
@@ -777,7 +777,7 @@ mod tests {
         assert_eq!(l.attempt_count("carol").await, 0);
     }
 
-    /// correctness-001 — a slot from a cleared window is not refunded
+    /// A slot from a cleared window is not refunded
     /// into the next one, so the count never drops below what it holds.
     #[tokio::test]
     async fn release_into_a_cleared_window_gives_nothing_extra() {
@@ -799,7 +799,7 @@ mod tests {
         assert_eq!(admitted, 2);
     }
 
-    /// security-002 — in-flight successes do not count toward the lock.
+    /// In-flight successes do not count toward the lock.
     #[tokio::test]
     async fn one_failure_among_reservations_does_not_lock() {
         let l = lockout(3);
@@ -1062,7 +1062,7 @@ mod tests {
         );
     }
 
-    /// #1809 — a lockout on `NullCache` never locks, so it must be flagged.
+    /// A lockout on `NullCache` never locks, so it must be flagged.
     #[cfg(feature = "admin")]
     #[tokio::test]
     async fn a_null_cache_lockout_never_locks_and_is_flagged() {

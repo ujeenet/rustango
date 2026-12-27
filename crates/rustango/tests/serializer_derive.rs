@@ -263,7 +263,7 @@ mod openapi_auto_derive {
     fn option_field_is_nullable_and_not_required() {
         let v = schema_value::<WithOptional>();
         assert_eq!(v["properties"]["title"]["type"], "string");
-        // OpenAPI 3.1 spells nullable as a type list (#1922).
+        // OpenAPI 3.1 spells nullable as a type list.
         assert_eq!(
             v["properties"]["maybe_body"]["type"],
             serde_json::json!(["string", "null"])
@@ -339,7 +339,7 @@ mod openapi_auto_derive {
 }
 
 // ============================================================================
-// v0.44 — standalone unit-test coverage for advanced serializer attributes.
+// Standalone unit-test coverage for advanced serializer attributes.
 //
 // The cookbook chapters exercise these end-to-end against the blog_demo
 // schema; this module proves the macro expansion in isolation so a
@@ -505,7 +505,7 @@ mod advanced_attrs {
         assert_eq!(s.recent_comments[1].body, "second");
     }
 
-    // ---- slug = "field_name" (v0.44) ----
+    // ---- slug = "field_name" ----
 
     #[derive(Serializer, serde::Deserialize, Default, Debug)]
     #[serializer(model = V044Comment)]
@@ -731,7 +731,7 @@ mod declarative_validators {
     }
 }
 
-// ------------------------------------------------------------------ Raw idents (#1937)
+// ------------------------------------------------------------------ Raw idents
 
 #[derive(rustango::Model, Clone)]
 #[rustango(table = "kinds")]
@@ -751,7 +751,7 @@ struct KindSerializer {
 }
 
 /// `r#type` derives as the field `type`, and a field index names the
-/// column the field really has (#1937).
+/// column the field really has.
 #[test]
 fn raw_idents_and_field_index_columns() {
     use rustango::core::Model as _;

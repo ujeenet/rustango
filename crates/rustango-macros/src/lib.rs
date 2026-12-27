@@ -1,6 +1,6 @@
 //! Proc-macros for rustango.
 //!
-//! v0.1 ships `#[derive(Model)]`, which emits:
+//! `#[derive(Model)]` emits:
 //! * a `Model` impl carrying a static `ModelSchema`,
 //! * an `inventory::submit!` so the model is discoverable from the registry,
 //! * an inherent `objects()` returning a `QuerySet<Self>`,
@@ -17,8 +17,8 @@ use syn::{parse_macro_input, DeriveInput};
 /// Resolve the consumer's local name for the `rustango` crate so the
 /// macro-emitted code keeps compiling when a downstream `Cargo.toml`
 /// renames the dep (`[dependencies] orm = { package = "rustango", … }`)
-/// or when the standalone `rustango-orm` crate ships in a future
-/// slice of the [orm-extract epic](https://github.com/ujeenet/rustango/issues/149).
+/// or when the emitted code must resolve through a standalone
+/// `rustango-orm` crate.
 ///
 /// Returns one of:
 /// - `quote!(::rustango)` — the consumer IS the `rustango` crate
@@ -32,8 +32,6 @@ use syn::{parse_macro_input, DeriveInput};
 ///   user's chosen ident.
 /// - `quote!(::rustango)` — fallback when `proc-macro-crate` can't
 ///   read the manifest (rare; preserves today's behavior).
-///
-/// Issue [#142](https://github.com/ujeenet/rustango/issues/142).
 ///
 /// Emitted paths go through `#root::__rt::…` only (guarded by a test).
 pub(crate) fn rustango_root() -> TokenStream2 {
@@ -139,7 +137,7 @@ pub fn derive_viewset(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Derive `rustango::forms::Form` (slice 8.4B). Generates a
+/// Derive `rustango::forms::Form`. Generates a
 /// `parse(&HashMap<String, String>) -> Result<Self, FormErrors>` impl
 /// that walks every named field and:
 ///
@@ -189,7 +187,7 @@ pub fn derive_form(input: TokenStream) -> TokenStream {
 /// - `#[serializer(method = "fn_name")]` — computed field: calls `Self::fn_name(&model)` for the field value; excluded from `writable_fields()`
 /// - `#[serializer(nested)]` / `nested(strict)` — auto-resolves nested serializer from a loaded `ForeignKey`; excluded from `writable_fields()`
 /// - `#[serializer(many = ChildSerializer)]` — collection of nested serializers; populated via macro-emitted `set_<field>(&[Child::Model])`; excluded from `writable_fields()`
-/// - `#[serializer(slug = "name")]` — render a relation (`ForeignKey<T>` or `Option<ForeignKey<T>>`) as one of its fields: clones the loaded parent's `name`; excluded from `writable_fields()` (v0.44)
+/// - `#[serializer(slug = "name")]` — render a relation (`ForeignKey<T>` or `Option<ForeignKey<T>>`) as one of its fields: clones the loaded parent's `name`; excluded from `writable_fields()`
 /// - `#[serializer(validate = "fn_name")]` — per-field validator surfaced by `Self::validate(&self)`
 /// - `#[serializer(max_length = N)]` / `min_length` / `min` / `max` — declarative bounds checked on
 ///   write; auto-inherit from the model's `FieldSchema` (`max_length`/`min`/`max`/`choices`) when
@@ -283,7 +281,7 @@ pub fn col(input: TokenStream) -> TokenStream {
 }
 
 /// `Q!()` — `Model.field__lookup = value` filter syntax, resolved at
-/// compile time against typed columns. Issue #269 / T1.7.
+/// compile time against typed columns.
 ///
 /// Each invocation lowers to the equivalent typed-column method call:
 ///
@@ -369,7 +367,7 @@ pub fn Q(input: TokenStream) -> TokenStream {
 /// `Cli::with_logging()` or `logging::Setup`: the subscriber this
 /// macro installs gets there first, and `tracing` keeps the first
 /// one, so the `[logging]` section would otherwise be read and
-/// discarded (#1465).
+/// discarded.
 ///
 /// ```ignore
 /// #[rustango::main(logging = false)]

@@ -318,7 +318,7 @@ pub async fn create_user_if_missing<DB: TenantDb>(
         .await?
         .ok_or_else(|| TenancyError::Validation(format!("no tenant with slug `{slug}`")))?;
 
-    // v0.38 — route through the backend-agnostic
+    // Route through the backend-agnostic
     // `TenantPools::scoped_pool` (schema-mode-aware on PG, db-mode
     // elsewhere) + ORM `_pool` family so the same code runs on every
     // dialect.

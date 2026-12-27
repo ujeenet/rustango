@@ -7,10 +7,10 @@ use rustango::core::{
 use rustango::sql::{Dialect, Postgres, SqlError};
 use rustango::Model;
 
-/// Issue #80 migration helper — the 4 legacy FK-LEFT-JOIN sites in
-/// this file used `Join { on_local, on_remote, … }`. The generalized
-/// `Join` now carries `kind: JoinKind` + `on: WhereExpr`. This builds
-/// the same SQL the old shape emitted: `<main_table>.<on_local> =
+/// Migration helper: the 4 FK-LEFT-JOIN sites in this file were written
+/// for `Join { on_local, on_remote, … }`. `Join`
+/// carries `kind: JoinKind` + `on: WhereExpr`. This builds
+/// the same SQL that shape emitted: `<main_table>.<on_local> =
 /// <alias>.<on_remote>` via a `WhereExpr::ExprCompare` over two
 /// `AliasedColumn`s.
 fn fk_left_join(
@@ -720,10 +720,10 @@ fn search_alone_emits_or_chain_with_one_param_per_column() {
     let mut q = empty_select();
     q.search = Some(SearchClause::new(vec!["name", "is_active"], "ali"));
     let stmt = pg().compile_select(&q).unwrap();
-    // #438 — one param + placeholder per column instead of one shared
+    // One param + placeholder per column instead of one shared
     // `$1` repeated. Lets MySQL/SQLite (positional `?`) round-trip
     // multi-column search; PG accepts either shape and the new one is
-    // a hair more explicit. #2229 — the bool column is cast to text.
+    // a hair more explicit. The bool column is cast to text.
     assert_eq!(
         stmt.sql,
         r#"SELECT "id", "name", "is_active" FROM "user" WHERE ("name" ILIKE $1 ESCAPE '!' OR CAST("is_active" AS TEXT) ILIKE $2 ESCAPE '!')"#,
@@ -779,7 +779,7 @@ fn empty_search_query_emits_no_clause() {
     assert!(stmt.params().is_empty());
 }
 
-/// A query with no column to search matches nothing (#2391).
+/// A query with no column to search matches nothing.
 #[test]
 fn empty_search_columns_match_nothing() {
     let mut q = empty_select();

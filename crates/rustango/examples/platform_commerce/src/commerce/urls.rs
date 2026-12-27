@@ -110,7 +110,7 @@ pub fn api(
 }
 
 /// Promotions over the API. The global scope hides `visible = false`
-/// rows from list, detail, update and delete (#1746).
+/// rows from list, detail, update and delete.
 fn promotions(pool: &Pool) -> Router<AppState> {
     ViewSet::for_model(
         Promotion::SCHEMA,
@@ -131,7 +131,7 @@ fn promotions(pool: &Pool) -> Router<AppState> {
     .with_state(())
 }
 
-/// The card code is the primary key, and a create keeps it (#1671).
+/// The card code is the primary key, and a create keeps it.
 fn gift_cards(pool: &Pool) -> Router<AppState> {
     ViewSet::for_model(GiftCard::SCHEMA, &["code", "balance_cents"])
         .allow_anonymous() // soak only: no single-database sign-in yet
@@ -182,7 +182,7 @@ fn promotion_pages(pool: &Pool) -> Router<AppState> {
 }
 
 /// A retried payment POST must not charge twice, and must not replay
-/// another caller's answer (#1668).
+/// another caller's answer.
 fn payments(cache: rustango::cache::BoxedCache) -> Router<AppState> {
     Router::new()
         .route("/api/v1/payments", post(probes::payment))
@@ -194,7 +194,7 @@ fn probe_routes() -> Router<AppState> {
     Router::new()
         .route("/_soak/ip", get(probes::client_ip))
         // Refuses every IPv4 client. On a dual-stack listener those
-        // arrive as `::ffff:a.b.c.d` and must still match (#1673).
+        // arrive as `::ffff:a.b.c.d` and must still match.
         .merge(
             Router::new()
                 .route("/_soak/v4-blocked", get(|| async { "reached" }))
@@ -329,10 +329,8 @@ const ORDER_FIELDS: &[&str] = &[
 /// paginators are exercised by the same soak.
 ///
 /// Keyed on `placed_at`, which is the natural cursor for an
-/// append-only table. That column 500'd on every request until #1459 —
-/// cursor pagination accepted any field name at build time and then
-/// rejected non-integers per request — and this endpoint was dead on
-/// all six instances until the soak's first run found it.
+/// append-only table. It is not an integer, so this also exercises
+/// non-integer cursor fields.
 fn orders(pool: &Pool) -> Router<AppState> {
     ViewSet::for_model(Order::SCHEMA, ORDER_FIELDS)
         .allow_anonymous() // soak only: no single-database sign-in yet
@@ -346,12 +344,9 @@ fn orders(pool: &Pool) -> Router<AppState> {
 
 /// The same model with **no serializer** — the control for `/orders`.
 ///
-/// This route existed because it had to: until #1454 a serializer could
-/// not declare a foreign-key field at all (`ForeignKey<T>` implemented
-/// neither `Deserialize` nor `Default` nor `OpenApiSchema`), so a
-/// serializer-less ViewSet was the only route from HTTP to the
-/// nullable-`bigint` binder. It is kept now that `OrderSerializer`
-/// carries the FK, because the two together distinguish "the binder
+/// A serializer-less ViewSet is a second route from HTTP to the
+/// nullable-`bigint` binder, next to `OrderSerializer`. The two
+/// together distinguish "the binder
 /// works" from "the serializer happens to hide the column".
 ///
 /// `POST` an order with `assigned_picker_id` absent, and `PATCH` one
@@ -370,7 +365,7 @@ fn orders_raw(pool: &Pool) -> Router<AppState> {
 
 /// The bulk-create endpoint. A JSON **array** body inserts many rows in
 /// one transaction; one constraint violation must roll the whole batch
-/// back and leave zero rows (#1403). `unique_together(order_id,
+/// back and leave zero rows. `unique_together(order_id,
 /// product_id)` on the model is what makes that provokable from a test.
 fn order_lines(pool: &Pool) -> Router<AppState> {
     ViewSet::for_model(

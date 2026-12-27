@@ -1,11 +1,11 @@
-//! Issues #372 + #373 — Form `clean_<field>` (per-field) and
+//! Form `clean_<field>` (per-field) and
 //! `clean()` (cross-field) validation hooks.
 //!
-//! Issue #372: `#[form(clean = "fn")]` on a field declares a
+//! `#[form(clean = "fn")]` on a field declares a
 //! per-field cleaning function called after the typed parse +
 //! length/range checks.
 //!
-//! Issue #373: `#[form(validate = "fn")]` on the container declares
+//! `#[form(validate = "fn")]` on the container declares
 //! a cross-field validation function called after every field
 //! parses successfully.
 
@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use rustango::forms::{Form as _, FormErrors};
 use rustango_macros::Form;
 
-// ---------- #372 — per-field clean ----------
+// ---------- — per-field clean ----------
 
 #[derive(Form, Default, Debug)]
 pub struct PerFieldCleanForm {
@@ -61,7 +61,7 @@ fn per_field_clean_rejects_with_field_keyed_error() {
     );
 }
 
-// ---------- #373 — cross-field validate ----------
+// ---------- — cross-field validate ----------
 
 #[derive(Form, Default, Debug)]
 #[form(validate = "check_pair")]

@@ -445,7 +445,7 @@ async fn non_atomic_migration_runs_outside_a_tx() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// ---------- unapply (Slice 4) ----------
+// ---------- unapply ----------
 
 #[tokio::test]
 async fn unapply_round_trips_a_schema_only_migration() {
@@ -770,11 +770,9 @@ async fn unapply_then_reapply_round_trip() {
 
 #[tokio::test]
 async fn migration_with_two_create_tables_one_having_fk_to_other_applies() {
-    // Regression for the bug where the runner emitted FK ALTERs
-    // immediately after their CREATE TABLE — failing because the
-    // referenced sibling table hadn't been created yet. Fixed by
-    // deferring all FK ALTERs to the end of the migration's forward
-    // execution.
+    // FK ALTERs are deferred to the end of the migration's forward
+    // execution: right after their CREATE TABLE, the referenced sibling
+    // table may not exist yet.
     let _g = live_lock().lock().await;
     let Some(pool) = pool().await else {
         return;
@@ -862,7 +860,7 @@ async fn migration_with_two_create_tables_one_having_fk_to_other_applies() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// ---------- migrate_to / downgrade (Slice 5) ----------
+// ---------- migrate_to / downgrade ----------
 
 /// Build three sequential schema-only migrations creating tables A, B, C.
 /// Returns `(dir, mig_names, table_names)` — caller cleans up.
@@ -1142,7 +1140,7 @@ async fn applied_set_returns_recorded_names() {
     delete_ledger_entry(&pool, &unique).await;
 }
 
-// ---------- v0.4 Slice 3: AlterField + Rename round-trip ----------
+// ---------- AlterField + Rename round-trip ----------
 
 #[tokio::test]
 async fn alter_column_type_applies_and_unapplies_round_trip() {

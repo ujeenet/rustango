@@ -577,7 +577,7 @@ async fn a_read_only_console_does_not_mount_the_routes() {
     );
 }
 
-/// #1931: the console edit form runs the same validators as the CLI, so
+/// The console edit form runs the same validators as the CLI, so
 /// a host, prefix or port the resolver can never match is not saved.
 #[tokio::test]
 async fn the_edit_form_refuses_routing_values_that_could_never_match() {

@@ -455,12 +455,11 @@ async fn database_mode_resolves_secret_reference_via_resolver() {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
-// ---------------------------------------------------------------- #1235
-// Schema-mode scoped pools are cached per tenant. They used to be
-// rebuilt on every call, and the `Tenant` extractor calls
-// `scoped_pool` once per request — so a schema-mode app paid a full
-// connection establishment per request, in the mode that exists to
-// reduce per-tenant connection overhead.
+// ----------------------------------------------------------------
+// Schema-mode scoped pools are cached per tenant. The `Tenant` extractor
+// calls `scoped_pool` once per request, so rebuilding it each time would
+// cost a full connection establishment per request, in the mode that
+// exists to reduce per-tenant connection overhead.
 //
 // These lean on `PgPool::size()` (connections the pool currently
 // owns) as the observable: a cached pool carries its predecessor's
@@ -536,8 +535,8 @@ async fn scoped_pool_is_cached_per_tenant() {
     assert_eq!(first.size(), 2, "expected both connections established");
 
     // A cached pool IS the first one, so it reports the same size.
-    // Pre-#1235 this was a brand-new pool and reported 1 — the single
-    // connection `connect_with` opens eagerly.
+    // A brand-new pool would report 1, the single connection
+    // `connect_with` opens eagerly.
     let second = pools.scoped_pg(&acme).await.unwrap();
     assert_eq!(
         second.size(),
@@ -606,7 +605,7 @@ async fn scoped_pool_cache_is_keyed_per_tenant_and_stays_scoped() {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
-/// #2325: a legacy `Acme` schema stays `Acme`, not the `acme` another
+/// A legacy `Acme` schema stays `Acme`, not the `acme` another
 /// tenant owns; a space in the name survives the startup option.
 #[tokio::test]
 async fn scoped_pool_quotes_the_schema_name() {
@@ -637,7 +636,7 @@ async fn scoped_pool_quotes_the_schema_name() {
 }
 
 /// A schema change made by another process reaches this cache: the fresh
-/// Org names another schema, so the cached pool is a miss (#1882).
+/// Org names another schema, so the cached pool is a miss.
 #[tokio::test]
 async fn scoped_pool_follows_a_schema_change_without_invalidate() {
     let _g = live_lock().lock().await;
@@ -795,7 +794,7 @@ async fn backend_count(pool: &rustango::sql::PgPool) -> i64 {
 }
 
 /// An over-cap schema-mode tenant must not open a fresh pool per
-/// request (#1528). Asserts the connection count on the server — the
+/// request. Asserts the connection count on the server — the
 /// warning and the error type both pass against the broken code.
 #[tokio::test]
 async fn scoped_pool_over_cap_holds_the_connection_budget() {
@@ -852,8 +851,8 @@ async fn scoped_pool_over_cap_holds_the_connection_budget() {
     assert!(
         opened <= budget,
         "{REQUESTS} requests for an over-cap tenant opened {opened} \
-         connections (budget {budget}). A pool per request is the \
-         #1528 outage.",
+         connections (budget {budget}). A pool per request \
+         uses up the server's connections.",
     );
 
     drop(held);
@@ -1002,8 +1001,8 @@ async fn schema_mode_tenants_using_pool_do_not_starve_it() {
     drop_schema(&admin, "acme_tp_many").await;
 }
 
-/// The same in database mode: each held `Tenant` used to pin a slot of the
-/// pool `t.pool()` queries, so at its max size every query timed out.
+/// The same in database mode: a held `Tenant` must not pin a slot of the
+/// pool `t.pool()` queries, or at its max size every query times out.
 #[tokio::test]
 async fn database_mode_tenants_using_pool_do_not_starve_it() {
     use axum::extract::FromRequestParts as _;

@@ -88,7 +88,7 @@ pub fn ask_password(prompt: &str) -> io::Result<Option<String>> {
 }
 
 /// Kept byte for byte: spaces are part of a password, and `--password`
-/// never trimmed, so a trimmed prompt stored a different secret (#1910).
+/// never trimmed, so a trimmed prompt stored a different secret.
 fn password_answer(pw: String) -> Option<String> {
     (!pw.is_empty()).then_some(pw)
 }
@@ -96,7 +96,7 @@ fn password_answer(pw: String) -> Option<String> {
 /// Env var a `manage` verb reads a new password from off a terminal.
 pub const PASSWORD_ENV: &str = "RUSTANGO_PASSWORD";
 
-/// Where a `manage` verb reads a new password from (#2589).
+/// Where a `manage` verb reads a new password from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PasswordInput {
@@ -359,7 +359,7 @@ mod tests {
         read_new_password_on(c, input, skip, "Password: ")
     }
 
-    /// #2589 — every source runs the form validators.
+    /// Every source runs the form validators.
     #[test]
     fn a_short_password_is_refused_from_every_source() {
         let short = || PasswordInput::Argv("pw".into());

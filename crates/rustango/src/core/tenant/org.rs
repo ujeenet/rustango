@@ -152,7 +152,7 @@ pub struct Org {
     #[rustango(verbose_name = "Login generation")]
     pub login_generation: i32,
 
-    // ----- Branding (v0.26+).
+    // ----- Branding.
     //
     // Per-tenant branding for the admin UI. All optional — when unset
     // the admin falls back to the static `Builder.title()/subtitle()`
@@ -212,7 +212,7 @@ pub struct Org {
     )]
     #[rustango(verbose_name = "Theme")]
     pub theme_mode: Option<String>,
-    // SSO / OpenID Connect config moved off the `Org` row (v0.47): it now
+    // SSO / OpenID Connect config moved off the `Org` row: it now
     // lives in the `SsoProvider` (per-tenant) + `SharedSsoProvider`
     // (registry-wide) models, so a tenant can offer MANY providers, all
     // managed from the admin UI. See `crate::admin::sso_provider` and
@@ -514,7 +514,7 @@ pub enum StorageMode {
 #[text_enum(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum BackendKind {
-    /// Postgres — the v0.5+ default. Supports schema-mode + database-mode.
+    /// Postgres — the default. Supports schema-mode + database-mode.
     #[default]
     #[text_enum(alias = "pg", alias = "postgresql")]
     Postgres,
@@ -822,7 +822,7 @@ mod tests {
         assert_operator_facing(err);
     }
 
-    /// Shown in the console, so no wire value or CLI flag (#1335).
+    /// Shown in the console, so no wire value or CLI flag.
     fn assert_operator_facing(msg: &str) {
         assert!(!msg.contains("storage_mode="), "wire value: {msg}");
         assert!(!msg.contains("--"), "CLI flag: {msg}");

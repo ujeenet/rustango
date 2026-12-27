@@ -357,7 +357,7 @@ mod tests {
         IpFilterLayer::allow_only(vec!["203.0.113.7"]).unwrap()
     }
 
-    /// #2278: opted in, the filter gates the trusted client, not the proxy.
+    /// Opted in, the filter gates the trusted client, not the proxy.
     #[tokio::test]
     async fn behind_trusted_proxy_filters_the_client_ip() {
         let app = || proxied(client_only().behind_trusted_proxy());

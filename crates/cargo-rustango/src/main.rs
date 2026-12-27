@@ -1,4 +1,4 @@
-//! `cargo rustango new <name>` — project scaffolder.
+//! `cargo rustango new <name>`: the project scaffolder.
 //!
 //! Cargo invokes external subcommands by spawning a binary called
 //! `cargo-rustango` and passing `rustango` as the first argv. We
@@ -11,21 +11,21 @@
 //! Run `new` with no arguments on a terminal for the wizard (`wizard.rs`),
 //! which asks the same questions as numbered menus and then prints the
 //! equivalent command line. It sets the same fields the flags do, so there is
-//! one code path deciding what a project contains (#1345).
+//! one code path deciding what a project contains.
 //!
 //! Three axes, independent:
 //!
-//! * `--template` — which files get written.
-//! * `--backend`  — which database the project defaults to, shaping
+//! * `--template`: which files get written.
+//! * `--backend`: which database the project defaults to, shaping
 //!                  `Cargo.toml`'s `default`, `.env.example`, the compose
 //!                  file, and the settings tiers together.
-//! * `--features` — rustango opt-ins no template turns on.
+//! * `--features`: rustango opt-ins no template turns on.
 //!
 //! The three templates correspond to the three rustango shapes:
 //!
-//! * `api`        — bare ORM + axum, no admin. For JSON-only services.
-//! * `fullstack`  — ORM + auto-admin (the default; matches the v0.7 README quickstart).
-//! * `tenant`     — multi-tenancy enabled, operator console wired,
+//! * `api`: bare ORM + axum, no admin. For JSON-only services.
+//! * `fullstack`: ORM + auto-admin (the default; matches the README quickstart).
+//! * `tenant`: multi-tenancy enabled, operator console wired,
 //!                  apex/subdomain host dispatch via `Cli::tenancy()`.
 //!
 //! Each template writes a self-contained Cargo project into `<cwd>/<name>/`:
@@ -37,7 +37,7 @@
 //!   docker-compose.yml
 //!   migrations/
 //!   src/
-//!     main.rs        ← Cli::new()[.tenancy()].api(...).run() — single binary
+//!     main.rs        ← Cli::new()[.tenancy()].api(...).run(), a single binary
 //!     models.rs
 //!     views.rs
 //!     urls.rs
@@ -55,6 +55,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
+mod telemetry;
 mod templates;
 mod wizard;
 
@@ -63,7 +64,7 @@ pub(crate) fn main() -> ExitCode {
     // Cargo passes the subcommand name as the first real argv when
     // called as `cargo rustango ...` or its alias `cargo rgo ...`. Strip
     // it so we see `["new", "myapp", ...]`. Allow direct invocation
-    // `cargo-rustango new ...` too — useful in tests and for users who
+    // `cargo-rustango new ...` too, useful in tests and for users who
     // installed the binary.
     let args: Vec<String> = match raw.get(1).map(String::as_str) {
         Some("rustango" | "rgo") => raw[2..].to_vec(),
@@ -94,7 +95,7 @@ pub(crate) fn main() -> ExitCode {
 }
 
 fn print_help() {
-    println!("cargo-rustango — project scaffolder for the rustango web framework");
+    println!("cargo-rustango: project scaffolder for the rustango web framework");
     println!();
     println!("USAGE:");
     println!("  cargo rustango new <name> [--template api|fullstack|tenant]");
@@ -111,6 +112,7 @@ fn print_help() {
     println!("  -b, --backend <name>     postgres | sqlite | mysql | mariadb (default: postgres)");
     println!("  -F, --features <list>    extra rustango features, comma-separated");
     println!("  -i, --interactive        pick from numbered menus instead");
+    println!("      --telemetry          send traces and metrics with rustango-telemetry");
     println!("      --rustango-path <d>  depend on a local rustango checkout");
     println!("                           instead of the published crate;");
     println!("                           relative to the current directory");
@@ -144,6 +146,7 @@ fn print_help() {
     println!("  cargo rustango new shop --template tenant");
     println!("  cargo rustango new edge --backend sqlite");
     println!("  cargo rustango new saas --template tenant --features csrf,sso,cache-redis");
+    println!("  cargo rustango new shop --telemetry");
     println!("  cargo rustango new ex1 --rustango-path ../rustango/crates/rustango");
     println!("  cargo rgo new short --alias rgo");
 }
@@ -165,7 +168,7 @@ impl DepName {
             "rustango" => Ok(Self::Rustango),
             "rgo" => Ok(Self::Rgo),
             other => Err(format!(
-                "unknown alias `{other}` — `rgo` is the one alias `#[rgo(...)]` understands"
+                "unknown alias `{other}`: `rgo` is the one alias `#[rgo(...)]` understands"
             )),
         }
     }
@@ -211,7 +214,7 @@ impl DepName {
 
 /// Database backend a generated project builds and runs with by default.
 ///
-/// Only `default` in the project's own `[features]` changes — all three
+/// Only `default` in the project's own `[features]` changes. All three
 /// forwards stay defined, so switching later is still one flag away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
@@ -253,7 +256,7 @@ impl Backend {
             "mysql" => Ok(Self::Mysql),
             "mariadb" => Ok(Self::Mariadb),
             other => Err(format!(
-                "unknown backend `{other}` — must be `postgres`, `sqlite`, `mysql` or `mariadb`"
+                "unknown backend `{other}`: must be `postgres`, `sqlite`, `mysql` or `mariadb`"
             )),
         }
     }
@@ -404,7 +407,7 @@ impl Template {
             "fullstack" => Ok(Self::Fullstack),
             "tenant" => Ok(Self::Tenant),
             other => Err(format!(
-                "unknown template `{other}` — must be `api`, `fullstack`, or `tenant`"
+                "unknown template `{other}`: must be `api`, `fullstack`, or `tenant`"
             )),
         }
     }
@@ -426,7 +429,7 @@ impl Template {
 
     /// rustango features this template needs, before `--features` extras.
     ///
-    /// The backend is deliberately absent (#1211) — see [`Template::rustango_dep`].
+    /// The backend is absent on purpose. See [`Template::rustango_dep`].
     pub fn base_features(self) -> &'static [&'static str] {
         match self {
             // Bare ORM + axum + manage dispatcher; no auto-admin UI.
@@ -442,9 +445,9 @@ impl Template {
     /// `path` is `--rustango-path`: it swaps the crates.io source for a local
     /// checkout while keeping the same feature selection, so an in-repo example
     /// needs no hand edit and the generate-and-check test can validate the
-    /// working tree rather than the last release (#1211).
+    /// working tree rather than the last release.
     ///
-    /// RELEASE ORDER IS LOAD-BEARING (#1217). A version-pinned project resolves
+    /// RELEASE ORDER IS LOAD-BEARING. A version-pinned project resolves
     /// against the *published* rustango, while this list is written against the
     /// tree in this repo; naming a feature the release lacks fails at
     /// resolution, before anything compiles. Two things prevent that: all four
@@ -469,8 +472,8 @@ impl Template {
                 )
             }
             // Track our own version, bumped in lockstep with rustango, so a
-            // published scaffolder always pins a real, current release. It was
-            // hardcoded pre-v0.29 and rotted to `"0.23"` (#79).
+            // published scaffolder always pins a real, current release. A
+            // hardcoded literal would go stale.
             None => format!(
                 r#"{{ {package}version = "{}", default-features = false, features = [{feats}] }}"#,
                 mm_version()
@@ -479,7 +482,7 @@ impl Template {
     }
 }
 
-/// `"a", "b"` — a template's own features plus `--features` extras, deduped,
+/// `"a", "b"`: a template's own features plus `--features` extras, deduped,
 /// order preserved so the emitted manifest is stable.
 fn feature_list(base: &[&str], extras: &[String]) -> String {
     let mut all: Vec<&str> = base.to_vec();
@@ -503,7 +506,7 @@ fn validate_features(extras: &[String], template: Template) -> Result<(), String
     for f in extras {
         if ["postgres", "sqlite", "mysql"].contains(&f.as_str()) {
             return Err(format!(
-                "`{f}` is a database backend — pass `--backend {f}` instead. \
+                "`{f}` is a database backend. Pass `--backend {f}` instead. \
                  The project switches its backend through its own feature; \
                  naming it here would pin it on for good."
             ));
@@ -513,15 +516,15 @@ fn validate_features(extras: &[String], template: Template) -> Result<(), String
         }
         if f == "tenancy" {
             return Err(format!(
-                "`tenancy` needs the tenant `main.rs` (tenant routing, operator console) — \
-                 pass `--template tenant` instead of `--template {}`",
+                "`tenancy` needs the tenant `main.rs` (tenant routing, operator console). \
+                 Pass `--template tenant` instead of `--template {}`",
                 template.name()
             ));
         }
         if !template.offers(f) {
             return Err(format!(
                 "`{f}` needs the tenant template: MCP agents live in tenant databases \
-                 (`create-agent <slug> <name>`) — pass `--template tenant` instead of \
+                 (`create-agent <slug> <name>`). Pass `--template tenant` instead of \
                  `--template {}`",
                 template.name()
             ));
@@ -529,7 +532,7 @@ fn validate_features(extras: &[String], template: Template) -> Result<(), String
         if !OPTIONAL_FEATURES.iter().any(|(n, _)| n == f) {
             let known: Vec<&str> = OPTIONAL_FEATURES.iter().map(|(n, _)| *n).collect();
             return Err(format!(
-                "unknown feature `{f}` — available: {}.\n\
+                "unknown feature `{f}`. Available: {}.\n\
                  Anything else can be added to the generated Cargo.toml by hand.",
                 known.join(", ")
             ));
@@ -538,7 +541,7 @@ fn validate_features(extras: &[String], template: Template) -> Result<(), String
     Ok(())
 }
 
-/// Major.minor of the current `cargo-rustango` build — e.g.
+/// Major.minor of the current `cargo-rustango` build, e.g.
 /// `"0.28.4"` → `"0.28"`. Cargo's caret semantics pin the same
 /// way (`"0.28"` = `"^0.28.0"`), so newly scaffolded projects
 /// resolve to whatever 0.28.x is current on crates.io.
@@ -560,14 +563,16 @@ struct NewArgs {
     /// `--features a,b`: rustango opt-ins on top of the template's own.
     features: Vec<String>,
     /// `--rustango-path <dir>`: emit a path dependency instead of the crates.io
-    /// version. For in-repo examples and for testing the working tree (#1211).
+    /// version. For in-repo examples and for testing the working tree.
     rustango_path: Option<String>,
     /// `--alias rgo`: what the project calls the dependency.
     dep: DepName,
+    /// `--telemetry`: set up with `rustango-telemetry`.
+    telemetry: bool,
 }
 
 /// `new`'s command line before defaults. `None` = the flag was absent, so the
-/// wizard asks rather than overriding a given flag (#2286).
+/// wizard asks rather than overriding a given flag.
 #[derive(Debug)]
 struct NewFlags {
     name: String,
@@ -576,6 +581,7 @@ struct NewFlags {
     features: Vec<String>,
     rustango_path: Option<String>,
     dep: DepName,
+    telemetry: bool,
     /// `-i` / `--interactive`, or a bare `new` on a terminal: ask the rest.
     interactive: bool,
 }
@@ -589,6 +595,7 @@ impl NewFlags {
             features: self.features,
             rustango_path: self.rustango_path,
             dep: self.dep,
+            telemetry: self.telemetry,
         }
     }
 }
@@ -631,13 +638,16 @@ fn cmd_new(args: &[String]) -> Result<(), NewError> {
         .and_then(|()| validate_name(&parsed.name))
         .and_then(|()| validate_alias(&parsed.name, parsed.dep))
         .map_err(NewError::usage)?;
+    if let (true, Some(path)) = (parsed.telemetry, &parsed.rustango_path) {
+        telemetry::check_beside(path).map_err(NewError::usage)?;
+    }
     // Only now: the wizard echoes the path as it was typed.
     parsed.rustango_path = parsed.rustango_path.map(|p| from_project(&p));
 
     let root = PathBuf::from(&parsed.name);
     if root.exists() {
         return Err(format!(
-            "destination directory `{}` already exists — pick a fresh name or remove it first",
+            "destination directory `{}` already exists. Pick a new name or remove it first",
             root.display()
         )
         .into());
@@ -691,8 +701,8 @@ fn parse_new_args(args: &[String], interactive: bool) -> Result<NewArgs, String>
 
 /// Parse `new`'s arguments.
 ///
-/// `interactive` relaxes the one requirement the flags impose — a project
-/// name — because the wizard asks for it. Absent flags stay `None`;
+/// `interactive` relaxes the one requirement the flags impose, a project
+/// name, because the wizard asks for it. Absent flags stay `None`;
 /// [`NewFlags::resolve`] or the wizard fills them in.
 fn parse_new_flags(args: &[String], interactive: bool) -> Result<NewFlags, String> {
     let mut name: Option<String> = None;
@@ -701,6 +711,7 @@ fn parse_new_flags(args: &[String], interactive: bool) -> Result<NewFlags, Strin
     let mut features: Vec<String> = Vec::new();
     let mut rustango_path: Option<String> = None;
     let mut dep = DepName::default();
+    let mut telemetry = false;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -736,19 +747,19 @@ fn parse_new_flags(args: &[String], interactive: bool) -> Result<NewFlags, Strin
                     .ok_or_else(|| "--template requires a value".to_owned())?;
                 template = Some(Template::parse(v)?);
             }
-            // #1211 — the equals form is universal CLI convention (cargo's own
-            // flags take it) and used to be rejected as an unknown flag.
+            // The equals form is universal CLI convention (cargo's own
+            // flags take it).
             _ if arg.starts_with("--template=") => {
                 template = Some(Template::parse(&arg["--template=".len()..])?);
             }
             _ if arg.starts_with("-t=") => {
                 template = Some(Template::parse(&arg["-t=".len()..])?);
             }
-            // #1211 — generate against a local checkout instead of crates.io.
+            // Generate against a local checkout instead of crates.io.
             // Every in-repo example has to hand-rewrite the dependency line
             // otherwise, and without this the "does a generated project
             // compile?" test can only ever validate the last *release*, not
-            // the working tree — which is how a broken template shipped.
+            // the working tree.
             "--rustango-path" => {
                 let v = iter
                     .next()
@@ -767,6 +778,7 @@ fn parse_new_flags(args: &[String], interactive: bool) -> Result<NewFlags, Strin
             _ if arg.starts_with("--alias=") => {
                 dep = DepName::parse(&arg["--alias=".len()..])?;
             }
+            "--telemetry" => telemetry = true,
             // Consumed by the caller, which decides before parsing whether a
             // terminal is available; accepted here so it isn't "unknown".
             "--interactive" | "-i" => {}
@@ -819,6 +831,7 @@ fn parse_new_flags(args: &[String], interactive: bool) -> Result<NewFlags, Strin
         features,
         rustango_path,
         dep,
+        telemetry,
         interactive,
     })
 }
@@ -836,15 +849,15 @@ fn split_features(raw: &str) -> Vec<String> {
 /// Names cargo refuses as a **binary target**, which every template emits.
 ///
 /// These pass the identifier check but produce a project whose manifest
-/// cargo will not even load — "the binary target name `build` is forbidden,
+/// cargo will not even load: "the binary target name `build` is forbidden,
 /// it conflicts with cargo's build directory names". Better to refuse before
-/// writing fifteen files the user then has to delete (#1358).
+/// writing fifteen files the user then has to delete.
 const RESERVED_TARGET_NAMES: &[&str] = &["build", "deps", "examples", "incremental"];
 
 fn validate_name(name: &str) -> Result<(), String> {
     if RESERVED_TARGET_NAMES.contains(&name) {
         return Err(format!(
-            "`{name}` cannot be a project name — cargo forbids it as a binary target \
+            "`{name}` cannot be a project name: cargo forbids it as a binary target \
              because it conflicts with its own build directory names"
         ));
     }
@@ -858,22 +871,22 @@ fn validate_name(name: &str) -> Result<(), String> {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
     if !valid {
         return Err(format!(
-            "`{name}` is not a valid Cargo crate name — use [A-Za-z_][A-Za-z0-9_-]*"
+            "`{name}` is not a valid Cargo crate name: use [A-Za-z_][A-Za-z0-9_-]*"
         ));
     }
     // The templates write `use <crate>::urls` and `mod <name>`: a keyword
-    // does not parse and `std` shadows the real one (#1913).
+    // does not parse and `std` shadows the real one.
     let ident = name.replace('-', "_");
     if RESERVED_IDENTS.contains(&ident.as_str()) {
         return Err(format!(
-            "`{name}` cannot be a project name — `{ident}` is a Rust keyword or a \
+            "`{name}` cannot be a project name: `{ident}` is a Rust keyword or a \
              built-in crate name, so the generated code would not compile"
         ));
     }
-    // The library would share its name with a dependency (#2287).
+    // The library would share its name with a dependency.
     if let Some(dep) = templates::dependency_names().find(|d| d.replace('-', "_") == ident) {
         return Err(format!(
-            "`{name}` cannot be a project name — the generated project depends on \
+            "`{name}` cannot be a project name: the generated project depends on \
              `{dep}`, and a crate cannot share a name with its own dependency"
         ));
     }
@@ -884,7 +897,7 @@ fn validate_name(name: &str) -> Result<(), String> {
 fn validate_alias(name: &str, dep: DepName) -> Result<(), String> {
     if templates::crate_name(name) == dep.ident() {
         return Err(format!(
-            "`{name}` cannot be a project name with `--alias {}` — a crate cannot share \
+            "`{name}` cannot be a project name with `--alias {}`: a crate cannot share \
              a name with its own dependency",
             dep.ident()
         ));
@@ -956,30 +969,46 @@ fn write_project(root: &Path, args: &NewArgs) -> Result<(), String> {
     let name = &args.name;
     let template = args.template;
     let backend = args.backend;
+    // `--telemetry` edits the files the templates give.
+    let with = |text: String, edit: &dyn Fn(&str) -> String| {
+        if args.telemetry {
+            edit(&text)
+        } else {
+            text
+        }
+    };
 
     write(
         root,
         "Cargo.toml",
-        &templates::cargo_toml(
-            name,
-            template,
-            backend,
-            &args.features,
-            args.rustango_path.as_deref(),
-            args.dep,
+        &with(
+            templates::cargo_toml(
+                name,
+                template,
+                backend,
+                &args.features,
+                args.rustango_path.as_deref(),
+                args.dep,
+            ),
+            &|t| telemetry::cargo_toml(t, args.rustango_path.as_deref()),
         ),
     )?;
     write(
         root,
         ".env.example",
-        &templates::env_example(name, template, backend),
+        &with(templates::env_example(name, template, backend), &|t| {
+            telemetry::env_example(name, t)
+        }),
     )?;
     write(root, ".gitignore", templates::GITIGNORE)?;
     write(root, "rust-toolchain.toml", templates::RUST_TOOLCHAIN)?;
     write(
         root,
         "docker-compose.yml",
-        &templates::docker_compose(name, backend),
+        &with(
+            templates::docker_compose(name, backend),
+            &telemetry::docker_compose,
+        ),
     )?;
     // Two images, because they answer different questions: `Dockerfile`
     // is the one you deploy (multi-stage, release, non-root),
@@ -994,10 +1023,13 @@ fn write_project(root: &Path, args: &NewArgs) -> Result<(), String> {
     write(
         root,
         "README.md",
-        &templates::readme(name, template, backend),
+        &with(
+            templates::readme(name, template, backend),
+            &telemetry::readme,
+        ),
     )?;
 
-    // Tiered settings (#87) — config/default.toml for shared knobs +
+    // Tiered settings: config/default.toml for shared values and
     // one <env>_settings.toml per tier. Runtime picks the tier from
     // RUSTANGO_ENV (default `dev`), so a fresh `cargo run` works
     // without any TOML edits.
@@ -1005,7 +1037,10 @@ fn write_project(root: &Path, args: &NewArgs) -> Result<(), String> {
         write(
             root,
             "config/default.toml",
-            &templates::config_default_toml(name, backend),
+            &with(
+                templates::config_default_toml(name, backend),
+                &telemetry::config_default_toml,
+            ),
         )?;
         write(
             root,
@@ -1020,7 +1055,10 @@ fn write_project(root: &Path, args: &NewArgs) -> Result<(), String> {
         write(
             root,
             "config/prod_settings.toml",
-            &templates::config_prod_settings_toml(name),
+            &with(
+                templates::config_prod_settings_toml(name),
+                &telemetry::config_prod_settings_toml,
+            ),
         )?;
     }
 
@@ -1045,7 +1083,10 @@ fn write_project(root: &Path, args: &NewArgs) -> Result<(), String> {
     write(
         root,
         "src/main.rs",
-        &dep.apply(&templates::main_rs_for(template, name, &args.features)),
+        &dep.apply(&with(
+            templates::main_rs_for(template, name, &args.features),
+            &|t| telemetry::main_rs(t, backend),
+        )),
     )?;
     write(
         root,
@@ -1102,7 +1143,7 @@ mod tests {
     #[test]
     fn mm_version_strips_patch() {
         let v = mm_version();
-        // Must look like "MAJOR.MINOR" — no trailing ".PATCH" component.
+        // Must look like "MAJOR.MINOR", with no trailing ".PATCH" component.
         assert!(
             v.matches('.').count() == 1 || (v.matches('.').count() == 0 && !v.is_empty()),
             "expected `major.minor` shape, got `{v}`"
@@ -1115,7 +1156,7 @@ mod tests {
         );
     }
 
-    /// #1702 — the templates that ship `config/*.toml` load them, or the
+    /// The templates that ship `config/*.toml` load them, or the
     /// `[security]` headers (and every other setting) never apply.
     #[test]
     fn templates_with_config_files_load_them() {
@@ -1133,6 +1174,144 @@ mod tests {
         assert!(dev.contains("secure_cookies    = false"), "{dev}");
         let image = templates::dockerfile_prod("demo", Template::Fullstack, Engine::V2);
         assert!(image.contains("ENV RUSTANGO_ENV=prod"), "{image}");
+    }
+
+    /// `--telemetry` reaches every file that needs it, for every template and
+    /// backend, and the default project never hears of it.
+    #[test]
+    fn telemetry_changes_every_project_the_same_way() {
+        for backend in ["postgres", "mysql", "sqlite", "mariadb"] {
+            for template in ["api", "fullstack", "tenant"] {
+                for (on, alias) in [(true, "rustango"), (true, "rgo"), (false, "rustango")] {
+                    let what = format!("{template} {backend} {alias} {on}");
+                    let root = std::env::temp_dir().join(format!(
+                        "cargo_rustango_tel_{}_{}",
+                        what.replace(' ', "_"),
+                        std::process::id()
+                    ));
+                    let _ = fs::remove_dir_all(&root);
+                    let mut argv = vec![
+                        "demo",
+                        "--template",
+                        template,
+                        "--backend",
+                        backend,
+                        "--alias",
+                        alias,
+                    ];
+                    if on {
+                        argv.push("--telemetry");
+                    }
+                    write_project(&root, &parse(&argv).expect("args")).expect("scaffold");
+                    let read = |file: &str| fs::read_to_string(root.join(file)).expect(file);
+                    let manifest: toml::Table = toml::from_str(&read("Cargo.toml")).expect("toml");
+                    let main = read("src/main.rs");
+                    let dep = manifest["dependencies"].get("rustango-telemetry");
+                    if !on {
+                        assert!(dep.is_none(), "{what}");
+                        for file in [
+                            "Cargo.toml",
+                            "src/main.rs",
+                            ".env.example",
+                            "docker-compose.yml",
+                            "README.md",
+                        ] {
+                            let text = read(file).to_lowercase();
+                            assert!(
+                                !text.contains("telemetry") && !text.contains("otel_"),
+                                "{what}: {file}"
+                            );
+                        }
+                        let _ = fs::remove_dir_all(&root);
+                        continue;
+                    }
+                    assert_eq!(
+                        dep.and_then(|d| d.as_str()),
+                        Some(telemetry::VERSION),
+                        "{what}"
+                    );
+                    // One owner of the logs, after `.env` and before the app.
+                    assert!(
+                        main.contains(&format!("#[{alias}::main(logging = false)]")),
+                        "{what}: {main}"
+                    );
+                    let init = main
+                        .find("let _telemetry = rustango_telemetry::")
+                        .expect(&what);
+                    assert!(main.find("load_dotenv();").expect(&what) < init, "{what}");
+                    assert!(init < main.rfind("Cli::new()").expect(&what), "{what}");
+                    assert_eq!(
+                        main.contains(".database_system(\"mariadb\")"),
+                        backend == "mariadb",
+                        "{what}"
+                    );
+                    assert!(!main.contains("configures logging:"), "{what}");
+                    // Jaeger, which the README starts, takes no metrics.
+                    for line in [
+                        "# OTEL_EXPORTER_OTLP_ENDPOINT=",
+                        "# OTEL_METRICS_EXPORTER=none",
+                    ] {
+                        assert!(read(".env.example").contains(line), "{what}: {line}");
+                    }
+                    assert!(
+                        read("docker-compose.yml").contains("host.docker.internal:host-gateway"),
+                        "{what}"
+                    );
+                    assert!(read("README.md").contains("## Telemetry"), "{what}");
+                    if template != "api" {
+                        for tier in ["default", "prod_settings"] {
+                            let config = read(&format!("config/{tier}.toml"));
+                            assert!(!config.contains("with_logging"), "{what}: {config}");
+                            assert!(
+                                config.contains("rustango_telemetry::init()"),
+                                "{what}: {config}"
+                            );
+                        }
+                    }
+                    let _ = fs::remove_dir_all(&root);
+                }
+            }
+        }
+    }
+
+    /// The add-on has its own version, so a bump there must reach here, and
+    /// it must accept the rustango a new project gets.
+    #[test]
+    fn telemetry_version_is_the_crates_own() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rustango-telemetry/Cargo.toml");
+        let Ok(text) = fs::read_to_string(path) else {
+            return; // the published tarball has no sibling crates
+        };
+        let manifest: toml::Table = toml::from_str(&text).expect("toml");
+        let version = manifest["package"]["version"].as_str().expect("version");
+        assert_eq!(
+            version.rsplit_once('.').expect("x.y.z").0,
+            telemetry::VERSION
+        );
+        let wants = manifest["dependencies"]["rustango"]["version"]
+            .as_str()
+            .expect("rustango version");
+        assert_eq!(wants.rsplit_once('.').expect("x.y.z").0, mm_version());
+    }
+
+    #[test]
+    fn telemetry_needs_the_crate_beside_a_local_rustango() {
+        assert_eq!(
+            telemetry::beside("../rustango/crates/rustango/"),
+            "../rustango/crates/rustango-telemetry"
+        );
+        assert_eq!(telemetry::beside("rustango"), "rustango-telemetry");
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let crates = here.parent().expect("crates/");
+        if crates.join("rustango-telemetry").is_dir() {
+            let rustango = crates.join("rustango");
+            telemetry::check_beside(rustango.to_str().unwrap()).expect("both crates are here");
+        }
+        let alone = std::env::temp_dir().join(format!("rgo_alone_{}/rustango", std::process::id()));
+        fs::create_dir_all(&alone).unwrap();
+        let err = telemetry::check_beside(alone.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("rustango-telemetry"), "{err}");
+        let _ = fs::remove_dir_all(alone.parent().unwrap());
     }
 
     /// The api `main.rs` loads no settings, so it gets no `config/` and no
@@ -1154,7 +1333,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// Regression guard for #79: every scaffold template must pin
+    /// Every scaffold template must pin
     /// rustango to the same major.minor as the scaffolder build,
     /// not a hardcoded literal that rots silently as the framework
     /// version moves forward.
@@ -1171,14 +1350,14 @@ mod tests {
         }
     }
 
-    /// Tiered settings (#87 slice 3) — every fresh project must
+    /// Tiered settings: every new project must
     /// ship `default.toml` + the three `<env>_settings.toml` tiers.
     /// The runtime auto-selects via `RUSTANGO_ENV`, defaulting to
     /// `dev`, so `cargo run` Just Works without explicit env vars.
     #[test]
     fn config_templates_emit_default_plus_three_tiers() {
-        // Test the rendered bodies, not the on-disk write — keeps
-        // this a pure-string regression that doesn't need a tempdir.
+        // Test the rendered bodies, not the files on disk, so no
+        // tempdir is needed.
         for name in ["acme", "demo_app"] {
             let default_body = templates::config_default_toml(name, Backend::Postgres);
             assert!(
@@ -1214,7 +1393,7 @@ mod tests {
 
     /// Every scaffolded example (one with a `config/`) holds what
     /// `cargo rustango new` emits today for one backend; regenerate,
-    /// don't hand-edit (#1801). `cookbook_blog` is hand-written; only the
+    /// don't hand-edit. `cookbook_blog` is hand-written; only the
     /// apps in `PROD_TUNED` tune `prod_settings.toml`, and no tier has root keys.
     #[test]
     fn example_configs_match_the_templates() {
@@ -1393,7 +1572,7 @@ mod tests {
         }
     }
 
-    /// Regression guard against the original #79 footgun — no
+    /// No
     /// scaffold template may emit a yanked version literal.
     #[test]
     fn no_template_pins_yanked_version() {
@@ -1412,10 +1591,10 @@ mod tests {
         }
     }
 
-    // ---- #86 — Dockerfile + cargo-watch rust service in scaffolder ----
+    // ---- Dockerfile + cargo-watch rust service in scaffolder ----
 
     /// `Dockerfile.dev` emits a working rust toolchain image with
-    /// `cargo-watch` preinstalled — the foundation of the hot-reload
+    /// `cargo-watch` preinstalled, the base of the hot-reload
     /// dev loop the docker-compose.yml expects.
     #[test]
     fn dockerfile_dev_emits_rust_toolchain_with_cargo_watch() {
@@ -1440,8 +1619,8 @@ mod tests {
         );
     }
 
-    /// #1272 — fullstack generates the admin helper and mounts it, names
-    /// no driver pool, and puts it behind a login (#1627).
+    /// Fullstack generates the admin helper and mounts it, names
+    /// no driver pool, and puts it behind a login.
     #[test]
     fn fullstack_mounts_a_gated_driver_neutral_admin() {
         let urls = templates::urls_rs_for(Template::Fullstack, &[]);
@@ -1478,7 +1657,7 @@ mod tests {
             "{main}"
         );
         assert!(!urls.contains("from_env_or_random"), "{urls}");
-        // #1216: no verb may need DATABASE_URL before `Cli::run`.
+        // No verb may need DATABASE_URL before `Cli::run`.
         assert!(!main.contains("DATABASE_URL"), "{main}");
         for body in [&urls, &main] {
             for driver in ["PgPool", "SqlitePool", "MySqlPool"] {
@@ -1498,7 +1677,7 @@ mod tests {
             .any(|e| holds_a_file(&e.path()))
     }
 
-    /// #1988, #2396 — the image carries the folders its engine reads, and
+    /// The image carries the folders its engine reads, and
     /// every path it copies exists in a fresh project, or `docker build`
     /// fails. Only engine v1 (MariaDB) reads `system/migrations/`; the
     /// README says the same.
@@ -1548,10 +1727,7 @@ mod tests {
         }
     }
 
-    /// The deployable image is the one a generated project was missing:
-    /// for a long time the only Dockerfile installed a toolchain and
-    /// waited for a bind mount, so a project could be developed in
-    /// Docker but not shipped in it.
+    /// The `Dockerfile` used to deploy, as opposed to `Dockerfile.dev`.
     /// The deploy image probes `/health`, so every template must mount it.
     #[test]
     fn every_template_mounts_the_dockerfile_health_path() {
@@ -1589,7 +1765,7 @@ mod tests {
             body.contains(r#"CMD ["myapp"]"#),
             "CMD must name the generated binary, got: {body}"
         );
-        // Both stages must agree on libc — a bookworm-built binary will
+        // Both stages must agree on libc: a bookworm-built binary will
         // not start on bullseye, and the failure is at run time.
         assert!(
             body.contains("rust:1-bookworm") && body.contains("debian:bookworm-slim"),
@@ -1661,11 +1837,10 @@ mod tests {
     #[test]
     fn docker_compose_bundles_rust_service_with_cargo_watch() {
         let body = templates::docker_compose("myapp", Backend::Postgres);
-        // Postgres half (regression guard — don't lose the original
-        // service when adding the rust one).
+        // The Postgres service stays next to the rust one.
         assert!(body.contains("image: postgres:"), "{body}");
         assert!(body.contains("POSTGRES_DB: myapp_dev"), "{body}");
-        // Rust half (#86 additions).
+        // Rust half.
         assert!(body.contains("rust:"), "rust service block missing: {body}");
         assert!(
             body.contains("cargo watch -x run"),
@@ -1678,8 +1853,8 @@ mod tests {
             body.contains("dockerfile: Dockerfile.dev"),
             "rust service must build from Dockerfile.dev, got: {body}"
         );
-        // Cargo cache volumes — without these, every `up` triggers
-        // a full from-scratch rebuild (the worst dev UX possible).
+        // Cargo cache volumes: without them every `up` rebuilds
+        // from scratch.
         for vol in ["cargo-target", "cargo-registry", "cargo-git"] {
             assert!(
                 body.contains(vol),
@@ -1732,14 +1907,14 @@ mod tests {
         }
     }
 
-    // ---- #1345 — `--backend` and `--features` ----
+    // ---- `--backend` and `--features` ----
 
     fn parse(argv: &[&str]) -> Result<NewArgs, String> {
         let owned: Vec<String> = argv.iter().map(|s| (*s).to_owned()).collect();
         parse_new_args(&owned, false)
     }
 
-    /// `--backend` moves `default`, and only `default` — all three forwards
+    /// `--backend` moves `default`, and only `default`. All three forwards
     /// stay so the project can still be built the other two ways.
     #[test]
     fn backend_picks_the_default_feature_only() {
@@ -1811,7 +1986,7 @@ mod tests {
     }
 
     /// Comma-separated, space-separated, and repeated all mean the same thing
-    /// — and a feature named twice lands once.
+    /// and a feature named twice lands once.
     #[test]
     fn features_accumulate_without_duplicates() {
         for argv in [
@@ -1883,7 +2058,7 @@ mod tests {
         validate_features(&args.features, args.template).expect("api has manage");
     }
 
-    /// Caught at parse time, where the message can name the flag — not at
+    /// Caught at parse time, where the message can name the flag, not at
     /// dependency resolution, where it names the framework.
     #[test]
     fn features_rejects_unknown_names() {
@@ -1898,8 +2073,8 @@ mod tests {
     }
 
     /// Four names pass the identifier check and then produce a manifest
-    /// cargo refuses to load — "the binary target name `build` is
-    /// forbidden" (#1358). Refused before anything is written.
+    /// cargo refuses to load: "the binary target name `build` is
+    /// forbidden". Refused before anything is written.
     #[test]
     fn names_cargo_forbids_as_a_binary_target_are_refused() {
         for n in ["build", "deps", "examples", "incremental"] {
@@ -1910,14 +2085,14 @@ mod tests {
                 "should say why cargo objects: {err}"
             );
         }
-        // Not reserved — these load fine, so they stay accepted.
+        // Not reserved: these load fine, so they stay accepted.
         for n in ["myblog", "test", "crate_thing", "my-type"] {
             validate_name(n).unwrap_or_else(|e| panic!("{n} should be allowed: {e}"));
         }
     }
 
     /// `use type::urls` does not parse and a crate named `std` breaks the
-    /// prelude, so the generated project would not build (#1913).
+    /// prelude, so the generated project would not build.
     #[test]
     fn keywords_and_builtin_crate_names_are_refused() {
         for n in [
@@ -2059,7 +2234,7 @@ mod tests {
     }
 
     /// A project named like one of its own dependencies does not build, so
-    /// every name the generated manifest depends on is refused (#2287).
+    /// every name the generated manifest depends on is refused.
     #[test]
     fn names_of_template_dependencies_are_refused() {
         let jobs = vec!["jobs".to_owned()];
@@ -2085,7 +2260,7 @@ mod tests {
     }
 
     /// The compose DB uses a published password, so its port stays on
-    /// loopback (#2287).
+    /// loopback.
     #[test]
     fn compose_binds_the_database_to_loopback() {
         for (backend, port) in [(Backend::Postgres, "5432"), (Backend::Mysql, "3306")] {
@@ -2104,7 +2279,7 @@ mod tests {
 
     /// `.env.example` must not ship a `RUSTANGO_SESSION_SECRET` value: a
     /// placeholder is not valid base64, so outside prod it falls back to
-    /// the ./var key and the project looks configured when it is not (#1359).
+    /// the ./var key and the project looks configured when it is not.
     #[test]
     fn the_env_template_ships_no_live_session_secret() {
         let env = templates::env_example("app", Template::Tenant, Backend::Postgres);
@@ -2175,7 +2350,7 @@ mod tests {
                 "{dev}"
             );
         }
-        // SQLite is a file — compose must not invent a server for it.
+        // SQLite is a file: compose must not invent a server for it.
         let lite = templates::docker_compose(name, Backend::Sqlite);
         assert!(!lite.contains("image: "), "no db image for sqlite:\n{lite}");
         assert!(
@@ -2187,7 +2362,7 @@ mod tests {
         let my = templates::docker_compose(name, Backend::Mysql);
         assert!(my.contains("image: mysql:8"), "{my}");
         assert!(my.contains("MYSQL_DATABASE: app_dev"), "{my}");
-        // #1742: the stock `_ai_ci` default ignores case.
+        // The stock `_ai_ci` default ignores case.
         assert!(my.contains("--collation-server=utf8mb4_0900_as_cs"), "{my}");
         assert!(my.contains("depends_on:"), "{my}");
     }
@@ -2318,19 +2493,15 @@ mod tests {
     /// The index links the admin only where one is mounted, at the prefix
     /// `main.rs` nests it under rather than a fixed `/admin`.
     #[test]
-    fn only_fullstack_links_the_admin() {
+    fn the_index_links_the_admin_where_it_is_mounted() {
         let views = templates::views_rs(Template::Fullstack);
-        assert!(views.contains("href=\\\"{admin}\\\""), "{views}");
+        assert!(views.contains(".admin(ADMIN_PREFIX.as_str())"), "{views}");
         assert!(views.contains("crate::urls::admin_prefix("), "{views}");
         assert!(!views.contains("\"/admin\""), "{views}");
-        for template in [Template::Api, Template::Tenant] {
-            let views = templates::views_rs(template);
-            assert!(!views.contains("/admin"), "{template:?}: {views}");
-            assert!(
-                views.contains("<h1>Hello from Rustango!</h1>\","),
-                "{views}"
-            );
-        }
+        let api = templates::views_rs(Template::Api);
+        assert!(!api.contains("admin"), "{api}");
+        let tenant = templates::views_rs(Template::Tenant);
+        assert!(tenant.contains(".admin(\"/admin\")"), "{tenant}");
     }
 
     /// The next steps paste into PowerShell 5.1: no `<placeholder>`, no `&&`.
@@ -2476,10 +2647,10 @@ mod tests {
         );
     }
 
-    /// A fresh project makes migrations before it applies them, with the
-    /// verbs of its engine: v2, or v1 on MariaDB, never the other's.
+    /// The steps use the verbs of the project's engine: v2, which ships its
+    /// first migration, or v1 on MariaDB, which makes it before applying it.
     #[test]
-    fn readme_makes_migrations_before_applying_them() {
+    fn readme_applies_migrations_with_its_engines_verbs() {
         for backend in [
             Backend::Postgres,
             Backend::Sqlite,
@@ -2500,8 +2671,15 @@ mod tests {
                         .filter(|l| l.contains(&format!("cargo run -- {apply}")))
                         .collect();
                     assert!(!applies.is_empty(), "{backend:?}: no `{apply}`:\n{text}");
+                    if backend.engine_v2() {
+                        let made = steps.contains(make);
+                        assert!(!made, "nothing to make yet:\n{steps}");
+                    }
                     // A prose line naming both, in order, counts.
-                    for line in applies.into_iter().filter(|l| !l.contains(make)) {
+                    for line in applies
+                        .into_iter()
+                        .filter(|l| !backend.engine_v2() && !l.contains(make))
+                    {
                         let at = text.find(line).unwrap();
                         assert!(
                             text[..at].lines().last().unwrap_or("").contains(make),

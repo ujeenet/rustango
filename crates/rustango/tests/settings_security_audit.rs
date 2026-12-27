@@ -112,7 +112,7 @@ fn well_formed_proxy_ssl_header_is_silent() {
     );
 }
 
-// #1099 — the [mcp] deploy rule fires only when the MCP server is compiled in.
+// The [mcp] deploy rule fires only when the MCP server is compiled in.
 #[cfg(feature = "mcp")]
 #[test]
 fn mcp_prod_audit_flags_empty_origins_and_no_rate_limit() {
@@ -145,7 +145,7 @@ fn mcp_prod_audit_silent_when_configured() {
     );
 }
 
-// #2299 — 0 is unlimited, so it must flag like unset.
+// 0 is unlimited, so it must flag like unset.
 #[cfg(feature = "mcp")]
 #[test]
 fn mcp_prod_audit_flags_zero_rate_limit() {

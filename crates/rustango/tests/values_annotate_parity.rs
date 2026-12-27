@@ -1,13 +1,12 @@
-//! Tri-dialect parity for `.values().annotate()` — closes #292 / T2.8.
+//! Tri-dialect parity for `.values().annotate()`.
 //!
-//! The GROUP BY auto-inference rules (issue #75) are already exercised
+//! The GROUP BY auto-inference rules are already exercised
 //! by `tests/groupby_inference.rs` on Postgres alone. This file
 //! confirms the **same** IR produces structurally-correct SQL on
 //! Postgres, MySQL, and SQLite, plus that filtering by an `.annotate()`
 //! alias lands in HAVING (not WHERE) on every backend.
 //!
-//! Closes the audit gap T2.8 asked for: the inference path was
-//! tight but **undocumented across backends**.
+//! The inference path is tight on each backend; this pins it across them.
 
 use rustango::core::aggregates::{count_all, sum};
 use rustango::core::Op;

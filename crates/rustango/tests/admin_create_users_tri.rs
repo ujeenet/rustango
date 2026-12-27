@@ -1,5 +1,5 @@
 //! Tenant users and SSO providers created and edited through the admin,
-//! on every backend (#1763, #1764).
+//! on every backend.
 
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "admin-sso"))]
 
@@ -240,7 +240,7 @@ async fn admin_created_user_can_log_in(pool: &Pool) {
 }
 
 /// A login over a hash weaker than today's cost stores a fresh one, but
-/// only once it completes: a password alone writes nothing (#2093).
+/// only once it completes: a password alone writes nothing.
 async fn a_login_upgrades_a_weak_hash(pool: &Pool) {
     use rustango::auth::passwords::needs_rehash;
     // argon2id m=8,t=1,p=1 of "pw-weak-hash".
@@ -457,7 +457,7 @@ async fn user_pk(pool: &Pool, name: &str) -> i64 {
     user_named(pool, name).await.id.get().copied().unwrap()
 }
 
-/// A non-superuser with `change` cannot move a key onto another user (#2520).
+/// A non-superuser with `change` cannot move a key onto another user.
 async fn api_key_owner_is_superuser_only(pool: &Pool) {
     use rustango::tenancy::auth_backends::ApiKey;
     let (owner, other) = (unique("kown"), unique("koth"));
@@ -514,7 +514,7 @@ async fn api_key_owner_is_superuser_only(pool: &Pool) {
 }
 
 /// A non-superuser with `add`/`change` cannot grant superuser or take over
-/// an account through its password or email (#2521).
+/// an account through its password or email.
 async fn user_superuser_fields_are_superuser_only(pool: &Pool) {
     let perms: &[&str] = &[
         "rustango_users.view",
@@ -611,7 +611,7 @@ async fn user_superuser_fields_are_superuser_only(pool: &Pool) {
     assert!(!logs_in(pool, &renamed, &secrets::password("pw-2521-taken")).await);
 }
 
-/// A non-superuser cannot edit or delete a superuser's row (#2521).
+/// A non-superuser cannot edit or delete a superuser's row.
 async fn superuser_rows_are_superuser_only(pool: &Pool) {
     let name = unique("root");
     let (status, html) = send(

@@ -15,7 +15,7 @@ pub use crate::auth::object_permissions::QuerySetScopeFn as QuerySetHookFn;
 pub(crate) struct RowScope(Vec<Filter>);
 
 impl RowScope {
-    /// The live rows: soft-deleted ones are out of scope (#1918).
+    /// The live rows: soft-deleted ones are out of scope.
     pub(crate) fn of(model: &'static ModelSchema, parts: &Parts) -> Self {
         Self::with_liveness(model, parts, false)
     }

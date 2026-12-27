@@ -1,6 +1,6 @@
 //! Admin writes on `audit(...)` models audit in the write's transaction:
-//! inline child rows (#2389); delete, soft delete, restore and bulk actions (#2390).
-//! An inline delete of a `soft_delete` child stamps it (#2453).
+//! inline child rows; delete, soft delete, restore and bulk actions.
+//! An inline delete of a `soft_delete` child stamps it.
 
 #![cfg(all(
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
@@ -251,7 +251,7 @@ async fn audit_rows(pool: &Pool, table: &str) -> Vec<(String, String, serde_json
     rows
 }
 
-/// An inline update, delete and insert each write their audit row (#2389).
+/// An inline update, delete and insert each write their audit row.
 async fn inline_child_writes_are_audited(pool: &Pool) {
     let o = seed_order(pool).await;
     let l1 = seed_line(pool, o, 1, "a").await;
@@ -443,7 +443,7 @@ async fn a_rolled_back_inline_save_leaves_no_history(pool: &Pool) {
 }
 
 /// An inline DELETE or UPDATE whose audit row cannot be written saves
-/// nothing (#2389).
+/// nothing.
 async fn inline_delete_and_update_audit_failure_save_nothing(pool: &Pool) {
     use rustango::core::InsertQuery;
     let o = seed_order(pool).await;
@@ -487,7 +487,7 @@ async fn inline_delete_and_update_audit_failure_save_nothing(pool: &Pool) {
     );
 }
 
-/// An inline row whose audit row cannot be written saves nothing (#2389).
+/// An inline row whose audit row cannot be written saves nothing.
 async fn inline_child_audit_failure_saves_nothing(pool: &Pool) {
     let o = seed_order(pool).await;
     let code = break_audit(pool).await;
@@ -607,7 +607,7 @@ fn refusal_status(pool: &Pool) -> StatusCode {
 }
 
 /// A delete, soft delete or restore whose audit row cannot be written
-/// writes nothing (#2390). Each write gets its own rows; leaks are
+/// writes nothing. Each write gets its own rows; leaks are
 /// collected so one run shows every path that commits.
 async fn delete_audit_failure_keeps_the_row(pool: &Pool) {
     use rustango::core::{Assignment, Filter, Op, SqlValue, UpdateQuery, WhereExpr};
@@ -731,7 +731,7 @@ async fn tx_action_audits_in_its_transaction(pool: &Pool) {
 }
 
 /// An inline DELETE stamps a `soft_delete` child and audits it as a
-/// soft delete; the stamped row frees its `max_num` slot (#2453).
+/// soft delete; the stamped row frees its `max_num` slot.
 async fn inline_delete_stamps_a_soft_delete_child(pool: &Pool) {
     let o = seed_order(pool).await;
     let mut step = Step {

@@ -61,7 +61,7 @@ impl LiveServer {
         let (tx, rx) = oneshot::channel::<()>();
         let join = tokio::spawn(async move {
             // With ConnectInfo, as a real server runs: IP filters and
-            // per-IP limits read it (#1958).
+            // per-IP limits read it.
             axum::serve(
                 listener,
                 router.into_make_service_with_connect_info::<SocketAddr>(),

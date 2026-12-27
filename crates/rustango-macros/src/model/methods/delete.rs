@@ -84,7 +84,7 @@ pub(crate) fn bulk_runs(cx: &ModelCtx) -> BulkRuns {
     let ModelCtx { audited_fields, .. } = *cx;
     let root = &cx.root;
     // Bulk writers on audited models write one audit row per affected
-    // row, in the write's transaction (#1747).
+    // row, in the write's transaction.
     let (bulk_delete_run, destroy_run, bulk_update_run, truncate_run, truncate_cascade_run) =
         if audited_fields.is_some() {
             (

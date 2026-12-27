@@ -1,6 +1,6 @@
 #![cfg(all(feature = "sqlite", feature = "runtime"))]
 //! `.select_for_update()` / `.skip_locked()` / `.nowait()` on SQLite —
-//! issue #290 / T2.9. Pins that the writer emits a `tracing::warn!`
+//! Pins that the writer emits a `tracing::warn!`
 //! when a queryset with a `LockMode` compiles against SQLite, and
 //! that `.silent_on_sqlite()` suppresses it.
 //!
@@ -27,7 +27,7 @@ pub struct Job {
 fn compile_with_capture<F: FnOnce()>(f: F) -> String {
     let buf: CaptureWriter = CaptureWriter::default();
     let buf_clone = buf.clone();
-    // `with_ansi(false)`: enabling the `ansi` feature (#1480) made
+    // `with_ansi(false)`: enabling the `ansi` feature made
     // `fmt` colour by default, and escape codes land *between* the
     // characters a substring assertion looks for — `tenant=acme`
     // becomes `\x1b[3mtenant\x1b[0m\x1b[2m=\x1b[0macme`. A test that

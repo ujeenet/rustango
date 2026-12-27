@@ -1,4 +1,4 @@
-//! Issue #363 — `register_admin_view!` adds a per-model
+//! `register_admin_view!` adds a per-model
 //! custom URL route to the admin Builder. This verifies the
 //! end-to-end wiring: handler reaches HTTP, runs the handler body,
 //! returns the response intact.
@@ -176,7 +176,7 @@ fn app_with_perms(pool: Pool, perms: &[&str]) -> axum::Router {
         .build()
 }
 
-/// A view-only user may GET a custom view but not POST one (#1862).
+/// A view-only user may GET a custom view but not POST one.
 #[tokio::test]
 async fn custom_post_view_needs_change() {
     let pool = fresh_pool().await;

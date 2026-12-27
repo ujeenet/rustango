@@ -7,9 +7,9 @@
 //! The motivating case is `RolePermission` / `UserRole` / `UserPermission`
 //! in the tenancy permission engine: their PK is `BIGSERIAL` (never
 //! collides) and the meaningful uniqueness is a composite (`role_id`,
-//! `codename`) constraint. Pre-fix, `RolePermission::upsert(&pool)`
-//! silently inserted duplicates. Post-fix, the macro emits
-//! `ON CONFLICT (role_id, codename) DO UPDATE SET …`.
+//! `codename`) constraint. Without a matching conflict target,
+//! `RolePermission::upsert(&pool)` would insert duplicates, so the macro
+//! emits `ON CONFLICT (role_id, codename) DO UPDATE SET …`.
 
 #![cfg(feature = "tenancy")]
 
@@ -76,10 +76,9 @@ async fn upsert_uses_unique_together_as_conflict_target() {
     let id_first = *first.id.get().expect("PK assigned by RETURNING");
 
     // Second upsert with the SAME (team_id, codename) but a fresh
-    // Auto::default() id. Pre-fix this would have inserted a second
-    // row (PK never conflicts on a BIGSERIAL); post-fix it conflicts
-    // on the unique_together and updates the existing row's `note`
-    // via DO UPDATE SET note = EXCLUDED.note.
+    // Auto::default() id. The PK never conflicts on a BIGSERIAL, so this
+    // must conflict on the unique_together and update the existing row's
+    // `note` via DO UPDATE SET note = EXCLUDED.note.
     let mut second = DemoMembership {
         id: Auto::default(),
         team_id: 7,

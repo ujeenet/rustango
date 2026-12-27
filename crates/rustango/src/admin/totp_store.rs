@@ -48,7 +48,7 @@ pub struct AdminTotp {
     #[rustango(verbose_name = "Last used step")]
     pub last_used_step: Option<i64>,
     /// A re-enrollment's new secret. The confirmed one above keeps
-    /// gating login until a code for this one promotes it (#1756).
+    /// gating login until a code for this one promotes it.
     #[rustango(secret, max_length = 64)]
     #[rustango(
         help_text = "A new secret being enrolled; the old one stays until a code confirms it."
@@ -57,7 +57,7 @@ pub struct AdminTotp {
     pub pending_secret_base32: Option<String>,
 }
 
-/// The secrets are redacted (#1875).
+/// The secrets are redacted.
 impl std::fmt::Debug for AdminTotp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AdminTotp")
@@ -121,7 +121,7 @@ inventory::submit! {
 
 /// Columns newer than the table, added to one created by an older
 /// release. Never creates the table: an empty new one would read as
-/// "no second factor" (#1644).
+/// "no second factor".
 async fn add_new_columns(pool: &Pool) -> Result<(), sqlx::Error> {
     use crate::core::Model as _;
     crate::migrate::add_columns_idempotent(
@@ -138,7 +138,7 @@ async fn add_new_columns(pool: &Pool) -> Result<(), sqlx::Error> {
 /// Accept `code` for `user_id` at most once. Its time step must be later
 /// than the last accepted one, checked and recorded in one UPDATE.
 /// Success also drops an unfinished re-enroll, so a stale pending key
-/// does not outlive the next sign-in (#1756).
+/// does not outlive the next sign-in.
 ///
 /// # Errors
 /// Driver or SQL failures.
@@ -506,8 +506,8 @@ pub(crate) async fn device_checked(
 /// The distinction is the whole point. `device()` maps any error to
 /// `None`, the login gate read `None` as "no 2FA", and the password
 /// alone then granted the session — so a dropped table or a pool
-/// timeout silently downgraded every enrolled admin to one factor
-/// (#1644). `rustango_admin_totp` is `managed = false`, so "the table
+/// timeout silently downgraded every enrolled admin to one factor.
+/// `rustango_admin_totp` is `managed = false`, so "the table
 /// is not there" is a reachable state, not a hypothetical.
 ///
 /// # Errors
@@ -534,7 +534,7 @@ pub enum Reenroll {
 }
 
 /// Re-enroll with `secret`, but only for a fresh `current_code` of the
-/// confirmed device, so a stolen session cannot swap the factor (#1776).
+/// confirmed device, so a stolen session cannot swap the factor.
 ///
 /// # Errors
 /// Driver or SQL failures.
@@ -557,7 +557,7 @@ pub async fn start_reenrollment(
 
 /// Start or restart enrollment with `secret`. A confirmed device keeps
 /// its secret and gates login; `secret` waits beside it until
-/// [`confirm_with_code`] promotes it (#1756).
+/// [`confirm_with_code`] promotes it.
 ///
 /// # Errors
 /// Driver or SQL failures.

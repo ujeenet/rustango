@@ -134,7 +134,7 @@ fn every_glossary_box_term_has_an_entry() {
     assert!(
         missing.is_empty(),
         "{} term(s) named in a glossary box have no entry in docs/glossary.md:\n  {}\n\n\
-         Add a `**Term** — one plain sentence.` entry, or drop the term from the box.",
+         Add a `**Term**: one plain sentence.` entry, or drop the term from the box.",
         missing.len(),
         missing.join("\n  "),
     );

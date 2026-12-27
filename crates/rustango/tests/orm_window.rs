@@ -5,7 +5,7 @@
 //! - `rank()` over a partition + ordering (+ dense_rank, ntile,
 //!   lag-with-default, first_value with a ROWS frame)
 //! - aggregates as window expressions — partitioned running total via
-//!   `sum_over` (#1035 Part A)
+//!   `sum_over`
 //! - `.distinct("tenant_id")` first-row-per-group (PG `DISTINCT ON`
 //!   native; MySQL/SQLite via the ROW_NUMBER fallback)
 //! - top-N-per-group via `join_lateral`
@@ -17,7 +17,7 @@
 //!   `.aggregate().group_by(<every projected column>)` shape;
 //!   `.values(cols)` + a window-only annotate is rejected with
 //!   `QueryError::ValuesRequiresAggregate`.
-//! - A windowed query can be re-embedded as a subquery source (#1035):
+//! - A windowed query can be re-embedded as a subquery source:
 //!   `join_sub` / `left_join_sub` accept an `AggregateQuery` (what a
 //!   window compiles to) via `impl Into<DerivedSource>`, so
 //!   "rank, then keep rank <= N" outer-wraps without a lateral — see
@@ -261,7 +261,7 @@ mod scenarios {
     }
 
     /// `sum_over("points")` partitioned by player, ordered by day —
-    /// a partitioned running total (#1035 Part A).
+    /// a partitioned running total.
     /// Tenant 1, per player by day: the cumulative points carry the
     /// default `RANGE UNBOUNDED PRECEDING .. CURRENT ROW` frame.
     pub async fn check_sum_over_running_total(pool: &Pool) {
@@ -307,7 +307,7 @@ mod scenarios {
         );
     }
 
-    /// `distinct_on` + a join now works on every backend (#1039): PG runs
+    /// `distinct_on` + a join now works on every backend: PG runs
     /// native `DISTINCT ON`; MySQL/SQLite go through the ROW_NUMBER
     /// fallback, which emits the join inside the windowed subquery and
     /// qualifies the model's own columns so they don't collide with the
@@ -408,7 +408,7 @@ mod pg_live {
         // Absent means "not configured for PG" and skips. Set-but-
         // unreachable is a broken database and must fail: `.ok()?` made
         // the two the same outcome, so this suite reported green
-        // against a port nothing was listening on (#1434).
+        // against a port nothing was listening on.
         let url = std::env::var("DATABASE_URL").ok()?;
         let pg = rustango::sql::PgPool::connect(&url)
             .await
@@ -532,7 +532,7 @@ mod mysql_live {
     async fn fresh_pool() -> Option<Pool> {
         // Absent means "not configured for MySQL" and skips.
         // Set-but-unreachable is a broken database and must fail —
-        // same reasoning as the PG arm above (#1434).
+        // same reasoning as the PG arm above.
         let url = std::env::var("MYSQL_TEST_URL").ok()?;
         let my = rustango::sql::MySqlPool::connect(&url)
             .await

@@ -998,7 +998,7 @@ async fn fleet_work<DB: TenantDb>(
     }
     // Every tenant's names claimed before any tenant runs (the claims
     // table is the registry chain's, as are the schemas the taken set reads).
-    let taken = super::siblings::Taken::build(registry).await?;
+    let taken = super::siblings::Taken::build(registry, pools.secrets()).await?;
     boxed(|| super::siblings::backfill(pools, &taken)).await?;
     let registry_applied = run::applied_ids(registry, &reg)
         .await
@@ -2103,7 +2103,7 @@ pub(crate) async fn migrate_tenant<DB: TenantDb>(
     crate::migrate::v2::ledger::cache_ensure(&registry).await?;
     let run_id = run::new_run_id();
     let fo = FleetOptions::default();
-    let taken = super::siblings::Taken::build(&registry).await?;
+    let taken = super::siblings::Taken::build(&registry, pools.secrets()).await?;
     let fleet = Fleet {
         registry: &registry,
         taken: &taken,

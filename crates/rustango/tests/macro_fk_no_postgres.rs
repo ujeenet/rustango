@@ -2,9 +2,9 @@
 //! Regression: `#[derive(Model)]` on a model with a `ForeignKey<T>`
 //! field must compile under non-PG feature sets.
 //!
-//! Pre-fix: the reverse-FK accessor (`parent.{child}_set(executor)`)
-//! was emitted unconditionally, with a `Database = sqlx::Postgres`
-//! executor bound + a `.fetch_on(...)` call — both gated behind the
+//! The reverse-FK accessor (`parent.{child}_set(executor)`) has a
+//! `Database = sqlx::Postgres` executor bound and a `.fetch_on(...)`
+//! call, both gated behind the
 //! `postgres` cargo feature. Under `--no-default-features --features
 //! sqlite,tenancy` the macro expansion failed to compile.
 //!
@@ -33,7 +33,7 @@ pub struct Parent {
 pub struct Child {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    /// The presence of this field used to trigger PG-only emission
+    /// The presence of this field would trigger PG-only emission
     /// in the macro's `reverse_helper_tokens` — `impl Parent { pub
     /// async fn child_set(&self, _: impl Executor<Database =
     /// Postgres>) -> Vec<Child> }`. Now gated behind

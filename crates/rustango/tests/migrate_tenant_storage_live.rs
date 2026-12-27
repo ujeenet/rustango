@@ -1,6 +1,6 @@
 #![cfg(feature = "postgres")]
-//! Integration test for the `migrate-tenant-storage` verb (item #58
-//! in the future-feature backlog). Most tests use `--dry-run`; the
+//! Integration test for the `migrate-tenant-storage` verb.
+//! Most tests use `--dry-run`; the
 //! restore test needs `pg_dump` / `psql` on PATH.
 
 #![cfg(all(feature = "tenancy", feature = "postgres"))]
@@ -52,10 +52,25 @@ fn args(values: &[&str]) -> Vec<String> {
 #[tokio::test]
 async fn migrate_tenant_storage_dry_run_prints_plan() {
     let _g = live_lock().lock().await;
+    if !has_pg_dump() {
+        eprintln!("skipping: pg_dump missing");
+        return;
+    }
     let Some((db, pool)) = fresh_registry("rustango_mts_dry_run").await else {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
+    let admin = std::env::var("DATABASE_URL").unwrap();
+    let target = ScratchDb::create(&admin, "rustango_mts_dry_to").await;
+    // The same database, with a password to look for in the plan.
+    let (scheme, rest) = target.url().split_once("://").unwrap();
+    let (userinfo, at) = rest.rsplit_once('@').unwrap();
+    let target_url = if userinfo.contains(':') {
+        target.url().to_owned()
+    } else {
+        format!("{scheme}://{userinfo}:password@{at}")
+    };
+    sqlx_exec(&pool, "CREATE SCHEMA acme_dryrun").await;
 
     // Seed a schema-mode tenant.
     let mut org = rustango::testkit::org_with(|o| {
@@ -87,13 +102,15 @@ async fn migrate_tenant_storage_dry_run_prints_plan() {
             "--to",
             "database",
             "--database-url",
-            "postgres://example:password@db.example.com/acme_dryrun",
+            &target_url,
             "--dry-run",
         ]),
         &mut buf,
     )
     .await;
     res.unwrap();
+    let org = org_row(&pool, "acme_dryrun").await;
+    assert!(org.active && org.storage_mode == StorageMode::Schema);
 
     let output = String::from_utf8(buf).unwrap();
     assert!(
@@ -105,7 +122,7 @@ async fn migrate_tenant_storage_dry_run_prints_plan() {
         "expected dry-run terminator: {output}"
     );
     assert!(
-        output.contains("***@db.example.com"),
+        output.contains(&format!("***@{at}")),
         "password should be redacted in printed plan: {output}"
     );
 }
@@ -242,7 +259,7 @@ async fn migrate_tenant_storage_rejects_unknown_slug() {
     );
 }
 
-/// #1864 — database → schema restores the rows into the target schema.
+/// Database → schema restores the rows into the target schema.
 /// `psql -c` ignored the piped dump, so the schema stayed empty.
 #[tokio::test]
 async fn migrate_tenant_storage_restores_rows_into_a_schema() {
@@ -269,7 +286,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_schema() {
     )
     .await;
     let src_url = src_db.url().to_owned();
-    // Stored as a secret reference: the move resolves it (#2384).
+    // Stored as a secret reference: the move resolves it.
     std::env::set_var("RUSTANGO_T2384_SRC", &src_url);
     let mut org = rustango::testkit::org_with(|o| {
         o.id = Auto::default();
@@ -323,11 +340,11 @@ async fn migrate_tenant_storage_restores_rows_into_a_schema() {
                 == 1
         }
     };
-    // A new registry lacks them, so the move has to create them (#2210).
+    // A new registry lacks them, so the move has to create them.
     for ext in ["citext", "pg_trgm", "dblink", "earthdistance", "cube"] {
         assert!(!extension(ext).await, "the new registry has {ext}");
     }
-    // An untrusted extension the tenant uses is refused up front (#2210).
+    // An untrusted extension the tenant uses is refused up front.
     let src = PgPool::connect(&src_url).await.unwrap();
     for stmt in [
         "CREATE EXTENSION dblink",
@@ -355,7 +372,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_schema() {
     .await
     .unwrap();
     assert_eq!(left, 0, "the failed restore left its schema");
-    // Offline for the move, active again after a failed one (#2383).
+    // Offline for the move, active again after a failed one.
     assert!(org_row(&pool, "t1864").await.active, "left inactive");
     // An inactive tenant is not activated by a failed move either.
     set_active(&pool, "t1864", false).await;
@@ -367,7 +384,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_schema() {
     set_active(&pool, "t1864", true).await;
 
     let src = PgPool::connect(&src_url).await.unwrap();
-    // Extension types and opclasses move too (#2210).
+    // Extension types and opclasses move too.
     for stmt in [
         "CREATE EXTENSION IF NOT EXISTS citext",
         "CREATE EXTENSION IF NOT EXISTS pg_trgm",
@@ -379,10 +396,10 @@ async fn migrate_tenant_storage_restores_rows_into_a_schema() {
         sqlx_exec(&src, stmt).await;
     }
     src.close().await;
-    // Known limit (#2383): a suspension made during the move is undone by it.
+    // Known limit: a suspension made during the move is undone by it.
     let out = migrate("0").await.unwrap_or_else(|e| panic!("{e}"));
     assert!(org_row(&pool, "t1864").await.active, "left inactive");
-    // Names the old database as stored, never resolved (#2384) or `purge-tenant` (#2382).
+    // Names the old database as stored, never resolved or `purge-tenant`.
     let src_name = src_url.rsplit('/').next().unwrap();
     assert!(
         out.contains("the database at env://RUSTANGO_T2384_SRC; once")
@@ -428,7 +445,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_schema() {
     );
 }
 
-/// #2189 — schema → database lands the rows in the new database's `public`.
+/// Schema → database lands the rows in the new database's `public`.
 #[tokio::test]
 async fn migrate_tenant_storage_restores_rows_into_a_database() {
     let _g = live_lock().lock().await;
@@ -453,14 +470,14 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
         "rustango_t2189_dst",
     )
     .await;
-    // Extension types and opclasses move too (#2210).
+    // Extension types and opclasses move too.
     for stmt in [
         "CREATE EXTENSION IF NOT EXISTS citext",
         "CREATE EXTENSION IF NOT EXISTS pg_trgm",
         "CREATE SCHEMA t2189_ext",
         "CREATE EXTENSION earthdistance WITH SCHEMA t2189_ext CASCADE",
         "CREATE SCHEMA t2189_src",
-        // In the tenant's own schema: the dump creates it (#2386).
+        // In the tenant's own schema: the dump creates it.
         "CREATE EXTENSION hstore WITH SCHEMA t2189_src",
         "CREATE TABLE t2189_src.places (id INT, at t2189_ext.earth)",
         // Only an array of it: the extension is found through the element.
@@ -472,7 +489,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
         sqlx_exec(&pool, stmt).await;
     }
     let dst_url = dst_db.url().to_owned();
-    // Resolved to connect, stored as given (#2384).
+    // Resolved to connect, stored as given.
     std::env::set_var("RUSTANGO_T2384_DST", &dst_url);
     let mut org = rustango::testkit::org_with(|o| {
         o.id = Auto::default();
@@ -529,7 +546,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
     .unwrap();
     assert_eq!(left, 0, "a refused move restored something");
     sqlx_exec(&dst, "DROP TABLE public.junk").await;
-    // An untrusted extension is refused only while the target lacks it (#2385).
+    // An untrusted extension is refused only while the target lacks it.
     let err = migrate("0").await.unwrap_err().to_string();
     assert!(
         err.contains("earthdistance") && err.contains("--allow-extension"),
@@ -560,7 +577,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
         sqlx_exec(&dst, stmt).await;
     }
 
-    // Interrupted while offline: back to active, nothing restored (#2383).
+    // Interrupted while offline: back to active, nothing restored.
     let interrupt = async {
         wait_inactive(&pool, "t2189", 3).await;
         let pid = std::process::id().to_string();
@@ -602,7 +619,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
     assert_eq!(held, 1);
 
     // Offline before the dump: a write made during the drain moves, and
-    // an edit made meanwhile survives (#2383).
+    // an edit made meanwhile survives.
     let edit = async {
         wait_inactive(&pool, "t2189", 3).await;
         sqlx_exec(
@@ -623,11 +640,11 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
     let out = out.unwrap_or_else(|e| panic!("{e}"));
     assert!(started.elapsed().as_secs() >= 3, "no drain wait");
     assert!(out.contains("edit-tenant t2189 --activate"), "{out}");
-    // The reference as given, never the resolved URL (#2384).
+    // The reference as given, never the resolved URL.
     let dst_name = dst_url.rsplit('/').next().unwrap();
     assert!(out.contains("target: env://RUSTANGO_T2384_DST"), "{out}");
     assert!(!out.contains(dst_name), "printed the resolved URL: {out}");
-    // Names the old schema, never `purge-tenant` (#2382).
+    // Names the old schema, never `purge-tenant`.
     assert!(
         out.contains("schema `t2189_src` on the registry")
             && out.contains("`DROP SCHEMA \"t2189_src\" CASCADE` there by hand"),
@@ -863,7 +880,7 @@ async fn sqlx_exec(pool: &PgPool, sql: &str) {
 }
 
 /// A migrated registry of the test's own: other suites' extensions on the
-/// shared DB stay out of reach (#2223).
+/// shared DB stay out of reach.
 async fn private_registry(prefix: &str) -> (ScratchDb, PgPool) {
     let db = ScratchDb::create(&std::env::var("DATABASE_URL").unwrap(), prefix).await;
     let pool = PgPool::connect(db.url()).await.unwrap();
@@ -979,7 +996,7 @@ async fn a_foreign_owned_extension_on_the_target_is_refused_up_front() {
     sqlx_exec(&shared, &format!("DROP ROLE {role}")).await;
 }
 
-/// Moving into a schema another tenant uses is refused before any copy (#2290).
+/// Moving into a schema another tenant uses is refused before any copy.
 #[tokio::test]
 async fn migrate_tenant_storage_refuses_a_schema_another_tenant_uses() {
     let _g = live_lock().lock().await;
@@ -1101,8 +1118,212 @@ async fn migrate_tenant_storage_refuses_a_tenant_with_siblings() {
     assert!(org_row(&pool, "sib_db").await.active, "left inactive");
 }
 
-/// A dry run checks the source login without connecting: a source URL
-/// that does not resolve is refused, not reported as fine.
+/// A dry run refuses what the move would refuse before the tenant goes
+/// offline: no client tools, a schema that exists, and a target `public`
+/// that holds data.
+#[tokio::test]
+async fn a_dry_run_refuses_what_the_move_refuses() {
+    let _g = live_lock().lock().await;
+    if pool().await.is_none() || !has_pg_dump() {
+        eprintln!("skipping: DATABASE_URL or pg_dump missing");
+        return;
+    }
+    let (registry, pool) = private_registry("rustango_drychk_reg").await;
+    let admin = std::env::var("DATABASE_URL").unwrap();
+    let src = ScratchDb::create(&admin, "rustango_drychk_src").await;
+    let full = ScratchDb::create(&admin, "rustango_drychk_full").await;
+    let full_pool = PgPool::connect(full.url()).await.unwrap();
+    sqlx_exec(&full_pool, "CREATE TABLE notes (id INT)").await;
+    full_pool.close().await;
+    movable_tenant(&pool, "drychk", src.url()).await;
+    let mut in_schema = rustango::testkit::org_with(|o| {
+        o.slug = "drychk_s".into();
+        o.display_name = "Schema".into();
+        o.storage_mode = StorageMode::Schema;
+        o.schema_name = None;
+    });
+    in_schema.insert(&pool.clone().into()).await.unwrap();
+    sqlx_exec(&pool, "CREATE SCHEMA drychk_s").await;
+    sqlx_exec(&pool, "CREATE SCHEMA drychk_there").await;
+
+    let pools = TenantPools::new(pool.clone());
+    let dry = |a: Vec<String>| {
+        let (pools, url) = (&pools, registry.url());
+        async move {
+            let mut out = Vec::<u8>::new();
+            let argv = [&["migrate-tenant-storage".to_owned()][..], &a].concat();
+            run_with_writer(pools, url, std::path::Path::new("."), argv, &mut out)
+                .await
+                .map_err(|e| e.to_string())
+        }
+    };
+    let into_schema = |schema: &str| {
+        args(&[
+            "drychk",
+            "--to",
+            "schema",
+            "--schema-name",
+            schema,
+            "--dry-run",
+        ])
+    };
+    let into_database = |url: &str| {
+        args(&[
+            "drychk_s",
+            "--to",
+            "database",
+            "--database-url",
+            url,
+            "--dry-run",
+        ])
+    };
+    dry(into_schema("drychk_new")).await.expect("free");
+    let e = dry(into_schema("drychk_there")).await.expect_err("taken");
+    assert!(e.contains(SCHEMA_EXISTS), "{e}");
+    let e = dry(into_database(full.url())).await.expect_err("not empty");
+    assert!(e.contains("must be empty"), "{e}");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::set_var("PATH", "/no/such/dir");
+    let e = dry(into_schema("drychk_new")).await;
+    std::env::set_var("PATH", path);
+    let e = e.expect_err("no pg_dump");
+    assert!(e.contains("pg_dump"), "{e}");
+    assert!(!schema_exists(&pool, "drychk_new").await, "made something");
+    assert!(org_row(&pool, "drychk").await.active);
+    pool.close().await;
+}
+
+/// Runs the real `pg_dump`, then fails when the arguments hold `cut`: all
+/// of the output came, and the exit code says it did not.
+#[cfg(unix)]
+fn failing_pg_dump(cut: &str) -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let script = format!(
+        "#!/bin/sh\nPATH='{path}'\npg_dump \"$@\" || exit $?\n\
+         case \"$*\" in *{cut}*) echo 'pg_dump: error: connection lost' >&2; exit 1;; esac\n"
+    );
+    let file = dir.path().join("pg_dump");
+    std::fs::write(&file, script).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::env::set_var("PATH", format!("{}:{path}", dir.path().display()));
+    dir
+}
+
+/// A move that fails after the restore committed drops its copy and says
+/// so, whether the dump, the tenant's row or the target is at fault: the
+/// tenant is back on its old storage and the next try goes through.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_move_failing_after_the_restore_leaves_no_copy() {
+    let _g = live_lock().lock().await;
+    if pool().await.is_none() || !has_pg_dump() {
+        eprintln!("skipping: DATABASE_URL or pg_dump missing");
+        return;
+    }
+    let (registry, pool) = private_registry("rustango_late_reg").await;
+    let admin = std::env::var("DATABASE_URL").unwrap();
+    let src = ScratchDb::create(&admin, "rustango_late_src").await;
+    let src_pool = PgPool::connect(src.url()).await.unwrap();
+    sqlx_exec(
+        &src_pool,
+        "CREATE TABLE rustango_users (id BIGSERIAL PRIMARY KEY)",
+    )
+    .await;
+    src_pool.close().await;
+    movable_tenant(&pool, "late", src.url()).await;
+    let pools = TenantPools::new(pool.clone());
+    let go = || move_into_schema(&pools, registry.url(), "late", "late_s");
+    let back = |what: &'static str| {
+        let pool = &pool;
+        async move {
+            let org = org_row(pool, "late").await;
+            assert!(org.active, "{what}: left inactive");
+            assert_eq!(org.storage_mode, StorageMode::Database, "{what}");
+            assert!(
+                !schema_exists(pool, "late_s").await,
+                "{what}: a copy is left"
+            );
+        }
+    };
+
+    // The dump into the schema dies at its end.
+    let path = std::env::var_os("PATH").unwrap();
+    let cut = failing_pg_dump("--schema=");
+    let e = go().await;
+    std::env::set_var("PATH", &path);
+    drop(cut);
+    let e = e.expect_err("a cut dump");
+    assert!(
+        e.contains("connection lost") && e.contains("the restored schema was dropped"),
+        "{e}"
+    );
+    back("cut dump").await;
+
+    // The switch is refused.
+    sqlx_exec(
+        &pool,
+        "CREATE FUNCTION no_switch() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'no switch today'; END $$",
+    )
+    .await;
+    sqlx_exec(
+        &pool,
+        "CREATE TRIGGER no_switch BEFORE UPDATE OF storage_mode ON rustango_orgs \
+         FOR EACH ROW EXECUTE FUNCTION no_switch()",
+    )
+    .await;
+    let e = go().await.expect_err("no switch");
+    assert!(e.contains("the restored schema was dropped"), "{e}");
+    back("failed switch").await;
+    sqlx_exec(&pool, "DROP TRIGGER no_switch ON rustango_orgs").await;
+
+    go().await.expect("the next try");
+    assert_eq!(
+        org_row(&pool, "late").await.storage_mode,
+        StorageMode::Schema
+    );
+
+    // Into a database: the target is the operator's, so the error says it.
+    let target = ScratchDb::create(&admin, "rustango_late_to").await;
+    let cut = failing_pg_dump("--schema=");
+    let mut out = Vec::<u8>::new();
+    let e = run_with_writer(
+        &pools,
+        registry.url(),
+        std::path::Path::new("."),
+        args(&[
+            "migrate-tenant-storage",
+            "late",
+            "--to",
+            "database",
+            "--database-url",
+            target.url(),
+            "--drain-secs",
+            "0",
+        ]),
+        &mut out,
+    )
+    .await;
+    std::env::set_var("PATH", &path);
+    drop(cut);
+    let e = e.expect_err("a cut dump").to_string();
+    assert!(
+        e.contains("recreate the target database before a rerun"),
+        "{e}"
+    );
+    let org = org_row(&pool, "late").await;
+    assert!(org.active && org.storage_mode == StorageMode::Schema);
+    assert!(
+        schema_exists(&pool, "late_s").await,
+        "the source was dropped"
+    );
+    pool.close().await;
+}
+
+/// A dry run checks the source login: a source URL that does not resolve
+/// is refused, not reported as fine.
 #[tokio::test]
 async fn migrate_tenant_storage_dry_run_checks_the_source_login() {
     let _g = live_lock().lock().await;

@@ -1,4 +1,4 @@
-//! Operator account state, shared by the console and the CLI (#1344).
+//! Operator account state, shared by the console and the CLI.
 //!
 //! Activating and deactivating an operator carries rules that are not
 //! obvious from the column: you cannot deactivate yourself, and you cannot
@@ -190,7 +190,7 @@ pub async fn set_active(
     }
 
     // Only `active`: a whole-row save would undo a password reset that
-    // landed since `target` was read (#2467).
+    // landed since `target` was read.
     Operator::objects()
         .where_(Operator::id.eq(id))
         .update()
@@ -268,7 +268,7 @@ mod tests {
         op
     }
 
-    /// #2467 — deactivating writes only `active`, so a password reset that
+    /// Deactivating writes only `active`, so a password reset that
     /// landed since the row was read stands.
     #[tokio::test]
     async fn set_active_keeps_a_concurrent_password_reset() {

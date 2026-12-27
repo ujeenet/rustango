@@ -18,7 +18,7 @@ pub(crate) fn emit_insert_or_ignore(cx: &ModelCtx) -> TokenStream2 {
     }
     let body = if fields.has_auto {
         let pushes = &fields.insert_pushes;
-        // A row not inserted was never saved, so a Rust-filled value must not stay (#1937).
+        // A row not inserted was never saved, so a Rust-filled value must not stay.
         let filled = &fields.rust_filled_idents;
         let was_unset: Vec<syn::Ident> = filled
             .iter()
@@ -73,14 +73,14 @@ pub(crate) fn emit_pool_insert(cx: &ModelCtx) -> TokenStream2 {
     } = *cx;
     let root = &cx.root;
     // Audited `insert_pool` (overrides the placeholder set higher up
-    // in the function). v0.23.0-batch22 — both Auto-PK and non-Auto-PK
+    // in the function). Both Auto-PK and non-Auto-PK
     // audited models get insert_pool routing through
     // audit::insert_one_with_audit (per-backend tx wraps INSERT
     // + auto-PK readback + audit emit). Snapshot-style audit (the
     // PendingEntry's `changes` carries post-write field values).
     if audited_fields.is_some() {
         if primary_key.is_some() {
-            // Rust-filled Auto PKs (`default_uuid_v7`) leave the list empty (#1934).
+            // Rust-filled Auto PKs (`default_uuid_v7`) leave the list empty.
             let returning_cols: Vec<proc_macro2::TokenStream> = if fields.returning_cols.is_empty()
             {
                 // Non-Auto-PK: still need RETURNING something for the

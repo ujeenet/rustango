@@ -87,7 +87,7 @@ fn delete_pool_method_emitted_for_non_audited_model() {
 
 #[test]
 fn aliased_my_row_decoder_emitted_for_derived_model() {
-    // batch 8 — `__rustango_from_aliased_my_row(row, prefix)` is the
+    // `__rustango_from_aliased_my_row(row, prefix)` is the
     // MySQL counterpart of `__rustango_from_aliased_row`. The proc
     // macro emits both via the cfg-gated macro_rules. Resolve the
     // function pointer to confirm presence + signature.
@@ -111,7 +111,7 @@ fn maybe_my_load_related_resolves_for_derived_model() {
 
 #[test]
 fn insert_pool_and_save_pool_methods_emitted() {
-    // batch 9 — the macro emits `insert_pool(&Pool)` and
+    // The macro emits `insert_pool(&Pool)` and
     // `save_pool(&mut self, &Pool)` for non-audited models with PKs.
     // The Auto-bearing branch returns the future borrowing &mut self;
     // the non-Auto branch borrows &self. Compile-time probe only —
@@ -127,7 +127,7 @@ fn insert_pool_and_save_pool_methods_emitted() {
 
 #[test]
 fn ddl_create_table_emits_mysql_shape() {
-    // batch 10 — DDL writer dispatches through Dialect.
+    // DDL writer dispatches through Dialect.
     // Verify MySQL emits backticks, TINYINT(1) for bool, LONGTEXT for
     // unbounded string, BIGINT for i64.
     use rustango::core::Model;
@@ -139,7 +139,7 @@ fn ddl_create_table_emits_mysql_shape() {
     assert!(sql.starts_with("CREATE TABLE `mysql_from_row_users` ("));
     // BIGINT for i64 PK (no Auto<T> on this test model — plain BIGINT)
     assert!(sql.contains("`id` BIGINT"));
-    // LONGTEXT for unbounded String (#1708)
+    // LONGTEXT for unbounded String
     assert!(sql.contains("`name` LONGTEXT"));
     // No PG-isms
     assert!(!sql.contains("\""));
@@ -162,7 +162,7 @@ fn ddl_create_table_pg_unchanged() {
 
 #[test]
 fn apply_all_pool_and_drop_all_pool_are_callable() {
-    // batch 11 — apply_all / drop_all take &Pool and
+    // apply_all / drop_all take &Pool and
     // dispatch through Dialect for both DDL emission and execution.
     // Compile-time probe — the functions are async and would dial
     // the connect_lazy URL only on first execute, so we don't
@@ -175,7 +175,7 @@ fn apply_all_pool_and_drop_all_pool_are_callable() {
 
 #[test]
 fn ledger_pool_runner_surface_is_callable() {
-    // batch 12 — ensure_ledger / applied_set / migrate
+    // ensure_ledger / applied_set / migrate
     // make the file-based ledger runner work against either backend.
     // Compile-time probe; live exec needs a database.
     use std::path::Path;
@@ -188,7 +188,7 @@ fn ledger_pool_runner_surface_is_callable() {
 
 #[test]
 fn direction_aware_pool_runners_are_callable() {
-    // batch 14 — migrate_to / unapply / unapply_force / downgrade /
+    // migrate_to / unapply / unapply_force / downgrade /
     // migrate_dry_run all have _pool variants now.
     use std::path::Path;
     fn _probe(pool: &rustango::sql::Pool, dir: &Path) {
@@ -202,7 +202,7 @@ fn direction_aware_pool_runners_are_callable() {
 
 #[test]
 fn fetcher_pool_satisfies_join_bound() {
-    // batch 15 — FetcherPool::fetch now requires LoadRelated +
+    // FetcherPool::fetch now requires LoadRelated +
     // MaybeMyLoadRelated alongside FromRow + MaybeMyFromRow. Every
     // derived Model satisfies all four bounds (FK-less models get
     // empty-arm impls), so this resolves at compile time.
@@ -215,7 +215,7 @@ fn fetcher_pool_satisfies_join_bound() {
 
 #[test]
 fn select_rows_pool_with_related_is_callable() {
-    // batch 15 — direct executor entry for join-aware fetch.
+    // Direct executor entry for join-aware fetch.
     use rustango::core::Model;
     use rustango::core::SelectQuery;
     fn _probe(pool: &rustango::sql::Pool) {
@@ -226,7 +226,7 @@ fn select_rows_pool_with_related_is_callable() {
 
 #[test]
 fn audit_ensure_table_pool_and_emit_one_pool_are_callable() {
-    // batch 16 — bi-dialect audit primitives. Compile-time probe;
+    // Bi-dialect audit primitives. Compile-time probe;
     // execution would dial the pool and write to rustango_audit_log.
     fn _probe(pool: &rustango::sql::Pool) {
         let entry = rustango::orm::audit::PendingEntry::new(
@@ -252,7 +252,7 @@ pub struct AuditedRecord {
 
 #[test]
 fn audited_model_gets_delete_pool() {
-    // batch 20 — audited models now get delete_pool too. The macro
+    // Audited models now get delete_pool too. The macro
     // routes through audit::delete_one_with_audit which opens
     // a per-backend tx wrapping DELETE + audit emit. Compile-time
     // probe; live exec needs a database.
@@ -263,7 +263,7 @@ fn audited_model_gets_delete_pool() {
 
 #[test]
 fn audited_model_with_plain_pk_gets_save_pool() {
-    // batch 21 — audited non-Auto-PK models get save_pool routing
+    // Audited non-Auto-PK models get save_pool routing
     // through audit::save_one_with_audit (per-backend tx wraps
     // UPDATE + audit emit atomically; snapshot-style audit).
     fn _probe(rec: &mut AuditedRecord, pool: &rustango::sql::Pool) {
@@ -282,7 +282,7 @@ pub struct AuditedAutoRecord {
 
 #[test]
 fn audited_auto_pk_model_gets_insert_pool() {
-    // batch 22 — audited Auto-PK models get insert_pool routing
+    // Audited Auto-PK models get insert_pool routing
     // through audit::insert_one_with_audit (per-backend tx
     // wraps INSERT + auto-PK readback + audit emit).
     fn _probe(rec: &mut AuditedAutoRecord, pool: &rustango::sql::Pool) {
@@ -293,7 +293,7 @@ fn audited_auto_pk_model_gets_insert_pool() {
 
 #[test]
 fn counter_pool_count_is_callable() {
-    // batch 24 — QuerySet::count fills the QuerySet counter gap.
+    // QuerySet::count fills the QuerySet counter gap.
     use rustango::sql::CounterPool;
     fn _probe(pool: &rustango::sql::Pool) {
         let _fut = User::objects().count(pool);
@@ -302,7 +302,7 @@ fn counter_pool_count_is_callable() {
 
 #[test]
 fn fetch_aggregate_pool_is_callable() {
-    // batch 24 — bi-dialect aggregate fetch via &Pool.
+    // Bi-dialect aggregate fetch via &Pool.
     use rustango::core::{AggregateQuery, Model};
     fn _probe(pool: &rustango::sql::Pool) {
         let q = AggregateQuery::new(<User as Model>::SCHEMA, vec![]);
@@ -312,7 +312,7 @@ fn fetch_aggregate_pool_is_callable() {
 
 #[test]
 fn raw_query_pool_is_callable() {
-    // batch 24 — raw SQL escape hatch via &Pool. Caller picks $1 / ?
+    // Raw SQL escape hatch via &Pool. Caller picks $1 / ?
     // placeholder shape per backend.
     fn _probe(pool: &rustango::sql::Pool) {
         let binds: Vec<rustango::core::SqlValue> = vec![];
@@ -326,7 +326,7 @@ fn raw_query_pool_is_callable() {
 
 #[test]
 fn transaction_pool_returns_pool_tx() {
-    // batch 23 — transaction_pool opens a tx, returns a PoolTx the
+    // transaction_pool opens a tx, returns a PoolTx the
     // caller commits or rolls back. Compile-time probe.
     fn _probe(pool: &rustango::sql::Pool) {
         let _fut = rustango::sql::transaction_pool(pool);
@@ -335,7 +335,7 @@ fn transaction_pool_returns_pool_tx() {
 
 #[test]
 fn pool_tx_commit_and_rollback_signatures() {
-    // batch 23 — PoolTx::commit / rollback consume the tx. Compile-time probe.
+    // PoolTx::commit / rollback consume the tx. Compile-time probe.
     async fn _probe(pool: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> {
         let tx = rustango::sql::transaction_pool(pool).await?;
         tx.commit().await?;
@@ -347,7 +347,7 @@ fn pool_tx_commit_and_rollback_signatures() {
 
 #[test]
 fn audited_plain_pk_model_gets_insert_pool() {
-    // batch 22 — audited non-Auto-PK models also get insert_pool now.
+    // Audited non-Auto-PK models also get insert_pool now.
     fn _probe(rec: &mut AuditedRecord, pool: &rustango::sql::Pool) {
         let _fut = rec.insert(pool);
     }
@@ -413,7 +413,7 @@ fn audit_delete_one_with_audit_pool_is_callable() {
 
 #[test]
 fn fetch_paginated_pool_is_callable() {
-    // batch 19 — single-round-trip page + total via COUNT(*) OVER ().
+    // Single-round-trip page + total via COUNT(*) OVER ().
     fn _probe(pool: &rustango::sql::Pool) {
         let qs = User::objects();
         let _fut = rustango::sql::fetch_paginated_pool::<User>(qs, pool);
@@ -422,7 +422,7 @@ fn fetch_paginated_pool_is_callable() {
 
 #[test]
 fn fetch_with_prefetch_pool_is_callable() {
-    // batch 18 — prefetch_related (1:N hydration) on either backend.
+    // prefetch_related (1:N hydration) on either backend.
     // Compile-time probe; live exec needs a database. Use User as
     // the parent + Post as the child stand-in (test types have no
     // FK between them; the call would return an error at runtime
@@ -436,7 +436,7 @@ fn fetch_with_prefetch_pool_is_callable() {
 
 #[test]
 fn migrate_embedded_pool_is_callable() {
-    // batch 17 — single-binary distribution path on either backend.
+    // Single-binary distribution path on either backend.
     fn _probe(pool: &rustango::sql::Pool) {
         let entries: &[(&str, &str)] = &[];
         let _fut = rustango::migrate::migrate_embedded(pool, entries);
@@ -445,10 +445,10 @@ fn migrate_embedded_pool_is_callable() {
 
 #[test]
 fn audit_mysql_ddl_uses_backticks_and_json() {
-    // batch 16 — confirm the MySQL-shape DDL uses backticks +
+    // Confirm the MySQL-shape DDL uses backticks +
     // JSON + DATETIME(6) (no JSONB / TIMESTAMPTZ / double quotes).
     //
-    // v0.47 — the audit table is now a `#[derive(Model)]` (`AuditLog`)
+    // The audit table is now a `#[derive(Model)]` (`AuditLog`)
     // and its DDL is rendered through the migration engine's dialect
     // emitter (the same path `makemigrations`/`migrate` use), not a
     // hand-written `CREATE_TABLE_SQL_MYSQL` const. Render it here via

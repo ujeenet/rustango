@@ -1,4 +1,4 @@
-//! `RUSTANGO_SESSION_SECRET` has one meaning, not three (#1396).
+//! `RUSTANGO_SESSION_SECRET` has one meaning, not three.
 //!
 //! It was read in three places that disagreed about what "long enough"
 //! meant:

@@ -1,6 +1,6 @@
 //! Emission tests for the Postgres FTS `ts_headline` scalar function.
-//! Issue #28 follow-up — pairs with `to_tsvector` / `plainto_tsquery`
-//! / `ts_rank` shipped in PR #136.
+//! Pairs with `to_tsvector` / `plainto_tsquery`
+//! / `ts_rank`.
 
 use rustango::core::funcs::{plainto_tsquery, ts_headline, ts_headline_with};
 use rustango::core::{

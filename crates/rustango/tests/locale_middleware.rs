@@ -1,8 +1,8 @@
-//! Issue #406 — `LocaleMiddleware` end-to-end through a real
+//! `LocaleMiddleware` end-to-end through a real
 //! axum router. Verifies the tower layer injects `ActiveLocale` into
 //! request extensions and respects cookie / Accept-Language fallback
 //! order, plus the documented `Router::nest("/<lang>", ...)` pattern
-//! for per-URL-prefix locales (#424, by composition).
+//! for per-URL-prefix locales (by composition).
 //!
 //! The cookie name in these requests is the middleware's
 //! `DEFAULT_COOKIE`. It is wire format — deployed clients already
@@ -97,7 +97,7 @@ async fn unknown_cookie_value_falls_back_to_accept_language() {
 }
 
 /// URL-prefix locale (`/en/foo` / `/fr/foo`) — the documented
-/// composition pattern with `Router::nest`. Issue #424.
+/// composition pattern with `Router::nest`.
 #[tokio::test]
 async fn router_nest_per_locale_pattern() {
     fn locale_router(lang: &'static str) -> Router {

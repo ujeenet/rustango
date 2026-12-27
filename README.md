@@ -2,13 +2,15 @@
 
 **The Rust web framework for SaaS. Write one struct, get an admin panel, a REST API and the database table.**
 
-[![crates.io](https://img.shields.io/crates/v/rustango.svg)](https://crates.io/crates/rustango) [![docs.rs](https://img.shields.io/docsrs/rustango)](https://docs.rs/rustango) [![CI](https://github.com/ujeenet/rustango/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/ujeenet/rustango/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/rustango.svg)](https://crates.io/crates/rustango) [![docs.rs](https://img.shields.io/docsrs/rustango)](https://docs.rs/rustango) [![CI](https://github.com/ujeenet/rustango/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ujeenet/rustango/actions/workflows/ci.yml?query=branch%3Amain) [![axum 0.8](https://img.shields.io/badge/axum-0.8-blue)](https://github.com/tokio-rs/axum) [![tokio 1](https://img.shields.io/badge/tokio-1-blue)](https://tokio.rs) [![Rust 1.94+](https://img.shields.io/badge/rust-1.94%2B-orange)](https://www.rust-lang.org) [![PostgreSQL, MySQL, SQLite](https://img.shields.io/badge/database-PostgreSQL%20%7C%20MySQL%20%7C%20SQLite-blue)](https://github.com/ujeenet/rustango/blob/main/docs/orm.md) [![License: MIT or Apache-2.0](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-blue)](https://github.com/ujeenet/rustango#license)
 
 [Docs](https://rustango.com) · [Getting started](https://github.com/ujeenet/rustango/blob/main/docs/getting-started.md) · [Videos](https://github.com/ujeenet/rustango/blob/main/docs/videos.md) · [Cookbook](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/cookbook_blog/COOKBOOK.md) · [Roadmap](https://github.com/ujeenet/rustango/blob/main/docs/roadmap.md)
 
 ![One Rust struct becomes a table, an admin page and a JSON API](https://raw.githubusercontent.com/ujeenet/rustango/main/docs/img/demo.gif)
 
-It runs on [axum](https://github.com/tokio-rs/axum) and [tokio](https://tokio.rs), with PostgreSQL, MySQL or SQLite. Your handlers stay plain axum handlers.
+It runs on [axum](https://github.com/tokio-rs/axum) and [tokio](https://tokio.rs), with PostgreSQL, MySQL or SQLite. Your handlers stay plain axum handlers. Already on [actix-web](https://actix.rs)? The ORM and migrations work there too; the admin and sign-in need axum. [Rustango with actix-web](https://github.com/ujeenet/rustango/blob/main/docs/actix-web.md).
+
+Rustango comes from years of building products with Laravel and Django. It brings that way of working to Rust: an ORM, migrations, an admin and sign-in that fit together from the first day, for a single app or a multi-tenant SaaS.
 
 ## Try it in two minutes
 
@@ -125,7 +127,7 @@ Some features live in their own crate, so your app carries only what it uses. Ad
 |---|---|---|---|
 | [`rustango-schedules`](https://crates.io/crates/rustango-schedules) | Jobs at set times, kept in the database and changed in the admin | 0.98 | [schedules](https://github.com/ujeenet/rustango/blob/main/docs/schedules.md) |
 | [`rustango-dynmodels`](https://crates.io/crates/rustango-dynmodels) | Dynamic (runtime) models: query, write and serve tables your code does not know in advance, and let users make and change their own tables | 0.99 | [runtime models](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md) · [build a data warehouse](https://github.com/ujeenet/rustango/blob/main/docs/data-warehouse.md) |
-| [`rustango-telemetry`](https://crates.io/crates/rustango-telemetry) | Traces, metrics and logs, sent to an OpenTelemetry collector | 0.99 | [telemetry](https://github.com/ujeenet/rustango/blob/main/docs/telemetry.md) |
+| [`rustango-telemetry`](https://crates.io/crates/rustango-telemetry) | Traces, metrics and logs, sent to an OpenTelemetry collector | 0.99.2 | [telemetry](https://github.com/ujeenet/rustango/blob/main/docs/telemetry.md) |
 | [`rustango-oidc-provider`](https://crates.io/crates/rustango-oidc-provider) | "Sign in with *Your App*": your other apps use this app's accounts | 0.97 | [guide](https://github.com/ujeenet/rustango-oidc-provider/blob/main/docs/guide.md) |
 | [`rustango-cms`](https://crates.io/crates/rustango-cms) | A page editor for content sites: page tree, live preview, headless API | 0.69 | [cms.rustango.com](https://cms.rustango.com) |
 
@@ -265,7 +267,7 @@ list as the scaffolder sees it.
 
 ## Contributing
 
-Git hooks (fmt + secret/debris scan on pre-commit; `cargo check --all-features` + clippy + lib tests on pre-push) install with `bin/install-hooks.sh` (sets `git config core.hooksPath .githooks`). Please run `cargo fmt` and `cargo clippy --all-targets` before opening a PR.
+[CONTRIBUTING.md](https://github.com/ujeenet/rustango/blob/main/CONTRIBUTING.md) has the setup and the house rules. Found a security problem? [Report it in private](https://github.com/ujeenet/rustango/blob/main/SECURITY.md).
 
 ## Credits
 

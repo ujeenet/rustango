@@ -77,7 +77,7 @@ impl std::fmt::Display for McpError {
 impl std::error::Error for McpError {}
 
 /// A database error inside a handler becomes an internal error; its
-/// text is logged, not sent to the agent (#1963).
+/// text is logged, not sent to the agent.
 impl From<crate::sql::ExecError> for McpError {
     fn from(e: crate::sql::ExecError) -> Self {
         let e = JsonRpcError::internal_logged(e);
@@ -228,7 +228,7 @@ pub(crate) async fn call_tool_with(
     }
 
     // Audit before the tool runs, so a call aborted mid-way still
-    // leaves its row (#1963). The arguments are redacted.
+    // leaves its row. The arguments are redacted.
     audit_tool_call(&ctx.pool, agent_id, &name, &args).await;
 
     // What the tool writes is audited under the agent, not as `system`.
@@ -470,7 +470,7 @@ mod tests {
     }
 
     /// A sensitive word anywhere in a snake, kebab or camel key is
-    /// redacted; `token_count` too, as hiding a count is harmless (#1963).
+    /// redacted; `token_count` too, as hiding a count is harmless.
     #[test]
     fn redact_json_matches_a_sensitive_word_in_any_case_style() {
         let hidden = [
@@ -519,7 +519,7 @@ mod tests {
         }
     }
 
-    /// A database error reaches the log, not the agent (#1963).
+    /// A database error reaches the log, not the agent.
     #[test]
     fn exec_error_text_is_not_sent_to_the_agent() {
         let e: McpError = crate::sql::ExecError::from(crate::sql::sqlx::Error::Protocol(

@@ -112,11 +112,8 @@ use crate::http::api_errors::{ApiError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{
-    Media, MediaCollection, MediaError, MediaManager, MediaStatus, MediaTag, UploadIntent,
-};
+use super::{Media, MediaCollection, MediaError, MediaManager, MediaTag, UploadIntent};
 
-#[allow(dead_code)]
 const DEFAULT_PRESIGN_TTL_SECS: u64 = 3600;
 
 /// What a request names — the row an authorizer is deciding about.
@@ -442,7 +439,7 @@ pub fn required_codenames(action: &MediaAction) -> Option<&'static [&'static str
         // arm: same codename, different reason.
         #[allow(clippy::match_same_arms)]
         A::Read(T::Listing) => &["rustango_media.view"],
-        // Filing into a collection needs leave to open it (#2343).
+        // Filing into a collection needs leave to open it.
         A::Add(T::NewUpload {
             collection_id: Some(_),
             ..
@@ -454,7 +451,7 @@ pub fn required_codenames(action: &MediaAction) -> Option<&'static [&'static str
         ],
         A::Add(T::NewCollection { .. }) => &["rustango_media_collections.add"],
         A::Add(T::NewTag { .. }) => &["rustango_media_tags.add"],
-        // Same rule for a move as for an upload (#2343).
+        // Same rule for a move as for an upload.
         A::Change(T::MediaMove {
             collection_id: Some(_),
             ..
@@ -554,7 +551,7 @@ impl MediaPerms {
     }
 
     /// [`Self::new`] with the pool `manager` reads rows from, so without a
-    /// tenant context the grants and the rows come from one database (#1573).
+    /// tenant context the grants and the rows come from one database.
     #[must_use]
     pub fn from_manager(manager: &MediaManager) -> Self {
         Self::new(manager.pool().clone())
@@ -638,7 +635,7 @@ impl MediaAuthorizer for MediaPerms {
         if auth.is_superuser() {
             return MediaDecision::Allow;
         }
-        // Only a superuser may attribute an upload to someone else (#2343).
+        // Only a superuser may attribute an upload to someone else.
         if let MediaAction::Add(MediaTarget::NewUpload {
             uploaded_by_id: Some(by),
             ..
@@ -1592,10 +1589,6 @@ async fn media_with_tag_handler(
     }
     Ok(Json(out))
 }
-
-// Keeps the `MediaStatus` import used even if no handler names it.
-#[allow(dead_code)]
-fn _media_status_marker(_: MediaStatus) {}
 
 #[cfg(test)]
 mod classify_tests {

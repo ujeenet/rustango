@@ -1,7 +1,7 @@
-//! `count` / `exists` / `sum` honour every queryset clause (#1885),
-//! `Sum` keeps the column's type (#1886) and a multi-batch
-//! `bulk_insert_pool` is atomic (#1891), on every backend; join aliases
-//! are not leaked per `compile()` (#1889).
+//! `count` / `exists` / `sum` honour every queryset clause,
+//! `Sum` keeps the column's type and a multi-batch
+//! `bulk_insert_pool` is atomic, on every backend; join aliases
+//! are not leaked per `compile()`.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
@@ -37,7 +37,7 @@ pub struct Book {
     pub pages: i64,
 }
 
-/// An FK whose SQL column differs from its field name (#1936).
+/// An FK whose SQL column differs from its field name.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "occ_rbook")]
 #[allow(dead_code)]
@@ -149,7 +149,7 @@ async fn seeded(pool: &Pool) {
     }
 }
 
-/// A renamed FK column loads through select_related, prefetch and the reverse helper (#1936).
+/// A renamed FK column loads through select_related, prefetch and the reverse helper.
 async fn renamed_fk_column_loads_on_every_path(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<RenamedFkBook>(pool).await;
     for (id, writer) in [(1, 1), (2, 2), (3, 1)] {
@@ -314,7 +314,7 @@ async fn sum_keeps_float(pool: &Pool) {
     assert_eq!(i, Some(600));
 }
 
-/// #1944: a relation `SUM` through a junction was cast to an integer.
+/// A relation `SUM` through a junction was cast to an integer.
 async fn relation_sum_keeps_float(pool: &Pool) {
     let rows = Shelf::objects()
         .annotate_sum("books", "price")
@@ -346,7 +346,7 @@ async fn pages_counts(
     out
 }
 
-/// #1944: a grouped aggregate dropped the queryset's union.
+/// A grouped aggregate dropped the queryset's union.
 async fn grouped_aggregate_honours_compound(pool: &Pool) {
     let qs = Book::objects()
         .filter("id", 1_i64)
@@ -358,7 +358,7 @@ async fn grouped_aggregate_honours_compound(pool: &Pool) {
     );
 }
 
-/// #1944: a grouped aggregate dropped DISTINCT (and the derived join).
+/// A grouped aggregate dropped DISTINCT (and the derived join).
 async fn grouped_aggregate_honours_distinct(pool: &Pool) {
     // Books 1 and 2 each match both of Ada's books, so twice without DISTINCT.
     let adas = Book::objects().filter("id__lte", 2_i64).compile().unwrap();
@@ -556,7 +556,7 @@ fn names(rows: Vec<std::collections::HashMap<String, SqlValue>>) -> Vec<(SqlValu
         .collect()
 }
 
-/// #1975: `having` on a joined column named the alias the derived rows hid.
+/// `having` on a joined column named the alias the derived rows hid.
 async fn grouped_aggregate_join_column_having(pool: &Pool) {
     let ada = rustango::core::TypedExpr::from_where_expr(col_filter("a", "name", Op::Eq, "Ada"));
     let rows = Book::objects()
@@ -574,7 +574,7 @@ async fn grouped_aggregate_join_column_having(pool: &Pool) {
     );
 }
 
-/// #1975: `order_by` on a joined column, with and without a derived table.
+/// `order_by` on a joined column, with and without a derived table.
 async fn grouped_aggregate_join_column_order_by(pool: &Pool) {
     for distinct in [false, true] {
         let mut qs = Book::objects().join(author_join());
@@ -599,7 +599,7 @@ async fn grouped_aggregate_join_column_order_by(pool: &Pool) {
     }
 }
 
-/// #1975: ordering by a joined column that is not grouped needs it in
+/// Ordering by a joined column that is not grouped needs it in
 /// the derived rows. PG and MySQL's `ONLY_FULL_GROUP_BY` (off by default
 /// on MariaDB) refuse that ungrouped ORDER BY.
 async fn grouped_aggregate_order_by_ungrouped_join_column(pool: &Pool) {
@@ -672,7 +672,7 @@ async fn grouped_aggregate_having_subquery_alias(pool: &Pool) {
     );
 }
 
-/// #1900: only integer division becomes MySQL `DIV`.
+/// Only integer division becomes MySQL `DIV`.
 async fn float_division_keeps_fraction(pool: &Pool) {
     use rustango::core::{BinOp, Expr};
     use rustango::sql::UpdaterPool as _;
@@ -772,7 +772,7 @@ async fn bulk_insert_rolled_back_with_outer(pool: &Pool, n: i64) {
     );
 }
 
-/// `bulk_insert_pool` checks field limits like `insert_pool` (#2153).
+/// `bulk_insert_pool` checks field limits like `insert_pool`.
 async fn bulk_insert_checks_field_limits(pool: &Pool) {
     let long = SqlValue::String("x".repeat(41));
     let q = BulkInsertQuery::new(
@@ -817,7 +817,7 @@ pub struct Sale {
     pub store: ForeignKey<Store>,
 }
 
-/// `compile()` reuses one alias string per path instead of leaking a new one (#1889).
+/// `compile()` reuses one alias string per path instead of leaking a new one.
 #[test]
 fn span_alias_is_not_reallocated_per_compile() {
     let aliases = || -> Vec<&'static str> {
@@ -944,7 +944,7 @@ mod decimal {
         );
     }
 
-    /// #1899: MySQL's `DECIMAL(38, 10)` rounded 15 fractional digits away.
+    /// MySQL's `DECIMAL(38, 10)` rounded 15 fractional digits away.
     async fn decimal_keeps_its_fraction(pool: &Pool) {
         let v: Decimal = "0.123456789012345".parse().unwrap();
         Ledger { id: 1, amount: v }
@@ -980,7 +980,7 @@ mod decimal {
         assert_eq!(n.unwrap(), 1, "the cast keeps every digit");
     }
 
-    /// #1900: only integer division becomes MySQL `DIV`.
+    /// Only integer division becomes MySQL `DIV`.
     async fn decimal_division_keeps_fraction(pool: &Pool) {
         use rustango::core::{BinOp, Expr};
         use rustango::sql::UpdaterPool as _;

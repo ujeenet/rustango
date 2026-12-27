@@ -1,12 +1,12 @@
 #![cfg(feature = "postgres")]
-//! Live integration test for #67 — the "scaffold an app, see it in
-//! admin as a non-superuser" loop that #61–#66 collectively broke.
+//! Live integration test for the "scaffold an app, see it in
+//! admin as a non-superuser" loop.
 //!
 //! What this catches end-to-end:
-//!   - #61: `auto_create_permissions` actually runs (we invoke it
+//!   - `auto_create_permissions` actually runs (we invoke it
 //!     here and assert the seeded codenames exist in
 //!     `rustango_permissions`).
-//!   - #62: framework models with the default `permissions = true`
+//!   - Framework models with the default `permissions = true`
 //!     produce CRUD codenames so a non-superuser can be granted
 //!     `<table>.view` and the admin renders them.
 //!   - The full visibility chain: `admin::Builder::with_user_perms`
@@ -113,7 +113,7 @@ async fn auto_create_permissions_seeds_codenames_for_default_models() {
             "expected `rustango_users.{action}` codename after auto_create_permissions"
         );
     }
-    // #2061: the reserved codenames too, as `auto_create_permissions` seeds.
+    // The reserved codenames too, as `auto_create_permissions` seeds.
     for codename in [
         rustango::auth::permissions::ACCESS_ADMIN_CODENAME,
         rustango::orm::audit::VIEW_CODENAME,
@@ -133,7 +133,7 @@ async fn auto_create_permissions_seeds_codenames_for_default_models() {
 /// AND can hit its list page; models they have no view perm for
 /// (e.g. `rustango_roles`) are hidden + 404 on direct access.
 ///
-/// Catches #62 (default `permissions = true`): if a framework model
+/// Catches a missing default `permissions = true`: if a framework model
 /// somehow lacked the flag, no codename would exist for it, and a
 /// non-superuser could never be granted view — they'd see an empty
 /// sidebar regardless of how many roles they were assigned. This

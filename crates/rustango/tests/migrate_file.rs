@@ -234,7 +234,7 @@ fn backfill_migration(atomic: Option<bool>) -> serde_json::Value {
 }
 
 /// A callback in an atomic migration is refused, and no `atomic` key
-/// means atomic (#1626).
+/// means atomic.
 #[test]
 fn parse_rejects_a_callback_inside_an_atomic_migration() {
     let err = file::parse(&backfill_migration(None).to_string()).unwrap_err();

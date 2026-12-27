@@ -112,7 +112,7 @@ impl RedisCache {
     }
 
     /// In milliseconds, as `PX`/`PEXPIRE` take it: whole seconds cut a
-    /// 1500 ms TTL to 1 s (#1677).
+    /// 1500 ms TTL to 1 s.
     fn effective_ttl_ms(&self, ttl: Option<Duration>) -> Option<u64> {
         ttl.or(self.default_ttl).map(ttl_ms)
     }
@@ -335,7 +335,7 @@ impl Cache for RedisCache {
         Ok(reply.is_some())
     }
 
-    /// `PEXPIRE` / `PERSIST` never create a key, so a racing `delete` stays deleted (#2300).
+    /// `PEXPIRE` / `PERSIST` never create a key, so a racing `delete` stays deleted.
     async fn touch(&self, key: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
         let mut conn = self.conn.clone();
         let err = |e: redis::RedisError| CacheError::Connection(e.to_string());

@@ -92,7 +92,7 @@ pub fn protect_with_basic_auth(router: Router, username: &str, password: &str) -
 }
 
 /// CSRF on every admin mutation, with the token in every form. Wrap an
-/// admin behind your own cookie auth in it; session auth has it built in (#2131).
+/// admin behind your own cookie auth in it; session auth has it built in.
 pub fn protect_with_csrf(router: Router) -> Router {
     router
         .layer(middleware::from_fn(super::csrf_context::csrf_context))

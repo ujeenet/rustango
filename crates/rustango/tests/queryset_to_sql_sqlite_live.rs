@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
-//! Unit-style test for `QuerySet::to_sql(&pool)` / `to_compiled(&pool)` —
-//! Eloquent `Builder::toSql()` parity. No DB round-trip; just verifies
+//! Unit-style test for `QuerySet::to_sql(&pool)` / `to_compiled(&pool)`.
+//! No DB round-trip; just verifies
 //! the queryset compiles to a SQL string in the pool's dialect.
 
 use rustango::sql::{Auto, Pool};

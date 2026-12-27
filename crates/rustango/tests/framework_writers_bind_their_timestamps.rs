@@ -1,11 +1,11 @@
 #![cfg(feature = "sqlite")]
-//! Every framework writer stamps its own timestamps (#1464).
+//! Every framework writer stamps its own timestamps.
 //!
 //! The ORM's `auto_now_add` / `auto_now` are covered by
 //! `auto_now_add_sqlite_format`. This file covers the writers that do
 //! not go through a model — `audit`, `jobs`, `i18n`, and the migration
-//! ledger — each of which used to omit its timestamp column from the
-//! INSERT and let the column default fire.
+//! ledger. Each must name its timestamp column in the INSERT rather than
+//! let the column default fire.
 //!
 //! ## Why every fixture creates the table the *old* way
 //!
@@ -15,7 +15,7 @@
 //! code — which is the only thing worth guarding against here.
 //!
 //! So each fixture creates the table with `DEFAULT CURRENT_TIMESTAMP`,
-//! which is exactly what a database created before #1464 still holds
+//! which is exactly what a database created by an older release holds
 //! and will hold forever: SQLite's `ALTER TABLE` grammar is
 //! RENAME / ADD / DROP, and none of those replaces a column default.
 //! On that table the default is observable — it writes
@@ -43,7 +43,7 @@ fn assert_canonical(what: &str, stored: &str) {
         b.len() == 32 && b[10] == b'T' && stored.ends_with("+00:00") && b[19] == b'.',
         "{what} must be stored in the canonical shape \
          `YYYY-MM-DDTHH:MM:SS.ffffff+00:00` — the column default on this \
-         table is the pre-#1464 `CURRENT_TIMESTAMP`, so a value in any \
+         table is the old `CURRENT_TIMESTAMP`, so a value in any \
          other shape means the writer did not bind and the default \
          fired. Stored: {stored:?}"
     );
@@ -66,7 +66,7 @@ async fn exec(pool: &Pool, sql: &str) {
 // audit
 // --------------------------------------------------------------------
 
-/// The pre-#1464 `rustango_audit_log`, as an upgraded database holds
+/// The legacy `rustango_audit_log`, as an upgraded database holds
 /// it. Only `occurred_at`'s default differs from what `ensure_table`
 /// writes today.
 async fn legacy_audit_table(pool: &Pool) {
@@ -141,7 +141,7 @@ async fn audit_emit_many_binds_occurred_at() {
 /// below the year-old canonical row, and "keep the last 1" keeps the
 /// wrong one.
 ///
-/// This is the shape of security-002: retention deleting the newest
+/// This is how retention would delete the newest
 /// audit entries and keeping the oldest.
 #[tokio::test]
 async fn keeping_the_last_entry_keeps_the_newest_one() {
@@ -249,7 +249,7 @@ mod jobs {
 // i18n
 // --------------------------------------------------------------------
 
-/// The pre-#1464 `rustango_translations` — and also pre-mapping, since
+/// The legacy `rustango_translations`, and also pre-mapping, since
 /// `Translation` did not declare these two columns at all until the
 /// same change.
 async fn legacy_translations_table(pool: &Pool) {
@@ -333,7 +333,7 @@ async fn recording_a_migration_binds_applied_at() {
     let url = format!("sqlite://{}?mode=rwc", tmp.path().display());
     let pool = Pool::connect(&url).await.expect("sqlite file pool");
 
-    // The pre-#1464 ledger. `ensure_ledger` would build the
+    // The legacy ledger. `ensure_ledger` would build the
     // canonical one, which is why this does not call it.
     exec(
         &pool,

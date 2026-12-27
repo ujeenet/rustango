@@ -13,7 +13,7 @@
     feature = "tenancy"
 ))]
 //! `MediaPerms` — the default policy, so the secure path is the
-//! one-liner (#1546).
+//! one-liner.
 //!
 //! The router needs an authorizer, and the fastest way to green is an
 //! `AllowAll` trait impl: the original hole with extra steps. These tests are what make the shipped alternative
@@ -207,7 +207,7 @@ async fn a_superuser_needs_no_grant() {
 // One codename per create target
 // =====================================================================
 
-/// `POST /collections` and `POST /tags` used to arrive as the same
+/// `POST /collections` and `POST /tags` must not arrive as the same
 /// `Add(Listing)`. Under codenames that would mean one grant covering
 /// both tables — and collections nest, so "may label things" would buy
 /// a foothold under someone else's tree.
@@ -291,8 +291,7 @@ async fn collection_with_media(mgr: &MediaManager) -> (i64, i64) {
 /// `rustango_media`, so a caller who may not change media rows must not
 /// be able to do it by deleting the folder they sit in.
 ///
-/// #1558 made this a distinct target; this is the same point in
-/// codenames.
+/// The same point in codenames.
 #[tokio::test]
 async fn deleting_a_subtree_also_needs_the_media_change_codename() {
     let (mgr, pool) = setup().await;
@@ -417,9 +416,9 @@ async fn a_failed_permission_lookup_refuses() {
 // =====================================================================
 
 /// `GET /collections/{id}/contents` returns media rows, each with a
-/// presigned GET URL. It used to classify as `Read(Collection(id))`, so
-/// `rustango_media_collections.view` — "may browse folders" — read the
-/// whole library one collection at a time and harvested a signed
+/// presigned GET URL. Classified as `Read(Collection(id))`,
+/// `rustango_media_collections.view` ("may browse folders") would read the
+/// whole library one collection at a time and harvest a signed
 /// download link for every row.
 #[tokio::test]
 async fn browsing_folders_does_not_read_the_media_inside_them() {
@@ -473,7 +472,7 @@ async fn browsing_folders_does_not_read_the_media_inside_them() {
 
 /// …and `?recursive=true` does not walk around that refusal.
 ///
-/// The recursive form used to classify as `Read(Listing)`, which maps to
+/// Classified as `Read(Listing)`, the recursive form would map to
 /// `rustango_media.view` **alone** — one codename for a read that
 /// returns the named collection's media *and every descendant's*, where
 /// the narrow read takes two.
@@ -649,10 +648,9 @@ async fn an_upload_grant_does_not_reach_every_disk() {
 /// — `StorageRegistry` is process-wide, and the list is the only thing
 /// between a tenant's admin and another tenant's bucket.
 ///
-/// The short-circuit used to run first, so a superuser minted a
-/// presigned PUT into any registered disk however the list was
-/// configured. The check is ahead of it now, and it is the only one
-/// that is.
+/// The check comes ahead of the short-circuit, and it is the only one that
+/// does: otherwise a superuser could mint a presigned PUT into any
+/// registered disk however the list was configured.
 #[tokio::test]
 async fn a_tenant_superuser_is_still_held_to_the_disk_allow_list() {
     let (mgr, pool) = setup().await;
@@ -750,7 +748,7 @@ async fn begin_upload(app: axum::Router, extra: &str) -> StatusCode {
     .status()
 }
 
-// #2343: `rustango_media.add` cannot attribute an upload to another user.
+// `rustango_media.add` cannot attribute an upload to another user.
 #[tokio::test]
 async fn an_upload_cannot_be_attributed_to_someone_else() {
     let (mgr, pool) = setup().await;
@@ -772,7 +770,7 @@ async fn an_upload_cannot_be_attributed_to_someone_else() {
     assert_ne!(begin_upload(me(), "").await, StatusCode::FORBIDDEN);
 }
 
-// #2343: filing an upload into a collection needs view on collections.
+// Filing an upload into a collection needs view on collections.
 #[tokio::test]
 async fn an_upload_into_a_collection_needs_collection_view() {
     let (mgr, pool) = setup().await;
@@ -872,7 +870,7 @@ async fn a_superuser_upload_without_an_owner_stays_ownerless() {
     assert_eq!(owner, None);
 }
 
-// #2343 also covers a superuser, who may attribute an upload to anyone.
+// The rule also covers a superuser, who may attribute an upload to anyone.
 #[tokio::test]
 async fn a_superuser_may_attribute_an_upload_to_someone_else() {
     let (mgr, pool) = setup().await;
@@ -899,7 +897,7 @@ async fn post_json(app: axum::Router, uri: &str, body: String) -> StatusCode {
     .status()
 }
 
-// Upload-then-move cannot file media into a collection #2343 refuses.
+// Upload-then-move cannot file media into a collection the upload refuses.
 #[tokio::test]
 async fn a_move_into_a_collection_needs_collection_view() {
     let (mgr, pool) = setup().await;

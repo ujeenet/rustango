@@ -367,7 +367,7 @@ async fn tenant(registry: &crate::sql::Pool, slug: &str) -> Result<Org, TenancyE
 }
 
 /// `active = false` and unlink its unsucceeded runs, in one transaction:
-/// it was activated, so no provisioning retry may revive it (#2292).
+/// it was activated, so no provisioning retry may revive it.
 async fn deactivate(registry: &crate::sql::Pool, id: i64) -> Result<u64, TenancyError> {
     let update = Org::objects()
         .where_(Org::id.eq(id))
@@ -387,8 +387,7 @@ async fn deactivate(registry: &crate::sql::Pool, id: i64) -> Result<u64, Tenancy
 }
 
 /// `Ok` when neither the registry nor another tenant uses database `me`.
-/// `lenient` only logs what cannot be read: a brought Postgres database
-/// used to be checked by name alone.
+/// `lenient` only logs what cannot be read.
 pub(super) async fn refuse_twins<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry: &crate::sql::Pool,
@@ -695,6 +694,23 @@ async fn check_purge<DB: TenantDb>(
         let schema = refuse_shared_schema(registry, org.effective_schema(), id).await?;
         return Ok((id, DropPlan::None(schema)));
     }
+    // A failed create dropped the database, but not its login.
+    if let Some(tenant) = ServerTenant::forgotten(registry, org).await? {
+        let plan = check_server_drop(pools, registry, org, tenant).await?;
+        // Nothing says that one of that name is the tenant's.
+        return match plan.admin.server().database_exists(&plan.database).await {
+            Ok(false) => Ok((id, DropPlan::Server(plan))),
+            there => {
+                let (database, server) = (plan.database.clone(), plan.server.clone());
+                plan.admin.close().await;
+                there?;
+                Err(refused(format!(
+                    "its row has no database URL, but server `{server}` has a database \
+                     `{database}`, which may be someone else's; rename it or drop it by hand"
+                )))
+            }
+        };
+    }
     let login = match pools.pool_login(org).await {
         // A failed create dropped the database and emptied the URL, but could
         // not remove the row: only the rest is left to purge.
@@ -849,6 +865,22 @@ fn unidentified(e: &str) -> TenancyError {
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 const BROUGHT_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Tenant `other`'s login, to compare its database; `None` for one with no
+/// database URL, which uses none.
+async fn other_login(
+    urls: &super::pools::TenantUrls,
+    other: &Org,
+) -> Result<Option<super::logins::PoolLogin>, TenancyError> {
+    match urls.pool_login(other).await {
+        Ok(login) => Ok(Some(login)),
+        Err(TenancyError::MissingDatabaseUrl { .. }) => Ok(None),
+        Err(_) => Err(TenancyError::Validation(format!(
+            "cannot resolve tenant `{}`'s database URL to rule out a shared database",
+            other.slug
+        ))),
+    }
+}
+
 /// Refuse database `database` on `server`, called `what`, when a tenant
 /// other than `id` (`None`: any tenant) may be using it, going by the URLs.
 pub(super) async fn refuse_named_elsewhere(
@@ -863,12 +895,9 @@ pub(super) async fn refuse_named_elsewhere(
         .fetch(urls.registry())
         .await?;
     for other in others.iter().filter(|o| o.id.get().copied() != id) {
-        let url = urls.pool_login(other).await.map_err(|_| {
-            TenancyError::Validation(format!(
-                "cannot resolve tenant `{}`'s database URL to rule out a shared database",
-                other.slug
-            ))
-        })?;
+        let Some(url) = other_login(urls, other).await? else {
+            continue;
+        };
         match server.may_name_database(server.backend, url.url(), database.as_str()) {
             Ok(false) => {}
             Ok(true) => {
@@ -1094,7 +1123,7 @@ async fn destroy<DB: TenantDb>(
     rep: &OpReporter<'_>,
 ) -> Result<(), TenancyError> {
     let slug = &org.slug;
-    // Out of service before anything is destroyed (#1930): if a later
+    // Out of service before anything is destroyed: if a later
     // step fails, the tenant is inactive and a retry finishes the job.
     rep.begin(Step::Deactivate).await?;
     if let Err(e) = deactivate(registry, id).await {
@@ -1422,7 +1451,7 @@ pub(crate) async fn remove_org_row(
         .ok_or_else(|| TenancyError::Validation("Org row has no PK".into()))?;
     let claims = super::siblings::forget_claims(&org.slug)?;
     // Extra hosts first: their FK has no ON DELETE, so the Org delete
-    // fails while any remain (#1930).
+    // fails while any remain.
     let hosts = OrgHost::objects()
         .where_(OrgHost::org_id.eq(id))
         .compile_delete()
@@ -1456,7 +1485,7 @@ pub(crate) async fn remove_org_row(
 }
 
 /// Never `DROP SCHEMA … CASCADE` a reserved schema or one another tenant
-/// still uses: rows made before #2290 may share one. The checked name is
+/// still uses: older rows may share one. The checked name is
 /// what the drop takes.
 async fn refuse_shared_schema(
     registry: &crate::sql::Pool,
@@ -1613,7 +1642,7 @@ fn refuse_registry_database<DB: TenantDb>(
 }
 
 /// Another Postgres database-mode tenant points at the same database. An idle
-/// one holds no session, so only the registry rows can tell (#2291).
+/// one holds no session, so only the registry rows can tell.
 #[cfg(feature = "postgres")]
 async fn database_claimed<DB: TenantDb>(
     pools: &TenantPools<DB>,
@@ -1631,12 +1660,9 @@ async fn database_claimed<DB: TenantDb>(
         .filter(|o| o.id.get().copied() != Some(org_id))
     {
         // An unresolvable or unparsable URL may well be this database.
-        let url = pools.pool_login(other).await.map_err(|_| {
-            TenancyError::Validation(format!(
-                "cannot resolve tenant `{}`'s database URL to rule out a shared database",
-                other.slug
-            ))
-        })?;
+        let Some(url) = other_login(&pools.tenant_urls(), other).await? else {
+            continue;
+        };
         if same_pg_database(tenant, &parse_pg_url(other, url.url())?) {
             return Ok(Some(other.slug.clone()));
         }

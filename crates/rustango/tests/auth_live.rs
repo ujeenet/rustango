@@ -203,9 +203,8 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     // Provision a schema-mode tenant. We need the rustango_users
-    // table in that schema — create it manually since slice 6 doesn't
-    // ship a bootstrap migration. (v0.6 will package one with the
-    // crate.)
+    // table in that schema, create it manually since there is no
+    // bootstrap migration for it.
     let slug = unique("acme");
     drop_schema(&pool, &slug).await;
 
@@ -225,7 +224,7 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
     )
     .await
     .unwrap();
-    // After: create-tenant refuses a schema that exists (#2394).
+    // After: create-tenant refuses a schema that exists.
     create_users_in_schema(&pool, &slug).await;
 
     // Create a per-tenant user.
@@ -266,7 +265,7 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
         .unwrap();
     assert!(auth.is_none());
 
-    // The session cut-offs come back, so a login's `iat` can land after them (#1855).
+    // The session cut-offs come back, so a login's `iat` can land after them.
     let at = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp() + 60, 0).unwrap();
     {
         use rustango::sql::UpdaterPool as _;
@@ -339,7 +338,7 @@ async fn hard_wall_operator_credential_does_not_authenticate_against_tenant() {
     )
     .await
     .unwrap();
-    // After: create-tenant refuses a schema that exists (#2394).
+    // After: create-tenant refuses a schema that exists.
     create_users_in_schema(&pool, &slug).await;
 
     let org = lookup_org(pools.registry().as_postgres().unwrap(), &slug).await;
@@ -388,7 +387,7 @@ async fn hard_wall_tenant_user_credential_does_not_authenticate_as_operator() {
     )
     .await
     .unwrap();
-    // After: create-tenant refuses a schema that exists (#2394).
+    // After: create-tenant refuses a schema that exists.
     create_users_in_schema(&pool, &slug).await;
     let user = unique("tenant_super");
     run(

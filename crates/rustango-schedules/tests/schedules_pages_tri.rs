@@ -852,7 +852,7 @@ async fn a_read_only_admin_writes_nothing(pool: &Pool) {
     assert_eq!(jobs(pool, Doomed::NAME).await, 0);
 }
 
-/// As `traced_queue` gives an app: a queue whose type this crate cannot name.
+/// A queue in a wrapper of the app: one whose type this crate cannot name.
 struct Wrapped(#[allow(dead_code)] Arc<DatabaseJobQueue>);
 
 /// The pages and their buttons work however the app hands out its queue, and a

@@ -1,7 +1,4 @@
 //! `ChunkedIter<T>` — async iterator that streams a `QuerySet`'s
-//! result set in fixed-size chunks (issue #23).
-//!
-//! Extracted from `executor/mod.rs` as part of #116 step 2.
 
 use std::collections::VecDeque;
 use std::marker::PhantomData;
@@ -10,7 +7,7 @@ use super::{select_rows_keyed_on, select_rows_pool_with_related, DecodeModel, Ex
 use crate::core::{Filter, Model, NullsOrder, Op, OrderItem, SelectQuery, SqlValue};
 use crate::sql::Pool;
 
-/// Chunked async iterator over a compiled query. Issue #23.
+/// Chunked async iterator over a compiled query.
 ///
 /// Constructed via [`crate::query::QuerySet::iterator`]. Internally
 /// re-runs the underlying `SELECT` with rotating `OFFSET` per chunk

@@ -35,13 +35,13 @@ impl Http {
     }
 
     pub(super) fn with_read_timeout(read_timeout: std::time::Duration) -> Self {
-        // A redirect could take signed requests to a host the config never named (#1780).
+        // A redirect could take signed requests to a host the config never named.
         let base = || {
             crate::http::reqwest::client_builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
         };
-        // A stalled endpoint must fail, not hang the request holding it (#2220).
+        // A stalled endpoint must fail, not hang the request holding it.
         Self::Default {
             http: base()
                 .read_timeout(read_timeout)

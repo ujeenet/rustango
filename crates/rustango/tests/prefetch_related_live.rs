@@ -1,5 +1,5 @@
 #![cfg(feature = "postgres")]
-//! Live test for slice 9.0e — `fetch_with_prefetch::<Author, Post>(...)`
+//! Live test: `fetch_with_prefetch::<Author, Post>(...)`
 //! returns `Vec<(Author, Vec<Post>)>` from **two** SQL queries flat:
 //! one over the parent, one batched over the children via `WHERE
 //! <fk_column> IN (...)`. Each parent paired with its matching
@@ -157,7 +157,7 @@ async fn prefetch_with_no_parents_returns_empty() {
     assert!(groups.is_empty());
 }
 
-/// #1561: the `_on` reads ran uncounted, so any `assert_num_queries` passed.
+/// The `_on` reads ran uncounted, so any `assert_num_queries` passed.
 #[tokio::test]
 async fn on_reads_are_counted_and_stay_flat() {
     use rustango::testkit::assertions::assert_num_queries;

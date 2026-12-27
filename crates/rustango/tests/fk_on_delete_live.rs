@@ -104,7 +104,7 @@ fn schema_carries_fk_on_delete_action() {
 
 #[test]
 fn ddl_renders_on_delete_clause() {
-    // PR #720 — on SQLite the FK constraint is emitted INLINE inside
+    // On SQLite the FK constraint is emitted INLINE inside
     // CREATE TABLE (since SQLite has no `ALTER TABLE ADD CONSTRAINT
     // FOREIGN KEY`); `create_constraints_sql_with_dialect` returns
     // empty for SQLite. Inspect `create_table_sql_with_dialect`
@@ -190,7 +190,7 @@ async fn cascade_deletes_dependent_rows_at_runtime() {
 }
 
 // =====================================================================
-// The path deployments actually run — #1549.
+// The path deployments actually run.
 //
 // Everything above renders from a `ModelSchema`, which is the path
 // `ddl.rs` owns and which always emitted `ON DELETE` correctly. System
@@ -367,7 +367,7 @@ async fn sqlite_actually_cascades_the_delete() {
 }
 
 // =====================================================================
-// The upgrade path — #1549.
+// The upgrade path.
 //
 // Adding `on_delete` to `RelationSnapshot` changes what an *existing*
 // snapshot compares equal to. Every snapshot written before this release
@@ -397,7 +397,7 @@ fn snapshot_without_on_delete() -> SchemaSnapshot {
     ];
     let current = SchemaSnapshot::from_models(&models);
     // Round-trip through JSON with the key stripped — exactly the bytes
-    // a pre-#1549 release produced, rather than a hand-built struct that
+    // an older release produced, rather than a hand-built struct that
     // could drift from the real serialized form.
     let mut v: serde_json::Value = serde_json::to_value(&current).expect("snapshot serializes");
     fn strip(v: &mut serde_json::Value) {
@@ -413,7 +413,7 @@ fn snapshot_without_on_delete() -> SchemaSnapshot {
         }
     }
     strip(&mut v);
-    serde_json::from_value(v).expect("a pre-#1549 snapshot still deserializes")
+    serde_json::from_value(v).expect("an old snapshot still deserializes")
 }
 
 /// Upgrading with no model change is not an unsupported change...
@@ -428,7 +428,7 @@ fn an_upgrade_is_not_an_unsupported_change() {
 }
 
 /// ...but it is a schema change: `None → Some` emits the op that corrects
-/// an existing database (#1557, #1573).
+/// an existing database.
 #[test]
 fn an_upgrade_alters_each_declared_action() {
     let changes = detect_changes(&snapshot_without_on_delete(), &models());
@@ -479,7 +479,7 @@ fn a_changed_on_delete_action_is_an_op() {
     }
 }
 
-/// No clause is `NO ACTION` on every backend, so the two never diff (#1573).
+/// No clause is `NO ACTION` on every backend, so the two never diff.
 #[test]
 fn no_action_and_no_clause_are_equal() {
     let base = SchemaSnapshot::from_models(&[<PostDefault as rustango::core::Model>::SCHEMA]);
@@ -548,8 +548,8 @@ fn a_new_snapshot_is_readable_by_the_old_shape() {
 /// `SchemaSnapshot`, and that is the direction that matters: snapshots
 /// are written to disk as JSON and loaded again on the next
 /// `make_migrations`, and `#[serde(default)]` means a deserialize that
-/// misses the field produces `None` **silently** — the exact shape of
-/// #1549, one release later and harder to see, because the in-memory
+/// misses the field produces `None` **silently**: the action is lost a
+/// release later, and the in-memory
 /// `from_models` test would still pass.
 #[test]
 fn on_delete_survives_a_json_round_trip() {

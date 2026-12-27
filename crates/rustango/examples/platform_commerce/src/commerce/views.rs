@@ -55,7 +55,7 @@ pub(super) fn product_item(p: &Product) -> String {
 /// Templates for the promotion pages (`template_views`).
 ///
 /// The detail page renders the merchant's label through `urlize | safe`,
-/// the pattern #1669 made safe on user input: `urlize` escapes the text
+/// a pattern that is safe on user input: `urlize` escapes the text
 /// and the link it builds.
 pub fn promotion_templates() -> std::sync::Arc<tera::Tera> {
     let mut t = rustango::templates::extensions::html_tera();

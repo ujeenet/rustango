@@ -96,7 +96,7 @@ impl Booted {
     }
 }
 
-/// The gap: the registry's own log was never swept.
+/// The registry's own log is swept too.
 #[tokio::test]
 async fn the_registry_log_is_trimmed_by_days() {
     let b = boot().await;

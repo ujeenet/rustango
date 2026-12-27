@@ -1,6 +1,6 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "admin"))]
-//! Tenant admin sessions end on a password change (#1338), for tenant
-//! users and for operator impersonation (#1735). SQLite, no service.
+//! Tenant admin sessions end on a password change, for tenant
+//! users and for operator impersonation. SQLite, no service.
 
 use rustango::tenancy::operator_console::OperatorConsole;
 #[allow(dead_code)]
@@ -316,7 +316,7 @@ async fn start_impersonation(env: &Env) -> (Operator, String) {
     (op, location)
 }
 
-/// A port-routed org's handoff lands on its own port (#1933).
+/// A port-routed org's handoff lands on its own port.
 #[tokio::test]
 async fn impersonating_a_port_routed_org_lands_on_its_port() {
     let env = boot().await;
@@ -335,7 +335,7 @@ async fn impersonating_a_port_routed_org_lands_on_its_port() {
     );
 }
 
-/// #2425 — with Secure cookies and no `RUSTANGO_TENANT_SCHEME`, the
+/// With Secure cookies and no `RUSTANGO_TENANT_SCHEME`, the
 /// handoff (a one-time login) goes to https.
 #[tokio::test]
 async fn the_handoff_uses_https_when_cookies_are_secure() {
@@ -354,7 +354,7 @@ async fn the_handoff_uses_https_when_cookies_are_secure() {
     );
 }
 
-/// The handoff token is a live login: the info log names the URL, not it (#2107).
+/// The handoff token is a live login: the info log names the URL, not it.
 #[tokio::test]
 async fn the_handoff_token_is_not_logged() {
     let env = boot().await;
@@ -376,7 +376,7 @@ async fn the_handoff_token_is_not_logged() {
     assert!(!logged.contains(token), "{logged}");
 }
 
-/// A path-prefix tenant's admin and handoff live under its prefix (#2059).
+/// A path-prefix tenant's admin and handoff live under its prefix.
 #[tokio::test]
 async fn a_path_prefix_tenant_admin_is_served_under_its_prefix() {
     let env = boot().await;
@@ -404,7 +404,7 @@ async fn a_path_prefix_tenant_admin_is_served_under_its_prefix() {
         .to_str()
         .unwrap()
         .to_owned();
-    // Scoped to the prefix, so a second prefix tenant on this host keeps its own (#2098).
+    // Scoped to the prefix, so a second prefix tenant on this host keeps its own.
     assert!(set_cookie.contains("Path=/acme;"), "{set_cookie}");
     let cookie = set_cookie.split(';').next().unwrap().to_owned();
     assert_eq!(
@@ -437,7 +437,7 @@ async fn a_path_prefix_tenant_admin_is_served_under_its_prefix() {
         .await
         .unwrap();
     let html = String::from_utf8_lossy(&html);
-    // The sidebar link is the full route, not `{admin_prefix}{route}` (#2102).
+    // The sidebar link is the full route, not `{admin_prefix}{route}`.
     assert!(
         html.contains(r#"href="/acme/__change-password""#),
         "sidebar change-password link: {html}"
@@ -453,7 +453,7 @@ async fn a_path_prefix_tenant_admin_is_served_under_its_prefix() {
         anon.headers().get("location")
     );
 
-    // #2098 — end-impersonation clears the prefix cookie and a legacy `Path=/` one.
+    // End-impersonation clears the prefix cookie and a legacy `Path=/` one.
     let ended = env
         .post("/acme/__admin/__end-impersonation", &cookie, "")
         .await;
@@ -906,7 +906,7 @@ async fn an_operator_password_change_ends_their_impersonation_session() {
         StatusCode::OK,
         "the impersonation session works before the change"
     );
-    // The sidebar names the operator by id, not by a name (#2110).
+    // The sidebar names the operator by id, not by a name.
     let html = axum::body::to_bytes(index.into_body(), usize::MAX)
         .await
         .unwrap();
@@ -933,7 +933,7 @@ async fn an_operator_password_change_ends_their_impersonation_session() {
 }
 
 /// Ending an impersonation, by its button or by logout, revokes the
-/// cookie server-side: a copy stops working (#2038).
+/// cookie server-side: a copy stops working.
 #[tokio::test]
 async fn ending_an_impersonation_revokes_a_copy_of_its_cookie() {
     let env = boot().await;
@@ -1051,7 +1051,7 @@ fn admin_with_jti(
 }
 
 /// A plugged store holds the used handoff and the ended impersonation,
-/// whatever the builder call order, and only that store is read (#2176).
+/// whatever the builder call order, and only that store is read.
 #[tokio::test]
 async fn a_plugged_jti_store_backs_the_impersonation_revoke() {
     use rustango::auth::jti_store::{InMemoryJtiStore, JtiStore as _};
@@ -1096,7 +1096,7 @@ async fn a_plugged_jti_store_backs_the_impersonation_revoke() {
     }
 }
 
-/// The tenant change-password form applies the shared 8-character rule (#1874).
+/// The tenant change-password form applies the shared 8-character rule.
 #[tokio::test]
 async fn a_short_new_password_is_refused_by_the_tenant_admin() {
     let env = boot().await;
@@ -1153,7 +1153,7 @@ async fn a_short_new_password_is_refused_by_the_tenant_admin() {
     );
 }
 
-/// #1703 — the tenant login, admin pages, change-password page and the
+/// The tenant login, admin pages, change-password page and the
 /// logged-in operator console all run under a strict CSP.
 #[tokio::test]
 async fn tenant_pages_pass_a_strict_csp() {
@@ -1225,7 +1225,7 @@ async fn tenant_pages_pass_a_strict_csp() {
     }
 }
 
-/// #2097 — `api::create_tenant` refuses a bad host and a host, prefix or
+/// `api::create_tenant` refuses a bad host and a host, prefix or
 /// port another tenant routes on.
 #[tokio::test]
 async fn api_create_tenant_checks_the_host() {
@@ -1287,7 +1287,7 @@ async fn api_create_tenant_checks_the_host() {
 }
 
 /// An impersonating operator acts as `operator:<id>:impersonating`, never
-/// as `user:0` or a username a tenant user could also take (#2110).
+/// as `user:0` or a username a tenant user could also take.
 #[tokio::test]
 async fn an_impersonation_is_attributed_to_the_operator_id() {
     let env = boot().await;

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use super::{BoxedCache, Cache, InMemoryCache};
-use crate::weak_store::weak_store_message;
+use crate::weak_store::log_weak_store;
 pub(crate) use crate::weak_store::{SecurityStore, Weakness};
 
 static SHARED: crate::boot_slot::BootSlot<Option<BoxedCache>> = crate::boot_slot::BootSlot::new();
@@ -66,12 +66,15 @@ impl crate::weak_store::Backing for dyn Cache + '_ {
 }
 
 /// [`shared`] when every replica sees it: not process-local, and it stores.
+/// For limits and used tokens, so an observer never hears its calls.
 pub(crate) fn shared_store() -> Option<BoxedCache> {
     #[cfg(test)]
     if let Ok(c) = TEST_SHARED.try_with(Clone::clone) {
         return c;
     }
-    shared().filter(|c| Weakness::of(c.as_ref()).is_none())
+    shared()
+        .filter(|c| Weakness::of(c.as_ref()).is_none())
+        .map(super::unobserved)
 }
 
 /// A store's default cache: the shared one, else its own in-process cache.
@@ -138,12 +141,7 @@ pub(crate) fn note_cache(store: SecurityStore, cache: &dyn Cache) {
 fn emit(store: SecurityStore, weakness: Weakness) {
     let first = WARNED[slot(store)].fetch_or(bit(weakness), Ordering::Relaxed) & bit(weakness);
     if first == 0 {
-        tracing::warn!(
-            target: "rustango::security_stores",
-            store = store.name(),
-            "{}",
-            weak_store_message(store, weakness)
-        );
+        log_weak_store(store, weakness);
     }
 }
 

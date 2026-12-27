@@ -2,7 +2,7 @@
 #![allow(irrefutable_let_patterns)] // Pool enum is single-variant in sqlite-only builds; pattern is refutable on multi-backend builds.
 //! Live integration test for the tri-dialect job queue on SQLite.
 //!
-//! v0.38 slice 27 — the bundled queue (struct name kept as `PgJobQueue`
+//! The bundled queue (struct name kept as `PgJobQueue`
 //! for back-compat) now runs on SQLite via a transaction-bounded
 //! `UPDATE … RETURNING` pickup. SQLite serializes writers globally so
 //! the pickup is implicitly mutually-exclusive without `FOR UPDATE
@@ -89,7 +89,7 @@ async fn dispatch_persists_and_runs_on_sqlite() {
 
 #[tokio::test]
 async fn reclaim_stuck_jobs_pool_resets_old_locks_on_sqlite() {
-    // Coverage for `reclaim_stuck_jobs` — slice 27. Resets
+    // Coverage for `reclaim_stuck_jobs`. Resets
     // `locked_at = NULL` on any row whose lock is older than the
     // threshold. Used in production as a periodic sweep.
     let pool = sqlite_pool().await;

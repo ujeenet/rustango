@@ -1,8 +1,7 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite tests for the macro-emitted
 //! `Model::latest(field, pool)` / `earliest_pool(field, pool)`
-//! shortcuts — Eloquent `Model::latest($field)->first()` /
-//! `oldest($field)->first()` parity.
+//! shortcuts.
 
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};

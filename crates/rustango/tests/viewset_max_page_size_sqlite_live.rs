@@ -1,5 +1,5 @@
 //! `ViewSet::max_page_size` — the page ceiling is the app's, not a hard-coded
-//! 1000 (#1196).
+//! 1000.
 //!
 //! An app that sets `page_size(20)` has sized its serializer, joins and
 //! response budget around 20 rows. With the old fixed ceiling any client could
@@ -75,7 +75,7 @@ async fn count_returned(app: axum::Router, uri: &str) -> usize {
         .unwrap_or_else(|| panic!("no row array in response: {json}"))
 }
 
-/// The regression: a client asking for 1000 no longer gets 1000.
+/// A client asking for 1000 does not get 1000.
 #[tokio::test]
 async fn client_cannot_exceed_the_default_ceiling() {
     let app = ViewSet::for_model(Note::SCHEMA, &["id", "title"])
@@ -145,7 +145,7 @@ async fn status_of(app: axum::Router, uri: &str) -> StatusCode {
         .status()
 }
 
-/// `?page=i64::MAX` is an empty page, not a wrapped negative OFFSET (#1865).
+/// `?page=i64::MAX` is an empty page, not a wrapped negative OFFSET.
 #[tokio::test]
 async fn huge_page_number_is_an_empty_page() {
     let app = ViewSet::for_model(Note::SCHEMA, &["id", "title"])
@@ -213,7 +213,7 @@ async fn count_can_be_skipped() {
     }
 }
 
-/// An `__in` list over the cap is a 400; one at the cap still runs (#1865).
+/// An `__in` list over the cap is a 400; one at the cap still runs.
 #[tokio::test]
 async fn in_list_over_the_cap_is_a_400() {
     let cap = rustango::query::list_params::MAX_IN_VALUES;

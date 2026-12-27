@@ -1,6 +1,6 @@
 #![cfg(feature = "postgres")]
 //! Live test for the v0.28 user-roles+permissions panel rendered on
-//! the `rustango_users` admin detail page (Step 5 / item #76).
+//! the `rustango_users` admin detail page.
 //!
 //! Provisions one user, assigns them a role with two granted codenames
 //! plus one direct denial, then GETs `/__admin/rustango_users/{id}` and

@@ -5,8 +5,8 @@
 //! **not** SIGTERM. SIGTERM is what `docker stop`, Kubernetes and
 //! systemd actually send, so such a worker never drains: the container
 //! is SIGKILLed when its grace period expires, in-flight jobs are lost,
-//! and nothing is logged — the process exits 0. That is #1409 in a
-//! worker rather than a server, and it is invisible until production.
+//! and nothing is logged, the process exits 0. It is invisible until
+//! production.
 //!
 //! The assertion is therefore not "the template mentions shutdown" but
 //! "the template does not await ctrl_c directly", which is the mistake
@@ -160,7 +160,7 @@ fn the_generated_worker_is_not_postgres_only() {
     }
 }
 
-/// #2331: a SIGKILLed worker never reaches its shutdown, so the sweep
+/// A SIGKILLed worker never reaches its shutdown, so the sweep
 /// has to run while the replacement runs, not after it exits.
 #[test]
 fn the_generated_worker_reclaims_while_running_not_on_exit() {
@@ -183,8 +183,7 @@ fn the_generated_worker_reclaims_while_running_not_on_exit() {
 
 /// A generated binary is the first thing an operator runs, usually with
 /// something misconfigured. `std::env::var(..)?` surfaces as the bare
-/// word `NotPresent`, which names neither the variable nor the fix —
-/// the template said exactly that until this test was written.
+/// word `NotPresent`, which names neither the variable nor the fix.
 #[test]
 fn the_generated_worker_names_the_env_var_it_is_missing() {
     let body = generate("envvar");

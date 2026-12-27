@@ -721,7 +721,7 @@ mod tests {
         assert!(l.permissions_policy.is_some());
     }
 
-    /// A header the handler set is kept (#1699): the impersonation
+    /// A header the handler set is kept: the impersonation
     /// handoff's `no-referrer` must survive the outer layer.
     #[tokio::test]
     async fn a_header_the_handler_set_wins() {
@@ -759,7 +759,7 @@ mod tests {
     }
 
     /// Under `no-referrer` browsers send `Origin: null` on every POST,
-    /// and the CSRF Origin check refuses it, so no form works (#1695).
+    /// and the CSRF Origin check refuses it, so no form works.
     #[test]
     fn no_preset_makes_browsers_send_a_null_origin() {
         for l in [

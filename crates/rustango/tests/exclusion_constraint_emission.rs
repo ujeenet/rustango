@@ -1,4 +1,4 @@
-//! PG `EXCLUDE` constraint migration primitive (issue #32). Adds
+//! PG `EXCLUDE` constraint migration primitive. Adds
 //! the `SchemaChange::AddExclusionConstraint` + `DropExclusionConstraint`
 //! variants so users can encode booking-conflict-style constraints
 //! in their migration files.
@@ -161,7 +161,7 @@ fn add_exclusion_round_trips_through_json() {
 
 #[test]
 fn add_exclusion_defaults_using_to_gist_when_absent() {
-    // Older migration files (pre-#32) won't have the `using` key.
+    // Older migration files won't have the `using` key.
     // The serde `default = "default_exclusion_method"` should fill
     // it with "gist".
     let json = r#"{"AddExclusionConstraint":{"name":"n","table":"t","elements":[["a","="]]}}"#;
@@ -200,7 +200,7 @@ fn invert_add_exclusion_yields_drop() {
     ));
 }
 
-/// The inverse comes from the predecessor snapshot (#2241).
+/// The inverse comes from the predecessor snapshot.
 #[test]
 fn invert_drop_exclusion_rebuilds_it_from_the_snapshot() {
     use rustango::migrate::{invert, Operation, SchemaSnapshot};

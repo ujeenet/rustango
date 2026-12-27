@@ -1,6 +1,6 @@
 //! Tests for `ContentType::get_for_models` batch lookup and the
-//! `get_for_model` / `get_by_natural_key` cache layer
-//! (issue #35). Runs against in-memory SQLite — no infra needed.
+//! `get_for_model` / `get_by_natural_key` cache layer.
+//! Runs against in-memory SQLite — no infra needed.
 //!
 //! ## Why the suite-wide serializing mutex
 //!
@@ -247,7 +247,7 @@ async fn negative_results_are_not_cached() {
         .expect("ok");
     assert!(r1.is_none());
 
-    // Insert a row for the previously-missing pair manually.
+    // Insert a row for the missing pair manually.
     let sq = pool.as_sqlite().expect("sqlite pool");
     sqlx::query(
         "INSERT INTO rustango_content_types (app_label, model_name, \"table\") \
@@ -286,7 +286,7 @@ async fn get_for_model_resolves_type() {
     assert_eq!(cached.model_name, "post");
 }
 
-/// Two databases must not share a cached `ContentType` id (#1533).
+/// Two databases must not share a cached `ContentType` id.
 ///
 /// The id comes from each database's own sequence, so the same natural
 /// key is a different number in each. Keyed on the natural key alone —
@@ -309,8 +309,7 @@ async fn a_second_database_does_not_inherit_the_first_ones_id() {
     // lands on a different id from `a`'s. Doing this after seeding is
     // useless — the row already has its id, both pools agree, and a
     // shared cache entry is then indistinguishable from a correct one.
-    // The first draft did exactly that and passed with the fix
-    // reverted.
+    // Seeding first would let this test pass against the defect.
     let b = sqlite_pool_with_offset(3).await;
     contenttypes::clear_cache();
 
@@ -336,7 +335,7 @@ async fn a_second_database_does_not_inherit_the_first_ones_id() {
         "the cached read for pool b must equal an uncached read of b. \
          Getting a's id ({:?}) here is the cross-tenant defect: the cache \
          was keyed on the natural key alone, so whoever warmed it first \
-         decided every other database's answer (#1533).",
+         decided every other database's answer.",
         from_a.id.get()
     );
 }

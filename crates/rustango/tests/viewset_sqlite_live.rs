@@ -1,6 +1,6 @@
 //! Live integration test for `ViewSet::router_pool` on SQLite — the
 //! tri-dialect counterpart of `ViewSet::router(prefix, &PgPool)`,
-//! slice 21. Boots the macro-emitted JSON viewset against a sqlite
+//! Boots the macro-emitted JSON viewset against a sqlite
 //! pool and exercises list / get / create / update / delete.
 
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "serializer"))]

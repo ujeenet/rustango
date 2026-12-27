@@ -790,7 +790,7 @@ mod tests {
         assert!(err.ends_with('…'));
     }
 
-    /// A public `/ready` withholds probe errors and targets by default (#1840).
+    /// A public `/ready` withholds probe errors and targets by default.
     #[tokio::test]
     async fn ready_withholds_errors_and_targets_by_default() {
         let app = HealthRouter::new(lazy_pool())
