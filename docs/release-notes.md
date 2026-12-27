@@ -25,6 +25,20 @@ Two conventions worth knowing:
 
 Newest first. Each entry links [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) for the steps and the GitHub release page for the full notes.
 
+### 0.99.2 (2026-12-26)
+
+A release for the first hour with Rustango: a start page, better generators, and telemetry that you turn on with one line. It also repairs several tenant commands. Only apps that use `rustango-telemetry` 0.1 have code to change. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0992) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.99.2)
+
+- **A new project opens with a start page.** It shows your first model, its table, its admin page and its API. In production it only says that the app runs. *For new projects, or with `Cli::with_welcome()`.* See [Getting started](getting-started.md).
+- **Generators do the last step too.** `make:viewset` lists the fields of your model and leaves out secrets, and every `make:*` command adds its module to `src/lib.rs`. The new API is open to read until you add a guard. *For every project.* See [Scaffolding](scaffolding.md).
+- **Telemetry without wrappers.** `init()` traces requests, jobs, scheduled tasks, cache, files, mail and sign-ins. A job links back to the request that sent it. *For `rustango-telemetry` 0.2; apps on 0.1 remove their wrappers.* See [Telemetry](telemetry.md).
+- **A new project can start with telemetry.** `cargo rustango new --telemetry` sets it up. *For new projects.*
+- **A new guide:** [Coming from Django](coming-from-django.md).
+- **The admin is easier to read.** Short text fields have one line, and lists show dates as `2026-01-31 14:05:09 UTC`. *For every admin.*
+- **One broken tenant row no longer stops the others.** Migrate, create, `ensure-tenant-roles` and `reseal-tenant-secrets` go on with the rest. *For apps with tenants.*
+- **Moving a tenant is safer.** A move that fails late cleans up, so you can run it again, and `--dry-run` runs every check of the real move. *For `migrate-tenant-storage`.*
+- **The audit log says "update" when it was one.** On PostgreSQL, an upsert of a row that somebody else had just added was logged as "create". *For audited runtime tables.*
+
 ### 0.99.1 (2026-12-25)
 
 A small release that repairs upgrades of apps with tenants, two problems of background jobs, and some wrong server errors. Nothing in your code changes. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0991) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.99.1)
