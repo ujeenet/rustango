@@ -27,7 +27,7 @@ Newest first. Each entry links [UPGRADING.md](https://github.com/ujeenet/rustang
 
 ### 0.99.3 (2026-12-28)
 
-A small release with ready-made HTML pages, a language switch and an admin that is easier to read. Nothing in your code changes, and there is no migration. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0993) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.99.3)
+A small release with ready-made HTML pages, a language switch, a faster server and an admin that is easier to read. Nothing in your code changes, and there is no migration. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0993) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.99.3)
 
 - **HTML pages from one command.** `make:views Post` writes the list, detail, create, edit and delete pages of a model, with their templates. Writing needs a login. *For projects with HTML.* See [HTML views](html-views.md).
 - **A language switch.** `set_language_router` remembers the language a visitor picks, and templates know it as `LANG` and `LANG_DIR`. *For apps in more than one language.* See [Languages](i18n.md).
@@ -36,6 +36,7 @@ A small release with ready-made HTML pages, a language switch and an admin that 
 - **Less typing for permissions.** The codename field suggests the names your admin knows. *For apps with tenants.*
 - **A link to the right docs.** The admin links the docs of your rustango version after sign-in; `[admin] docs_link` changes or hides it.
 - **More in the ORM.** A shared row lock (`for_share`), `json_contains` on SQLite, SQL with its values for your logs (`to_sql_with_binds`), and `sin`, `cos` and other math functions. SQLite has only `radians` and `degrees`. See [The ORM](orm.md).
+- **A faster server.** In our test on 6 cores, an app started with `AppBuilder` answered 17% more small requests per second than on 0.99.2, and 15% more when clients reconnect often. There is nothing to set. See [Speed tuning](speed-tuning.md).
 - **Your own template helpers can print HTML** with `adapt_filter_safe` and `adapt_function_safe`.
 - **The telemetry hook is final.** `rustango::observe` is covered by the [stability promise](stability.md).
 
