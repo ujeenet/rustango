@@ -180,7 +180,7 @@ obtener el método.
 | IP real del cliente (tras proxies) | `RealIpLayer` | `.real_ip(..)`; léela con el extractor `ClientAddr` |
 | Señales de petición (`request_started` / `request_finished`) | `RequestSignalsLayer` | `.layer(..)` |
 | **Contenido y respuesta** | | |
-| Compresión gzip/br | `CompressionLayer` | `.compression(..)` |
+| Compresión gzip/deflate | `CompressionLayer` | `.compression(..)` |
 | ETag / GET condicional | `EtagLayer` | `.etag(..)` |
 | Redirección de barra final | `TrailingSlashLayer` | `.trailing_slash(..)` |
 | Caché de página | `CachePageLayer` | `.layer(..)` |

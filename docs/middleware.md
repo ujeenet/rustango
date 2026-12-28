@@ -174,7 +174,7 @@ to get the method.
 | Real client IP (behind proxies) | `RealIpLayer` | `.real_ip(..)`; read it with the `ClientAddr` extractor |
 | Request signals (`request_started` / `request_finished`) | `RequestSignalsLayer` | `.layer(..)` |
 | **Content & response** | | |
-| gzip/br compression | `CompressionLayer` | `.compression(..)` |
+| gzip/deflate compression | `CompressionLayer` | `.compression(..)` |
 | ETag / conditional GET | `EtagLayer` | `.etag(..)` |
 | Trailing-slash redirect | `TrailingSlashLayer` | `.trailing_slash(..)` |
 | Page caching | `CachePageLayer` | `.layer(..)` |
