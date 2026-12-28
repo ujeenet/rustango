@@ -4,6 +4,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.99.3] — 2026-12-27
+
 ### Added
 
 - ORM: `.for_share()` takes a shared row lock.

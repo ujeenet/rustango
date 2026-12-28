@@ -153,7 +153,7 @@ untouched.
 
 ---
 
-## Unreleased
+## 0.99.3
 
 Nothing to change in your code. There is no migration.
 
