@@ -215,6 +215,9 @@ When to change it:
 
 More threads than cores does not make the app faster. It just adds switching.
 
+New connections are accepted on one thread for every four workers, at most 16.
+There is nothing to set.
+
 ## SQLite for development
 
 SQLite is great for development and tests: no server, just a file. Rustango

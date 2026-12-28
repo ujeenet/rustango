@@ -28,6 +28,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - ORM: a share lock with `.of(…)` locks only the named tables on MySQL too.
 - ORM: `Debug` of a `CompiledStatement` shows how many binds it has, not their values.
+- Server: `AppBuilder` costs less per request, and every server takes reconnecting clients faster.
+- Server: large machines accept connections on several threads, one per four worker threads.
 - `rustango::observe` is final: the [stability promise](docs/stability.md) covers it from 1.0.
 - Audit log pages show one line per changed field, such as `price: 10 → 12`; the JSON is behind "Full JSON".
 
