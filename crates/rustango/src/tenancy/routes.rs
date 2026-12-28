@@ -115,6 +115,9 @@ pub struct RouteConfig {
     /// impersonating. `RUSTANGO_OPERATOR_IMPERSONATION_TTL_SECS`
     /// overrides it when `server::Builder` assembles the server.
     pub impersonation_ttl: Duration,
+    /// The "Docs" link signed-in users see in the tenant admin and the
+    /// operator console. Default: the rustango docs of this version.
+    pub docs_link: crate::server::DocsLink,
 }
 
 with_setters!(RouteConfig {
@@ -130,6 +133,7 @@ with_setters!(RouteConfig {
     with_tenant_session_ttl => tenant_session_ttl: Duration,
     with_operator_session_ttl => operator_session_ttl: Duration,
     with_impersonation_ttl => impersonation_ttl: Duration,
+    with_docs_link => docs_link: crate::server::DocsLink,
 });
 
 /// `Default` returns the friendly preset — plain paths such as
@@ -150,6 +154,7 @@ impl Default for RouteConfig {
             tenant_session_ttl: Duration::from_secs(7 * 24 * 60 * 60),
             operator_session_ttl: Duration::from_secs(12 * 60 * 60),
             impersonation_ttl: Duration::from_secs(60 * 60),
+            docs_link: crate::server::DocsLink::default(),
         }
     }
 }
@@ -470,6 +475,7 @@ mod tests {
             tenant_session_ttl: _,
             operator_session_ttl: _,
             impersonation_ttl: _,
+            docs_link: _,
         } = &routes;
         let mut urls = vec![
             login_url,

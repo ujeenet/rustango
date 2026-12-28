@@ -447,6 +447,9 @@ pub struct AdminSettings {
     /// tenant admin. `None` means yes; set `false` to let every active
     /// user in, limited to their table permissions.
     pub require_access_admin: Option<bool>,
+    /// The "Docs" link signed-in users see: `false` hides it, a URL
+    /// replaces it. `None` is the docs of this rustango version.
+    pub docs_link: Option<crate::server::DocsLink>,
 }
 
 with_setters!(AdminSettings {
@@ -458,6 +461,7 @@ with_setters!(AdminSettings {
     with_theme_mode => theme_mode: Option<String>,
     with_url_prefix => url_prefix: Option<String>,
     with_require_access_admin => require_access_admin: Option<bool>,
+    with_docs_link => docs_link: Option<crate::server::DocsLink>,
 });
 
 /// Host-wide tenancy settings. Per-tenant resolver config lives on
@@ -1554,6 +1558,24 @@ mod tests {
         assert!(s.url_prefix.is_none());
         assert!(s.allowed_tables.is_empty());
         assert!(s.read_only_tables.is_empty());
+        assert!(s.docs_link.is_none());
+    }
+
+    #[test]
+    fn admin_docs_link_is_a_switch_or_a_checked_url() {
+        use crate::server::DocsLink;
+        let read = |line: &str| toml::from_str::<AdminSettings>(line);
+        assert_eq!(
+            read("docs_link = false").unwrap().docs_link,
+            Some(DocsLink::hidden())
+        );
+        assert_eq!(
+            read(r#"docs_link = "/help""#).unwrap().docs_link,
+            Some(DocsLink::to("/help").unwrap())
+        );
+        for bad in ["\"javascript:alert(1)\"", "\"//evil.example\"", "7", "[]"] {
+            assert!(read(&format!("docs_link = {bad}")).is_err(), "{bad}");
+        }
     }
 
     #[test]

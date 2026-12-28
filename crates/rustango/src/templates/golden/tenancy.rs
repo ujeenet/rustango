@@ -151,7 +151,10 @@ fn cases() -> Vec<(&'static str, Value)> {
             "op_login_totp.html#verify",
             console_with(json!({"theme_mode": "auto", "enroll": false, "next": "/op/"})),
         ),
-        ("op_welcome.html", console_with(json!({"section": "home"}))),
+        (
+            "op_welcome.html",
+            console_with(json!({"section": "home", "docs_url": "https://docs.example/?a=1&b=2"})),
+        ),
         (
             "op_totp.html",
             console_with(

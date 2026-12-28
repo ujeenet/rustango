@@ -153,6 +153,13 @@ untouched.
 
 ---
 
+## Unreleased
+
+- The admin and the operator console have a new **Docs** link for signed-in
+  users. To hide it set `docs_link = false` under `[admin]`.
+- `AdminSettings` and `RouteConfig` have the new field `docs_link`. Both are
+  `#[non_exhaustive]`: nothing to change.
+
 ## 0.99.2
 
 Without tenants and without `rustango-telemetry`, nothing in your code changes. There is no migration of its own.

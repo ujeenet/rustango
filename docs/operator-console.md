@@ -309,6 +309,10 @@ theme_mode    = "auto"
 | `primary_color` | the theme's colour | Tints primary buttons and links. Hex: `#rrggbb` or `#rgb` |
 | `theme_mode` | `auto` | Starting theme: `auto`, `light` or `dark` |
 
+The sidebar's **Docs** link goes to the rustango docs of your version. Only
+signed-in operators see it. `[admin] docs_link` changes it: a URL, or `false`
+for no link. A console you mount yourself takes `.docs_link(..)`.
+
 An empty value counts as unset. A `primary_color` or `theme_mode` that does
 not parse is ignored, and the default stays.
 

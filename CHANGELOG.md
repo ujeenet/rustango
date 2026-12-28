@@ -7,6 +7,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Added
 
 - Admin: the codename field of role and user permissions suggests the names this admin knows; any other name still works.
+- The admin, the tenant admin and the operator console link the rustango docs of your version after sign-in; `[admin] docs_link` changes or hides the link.
 
 ### Changed
 

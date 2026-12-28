@@ -310,6 +310,7 @@ struct OpBrand {
     logo: OpLogo,
     primary_color: Option<String>,
     theme_mode: String,
+    docs_link: crate::server::DocsLink,
 }
 
 impl OpBrand {
@@ -321,6 +322,7 @@ impl OpBrand {
             logo: OpLogo::Builtin,
             primary_color: None,
             theme_mode: "auto".to_owned(),
+            docs_link: crate::server::DocsLink::default(),
         }
     }
 
@@ -549,8 +551,17 @@ impl OperatorConsole {
         self
     }
 
-    /// The tenant login URL and operator session lifetime of `routes`.
+    /// Where the sidebar's "Docs" link goes; the default is the rustango
+    /// docs of this version. `server::Builder` takes it from
+    /// [`RouteConfig::docs_link`](super::routes::RouteConfig::docs_link).
+    pub fn docs_link(mut self, link: crate::server::DocsLink) -> Self {
+        self.routes.docs_link = link;
+        self
+    }
+
+    /// The tenant login URL, operator session lifetime and docs link of `routes`.
     pub(crate) fn routes(mut self, routes: &super::routes::RouteConfig) -> Self {
+        self.routes.docs_link = routes.docs_link.clone();
         self.routes.login_url = routes.login_url.clone();
         self.routes.operator_session_ttl = routes.operator_session_ttl;
         self
@@ -572,9 +583,7 @@ impl OperatorConsole {
             self.secret,
             self.brand_storage,
             self.tenant_session_secret,
-            self.routes.impersonation_handoff_url,
-            self.routes.login_url,
-            self.routes.operator_session_ttl,
+            self.routes,
         )
     }
 }
@@ -697,9 +706,7 @@ fn router_unlogged(
     secret: SessionSecret,
     brand_storage: BoxedStorage,
     tenant_session_secret: Option<SessionSecret>,
-    tenant_handoff_url: String,
-    tenant_login_url: String,
-    operator_session_ttl: std::time::Duration,
+    routes: super::routes::RouteConfig,
 ) -> Router {
     let tera = operator_tera();
     let edit_enabled = pools.is_some();
@@ -712,11 +719,14 @@ fn router_unlogged(
         session_secret: Arc::new(secret),
         tera: Arc::new(tera),
         brand_storage,
-        op_brand: Arc::new(OpBrand::from_env()),
+        op_brand: Arc::new(OpBrand {
+            docs_link: routes.docs_link,
+            ..OpBrand::from_env()
+        }),
         tenant_session_secret: tenant_session_secret.map(Arc::new),
-        tenant_handoff_url,
-        tenant_login_url,
-        session_lifetime: session::lifetime_secs(operator_session_ttl),
+        tenant_handoff_url: routes.impersonation_handoff_url,
+        tenant_login_url: routes.login_url,
+        session_lifetime: session::lifetime_secs(routes.operator_session_ttl),
         #[cfg(feature = "totp")]
         totp: Arc::new(totp::Gate::from_env()),
     };
@@ -1213,6 +1223,8 @@ fn inject_op_brand(ctx: &mut Context, brand: &OpBrand) {
     };
     ctx.insert("brand_logo_url", &logo_url);
     ctx.insert("theme_mode", &brand.theme_mode);
+    // Only `op_layout.html`, the signed-in shell, shows it.
+    ctx.insert("docs_url", &brand.docs_link.url());
     ctx.insert(
         "brand_css",
         &branding::build_op_brand_css(brand.primary_color.as_deref()),

@@ -2536,7 +2536,8 @@ fn inner_admin_state(
         .change_password_url(change_password_url)
         // Sidebar Logout posts here (the tenancy-layer logout route),
         // not the bare admin's `{prefix}/logout` which isn't mounted.
-        .logout_url(logout_url);
+        .logout_url(logout_url)
+        .docs_link(routes.docs_link.clone());
     // Propagate the impersonation flag so chrome
     // renders the banner + audit-log emit picks it up.
     if let Some(operator_id) = impersonated_by {

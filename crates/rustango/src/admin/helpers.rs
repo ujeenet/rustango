@@ -195,6 +195,8 @@ pub(crate) fn chrome_context_with_session(
             state.config.session_secret.as_ref()
                 .map(|_| format!("{}/account/password", state.config.admin_prefix))
         }),
+        // Signed in only: its URL names the version.
+        "docs_url": session.and_then(|_| state.config.docs_link.url()),
         // Set only for a user who may decide sign-ups.
         "pending_signups_url": state.config.pending_signups_url.as_deref(),
         // Sidebar Logout POST target. Defaults to `{admin_prefix}/logout`

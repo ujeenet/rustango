@@ -213,6 +213,8 @@ pub(crate) struct Config {
     pub(crate) change_password_url: Option<String>,
     /// The tenant console's pending sign-ups page, set only for users who may decide them.
     pub(crate) pending_signups_url: Option<String>,
+    /// The sidebar's "Docs" link, for signed-in users only.
+    pub(crate) docs_link: crate::server::DocsLink,
     /// POST target for the sidebar Logout button. `None` makes the
     /// chrome fall back to `{admin_prefix}/logout`, the bare admin's
     /// own route. The tenant admin sets its
@@ -336,6 +338,10 @@ impl Builder {
             builder = builder.primary_color(color);
         }
 
+        if let Some(link) = &admin.docs_link {
+            builder = builder.docs_link(link.clone());
+        }
+
         // 2. URL prefix, else the `Builder::new` default.
         if let Some(prefix) = Self::settings_prefix(settings) {
             builder = builder.admin_prefix(prefix);
@@ -454,6 +460,15 @@ impl Builder {
     // `Builder::with_session_auth`, because SSO mints the same
     // signed-cookie session, and it links to an existing
     // `AdminUser.email`.
+
+    /// The sidebar's "Docs" link, which only signed-in users see. The
+    /// default is the rustango docs of this version;
+    /// [`DocsLink::hidden`](crate::server::DocsLink::hidden) removes it.
+    #[must_use]
+    pub fn docs_link(mut self, link: crate::server::DocsLink) -> Self {
+        self.config.docs_link = link;
+        self
+    }
 
     /// URL suffix the audit-log view is mounted at, a sibling of
     /// `admin_prefix`. A trailing slash is stripped. Default
@@ -1910,9 +1925,11 @@ mod scope_filter_tests {
             url_prefix: Some("/admin".into()),
             allowed_tables: vec!["post".into(), "author".into()],
             read_only_tables: vec!["audit_log".into()],
+            docs_link: Some(crate::server::DocsLink::hidden()),
             ..Default::default()
         };
         let b = Builder::from_settings(lazy_pg_pool(), &settings);
+        assert_eq!(b.config.docs_link, crate::server::DocsLink::hidden());
         assert_eq!(b.config.title.as_deref(), Some("Acme Admin"));
         assert_eq!(b.config.subtitle.as_deref(), Some("Tenants"));
         assert_eq!(b.config.brand_logo_url.as_deref(), Some("/assets/acme.png"));

@@ -55,6 +55,7 @@ fn cases() -> Vec<(&'static str, Value)> {
                 "groups": [
                     {"app": "blog", "framework": false, "models": [{"table": "post", "name": "Post", "label": "Posts", "can_add": true, "field_count": 3}]},
                     {"app": "audit", "framework": true, "models": [{"table": "rustango_audit_log", "name": "AuditLog", "label": "Audit logs", "can_add": false, "field_count": 9}]}],
+                "docs_url": "https://docs.example/?a=1&b=2",
                 "framework_models": 1, "rustango_version": "0.0.0", "backend": "sqlite", "audit_on": true,
                 "recent_actions": [{"operation": "create", "url": "/admin/post/1", "table": "post", "pk": "1", "occurred_at": "2026-01-02 03:04", "source": "alice"}],
             })),

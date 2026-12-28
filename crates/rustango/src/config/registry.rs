@@ -141,6 +141,7 @@ pub(crate) const KEYS: &[Key] = &[
     key("admin.theme_mode", ADMIN),
     key("admin.url_prefix", ADMIN),
     key("admin.require_access_admin", TENANCY),
+    key("admin.docs_link", ADMIN),
     Key {
         path: "tenancy.apex_domain",
         reader: F,

@@ -782,6 +782,7 @@ theme_mode       = "auto"           # auto | light | dark
 url_prefix       = "/admin"
 allowed_tables   = []               # empty = every registered model
 read_only_tables = ["orders"]
+docs_link        = "/handbook"      # false = no link
 ```
 
 | Key | Default | Falls back to | What it does |
@@ -794,9 +795,15 @@ read_only_tables = ["orders"]
 | `allowed_tables` | `[]`, every model | | Same as `show_only` |
 | `read_only_tables` | `[]` | | Same as `read_only` |
 | `require_access_admin` | `true` | | Tenant admin only: `true` is `ConsoleAccess::AccessAdmin` (a non-superuser needs `auth.access_admin`, else a 403), `false` is `AnyActiveUser` (every active user, limited to their table permissions) |
+| `docs_link` | the rustango docs of your version | | The **Docs** link in the sidebar. A URL points it at your own handbook: an `http://` or `https://` address, or a path on this site. `false` hides it |
+
+The **Docs** link opens in a new tab. Only signed-in users see it, because its
+address names your rustango version. An admin without a login never shows it.
+The server itself never opens the address.
 
 A tenancy app (`Cli::tenancy()`) applies `title`, `subtitle`, `url_prefix`,
-`allowed_tables` and `read_only_tables` to the tenant admin too.
+`allowed_tables`, `read_only_tables` and `docs_link` to the tenant admin too.
+`docs_link` also goes to the operator console.
 
 `[brand]` also styles the built-in error pages, which a page load in a browser gets; see [Error pages](html-views.md#error-pages).
 
@@ -960,6 +967,7 @@ Every method on `admin::Builder` (each returns `Self` for chaining unless noted)
 | `logout_url(u)` | POST target for the sidebar Logout button. Default `{admin_prefix}/logout`; tenant admins set it to their tenancy logout route. |
 | `secure_cookies(bool)` | Set the `Secure` (HTTPS-only) flag on the session cookie. `new` follows `[security].secure_cookies`, else secure unless `RUSTANGO_ENV` is `dev` or `test`. |
 | `theme_mode(m)` | `"light"` / `"dark"` / `"auto"`. |
+| `docs_link(link)` | Where the sidebar's **Docs** link goes: `DocsLink::to("/handbook")?`, or `DocsLink::hidden()`. From `rustango::server`. |
 | `brand_logo_url(url)` | Logo above the title. |
 | `brand_favicon_url(url)` | Favicon URL; unset keeps the bundled icon. |
 | `brand_name(s)` / `brand_tagline(s)` | Per-tenant brand overrides. |
