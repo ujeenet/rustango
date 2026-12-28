@@ -200,6 +200,15 @@ pub fn page_offset(page: i64, page_size: i64) -> i64 {
         .saturating_mul(page_size.max(0))
 }
 
+/// The total of a list whose page at `offset` holds `rows` of at most
+/// `limit`: a page that is not full is the last one. `None` when only a
+/// count can tell: a full page, or an empty one past the end.
+#[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
+pub(crate) fn total_of_last_page(offset: i64, limit: i64, rows: usize) -> Option<i64> {
+    let rows = i64::try_from(rows).ok()?;
+    (rows < limit && (rows > 0 || offset == 0)).then(|| offset.saturating_add(rows))
+}
+
 /// Rows a ViewSet or template list's "view" hook scan reads by default: a
 /// fifth of the admin's default.
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
@@ -351,6 +360,16 @@ mod tests {
         assert_eq!(page_offset(3, 20), 40);
         assert_eq!(page_offset(i64::MAX, 50), i64::MAX);
         assert_eq!(page_offset(i64::MIN, 50), 0);
+    }
+
+    #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
+    #[test]
+    fn only_a_last_page_shows_the_total() {
+        assert_eq!(total_of_last_page(0, 20, 3), Some(3));
+        assert_eq!(total_of_last_page(0, 20, 0), Some(0));
+        assert_eq!(total_of_last_page(40, 20, 19), Some(59));
+        assert_eq!(total_of_last_page(0, 20, 20), None, "a full page");
+        assert_eq!(total_of_last_page(40, 20, 0), None, "past the end");
     }
 
     #[test]

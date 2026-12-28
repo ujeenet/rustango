@@ -2463,6 +2463,22 @@ impl AcquiredConn {
             .inspect_err(crate::sql::note_stale)
     }
 
+    /// The total of a list whose `(offset, limit, rows)` page was read: by
+    /// itself when the page shows it. A "view" hook may drop rows of a page,
+    /// so a `hooked` list always counts.
+    async fn total(
+        &mut self,
+        q: &CountQuery,
+        (offset, limit, rows): (i64, i64, usize),
+        hooked: bool,
+    ) -> Result<i64, crate::sql::ExecError> {
+        let shown = crate::query::list_params::total_of_last_page(offset, limit, rows);
+        match shown.filter(|_| !hooked) {
+            Some(total) => Ok(total),
+            None => self.count_rows(q).await,
+        }
+    }
+
     async fn select_one_as_json(
         &mut self,
         q: &SelectQuery,
@@ -4418,7 +4434,8 @@ async fn run_list(
                 or_500!(render_list(&mut acq, (&select_q, related), &fields).await)
             };
             let (count, last_page) = if state.vs.count {
-                let count = or_500!(acq.count_rows(&count_q).await);
+                let window = (offset, page_size, results.len());
+                let count = or_500!(acq.total(&count_q, window, hooked).await);
                 (Some(count), Some(((count - 1).max(0) / page_size) + 1))
             } else {
                 (None, None)
@@ -4492,7 +4509,8 @@ async fn run_list(
                 or_500!(render_list(&mut acq, (&select_q, related), &fields).await)
             };
             let count = if state.vs.count {
-                Some(or_500!(acq.count_rows(&count_q).await))
+                let window = (offset, limit, results.len());
+                Some(or_500!(acq.total(&count_q, window, hooked).await))
             } else {
                 None
             };
