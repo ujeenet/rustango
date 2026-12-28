@@ -25,7 +25,7 @@ Two conventions worth knowing:
 
 Newest first. Each entry links [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) for the steps and the GitHub release page for the full notes.
 
-### 0.99.3 (2026-12-27)
+### 0.99.3 (2026-12-28)
 
 A small release with ready-made HTML pages, a language switch and an admin that is easier to read. Nothing in your code changes, and there is no migration. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0993) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.99.3)
 
