@@ -290,6 +290,9 @@ The resolution precedence, verified end-to-end:
 //   (no headers)                                        → "en ltr"
 ```
 
+To let the visitor choose, mount [`set_language_router`](i18n.md#a-language-switcher):
+it writes this cookie.
+
 For URL-prefix locales (`/en/about`, `/fr/about`) instead of header
 negotiation, mount a sub-router per locale with `Router::nest("/fr", …)` and
 inject the locale there.

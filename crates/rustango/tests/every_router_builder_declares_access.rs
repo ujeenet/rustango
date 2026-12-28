@@ -22,6 +22,12 @@ const DECIDED: &[&str] = &["require_decided(", "access::decided("];
 /// `(file under src/, impl type or "", fn, why it needs no decision)`.
 const EXEMPT: &[(&str, &str, &str, &str)] = &[
     (
+        "i18n/set_language.rs",
+        "",
+        "set_language_router",
+        "open to every visitor by design: it writes only their own language cookie",
+    ),
+    (
         "__dynmodels/web.rs",
         "",
         "mount",

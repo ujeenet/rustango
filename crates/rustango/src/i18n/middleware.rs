@@ -157,6 +157,12 @@ impl LocaleMiddleware {
         self
     }
 
+    /// The cookie this middleware reads, if any.
+    #[cfg(any(feature = "admin", feature = "template_views"))]
+    pub(crate) fn cookie(&self) -> Option<&str> {
+        self.config.cookie_name.as_deref()
+    }
+
     /// Run the pick algorithm against a request. Pure — exposed for
     /// unit tests + direct use from custom middleware compositions.
     pub fn pick(&self, req: &Request<Body>) -> String {
@@ -220,6 +226,8 @@ where
     fn call(&mut self, mut req: Request<Body>) -> Self::Future {
         let picked = self.middleware.pick(&req);
         req.extensions_mut().insert(ActiveLocale(picked));
+        // `set_language_router` asks it for the cookie name.
+        req.extensions_mut().insert(self.middleware.clone());
         let by_cookie = self.middleware.config.cookie_name.is_some();
         let fut = self.inner.call(req);
         // The locale came from these headers, so a shared cache must key on them.

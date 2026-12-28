@@ -359,7 +359,7 @@ pub fn secure_cookies() -> bool {
 /// The `Set-Cookie` header of a console cookie: `HttpOnly`, `SameSite=Lax`, no
 /// `Domain`, and `Secure` as [`secure_cookies`] says. A `max_age` of zero or
 /// less (seconds) deletes the cookie, with the same attributes it was set with.
-#[cfg(feature = "tenancy")]
+#[cfg(any(feature = "admin", feature = "template_views", feature = "tenancy"))]
 pub(crate) fn console_cookie(
     name: &str,
     value: &str,

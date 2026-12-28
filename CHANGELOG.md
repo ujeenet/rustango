@@ -7,6 +7,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Added
 
 - Templates: `adapt_filter_safe` and `adapt_function_safe` register a helper whose text is printed as HTML.
+- `i18n::set_language_router`: a route that remembers the visitor's language.
+- Templates: `available_languages()` lists the languages for a switcher; `register_languages` sets the list.
 
 ### Changed
 

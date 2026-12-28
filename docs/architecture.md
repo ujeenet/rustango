@@ -255,6 +255,7 @@ If your code panics (Rust's word for "crashes") in the middle, only this request
 | I want to... | Put it in | Read |
 |---|---|---|
 | Store a new kind of thing | `models.rs`, then `cargo run -- dbmigrate make` | [Models](models.md), [Migrations](migrations-v2.md) |
+| Let visitors switch the language | `i18n::set_language_router` | [A language switcher](i18n.md#a-language-switcher) |
 | Give a JSON API to a model | A ViewSet: `cargo run -- make:viewset` | [ViewSets](viewsets.md) |
 | Show a model as web pages | HTML views and `templates/` | [HTML views](html-views.md) |
 | Edit rows by hand, for the team | Nothing to write: the admin does it | [Admin](admin.md) |

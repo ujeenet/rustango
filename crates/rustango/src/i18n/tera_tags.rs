@@ -60,9 +60,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::Value;
-use tera::Tera;
+use tera::{Kwargs, State, Tera};
 
-use super::Translator;
+use super::{Locale, Translator};
 
 /// Register the i18n filter + function on `tera`. Both forms share
 /// the same translator instance; clone it cheaply on each call via
@@ -119,6 +119,7 @@ pub fn register_with(
     //
     // A missing plural entry falls back to the scalar source string (with
     // `{count}` interpolated), so English / untranslated keys still render.
+    let t_languages = Arc::clone(&resolve);
     let t_plural = resolve;
     tera.register_function(
         "translate_plural",
@@ -147,6 +148,11 @@ pub fn register_with(
             },
         ),
     );
+
+    // The switcher's list: every locale with a catalog, plus the default.
+    tera.register_function("available_languages", move |_: Kwargs, _: &State| {
+        languages_value(&t_languages().offered())
+    });
 
     // RTL layout support — two ways to ask for the locale's direction:
     //
@@ -208,6 +214,42 @@ pub fn register_with(
     );
 }
 
+/// Make `available_languages()` list exactly `languages`, in this order. Call
+/// it after [`register`], which lists the locales of its translator.
+///
+/// Each entry has `code`, `native_name` and `direction` (`ltr` or `rtl`):
+///
+/// ```jinja
+/// {% for l in available_languages() %}
+///   <button name="lang" value="{{ l.code }}" dir="{{ l.direction }}">{{ l.native_name }}</button>
+/// {% endfor %}
+/// ```
+pub fn register_languages(tera: &mut Tera, languages: &[&str]) {
+    let languages: Vec<String> = languages
+        .iter()
+        .map(|l| Locale::new(*l).as_str().to_owned())
+        .collect();
+    tera.register_function("available_languages", move |_: Kwargs, _: &State| {
+        languages_value(&languages)
+    });
+}
+
+/// One switcher entry per code; a language without a known name shows its code.
+fn languages_value(codes: &[String]) -> tera::Value {
+    let list: Vec<Value> = codes
+        .iter()
+        .map(|code| {
+            let info = super::locale_info(code);
+            serde_json::json!({
+                "code": code,
+                "native_name": if info.known { info.native_name } else { code },
+                "direction": info.direction,
+            })
+        })
+        .collect();
+    tera::Value::from_serializable(&list)
+}
+
 /// Shared body for the function + filter shapes — extract the locale
 /// arg, collect every other string arg as an interpolation pair, and
 /// dispatch to [`Translator::translate`]. Non-string args are
@@ -245,7 +287,6 @@ fn collect_interp<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::i18n::Locale;
     use tera::Context;
 
     fn make_translator() -> Arc<Translator> {
