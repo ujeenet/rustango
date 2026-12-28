@@ -203,7 +203,15 @@ pub(crate) async fn enter(
     let mut resp = Redirect::to(&s.landing).into_response();
     resp.headers_mut().append(
         header::SET_COOKIE,
-        session_cookie(s.secret, s.tenant, uid, s.cookie_path, &user, s.ttl_secs),
+        session_cookie(
+            s.secret,
+            s.tenant,
+            uid,
+            s.cookie_path,
+            &user,
+            s.ttl_secs,
+            s.routes.idle_limit(),
+        ),
     );
     crate::orm::signals::auth::send_user_logged_in(
         crate::orm::signals::auth::UserLoggedInContext {
@@ -227,6 +235,7 @@ pub(crate) fn session_cookie(
     cookie_path: &str,
     user: &User,
     ttl_secs: i64,
+    idle: Option<crate::auth::signed_cookie::IdleLimit>,
 ) -> HeaderValue {
     let mut payload = TenantSessionPayload::new(
         crate::core::UserId::new(uid),
@@ -235,6 +244,7 @@ pub(crate) fn session_cookie(
         super::session::PasswordFingerprint::of(secret, &user.password_hash),
     );
     payload.iat = crate::auth::signed_cookie::issued_at(user.sessions_revoked_at);
+    payload.seen = crate::auth::signed_cookie::IdleLimit::stamp(idle);
     let cookie_value = tenant_console::encode(secret, &payload);
     crate::auth::signed_cookie::console_cookie(
         tenant_console::COOKIE_NAME,

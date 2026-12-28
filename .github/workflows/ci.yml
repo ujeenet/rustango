@@ -1605,6 +1605,7 @@ jobs:
           binary(=two_tenants_tri) |
           binary(=admin_change_password_ui_tri) |
           binary(=tenant_admin_tri) |
+          binary(=admin_signed_in_tri) |
           binary(=tenant_conn_orm_tri) |
           binary(=auth_flow_links_tenant_bound) |
           binary(=tenant_login_field_tri) |

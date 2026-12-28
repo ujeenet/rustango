@@ -140,7 +140,7 @@ impl RuntimeTables {
         }
     }
 
-    #[cfg(feature = "admin-staff")]
+    #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
     pub(crate) fn codenames(
         &self,
         serves: impl Fn(&str) -> bool,

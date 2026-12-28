@@ -43,7 +43,7 @@ pub mod access;
 mod account_guard;
 mod action;
 mod app_heading;
-mod audit;
+pub(crate) mod audit;
 mod auth;
 pub mod computed_fields;
 pub(crate) mod csrf_context;

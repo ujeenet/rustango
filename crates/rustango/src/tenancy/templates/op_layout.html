@@ -94,6 +94,8 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
         {% if nav_db_servers %}<a class="nav-item{% if section == 'db_servers' %} active{% endif %}" href="{{ console_prefix | default(value='') }}/db-servers"{% if section == 'db_servers' %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-database"/></svg>Database servers</a>{% endif %}
         {% if sso_console %}<a class="nav-item{% if section == 'sso' %} active{% endif %}" href="{{ console_prefix | default(value='') }}/sso-shared"{% if section == 'sso' %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>Shared SSO</a>{% endif %}
         <a class="nav-item{% if section == 'audit' %} active{% endif %}" href="{{ console_prefix | default(value='') }}/audit"{% if section == 'audit' %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg>Audit log</a>
+        {%- if docs_url %}
+        <a class="nav-item" href="{{ docs_url }}" target="_blank" rel="noopener"><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg>Docs<span class="sr-only"> (opens in a new tab)</span></a>{% endif %}
       </nav>
       <div class="sidebar-foot">
         <div class="account">

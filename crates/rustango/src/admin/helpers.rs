@@ -195,6 +195,8 @@ pub(crate) fn chrome_context_with_session(
             state.config.session_secret.as_ref()
                 .map(|_| format!("{}/account/password", state.config.admin_prefix))
         }),
+        // Signed in only: its URL names the version.
+        "docs_url": session.and_then(|_| state.config.docs_link.url()),
         // Set only for a user who may decide sign-ups.
         "pending_signups_url": state.config.pending_signups_url.as_deref(),
         // Sidebar Logout POST target. Defaults to `{admin_prefix}/logout`
@@ -963,13 +965,10 @@ pub(crate) fn render_form_with_inlines_and_picker(
             .collect()
     };
 
-    // A staff grant names a codename from a list, never free text.
-    #[cfg(feature = "admin-staff")]
-    let codename_picker = (crate::auth::grants::is_grant_table(model.table)
-        == Some(crate::auth::grants::HolderKind::AdminUser))
-    .then(|| state.codename_catalog());
-    #[cfg(not(feature = "admin-staff"))]
-    let codename_picker: Option<std::collections::BTreeSet<String>> = None;
+    #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+    let codename_input = state.codename_input(model.table);
+    #[cfg(not(any(feature = "tenancy", feature = "admin-staff")))]
+    let codename_input: Option<render::CodenameInput> = None;
 
     let row_for_field = |f: &'static FieldSchema| -> serde_json::Value {
         let is_secret = is_secret_field(&admin_cfg, f);
@@ -1038,8 +1037,8 @@ pub(crate) fn render_form_with_inlines_and_picker(
         } else if is_secret {
             // Required only on create: an empty edit keeps the stored value.
             render::render_secret_input(&shown, lock_input, !pk_locked)
-        } else if let Some(known) = codename_picker.as_ref().filter(|_| f.column == "codename") {
-            render::render_codename_picker(&shown, value, lock_input, known)
+        } else if let Some(input) = codename_input.as_ref().filter(|_| f.column == "codename") {
+            render::render_codename_picker(&shown, value, lock_input, input)
         } else {
             let fk = (!lock_input)
                 .then(|| fk_choices.widget(admin_prefix, model, f, 1))

@@ -140,7 +140,7 @@
                             {% endif %}
                             by <strong>{{ e.source }}</strong>
                             <small>at {{ e.occurred_at }}</small>
-                            <pre class="audit-changes">{{ e.changes }}</pre>
+                            {% include "_audit_changes.html" %}
                         </li>
                     {% endfor %}
                 </ol>

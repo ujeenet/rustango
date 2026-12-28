@@ -2583,21 +2583,7 @@ pub(crate) async fn detail_view(
         None => Ok(Vec::new()),
     };
     let audit_entries_ctx: Vec<serde_json::Value> = match audit_entries {
-        Ok(entries) => entries
-            .into_iter()
-            .map(|e| {
-                let (action_name, cleaned) = super::audit::split_action_marker(&e.changes);
-                serde_json::json!({
-                    "id": e.id,
-                    "operation": e.operation,
-                    "action_name": action_name,
-                    "source": e.source,
-                    "occurred_at": e.occurred_at.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
-                    "changes": serde_json::to_string_pretty(&cleaned)
-                        .unwrap_or_default(),
-                })
-            })
-            .collect(),
+        Ok(entries) => entries.iter().map(super::audit::entry_ctx).collect(),
         Err(_) => Vec::new(),
     };
 

@@ -270,21 +270,58 @@ pub(crate) fn render_select<'o>(
     out
 }
 
-/// The codename picker of a staff grant row: every codename this admin knows.
+/// How a grant form takes its codename.
+pub(crate) enum CodenameInput {
+    /// Staff grants: one of these.
+    #[cfg(feature = "admin-staff")]
+    OneOf(std::collections::BTreeSet<String>),
+    /// Tenant users' grants: any text, as an app may check codenames of its
+    /// own; these are suggested.
+    #[cfg(feature = "tenancy")]
+    Suggest(std::collections::BTreeSet<String>),
+}
+
+/// The codename picker of a grant row.
+#[cfg_attr(
+    not(any(feature = "tenancy", feature = "admin-staff")),
+    allow(unused_variables)
+)]
 pub(crate) fn render_codename_picker(
     field: &FieldSchema,
     value: &str,
     locked: bool,
-    known: &std::collections::BTreeSet<String>,
+    input: &CodenameInput,
 ) -> String {
-    let required = if locked { "" } else { " required" };
-    render_select(
-        field,
-        value,
-        locked,
-        required,
-        known.iter().map(|c| (c.as_str(), c.as_str())),
-    )
+    match *input {
+        #[cfg(feature = "admin-staff")]
+        CodenameInput::OneOf(ref known) => {
+            let required = if locked { "" } else { " required" };
+            let options = known.iter().map(|c| (c.as_str(), c.as_str()));
+            render_select(field, value, locked, required, options)
+        }
+        #[cfg(feature = "tenancy")]
+        CodenameInput::Suggest(ref known) => {
+            let input = render_input(field, value, locked);
+            if locked {
+                return input;
+            }
+            let mut options = String::new();
+            for c in known {
+                let _ = write!(options, r#"<option value="{}"></option>"#, escape(c));
+            }
+            with_datalist(&input, field, field.name, "", &options)
+        }
+    }
+}
+
+/// `input` with a `<datalist>` of suggestions: `options` is its HTML and
+/// `attrs` more attributes for the input. The page posts it as `id`.
+fn with_datalist(input: &str, field: &FieldSchema, id: &str, attrs: &str, options: &str) -> String {
+    let list = format!("{}_options", escape(id));
+    let own = format!(r#"name="{}""#, escape(field.name));
+    let wired = format!(r#"{own} list="{list}" autocomplete="off"{attrs}"#);
+    let input = input.replacen(&own, &wired, 1);
+    format!(r#"{input} <datalist id="{list}">{options}</datalist>"#)
 }
 
 /// An FK input: the `<select>` or search box `fk` asks for, else the
@@ -327,14 +364,8 @@ pub(crate) fn render_fk_input(
             };
             let widget = widget.filter(|w| *w == "hidden").unwrap_or("text");
             let input = render_input_with_widget(&typed, value, locked, Some(widget));
-            let list = format!("{}_options", escape(id));
-            let own = format!(r#"name="{}""#, escape(field.name));
-            let wired = format!(
-                r#"{own} list="{list}" autocomplete="off" data-fk-search="{}""#,
-                escape(&url)
-            );
-            let input = input.replacen(&own, &wired, 1);
-            format!(r#"{input} <datalist id="{list}"></datalist>"#)
+            let attrs = format!(r#" data-fk-search="{}""#, escape(&url));
+            with_datalist(&input, field, id, &attrs, "")
         }
     }
 }

@@ -23,6 +23,7 @@ use super::session::{self, AdminSession, AdminSessionSecret, SESSION_COOKIE};
 use super::templates::render_template;
 use super::urls::AppState;
 use super::user::AdminUser;
+use crate::auth::signed_cookie::{sets_cookie, Idle, IdleLimit};
 use crate::core::{Model, SelectQuery, SqlValue};
 
 /// Unauthenticated routes: `/login` and `/logout`. Merged into the
@@ -89,7 +90,16 @@ async fn login_form(
     let query: std::collections::HashMap<String, String> =
         serde_urlencoded::from_str(uri.query().unwrap_or("")).unwrap_or_default();
     let next = crate::auth::decorators::extract_next(&query);
-    let error = query.get("sso_error").and_then(|c| sso_error_message(c));
+    // A fixed text for a fixed code: a crafted link puts no text here.
+    let idle = state
+        .config
+        .idle
+        .filter(|_| query.get(ENDED_KEY).is_some_and(|v| v == ENDED_IDLE))
+        .map(IdleLimit::ended_message);
+    let error = query
+        .get("sso_error")
+        .and_then(|c| sso_error_message(c))
+        .or(idle.as_deref());
     login_page(
         &state,
         &extensions,
@@ -100,6 +110,10 @@ async fn login_form(
     )
     .await
 }
+
+/// `?ended=idle`: the gate ended an idle session.
+const ENDED_KEY: &str = "ended";
+const ENDED_IDLE: &str = "idle";
 
 /// What the login page says for an SSO redirect's `?sso_error=` code.
 fn sso_error_message(code: &str) -> Option<&'static str> {
@@ -560,16 +574,7 @@ async fn login_submit(
         session::CookieUser::new(id, form.username.clone(), is_superuser),
         &auth_hash,
         sessions_revoked_at(&row).unwrap_or_default(),
-    );
-    let cookie = format!(
-        "{name}={val}; Path=/; HttpOnly; SameSite=Lax{secure}",
-        name = SESSION_COOKIE,
-        val = cookie_value,
-        secure = if state.config.secure_cookies() {
-            "; Secure"
-        } else {
-            ""
-        },
+        state.config.idle,
     );
     // An explicit `next` wins; then the landing rules (`any` only here).
     let next = admin_next(&state, form.next.as_deref());
@@ -580,7 +585,7 @@ async fn login_submit(
     };
     let redirect_to = admin_landing(&state, next.as_deref());
     let mut resp = Redirect::to(&redirect_to).into_response();
-    if let Ok(v) = HeaderValue::from_str(&cookie) {
+    if let Some(v) = session::set_cookie(&cookie_value, state.config.secure_cookies()) {
         resp.headers_mut().insert(header::SET_COOKIE, v);
     }
     send_user_logged_in(UserLoggedInContext {
@@ -762,18 +767,9 @@ async fn change_password_submit(
             &auth_hash,
             sessions_revoked_at(&row).unwrap_or_default(),
             exp,
+            state.config.idle,
         );
-        let cookie = format!(
-            "{name}={val}; Path=/; HttpOnly; SameSite=Lax{secure}",
-            name = SESSION_COOKIE,
-            val = cookie_value,
-            secure = if state.config.secure_cookies() {
-                "; Secure"
-            } else {
-                ""
-            },
-        );
-        if let Ok(v) = HeaderValue::from_str(&cookie) {
+        if let Some(v) = session::set_cookie(&cookie_value, state.config.secure_cookies()) {
             resp.headers_mut().insert(header::SET_COOKIE, v);
         }
     }
@@ -1195,17 +1191,8 @@ async fn logout_submit(
         }
     }
 
-    let cookie = format!(
-        "{name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}",
-        name = SESSION_COOKIE,
-        secure = if state.config.secure_cookies() {
-            "; Secure"
-        } else {
-            ""
-        },
-    );
     let mut resp = Redirect::to(&format!("{}/login", state.config.admin_prefix)).into_response();
-    if let Ok(v) = HeaderValue::from_str(&cookie) {
+    if let Some(v) = session::set_cookie("", state.config.secure_cookies()) {
         resp.headers_mut().insert(header::SET_COOKIE, v);
     }
     send_user_logged_out(UserLoggedOutContext {
@@ -1234,6 +1221,10 @@ pub(crate) struct SessionGate {
     pub(crate) static_url: String,
     /// Who may enter; the bare admin admits superusers only.
     pub(crate) access: super::access::ConsoleAccess,
+    /// How long a session may go without a request; `None` is no limit.
+    pub(crate) idle: Option<IdleLimit>,
+    /// The app's own choice of `Secure`; `None` follows the process policy.
+    pub(crate) secure_cookies: Option<bool>,
     /// Pool for the per-request password-fingerprint check that rejects
     /// cookies minted before a password change.
     pub(crate) pool: crate::sql::Pool,
@@ -1255,11 +1246,15 @@ pub(crate) async fn require_session(
         return next.run(request).await;
     }
 
-    let session = match live_session(&gate, read_session_cookie(&request, &gate.secret)).await {
-        Ok(Some(session)) => session,
+    let (session, renewal) = match live_session(&gate, cookie_value(&request)).await {
+        Ok(Visitor::SignedIn(session, renewal)) => (session, renewal),
         // No valid session: bounce to the login form with a 303 See Other,
         // so the browser follows with a GET.
-        Ok(None) => return gate.login_redirect(&request),
+        Ok(Visitor::SignedOut(why)) => {
+            let prefix = gate.login_path.strip_suffix("/login").unwrap_or_default();
+            let wanted = nested_target(prefix, request.uri());
+            return gate.login_redirect(&request, &wanted, why);
+        }
         Err(outage) => return outage,
     };
     let grant = admin_access(
@@ -1281,21 +1276,38 @@ pub(crate) async fn require_session(
         }
     };
     request.extensions_mut().insert(grant);
-    run_as(session, request, next).await
+    run_as(&gate, session, renewal, request, next).await
 }
 
-/// The signed-in admin user behind a request's cookie, with the live
-/// `is_superuser`; `None` sends the visitor to the login page.
+/// Who a request's session cookie stands for.
+enum Visitor {
+    /// The user, with the live `is_superuser`.
+    SignedIn(AdminSession, Option<Renewal>),
+    /// To the login page, which gives the reason if there is one.
+    SignedOut(Option<Ended>),
+}
+
+/// Why a session that was valid is over.
+#[derive(Clone, Copy)]
+enum Ended {
+    Idle,
+}
+
+/// The session cookie to stamp again once the answer is ready.
+struct Renewal {
+    limit: IdleLimit,
+    cookie: String,
+}
+
+/// Check the session cookie `cookie` against the user's row and the idle limit.
 ///
 /// # Errors
 /// The response when the database cannot say: fail closed, but keep the
 /// cookie for a retry.
-async fn live_session(
-    gate: &SessionGate,
-    cookie: Option<(AdminSession, session::CookieAuth)>,
-) -> Result<Option<AdminSession>, Response> {
-    let Some((mut session, cookie_auth)) = cookie else {
-        return Ok(None);
+async fn live_session(gate: &SessionGate, cookie: Option<&str>) -> Result<Visitor, Response> {
+    let opened = cookie.and_then(|c| Some((c, session::decode_full(&gate.secret, c)?)));
+    let Some((cookie, (mut session, cookie_auth))) = opened else {
+        return Ok(Visitor::SignedOut(None));
     };
     // One lookup per request re-reads the user's live state. It
     // rejects cookies minted before a password change, and re-reads
@@ -1304,20 +1316,38 @@ async fn live_session(
     // access at once, not at cookie expiry.
     match live_check(&gate.pool, &gate.secret, cookie_auth.user_id, &cookie_auth).await {
         // Password changed / logged out / user deleted / deactivated → force re-login.
-        GateCheck::Reject => Ok(None),
+        GateCheck::Reject => return Ok(Visitor::SignedOut(None)),
         // Row found + fingerprint matches: trust the LIVE flag.
-        GateCheck::Live { is_superuser, .. } => {
-            session.is_superuser = is_superuser;
-            Ok(Some(session))
+        GateCheck::Live { is_superuser, .. } => session.is_superuser = is_superuser,
+        GateCheck::DbError(e) => {
+            return Err(crate::http::error_pages::with_page_words(
+                crate::http::api_errors::ApiError::outage("admin session check", e).into_response(),
+            ))
         }
-        GateCheck::DbError(e) => Err(crate::http::error_pages::with_page_words(
-            crate::http::api_errors::ApiError::outage("admin session check", e).into_response(),
-        )),
     }
+    let Some(limit) = gate.idle else {
+        return Ok(Visitor::SignedIn(session, None));
+    };
+    Ok(
+        match limit.check(cookie_auth.seen, chrono::Utc::now().timestamp()) {
+            Idle::Ended => Visitor::SignedOut(Some(Ended::Idle)),
+            Idle::Fresh => Visitor::SignedIn(session, None),
+            Idle::Stale => {
+                let cookie = cookie.to_owned();
+                Visitor::SignedIn(session, Some(Renewal { limit, cookie }))
+            }
+        },
+    )
 }
 
-/// Run the handler as `session`'s user.
-async fn run_as(session: AdminSession, mut request: Request<Body>, next: Next) -> Response {
+/// Run the handler as `session`'s user, then renew the cookie when due.
+async fn run_as(
+    gate: &SessionGate,
+    session: AdminSession,
+    renewal: Option<Renewal>,
+    mut request: Request<Body>,
+    next: Next,
+) -> Response {
     request.extensions_mut().insert(session.clone());
     // Audited writes record the signed-in user, not `system`.
     let source = session.actor();
@@ -1325,7 +1355,11 @@ async fn run_as(session: AdminSession, mut request: Request<Body>, next: Next) -
     // stack, can read the session without every handler passing it
     // down as an argument.
     let run = super::session::CURRENT_SESSION.scope(session, next.run(request));
-    crate::orm::audit::with_source(source, run).await
+    let mut resp = crate::orm::audit::with_source(source, run).await;
+    if let Some(renewal) = renewal {
+        gate.renew(&mut resp, &renewal);
+    }
+    resp
 }
 
 /// The gate of [`Builder::protect`](crate::admin::Builder::protect): the app's
@@ -1336,15 +1370,17 @@ pub(crate) async fn require_superuser(
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    match live_session(&gate, read_session_cookie(&request, &gate.secret)).await {
-        Ok(Some(session)) if session.is_superuser => run_as(session, request, next).await,
-        Ok(Some(_)) => crate::http::error_pages::with_page_words(
+    match live_session(&gate, cookie_value(&request)).await {
+        Ok(Visitor::SignedIn(session, renewal)) if session.is_superuser => {
+            run_as(&gate, session, renewal, request, next).await
+        }
+        Ok(Visitor::SignedIn(..)) => crate::http::error_pages::with_page_words(
             crate::http::api_errors::ApiError::forbidden("permission denied").into_response(),
         ),
-        Ok(None) => {
+        Ok(Visitor::SignedOut(why)) => {
             let uri = crate::http::urls::original_uri(request.uri(), request.extensions());
             let wanted = uri.path_and_query().map_or("/", |p| p.as_str());
-            gate.login_redirect_to(request.method(), wanted.to_owned())
+            gate.login_redirect(&request, wanted, why)
         }
         Err(outage) => outage,
     }
@@ -1440,32 +1476,61 @@ fn nested_target(prefix: &str, uri: &axum::http::Uri) -> String {
 }
 
 impl SessionGate {
-    /// The login page, with the requested GET as `?next` when a sign-in may land there.
-    fn login_redirect(&self, request: &Request<Body>) -> Response {
-        let prefix = self.login_path.strip_suffix("/login").unwrap_or_default();
-        self.login_redirect_to(request.method(), nested_target(prefix, request.uri()))
+    /// Whether the cookies carry `Secure`, asked per request like
+    /// `Config::secure_cookies`.
+    fn secure_cookies(&self) -> bool {
+        self.secure_cookies
+            .unwrap_or_else(crate::auth::signed_cookie::secure_cookies)
     }
 
-    /// [`Self::login_redirect`] for a request to `wanted`, as the browser sees it.
-    fn login_redirect_to(&self, method: &axum::http::Method, wanted: String) -> Response {
-        let next = (method == axum::http::Method::GET)
+    /// The login page. A GET of `wanted`, the path as the browser sees it, goes
+    /// along as `?next` when a sign-in may land there; `why` is told to the user.
+    /// A script's request keeps the dead cookie, so the next page load still
+    /// learns the reason.
+    fn login_redirect(
+        &self,
+        request: &Request<Body>,
+        wanted: &str,
+        why: Option<Ended>,
+    ) -> Response {
+        let next = (request.method() == axum::http::Method::GET)
             .then(|| {
                 crate::auth::decorators::login_next(
-                    Some(&wanted),
+                    Some(wanted),
                     &self.login_path,
                     &self.logout_path,
                 )
             })
             .flatten();
-        match next {
-            Some(n) => Redirect::to(&format!(
-                "{}?next={}",
-                self.login_path,
-                crate::http::url_codec::url_encode(&n)
-            )),
-            None => Redirect::to(&self.login_path),
+        let query: Vec<String> = next
+            .iter()
+            .map(|n| format!("next={}", crate::http::url_codec::url_encode(n)))
+            .chain(why.map(|Ended::Idle| format!("{ENDED_KEY}={ENDED_IDLE}")))
+            .collect();
+        let to = if query.is_empty() {
+            self.login_path.clone()
+        } else {
+            format!("{}?{}", self.login_path, query.join("&"))
+        };
+        let mut resp = Redirect::to(&to).into_response();
+        if why.is_some() && crate::http::error_pages::is_page_load(request.headers()) {
+            if let Some(gone) = session::set_cookie("", self.secure_cookies()) {
+                resp.headers_mut().append(header::SET_COOKIE, gone);
+            }
         }
-        .into_response()
+        resp
+    }
+
+    /// Stamp activity now on the session cookie, unless the handler set its own.
+    fn renew(&self, resp: &mut Response, renewal: &Renewal) {
+        if sets_cookie(resp.headers(), SESSION_COOKIE) {
+            return;
+        }
+        let renewed = session::touched(&self.secret, &renewal.cookie, renewal.limit)
+            .and_then(|v| session::set_cookie(&v, self.secure_cookies()));
+        if let Some(cookie) = renewed {
+            resp.headers_mut().append(header::SET_COOKIE, cookie);
+        }
     }
 }
 
@@ -1495,12 +1560,8 @@ fn forbidden_page(
         .into_response()
 }
 
-fn read_session_cookie(
-    req: &Request<Body>,
-    secret: &AdminSessionSecret,
-) -> Option<(AdminSession, session::CookieAuth)> {
-    let val = crate::http::cookies::cookie_from_headers(req.headers(), SESSION_COOKIE)?;
-    session::decode_full(secret, val)
+fn cookie_value(req: &Request<Body>) -> Option<&str> {
+    crate::http::cookies::cookie_from_headers(req.headers(), SESSION_COOKIE)
 }
 
 /// Outcome of the gate's per-request liveness lookup.

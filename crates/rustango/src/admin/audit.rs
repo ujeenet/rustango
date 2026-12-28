@@ -410,21 +410,12 @@ pub(crate) async fn audit_log_view(
     let entries_ctx: Vec<Value> = entries
         .iter()
         .map(|e| {
-            let (action_name, cleaned) = split_action_marker(&e.changes);
             // Use the configured prefix, not a hardcoded `/__admin`,
             // so "view this record" links work on any prefix.
             let admin_prefix = state.config.admin_prefix.as_str();
-            serde_json::json!({
-                "id": e.id,
-                "entity_table": e.entity_table,
-                "entity_pk": e.entity_pk,
-                "detail_url": detail_url(admin_prefix, &e.entity_table, &e.entity_pk),
-                "operation": e.operation,
-                "action_name": action_name,
-                "source": e.source,
-                "changes": serde_json::to_string_pretty(&cleaned).unwrap_or_default(),
-                "occurred_at": e.occurred_at.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
-            })
+            let mut ctx = entry_ctx(e);
+            ctx["detail_url"] = detail_url(admin_prefix, &e.entity_table, &e.entity_pk).into();
+            ctx
         })
         .collect();
 
@@ -486,7 +477,7 @@ pub(crate) async fn audit_cleanup_submit(
             (
                 removed,
                 serde_json::json!({
-                    "__action": "audit_cleanup",
+                    ACTION_KEY: "audit_cleanup",
                     "mode": "keep_last",
                     "keep": keep,
                     "removed": removed,
@@ -509,7 +500,7 @@ pub(crate) async fn audit_cleanup_submit(
             (
                 removed,
                 serde_json::json!({
-                    "__action": "audit_cleanup",
+                    ACTION_KEY: "audit_cleanup",
                     "mode": "older_than",
                     "cutoff_days": days,
                     "removed": removed,
@@ -725,7 +716,7 @@ pub(crate) fn admin_row_snapshot_entry(
         .map(|f| (f.name, render::read_value_as_json_from_json(&row, f)))
         .collect();
     if let Some(name) = action {
-        pairs.push(("__action", Value::String(name.to_owned())));
+        pairs.push((ACTION_KEY, Value::String(name.to_owned())));
     }
     crate::orm::audit::PendingEntry::new(
         model.table,
@@ -749,21 +740,138 @@ fn detail_url(admin_prefix: &str, table: &str, pk: &str) -> String {
     )
 }
 
-/// Split the `__action` marker out of a `changes` object. Returns
-/// `(action_name, cleaned_changes)`, so the panel can show the action
-/// as a badge instead of as a changed field.
-///
-/// Bulk-action rows and the self-audit row from `/__audit/cleanup` both
-/// carry this marker.
-pub(crate) fn split_action_marker(changes: &Value) -> (Option<String>, Value) {
-    if let Value::Object(map) = changes {
-        if let Some(Value::String(name)) = map.get("__action") {
-            let mut cleaned = map.clone();
-            cleaned.remove("__action");
-            return (Some(name.clone()), Value::Object(cleaned));
+/// The key that names a custom action. The page shows it as a badge, not
+/// as a changed field.
+const ACTION_KEY: &str = "__action";
+
+/// Most fields an entry lists; the full JSON has the rest.
+const MAX_LINES: usize = 20;
+
+/// Most characters of one value on a line.
+const VALUE_SHOWN: usize = 80;
+
+/// One audit entry for a template; `_audit_changes.html` draws `lines`,
+/// `more_lines` and `changes`, the whole JSON.
+pub(crate) fn entry_ctx(e: &crate::orm::audit::AuditEntry) -> Value {
+    let action = e.changes.get(ACTION_KEY).and_then(Value::as_str);
+    let (lines, more_lines) = change_lines(&e.changes);
+    serde_json::json!({
+        "id": e.id,
+        "entity_table": e.entity_table,
+        "entity_pk": e.entity_pk,
+        "operation": e.operation,
+        "action_name": action,
+        "source": e.source,
+        "occurred_at": e.occurred_at.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+        "changes": serde_json::to_string_pretty(&e.changes).unwrap_or_default(),
+        "lines": lines,
+        "more_lines": more_lines,
+    })
+}
+
+/// One field of an entry: `before` only when the log holds the old value.
+#[derive(Debug, PartialEq, serde::Serialize)]
+struct ChangeLine {
+    /// Empty when `changes` is no object, so nothing names the value.
+    field: String,
+    before: Option<ShownValue>,
+    after: ShownValue,
+}
+
+/// A value as one short line of text.
+#[derive(Debug, PartialEq, serde::Serialize)]
+struct ShownValue {
+    text: String,
+    /// `text` describes a null or an empty string; it is not the value.
+    note: bool,
+}
+
+/// An entry's fields, one line each, and how many past [`MAX_LINES`].
+/// Any JSON gives lines: an app may log its own shapes.
+fn change_lines(changes: &Value) -> (Vec<ChangeLine>, usize) {
+    let Value::Object(fields) = changes else {
+        let line = (!changes.is_null()).then(|| change_line("", changes));
+        return (line.into_iter().collect(), 0);
+    };
+    let fields: Vec<_> = fields
+        .iter()
+        .filter(|(name, value)| !(*name == ACTION_KEY && value.is_string()))
+        .collect();
+    let lines = fields.iter().take(MAX_LINES);
+    (
+        lines
+            .map(|(name, value)| change_line(name, value))
+            .collect(),
+        fields.len().saturating_sub(MAX_LINES),
+    )
+}
+
+fn change_line(field: &str, value: &Value) -> ChangeLine {
+    let (before, after) = match crate::orm::audit::before_after(value) {
+        Some((old, new)) => {
+            let (old, new) = shown_pair(old, new);
+            (Some(old), new)
         }
+        None => (None, cut(shown(value), 0)),
+    };
+    ChangeLine {
+        field: cut_text(field, 0),
+        before,
+        after,
     }
-    (None, changes.clone())
+}
+
+/// `value` as text: a string without quotes, a null or empty one in words.
+fn shown(value: &Value) -> ShownValue {
+    let (text, note) = match value {
+        Value::Null => ("none".to_owned(), true),
+        Value::String(s) if s.is_empty() => ("empty".to_owned(), true),
+        Value::String(s) if !s.trim().is_empty() => (s.replace(char::is_control, " "), false),
+        v => (v.to_string(), false),
+    };
+    ShownValue { text, note }
+}
+
+/// Both sides of a change, cut so that the first difference is in view.
+fn shown_pair(old: &Value, new: &Value) -> (ShownValue, ShownValue) {
+    let (mut a, mut b) = (shown(old), shown(new));
+    // Alike as text, such as `1` and `"1"`: only JSON tells them apart.
+    if a.text.trim() == b.text.trim() {
+        let json = |v: &Value| ShownValue {
+            text: v.to_string(),
+            note: false,
+        };
+        (a, b) = (json(old), json(new));
+    }
+    let same = a.text.chars().zip(b.text.chars());
+    let same = same.take_while(|(x, y)| x == y).count();
+    // Past the middle of the line, start a little before the difference.
+    let from = if same > VALUE_SHOWN / 2 { same - 20 } else { 0 };
+    (cut(a, from), cut(b, from))
+}
+
+fn cut(value: ShownValue, from: usize) -> ShownValue {
+    ShownValue {
+        text: cut_text(&value.text, from),
+        ..value
+    }
+}
+
+/// [`VALUE_SHOWN`] characters of `text` from `from`, `…` where some are
+/// left out. A text that fits is whole.
+fn cut_text(text: &str, from: usize) -> String {
+    let total = text.chars().count();
+    if total <= VALUE_SHOWN {
+        return text.to_owned();
+    }
+    let part: String = text.chars().skip(from).take(VALUE_SHOWN).collect();
+    let head = if from > 0 { "…" } else { "" };
+    let tail = if from + VALUE_SHOWN < total {
+        "…"
+    } else {
+        ""
+    };
+    format!("{head}{part}{tail}")
 }
 
 // The canonical encoder under the local name. An earlier local version
@@ -810,5 +918,106 @@ mod tests {
             out.get("password_hash").map(String::as_str),
             Some(crate::orm::audit::SECRET_CHANGED)
         );
+    }
+
+    /// The lines as a reader sees them; a note stands in `<>`.
+    fn read(changes: Value) -> Vec<String> {
+        let say = |v: &ShownValue| match v.note {
+            true => format!("<{}>", v.text),
+            false => v.text.clone(),
+        };
+        let (lines, more) = change_lines(&changes);
+        let more = (more > 0).then(|| format!("and {more} more"));
+        lines
+            .iter()
+            .map(|l| {
+                let old = l.before.as_ref().map(|b| format!("{} → ", say(b)));
+                format!("{}: {}{}", l.field, old.unwrap_or_default(), say(&l.after))
+            })
+            .chain(more)
+            .collect()
+    }
+
+    #[test]
+    fn an_entry_reads_as_one_line_per_field() {
+        use serde_json::json;
+        assert_eq!(
+            read(json!({"price": {"before": 10, "after": 12}})),
+            ["price: 10 → 12"]
+        );
+        // A create or a delete holds one value.
+        assert_eq!(read(json!({"title": "Tea"})), ["title: Tea"]);
+        assert_eq!(
+            read(json!({"note": {"before": null, "after": ""}})),
+            ["note: <none> → <empty>"]
+        );
+        // A mask is printed as stored.
+        assert_eq!(
+            read(json!({"key": {"before": "[set]", "after": "[changed]"}})),
+            ["key: [set] → [changed]"]
+        );
+        // The marker is the badge, not a field.
+        assert_eq!(read(json!({"__action": "ship", "n": 1})), ["n: 1"]);
+    }
+
+    /// An app may log any JSON; none of it fails or fills the page.
+    #[test]
+    fn odd_shapes_still_read() {
+        use serde_json::json;
+        for empty in [json!(null), json!({}), json!({"__action": "ship"})] {
+            assert!(read(empty).is_empty());
+        }
+        assert_eq!(read(json!([1, "a"])), [r#": [1,"a"]"#]);
+        assert_eq!(read(json!("text")), [": text"]);
+        assert_eq!(read(json!({"__action": 5})), ["__action: 5"]);
+        assert_eq!(
+            read(json!({"meta": {"a": [null]}})),
+            [r#"meta: {"a":[null]}"#]
+        );
+        // No diff: another key, or half of one.
+        assert_eq!(read(json!({"m": {"after": 1}})), [r#"m: {"after":1}"#]);
+        assert_eq!(read(json!({"t": "a\nb"})), ["t: a b"]);
+        let wide: serde_json::Map<String, Value> =
+            (0..25).map(|i| (format!("f{i:02}"), json!(i))).collect();
+        let lines = read(Value::Object(wide));
+        assert_eq!(lines.len(), MAX_LINES + 1);
+        assert_eq!(lines[MAX_LINES], "and 5 more");
+    }
+
+    /// Two sides never read the same, and a long one shows what differs.
+    #[test]
+    fn a_change_shows_its_difference() {
+        use serde_json::json;
+        let diff = |a: Value, b: Value| read(json!({"f": {"before": a, "after": b}})).remove(0);
+        assert_eq!(diff(json!(1), json!("1")), r#"f: 1 → "1""#);
+        assert_eq!(diff(json!("a"), json!("a ")), r#"f: "a" → "a ""#);
+        assert_eq!(diff(json!(null), json!("none")), r#"f: null → "none""#);
+        let long = "é".repeat(200);
+        assert_eq!(
+            read(json!({"f": long})),
+            [format!("f: {}…", "é".repeat(80))]
+        );
+        let line = diff(json!(format!("{long}old")), json!(format!("{long}new")));
+        let same = "é".repeat(20);
+        assert_eq!(line, format!("f: …{same}old → …{same}new"));
+    }
+
+    /// Names and values are escaped, also in the folded JSON.
+    #[test]
+    fn the_changes_are_escaped() {
+        let x = "<img src=x onerror=a()>";
+        let entry = crate::orm::audit::AuditEntry {
+            id: 1,
+            entity_table: "t".into(),
+            entity_pk: "1".into(),
+            operation: "update".into(),
+            source: "system".into(),
+            changes: serde_json::json!({x: {"before": x, "after": [x]}}),
+            occurred_at: chrono::Utc::now(),
+        };
+        let ctx = serde_json::json!({ "e": entry_ctx(&entry) });
+        let html = crate::admin::templates::render_template("_audit_changes.html", ctx);
+        assert!(!html.contains("<img"), "{html}");
+        assert_eq!(html.matches("&lt;img").count(), 6, "{html}");
     }
 }

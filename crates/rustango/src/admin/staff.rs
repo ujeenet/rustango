@@ -298,25 +298,12 @@ pub async fn role_codenames(
 /// views' codenames, the audit feed's view and `auth.access_admin`.
 #[must_use]
 pub fn admin_codenames(serves: impl Fn(&str) -> bool) -> std::collections::BTreeSet<String> {
-    let mut out = std::collections::BTreeSet::from([
+    let mut out = super::access::table_codenames(serves);
+    out.extend([
         ACCESS_ADMIN_CODENAME.to_owned(),
         // No audit cleanup: that stays superuser-only for staff.
         crate::orm::audit::VIEW_CODENAME.to_owned(),
     ]);
-    for e in crate::core::inventory::iter::<crate::core::ModelEntry> {
-        if serves(e.schema.table) {
-            out.extend(
-                crate::auth::grants::model_codenames(e.schema)
-                    .into_iter()
-                    .map(|(c, _)| c),
-            );
-        }
-    }
-    for v in crate::core::inventory::iter::<super::AdminCustomView> {
-        if serves(v.table) {
-            out.insert(format!("{}.{}", v.table, v.required_perm()));
-        }
-    }
     // The Jobs page, whatever the allow list; no delete or payloads for staff.
     #[cfg(feature = "jobs-postgres")]
     out.extend(

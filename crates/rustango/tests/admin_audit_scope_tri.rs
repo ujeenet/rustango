@@ -104,6 +104,42 @@ async fn feed_shows_only_viewable_tables(pool: &Pool) {
     assert!(!body.contains("mark-audscope_hidden"), "{body}");
 }
 
+/// The feed and the row's own page say what changed, a line per field.
+async fn changes_read_as_lines(pool: &Pool) {
+    let mut row = Audit {
+        id: rustango::sql::Auto::default(),
+    };
+    row.insert(pool).await.expect("row");
+    let pk = row.id.get().expect("pk").to_string();
+    AuditLog::delete_where("entity_table", "audit", pool)
+        .await
+        .expect("clear audit rows");
+    let changes = serde_json::json!({
+        "price": { "before": 10, "after": 12 },
+        "token": { "before": "[set]", "after": "[changed]" },
+    });
+    let entry = PendingEntry::new(
+        "audit",
+        pk.clone(),
+        AuditOp::Update,
+        AuditSource::System,
+        changes,
+    );
+    audit::emit_one(pool, &entry).await.expect("emit");
+    let perms = [audit::VIEW_CODENAME, "audit.view"];
+    for uri in ["/__audit".to_owned(), format!("/audit/{pk}")] {
+        let (status, body) = get(pool, &perms, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        for line in [
+            r#"price:</span> <span class="change-old">10</span> &rarr; <span class="change-new">12<"#,
+            r#"token:</span> <span class="change-old">[set]</span> &rarr; <span class="change-new">[changed]<"#,
+            "<summary>Full JSON</summary>",
+        ] {
+            assert!(body.contains(line), "{uri}: {line}: {body}");
+        }
+    }
+}
+
 /// The home page never tells a user without the right that audit is off.
 async fn home_names_audit_to_readers_only(pool: &Pool) {
     let (_, reader) = get(pool, &[audit::VIEW_CODENAME], "/").await;
@@ -350,6 +386,7 @@ tri_dialect_test! {
         active_facet_value_past_the_cut_is_shown,
         feed_shows_only_viewable_tables,
         feed_hides_hook_scoped_tables,
+        changes_read_as_lines,
         home_names_audit_to_readers_only,
         feed_with_no_viewable_table_is_empty,
         feed_urls_carry_the_admin_prefix,

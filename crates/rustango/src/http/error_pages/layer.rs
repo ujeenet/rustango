@@ -11,7 +11,7 @@ use axum::response::Response;
 use axum::Router;
 use tera::{Context, Tera};
 
-use super::{accept_mentions, accepts_html, error_words, KeepBody, Message, MAX_MESSAGE_BYTES};
+use super::{accepts_html, error_words, is_page_load, KeepBody, Message, MAX_MESSAGE_BYTES};
 
 /// Whose errors the layer dresses.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -204,24 +204,6 @@ impl ErrorPagesLayer {
             Scope::Everyone => Asker::Other,
         }
     }
-}
-
-/// Whether a browser loads this as a page: a link, the address bar, a form
-/// or a frame. Browsers say so in `Sec-Fetch-*`; without them (plain HTTP,
-/// old browsers) `Accept` has to do.
-fn is_page_load(headers: &HeaderMap) -> bool {
-    let is = |name: &str, wanted: &[&str]| {
-        headers.get(name).is_none_or(|v| {
-            v.to_str()
-                .is_ok_and(|v| wanted.iter().any(|w| v.eq_ignore_ascii_case(w)))
-        })
-    };
-    accepts_html(headers)
-        && !accept_mentions(headers, "json")
-        && !headers.contains_key("hx-request")
-        && !headers.contains_key("x-requested-with")
-        && is("sec-fetch-mode", &["navigate"])
-        && is("sec-fetch-dest", &["document", "iframe", "frame"])
 }
 
 /// Adds `.error_pages(layer)` to a router.
