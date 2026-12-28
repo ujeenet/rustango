@@ -153,6 +153,14 @@ untouched.
 
 ---
 
+## 0.99.4
+
+Nothing to change in your code.
+
+- **MySQL with `binlog_format=STATEMENT`:** creating or editing a tenant now
+  fails with error 1665, because it runs at READ COMMITTED. Use `ROW`, the
+  default, or `MIXED`.
+
 ## 0.99.3
 
 Nothing to change in your code. There is no migration.

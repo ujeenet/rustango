@@ -17,6 +17,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Fixed
 
 - Tenants created or edited at the same time on MySQL or MariaDB no longer fail with a deadlock.
+- A connection the database server closed fails one query, not two.
+- MySQL: a ViewSet with write hooks on the tenant tables can no longer give one host to two tenants.
 
 ## [0.99.3] — 2026-12-28
 

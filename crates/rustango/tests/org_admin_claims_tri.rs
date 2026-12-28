@@ -644,6 +644,66 @@ async fn viewset_org_creates_racing_for_a_host_one_wins(pool: &Pool) {
     }
 }
 
+/// A hook that reads in the write's transaction, then lets another tenant
+/// claim the host this write is about to take.
+struct Overtaken {
+    pool: Pool,
+    slug: String,
+    host: String,
+}
+
+impl rustango::api::viewset::WriteHooks for Overtaken {
+    type Model = OrgHost;
+
+    async fn before_save(
+        &self,
+        ctx: &mut rustango::api::viewset::WriteCtx<'_, OrgHost>,
+    ) -> Result<(), rustango::api::viewset::HookError> {
+        use rustango::sql::FetcherTx as _;
+        Org::objects().fetch_tx(ctx.tx()).await?;
+        let patch = OrgPatch::default().with_host_pattern(Some(self.host.clone()));
+        apply(&self.pool, &self.slug, &patch)
+            .await
+            .expect("other claim");
+        Ok(())
+    }
+}
+
+/// A claim committed after a write hook's read is still seen.
+async fn viewset_hooked_host_sees_a_claim_made_meanwhile(pool: &Pool) {
+    use rustango::core::Model as _;
+    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+        return; // One writer: nobody claims inside another's transaction.
+    }
+    let (mine, slug) = (name(pool, "hk-a"), name(pool, "hk-b"));
+    let id = org(pool, &mine).await;
+    org(pool, &slug).await;
+    let host = format!("{slug}.hooked.test");
+    let hooks = Overtaken {
+        pool: pool.clone(),
+        slug,
+        host: host.clone(),
+    };
+    let fields = &["id", "org_id", "hostname", "enabled"];
+    let app = rustango::api::viewset::ViewSet::for_model(OrgHost::SCHEMA, fields)
+        .write_hooks(hooks)
+        .allow_anonymous()
+        .router("/hosts", pool.clone());
+    let body = serde_json::json!({"org_id": id, "hostname": host, "enabled": true});
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/hosts")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    api_refused(status, &String::from_utf8_lossy(&bytes), "hooked host");
+}
+
 /// Turn tenant `id` off, with the run that made it in `state`.
 async fn half_made(pool: &Pool, slug: &str, id: i64, state: &str) {
     use rustango::sql::UpdaterPool as _;
@@ -733,6 +793,7 @@ tri_dialect_test! {
         viewset_host_create_refuses_a_base_host,
         viewset_org_edit_refuses_another_tenants_routing,
         viewset_org_creates_racing_for_a_host_one_wins,
+        viewset_hooked_host_sees_a_claim_made_meanwhile,
         admin_org_creates_racing_for_a_host_one_wins,
         admin_inline_host_refuses_a_base_host,
         admin_inline_host_sees_a_racing_base_claim,

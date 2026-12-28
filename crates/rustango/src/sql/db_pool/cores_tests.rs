@@ -37,6 +37,7 @@ scenarios! {
     load_never_opens_past_the_max => load,
     reaping_never_opens_past_the_max => reaping,
     a_busy_core_gets_the_idle_cores_slots => busy_core,
+    a_core_at_its_share_takes_from_busy_ones => churn,
     a_full_pool_times_out_on_a_core => timeout,
     an_ended_core_leaves_no_dead_connection => ended_core,
     a_small_pool_outlives_the_core_that_opened_it => small_pool,
@@ -235,6 +236,44 @@ where
     drop((held, got));
     all_slots_free(&pool).await;
     assert!(peak.load(Ordering::Acquire) <= 9);
+    pool.close().await;
+}
+
+/// The other slices use every connection all the time, but only briefly: a
+/// core whose own are held still gets one soon.
+async fn churn<DB: Database>(like: &DbPool<DB>)
+where
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+{
+    let (pool, _) = watched(like, options(9));
+    let cores: Vec<_> = (0..2).map(|i| TestCore::start(i, 2)).collect();
+    let held = cores[0].run(hold(pool.clone(), 3)).await;
+    let stop = Arc::new(AtomicBool::new(false));
+    let brief = |pool: DbPool<DB>| {
+        let stop = Arc::clone(&stop);
+        async move {
+            while !stop.load(Ordering::Acquire) {
+                drop(hold(pool.clone(), 3).await);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    let other = cores[1].run(brief(pool.clone()));
+    let main = tokio::spawn(brief(pool.clone()));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut slowest = Duration::ZERO;
+    for _ in 0..3 {
+        let t = Instant::now();
+        let more = cores[0].run(hold(pool.clone(), 1)).await;
+        slowest = slowest.max(t.elapsed());
+        drop(more);
+    }
+    stop.store(true, Ordering::Release);
+    other.await;
+    main.await.unwrap();
+    assert!(slowest < Duration::from_secs(2), "{slowest:?}");
+    drop(held);
+    all_slots_free(&pool).await;
     pool.close().await;
 }
 

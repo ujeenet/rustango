@@ -304,17 +304,7 @@ fn ends_transaction(e: &sqlx::Error) -> bool {
             {
                 return true;
             }
-            #[cfg(feature = "postgres")]
-            if db
-                .try_downcast_ref::<sqlx::postgres::PgDatabaseError>()
-                .is_some_and(|p| {
-                    use sqlx::postgres::PgSeverity;
-                    matches!(p.severity(), PgSeverity::Fatal | PgSeverity::Panic)
-                })
-            {
-                return true;
-            }
-            false
+            crate::sql::db_pool::ends_session(e)
         }
         _ => false,
     }

@@ -257,8 +257,8 @@ pool_max_size >= 2 × (cores + 1)      # 8 cores: at least 18
 
 A smaller pool still works, but all cores share it, and database requests can
 then be **slower** than in `shared` mode. This often happens with many small
-tenant pools. A busy core can borrow connections the others do not use, so no
-connection is wasted.
+tenant pools. A busy core can borrow free connections from the others: at once
+when they were not used lately, after about a tenth of a second otherwise.
 
 **Never block in a handler.** In `shared` mode another thread can pick up the
 waiting requests. In `per-core` mode they wait on that core. Use

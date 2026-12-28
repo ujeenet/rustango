@@ -1014,6 +1014,13 @@ pub(crate) fn routing_written(table: &str) {
 
 inventory::submit! { crate::orm::signals::admin::AdminWriteHook(routing_written) }
 
+/// Whether a write to `table` can claim a host, path prefix or port.
+#[cfg(feature = "admin")]
+pub(crate) fn is_claimed_table(table: &str) -> bool {
+    use crate::core::Model as _;
+    table == crate::core::tenant::Org::SCHEMA.table || table == OrgHost::SCHEMA.table
+}
+
 /// What the generic admin's write of a `rustango_orgs` or
 /// `rustango_org_hosts` row claims, so it cannot take another tenant's
 /// host, path prefix or link port.

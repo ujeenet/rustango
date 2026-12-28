@@ -504,6 +504,25 @@ fn drainable(before: State) -> State {
     }
 }
 
+/// Whether the server closed the connection with this error.
+pub(super) fn ends_session(e: &Error) -> bool {
+    let Error::Database(db) = e else {
+        return false;
+    };
+    #[cfg(feature = "postgres")]
+    if let Some(pg) = db.try_downcast_ref::<sqlx::postgres::PgDatabaseError>() {
+        use sqlx::postgres::PgSeverity;
+        return matches!(pg.severity(), PgSeverity::Fatal | PgSeverity::Panic);
+    }
+    // Shutdown, killed (MariaDB, MySQL), idle for too long.
+    #[cfg(feature = "mysql")]
+    if let Some(my) = db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
+        return matches!(my.number(), 1053 | 1927 | 3169 | 4031);
+    }
+    let _ = db;
+    false
+}
+
 /// What a checked-out connection is known to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
@@ -918,10 +937,11 @@ impl<DB: Database> Shared<DB> {
         let cores = self.cores.get().expect("only a sliced pool waits here");
         let short = || self.against_share(cores, at).is_lt();
         if short() {
-            if let Some(conn) = self.take(cores, at).await {
+            if let Some(conn) = self.take(cores, at, SPARE_AFTER, deadline).await {
                 return Ok(conn);
             }
         }
+        let started = Instant::now();
         let slice = self.slice(at);
         // Kept across the looks elsewhere: it is this caller's place in the queue.
         let mut turn = std::pin::pin!(slice.permits.acquire());
@@ -944,7 +964,9 @@ impl<DB: Database> Shared<DB> {
             if until >= deadline {
                 return Err(Error::PoolTimedOut);
             }
-            if let Some(conn) = self.take(cores, at).await {
+            // The longer the wait, the less idle a slot must be to be taken.
+            let spare_after = SPARE_AFTER.saturating_sub(started.elapsed());
+            if let Some(conn) = self.take(cores, at, spare_after, deadline).await {
                 return Ok(conn);
             }
             look = (look * 2).min(LOOK_ELSEWHERE_MAX);
@@ -952,9 +974,15 @@ impl<DB: Database> Shared<DB> {
     }
 
     /// Move a free slot of another slice to slice `to`: one it did not need
-    /// lately, or any while it is over its share and `to` is under. The
+    /// for `spare_after`, or any while it is over its share and `to` is under. The
     /// connection behind the slot is closed first; it belongs to the other core.
-    async fn take(self: &Arc<Self>, cores: &Cores<DB>, to: usize) -> Option<DbConn<DB>> {
+    async fn take(
+        self: &Arc<Self>,
+        cores: &Cores<DB>,
+        to: usize,
+        spare_after: Duration,
+        deadline: tokio::time::Instant,
+    ) -> Option<DbConn<DB>> {
         let count = cores.wanting.len();
         for from in (1..count).map(|i| (to + i) % count) {
             let slice = self.slice(from);
@@ -968,7 +996,7 @@ impl<DB: Database> Shared<DB> {
                 let mut idle = slice.lock_idle();
                 if slice.has_room(&idle) {
                     None
-                } else if owed || idle[0].since.elapsed() >= SPARE_AFTER {
+                } else if owed || idle[0].since.elapsed() >= spare_after {
                     Some(idle.remove(0).live)
                 } else {
                     continue;
@@ -976,7 +1004,7 @@ impl<DB: Database> Shared<DB> {
             };
             conn.move_to(to);
             if let Some(live) = behind {
-                live.close().await;
+                let _ = tokio::time::timeout_at(deadline, live.close()).await;
             }
             return Some(conn);
         }
@@ -1329,9 +1357,11 @@ impl<DB: Database> DbConn<DB> {
         std::mem::replace(&mut self.state, State::Busy)
     }
 
-    /// The operation ended: a database error leaves the protocol in step.
+    /// The operation ended: a database error leaves the protocol in step,
+    /// unless the server ended the session with it.
     fn settle<T>(&mut self, before: State, result: &Result<T, Error>) {
         self.state = match result {
+            Err(e) if ends_session(e) => State::Busy,
             Ok(_) | Err(Error::Database(_)) => before,
             // Raised around the exchange, not inside it: a ping drains the rest.
             Err(
@@ -1620,7 +1650,7 @@ impl<'a, DB: Database> DbTx<'a, DB> {
         let begun =
             <DB::TransactionManager as TransactionManager>::begin(conn.raw_mut(), statement).await;
         if let Err(e) = begun {
-            if matches!(e, Error::Database(_)) && depth == 0 {
+            if matches!(e, Error::Database(_)) && !ends_session(&e) && depth == 0 {
                 conn.state = before;
             }
             return Err(e);

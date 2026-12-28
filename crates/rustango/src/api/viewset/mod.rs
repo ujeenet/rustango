@@ -5564,6 +5564,20 @@ impl RoutingClaims {
         }
     }
 
+    /// The transaction of a write to `table` that claims inside it, once
+    /// the hooks ran.
+    async fn begin_open(
+        table: &str,
+        pool: &Pool,
+    ) -> Result<crate::sql::WriteTx, crate::sql::ExecError> {
+        #[cfg(feature = "tenancy")]
+        if crate::tenancy::org_host::is_claimed_table(table) {
+            return crate::sql::claim_write_tx(pool).await;
+        }
+        let _ = table;
+        crate::sql::write_tx(pool).await
+    }
+
     /// Whether the write claims anything, and so needs its own transaction.
     fn any(&self) -> bool {
         #[cfg(feature = "tenancy")]
@@ -6153,7 +6167,7 @@ async fn update_inner(
             }
         };
         let mut tx = match recorder {
-            Some(_) => match crate::sql::write_tx(&acq.pool).await {
+            Some(_) => match RoutingClaims::begin_open(state.vs.schema.table, &acq.pool).await {
                 Ok(tx) => Some(tx),
                 Err(e) => {
                     return Failed::read(app.is_some(), "viewset::update::begin", &e)
