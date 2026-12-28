@@ -112,23 +112,17 @@ pub(crate) fn context_of(map: &serde_json::Map<String, Value>) -> tera::Context 
     ctx
 }
 
-/// [`tera::escape_html`], byte for byte, writing the text between two escapes
-/// at once and not one byte at a time.
+/// [`tera::escape_html`], byte for byte, but the text between two marks is
+/// written at once and not one byte at a time.
 pub(crate) fn escape_html(text: &str, out: &mut dyn std::io::Write) -> std::io::Result<()> {
     let bytes = text.as_bytes();
     let mut done = 0;
     for (at, b) in bytes.iter().enumerate() {
-        let escaped: &[u8] = match b {
-            b'&' => b"&amp;",
-            b'<' => b"&lt;",
-            b'>' => b"&gt;",
-            b'"' => b"&quot;",
-            b'\'' => b"&#39;",
-            _ => continue,
-        };
-        out.write_all(&bytes[done..at])?;
-        out.write_all(escaped)?;
-        done = at + 1;
+        if matches!(b, b'&' | b'<' | b'>' | b'"' | b'\'') {
+            out.write_all(&bytes[done..at])?;
+            tera::escape_html(&text[at..=at], out)?;
+            done = at + 1;
+        }
     }
     out.write_all(&bytes[done..])
 }
