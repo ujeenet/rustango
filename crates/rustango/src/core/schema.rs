@@ -2659,6 +2659,12 @@ pub trait Model: Sized + Send + Sync + 'static {
         None
     }
 
+    /// The audit entry of a row a write returned whole.
+    #[doc(hidden)]
+    fn __rustango_audited_row() -> Option<crate::orm::audit::AuditedRow> {
+        None
+    }
+
     /// Audited reader for rows an FK cascade is about to delete.
     #[doc(hidden)]
     fn __rustango_audited_cascade() -> Option<crate::orm::audit::AuditedCascade> {
@@ -2682,6 +2688,7 @@ pub struct ModelEntry {
     audited_create: fn() -> Option<crate::orm::audit::AuditedCreate>,
     audited_update_record: fn() -> Option<crate::orm::audit::AuditedUpdateRecord>,
     audited_cascade: fn() -> Option<crate::orm::audit::AuditedCascade>,
+    audited_row: fn() -> Option<crate::orm::audit::AuditedRow>,
 }
 
 impl ModelEntry {
@@ -2696,6 +2703,7 @@ impl ModelEntry {
             audited_create: || None,
             audited_update_record: || None,
             audited_cascade: || None,
+            audited_row: || None,
         }
     }
 
@@ -2728,6 +2736,16 @@ impl ModelEntry {
         record: fn() -> Option<crate::orm::audit::AuditedUpdateRecord>,
     ) -> Self {
         self.audited_update_record = record;
+        self
+    }
+
+    /// How the model records a row a write returned whole.
+    #[must_use]
+    pub const fn with_audited_row(
+        mut self,
+        row: fn() -> Option<crate::orm::audit::AuditedRow>,
+    ) -> Self {
+        self.audited_row = row;
         self
     }
 
@@ -2819,6 +2837,11 @@ impl ModelEntry {
     #[must_use]
     pub fn audited_update_record(&self) -> Option<crate::orm::audit::AuditedUpdateRecord> {
         (self.audited_update_record)()
+    }
+
+    /// The entry of a returned row, `None` for a model without audit.
+    pub(crate) fn audited_row(&self) -> Option<crate::orm::audit::AuditedRow> {
+        (self.audited_row)()
     }
 
     /// Audited cascade reader, `None` for a model without audit.

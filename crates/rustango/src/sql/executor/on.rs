@@ -280,7 +280,6 @@ pub enum RowRef<'r> {
     Sqlite(&'r sqlx::sqlite::SqliteRow),
 }
 
-#[cfg(any(feature = "admin", feature = "tenancy"))]
 impl RowRef<'_> {
     /// The row as a `T`, its columns found by name.
     pub(crate) fn model<T: super::DecodeModel>(&self) -> Result<T, sqlx::Error> {

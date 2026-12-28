@@ -83,6 +83,26 @@ pub struct Wide {
     pub changed: Auto<DateTime<Utc>>,
 }
 
+/// Audited, with columns the database fills.
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "stmt_audited",
+    app = "stmt_counts",
+    audit(track = "title, state, qty, doubled, at")
+)]
+pub struct Audited {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 50)]
+    pub title: String,
+    #[rustango(max_length = 50, default = "'draft'")]
+    pub state: String,
+    pub qty: i32,
+    #[rustango(generated_as = "qty * 2")]
+    pub doubled: i32,
+    pub at: DateTime<Utc>,
+}
+
 const WIDE: &[&str] = &[
     "id", "title", "slug", "flag", "small", "mid", "big", "ratio", "score", "day", "at", "seen",
     "uid", "doc", "price", "weight", "note", "doubled", "changed",
@@ -125,6 +145,8 @@ const FIELDS: &[&str] = &["id", "title", "stars"];
 async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Note>(pool).await;
     rustango::testkit::matrix::fresh_table::<Wide>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Audited>(pool).await;
+    rustango::orm::audit::ensure_table(pool).await.expect("audit log");
     if pool.dialect().name() == "postgres" {
         for sql in [
             "CREATE OR REPLACE FUNCTION stmt_wide_slug() RETURNS trigger AS $$ BEGIN \
@@ -266,6 +288,41 @@ async fn an_update_answers_the_row_it_wrote(pool: &Pool) {
     }
 }
 
+/// An audited write records the row it returns, not one it reads back.
+async fn an_audited_write_records_the_row_it_wrote(pool: &Pool) {
+    let fields = &["id", "title", "state", "qty", "doubled", "at"];
+    let app = ViewSet::for_model(Audited::SCHEMA, fields)
+        .allow_anonymous()
+        .router("/a", pool.clone());
+    // MySQL reads back twice: for the entry and for the answer.
+    let read_backs = 2 * plus_read_back(pool, 0);
+    let body = r#"{"title":"T","qty":4,"at":"2026-02-28T10:11:12.123456Z"}"#;
+    let (status, made, sent) = send(&app, Method::POST, "/a", body).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(sent, 2 + read_backs, "INSERT, entry");
+    let v: Value = serde_json::from_str(&made).unwrap();
+    let uri = format!("/a/{}", v["id"]);
+    let (status, saved, sent) = send(&app, Method::PATCH, &uri, r#"{"qty":5}"#).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(sent, 3 + read_backs, "locked read, UPDATE, entry");
+
+    let id = v["id"].to_string();
+    let log = rustango::orm::audit::fetch_for_entity(pool, "stmt_audited", &id)
+        .await
+        .unwrap();
+    // Newest first; an earlier run may have left entries of its own.
+    let newest = log.iter().take(2);
+    let mut seen: Vec<_> = newest.map(|e| (&e.operation[..], &e.changes)).collect();
+    seen.sort_by_key(|(op, _)| *op);
+    let row = |qty: i32| {
+        serde_json::json!({
+            "title": "T", "state": "draft", "qty": qty, "doubled": qty * 2,
+            "at": "2026-02-28T10:11:12.123456Z",
+        })
+    };
+    assert_eq!(seen, [("create", &row(4)), ("update", &row(5))]);
+}
+
 /// `(uri, count in the answer, statements)`: 7 rows, pages of 3.
 async fn a_last_page_needs_no_count(pool: &Pool) {
     seed(pool, 7).await;
@@ -323,5 +380,6 @@ tri_dialect_test! {
         an_html_last_page_needs_no_count,
         a_create_answers_the_row_it_wrote,
         an_update_answers_the_row_it_wrote,
+        an_audited_write_records_the_row_it_wrote,
     ],
 }

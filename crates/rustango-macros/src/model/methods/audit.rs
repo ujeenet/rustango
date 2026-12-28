@@ -174,6 +174,17 @@ pub(crate) fn emit_audit_entry(cx: &ModelCtx) -> TokenStream2 {
                 ))
             }
 
+            /// The entry of a returned row, behind `Model::__rustango_audited_row`.
+            #[doc(hidden)]
+            pub fn __rustango_row_audited(
+                row: &#root::__rt::sql::InsertReturningPool,
+                op: #root::__rt::audit::AuditOp,
+            ) -> ::core::option::Option<
+                ::core::result::Result<#root::__rt::audit::PendingEntry, #root::__rt::sql::ExecError>,
+            > {
+                #root::__rt::audit::entry_of_row::<Self>(row, |_r: &Self| _r.__rustango_audit_entry(op))
+            }
+
             /// Rows an FK cascade will delete, behind `Model::__rustango_audited_cascade`.
             #[doc(hidden)]
             pub fn __rustango_cascade_audited<'a, 't>(

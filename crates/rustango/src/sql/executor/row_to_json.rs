@@ -683,7 +683,6 @@ fn json_of(
 
 /// A write's returned row, read as a SELECT of the same row is. `None` on
 /// MySQL, whose reply holds only an id.
-#[cfg(any(feature = "admin", feature = "tenancy"))]
 impl super::InsertReturningPool {
     fn row(&self) -> Option<RowRef<'_>> {
         match self {
@@ -697,6 +696,7 @@ impl super::InsertReturningPool {
     }
 
     /// Its `fields` as JSON, a bad cell as `null`.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
     pub(crate) fn json(
         &self,
         fields: &[&'static crate::core::FieldSchema],
