@@ -4,8 +4,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `RUSTANGO_SERVE_RUNTIME=per-core` serves on one runtime per CPU core, each with its own part of the database pool. Off by default.
+
 ### Changed
 
+- `CompressionLayer` reuses its gzip compressor instead of building one per response.
 - `Cli` apps allocate about half as much per request with the usual `[server]` and `[security]` settings on.
 - `CorsLayer`, `BodyLimitLayer` and `RequestTimeoutLayer` no longer copy the app or box a future per request.
 
