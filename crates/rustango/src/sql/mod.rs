@@ -121,7 +121,9 @@ pub(crate) use writers::{
     compile_answer, compile_fill, create_view, drop_view, inline_condition, inline_expr,
     inline_query, routines, COLUMN_SLOT,
 };
-pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
+pub(crate) use writers::{
+    compile_date_buckets, compile_delete_plan, compile_update_returning, DateBucket,
+};
 
 pub use array::Array;
 pub use auto::{Auto, UnsavedRow};
@@ -229,6 +231,7 @@ pub(crate) use executor::{ensure_indexes, index_names, BootIndex};
 pub(crate) use executor::cells_as_json_strict_on;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub(crate) use executor::select_rows_scoped_related;
+pub(crate) use executor::update_returning_tx;
 pub(crate) use executor::{in_migration_step, migration_step};
 pub(crate) use executor::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
 // The executor's entry points. `FetcherPool` & co are derive-implemented:
@@ -280,6 +283,8 @@ pub(crate) use executor::RowRef;
 pub(crate) use executor::WriteTx;
 #[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) use executor::{select_one_row_as_json_tx, select_rows_as_json_tx};
+#[cfg(all(feature = "serializer", any(feature = "admin", feature = "tenancy")))]
+pub(crate) use executor::select_one_row_both_tx;
 pub(crate) use executor::{select_rows_as_json_with, CellDecode, OnBadCell};
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
 pub(crate) use executor::{stored_key, stored_keys};

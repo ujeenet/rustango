@@ -1070,7 +1070,7 @@ impl<DB: TenantDb> Builder<DB> {
         }
         // Each parked at its cache run id: a later applied run frees it.
         let runs: std::collections::HashMap<String, Option<String>> =
-            crate::migrate::v2::ledger::cache_runs(&self.pools.registry_pool())
+            crate::migrate::v2::ledger::cache_runs(&self.pools.registry_pool(), &false.into())
                 .await
                 .map_err(crate::tenancy::TenancyError::Migrate)?
                 .into_iter()

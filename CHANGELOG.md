@@ -13,6 +13,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `CompressionLayer` reuses its gzip compressor instead of building one per response.
 - `Cli` apps allocate about half as much per request with the usual `[server]` and `[security]` settings on.
 - `CorsLayer`, `BodyLimitLayer` and `RequestTimeoutLayer` no longer copy the app or box a future per request.
+- ViewSet: a `PATCH` with a serializer reads the stored row once, not twice.
+- ViewSet and `ListView`: the last page of a list sends no `COUNT`; its rows already show the total.
+- Tenancy: the 5-second check for failed tenant migrations sends one statement, not two.
+- ViewSet: a create answers from the row its `INSERT` returns, on PostgreSQL and SQLite. A row with a scope, a "view" hook or related rows is still read back.
+- ViewSet: an update answers from the row its `UPDATE` returns, on PostgreSQL and SQLite, in the same cases.
+- Audit: an audited create or one-row update in a ViewSet or an HTML view records the returned row, without a second read, on PostgreSQL and SQLite.
+- Jobs: the idle workers of a database queue share one look per `poll_interval`; before, each worker made its own.
 
 ### Fixed
 

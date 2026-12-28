@@ -349,6 +349,9 @@ pub(crate) fn model_impl_tokens(
             ) -> ::core::option::Option<#root::__rt::audit::AuditedUpdateRecord> {
                 ::core::option::Option::Some(Self::__rustango_update_record_audited)
             }
+            fn __rustango_audited_row() -> ::core::option::Option<#root::__rt::audit::AuditedRow> {
+                ::core::option::Option::Some(Self::__rustango_row_audited)
+            }
             fn __rustango_audited_cascade() -> ::core::option::Option<#root::__rt::audit::AuditedCascade> {
                 ::core::option::Option::Some(Self::__rustango_cascade_audited)
             }

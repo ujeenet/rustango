@@ -160,6 +160,12 @@ Nothing to change in your code.
 - **MySQL with `binlog_format=STATEMENT`:** creating or editing a tenant now
   fails with error 1665, because it runs at READ COMMITTED. Use `ROW`, the
   default, or `MIXED`.
+- **`AFTER` triggers that change the same row:** on PostgreSQL and SQLite a
+  ViewSet now answers with the row its `INSERT` or `UPDATE` returned. A change
+  such a trigger makes shows on the next read, and is not in the audit entry.
+  `BEFORE` triggers and column defaults show as before.
+- **Database job queue:** the idle workers of a queue now share one look per
+  `poll_interval`. Lower it if you relied on many workers to find due jobs sooner.
 
 ## 0.99.3
 

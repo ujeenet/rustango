@@ -2476,6 +2476,9 @@ pub(crate) async fn try_table_exists_here(
     pool: &crate::sql::Pool,
     table: &str,
 ) -> Result<bool, sqlx::Error> {
+    // Only our own tests count it: an app's exact counts stay as they are.
+    #[cfg(test)]
+    crate::sql::query_counter::bump();
     Ok(match pool {
         #[cfg(feature = "postgres")]
         crate::sql::Pool::Postgres(pg) => pg_table_exists(pg, None, table).await?,

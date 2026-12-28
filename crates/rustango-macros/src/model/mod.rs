@@ -410,6 +410,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 .with_audited_update_record(
                     <#struct_name as #root::__rt::core::Model>::__rustango_audited_update_record,
                 )
+                .with_audited_row(<#struct_name as #root::__rt::core::Model>::__rustango_audited_row)
                 .with_audited_cascade(<#struct_name as #root::__rt::core::Model>::__rustango_audited_cascade)
             }
         }

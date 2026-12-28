@@ -286,6 +286,20 @@ pub enum RowRef<'r> {
     Sqlite(&'r sqlx::sqlite::SqliteRow),
 }
 
+impl RowRef<'_> {
+    /// The row as a `T`, its columns found by name.
+    pub(crate) fn model<T: super::DecodeModel>(&self) -> Result<T, sqlx::Error> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(r) => <T as sqlx::FromRow<sqlx::postgres::PgRow>>::from_row(r),
+            #[cfg(feature = "mysql")]
+            Self::Mysql(r) => <T as sqlx::FromRow<sqlx::mysql::MySqlRow>>::from_row(r),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(r) => <T as sqlx::FromRow<sqlx::sqlite::SqliteRow>>::from_row(r),
+        }
+    }
+}
+
 /// Decode each row as it arrives, so raw rows are never all held.
 async fn drain<R, U>(
     mut rows: BoxStream<'_, Result<R, sqlx::Error>>,

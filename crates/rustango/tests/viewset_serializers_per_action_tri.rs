@@ -251,7 +251,7 @@ async fn each_action_uses_its_own_serializer(pool: &Pool) {
     let (status, list, queries) = call("GET /shelves").send(&app).await;
     assert_eq!(status, 200, "{list}");
     assert_eq!(list["results"][0], json!({"id": 1, "name": "shelf1"}));
-    assert_eq!(queries, 2, "rows and count: the list reads no relation");
+    assert_eq!(queries, 1, "the rows, whose last page is their count");
 
     let full = json!({
         "id": 1,

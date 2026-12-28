@@ -3211,6 +3211,18 @@ pub(super) fn write_update(b: &mut Sql<'_>, query: &UpdateQuery) -> Result<(), S
     r
 }
 
+/// `query` with `RETURNING <returning>`; refused where the dialect has none.
+pub(crate) fn compile_update_returning(
+    d: &dyn Dialect,
+    query: &UpdateQuery,
+    returning: &[&'static str],
+) -> Result<CompiledStatement, SqlError> {
+    let mut b = Sql::new(d);
+    write_update(&mut b, query)?;
+    write_returning(&mut b, returning)?;
+    b.finish()
+}
+
 /// ` SET <column> = <value>, …`.
 fn write_set(
     b: &mut Sql<'_>,

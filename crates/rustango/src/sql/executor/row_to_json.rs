@@ -659,15 +659,56 @@ pub(crate) async fn raw_rows_as_json_strict_tx(
     fields: &[&'static crate::core::FieldSchema],
 ) -> Result<Vec<serde_json::Value>, ExecError> {
     let params = crate::sql::BindParams::check(tx.dialect(), binds)?;
-    run_on(tx, sql, params, move |row| match row {
-        #[cfg(feature = "postgres")]
-        RowRef::Postgres(r) => row_to_json_pg_with(r, cells_of(fields), CellDecode::STRICT),
-        #[cfg(feature = "mysql")]
-        RowRef::Mysql(r) => row_to_json_my_with(r, cells_of(fields), CellDecode::STRICT),
-        #[cfg(feature = "sqlite")]
-        RowRef::Sqlite(r) => row_to_json_sqlite_with(r, cells_of(fields), CellDecode::STRICT),
+    run_on(tx, sql, params, move |row| {
+        json_of(row, fields, CellDecode::STRICT)
     })
     .await
+}
+
+/// The own columns `fields` of one driver row as JSON.
+fn json_of(
+    row: RowRef<'_>,
+    fields: &[&'static crate::core::FieldSchema],
+    decode: CellDecode,
+) -> Result<serde_json::Value, sqlx::Error> {
+    match row {
+        #[cfg(feature = "postgres")]
+        RowRef::Postgres(r) => row_to_json_pg_with(r, cells_of(fields), decode),
+        #[cfg(feature = "mysql")]
+        RowRef::Mysql(r) => row_to_json_my_with(r, cells_of(fields), decode),
+        #[cfg(feature = "sqlite")]
+        RowRef::Sqlite(r) => row_to_json_sqlite_with(r, cells_of(fields), decode),
+    }
+}
+
+/// A write's returned row, read as a SELECT of the same row is. `None` on
+/// MySQL, whose reply holds only an id.
+impl super::InsertReturningPool {
+    fn row(&self) -> Option<RowRef<'_>> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::PgRow(r) => Some(RowRef::Postgres(r)),
+            #[cfg(feature = "mysql")]
+            Self::MySqlAutoId(_) | Self::MySqlAutoIdRow(..) => None,
+            #[cfg(feature = "sqlite")]
+            Self::SqliteRow(r) => Some(RowRef::Sqlite(r)),
+        }
+    }
+
+    /// Its `fields` as JSON, a bad cell as `null`.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn json(
+        &self,
+        fields: &[&'static crate::core::FieldSchema],
+    ) -> Option<serde_json::Value> {
+        self.row()
+            .map(|r| lenient(json_of(r, fields, CellDecode::LENIENT)))
+    }
+
+    /// The model it holds, when every column was returned.
+    pub(crate) fn model<T: super::DecodeModel>(&self) -> Option<Result<T, ExecError>> {
+        self.row().map(|r| r.model().map_err(ExecError::from))
+    }
 }
 
 /// Each joined column's `<alias>__<col>` JSON key and result label, built
@@ -751,6 +792,23 @@ pub(crate) async fn select_rows_as_json_tx(
     fields: &[&'static crate::core::FieldSchema],
 ) -> Result<Vec<serde_json::Value>, ExecError> {
     rows_as_json_on(tx, query, fields, CellDecode::LENIENT).await
+}
+
+/// The first row `query` selects, once as JSON and once as a `T`, from one
+/// read. A row that does not decode as `T` still gives its JSON.
+#[cfg(all(feature = "serializer", any(feature = "admin", feature = "tenancy")))]
+pub(crate) async fn select_one_row_both_tx<T: super::DecodeModel>(
+    tx: &mut crate::sql::PoolTx<'_>,
+    query: &SelectQuery,
+    fields: &[&'static crate::core::FieldSchema],
+) -> Result<Option<(serde_json::Value, Result<T, ExecError>)>, ExecError> {
+    let stmt = tx.render(|d| d.compile_select(query))?;
+    let rows = run_on(tx, &stmt.sql, stmt.params, |row| {
+        let model = row.model::<T>().map_err(ExecError::from);
+        Ok((json_of(row, fields, CellDecode::LENIENT)?, model))
+    })
+    .await?;
+    Ok(rows.into_iter().next())
 }
 
 /// [`select_one_row_as_json`] inside an open transaction.
