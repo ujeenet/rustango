@@ -10,6 +10,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - ViewSet and `ListView`: the last page of a list sends no `COUNT`; its rows already show the total.
 - Tenancy: the 5-second check for failed tenant migrations sends one statement, not two.
 - ViewSet: a create answers from the row its `INSERT` returns, on PostgreSQL and SQLite. A row with a scope, a "view" hook or related rows is still read back.
+- ViewSet: an update answers from the row its `UPDATE` returns, on PostgreSQL and SQLite, in the same cases.
 
 ## [0.99.3] — 2026-12-27
 

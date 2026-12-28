@@ -1780,21 +1780,42 @@ impl TxUpdate {
     ///
     /// # Errors
     /// As [`crate::sql::update_tx`], plus the audit write.
+    #[cfg(feature = "template_views")]
     pub(crate) async fn run(
         self,
         tx: &mut crate::sql::PoolTx<'_>,
         query: &crate::core::UpdateQuery,
         pk: crate::core::SqlValue,
     ) -> Result<u64, crate::sql::ExecError> {
+        Ok(self.run_returning(tx, query, pk, &[]).await?.0)
+    }
+
+    /// [`Self::run`], also handing back the `returning` columns of the row it
+    /// wrote. No row when none are asked for, or for a runtime model.
+    ///
+    /// # Errors
+    /// As [`Self::run`]; MySQL has no RETURNING.
+    pub(crate) async fn run_returning(
+        self,
+        tx: &mut crate::sql::PoolTx<'_>,
+        query: &crate::core::UpdateQuery,
+        pk: crate::core::SqlValue,
+        returning: &[&'static str],
+    ) -> Result<(u64, Option<crate::sql::InsertReturningPool>), crate::sql::ExecError> {
         #[cfg(feature = "_dynmodels")]
         if let Some(UpdateRecorder::Runtime(_)) = self.0 {
-            return runtime::update(tx, query).await;
+            return Ok((runtime::update(tx, query).await?, None));
         }
-        let n = crate::sql::update_tx(query, tx).await?;
+        let (n, row) = if returning.is_empty() {
+            (crate::sql::update_tx(query, tx).await?, None)
+        } else {
+            let mut rows = crate::sql::update_returning_tx(tx, query, returning).await?;
+            (rows.len() as u64, rows.pop())
+        };
         if n > 0 {
             self.record(tx, query.model.table, pk).await?;
         }
-        Ok(n)
+        Ok((n, row))
     }
 
     /// Record the row `pk` as updated: its links changed, no column did.

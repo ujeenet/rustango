@@ -190,8 +190,8 @@ async fn seed(pool: &Pool, rows: i64) -> i64 {
     last
 }
 
-/// The hooks and the serializer check judge the same locked read:
-/// read, UPDATE, read back.
+/// The hooks and the serializer check judge the same locked read, and the
+/// UPDATE returns the answer.
 async fn a_serializer_patch_reads_the_stored_row_once(pool: &Pool) {
     let id = seed(pool, 1).await;
     let app = notes()
@@ -201,7 +201,7 @@ async fn a_serializer_patch_reads_the_stored_row_once(pool: &Pool) {
     let (status, body, sent) = send(&app, Method::PATCH, &uri, r#"{"stars":9}"#).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains(r#""stars":9"#), "{body}");
-    assert_eq!(sent, 3);
+    assert_eq!(sent, plus_read_back(pool, 2));
     let (status, body, sent) = send(&app, Method::PATCH, &uri, r#"{"title":""}"#).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(sent, 1);
@@ -234,6 +234,35 @@ async fn a_create_answers_the_row_it_wrote(pool: &Pool) {
         let uri = format!("/w/{}", v["id"]);
         let (_, read, _) = send(app, Method::GET, &uri, "").await;
         assert_eq!(made, read);
+    }
+}
+
+/// So is the answer of a PUT and of a PATCH.
+async fn an_update_answers_the_row_it_wrote(pool: &Pool) {
+    for app in &wide(pool) {
+        let (_, made, _) = send(app, Method::POST, "/w", WIDE_BODY).await;
+        let v: Value = serde_json::from_str(&made).unwrap();
+        let uri = format!("/w/{}", v["id"]);
+        // A PUT names every column the shape writes; a serializer skips the rest.
+        let put = WIDE_BODY
+            .replace("One Two", "Three")
+            .replace("21", "50")
+            .replacen('{', r#"{"slug":"x","big":9,"note":null,"#, 1);
+        for (method, body, title, doubled) in [
+            (Method::PATCH, r#"{"title":"Four","score":4}"#, "Four", 42),
+            (Method::PUT, put.as_str(), "Three", 100),
+        ] {
+            let (status, saved, sent) = send(app, method, &uri, body).await;
+            assert_eq!(status, StatusCode::OK, "{saved}");
+            assert_eq!(sent, plus_read_back(pool, 2), "{saved}");
+            let v: Value = serde_json::from_str(&saved).unwrap();
+            assert_eq!((&v["title"], &v["doubled"]), (&title.into(), &doubled.into()));
+            if pool.dialect().name() == "postgres" {
+                assert_eq!(v["slug"], title.to_lowercase(), "{saved}");
+            }
+            let (_, read, _) = send(app, Method::GET, &uri, "").await;
+            assert_eq!(saved, read);
+        }
     }
 }
 
@@ -293,5 +322,6 @@ tri_dialect_test! {
         a_last_page_needs_no_count,
         an_html_last_page_needs_no_count,
         a_create_answers_the_row_it_wrote,
+        an_update_answers_the_row_it_wrote,
     ],
 }

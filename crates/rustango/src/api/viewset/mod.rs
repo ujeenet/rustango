@@ -6230,6 +6230,11 @@ async fn update_inner(
         scope: &scope,
         item: (pk_field, &pk_val),
         app: app.as_ref(),
+        // A hook may write the row again after the UPDATE.
+        returning: match app {
+            Some(_) => Vec::new(),
+            None => read_back.whole_row(&state, &acq).unwrap_or_default(),
+        },
     };
     let mut retry = app.is_some() && !crate::sql::in_atomic(&acq.pool);
     let edited = loop {
@@ -6259,7 +6264,7 @@ async fn update_inner(
         let failed = match edit.attempt(&mut acq, locked, &mut after).await {
             Ok(edited) => {
                 // With no hook, an edit that wrote nothing just releases the row lock.
-                let keep = edited == Edited::Written || app.is_some();
+                let keep = edited.written() || app.is_some();
                 if let Some(tx) = tx.filter(|_| keep) {
                     if let Err(e) = crate::sql::commit_then(&acq.pool, tx, after).await {
                         return match app {
@@ -6283,18 +6288,27 @@ async fn update_inner(
             _ => return failed.into_response(),
         }
     };
-    if edited == Edited::Written {
+    let written = edited.written();
+    if written {
         wrote(&state);
     }
 
     let fields = state.effective_fields();
     let saved_pk = pk_val.clone();
-    match fetch_by_pk_scoped(&state, &mut acq, pk_field, pk_val, &fields, &read_back).await {
+    let echoed = match edited {
+        Edited::Written(Some(row)) => read_back.echo(&row, pk_field, &fields),
+        _ => None,
+    };
+    let obj = match echoed {
+        Some(row) => row.map(Some),
+        None => fetch_by_pk_scoped(&state, &mut acq, pk_field, pk_val, &fields, &read_back).await,
+    };
+    match obj {
         Ok(Some(obj)) => state.vs.success(StatusCode::OK, obj),
         // The UPDATE committed; a row a filter backend or global scope hides answers 204.
-        Ok(None) if edited == Edited::Written => no_content(),
+        Ok(None) if written => no_content(),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "not found"),
-        Err(e) if edited == Edited::Written && read_back.may_answer_key() => state
+        Err(e) if written && read_back.may_answer_key() => state
             .vs
             .success(StatusCode::OK, saved_but(pk_field, &saved_pk, &e)),
         Err(e) => json_server_error("viewset::update::read_back", &e),
@@ -6302,11 +6316,17 @@ async fn update_inner(
 }
 
 /// How an update attempt that did not fail ended.
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Edited {
-    Written,
+    /// With the row as written, when the UPDATE returned it.
+    Written(Option<crate::sql::InsertReturningPool>),
     /// Nothing to store: answer with the row as it is.
     Unchanged,
+}
+
+impl Edited {
+    fn written(&self) -> bool {
+        matches!(self, Self::Written(_))
+    }
 }
 
 /// One PUT or PATCH, ready to run in a transaction, again if need be.
@@ -6321,6 +6341,8 @@ struct Edit<'a> {
     scope: &'a [WhereExpr],
     item: (&'static crate::core::FieldSchema, &'a SqlValue),
     app: Option<&'a AppCode<'a>>,
+    /// What the UPDATE returns for the answer; empty to read the row back.
+    returning: Vec<&'static str>,
 }
 
 impl Edit<'_> {
@@ -6455,10 +6477,10 @@ impl Edit<'_> {
             }
             return Err(json_error(StatusCode::BAD_REQUEST, "no fields to update").into());
         }
-        let edited = if unchanged {
+        let mut edited = if unchanged {
             Edited::Unchanged
         } else {
-            Edited::Written
+            Edited::Written(None)
         };
 
         let mut set = written.clone();
@@ -6503,21 +6525,28 @@ impl Edit<'_> {
         if !unchanged {
             let links = write_set.audited_links(&changes);
             let only_links = !links.is_empty();
+            // A claim may still rewrite a routing column of the row.
+            let returning: &[_] = if claims.any() { &[] } else { &self.returning };
             let row = async {
                 match query.set.is_empty() {
-                    false => recorder.run(tx, &query, pk_val.clone()).await,
+                    false => {
+                        recorder
+                            .run_returning(tx, &query, pk_val.clone(), returning)
+                            .await
+                    }
                     // Only links, and no column that stamps an update.
                     true if only_links => recorder
                         .record(tx, schema.table, pk_val.clone())
                         .await
-                        .map(|()| 1),
-                    true => Ok(1),
+                        .map(|()| (1, None)),
+                    true => Ok((1, None)),
                 }
             };
-            let n = crate::orm::audit::with_link_changes(links, row)
+            let (n, row) = crate::orm::audit::with_link_changes(links, row)
                 .await
                 .map_err(|e| Failed::write("viewset::update", &e, None))?;
             found(n)?;
+            edited = Edited::Written(row);
             write_set
                 .apply_links((&mut *tx, &mut *after), pk_val, changes)
                 .await
