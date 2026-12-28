@@ -157,8 +157,13 @@ untouched.
 
 - The admin and the operator console have a new **Docs** link for signed-in
   users. To hide it set `docs_link = false` under `[admin]`.
-- `AdminSettings` and `RouteConfig` have the new field `docs_link`. Both are
-  `#[non_exhaustive]`: nothing to change.
+- `[admin] session_timeout_minutes` is back, and now it works: it signs out a
+  user who sends no request for that long. It is off by default. While you roll
+  it out, servers of the older version still accept a quiet session.
+- New fields: `AdminSettings::docs_link` and `session_timeout_minutes`,
+  `RouteConfig::docs_link` and `tenant_idle_timeout`, and
+  `TenantSessionPayload::seen`. All three types are `#[non_exhaustive]`:
+  nothing to change. Old session cookies keep working.
 
 ## 0.99.2
 

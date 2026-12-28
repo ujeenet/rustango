@@ -64,10 +64,6 @@ pub(crate) const REMOVED: &[(&str, &str)] = &[
     ),
     ("admin.primary_color", "use [brand] primary_color"),
     ("admin.csrf_cookie_secure", "use [security] secure_cookies"),
-    (
-        "admin.session_timeout_minutes",
-        "the admin has no idle timeout; remove it",
-    ),
 ];
 
 /// `[routes]` keys only a tenancy app reads: set on a single-database app,
@@ -141,6 +137,7 @@ pub(crate) const KEYS: &[Key] = &[
     key("admin.theme_mode", ADMIN),
     key("admin.url_prefix", ADMIN),
     key("admin.require_access_admin", TENANCY),
+    key("admin.session_timeout_minutes", ADMIN),
     key("admin.docs_link", ADMIN),
     Key {
         path: "tenancy.apex_domain",

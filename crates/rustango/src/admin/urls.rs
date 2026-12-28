@@ -213,6 +213,8 @@ pub(crate) struct Config {
     pub(crate) change_password_url: Option<String>,
     /// The tenant console's pending sign-ups page, set only for users who may decide them.
     pub(crate) pending_signups_url: Option<String>,
+    /// How long a signed-in session may go without a request; `None` is no limit.
+    pub(crate) idle: Option<crate::auth::signed_cookie::IdleLimit>,
     /// The sidebar's "Docs" link, for signed-in users only.
     pub(crate) docs_link: crate::server::DocsLink,
     /// POST target for the sidebar Logout button. `None` makes the
@@ -338,6 +340,9 @@ impl Builder {
             builder = builder.primary_color(color);
         }
 
+        if let Some(timeout) = admin.session_timeout() {
+            builder = builder.idle_timeout(timeout);
+        }
         if let Some(link) = &admin.docs_link {
             builder = builder.docs_link(link.clone());
         }
@@ -451,6 +456,16 @@ impl Builder {
     #[must_use]
     pub fn with_session_auth(mut self, secret: crate::auth::signed_cookie::SessionSecret) -> Self {
         self.config.session_secret = Some(secret);
+        self
+    }
+
+    /// Sign a user out after `timeout` without a request; zero, the default,
+    /// is no limit. The next request goes to the sign-in page, which says
+    /// why. A session still ends 8 hours after sign-in. Needs
+    /// [`Self::with_session_auth`].
+    #[must_use]
+    pub fn idle_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.config.idle = crate::auth::signed_cookie::IdleLimit::new(Some(timeout));
         self
     }
 
@@ -905,6 +920,8 @@ impl Builder {
                 logout_path: format!("{admin_prefix}/logout"),
                 static_url: state.config.static_url.clone(),
                 access: state.config.access.rule(),
+                idle: state.config.idle,
+                secure_cookies: state.config.secure_cookies(),
                 // Pool for the per-request password-fingerprint
                 // check that revokes sessions after a password
                 // change.
@@ -1930,6 +1947,13 @@ mod scope_filter_tests {
         };
         let b = Builder::from_settings(lazy_pg_pool(), &settings);
         assert_eq!(b.config.docs_link, crate::server::DocsLink::hidden());
+        assert_eq!(b.config.idle, None, "off by default");
+        for (minutes, limit) in [(0, None), (15, Some(std::time::Duration::from_secs(900)))] {
+            settings.admin.session_timeout_minutes = Some(minutes);
+            let b = Builder::from_settings(lazy_pg_pool(), &settings);
+            let limit = crate::auth::signed_cookie::IdleLimit::new(limit);
+            assert_eq!(b.config.idle, limit, "{minutes} minutes");
+        }
         assert_eq!(b.config.title.as_deref(), Some("Acme Admin"));
         assert_eq!(b.config.subtitle.as_deref(), Some("Tenants"));
         assert_eq!(b.config.brand_logo_url.as_deref(), Some("/assets/acme.png"));

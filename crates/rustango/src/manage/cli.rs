@@ -1658,6 +1658,9 @@ impl Cli {
             if let Some(prefix) = s.admin.url_prefix.as_deref().filter(|p| !p.is_empty()) {
                 routes.admin_url = prefix.trim_end_matches('/').to_owned();
             }
+            if let Some(timeout) = s.admin.session_timeout() {
+                routes.tenant_idle_timeout = Some(timeout);
+            }
             if let Some(link) = &s.admin.docs_link {
                 routes.docs_link = link.clone();
             }
@@ -5639,6 +5642,7 @@ mod tests {
         s.admin.read_only_tables = vec!["orders".into()];
         s.admin.url_prefix = Some("/backoffice/".into());
         s.admin.docs_link = Some(crate::server::DocsLink::hidden());
+        s.admin.session_timeout_minutes = Some(15);
         s.routes.admin_url = Some("/control".into());
         s.server.request_timeout_secs = Some(9);
         let pool = crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy");
@@ -5647,6 +5651,8 @@ mod tests {
         let routes = cli.routes.as_ref().unwrap();
         assert_eq!(routes.admin_url, "/backoffice");
         assert_eq!(routes.docs_link, crate::server::DocsLink::hidden());
+        let quarter = std::time::Duration::from_secs(15 * 60);
+        assert_eq!(routes.tenant_idle_timeout, Some(quarter));
         let b = cli.tenancy_builder(builder, None);
         assert_eq!(b.admin_subtitle.as_deref(), Some("Back office"));
         assert_eq!(b.show_only, ["orders", "items"]);

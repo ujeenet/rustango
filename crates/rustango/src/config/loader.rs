@@ -1212,15 +1212,22 @@ retention_days = 90
         assert!(!msg.contains("#000000"), "a value leaked: {msg}");
         write(&root, "default.toml", "");
         let env = vec![(
-            "RUSTANGO__ADMIN__SESSION_TIMEOUT_MINUTES".to_owned(),
-            "30".to_owned(),
+            "RUSTANGO__ADMIN__CSRF_COOKIE_SECURE".to_owned(),
+            "true".to_owned(),
         )];
         let err = load_with_root_and_env(&root, "any", env).unwrap_err();
         assert!(
             err.to_string()
-                .contains("`admin.session_timeout_minutes` was removed"),
+                .contains("`admin.csrf_cookie_secure` was removed"),
             "{err}"
         );
+        // It came back, from a file and the environment.
+        let env = vec![(
+            "RUSTANGO__ADMIN__SESSION_TIMEOUT_MINUTES".to_owned(),
+            "30".to_owned(),
+        )];
+        let s = load_with_root_and_env(&root, "any", env).unwrap();
+        assert_eq!(s.admin.session_timeout_minutes, Some(30));
         let _ = std::fs::remove_dir_all(&root);
     }
 

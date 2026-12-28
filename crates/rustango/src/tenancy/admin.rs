@@ -61,7 +61,7 @@ use super::resolver::OrgResolver;
 use super::routes::TenantPage;
 use super::tenant_console::{self, TenantSessionPayload};
 use crate::admin::access::{AccessRefused, AdminGrant};
-use crate::auth::signed_cookie::console_cookie;
+use crate::auth::signed_cookie::{console_cookie, sets_cookie, Idle, IdleLimit};
 use crate::core::tenant::Org;
 use crate::core::tenant::TenantSlug;
 use crate::storage::BoxedStorage;
@@ -501,7 +501,8 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
             // Boxed: the full handler future is deep enough to overflow the
             // compiler's layout query when every feature is on.
             async move {
-                Box::pin(handle_request::<DB>(
+                let mut active = None;
+                let mut resp = Box::pin(handle_request::<DB>(
                     req,
                     admin_router,
                     &pools,
@@ -515,8 +516,13 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
                     subtitle.as_deref().as_deref(),
                     &brand_storage,
                     &routes,
+                    &mut active,
                 ))
-                .await
+                .await;
+                if let (Some(active), Some(cfg)) = (active, session.as_deref()) {
+                    active.renew(&mut resp, &cfg.secret);
+                }
+                resp
             }
         });
         crate::http::error_pages::own_pages(
@@ -559,6 +565,8 @@ async fn handle_request<DB: TenantDb>(
     subtitle: Option<&str>,
     brand_storage: &BoxedStorage,
     routes: &super::routes::RouteConfig,
+    // Set when the answer must carry a renewed session cookie.
+    active: &mut Option<ActiveSession>,
 ) -> Response {
     // `registry_url` is unused now that schema-mode pool
     // construction lives on `TenantPools<Postgres>::scoped_pool`.
@@ -828,12 +836,12 @@ async fn handle_request<DB: TenantDb>(
                                 sessions_revoked_at,
                                 ..
                             },
-                        iat,
+                        payload,
                     } => crate::auth::signed_cookie::revoke_sessions::<super::auth::User>(
                         &pool,
                         id,
                         sessions_revoked_at,
-                        iat,
+                        payload.iat,
                     )
                     .await
                     .map_err(super::TenancyError::from),
@@ -870,13 +878,36 @@ async fn handle_request<DB: TenantDb>(
 
         // Private surface — require a valid session cookie.
         match validate_session(&parts.headers, cfg, &org, &pool, &pools.registry_pool()).await {
-            SessionCheck::Authenticated { actor: who, iat } => {
+            SessionCheck::Authenticated {
+                actor: who,
+                payload,
+            } => {
                 #[cfg(feature = "totp")]
                 {
-                    session_iat = iat;
+                    session_iat = payload.iat;
                 }
-                #[cfg(not(feature = "totp"))]
-                let _ = iat;
+                if let Some(limit) = routes.idle_limit() {
+                    match limit.check(payload.seen, chrono::Utc::now().timestamp()) {
+                        Idle::Ended => {
+                            return idle_sign_out(
+                                limit,
+                                &path,
+                                &parts.headers,
+                                cfg,
+                                routes,
+                                cookie_path,
+                            )
+                        }
+                        Idle::Stale => {
+                            *active = Some(ActiveSession {
+                                payload,
+                                limit,
+                                cookie_path: cookie_path.to_owned(),
+                            });
+                        }
+                        Idle::Fresh => {}
+                    }
+                }
                 actor = Some(who);
             }
             SessionCheck::Anonymous => {
@@ -1085,8 +1116,9 @@ async fn handle_request<DB: TenantDb>(
 enum SessionCheck {
     Authenticated {
         actor: SessionActor,
-        /// The cookie's issued-at, so logout's cut-off covers it.
-        iat: i64,
+        /// What the cookie says: its issued-at, so logout's cut-off covers
+        /// it, and its last activity.
+        payload: TenantSessionPayload,
     },
     Anonymous,
     Error(super::TenancyError),
@@ -1241,7 +1273,7 @@ async fn validate_session(
             {
                 SessionCheck::Authenticated {
                     actor: SessionActor::Operator { id: operator_id },
-                    iat: payload.iat,
+                    payload,
                 }
             }
             // Operator gone, deactivated, changed password or logged out → drop it.
@@ -1292,8 +1324,56 @@ async fn validate_session(
             sessions_revoked_at: user.sessions_revoked_at,
             exp: payload.exp,
         },
-        iat: payload.iat,
+        payload,
     }
+}
+
+/// A session whose cookie needs a new last-activity time.
+struct ActiveSession {
+    payload: TenantSessionPayload,
+    limit: IdleLimit,
+    cookie_path: String,
+}
+
+impl ActiveSession {
+    /// Stamp activity now on the session cookie of `resp`, unless the page
+    /// set its own. Sign-in time and expiry stay, so the session lives no
+    /// longer and a logout still ends it.
+    fn renew(mut self, resp: &mut Response, secret: &tenant_console::SessionSecret) {
+        if sets_cookie(resp.headers(), tenant_console::COOKIE_NAME) {
+            return;
+        }
+        self.payload.seen = IdleLimit::stamp(Some(self.limit));
+        let left = self.payload.exp - chrono::Utc::now().timestamp();
+        let value = tenant_console::encode(secret, &self.payload);
+        let cookie = console_cookie(tenant_console::COOKIE_NAME, &value, &self.cookie_path, left);
+        resp.headers_mut().append(header::SET_COOKIE, cookie);
+    }
+}
+
+/// To the sign-in page, which says why. A script's request keeps the dead
+/// cookie, so the next page load still learns the reason.
+fn idle_sign_out(
+    limit: IdleLimit,
+    path: &str,
+    headers: &HeaderMap,
+    cfg: &TenantSessionConfig,
+    routes: &super::routes::RouteConfig,
+    cookie_path: &str,
+) -> Response {
+    let to = tenant_login_url(path, routes, cookie_path);
+    let mut resp = flash::signed_redirect(
+        &cfg.secret,
+        &to,
+        flash::Flash::Error(&limit.ended_message()),
+    );
+    if crate::http::error_pages::is_page_load(headers) {
+        resp.headers_mut().append(
+            header::SET_COOKIE,
+            console_cookie(tenant_console::COOKIE_NAME, "", cookie_path, 0),
+        );
+    }
+    resp
 }
 
 fn redirect_to_tenant_login(
@@ -1301,13 +1381,21 @@ fn redirect_to_tenant_login(
     routes: &super::routes::RouteConfig,
     cookie_path: &str,
 ) -> Redirect {
+    Redirect::to(&tenant_login_url(next_path, routes, cookie_path))
+}
+
+/// The sign-in page that comes back to `next_path`.
+fn tenant_login_url(
+    next_path: &str,
+    routes: &super::routes::RouteConfig,
+    cookie_path: &str,
+) -> String {
     let next = if next_path == routes.login_url || next_path.starts_with(&routes.logout_url) {
         tenant_home(cookie_path)
     } else {
         next_path.to_string()
     };
-    let location = format!("{}?next={}", routes.login_url, urlencoding_lite(&next));
-    Redirect::to(&location)
+    format!("{}?next={}", routes.login_url, urlencoding_lite(&next))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1784,6 +1872,7 @@ async fn redeem_impersonation_handoff(
     );
     // The session dates from the handoff's mint, on the console's clock.
     session.iat = payload.iat;
+    session.seen = IdleLimit::stamp(routes.idle_limit());
     let cookie_value = tenant_console::encode(&cfg.secret, &session);
     let cookie = console_cookie(
         tenant_console::COOKIE_NAME,
@@ -2268,6 +2357,7 @@ async fn change_password_submit(
             route_ttl(routes)
                 .min(session_exp - chrono::Utc::now().timestamp())
                 .max(1),
+            routes.idle_limit(),
         ),
     );
     resp
@@ -2729,6 +2819,7 @@ mod resolver_error_tests {
             None,
             &storage,
             &super::super::routes::RouteConfig::default(),
+            &mut None,
         )
         .await;
         let status = resp.status();

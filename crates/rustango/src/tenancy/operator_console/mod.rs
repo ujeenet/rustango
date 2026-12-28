@@ -1270,7 +1270,7 @@ async fn require_session(
             // its own cookie (a password change): the last one wins.
             if let Some(renewed) = payload
                 .renewed_within(state.session_lifetime)
-                .filter(|_| !sets_session_cookie(&resp))
+                .filter(|_| !crate::auth::signed_cookie::sets_cookie(resp.headers(), COOKIE_NAME))
             {
                 resp.headers_mut().append(
                     header::SET_COOKIE,
@@ -1638,18 +1638,6 @@ fn session_cookie(secret: &SessionSecret, payload: &SessionPayload) -> HeaderVal
     let left = payload.exp - chrono::Utc::now().timestamp();
     let value = session::encode(secret, payload);
     crate::auth::signed_cookie::console_cookie(COOKIE_NAME, &value, "/", left)
-}
-
-/// Whether `resp` already carries a console session `Set-Cookie`.
-fn sets_session_cookie(resp: &Response<Body>) -> bool {
-    resp.headers()
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .any(|v| {
-            v.split_once('=')
-                .is_some_and(|(name, _)| name.trim() == COOKIE_NAME)
-        })
 }
 
 /// The signed-in, active operator: the check every console request and

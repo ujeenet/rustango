@@ -782,6 +782,7 @@ theme_mode       = "auto"           # auto | light | dark
 url_prefix       = "/admin"
 allowed_tables   = []               # empty = every registered model
 read_only_tables = ["orders"]
+session_timeout_minutes = 30        # sign out after 30 quiet minutes
 docs_link        = "/handbook"      # false = no link
 ```
 
@@ -795,6 +796,7 @@ docs_link        = "/handbook"      # false = no link
 | `allowed_tables` | `[]`, every model | | Same as `show_only` |
 | `read_only_tables` | `[]` | | Same as `read_only` |
 | `require_access_admin` | `true` | | Tenant admin only: `true` is `ConsoleAccess::AccessAdmin` (a non-superuser needs `auth.access_admin`, else a 403), `false` is `AnyActiveUser` (every active user, limited to their table permissions) |
+| `session_timeout_minutes` | none: no limit | | Sign a user out after this many minutes without a request; see [Idle sign-out](#idle-sign-out). `0` is no limit |
 | `docs_link` | the rustango docs of your version | | The **Docs** link in the sidebar. A URL points it at your own handbook: an `http://` or `https://` address, or a path on this site. `false` hides it |
 
 The **Docs** link opens in a new tab. Only signed-in users see it, because its
@@ -802,7 +804,8 @@ address names your rustango version. An admin without a login never shows it.
 The server itself never opens the address.
 
 A tenancy app (`Cli::tenancy()`) applies `title`, `subtitle`, `url_prefix`,
-`allowed_tables`, `read_only_tables` and `docs_link` to the tenant admin too.
+`allowed_tables`, `read_only_tables`, `session_timeout_minutes` and `docs_link`
+to the tenant admin too.
 `docs_link` also goes to the operator console.
 
 `[brand]` also styles the built-in error pages, which a page load in a browser gets; see [Error pages](html-views.md#error-pages).
@@ -939,6 +942,36 @@ framework logo (`rustango.png` under the static URL); the theme is
 
 ---
 
+### Idle sign-out
+
+People leave an admin page open and walk away. `session_timeout_minutes`
+signs them out: after that many minutes without a request, the next click goes
+to the sign-in page. The page says why, and after the sign-in the user is back
+where they were. It is off until you set it.
+
+```toml
+[admin]
+session_timeout_minutes = 30
+```
+
+- **What counts as activity:** each request to the admin, also those a script
+  sends, such as the search in a foreign key field. A page that is only open
+  sends nothing. A form sent after the limit is not saved.
+- **The other limit stays.** A session also ends 8 hours after the sign-in in
+  this admin, and after `RouteConfig::tenant_session_ttl` (7 days) in the tenant
+  admin, however busy the user is.
+- **It can end a little early,** up to a tenth: 27 minutes instead of 30. The
+  time is in the session cookie, and the cookie is not written on each request.
+  There is no table and no extra query.
+- **Turning it on signs nobody out.** An older cookie counts as active now.
+
+| Where | What applies |
+|---|---|
+| This admin | the setting, or `.idle_timeout(Duration)` on the builder |
+| The tenant admin, with impersonation | the setting, or `RouteConfig::tenant_idle_timeout` |
+| The operator console | not this setting: it always ends after 30 quiet minutes |
+| Your own pages with `SessionUser` | no limit, and a visit there is no activity for the admin. When the admin ends a quiet session, the user is signed out on these pages too |
+
 ## `Builder` reference
 
 Every method on `admin::Builder` (each returns `Self` for chaining unless noted):
@@ -967,6 +1000,7 @@ Every method on `admin::Builder` (each returns `Self` for chaining unless noted)
 | `logout_url(u)` | POST target for the sidebar Logout button. Default `{admin_prefix}/logout`; tenant admins set it to their tenancy logout route. |
 | `secure_cookies(bool)` | Set the `Secure` (HTTPS-only) flag on the session cookie. `new` follows `[security].secure_cookies`, else secure unless `RUSTANGO_ENV` is `dev` or `test`. |
 | `theme_mode(m)` | `"light"` / `"dark"` / `"auto"`. |
+| `idle_timeout(duration)` | Sign a user out after this long without a request; zero is no limit. See [Idle sign-out](#idle-sign-out). |
 | `docs_link(link)` | Where the sidebar's **Docs** link goes: `DocsLink::to("/handbook")?`, or `DocsLink::hidden()`. From `rustango::server`. |
 | `brand_logo_url(url)` | Logo above the title. |
 | `brand_favicon_url(url)` | Favicon URL; unset keeps the bundled icon. |

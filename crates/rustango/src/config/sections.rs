@@ -447,6 +447,9 @@ pub struct AdminSettings {
     /// tenant admin. `None` means yes; set `false` to let every active
     /// user in, limited to their table permissions.
     pub require_access_admin: Option<bool>,
+    /// Minutes without a request after which a signed-in user is signed
+    /// out of the admin or the tenant admin. `None` and `0` are no limit.
+    pub session_timeout_minutes: Option<u32>,
     /// The "Docs" link signed-in users see: `false` hides it, a URL
     /// replaces it. `None` is the docs of this rustango version.
     pub docs_link: Option<crate::server::DocsLink>,
@@ -461,8 +464,18 @@ with_setters!(AdminSettings {
     with_theme_mode => theme_mode: Option<String>,
     with_url_prefix => url_prefix: Option<String>,
     with_require_access_admin => require_access_admin: Option<bool>,
+    with_session_timeout_minutes => session_timeout_minutes: Option<u32>,
     with_docs_link => docs_link: Option<crate::server::DocsLink>,
 });
+
+impl AdminSettings {
+    /// `session_timeout_minutes` as a duration; zero is no limit.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn session_timeout(&self) -> Option<std::time::Duration> {
+        let minutes = self.session_timeout_minutes?;
+        Some(std::time::Duration::from_secs(u64::from(minutes) * 60))
+    }
+}
 
 /// Host-wide tenancy settings. Per-tenant resolver config lives on
 /// the `Org` row in the registry.
@@ -1559,6 +1572,26 @@ mod tests {
         assert!(s.allowed_tables.is_empty());
         assert!(s.read_only_tables.is_empty());
         assert!(s.docs_link.is_none());
+        assert!(s.session_timeout_minutes.is_none());
+    }
+
+    #[test]
+    fn admin_session_timeout_takes_whole_minutes() {
+        let read = |v: &str| {
+            toml::from_str::<AdminSettings>(&format!("session_timeout_minutes = {v}"))
+                .map(|s| s.session_timeout_minutes)
+        };
+        assert_eq!(read("15").unwrap(), Some(15));
+        assert_eq!(read("0").unwrap(), Some(0));
+        for bad in ["-1", "1.5", "\"soon\"", "true", "4294967296"] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
+        #[cfg(any(feature = "admin", feature = "tenancy"))]
+        {
+            let longest = AdminSettings::default().with_session_timeout_minutes(Some(u32::MAX));
+            let secs = u64::from(u32::MAX) * 60;
+            assert_eq!(longest.session_timeout().unwrap().as_secs(), secs);
+        }
     }
 
     #[test]

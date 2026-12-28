@@ -24,7 +24,7 @@ use axum::{
     Router,
 };
 
-use super::session::{self, SESSION_COOKIE};
+use super::session;
 use super::urls::AppState;
 use super::user::AdminUser;
 use crate::auth::sso::link::{signal_refused, Account, AccountLookup, EmailLookup};
@@ -388,14 +388,11 @@ async fn mint_session(
         &auth_hash,
         user.sessions_revoked_at,
         ttl_secs,
-    );
-    let session_cookie = format!(
-        "{SESSION_COOKIE}={cookie_value}; Path=/; HttpOnly; SameSite=Lax{s}",
-        s = cookie_attrs(state.config.secure_cookies()),
+        state.config.idle,
     );
     let redirect_to = super::login_view::admin_landing(state, next);
     let mut resp = Redirect::to(&redirect_to).into_response();
-    if let Ok(v) = HeaderValue::from_str(&session_cookie) {
+    if let Some(v) = session::set_cookie(&cookie_value, state.config.secure_cookies()) {
         resp.headers_mut().append(header::SET_COOKIE, v);
     }
     clear_flow(&mut resp, state);
