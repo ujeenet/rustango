@@ -92,6 +92,12 @@ pub enum PooledConn {
     Sqlite(crate::sql::DbConn<sqlx::Sqlite>),
 }
 
+impl crate::sql::db_pool::Discard for PoolConn {
+    fn discard(&mut self) {
+        self.close_on_drop();
+    }
+}
+
 impl Pool {
     /// Take one connection to run several queries on; see [`PoolConn`].
     ///
