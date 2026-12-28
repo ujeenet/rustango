@@ -681,6 +681,36 @@ fn json_of(
     }
 }
 
+/// A write's returned row, read as a SELECT of the same row is. `None` on
+/// MySQL, whose reply holds only an id.
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+impl super::InsertReturningPool {
+    fn row(&self) -> Option<RowRef<'_>> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::PgRow(r) => Some(RowRef::Postgres(r)),
+            #[cfg(feature = "mysql")]
+            Self::MySqlAutoId(_) | Self::MySqlAutoIdRow(..) => None,
+            #[cfg(feature = "sqlite")]
+            Self::SqliteRow(r) => Some(RowRef::Sqlite(r)),
+        }
+    }
+
+    /// Its `fields` as JSON, a bad cell as `null`.
+    pub(crate) fn json(
+        &self,
+        fields: &[&'static crate::core::FieldSchema],
+    ) -> Option<serde_json::Value> {
+        self.row()
+            .map(|r| lenient(json_of(r, fields, CellDecode::LENIENT)))
+    }
+
+    /// The model it holds, when every column was returned.
+    pub(crate) fn model<T: super::DecodeModel>(&self) -> Option<Result<T, ExecError>> {
+        self.row().map(|r| r.model().map_err(ExecError::from))
+    }
+}
+
 /// Each joined column's `<alias>__<col>` JSON key and result label, built
 /// once per query rather than per row.
 fn joined_columns(joins: &[crate::core::Join]) -> Vec<(String, crate::core::joins::JoinedLabel)> {

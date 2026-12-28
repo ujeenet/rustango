@@ -456,6 +456,14 @@ trait SerializerBridge: Send + Sync {
         related: &'a Related,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Value>, crate::sql::ExecError>> + Send + 'a>>;
 
+    /// One written row, rendered as [`Self::render_rows`] does with nothing
+    /// `related` to load; `None` when the write returned no row.
+    fn render_written(
+        &self,
+        row: &crate::sql::InsertReturningPool,
+        related: &Related,
+    ) -> Option<Result<Value, crate::sql::ExecError>>;
+
     /// Whether rendering reads the caller's codenames.
     #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
     fn uses_context(&self) -> bool;
@@ -554,6 +562,15 @@ trait SerializerBridge: Send + Sync {
 struct Bridge<S>(PhantomData<S>);
 
 #[cfg(feature = "serializer")]
+impl<S: crate::api::serializer::ModelSerializer> Bridge<S> {
+    fn value_of(s: &S, m: &S::Model, ctx: &crate::api::serializer::SerializerContext) -> Value {
+        let mut v = s.to_value_in(ctx);
+        S::null_unloaded(m, &mut v);
+        v
+    }
+}
+
+#[cfg(feature = "serializer")]
 fn bridge<S>() -> Bridged
 where
     S: crate::api::serializer::ModelSerializer + Send + Sync + 'static,
@@ -615,13 +632,19 @@ where
             Ok(out
                 .iter()
                 .zip(&models)
-                .map(|(s, m)| {
-                    let mut v = s.to_value_in(ctx);
-                    S::null_unloaded(m, &mut v);
-                    v
-                })
+                .map(|(s, m)| Self::value_of(s, m, ctx))
                 .collect())
         })
+    }
+
+    fn render_written(
+        &self,
+        row: &crate::sql::InsertReturningPool,
+        related: &Related,
+    ) -> Option<Result<Value, crate::sql::ExecError>> {
+        let ctx = &related.ctx;
+        let model = row.model::<S::Model>()?;
+        Some(model.map(|m| Self::value_of(&S::from_model_in(&m, ctx), &m, ctx)))
     }
 
     fn uses_context(&self) -> bool {
@@ -1254,6 +1277,15 @@ struct Related {
 }
 
 impl Related {
+    /// Whether a render reads nothing but the row itself.
+    fn is_empty(&self) -> bool {
+        let plan = &self.plan;
+        plan.joins.is_empty()
+            && plan.prefetch.is_empty()
+            && plan.links.is_empty()
+            && !plan.bridge.as_ref().is_some_and(|b| b.computes_batches())
+    }
+
     /// `q` with the joins added; a hidden parent decodes as not loaded.
     #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
     fn load(&self, q: &SelectQuery) -> SelectQuery {
@@ -2505,13 +2537,14 @@ impl AcquiredConn {
         crate::sql::select_rows_scoped_related::<T>(q, &self.pool).await
     }
 
-    /// Insert a row and return its primary key; audited models write a `create` row.
-    async fn insert_returning_pk(
+    /// Insert a row and return its primary key and the columns `q` returns;
+    /// audited models write a `create` row.
+    async fn insert_returning(
         &mut self,
         q: &InsertQuery,
         pk_field: &crate::core::FieldSchema,
-    ) -> Result<SqlValue, crate::sql::ExecError> {
-        crate::orm::audit::insert(&self.pool, q, pk_field).await
+    ) -> Result<(SqlValue, crate::sql::InsertReturningPool), crate::sql::ExecError> {
+        crate::orm::audit::insert_returning(&self.pool, q, pk_field).await
     }
 }
 
@@ -5400,33 +5433,33 @@ enum NewAt<'a> {
     },
 }
 
-/// Run `INSERT … RETURNING <pk>`; `Err` carries the code and message of the
-/// answer, per [`write_failure`].
+/// Run `INSERT … RETURNING <returning>`, which names the key; `Err` carries
+/// the code and message of the answer, per [`write_failure`].
 async fn insert_one(
     state: &ViewSetState,
     acq: &mut AcquiredConn,
     (add_hooks, claims): (&WrittenRow, &RoutingClaims),
     (columns, values): (Vec<&'static str>, Vec<SqlValue>),
-    pk_field: &'static crate::core::FieldSchema,
-) -> Result<SqlValue, ApiError> {
+    (pk_field, returning): (&'static crate::core::FieldSchema, Vec<&'static str>),
+) -> Result<(SqlValue, crate::sql::InsertReturningPool), ApiError> {
     let query = InsertQuery {
         model: state.vs.schema,
         columns,
         values,
-        returning: vec![pk_field.column],
+        returning,
         on_conflict: None,
         generated: vec![],
         table_lock_wait: None,
     };
-    let pk_val = if add_hooks.on_rows() || claims.any() {
+    let inserted = if add_hooks.on_rows() || claims.any() {
         insert_admitted(acq, add_hooks, claims, &query, pk_field).await?
     } else {
-        acq.insert_returning_pk(&query, pk_field)
+        acq.insert_returning(&query, pk_field)
             .await
             .map_err(|e| write_failure("viewset::create", &e))?
     };
     wrote(state);
-    Ok(pk_val)
+    Ok(inserted)
 }
 
 /// The re-check of a row a write made or changed, inside the write's
@@ -5675,7 +5708,7 @@ async fn insert_admitted(
     claims: &RoutingClaims,
     query: &InsertQuery,
     pk_field: &'static crate::core::FieldSchema,
-) -> Result<SqlValue, ApiError> {
+) -> Result<(SqlValue, crate::sql::InsertReturningPool), ApiError> {
     // MySQL breaks two claims of one free value with a deadlock: retry once.
     let mut retry = claims.any();
     loop {
@@ -5683,8 +5716,9 @@ async fn insert_admitted(
             .begin(&acq.pool, &SqlValue::Null)
             .await
             .map_err(|e| e.into_failure("viewset::create"))?;
-        let pk = match crate::orm::audit::insert_tx_on(&mut tx, query, pk_field).await {
-            Ok(pk) => pk,
+        let inserted = crate::orm::audit::insert_returning_tx(&mut tx, query, pk_field).await;
+        let (pk, row) = match inserted {
+            Ok(inserted) => inserted,
             Err(e) => {
                 let _ = tx.rollback().await;
                 if e.is_deadlock() && std::mem::take(&mut retry) {
@@ -5718,7 +5752,7 @@ async fn insert_admitted(
         tx.commit()
             .await
             .map_err(|e| write_failure("viewset::create", &e.into()))?;
-        return Ok(pk);
+        return Ok((pk, row));
     }
 }
 
@@ -5766,7 +5800,8 @@ async fn create_one(
         Ok(l) => l,
         Err(resp) => return resp,
     };
-    let pk = if let Some(app) = app {
+    let fields = state.effective_fields();
+    let (pk, echoed) = if let Some(app) = app {
         let rows = [hooked::NewRow {
             json,
             values: collected,
@@ -5774,7 +5809,7 @@ async fn create_one(
         }];
         let checks = (write_set, add_hooks);
         match hooked::save_new(state, acq, app, checks, (&rows, false), pk_field).await {
-            Ok(mut pks) => pks.remove(0),
+            Ok(mut pks) => (pks.remove(0), None),
             Err(resp) => return resp,
         }
     } else {
@@ -5791,13 +5826,25 @@ async fn create_one(
             Err(e) => return json_server_error("viewset::create::fk", &e),
         }
         let row = collected.into_iter().unzip();
-        match insert_one(state, acq, (add_hooks, &claims), row, pk_field).await {
-            Ok(pk) => pk,
+        // The INSERT returns the whole row when that is all the answer shows.
+        let whole = read_back.whole_row(state, acq).filter(|_| !claims.any());
+        let echoes = whole.is_some();
+        let on = (pk_field, whole.unwrap_or_else(|| vec![pk_field.column]));
+        match insert_one(state, acq, (add_hooks, &claims), row, on).await {
+            Ok((pk, row)) => {
+                let echoed = echoes
+                    .then(|| read_back.echo(&row, pk_field, &fields))
+                    .flatten();
+                (pk, echoed)
+            }
             Err(e) => return e.into_response(),
         }
     };
-    let fields = state.effective_fields();
-    let obj = match fetch_by_pk_scoped(state, acq, pk_field, pk.clone(), &fields, read_back).await {
+    let obj = match echoed {
+        Some(row) => row.map(Some),
+        None => fetch_by_pk_scoped(state, acq, pk_field, pk.clone(), &fields, read_back).await,
+    };
+    let obj = match obj {
         // Outside a global scope or filter backend: echo the key alone.
         Ok(row) => row.unwrap_or_else(|| key_only(pk_field, &pk)),
         Err(e) if read_back.may_answer_key() => saved_but(pk_field, &pk, &e),
@@ -6741,6 +6788,34 @@ impl ReadBack {
 
     fn scope(&self) -> &[WhereExpr] {
         &self.scope
+    }
+
+    /// The columns a write returns when its row alone makes the answer:
+    /// nothing may hide the row, and nothing else is loaded for it. `None`
+    /// without RETURNING, and for a runtime model, which reads strictly.
+    fn whole_row(&self, state: &ViewSetState, acq: &AcquiredConn) -> Option<Vec<&'static str>> {
+        let alone = self.scope.is_empty() && self.view_gate.is_none() && self.related.is_empty();
+        let shown = |f: &&crate::core::FieldSchema| !self.pk_only || f.primary_key;
+        (alone && !state.vs.is_runtime() && acq.pool.dialect().supports_returning()).then(|| {
+            let shown = state.vs.schema.scalar_fields().filter(shown);
+            shown.map(|f| f.column).collect()
+        })
+    }
+
+    /// The answer from the row a write returned with [`Self::whole_row`].
+    fn echo(
+        &self,
+        row: &crate::sql::InsertReturningPool,
+        pk_field: &'static crate::core::FieldSchema,
+        fields: &[&'static crate::core::FieldSchema],
+    ) -> Option<Result<Value, crate::sql::ExecError>> {
+        if self.pk_only {
+            return row.json(&[pk_field]).map(Ok);
+        }
+        match &self.related.plan.bridge {
+            Some(bridge) => bridge.render_written(row, &self.related),
+            None => row.json(fields).map(Ok),
+        }
     }
 
     /// Whether app code renders the answer (`computed_batch`): its failure

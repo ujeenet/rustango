@@ -10,6 +10,8 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use rust_decimal::Decimal;
 use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
 use rustango::sql::query_counter::QueryCounter;
@@ -47,10 +49,100 @@ impl NoteSerializer {
     }
 }
 
+/// Every kind of column, and those the database fills: defaults, a generated
+/// one and `slug`, which a `BEFORE` trigger sets on Postgres.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "stmt_wide", app = "stmt_counts")]
+pub struct Wide {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 50)]
+    pub title: String,
+    #[rustango(max_length = 50, default = "'none'")]
+    pub slug: String,
+    pub flag: bool,
+    pub small: i16,
+    pub mid: i32,
+    #[rustango(default = "7")]
+    pub big: i64,
+    pub ratio: f32,
+    pub score: f64,
+    pub day: NaiveDate,
+    pub at: NaiveTime,
+    pub seen: DateTime<Utc>,
+    pub uid: uuid::Uuid,
+    pub doc: Value,
+    #[rustango(max_digits = 10, decimal_places = 2)]
+    pub price: Decimal,
+    pub weight: Decimal,
+    #[rustango(max_length = 50)]
+    pub note: Option<String>,
+    #[rustango(generated_as = "mid * 2")]
+    pub doubled: i32,
+    #[rustango(auto_now)]
+    pub changed: Auto<DateTime<Utc>>,
+}
+
+const WIDE: &[&str] = &[
+    "id", "title", "slug", "flag", "small", "mid", "big", "ratio", "score", "day", "at", "seen",
+    "uid", "doc", "price", "weight", "note", "doubled", "changed",
+];
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Wide)]
+struct WideSerializer {
+    #[serializer(read_only)]
+    pub id: Auto<i64>,
+    pub title: String,
+    #[serializer(read_only)]
+    pub slug: String,
+    pub flag: bool,
+    pub mid: i32,
+    #[serializer(read_only)]
+    pub big: i64,
+    pub ratio: f32,
+    pub score: f64,
+    pub small: i16,
+    pub day: NaiveDate,
+    pub at: NaiveTime,
+    pub seen: DateTime<Utc>,
+    pub uid: uuid::Uuid,
+    pub doc: Value,
+    pub price: Decimal,
+    pub weight: Decimal,
+    pub note: Option<String>,
+    #[serializer(read_only)]
+    pub doubled: i32,
+}
+
+const WIDE_BODY: &str = r#"{"title":"One Two","flag":true,"small":-3,"mid":21,"ratio":0.1,
+    "score":3.0,"day":"2026-02-28","at":"09:30:00","seen":"2026-02-28T10:11:12.123456Z",
+    "uid":"6f1c1f0e-52c5-4a5e-9f0e-0a4f3a8a1b2c","doc":{"b":[1,2.5,null],"a":"x"},
+    "price":"12.5","weight":"1.250"}"#;
+
 const FIELDS: &[&str] = &["id", "title", "stars"];
 
 async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Note>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Wide>(pool).await;
+    if pool.dialect().name() == "postgres" {
+        for sql in [
+            "CREATE OR REPLACE FUNCTION stmt_wide_slug() RETURNS trigger AS $$ BEGIN \
+             NEW.slug := lower(NEW.title); RETURN NEW; END $$ LANGUAGE plpgsql",
+            "CREATE TRIGGER stmt_wide_slug BEFORE INSERT OR UPDATE ON stmt_wide \
+             FOR EACH ROW EXECUTE FUNCTION stmt_wide_slug()",
+        ] {
+            rustango::sql::raw_execute_pool(sql, vec![], pool)
+                .await
+                .expect("trigger");
+        }
+    }
+}
+
+/// Statements of a write whose answer is the row it returns; one more where
+/// the row must be read back.
+fn plus_read_back(pool: &Pool, writes: usize) -> usize {
+    writes + usize::from(!pool.dialect().supports_returning())
 }
 
 fn notes() -> ViewSet {
@@ -115,6 +207,36 @@ async fn a_serializer_patch_reads_the_stored_row_once(pool: &Pool) {
     assert_eq!(sent, 1);
 }
 
+/// The two shapes a wide row answers in: the field list and a serializer.
+fn wide(pool: &Pool) -> [axum::Router; 2] {
+    let set = || ViewSet::for_model(Wide::SCHEMA, WIDE).allow_anonymous();
+    [
+        set().router("/w", pool.clone()),
+        set()
+            .serializer::<WideSerializer>()
+            .router("/w", pool.clone()),
+    ]
+}
+
+/// The answer of a create is what a later GET says, byte for byte.
+async fn a_create_answers_the_row_it_wrote(pool: &Pool) {
+    for app in &wide(pool) {
+        let (status, made, sent) = send(app, Method::POST, "/w", WIDE_BODY).await;
+        assert_eq!(status, StatusCode::CREATED, "{made}");
+        assert_eq!(sent, plus_read_back(pool, 1), "{made}");
+        let v: Value = serde_json::from_str(&made).unwrap();
+        assert_eq!((&v["big"], &v["doubled"]), (&7.into(), &42.into()), "{made}");
+        let slug = match pool.dialect().name() {
+            "postgres" => "one two",
+            _ => "none",
+        };
+        assert_eq!(v["slug"], slug, "{made}");
+        let uri = format!("/w/{}", v["id"]);
+        let (_, read, _) = send(app, Method::GET, &uri, "").await;
+        assert_eq!(made, read);
+    }
+}
+
 /// `(uri, count in the answer, statements)`: 7 rows, pages of 3.
 async fn a_last_page_needs_no_count(pool: &Pool) {
     seed(pool, 7).await;
@@ -170,5 +292,6 @@ tri_dialect_test! {
         a_serializer_patch_reads_the_stored_row_once,
         a_last_page_needs_no_count,
         an_html_last_page_needs_no_count,
+        a_create_answers_the_row_it_wrote,
     ],
 }
