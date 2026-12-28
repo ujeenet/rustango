@@ -430,10 +430,17 @@ impl PaginationStyle {
 /// [`crate::sql::select_rows_pool_with_related`], which decodes on all
 /// three backends, then maps each model through `S::from_model` and
 /// `to_value`.
-/// Outer `Err`: the row load failed. Inner `Err`: the body is invalid.
-type PatchCheck<'a> = Pin<
+/// Outer `Err`: the row did not decode. Inner `Err`: the body is invalid.
+type PatchCheck = Result<Result<(), crate::forms::FormErrors>, crate::sql::ExecError>;
+
+/// The stored row as a PATCH check wants it, read by the bridge that takes it back.
+#[cfg_attr(not(feature = "serializer"), allow(dead_code))]
+struct StoredModel(Box<dyn std::any::Any + Send>);
+
+/// The row a write locked, as the hooks judge it and as its serializer checks it.
+type StoredRow<'a> = Pin<
     Box<
-        dyn Future<Output = Result<Result<(), crate::forms::FormErrors>, crate::sql::ExecError>>
+        dyn Future<Output = Result<Option<(Value, StoredModel)>, crate::sql::ExecError>>
             + Send
             + 'a,
     >,
@@ -486,14 +493,15 @@ trait SerializerBridge: Send + Sync {
     /// per-field errors for a 400 response.
     fn validate_body(&self, body: &Value) -> Result<(), crate::forms::FormErrors>;
 
-    /// PATCH: validate `body` over the row `q` locks in `tx`.
-    /// No row skips the check; the UPDATE then answers 404.
-    fn validate_patch<'a>(
+    /// The row `q` locks in `tx`, for the hooks and for [`Self::validate_patch`].
+    fn read_stored<'a>(
         &'a self,
         tx: &'a mut crate::sql::PoolTx<'static>,
         q: &'a SelectQuery,
-        body: &'a Value,
-    ) -> PatchCheck<'a>;
+    ) -> StoredRow<'a>;
+
+    /// PATCH: validate `body` over the row [`Self::read_stored`] gave.
+    fn validate_patch(&self, stored: StoredModel, body: &Value) -> PatchCheck;
 
     /// Whether the serializer has a `validate_in` check.
     fn checks_in_tx(&self) -> bool;
@@ -671,18 +679,24 @@ where
         s.validate()
     }
 
-    fn validate_patch<'a>(
+    fn read_stored<'a>(
         &'a self,
         tx: &'a mut crate::sql::PoolTx<'static>,
         q: &'a SelectQuery,
-        body: &'a Value,
-    ) -> PatchCheck<'a> {
+    ) -> StoredRow<'a> {
         Box::pin(async move {
-            let models = crate::sql::select_rows_tx_with_related::<S::Model>(q, tx).await?;
-            Ok(models
-                .first()
-                .map_or(Ok(()), |m| S::validate_patch(m, body)))
+            let fields: Vec<_> = q.model.scalar_fields().collect();
+            let row = crate::sql::select_one_row_both_tx::<S::Model>(tx, q, &fields).await?;
+            Ok(row.map(|(json, model)| (json, StoredModel(Box::new(model)))))
         })
+    }
+
+    fn validate_patch(&self, stored: StoredModel, body: &Value) -> PatchCheck {
+        let model = stored
+            .0
+            .downcast::<Result<S::Model, crate::sql::ExecError>>()
+            .unwrap_or_else(|_| unreachable!("a stored row of another serializer"));
+        Ok(S::validate_patch(&(*model)?, body))
     }
 
     fn checks_in_tx(&self) -> bool {
@@ -5160,6 +5174,20 @@ enum ItemRead<'t> {
     /// Always; locked in `tx` when the write holds one, so the hooks judge
     /// the row the write changes and no other.
     Always(Option<&'t mut crate::sql::PoolTx<'static>>),
+    /// Locked in the transaction, and kept for the serializer's PATCH check.
+    Kept(
+        &'t mut crate::sql::PoolTx<'static>,
+        &'t dyn SerializerBridge,
+    ),
+}
+
+/// `q`, locking the rows it selects for the write that follows.
+fn locking(mut q: SelectQuery) -> SelectQuery {
+    q.lock_mode = Some(crate::core::LockMode {
+        silent_on_sqlite: true,
+        ..crate::core::LockMode::default()
+    });
+    q
 }
 
 /// Run the "view" hook, then `action`'s, on the stored row inside `scope`:
@@ -5171,26 +5199,33 @@ async fn gate_item(
     (pk_field, pk): (&'static crate::core::FieldSchema, &SqlValue),
     (scope, read): (&[WhereExpr], ItemRead<'_>),
     action: Option<&'static str>,
-) -> Result<(), Response> {
+) -> Result<Option<StoredModel>, Response> {
     let (schema, hooks) = (state.vs.schema, state.vs.hooks);
+    let mut kept = None;
     let hooked = hooks.judges(schema.table, action);
     let mut q = SelectQuery::by_pk(schema, pk_field.column, pk.clone());
     q.where_clause = narrow(q.where_clause, scope.to_vec());
     let verdict = match read {
-        ItemRead::IfHooked if !hooked => return Ok(()),
+        ItemRead::IfHooked if !hooked => return Ok(None),
         ItemRead::IfHooked | ItemRead::Always(None) => {
             let fields: Vec<_> = schema.scalar_fields().collect();
             let row = acq.select_one_as_json(&q, &fields).await;
             row.map(|row| row.map(|row| hooks.judge(schema.table, parts, &row, action)))
         }
         ItemRead::Always(Some(tx)) => hooks.judge_locked(tx, parts, q, action).await,
+        ItemRead::Kept(tx, bridge) => bridge.read_stored(tx, &locking(q)).await.map(|row| {
+            row.map(|(row, model)| {
+                kept = Some(model);
+                hooks.judge(schema.table, parts, &row, action)
+            })
+        }),
     }
     .map_err(|e| json_server_error("viewset::object_permissions", &e))?;
     use crate::auth::object_permissions::Verdict;
     match verdict {
         None | Some(Verdict::Hidden) => Err(json_error(StatusCode::NOT_FOUND, "not found")),
         Some(Verdict::Refused) => Err(json_error(StatusCode::FORBIDDEN, "forbidden")),
-        Some(Verdict::Allowed) => Ok(()),
+        Some(Verdict::Allowed) => Ok(kept),
     }
 }
 
@@ -6240,11 +6275,12 @@ impl Edit<'_> {
         let bridge = write_set.bridge.as_ref();
         // The row, read before the body is parsed: hidden is a 404 before any
         // field or FK check can answer.
-        let read = (
-            self.scope,
-            ItemRead::Always(locked.as_mut().map(|(_, tx)| &mut **tx)),
-        );
-        gate_item(state, acq, self.parts, self.item, read, Some("change")).await?;
+        let read = match (locked.as_mut(), bridge) {
+            (Some((_, tx)), Some(bridge)) if partial => ItemRead::Kept(tx, bridge.as_ref()),
+            (locked, _) => ItemRead::Always(locked.map(|(_, tx)| &mut **tx)),
+        };
+        let read = (self.scope, read);
+        let stored = gate_item(state, acq, self.parts, self.item, read, Some("change")).await?;
 
         let bytes = self
             .buffered
@@ -6273,24 +6309,29 @@ impl Edit<'_> {
 
         let mut stored_row = SelectQuery::by_pk(schema, pk_field.column, pk_val.clone());
         stored_row.where_clause = narrow(stored_row.where_clause, self.scope.to_vec());
-        stored_row.lock_mode = Some(crate::core::LockMode {
-            silent_on_sqlite: true,
-            ..crate::core::LockMode::default()
-        });
+        let stored_row = locking(stored_row);
         // PATCH checks only the sent fields, over the stored row.
         let checked_body = match bridge {
             Some(bridge) if partial => {
                 let body = write_set.patch_body(bridge.as_ref(), &json);
-                let checked = match locked.as_mut() {
-                    Some((_, tx)) => bridge.validate_patch(tx, &stored_row, &body).await,
-                    None => match crate::sql::write_tx(&acq.pool).await {
-                        Ok(mut tx) => bridge.validate_patch(&mut tx, &stored_row, &body).await,
-                        Err(e) => return Err(Failed::read(hooked, "viewset::update::begin", &e)),
-                    },
+                let failed = |e| Failed::read(hooked, "viewset::update::validate", &e);
+                let stored = match stored {
+                    Some(stored) => Some(stored),
+                    None => {
+                        let mut tx = crate::sql::write_tx(&acq.pool)
+                            .await
+                            .map_err(|e| Failed::read(hooked, "viewset::update::begin", &e))?;
+                        let row = bridge.read_stored(&mut tx, &stored_row).await;
+                        row.map_err(failed)?.map(|(_, model)| model)
+                    }
                 };
-                checked
-                    .map_err(|e| Failed::read(hooked, "viewset::update::validate", &e))?
-                    .map_err(|errs| json_form_errors(&errs))?;
+                // No row skips the check; the UPDATE then answers 404.
+                if let Some(stored) = stored {
+                    bridge
+                        .validate_patch(stored, &body)
+                        .map_err(failed)?
+                        .map_err(|errs| json_form_errors(&errs))?;
+                }
                 body
             }
             _ => {
