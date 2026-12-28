@@ -94,6 +94,7 @@ use crate::auth::access::Gate;
 use crate::core::{FieldSchema, Filter, ModelSchema, Op, SelectQuery, SqlValue, WhereExpr};
 use crate::sql::Pool;
 use crate::sql::{count_rows_pool, select_one_row_as_json, select_rows_as_json};
+use crate::text::tera_adapter::json_to_tera;
 
 /// [`stored_pk`], returning `404` from the handler when the value does not parse.
 macro_rules! pk_or_404 {
@@ -1501,17 +1502,12 @@ fn list_context(
     let mut ctx = Context::new();
     // `1 … 7 8 9 … 42` rather than one link per page.
     ctx.insert("page_marks", &page_marks(total, page_size, page));
-    // Moved in: `insert` would serialize a copy of every row.
-    let mut rows = serde_json::Map::new();
+    let rows = json_to_tera(&Value::Array(object_list));
     // `context_object_name` adds a second binding, `{{ posts }}`.
     if !vs.context_object_name.is_empty() {
-        rows.insert(
-            vs.context_object_name.clone(),
-            Value::Array(object_list.clone()),
-        );
+        ctx.insert_value(vs.context_object_name.clone(), rows.clone());
     }
-    rows.insert("object_list".to_owned(), Value::Array(object_list));
-    ctx.extend(Context::from_serialize(&Value::Object(rows)).expect("an object"));
+    ctx.insert_value("object_list", rows);
     ctx.insert("page", &page);
     ctx.insert("page_size", &page_size);
     ctx.insert("total", &total);

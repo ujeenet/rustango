@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use serde_json::Value;
+use tera::value::Key;
 
 /// Error a JSON-adapter filter or function returns. `?` works on
 /// `serde_json::Error` and `String`, as `tera::Error` did on Tera 1.
@@ -64,8 +65,72 @@ fn kwargs_to_json(kwargs: &tera::Kwargs) -> tera::TeraResult<HashMap<String, Val
         .collect()
 }
 
-fn json_to_tera(v: &Value) -> tera::Value {
-    tera::Value::from_serializable(v)
+/// The same value as `tera::Value::from_serializable(v)`. The rows of a list
+/// share their keys, which serde would copy for every row.
+pub(crate) fn json_to_tera(v: &Value) -> tera::Value {
+    to_tera(v, &mut Vec::new())
+}
+
+/// `keys` holds the keys of the object before `v` in the same list.
+fn to_tera(v: &Value, keys: &mut Vec<Key<'static>>) -> tera::Value {
+    match v {
+        Value::Null => tera::Value::none(),
+        Value::Bool(b) => (*b).into(),
+        Value::Number(n) => match (n.as_u64(), n.as_i64(), n.as_f64()) {
+            (Some(n), ..) => n.into(),
+            (_, Some(n), _) => n.into(),
+            (.., Some(n)) => n.into(),
+            _ => tera::Value::from_serializable(n),
+        },
+        Value::String(s) => s.as_str().into(),
+        Value::Array(items) => {
+            let mut keys = Vec::new();
+            let items: Vec<_> = items.iter().map(|v| to_tera(v, &mut keys)).collect();
+            items.into()
+        }
+        Value::Object(map) => {
+            let mut out = tera::Map::with_capacity(map.len());
+            for (at, (k, v)) in map.iter().enumerate() {
+                if keys.get(at).and_then(Key::as_str) != Some(k) {
+                    keys.truncate(at);
+                    keys.push(k.clone().into());
+                }
+                out.insert(keys[at].clone(), json_to_tera(v));
+            }
+            out.into()
+        }
+    }
+}
+
+/// The context `Context::from_serialize(map)` gives.
+#[cfg(feature = "admin")]
+pub(crate) fn context_of(map: &serde_json::Map<String, Value>) -> tera::Context {
+    let mut ctx = tera::Context::new();
+    for (k, v) in map {
+        ctx.insert_value(k.clone(), json_to_tera(v));
+    }
+    ctx
+}
+
+/// [`tera::escape_html`], byte for byte, writing the text between two escapes
+/// at once and not one byte at a time.
+pub(crate) fn escape_html(text: &str, out: &mut dyn std::io::Write) -> std::io::Result<()> {
+    let bytes = text.as_bytes();
+    let mut done = 0;
+    for (at, b) in bytes.iter().enumerate() {
+        let escaped: &[u8] = match b {
+            b'&' => b"&amp;",
+            b'<' => b"&lt;",
+            b'>' => b"&gt;",
+            b'"' => b"&quot;",
+            b'\'' => b"&#39;",
+            _ => continue,
+        };
+        out.write_all(&bytes[done..at])?;
+        out.write_all(escaped)?;
+        done = at + 1;
+    }
+    out.write_all(&bytes[done..])
 }
 
 /// [`json_to_tera`] with a string marked safe; anything else stays escaped.
@@ -179,6 +244,49 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_becomes_the_value_serde_gives() {
+        let v = serde_json::json!({
+            "rows": [
+                {"id": 1, "name": "a", "tags": ["x", {"id": 2}, {"id": 3}]},
+                {"id": -2, "name": null, "tags": []},
+                {"name": "other order", "id": u64::MAX},
+                {"id": 1.0, "name": "more", "tags": {"id": {"name": true}}, "extra": 1e300},
+                {},
+                "not an object",
+                {"id": "a string longer than twenty-one bytes"},
+            ],
+            "": i64::MIN,
+        });
+        let ours = json_to_tera(&v);
+        let serde = tera::Value::from_serializable(&v);
+        assert_eq!(ours, serde);
+        // `==` takes 1 for 1.0; the text also shows the kind and the key order.
+        assert_eq!(format!("{ours:?}"), format!("{serde:?}"));
+        #[cfg(feature = "admin")]
+        assert_eq!(
+            context_of(v.as_object().unwrap()),
+            tera::Context::from_serialize(&v).unwrap()
+        );
+    }
+
+    #[test]
+    fn escape_html_writes_what_tera_writes() {
+        for text in [
+            "",
+            "plain",
+            "<",
+            "&&",
+            "<a href='x'>\"q\" & é日</a>",
+            "end'",
+        ] {
+            let (mut ours, mut teras) = (Vec::new(), Vec::new());
+            escape_html(text, &mut ours).unwrap();
+            tera::escape_html(text, &mut teras).unwrap();
+            assert_eq!(ours, teras, "{text}");
+        }
+    }
 
     fn render(template: &str) -> String {
         let mut tera = tera::Tera::default();

@@ -124,6 +124,7 @@ pub fn html_tera() -> Tera {
 fn base_html_tera() -> Tera {
     let mut tera = Tera::default();
     tera.autoescape_on(vec![ESCAPE_EVERY_TEMPLATE]);
+    tera.set_escape_fn(crate::text::tera_adapter::escape_html);
     register_json_encode(&mut tera);
     register_help_filter(&mut tera);
     tera

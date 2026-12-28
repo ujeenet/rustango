@@ -112,7 +112,7 @@ base64 = "0.22"
 # Passkey (WebAuthn) crypto, pure Rust. `ciborium` parses CBOR
 # (attestation objects and COSE keys); `ring` verifies ES256 signatures.
 ciborium = "0.2"
-tera = { version = "2.4", default-features = false, features = ["preserve_order", "glob_fs"] }
+tera = { version = "2.4", default-features = false, features = ["preserve_order", "glob_fs", "no_fmt"] }
 
 # Caching
 redis = { version = "0.27", default-features = false, features = ["tokio-comp", "connection-manager", "script"] }

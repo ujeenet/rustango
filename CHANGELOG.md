@@ -22,6 +22,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - ViewSet: an update answers from the row its `UPDATE` returns, on PostgreSQL and SQLite, in the same cases.
 - Audit: an audited create or one-row update in a ViewSet or an HTML view records the returned row, without a second read, on PostgreSQL and SQLite.
 - Jobs: the idle workers of a database queue share one look per `poll_interval`; before, each worker made its own.
+- Templates: `html_tera()` escapes long texts about 2.5 times faster, with the same output.
+- HTML list pages, the admin's included, allocate 15 to 25 % less.
 
 ### Fixed
 

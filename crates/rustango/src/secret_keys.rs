@@ -55,10 +55,12 @@ pub(crate) fn secret_words() -> impl Iterator<Item = &'static str> {
 
 /// `true` when a column named `name` holds a credential by [`CREDENTIAL_WORDS`].
 pub(crate) fn is_credential_column_name(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
+    let name = name.as_bytes();
     CREDENTIAL_WORDS.iter().any(|w| {
-        name.strip_suffix(w)
-            .is_some_and(|rest| rest.is_empty() || rest.ends_with('_'))
+        name.len().checked_sub(w.len()).is_some_and(|at| {
+            let (rest, end) = name.split_at(at);
+            end.eq_ignore_ascii_case(w.as_bytes()) && (rest.is_empty() || rest.ends_with(b"_"))
+        })
     })
 }
 
