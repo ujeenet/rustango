@@ -18,7 +18,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - Tenants created or edited at the same time on MySQL or MariaDB no longer fail with a deadlock.
 
-## [0.99.3] — 2026-12-27
+## [0.99.3] — 2026-12-28
 
 ### Added
 
