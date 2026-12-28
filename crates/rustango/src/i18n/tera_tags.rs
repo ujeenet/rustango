@@ -18,8 +18,7 @@
 //! let mut tera = tera::Tera::default();
 //! rustango::i18n::tera_tags::register(&mut tera, Arc::clone(&translator));
 //!
-//! // Inject the active locale into the per-request context (typically
-//! // done by middleware that reads Accept-Language).
+//! // A page of a request gets `LANG` by itself; see below.
 //! let mut ctx = tera::Context::new();
 //! ctx.insert("LANG", "en");
 //!
@@ -30,11 +29,12 @@
 //!
 //! ## Convention: `LANG` / `TIME_ZONE` context keys
 //!
-//! The active locale travels in the context key `LANG`, and the
-//! active timezone in `TIME_ZONE`. Handler code inserts them before
-//! render — usually straight from the
-//! [`super::middleware::ActiveLocale`] extractor. Templates then read
-//! them as plain variables.
+//! The active locale travels in the context key `LANG`, its direction in
+//! `LANG_DIR`, and the active timezone in `TIME_ZONE`. When
+//! [`super::middleware::LocaleMiddleware`] ran, the template views,
+//! `http::shortcuts::render`, the context processors and the error pages
+//! insert the first two. A job or a mail calls [`insert_language`]; your
+//! code inserts `TIME_ZONE`.
 //!
 //! ## Pluralization
 //!
@@ -212,6 +212,28 @@ pub fn register_with(
             },
         ),
     );
+}
+
+/// Put `locale` into `ctx` as `LANG`, and its text direction as `LANG_DIR`.
+/// What `ctx` already holds stays, and `LANG_DIR` follows the `LANG` in it.
+///
+/// Pages of a request get both by themselves; call this where there is no
+/// request, such as a job or a mail:
+///
+/// ```ignore
+/// let mut ctx = rustango::templates::tera::Context::new();
+/// rustango::i18n::tera_tags::insert_language(&mut ctx, &user.language);
+/// let email = renderer.render("welcome", &ctx)?;
+/// ```
+pub fn insert_language(ctx: &mut tera::Context, locale: &str) {
+    if !ctx.contains_key("LANG") {
+        ctx.insert("LANG", locale);
+    }
+    if !ctx.contains_key("LANG_DIR") {
+        let lang = ctx.get("LANG").and_then(tera::Value::as_str);
+        let direction = super::text_direction(lang.unwrap_or(locale));
+        ctx.insert("LANG_DIR", direction);
+    }
 }
 
 /// Make `available_languages()` list exactly `languages`, in this order. Call

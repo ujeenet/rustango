@@ -153,6 +153,13 @@ untouched.
 
 ---
 
+## Unreleased
+
+- Templates get `LANG` and `LANG_DIR` when `LocaleMiddleware` runs. A template
+  that tests whether `LANG` is defined now finds it. Your own `LANG` still wins.
+- `html_tera()` already has `translate`, `translate_plural` and the language
+  helpers. Your `i18n::tera_tags::register` still replaces them.
+
 ## 0.99.2
 
 Without tenants and without `rustango-telemetry`, nothing in your code changes. There is no migration of its own.

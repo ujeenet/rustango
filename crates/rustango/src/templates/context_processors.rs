@@ -73,7 +73,8 @@ impl ContextProcessor {
 
 inventory::collect!(ContextProcessor);
 
-/// Merge every registered processor's keys into `ctx`. Keys the
+/// Merge every registered processor's keys into `ctx`, then `LANG` and
+/// `LANG_DIR` when `LocaleMiddleware` picked a locale. Keys the
 /// handler already set are left alone.
 ///
 /// Cheap enough to call on every request.
@@ -87,6 +88,13 @@ pub fn apply_to_context(ctx: &mut Context, parts: &Parts) {
             }
             ctx.insert(k.clone(), &v);
         }
+    }
+    // Last, so an app's own `LANG`, from a handler or a processor, wins.
+    if let Some(locale) = parts
+        .extensions
+        .get::<crate::i18n::middleware::ActiveLocale>()
+    {
+        crate::i18n::tera_tags::insert_language(ctx, &locale.0);
     }
 }
 

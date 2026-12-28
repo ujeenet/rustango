@@ -571,7 +571,8 @@ add a friendlier alias alongside `object_list` / `object`.
 
 Each entry in `form.fields` carries `name`, `column`, `ty`, `required`,
 `max_length` and `value`. `form.errors` is keyed by field name and holds one
-message per field, not a list. Every view also stamps `csrf_token` and
+message per field, not a list. With `LocaleMiddleware`, every page also has
+[`LANG` and `LANG_DIR`](i18n.md#the-language-in-templates-lang-and-lang_dir). Every view also stamps `csrf_token` and
 `csrf_input`, and every view router rejects a POST without a matching token.
 
 A checkbox and a `blank` string are never `required`, nor is a field with a
@@ -871,6 +872,7 @@ Context:
 | `csrf_token`, `csrf_input` | A CSRF token and its hidden input, under your CSRF layer's cookie name. The cookie is set only when the template uses them |
 | `error_id` | The id of the log line when the admin logged the error, or `""` |
 | `csp_nonce` | This request's CSP nonce, or `""` |
+| `LANG`, `LANG_DIR` | The visitor's language and its text direction, when `LocaleMiddleware` ran |
 | `brand_name`, `brand_logo_url`, `brand_css`, `theme_mode` | From `[brand]` |
 
 `user` needs the `tenancy` feature and a tenant host; elsewhere it is null.

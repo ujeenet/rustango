@@ -265,7 +265,8 @@ let app = Router::new()
 
 Handlers read the result with the `ActiveLocale` extractor. It's
 `Infallible`: if no middleware ran it falls back to `"en"`. It also carries
-RTL helpers so templates can branch on bidirectionality:
+RTL helpers so templates can branch on bidirectionality. Templates get the same
+two values as [`LANG` and `LANG_DIR`](i18n.md#the-language-in-templates-lang-and-lang_dir):
 
 ```rust
 loc.0            // the picked locale, e.g. "fr"
