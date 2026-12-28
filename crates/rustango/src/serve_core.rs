@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
 use tokio::runtime::Handle;
@@ -17,6 +18,20 @@ pub(crate) struct Core {
     pub(crate) index: usize,
     pub(crate) count: usize,
     pub(crate) main: Handle,
+}
+
+/// Stack of the threads `#[rustango::main]` starts, unless it names one.
+pub(crate) const MAIN_STACK_SIZE: usize = 8 * 1024 * 1024;
+
+/// What the main runtime's threads got: a handler needs the same on a core.
+static STACK_SIZE: AtomicUsize = AtomicUsize::new(MAIN_STACK_SIZE);
+
+pub(crate) fn set_stack_size(bytes: usize) {
+    STACK_SIZE.store(bytes, Ordering::Relaxed);
+}
+
+pub(crate) fn stack_size() -> usize {
+    STACK_SIZE.load(Ordering::Relaxed)
 }
 
 thread_local! {
