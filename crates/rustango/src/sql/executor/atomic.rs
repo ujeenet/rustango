@@ -1558,6 +1558,13 @@ where
     }
 }
 
+/// A write transaction at READ COMMITTED, outside any block.
+#[cfg(feature = "tenancy")]
+pub(super) async fn begin_read_committed(pool: &Pool) -> Result<PoolTx<'static>, ExecError> {
+    let opts = AtomicOptions::new().isolation(Isolation::ReadCommitted);
+    begin_block(pool, &opts, true).await
+}
+
 /// Begin the outermost block's transaction as `opts` say. Without a level or
 /// settings it sends what it always did.
 pub(super) async fn begin_block(

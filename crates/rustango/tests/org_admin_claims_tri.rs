@@ -308,6 +308,31 @@ async fn admin_and_cli_racing_for_a_prefix_one_wins(pool: &Pool) {
     eprintln!("admin won {} / cli won {}", wins.0, wins.1);
 }
 
+/// Tenants with nothing in common are created and edited at once: MySQL must
+/// not lock the gap their new hosts share, which fails some with a deadlock.
+async fn unrelated_tenants_claim_at_once(pool: &Pool) {
+    let mut tasks = tokio::task::JoinSet::new();
+    for t in 0..8 {
+        let (pool, a) = (pool.clone(), name(pool, &format!("many-{t}")));
+        tasks.spawn(async move {
+            org(&pool, &a).await;
+            for i in 0..6 {
+                let patch = OrgPatch::default()
+                    .with_host_pattern(Some(format!("{a}-{i}.test")))
+                    .with_path_prefix(Some(format!("/{a}-{i}")));
+                apply(&pool, &a, &patch).await.expect("edit");
+                let made = format!("{a}-made-{i}");
+                let form = org_form(&made, &format!("{made}.test"), "", "");
+                let (status, html) = send(&pool, Method::POST, "/rustango_orgs", form).await;
+                assert!(status.is_redirection(), "{status}: {html}");
+            }
+        });
+    }
+    while let Some(done) = tasks.join_next().await {
+        done.expect("a claim failed");
+    }
+}
+
 /// Two admin creates of one free host: MySQL breaks the tie with a
 /// deadlock, which must retry and read "already used", not a failed save.
 async fn admin_org_creates_racing_for_a_host_one_wins(pool: &Pool) {
@@ -718,6 +743,7 @@ tri_dialect_test! {
         admin_host_create_refuses_a_base_host,
         admin_org_edit_keeps_and_normalizes_its_own_routing,
         admin_and_cli_racing_for_a_prefix_one_wins,
+        unrelated_tenants_claim_at_once,
         admin_org_edit_keeps_a_legacy_console_prefix,
         console_edit_keeps_a_legacy_console_prefix,
         a_half_made_tenant_is_not_activated,

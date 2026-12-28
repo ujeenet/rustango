@@ -988,6 +988,20 @@ pub async fn write_tx(pool: &Pool) -> Result<WriteTx, ExecError> {
     }
 }
 
+/// [`write_tx`] whose own transaction begins as `own_claim_transaction`.
+///
+/// # Errors
+/// As [`write_tx`].
+#[cfg(all(feature = "tenancy", feature = "admin"))]
+pub(crate) async fn claim_write_tx(pool: &Pool) -> Result<WriteTx, ExecError> {
+    match atomic::join(pool, Stmt::Write).await {
+        Some(w) => Ok(WriteTx(WriteTxConn::Joined(w?))),
+        None => Ok(WriteTx(WriteTxConn::Own(
+            atomic::begin_read_committed(pool).await?,
+        ))),
+    }
+}
+
 impl WriteTx {
     /// Commit, or release the block's savepoint (the block commits it).
     ///

@@ -739,10 +739,14 @@ pub(crate) use bind::bind_pg;
 pub(crate) use bind::bind_sqlite;
 
 mod tx;
+#[cfg(feature = "tenancy")]
+pub(crate) use tx::own_claim_transaction;
 pub use tx::{own_transaction, transaction_pool, write_transaction, PoolTx, TxConn};
 
 // One executor for every `_on` method.
 mod on;
+#[cfg(all(feature = "tenancy", feature = "admin"))]
+pub(crate) use on::claim_write_tx;
 pub(crate) use on::RowRef;
 use on::{on_pool, pool_exec, pool_rows};
 pub use on::{write_tx, PoolConn, PooledConn, ReusableExecutor, SqlExecutor, WriteTx};

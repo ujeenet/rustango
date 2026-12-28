@@ -187,6 +187,8 @@ pub use vector::Vector;
 pub(crate) use executor::after_commit_on;
 #[cfg(feature = "_axum")]
 pub(crate) use executor::atomic_request;
+#[cfg(all(feature = "tenancy", feature = "admin"))]
+pub(crate) use executor::claim_write_tx;
 #[cfg(any(feature = "jobs", feature = "cache"))]
 pub(crate) use executor::in_any_block;
 #[cfg(feature = "tenancy")]
@@ -195,6 +197,8 @@ pub(crate) use executor::insert_or_ignore_tx;
 pub(crate) use executor::lock_for_insert_tx;
 #[cfg(feature = "tenancy")]
 pub(crate) use executor::lock_on;
+#[cfg(feature = "tenancy")]
+pub(crate) use executor::own_claim_transaction;
 #[cfg(feature = "sse")]
 pub(crate) use executor::raw_write;
 #[cfg(any(feature = "tenancy", feature = "cache"))]

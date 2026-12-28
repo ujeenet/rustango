@@ -5887,11 +5887,19 @@ async fn create_many(
     // validation cannot decide up front.
     // A claim MySQL broke with a deadlock: the whole batch is retried once.
     let mut retry = prepared.iter().any(|(_, c)| c.any());
+    // One claiming row makes the whole batch begin as a claim.
+    let claiming = prepared.iter().map(|(_, c)| c).find(|c| c.any());
     let (tx, pks) = 'attempt: loop {
-        let mut tx = match crate::sql::write_tx(&acq.pool).await {
+        let begun = match claiming {
+            Some(c) => c.begin(&acq.pool, &SqlValue::Null).await,
+            None => crate::sql::write_tx(&acq.pool).await.map_err(Into::into),
+        };
+        let mut tx = match begun {
             Ok(tx) => tx,
             Err(e) => {
-                return json_server_error("viewset::bulk_create::begin", &e);
+                return e
+                    .into_failure("viewset::bulk_create::begin")
+                    .into_response();
             }
         };
 
