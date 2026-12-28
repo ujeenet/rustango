@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- Templates: `adapt_filter_safe` and `adapt_function_safe` register a helper whose text is printed as HTML.
+
 ### Changed
 
 - `rustango::observe` is final: the [stability promise](docs/stability.md) covers it from 1.0.

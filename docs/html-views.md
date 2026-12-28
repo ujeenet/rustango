@@ -607,6 +607,31 @@ A filter that needs runtime state (the translator, an asset manifest) goes on
 the `html_tera()` value first; then call
 `rustango::templates::extensions::load_glob(&mut tera, "templates/**/*")`.
 
+Some helpers return HTML, such as a badge or an icon. `adapt_filter_safe` and
+`adapt_function_safe` register a closure whose text is printed as HTML, so the
+template needs no `| safe`:
+
+```rust
+use rustango::templates::extensions::{adapt_filter_safe, html_tera, load_glob};
+use rustango::text::html_escape;
+
+let mut tera = html_tera();
+tera.register_filter("badge", adapt_filter_safe(|value, _args| {
+    let text = html_escape(value.as_str().unwrap_or(""));   // escape first
+    Ok(format!(r#"<span class="badge">{text}</span>"#).into())
+}));
+load_glob(&mut tera, "templates/**/*")?;
+```
+
+```html
+{{ post.status | badge }}
+```
+
+> **Warning.** Use the safe pair only for HTML you built yourself, with every
+> value in it escaped. If you return a visitor's text as it is, that visitor can
+> run scripts in the pages of your other users. For plain text use
+> `adapt_filter` and `adapt_function`; they are always escaped.
+
 `rustango::templates::default_filters::FILTERS` lists every built-in filter by template name; `register_filters` installs them all.
 
 Tera 2 dropped some Tera 1 built-ins (`date`, `slice`, `urlencode`, `slugify`,

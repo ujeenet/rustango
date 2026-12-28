@@ -55,7 +55,8 @@
 use tera::Tera;
 
 pub use crate::text::tera_adapter::{
-    adapt_filter, adapt_function, Error, Result, TeraFilterFn, TeraFunctionFn,
+    adapt_filter, adapt_filter_safe, adapt_function, adapt_function_safe, Error, Result,
+    TeraFilterFn, TeraFunctionFn,
 };
 
 /// One filter registration. Build it with
