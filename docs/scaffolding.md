@@ -328,6 +328,7 @@ Inside a project, the `make:*` verbs scaffold one file at a time. The full per-f
 | Command | Generates |
 |---|---|
 | `make:viewset <Name> [--model <M>]` | A CRUD ViewSet: the six REST routes over one model |
+| `make:views <Model>` | The HTML pages of one model: list, detail, create, edit and delete. Not in the `api` template, which has no HTML |
 | `make:serializer <Name> [--model <M>]` | A serializer for request/response shaping |
 | `make:api_routes <app>` | An API route aggregator for an app |
 | `make:form <Name>` | An HTML form with validation |
@@ -340,6 +341,7 @@ Inside a project, the `make:*` verbs scaffold one file at a time. The full per-f
 
 ```sh
 cargo run -- make:viewset PostViewSet --model Post
+cargo run -- make:views Post
 cargo run -- make:serializer PostSerializer --model Post
 cargo run -- make:test post_smoke
 ```
@@ -356,5 +358,6 @@ cargo run -- startapp blog                             # 2. add a feature module
 cargo run -- dbmigrate make                            # 3. generate a migration
 cargo run -- dbmigrate apply                           # 4. apply it
 cargo run -- make:viewset PostViewSet --model Post     # 5. expose a JSON API
-cargo run                                              # 6. serve the URL make:viewset printed
+cargo run -- make:views Post                           # 6. or HTML pages for it
+cargo run                                              # 7. serve the URLs they printed
 ```

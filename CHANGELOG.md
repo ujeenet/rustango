@@ -12,6 +12,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Templates have `LANG` and `LANG_DIR` when `LocaleMiddleware` ran: the views, `shortcuts::render` and the error pages.
 - `i18n::tera_tags::insert_language` sets both for a mail or a job.
 - `html_tera()` knows `translate` and the other language helpers without a catalog.
+- `make:views <Model>` writes the HTML pages of a model, with templates and a login in front of the forms.
+- `admin::Builder::protect` puts the admin's login in front of your own router.
 
 ### Changed
 

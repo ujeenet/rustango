@@ -89,6 +89,19 @@ them at the same `prefix` (say `/posts`) gives the classic CRUD URL set:
 `posts_list.html`, `posts_detail.html`, and so on. Override any of them with
 `.template("my_name.html")`.
 
+### Let a command write them
+
+`make:views` writes all five views for a model, with their templates:
+
+```bash
+cargo run -- make:views Post
+```
+
+It reads the fields of the model and leaves out secrets, mounts the pages at
+`/<table>`, and prints what it did. The code is yours: read it, change it. Pages
+that write are never open to everybody. See
+[`make:views`](manage.md#makeviews-model---tenant----no-tenant---crate-path).
+
 ### Who may use a view
 
 A model view refuses to mount until you say who may use it, so a page cannot
@@ -350,7 +363,15 @@ let app = axum::Router::new()
 The Create, Update and Delete examples above use `.permissions_for_model()` and `.tenant_router(..)`, which need the `tenancy` feature. An app with one database mounts the same views with `.router(prefix, tera, pool)`. In a `Cli` app the two arguments come from here:
 
 - **The pool.** `Cli::nest_with` and `Cli::try_nest_with` call your function with the pool the server opened, so verbs such as `dbmigrate make` still run without a database.
-- **The Tera.** Build it once with `html_tera_from_glob`. The glob is relative to the folder the app runs in, so put `templates/` in the project root, next to `Cargo.toml`. The generated Dockerfile copies `migrations/` and `config/` but not `templates/`: add `COPY templates /app/templates`.
+- **The Tera.** Build it once with `html_tera_from_glob`. The glob is relative to the folder the app runs in, so put `templates/` in the project root, next to `Cargo.toml`. The generated Dockerfile copies `migrations/` and `config/` but not `templates/`: add `COPY templates /app/templates` (`make:views` adds it for you).
+- **The login.** The simplest guard for pages that write is the login of the [admin](admin.md). `admin::Builder::protect` puts it in front of your own router: a visitor goes to the admin's login page and comes back, and only a superuser gets in. Build it with the prefix and the secret of the admin you mount:
+
+```rust
+let writes = rustango::admin::Builder::from_settings(pool, &settings)
+    .admin_prefix("/admin")
+    .with_session_auth(secret)
+    .protect(writes); // your Router
+```
 
 This is a list page, a detail page and a "new post" form with its own handler, in `src/urls.rs`. The list and detail views are public. The form route has the Step 14 guard in front of it, so the handler can read the signed-in user, and the author comes from that user:
 

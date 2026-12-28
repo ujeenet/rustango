@@ -60,6 +60,7 @@ fn pool_free_verbs_need_no_database() {
 fn generators_need_no_database() {
     for verb in [
         "make:viewset",
+        "make:views",
         "make:serializer",
         "make:form",
         "make:job",
@@ -581,10 +582,70 @@ fn make_viewset_needs_the_feature_of_its_template() {
     assert!(err.contains("--crate requires a value"), "{err}");
 }
 
+/// The api template has no Tera and no login: `make:views` says so, names
+/// what is missing, and writes nothing.
+#[test]
+fn make_views_needs_html_and_a_login() {
+    let run = |args: &[&str], on: &'static [&'static str]| {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        make_cmd("make:views", &args, &mut Vec::new(), move |f| {
+            on.contains(&f)
+        })
+        .unwrap_err()
+        .to_string()
+    };
+    let err = run(&["Post", "--no-tenant"], &[]);
+    for says in [
+        "`template_views`, `admin`, `config`",
+        "no HTML",
+        "make:viewset",
+        "--template fullstack",
+    ] {
+        assert!(err.contains(says), "no {says}: {err}");
+    }
+    let err = run(&["Post", "--no-tenant"], &["template_views", "config"]);
+    assert!(err.contains("lacks `admin`."), "{err}");
+    let err = run(&["Post", "--tenant"], &["template_views", "admin"]);
+    assert!(err.contains("lacks `tenancy`."), "{err}");
+    // With all of them, the next question is the model.
+    let all = &["template_views", "admin", "config", "tenancy"];
+    for mode in ["--tenant", "--no-tenant"] {
+        let err = run(&["NoSuchModel", mode], all);
+        assert!(err.contains("no model `NoSuchModel`"), "{err}");
+    }
+}
+
+/// `COPY templates` goes to the runtime stage, once.
+#[test]
+fn a_dockerfile_gets_the_templates_once() {
+    use crate::migrate::scaffold::{copy_dir_in_dockerfile, DockerCopy};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Dockerfile");
+    let copy = || copy_dir_in_dockerfile(dir.path(), "templates").unwrap();
+    assert_eq!(copy(), DockerCopy::NoDockerfile);
+    std::fs::write(&file, "FROM scratch\n").unwrap();
+    assert_eq!(copy(), DockerCopy::NoPlace);
+    std::fs::write(
+        &file,
+        "FROM a\nCOPY . .\nFROM b\nCOPY migrations /app/migrations\nUSER app\n",
+    )
+    .unwrap();
+    assert_eq!(copy(), DockerCopy::Added);
+    assert_eq!(copy(), DockerCopy::AlreadyThere);
+    let body = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(body.matches("COPY templates /app/templates\n").count(), 1);
+    assert!(
+        body.contains("/app/migrations\nCOPY templates /app/templates\nUSER app"),
+        "{body}"
+    );
+}
+
 #[test]
 fn compiled_feature_matches_the_build() {
     for (feature, on) in [
         ("admin", cfg!(feature = "admin")),
+        ("config", cfg!(feature = "config")),
+        ("template_views", cfg!(feature = "template_views")),
         ("test-client", cfg!(feature = "test-client")),
         ("tenancy", cfg!(feature = "tenancy")),
         ("serializer", cfg!(feature = "serializer")),

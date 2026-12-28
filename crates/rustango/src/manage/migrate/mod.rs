@@ -63,6 +63,7 @@ mod generate;
 mod info;
 #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
 pub(crate) mod jobs;
+mod make_views;
 mod makemigrations;
 mod migrate;
 mod prune;
@@ -646,6 +647,15 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
     writeln!(
         w,
         "    `tenancy` — pass `--no-tenant` to override the auto-detection."
+    )?;
+    writeln!(w, "  make:views <Model> [--tenant | --no-tenant]")?;
+    writeln!(
+        w,
+        "    The five HTML pages of a model (list, detail, create, update,"
+    )?;
+    writeln!(
+        w,
+        "    delete) with their templates. Writes need a login. Mounts them."
     )?;
     writeln!(w, "  make:api_routes <app> [--tenant]")?;
     writeln!(

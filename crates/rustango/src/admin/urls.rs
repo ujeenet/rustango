@@ -257,6 +257,24 @@ pub(crate) struct Config {
 }
 
 impl Config {
+    /// The login gate of this admin, for its own routes and
+    /// [`Builder::protect`]. `pool` re-reads the user on each request, so a
+    /// password change ends the session.
+    fn session_gate(
+        &self,
+        secret: crate::auth::signed_cookie::SessionSecret,
+        pool: Pool,
+    ) -> super::login_view::SessionGate {
+        super::login_view::SessionGate {
+            secret: Arc::new(secret),
+            login_path: format!("{}/login", self.admin_prefix),
+            logout_path: format!("{}/logout", self.admin_prefix),
+            static_url: self.static_url.clone(),
+            access: self.access.rule(),
+            pool,
+        }
+    }
+
     /// Whether the admin cookies carry `Secure`. Asked per request, because
     /// `[security] secure_cookies` may be read after the admin was built.
     pub(crate) fn secure_cookies(&self) -> bool {
@@ -829,6 +847,42 @@ impl Builder {
         self
     }
 
+    /// Put this admin's login in front of your own pages: `router` answers
+    /// only a signed-in superuser. A visitor without a session goes to the
+    /// admin's login page and comes back after it; any other user gets a `403`.
+    ///
+    /// Build it like the admin itself, with the same prefix and the same secret:
+    ///
+    /// ```ignore
+    /// let pages = Builder::from_settings(pool, &settings)
+    ///     .admin_prefix("/admin")
+    ///     .with_session_auth(secret)
+    ///     .protect(pages);
+    /// ```
+    ///
+    /// It guards the routes `router` has now, not ones you add later. It adds no
+    /// CSRF check: the HTML views bring one, your own forms need
+    /// [`csrf::layer`](crate::forms::csrf::layer).
+    ///
+    /// # Panics
+    /// Without [`Self::with_session_auth`]: there is no login to ask for.
+    #[must_use]
+    pub fn protect(&self, router: Router) -> Router {
+        let secret = self
+            .config
+            .session_secret
+            .clone()
+            .expect("admin::Builder::protect needs `with_session_auth`");
+        if !router.has_routes() {
+            return router;
+        }
+        let gate = self.config.session_gate(secret, self.pool.clone());
+        router.route_layer(axum::middleware::from_fn_with_state(
+            gate,
+            super::login_view::require_superuser,
+        ))
+    }
+
     /// The admin router.
     ///
     /// # Panics
@@ -867,7 +921,6 @@ impl Builder {
         }
         let audit_path = self.config.audit_url.clone();
         let session_secret = self.config.session_secret.clone();
-        let admin_prefix = self.config.admin_prefix.clone();
         let state = AppState::new(self.pool, Arc::new(self.config), AdminGrant::none());
         let protected = protected_routes(&audit_path, StateSource::Fixed(state.clone()), &|t| {
             state.serves(t)
@@ -878,23 +931,8 @@ impl Builder {
         // route, including `/account/password`, needs a valid
         // session.
         if let Some(secret) = session_secret {
-            use std::sync::Arc as StdArc;
             crate::auth::account_lockout::mark_login_mounted();
-            let gate = super::login_view::SessionGate {
-                secret: StdArc::new(secret),
-                login_path: if admin_prefix.is_empty() {
-                    "/login".to_owned()
-                } else {
-                    format!("{admin_prefix}/login")
-                },
-                logout_path: format!("{admin_prefix}/logout"),
-                static_url: state.config.static_url.clone(),
-                access: state.config.access.rule(),
-                // Pool for the per-request password-fingerprint
-                // check that revokes sessions after a password
-                // change.
-                pool: state.pool.clone(),
-            };
+            let gate = state.config.session_gate(secret, state.pool.clone());
             // Account routes sit inside the auth middleware, so they
             // need a valid session like the rest of the admin.
             let protected = protected

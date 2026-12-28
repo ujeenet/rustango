@@ -1255,57 +1255,99 @@ pub(crate) async fn require_session(
         return next.run(request).await;
     }
 
-    if let Some((mut session, cookie_auth)) = read_session_cookie(&request, &gate.secret) {
-        // One lookup per request re-reads the user's live state. It
-        // rejects cookies minted before a password change, and re-reads
-        // `active` and `is_superuser` from the database instead of
-        // trusting the cookie. A deactivated or demoted admin loses
-        // access at once, not at cookie expiry.
-        match live_check(&gate.pool, &gate.secret, cookie_auth.user_id, &cookie_auth).await {
-            // Password changed / logged out / user deleted / deactivated → force re-login.
-            GateCheck::Reject => return gate.login_redirect(&request),
-            // Row found + fingerprint matches: trust the LIVE flag.
-            GateCheck::Live { is_superuser, .. } => session.is_superuser = is_superuser,
-            // DB error: fail closed, but keep the cookie for a retry.
-            GateCheck::DbError(e) => {
-                return crate::http::error_pages::with_page_words(
-                    crate::http::api_errors::ApiError::outage("admin session check", e)
-                        .into_response(),
-                )
-            }
+    let session = match live_session(&gate, read_session_cookie(&request, &gate.secret)).await {
+        Ok(Some(session)) => session,
+        // No valid session: bounce to the login form with a 303 See Other,
+        // so the browser follows with a GET.
+        Ok(None) => return gate.login_redirect(&request),
+        Err(outage) => return outage,
+    };
+    let grant = admin_access(
+        gate.access,
+        session.is_superuser,
+        session.user_id,
+        request.extensions_mut(),
+        &gate.pool,
+    )
+    .await;
+    let grant = match grant {
+        Ok(g) => g,
+        #[cfg(feature = "admin-staff")]
+        Err(super::access::AccessRefused::Unavailable(e)) => return unavailable(&e),
+        // Render a 403 here instead of redirecting to /login. A
+        // redirect would loop: login, 403, login again.
+        Err(refused) => {
+            return forbidden_page(&session, &refused, &gate.logout_path, &gate.static_url)
         }
-        let grant = admin_access(
-            gate.access,
-            session.is_superuser,
-            session.user_id,
-            request.extensions_mut(),
-            &gate.pool,
-        )
-        .await;
-        let grant = match grant {
-            Ok(g) => g,
-            #[cfg(feature = "admin-staff")]
-            Err(super::access::AccessRefused::Unavailable(e)) => return unavailable(&e),
-            // Render a 403 here instead of redirecting to /login. A
-            // redirect would loop: login, 403, login again.
-            Err(refused) => {
-                return forbidden_page(&session, &refused, &gate.logout_path, &gate.static_url)
-            }
-        };
-        request.extensions_mut().insert(grant);
-        request.extensions_mut().insert(session.clone());
-        // Audited writes record the signed-in user, not `system`.
-        let source = session.actor();
-        // Scope the task-local so `chrome_context`, deep in the render
-        // stack, can read the session without every handler passing it
-        // down as an argument.
-        let run = super::session::CURRENT_SESSION.scope(session, next.run(request));
-        return crate::orm::audit::with_source(source, run).await;
-    }
+    };
+    request.extensions_mut().insert(grant);
+    run_as(session, request, next).await
+}
 
-    // No valid session: bounce to the login form with a 303 See Other,
-    // so the browser follows with a GET.
-    gate.login_redirect(&request)
+/// The signed-in admin user behind a request's cookie, with the live
+/// `is_superuser`; `None` sends the visitor to the login page.
+///
+/// # Errors
+/// The response when the database cannot say: fail closed, but keep the
+/// cookie for a retry.
+async fn live_session(
+    gate: &SessionGate,
+    cookie: Option<(AdminSession, session::CookieAuth)>,
+) -> Result<Option<AdminSession>, Response> {
+    let Some((mut session, cookie_auth)) = cookie else {
+        return Ok(None);
+    };
+    // One lookup per request re-reads the user's live state. It
+    // rejects cookies minted before a password change, and re-reads
+    // `active` and `is_superuser` from the database instead of
+    // trusting the cookie. A deactivated or demoted admin loses
+    // access at once, not at cookie expiry.
+    match live_check(&gate.pool, &gate.secret, cookie_auth.user_id, &cookie_auth).await {
+        // Password changed / logged out / user deleted / deactivated → force re-login.
+        GateCheck::Reject => Ok(None),
+        // Row found + fingerprint matches: trust the LIVE flag.
+        GateCheck::Live { is_superuser, .. } => {
+            session.is_superuser = is_superuser;
+            Ok(Some(session))
+        }
+        GateCheck::DbError(e) => Err(crate::http::error_pages::with_page_words(
+            crate::http::api_errors::ApiError::outage("admin session check", e).into_response(),
+        )),
+    }
+}
+
+/// Run the handler as `session`'s user.
+async fn run_as(session: AdminSession, mut request: Request<Body>, next: Next) -> Response {
+    request.extensions_mut().insert(session.clone());
+    // Audited writes record the signed-in user, not `system`.
+    let source = session.actor();
+    // Scope the task-local so `chrome_context`, deep in the render
+    // stack, can read the session without every handler passing it
+    // down as an argument.
+    let run = super::session::CURRENT_SESSION.scope(session, next.run(request));
+    crate::orm::audit::with_source(source, run).await
+}
+
+/// The gate of [`Builder::protect`](crate::admin::Builder::protect): the app's
+/// own pages, for a signed-in superuser. Staff are refused: these pages check
+/// no codename.
+pub(crate) async fn require_superuser(
+    State(gate): State<SessionGate>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    match live_session(&gate, read_session_cookie(&request, &gate.secret)).await {
+        Ok(Some(session)) if session.is_superuser => run_as(session, request, next).await,
+        Ok(Some(_)) => crate::http::error_pages::with_page_words(
+            crate::http::api_errors::ApiError::forbidden("permission denied").into_response(),
+        ),
+        Ok(None) => {
+            let uri = crate::http::urls::original_uri(request.uri(), request.extensions());
+            let wanted = uri.path_and_query().map_or("/", |p| p.as_str());
+            gate.login_redirect_to(request.method(), wanted.to_owned())
+        }
+        Err(outage) => outage,
+    }
 }
 
 /// What `rule` lets a bare-admin user do: a superuser everything; anyone
@@ -1401,8 +1443,12 @@ impl SessionGate {
     /// The login page, with the requested GET as `?next` when a sign-in may land there.
     fn login_redirect(&self, request: &Request<Body>) -> Response {
         let prefix = self.login_path.strip_suffix("/login").unwrap_or_default();
-        let wanted = nested_target(prefix, request.uri());
-        let next = (request.method() == axum::http::Method::GET)
+        self.login_redirect_to(request.method(), nested_target(prefix, request.uri()))
+    }
+
+    /// [`Self::login_redirect`] for a request to `wanted`, as the browser sees it.
+    fn login_redirect_to(&self, method: &axum::http::Method, wanted: String) -> Response {
+        let next = (method == axum::http::Method::GET)
             .then(|| {
                 crate::auth::decorators::login_next(
                     Some(&wanted),

@@ -16,6 +16,8 @@ pub(super) enum NameShape {
     Type,
     /// Any Rust identifier: `post_smoke` and `PostSmoke` both accepted.
     Identifier,
+    /// An existing model, bare or by path: `Post`, `blog::models::Post`.
+    Model,
 }
 
 pub(super) fn parse_name_and_model(
@@ -78,8 +80,13 @@ pub(super) fn parse_name_and_model_as(
     let name = name.ok_or_else(|| {
         MigrateError::Validation("name is required (e.g. `manage make:viewset PostViewSet`)".into())
     })?;
+    // Only a model may come with its path.
+    let last = match shape {
+        NameShape::Model => name.rsplit("::").next().unwrap_or(&name),
+        NameShape::Type | NameShape::Identifier => &name,
+    };
     match shape {
-        NameShape::Type if !is_valid_type_name(&name) => {
+        NameShape::Type | NameShape::Model if !is_valid_type_name(last) => {
             return Err(MigrateError::Validation(format!(
                 "`{name}` is not a valid Rust type name (PascalCase, alphanumeric + underscore)"
             )));
@@ -93,8 +100,8 @@ pub(super) fn parse_name_and_model_as(
         _ => {}
     }
     // The file becomes `pub mod <snake>;`: `pub mod type;` does not parse.
-    let module = pascal_to_snake(&name);
-    if name == "Self" || crate::migrate::scaffold::is_reserved_module_name(&module) {
+    let module = pascal_to_snake(last);
+    if last == "Self" || crate::migrate::scaffold::is_reserved_module_name(&module) {
         return Err(MigrateError::Validation(format!(
             "`{name}` would make the module `{module}`, which is a Rust keyword or \
              shadows a built-in crate. Pick another name"
@@ -194,6 +201,7 @@ fn write_module<W: Write>(
 
 pub(super) const MAKE_VERBS: &[&str] = &[
     "make:viewset",
+    "make:views",
     "make:api_routes",
     "make:serializer",
     "make:form",
@@ -218,6 +226,7 @@ pub(super) fn make_cmd<W: Write>(
     }
     match cmd {
         "make:viewset" => make_viewset_cmd(args, w, has_feature),
+        "make:views" => make_views::make_views_cmd(args, w, has_feature),
         "make:api_routes" => make_api_routes_cmd(args, w),
         "make:serializer" => make_serializer_cmd(args, w),
         "make:form" => make_form_cmd(args, w),
@@ -239,7 +248,8 @@ pub(super) fn missing_feature_error(cmd: &str, feature: &str) -> MigrateError {
 }
 
 /// The feature a verb's output needs, when `has_feature` says it is off.
-/// `make:viewset` checks its own, once it knows which template it writes.
+/// `make:viewset` and `make:views` check their own, once they know which
+/// template they write.
 pub(super) fn missing_make_feature(
     cmd: &str,
     has_feature: impl Fn(&str) -> bool,
@@ -265,6 +275,8 @@ pub(super) fn missing_make_feature(
 pub(super) fn compiled_feature(feature: &str) -> bool {
     match feature {
         "admin" => cfg!(feature = "admin"),
+        "config" => cfg!(feature = "config"),
+        "template_views" => cfg!(feature = "template_views"),
         "test-client" => cfg!(feature = "test-client"),
         "tenancy" => cfg!(feature = "tenancy"),
         "serializer" => cfg!(feature = "serializer"),
@@ -343,6 +355,38 @@ pub(super) fn declares_struct(text: &str, name: &str) -> bool {
     })
 }
 
+/// Take `--tenant` / `--no-tenant` out of `args`: which template to write, and
+/// the other arguments. Says so when Cargo.toml decided for tenant mode.
+pub(super) fn split_tenant_flags<W: Write>(
+    cmd: &str,
+    args: &[String],
+    w: &mut W,
+) -> Result<(bool, Vec<String>), MigrateError> {
+    let mut explicit_tenant = false;
+    let mut explicit_no_tenant = false;
+    let mut filtered: Vec<String> = Vec::with_capacity(args.len());
+    for a in args {
+        if a == "--tenant" || a == "--tenant-aware" {
+            explicit_tenant = true;
+        } else if a == "--no-tenant" {
+            explicit_no_tenant = true;
+        } else {
+            filtered.push(a.clone());
+        }
+    }
+    let (tenant_aware, echoed_auto_detect) =
+        resolve_viewset_tenant_mode(explicit_tenant, explicit_no_tenant, project_uses_tenancy());
+    // Say so when auto-detection picked tenant mode, and name
+    // the flag that overrides it.
+    if echoed_auto_detect {
+        writeln!(
+            w,
+            "{cmd}: auto-detected tenancy mode from Cargo.toml (pass `--no-tenant` to override)"
+        )?;
+    }
+    Ok((tenant_aware, filtered))
+}
+
 pub(super) fn make_viewset_cmd<W: Write>(
     args: &[String],
     w: &mut W,
@@ -363,28 +407,7 @@ pub(super) fn make_viewset_cmd<W: Write>(
     // The auto-detect path means you do not need a flag for the
     // obvious thing: tenancy projects get
     // `tenant_router` without the user having to remember `--tenant`.
-    let mut explicit_tenant = false;
-    let mut explicit_no_tenant = false;
-    let mut filtered: Vec<String> = Vec::with_capacity(args.len());
-    for a in args {
-        if a == "--tenant" || a == "--tenant-aware" {
-            explicit_tenant = true;
-        } else if a == "--no-tenant" {
-            explicit_no_tenant = true;
-        } else {
-            filtered.push(a.clone());
-        }
-    }
-    let (tenant_aware, echoed_auto_detect) =
-        resolve_viewset_tenant_mode(explicit_tenant, explicit_no_tenant, project_uses_tenancy());
-    // Say so when auto-detection picked tenant mode, and name
-    // the flag that overrides it.
-    if echoed_auto_detect {
-        writeln!(
-            w,
-            "make:viewset: auto-detected tenancy mode from Cargo.toml (pass `--no-tenant` to override)"
-        )?;
-    }
+    let (tenant_aware, filtered) = split_tenant_flags("make:viewset", args, w)?;
     // The tenant template uses `ViewSet`, which `tenancy` alone provides.
     let (verb, feature) = if tenant_aware {
         ("make:viewset --tenant", "tenancy")
