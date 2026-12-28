@@ -122,6 +122,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("panic_guard", L0),
     ("backoff", L0),
     ("token_slot", L0),
+    ("serve_core", L0),
     ("azure", L0),
     ("cidr", L0),
     ("boot_slot", L0),
