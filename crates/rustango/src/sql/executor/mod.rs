@@ -510,12 +510,12 @@ pub use row_to_json::row_to_json;
 pub use row_to_json::row_to_json_my;
 #[cfg(feature = "sqlite")]
 pub use row_to_json::row_to_json_sqlite;
+#[cfg(all(feature = "serializer", any(feature = "admin", feature = "tenancy")))]
+pub(crate) use row_to_json::select_one_row_both_tx;
 pub(crate) use row_to_json::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
 pub use row_to_json::{select_one_row_as_json, select_rows_as_json};
 #[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) use row_to_json::{select_one_row_as_json_tx, select_rows_as_json_tx};
-#[cfg(all(feature = "serializer", any(feature = "admin", feature = "tenancy")))]
-pub(crate) use row_to_json::select_one_row_both_tx;
 pub(crate) use row_to_json::{select_rows_as_json_with, CellDecode, OnBadCell};
 
 /// Each parent row with its count of `child_table` rows, on a [`SqlExecutor`],

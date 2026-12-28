@@ -242,8 +242,8 @@ RUSTANGO_SERVE_RUNTIME=per-core ./target/release/myapp
 Any other value stops the start with an error, so a typo cannot hide.
 
 **What it gives you.** In our test with 4 server cores and 256 clients, against
-`shared`: about 14 % more plain requests, 18 % more requests with one PostgreSQL
-query, and 8 % more in a `Cli` app with the usual settings. Measure your own app.
+`shared`: about 9 % more plain requests, 16 % more requests with one PostgreSQL
+query, and 6 % more in a `Cli` app with the usual settings. Measure your own app.
 
 **The number of cores** is the number of worker threads, so
 `TOKIO_WORKER_THREADS` sets it.

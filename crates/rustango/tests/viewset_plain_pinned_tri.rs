@@ -227,7 +227,13 @@ fn plain() -> ViewSet {
 
 async fn a_plain_viewset_answers_and_costs_the_same(pool: &Pool) {
     let returns = pool.dialect().supports_returning();
-    run_script(&plain().router("/items", pool.clone()), None, "qty", returns).await;
+    run_script(
+        &plain().router("/items", pool.clone()),
+        None,
+        "qty",
+        returns,
+    )
+    .await;
 }
 
 async fn one_serializer_answers_and_costs_the_same(pool: &Pool) {

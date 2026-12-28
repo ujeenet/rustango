@@ -146,7 +146,9 @@ async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Note>(pool).await;
     rustango::testkit::matrix::fresh_table::<Wide>(pool).await;
     rustango::testkit::matrix::fresh_table::<Audited>(pool).await;
-    rustango::orm::audit::ensure_table(pool).await.expect("audit log");
+    rustango::orm::audit::ensure_table(pool)
+        .await
+        .expect("audit log");
     if pool.dialect().name() == "postgres" {
         for sql in [
             "CREATE OR REPLACE FUNCTION stmt_wide_slug() RETURNS trigger AS $$ BEGIN \
@@ -247,7 +249,11 @@ async fn a_create_answers_the_row_it_wrote(pool: &Pool) {
         assert_eq!(status, StatusCode::CREATED, "{made}");
         assert_eq!(sent, plus_read_back(pool, 1), "{made}");
         let v: Value = serde_json::from_str(&made).unwrap();
-        assert_eq!((&v["big"], &v["doubled"]), (&7.into(), &42.into()), "{made}");
+        assert_eq!(
+            (&v["big"], &v["doubled"]),
+            (&7.into(), &42.into()),
+            "{made}"
+        );
         let slug = match pool.dialect().name() {
             "postgres" => "one two",
             _ => "none",
@@ -278,7 +284,10 @@ async fn an_update_answers_the_row_it_wrote(pool: &Pool) {
             assert_eq!(status, StatusCode::OK, "{saved}");
             assert_eq!(sent, plus_read_back(pool, 2), "{saved}");
             let v: Value = serde_json::from_str(&saved).unwrap();
-            assert_eq!((&v["title"], &v["doubled"]), (&title.into(), &doubled.into()));
+            assert_eq!(
+                (&v["title"], &v["doubled"]),
+                (&title.into(), &doubled.into())
+            );
             if pool.dialect().name() == "postgres" {
                 assert_eq!(v["slug"], title.to_lowercase(), "{saved}");
             }

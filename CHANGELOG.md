@@ -4,6 +4,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.99.4] — 2026-12-28
+
 ### Added
 
 - `RUSTANGO_SERVE_RUNTIME=per-core` serves on one runtime per CPU core, each with its own part of the database pool. Off by default.

@@ -25,6 +25,17 @@ Two conventions worth knowing:
 
 Newest first. Each entry links [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) for the steps and the GitHub release page for the full notes.
 
+### 0.99.4 (2026-12-28)
+
+A speed release. Nothing in your code changes, and there is no migration. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0994) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.99.4)
+
+- **A faster server.** In our test on 4 cores, an app started with `Cli` and the usual security settings answered 34% more small requests per second than on 0.99.3. There is nothing to set. *For every `Cli` app.*
+- **One runtime per core.** `RUSTANGO_SERVE_RUNTIME=per-core` gives each CPU core its own part of the server and of the database pool. In the same test, requests with one PostgreSQL query were 18% faster than on 0.99.3. It is off by default: read the rules first. *For busy servers whose handlers never block.* See [Speed tuning](speed-tuning.md).
+- **Fewer database statements.** A ViewSet answers a create or an update from the row the database returns, and the last page of a list sends no `COUNT`. *For PostgreSQL and SQLite; the `COUNT` also on MySQL.*
+- **Idle job workers ask less.** The workers of one queue share one look per `poll_interval`. *For the database job queue.* See [Jobs](jobs.md).
+- **A dropped database connection fails one request, not two.** *For every app after a database restart.*
+- **Tenants made at the same time no longer fail on MySQL.** Before, two edits could end in a deadlock. *For apps with tenants on MySQL or MariaDB.*
+
 ### 0.99.3 (2026-12-28)
 
 A small release with ready-made HTML pages, a language switch, a faster server and an admin that is easier to read. Nothing in your code changes, and there is no migration. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0993) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.99.3)

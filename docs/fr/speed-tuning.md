@@ -231,6 +231,11 @@ Quand le changer :
 Plus de threads que de cœurs ne rend pas l'application plus rapide. Ça ajoute
 juste des changements de contexte.
 
+## Un runtime par cœur
+
+Cette section n’existe pour l’instant qu’en anglais :
+[One runtime per core](https://github.com/ujeenet/rustango/blob/main/docs/speed-tuning.md#one-runtime-per-core).
+
 ## SQLite pour le développement
 
 SQLite est parfait pour le développement et les tests : pas de serveur, juste
