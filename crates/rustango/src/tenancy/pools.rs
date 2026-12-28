@@ -1676,7 +1676,7 @@ impl<DB: TenantDb> TenantPools<DB> {
         }
         // Weak: the watcher never keeps the pools (and their connections) open.
         let pools = Arc::downgrade(self);
-        tokio::spawn(async move {
+        crate::serve_core::spawn_on_main(async move {
             // A watcher that dies (a panic, its runtime gone) hands the gate back.
             let _watching = Watching(pools.clone());
             let mut tick = tokio::time::interval(MAINTENANCE_RECHECK);

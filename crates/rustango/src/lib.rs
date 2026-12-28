@@ -246,6 +246,7 @@ pub(crate) mod private_file;
 pub(crate) mod text_file;
 
 /// Which serve core a thread is on, and the way back to the main runtime.
+// Which parts are used depends on the features: serving, pools, tenancy.
 #[allow(dead_code)]
 pub(crate) mod serve_core;
 
