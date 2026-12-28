@@ -1747,7 +1747,7 @@ impl<DB: TenantDb> Builder<DB> {
         let serving = tokio::spawn(crate::server::shutdown::serve_app(
             runtime,
             listener,
-            BuiltRouter::new(gate.router()),
+            gate.clone(),
             drain,
         ));
         let on_signal = crate::server::shutdown::StopOnSignal::listen();
@@ -1779,7 +1779,7 @@ impl<DB: TenantDb> Builder<DB> {
         drop(on_signal);
         let jobs = match booted {
             Ok((app, jobs)) => {
-                gate.open(app.layer(Extension(ListenerPort(port))));
+                gate.open(BuiltRouter::new(app.layer(Extension(ListenerPort(port)))));
                 jobs
             }
             Err(e) => {

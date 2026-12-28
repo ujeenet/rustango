@@ -202,10 +202,30 @@ fn the_access_log_allocates_only_its_tenant_slot() {
     );
 }
 
+#[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
+trait ServedApp:
+    tower::Service<
+        axum::extract::Request,
+        Response = axum::response::Response,
+        Error = std::convert::Infallible,
+    > + Clone
+{
+}
+
+#[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
+impl<S> ServedApp for S where
+    S: tower::Service<
+            axum::extract::Request,
+            Response = axum::response::Response,
+            Error = std::convert::Infallible,
+        > + Clone
+{
+}
+
 /// Allocations and bytes of one `GET {uri}` with `headers` through `app`, after a warm-up.
 #[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
 fn request_cost(
-    app: &axum::Router,
+    app: &impl ServedApp,
     rt: &tokio::runtime::Runtime,
     uri: &str,
     headers: &[(&str, &str)],
@@ -241,11 +261,11 @@ fn plaintext_routes() -> axum::Router {
 fn cli_and_bare(
     rt: &tokio::runtime::Runtime,
     cli: rustango::manage::Cli,
-) -> (axum::Router, (usize, usize)) {
+) -> (impl ServedApp, (usize, usize)) {
     let pool = rt
         .block_on(rustango::sql::Pool::connect("sqlite::memory:"))
         .unwrap();
-    let served = cli.api(plaintext_routes()).__served_router(pool).unwrap();
+    let served = cli.api(plaintext_routes()).__served_app(pool).unwrap();
     let bare = request_cost(
         &plaintext_routes(),
         rt,
@@ -287,7 +307,7 @@ fn the_cli_stack_with_gates_allocation_budget() {
     let (stack, stack_bytes) = request_cost(&served, &rt, "/plaintext", &headers);
     let (extra, extra_bytes) = (stack - bare, stack_bytes - bare_bytes);
     assert!(
-        extra <= 36,
+        extra <= 25,
         "the Cli stack with gates allocated {extra} times ({extra_bytes} bytes) per request"
     );
 }
@@ -334,7 +354,7 @@ fn the_cli_stack_with_settings_allocation_budget() {
     let (stack, stack_bytes) = request_cost(&served, &rt, "/plaintext", &headers);
     let (extra, extra_bytes) = (stack - bare, stack_bytes - bare_bytes);
     assert!(
-        extra <= 110,
+        extra <= 24,
         "the Cli stack with settings allocated {extra} times ({extra_bytes} bytes) per request"
     );
 }
@@ -437,7 +457,7 @@ fn a_cached_tenant_pool_is_cheap_to_extract() {
 
 /// Allocations and bytes of one `GET /plaintext` through `app`, after a warm-up.
 #[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
-fn plaintext_cost(app: axum::Router, rt: &tokio::runtime::Runtime) -> (usize, usize) {
+fn plaintext_cost(app: impl ServedApp, rt: &tokio::runtime::Runtime) -> (usize, usize) {
     use tower::ServiceExt as _;
     let call = || {
         let req = axum::http::Request::builder()
@@ -470,14 +490,14 @@ fn the_cli_stack_allocation_budget() {
     let served = rustango::manage::Cli::new()
         .with_settings(&rustango::config::Settings::default())
         .api(routes())
-        .__served_router(pool)
+        .__served_app(pool)
         .unwrap();
     let (bare, bare_bytes) = plaintext_cost(routes(), &rt);
     let (stack, stack_bytes) = plaintext_cost(served, &rt);
     let (extra, extra_bytes) = (stack - bare, stack_bytes - bare_bytes);
-    // 26 today; 85 when each layer had its own `Router::layer` or `from_fn`.
+    // 16 today; 85 when each layer had its own `Router::layer` or `from_fn`.
     assert!(
-        extra <= 30,
+        extra <= 18,
         "the Cli stack allocated {extra} times ({extra_bytes} bytes) per request"
     );
 }

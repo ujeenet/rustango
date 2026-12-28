@@ -466,13 +466,13 @@ pub(crate) async fn serve_app(
 #[cfg(feature = "manage")]
 pub(crate) async fn serve_probes(
     listener: tokio::net::TcpListener,
-    app: axum::Router,
+    app: impl App,
 ) -> std::io::Result<()> {
     drain_on(
         Box::pin(std::future::pending()),
         ServeRuntime::Shared,
         listener,
-        BuiltRouter::new(app),
+        app,
         std::time::Duration::ZERO,
     )
     .await

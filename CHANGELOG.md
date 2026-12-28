@@ -4,6 +4,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- `Cli` apps allocate about half as much per request with the usual `[server]` and `[security]` settings on.
+- `CorsLayer`, `BodyLimitLayer` and `RequestTimeoutLayer` no longer copy the app or box a future per request.
+
 ### Fixed
 
 - Tenants created or edited at the same time on MySQL or MariaDB no longer fail with a deadlock.

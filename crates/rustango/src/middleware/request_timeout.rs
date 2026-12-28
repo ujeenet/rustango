@@ -37,14 +37,16 @@
 //! ```
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{ready, Context, Poll};
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{MatchedPath, Request};
 use axum::http::StatusCode;
-use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse as _, Response};
 use axum::Router;
 
 /// How long a request may run.
@@ -123,37 +125,102 @@ pub trait RequestTimeoutRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> RequestTimeoutRouterExt for Router<S> {
     fn request_timeout(self, layer: RequestTimeoutLayer) -> Self {
-        let cfg = Arc::new(layer);
-        self.layer(axum::middleware::from_fn(
-            move |req: Request<Body>, next: Next| {
-                let cfg = cfg.clone();
-                async move { handle(&cfg, req, next).await }
-            },
-        ))
+        self.layer(BoundLayer::from(layer))
     }
 }
 
-use axum::response::IntoResponse;
+/// The tower layer behind [`RequestTimeoutRouterExt::request_timeout`].
+#[derive(Clone)]
+pub(crate) struct BoundLayer(Arc<RequestTimeoutLayer>);
 
-async fn handle(cfg: &RequestTimeoutLayer, req: Request<Body>, next: Next) -> Response {
-    let Some(timeout) = cfg.timeout_for(&req) else {
-        return next.run(req).await;
-    };
-    match tokio::time::timeout(timeout, next.run(req)).await {
-        Ok(resp) => resp,
-        Err(_) => {
-            tracing::warn!(
-                target: "rustango::request_timeout",
-                timeout_secs = timeout.as_secs(),
-                "request handler exceeded timeout — returning 504",
-            );
-            let message = "request handler exceeded the configured timeout";
-            crate::http::error_format::tagged(
-                (StatusCode::GATEWAY_TIMEOUT, message).into_response(),
-                crate::http::api_errors::ApiError::fixed(StatusCode::GATEWAY_TIMEOUT, message),
-            )
+impl From<RequestTimeoutLayer> for BoundLayer {
+    fn from(layer: RequestTimeoutLayer) -> Self {
+        Self(Arc::new(layer))
+    }
+}
+
+impl<S> tower::Layer<S> for BoundLayer {
+    type Service = BoundService<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        BoundService {
+            inner,
+            cfg: self.0.clone(),
         }
     }
+}
+
+#[derive(Clone)]
+pub(crate) struct BoundService<S> {
+    inner: S,
+    cfg: Arc<RequestTimeoutLayer>,
+}
+
+impl<S> tower::Service<Request<Body>> for BoundService<S>
+where
+    S: tower::Service<Request<Body>, Response = Response>,
+{
+    type Response = Response;
+    type Error = S::Error;
+    type Future = Bound<S::Future>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: Request<Body>) -> Self::Future {
+        match self.cfg.timeout_for(&req) {
+            Some(timeout) => Bound::Timed {
+                fut: tokio::time::timeout(timeout, self.inner.call(req)),
+                timeout,
+            },
+            None => Bound::Free {
+                fut: self.inner.call(req),
+            },
+        }
+    }
+}
+
+pin_project_lite::pin_project! {
+    #[project = BoundProj]
+    pub(crate) enum Bound<F> {
+        Free { #[pin] fut: F },
+        Timed { #[pin] fut: tokio::time::Timeout<F>, timeout: Duration },
+        // The handler is dropped as soon as its time is up.
+        Done,
+    }
+}
+
+impl<F, E> Future for Bound<F>
+where
+    F: Future<Output = Result<Response, E>>,
+{
+    type Output = Result<Response, E>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let timeout = match self.as_mut().project() {
+            BoundProj::Free { fut } => return fut.poll(cx),
+            BoundProj::Timed { fut, timeout } => match ready!(fut.poll(cx)) {
+                Ok(out) => return Poll::Ready(out),
+                Err(_) => *timeout,
+            },
+            BoundProj::Done => panic!("polled after completion"),
+        };
+        self.set(Bound::Done);
+        Poll::Ready(Ok(too_slow(timeout)))
+    }
+}
+
+fn too_slow(timeout: Duration) -> Response {
+    tracing::warn!(
+        target: "rustango::request_timeout",
+        timeout_secs = timeout.as_secs(),
+        "request handler exceeded timeout — returning 504",
+    );
+    let message = "request handler exceeded the configured timeout";
+    crate::http::error_format::tagged(
+        (StatusCode::GATEWAY_TIMEOUT, message).into_response(),
+        crate::http::api_errors::ApiError::fixed(StatusCode::GATEWAY_TIMEOUT, message),
+    )
 }
 
 #[cfg(test)]
