@@ -503,7 +503,7 @@ async fn handle(
 
     let provisioner = Arc::clone(&state.provisioner);
     let slug = request.slug.clone();
-    tokio::spawn(async move {
+    crate::serve_core::spawn_on_main(async move {
         // Into the run opened above — `provision_in_run`, not
         // `provision`, or the task would open a second run for the
         // same tenant and the caller's id would point at a run that
