@@ -304,7 +304,7 @@ pub(crate) fn spawn_purge(
     purge_database: bool,
     brand: crate::storage::BoxedStorage,
 ) -> tokio::task::JoinHandle<Result<Report, TenancyError>> {
-    tokio::spawn(async move {
+    crate::serve_core::spawn_on_main(async move {
         let report = provisioner
             .purge_in_run(run_id, &slug, purge_database)
             .await?;

@@ -605,7 +605,7 @@ pub(super) async fn provision_resume(
     // The slot lives in the task, which outlives a dropped request: the
     // resume keeps running, so a second click must still be refused.
     let (provisioner, by) = (provisioner.clone(), op.username.clone());
-    let outcome = tokio::spawn(crate::migrate::carry_timeouts(async move {
+    let outcome = crate::serve_core::spawn_on_main(crate::migrate::carry_timeouts(async move {
         let _slot = slot;
         provisioner.resume(&request, Some(&by)).await
     }))
@@ -1304,7 +1304,7 @@ pub(super) async fn rerun_setup(
     extra.insert("run_id".into(), serde_json::json!(run_id));
     super::emit_op_audit(&state.registry, &slug, &op, "rerun_setup", extra).await;
     // Detached: the run records the outcome.
-    tokio::spawn(async move {
+    crate::serve_core::spawn_on_main(async move {
         let _ = provisioner.setup_in_run(run_id, &slug).await;
     });
     Redirect::to(&format!("/orgs/provision/{run_id}")).into_response()

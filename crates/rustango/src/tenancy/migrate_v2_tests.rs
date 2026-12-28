@@ -2166,9 +2166,13 @@ async fn boot_binds_before_the_fleet_runs() {
     let b = crate::server::Builder::from_pool(registry.clone(), registry_url, "localhost")
         .with_health();
     let addr = format!("127.0.0.1:{port}");
-    let server = b.serve_after_fleet(&addr, root, crate::server::FleetBoot::Migrate, |_| async {
-        Ok(())
-    });
+    let server = b.serve_after_fleet(
+        &addr,
+        root,
+        crate::server::FleetBoot::Migrate,
+        crate::server::shutdown::ServeRuntime::default(),
+        |_| async { Ok(()) },
+    );
     let client = async {
         let mut health = None;
         for _ in 0..100 {
