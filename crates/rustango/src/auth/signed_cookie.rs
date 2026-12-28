@@ -359,7 +359,7 @@ pub fn secure_cookies() -> bool {
 /// The `Set-Cookie` header of a console cookie: `HttpOnly`, `SameSite=Lax`, no
 /// `Domain`, and `Secure` as [`secure_cookies`] says. A `max_age` of zero or
 /// less (seconds) deletes the cookie, with the same attributes it was set with.
-#[cfg(feature = "tenancy")]
+#[cfg(any(feature = "admin", feature = "template_views", feature = "tenancy"))]
 pub(crate) fn console_cookie(
     name: &str,
     value: &str,
@@ -564,6 +564,78 @@ pub(crate) fn issued_at(sessions_revoked_at: Option<chrono::DateTime<chrono::Utc
     sessions_revoked_at.map_or(now, |ts| now.max(ts.timestamp() + 1))
 }
 
+/// How long a signed-in session may go without a request.
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct IdleLimit {
+    /// At least 1.
+    secs: i64,
+}
+
+/// What an [`IdleLimit`] says about a session.
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Idle {
+    Fresh,
+    /// Active, but its cookie needs a new last-activity time.
+    Stale,
+    Ended,
+}
+
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+impl IdleLimit {
+    /// The limit `timeout` asks for; `None` and zero are no limit.
+    pub(crate) fn new(timeout: Option<std::time::Duration>) -> Option<Self> {
+        let timeout = timeout.filter(|t| !t.is_zero())?;
+        let secs = i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX).max(1);
+        Some(Self { secs })
+    }
+
+    /// The last-activity time to write in a cookie now; none without a limit.
+    pub(crate) fn stamp(limit: Option<Self>) -> Option<i64> {
+        limit.map(|_| chrono::Utc::now().timestamp())
+    }
+
+    /// A session last active at `seen`. A cookie that does not say is from
+    /// before the limit and counts as active now. A cookie is stamped again
+    /// after a tenth of the limit, so a session ends up to a tenth early and
+    /// never late.
+    pub(crate) fn check(self, seen: Option<i64>, now: i64) -> Idle {
+        let Some(seen) = seen else {
+            return Idle::Stale;
+        };
+        let quiet = now.saturating_sub(seen);
+        if quiet >= self.secs {
+            Idle::Ended
+        } else if quiet > self.secs / 10 {
+            Idle::Stale
+        } else {
+            Idle::Fresh
+        }
+    }
+
+    /// Why the sign-in page is back.
+    pub(crate) fn ended_message(self) -> String {
+        let (n, unit) = match self.secs {
+            s if s % 60 == 0 => (s / 60, "minute"),
+            s => (s, "second"),
+        };
+        let s = if n == 1 { "" } else { "s" };
+        format!("You were signed out after {n} {unit}{s} without activity. Please sign in again.")
+    }
+}
+
+/// Whether `headers` already set the cookie `name`: a handler's own cookie
+/// (a logout, a password change) wins over a renewal.
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+pub(crate) fn sets_cookie(headers: &axum::http::HeaderMap, name: &str) -> bool {
+    headers
+        .get_all(axum::http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| v.split_once('=').is_some_and(|(n, _)| n.trim() == name))
+}
+
 /// Logout cut-off: covers every session issued so far, the logged-out
 /// cookie included even when a faster-clock replica minted it.
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -701,6 +773,50 @@ mod tests {
         let bare =
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sign(&secret, b"$argon2id$h"));
         assert_ne!(PasswordFingerprint::of(&secret, "$argon2id$h").0, bare);
+    }
+
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    #[test]
+    fn an_idle_limit_ends_a_quiet_session() {
+        use std::time::Duration;
+        assert_eq!(IdleLimit::new(None), None);
+        assert_eq!(IdleLimit::new(Some(Duration::ZERO)), None);
+        assert_eq!(IdleLimit::stamp(None), None);
+        let limit = IdleLimit::new(Some(Duration::from_secs(600))).unwrap();
+        assert!(IdleLimit::stamp(Some(limit)).is_some());
+        let now = 1_000_000;
+        for (quiet, idle) in [
+            // A replica's faster clock wrote it.
+            (-30, Idle::Fresh),
+            (0, Idle::Fresh),
+            (60, Idle::Fresh),
+            (61, Idle::Stale),
+            (599, Idle::Stale),
+            (600, Idle::Ended),
+            (86_400, Idle::Ended),
+        ] {
+            assert_eq!(limit.check(Some(now - quiet), now), idle, "{quiet} s");
+        }
+        assert_eq!(limit.check(None, now), Idle::Stale, "an older cookie");
+        // The extremes neither overflow nor switch the limit off.
+        let short = IdleLimit::new(Some(Duration::from_millis(5))).unwrap();
+        assert_eq!(short.check(Some(now - 1), now), Idle::Ended);
+        let long = IdleLimit::new(Some(Duration::MAX)).unwrap();
+        assert_eq!(long.check(Some(1), i64::MAX), Idle::Stale);
+        assert_eq!(limit.check(Some(i64::MIN), i64::MAX), Idle::Ended);
+    }
+
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    #[test]
+    fn the_idle_message_names_the_limit() {
+        let says = |secs| {
+            IdleLimit::new(Some(std::time::Duration::from_secs(secs)))
+                .unwrap()
+                .ended_message()
+        };
+        assert!(says(60).contains("after 1 minute without"), "{}", says(60));
+        assert!(says(900).contains("after 15 minutes without"));
+        assert!(says(90).contains("after 90 seconds without"));
     }
 
     /// A logout ends sessions issued in its own second; the next login's

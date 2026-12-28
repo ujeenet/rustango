@@ -37,7 +37,7 @@
 //! | Group | Verbs |
 //! |---|---|
 //! | Migrations | `makemigrations`, `migrate [target]`, `downgrade [N]`, `showmigrations` |
-//! | Scaffolders | `startapp`, `make:viewset`, `make:serializer`, `make:form`, `make:job`, `make:middleware`, `make:test` |
+//! | Scaffolders | `startapp`, `make:viewset`, `make:views`, `make:serializer`, `make:form`, `make:job`, `make:middleware`, `make:test` |
 //! | System | `about`, `check`, `check --deploy`, `version` |
 //! | Tenancy | `create-tenant`, `create-operator`, `create-user`, `list-tenants`, `create-api-key`, `grant-perm`, `audit-cleanup` |
 //!

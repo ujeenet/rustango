@@ -104,6 +104,10 @@ pub struct RouteConfig {
     /// tighter compliance requirements lower this; ones with
     /// a "remember me" UX raise it.
     pub tenant_session_ttl: Duration,
+    /// Sign a tenant admin user out after this long without a request to
+    /// the admin; [`Self::tenant_session_ttl`] still ends the session. An
+    /// impersonation too. `None`, the default, and zero are no limit.
+    pub tenant_idle_timeout: Option<Duration>,
     /// Longest an operator-console session lasts from sign-in. Default
     /// 12 hours, which is also the most: a longer value is cut to it. An
     /// idle session still ends after 30 minutes.
@@ -115,6 +119,9 @@ pub struct RouteConfig {
     /// impersonating. `RUSTANGO_OPERATOR_IMPERSONATION_TTL_SECS`
     /// overrides it when `server::Builder` assembles the server.
     pub impersonation_ttl: Duration,
+    /// The "Docs" link signed-in users see in the tenant admin and the
+    /// operator console. Default: the rustango docs of this version.
+    pub docs_link: crate::server::DocsLink,
 }
 
 with_setters!(RouteConfig {
@@ -128,8 +135,10 @@ with_setters!(RouteConfig {
     with_account_totp_url => account_totp_url: String,
     with_impersonation_handoff_url => impersonation_handoff_url: String,
     with_tenant_session_ttl => tenant_session_ttl: Duration,
+    with_tenant_idle_timeout => tenant_idle_timeout: Option<Duration>,
     with_operator_session_ttl => operator_session_ttl: Duration,
     with_impersonation_ttl => impersonation_ttl: Duration,
+    with_docs_link => docs_link: crate::server::DocsLink,
 });
 
 /// `Default` returns the friendly preset — plain paths such as
@@ -148,8 +157,10 @@ impl Default for RouteConfig {
             account_totp_url: "/account/totp".to_owned(),
             impersonation_handoff_url: "/_impersonation_handoff".to_owned(),
             tenant_session_ttl: Duration::from_secs(7 * 24 * 60 * 60),
+            tenant_idle_timeout: None,
             operator_session_ttl: Duration::from_secs(12 * 60 * 60),
             impersonation_ttl: Duration::from_secs(60 * 60),
+            docs_link: crate::server::DocsLink::default(),
         }
     }
 }
@@ -206,6 +217,11 @@ impl RouteConfig {
     #[must_use]
     pub fn audit_full_url(&self) -> String {
         format!("{}{}", self.admin_url, self.audit_url)
+    }
+
+    /// [`Self::tenant_idle_timeout`] as the session check reads it.
+    pub(crate) fn idle_limit(&self) -> Option<crate::auth::signed_cookie::IdleLimit> {
+        crate::auth::signed_cookie::IdleLimit::new(self.tenant_idle_timeout)
     }
 
     /// Public URL of a tenant's logo / favicon on a tenant host, built
@@ -468,8 +484,10 @@ mod tests {
             admin_url: _,
             audit_url: _,
             tenant_session_ttl: _,
+            tenant_idle_timeout: _,
             operator_session_ttl: _,
             impersonation_ttl: _,
+            docs_link: _,
         } = &routes;
         let mut urls = vec![
             login_url,

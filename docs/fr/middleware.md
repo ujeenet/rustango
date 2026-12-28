@@ -182,7 +182,7 @@ portée pour obtenir la méthode.
 | IP client réelle (derrière des proxys) | `RealIpLayer` | `.real_ip(..)` ; lisez-la avec l'extracteur `ClientAddr` |
 | Signaux de requête (`request_started` / `request_finished`) | `RequestSignalsLayer` | `.layer(..)` |
 | **Contenu & réponse** | | |
-| Compression gzip/br | `CompressionLayer` | `.compression(..)` |
+| Compression gzip/deflate | `CompressionLayer` | `.compression(..)` |
 | ETag / GET conditionnel | `EtagLayer` | `.etag(..)` |
 | Redirection de slash final | `TrailingSlashLayer` | `.trailing_slash(..)` |
 | Mise en cache de page | `CachePageLayer` | `.layer(..)` |

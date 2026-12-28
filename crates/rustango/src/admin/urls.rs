@@ -213,6 +213,10 @@ pub(crate) struct Config {
     pub(crate) change_password_url: Option<String>,
     /// The tenant console's pending sign-ups page, set only for users who may decide them.
     pub(crate) pending_signups_url: Option<String>,
+    /// How long a signed-in session may go without a request; `None` is no limit.
+    pub(crate) idle: Option<crate::auth::signed_cookie::IdleLimit>,
+    /// The sidebar's "Docs" link, for signed-in users only.
+    pub(crate) docs_link: crate::server::DocsLink,
     /// POST target for the sidebar Logout button. `None` makes the
     /// chrome fall back to `{admin_prefix}/logout`, the bare admin's
     /// own route. The tenant admin sets its
@@ -257,6 +261,26 @@ pub(crate) struct Config {
 }
 
 impl Config {
+    /// The login gate of this admin, for its own routes and
+    /// [`Builder::protect`]. `pool` re-reads the user on each request, so a
+    /// password change ends the session.
+    fn session_gate(
+        &self,
+        secret: crate::auth::signed_cookie::SessionSecret,
+        pool: Pool,
+    ) -> super::login_view::SessionGate {
+        super::login_view::SessionGate {
+            secret: Arc::new(secret),
+            login_path: format!("{}/login", self.admin_prefix),
+            logout_path: format!("{}/logout", self.admin_prefix),
+            static_url: self.static_url.clone(),
+            access: self.access.rule(),
+            idle: self.idle,
+            secure_cookies: self.secure_cookies,
+            pool,
+        }
+    }
+
     /// Whether the admin cookies carry `Secure`. Asked per request, because
     /// `[security] secure_cookies` may be read after the admin was built.
     pub(crate) fn secure_cookies(&self) -> bool {
@@ -334,6 +358,13 @@ impl Builder {
         }
         if let Some(color) = settings.brand.primary_color.as_deref() {
             builder = builder.primary_color(color);
+        }
+
+        if let Some(timeout) = admin.session_timeout() {
+            builder = builder.idle_timeout(timeout);
+        }
+        if let Some(link) = &admin.docs_link {
+            builder = builder.docs_link(link.clone());
         }
 
         // 2. URL prefix, else the `Builder::new` default.
@@ -448,12 +479,31 @@ impl Builder {
         self
     }
 
+    /// Sign a user out after `timeout` without a request; zero, the default,
+    /// is no limit. The next request goes to the sign-in page, which says
+    /// why. A session still ends 8 hours after sign-in. Needs
+    /// [`Self::with_session_auth`].
+    #[must_use]
+    pub fn idle_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.config.idle = crate::auth::signed_cookie::IdleLimit::new(Some(timeout));
+        self
+    }
+
     // SSO (`admin-sso`) has no builder method. Providers are
     // configured from the admin UI via the `SsoProvider` model; see
     // `crate::admin::sso_provider`. It still needs
     // `Builder::with_session_auth`, because SSO mints the same
     // signed-cookie session, and it links to an existing
     // `AdminUser.email`.
+
+    /// The sidebar's "Docs" link, which only signed-in users see. The
+    /// default is the rustango docs of this version;
+    /// [`DocsLink::hidden`](crate::server::DocsLink::hidden) removes it.
+    #[must_use]
+    pub fn docs_link(mut self, link: crate::server::DocsLink) -> Self {
+        self.config.docs_link = link;
+        self
+    }
 
     /// URL suffix the audit-log view is mounted at, a sibling of
     /// `admin_prefix`. A trailing slash is stripped. Default
@@ -829,6 +879,45 @@ impl Builder {
         self
     }
 
+    /// Put this admin's login in front of your own pages: `router` answers
+    /// only a signed-in superuser. A visitor without a session goes to the
+    /// admin's login page and comes back after it; any other user gets a `403`.
+    ///
+    /// Build it like the admin itself, with the same prefix and the same secret:
+    ///
+    /// ```no_run
+    /// # use rustango::admin::{AdminSessionSecret, Builder};
+    /// # fn guard(pool: rustango::sql::Pool, secret: AdminSessionSecret, pages: axum::Router) {
+    /// let pages = Builder::new(pool)
+    ///     .admin_prefix("/admin")
+    ///     .with_session_auth(secret)
+    ///     .protect(pages);
+    /// # }
+    /// ```
+    ///
+    /// It guards the routes `router` has now, not ones you add later. It adds no
+    /// CSRF check: the HTML views bring one, your own forms need
+    /// [`csrf::layer`](crate::forms::csrf::layer).
+    ///
+    /// # Panics
+    /// Without [`Self::with_session_auth`]: there is no login to ask for.
+    #[must_use]
+    pub fn protect(&self, router: Router) -> Router {
+        let secret = self
+            .config
+            .session_secret
+            .clone()
+            .expect("admin::Builder::protect needs `with_session_auth`");
+        if !router.has_routes() {
+            return router;
+        }
+        let gate = self.config.session_gate(secret, self.pool.clone());
+        router.route_layer(axum::middleware::from_fn_with_state(
+            gate,
+            super::login_view::require_superuser,
+        ))
+    }
+
     /// The admin router.
     ///
     /// # Panics
@@ -867,7 +956,6 @@ impl Builder {
         }
         let audit_path = self.config.audit_url.clone();
         let session_secret = self.config.session_secret.clone();
-        let admin_prefix = self.config.admin_prefix.clone();
         let state = AppState::new(self.pool, Arc::new(self.config), AdminGrant::none());
         let protected = protected_routes(&audit_path, StateSource::Fixed(state.clone()), &|t| {
             state.serves(t)
@@ -878,23 +966,8 @@ impl Builder {
         // route, including `/account/password`, needs a valid
         // session.
         if let Some(secret) = session_secret {
-            use std::sync::Arc as StdArc;
             crate::auth::account_lockout::mark_login_mounted();
-            let gate = super::login_view::SessionGate {
-                secret: StdArc::new(secret),
-                login_path: if admin_prefix.is_empty() {
-                    "/login".to_owned()
-                } else {
-                    format!("{admin_prefix}/login")
-                },
-                logout_path: format!("{admin_prefix}/logout"),
-                static_url: state.config.static_url.clone(),
-                access: state.config.access.rule(),
-                // Pool for the per-request password-fingerprint
-                // check that revokes sessions after a password
-                // change.
-                pool: state.pool.clone(),
-            };
+            let gate = state.config.session_gate(secret, state.pool.clone());
             // Account routes sit inside the auth middleware, so they
             // need a valid session like the rest of the admin.
             let protected = protected
@@ -1350,6 +1423,36 @@ impl AppState {
     #[cfg(all(feature = "tenancy", not(feature = "admin-staff")))]
     pub(crate) fn codename_catalog(&self) -> std::collections::BTreeSet<String> {
         std::collections::BTreeSet::new()
+    }
+
+    /// The codenames to suggest for a tenant user's grant: of the tables this
+    /// request sees, and only those it holds, as it may grant no others.
+    #[cfg(feature = "tenancy")]
+    fn codename_suggestions(&self) -> std::collections::BTreeSet<String> {
+        let sees = |t: &str| self.is_visible(t) && !admin_login_table(t);
+        let mut all = super::access::table_codenames(sees);
+        #[cfg(feature = "_dynmodels")]
+        all.extend(self.runtime.codenames(sees));
+        all.extend(
+            crate::auth::permissions::reserved_codenames()
+                .into_iter()
+                .map(|(_, codename, _)| codename),
+        );
+        all.retain(|c| self.grant.has(c));
+        all
+    }
+
+    /// The codename field on the form of `table`; `None` off the grant tables.
+    #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+    pub(crate) fn codename_input(&self, table: &str) -> Option<super::render::CodenameInput> {
+        use super::render::CodenameInput;
+        use crate::auth::grants::{is_grant_table, HolderKind};
+        Some(match is_grant_table(table)? {
+            #[cfg(feature = "tenancy")]
+            HolderKind::TenantUser => CodenameInput::Suggest(self.codename_suggestions()),
+            #[cfg(feature = "admin-staff")]
+            HolderKind::AdminUser => CodenameInput::OneOf(self.codename_catalog()),
+        })
     }
 
     /// Whether `/{table}/{suffix}` has a page for this request: the admin's
@@ -1880,9 +1983,18 @@ mod scope_filter_tests {
             url_prefix: Some("/admin".into()),
             allowed_tables: vec!["post".into(), "author".into()],
             read_only_tables: vec!["audit_log".into()],
+            docs_link: Some(crate::server::DocsLink::hidden()),
             ..Default::default()
         };
         let b = Builder::from_settings(lazy_pg_pool(), &settings);
+        assert_eq!(b.config.docs_link, crate::server::DocsLink::hidden());
+        assert_eq!(b.config.idle, None, "off by default");
+        for (minutes, limit) in [(0, None), (15, Some(std::time::Duration::from_secs(900)))] {
+            settings.admin.session_timeout_minutes = Some(minutes);
+            let b = Builder::from_settings(lazy_pg_pool(), &settings);
+            let limit = crate::auth::signed_cookie::IdleLimit::new(limit);
+            assert_eq!(b.config.idle, limit, "{minutes} minutes");
+        }
         assert_eq!(b.config.title.as_deref(), Some("Acme Admin"));
         assert_eq!(b.config.subtitle.as_deref(), Some("Tenants"));
         assert_eq!(b.config.brand_logo_url.as_deref(), Some("/assets/acme.png"));

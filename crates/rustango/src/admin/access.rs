@@ -27,6 +27,25 @@ pub enum ConsoleAccess {
     AnyActiveUser,
 }
 
+/// The codenames of the tables `serves` admits: each model's permissions
+/// and its custom views'.
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+pub(crate) fn table_codenames(serves: impl Fn(&str) -> bool) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for e in crate::core::inventory::iter::<crate::core::ModelEntry> {
+        if serves(e.schema.table) {
+            let codenames = crate::auth::grants::model_codenames(e.schema);
+            out.extend(codenames.into_iter().map(|(c, _)| c));
+        }
+    }
+    for v in crate::core::inventory::iter::<super::AdminCustomView> {
+        if serves(v.table) {
+            out.insert(format!("{}.{}", v.table, v.required_perm()));
+        }
+    }
+    out
+}
+
 /// What a rule needs to decide for one user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Verdict {

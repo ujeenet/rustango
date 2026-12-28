@@ -1,0 +1,60 @@
+{% extends "views_base.html" %}
+{# Both forms: `is_update` tells the edit form from the create form. #}
+{% block title %}{% if is_update %}@T:Edit@{% else %}@T:New@{% endif %} · @T:SINGULAR@{% endblock title %}
+{% block breadcrumb %}
+<nav class="breadcrumb" aria-label="breadcrumb"><ol>
+<li><a href="{{ url(name="@ROUTE@-list") }}">@T:PLURAL@</a></li>
+{% if is_update %}<li><a href="{{ url(name="@ROUTE@-detail", pk=pk) }}">#{{ pk }}</a></li>{% endif %}
+</ol></nav>
+{% endblock breadcrumb %}
+{% block heading %}{% if is_update %}@T:Edit@{% else %}@T:New@{% endif %}{% endblock heading %}
+{% block content %}
+{% set labels = {@LABELS@} %}
+{% set choices = {@CHOICES@} %}
+<form method="post" class="card narrow-form">
+  {{ csrf_input | safe }}
+  <div class="form-grid">
+    {% if form.errors.__all__ %}
+    <div class="field"><div class="alert alert-error" role="alert">{{ form.errors.__all__ }}</div></div>
+    {% endif %}
+    {% for field in form.fields %}
+    <div class="field{% if field.ty == "bool" %} is-bool{% endif %}">
+      <label for="id_{{ field.name }}">{{ translate(key=labels[field.name], locale=LANG | default(value="en")) }}</label>
+      {% if choices[field.name] %}
+      <select id="id_{{ field.name }}" name="{{ field.name }}"{% if field.required %} required{% endif %}>
+        <option value=""></option>
+        {% for choice in choices[field.name] %}
+        <option value="{{ choice[0] }}"{% if choice[0] == field.value %} selected{% endif %}>{{ translate(key=choice[1], locale=LANG | default(value="en")) }}</option>
+        {% endfor %}
+      </select>
+      {% elif field.ty == "bool" %}
+      <input type="checkbox" id="id_{{ field.name }}" name="{{ field.name }}" value="true"{% if field.value == "true" %} checked{% endif %}>
+      {% elif field.ty in ["i16", "i32", "i64"] %}
+      <input type="number" step="1" id="id_{{ field.name }}" name="{{ field.name }}" value="{{ field.value }}"{% if field.required %} required{% endif %}>
+      {% elif field.ty in ["f32", "f64", "decimal"] %}
+      <input type="number" step="any" id="id_{{ field.name }}" name="{{ field.name }}" value="{{ field.value }}"{% if field.required %} required{% endif %}>
+      {% elif field.ty == "date" %}
+      <input type="date" id="id_{{ field.name }}" name="{{ field.name }}" value="{{ field.value }}"{% if field.required %} required{% endif %}>
+      {% elif field.ty == "time" %}
+      <input type="time" step="any" id="id_{{ field.name }}" name="{{ field.name }}" value="{{ field.value }}"{% if field.required %} required{% endif %}>
+      {% elif field.ty == "datetime" %}
+      <input type="datetime-local" step="any" id="id_{{ field.name }}" name="{{ field.name }}" value="{{ field.value }}"{% if field.required %} required{% endif %}>
+      {% elif field.ty == "uuid" or field.max_length and field.max_length <= 255 %}
+      <input type="text" id="id_{{ field.name }}" name="{{ field.name }}" value="{{ field.value }}"{% if field.max_length %} maxlength="{{ field.max_length }}"{% endif %}{% if field.required %} required{% endif %}>
+      {% else %}
+      {# The line break after the tag is not part of the value. #}
+      <textarea id="id_{{ field.name }}" name="{{ field.name }}" rows="5"{% if field.max_length %} maxlength="{{ field.max_length }}"{% endif %}{% if field.required %} required{% endif %}>
+{{ field.value }}</textarea>
+      {% endif %}
+      {% if form.errors[field.name] %}<p class="field-error" role="alert">{{ form.errors[field.name] }}</p>{% endif %}
+    </div>
+    {% endfor %}
+    <div class="field">
+      <div class="action-row">
+        <button type="submit" class="btn btn-primary">{% if is_update %}@T:Save@{% else %}@T:Create@{% endif %}</button>
+        <a class="btn btn-ghost" href="{% if is_update %}{{ url(name="@ROUTE@-detail", pk=pk) }}{% else %}{{ url(name="@ROUTE@-list") }}{% endif %}">@T:Cancel@</a>
+      </div>
+    </div>
+  </div>
+</form>
+{% endblock content %}

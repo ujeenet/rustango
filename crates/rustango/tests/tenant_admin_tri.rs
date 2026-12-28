@@ -188,6 +188,24 @@ async fn own_pages_replace_the_generic_ones<DB: TenantDb>(tt: &TwoTenants<DB>) {
     }
 }
 
+/// A tenant's grant forms suggest the codenames of the tables it serves.
+async fn the_grant_forms_suggest_codenames<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    use rustango::auth::permissions::{Role, RolePermission};
+    let shown = ["ten_admin_widget", "rustango_role_permissions"];
+    tt.create_tables(&[Role::SCHEMA, RolePermission::SCHEMA])
+        .await
+        .unwrap();
+    let app = app(tt, &shown);
+    for side in [Side::A, Side::B] {
+        let page = get(&app, tt, side, "/rustango_role_permissions/new").await;
+        assert!(
+            page.contains(r#"<option value="ten_admin_widget.change"></option>"#),
+            "{page}"
+        );
+        assert!(!page.contains("ten_admin_own.view"), "{page}");
+    }
+}
+
 /// Tenant A's brand renders on A's admin, and not on B's.
 async fn tenant_admin_renders_brand_overrides<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -325,6 +343,7 @@ rustango::two_tenants_test! {
         tenant_admin_renders_brand_overrides,
         a_framed_view_stays_in_its_tenant,
         own_pages_replace_the_generic_ones,
+        the_grant_forms_suggest_codenames,
         tenant_admin_lockout_stays_in_its_tenant,
     ],
 }

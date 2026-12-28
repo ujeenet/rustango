@@ -34,7 +34,7 @@ fn scratch(label: &str) -> PathBuf {
 
 /// A copy of `<tag>/<sub>`, so a run never writes into the fixtures.
 fn copy_of(tag: &str, sub: &str) -> PathBuf {
-    let dst = scratch(&format!("{}_{sub}", tag.replace('.', "_")));
+    let dst = scratch(&format!("{tag}_{sub}").replace(['.', '/'], "_"));
     for entry in std::fs::read_dir(root(tag).join(sub)).unwrap() {
         let path = entry.unwrap().path();
         std::fs::copy(&path, dst.join(path.file_name().unwrap())).unwrap();
@@ -211,6 +211,104 @@ async fn v2_placed_files_from_0_95_load_and_sqlite_refuses_them() {
         .await
         .expect_err("SQLite holds one schema");
     assert!(err.contains("MV2-E035"), "{err}");
+}
+
+/// `(id, state, state_after_hash)` of the project's ledger rows.
+async fn ledger(pool: &Pool) -> Vec<(String, String, String)> {
+    rustango::sql::raw_query_pool(
+        "SELECT id, state, state_after_hash FROM __rustango_migrations_v2 ORDER BY seq",
+        vec![],
+        pool,
+    )
+    .await
+    .unwrap()
+}
+
+/// Checkpoints 0.71.0 wrote load on a fresh database, and the state they
+/// make has the hash 0.71.0 recorded for it.
+#[tokio::test]
+async fn v2_checkpoints_from_0_71_apply_with_the_same_state_hash() {
+    let dir = copy_of("v0.71.0", "checkpoints/adopt");
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    manage(&pool, &dir, &["dbmigrate", "apply"]).await.unwrap();
+    let want = read_file(&dir, "0002_adopt.json")["base"]["state_sha256"].clone();
+    assert!(want.is_string(), "{want}");
+    let rows = ledger(&pool).await;
+    let ids: Vec<_> = rows.iter().map(|(id, ..)| id.as_str()).collect();
+    assert_eq!(ids, ["0002_adopt", "0003_count"]);
+    for (id, state, hash) in rows {
+        assert_eq!((state.as_str(), &json!(hash)), ("applied", &want), "{id}");
+    }
+
+    let recorded: Vec<(String, String)> = serde_json::from_value(read_file(
+        &root("v0.71.0"),
+        "checkpoints/squash_state_hashes.json",
+    ))
+    .unwrap();
+    let squashed = &recorded.last().expect("a hash").1;
+    // Fresh: the checkpoint alone. From the files it replaces: their rows stay.
+    for from_files in [false, true] {
+        let dir = copy_of("v0.71.0", "checkpoints/squash");
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        if from_files {
+            let text = std::fs::read(dir.join("0002_squash.json")).unwrap();
+            std::fs::remove_file(dir.join("0002_squash.json")).unwrap();
+            manage(&pool, &dir, &["dbmigrate", "apply"]).await.unwrap();
+            std::fs::write(dir.join("0002_squash.json"), text).unwrap();
+        }
+        manage(&pool, &dir, &["dbmigrate", "apply"]).await.unwrap();
+        let rows = ledger(&pool).await;
+        assert_eq!(&rows.last().expect("a row").2, squashed, "{rows:?}");
+        assert!(rows.iter().all(|(_, state, _)| state == "applied"));
+        let status = manage(&pool, &dir, &["dbmigrate", "status"]).await.unwrap();
+        assert!(!status.contains("pending"), "{status}");
+        rustango::sql::raw_execute_pool("UPDATE fmt_post SET rank = 1", vec![], &pool)
+            .await
+            .expect("the squashed column is there");
+    }
+}
+
+/// A database 0.71.0 left between two batches: this release takes the
+/// `running` row over and does the rest, no batch twice.
+#[tokio::test]
+async fn an_apply_0_71_left_midway_resumes() {
+    let dir = copy_of("v0.71.0", "checkpoints/adopt");
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    let dump = read_file(&root("v0.71.0"), "checkpoints/adopt_midway.json");
+    for sql in dump.as_array().unwrap() {
+        rustango::sql::raw_execute_pool(sql.as_str().unwrap(), vec![], &pool)
+            .await
+            .unwrap_or_else(|e| panic!("{e}: {sql}"));
+    }
+    let views = || async {
+        let rows: Vec<(i64,)> =
+            rustango::sql::raw_query_pool("SELECT views FROM fmt_post ORDER BY id", vec![], &pool)
+                .await
+                .unwrap();
+        rows.into_iter().map(|(v,)| v).collect::<Vec<_>>()
+    };
+    assert_eq!(views().await, [1, 1, 1, 1, 0, 0, 0, 0, 0]);
+    let states = |rows: Vec<(String, String, String)>| -> Vec<String> {
+        rows.into_iter().map(|(_, state, _)| state).collect()
+    };
+    let before = ledger(&pool).await;
+    assert_eq!(states(before.clone()), ["applied", "running"]);
+
+    manage(&pool, &dir, &["dbmigrate", "apply"]).await.unwrap();
+    assert_eq!(views().await, [1; 9], "each row counted once");
+    let after = ledger(&pool).await;
+    assert_eq!(before[1].2, after[1].2, "the state hash stays");
+    assert_eq!(states(after), ["applied", "applied"]);
+    let kinds: Vec<(String,)> = rustango::sql::raw_query_pool(
+        "SELECT kind FROM __rustango_migrations_v2_events WHERE kind = 'resumed'",
+        vec![],
+        &pool,
+    )
+    .await
+    .unwrap();
+    assert_eq!(kinds.len(), 1, "resumed, not run again");
+    let again = manage(&pool, &dir, &["dbmigrate", "apply"]).await.unwrap();
+    assert_eq!(views().await, [1; 9], "{again}");
 }
 
 /// A file from a newer release says "upgrade rustango", not a serde error.

@@ -49,6 +49,11 @@ pub mod db;
 // happen to pull those crates in. `middleware` also needs axum.
 #[cfg(all(feature = "_axum", feature = "_tower"))]
 pub mod middleware;
+/// The language switch a page posts to.
+#[cfg(any(feature = "admin", feature = "template_views"))]
+mod set_language;
+#[cfg(any(feature = "admin", feature = "template_views"))]
+pub use set_language::{set_language_router, SET_LANGUAGE_PATH};
 #[cfg(feature = "_tera")]
 pub mod tera_tags;
 pub mod timezone;
@@ -617,6 +622,16 @@ impl Translator {
             .keys()
             .map(|l| l.0.clone())
             .collect()
+    }
+
+    /// The default locale and every registered one, sorted.
+    #[cfg(feature = "_tera")]
+    pub(crate) fn offered(&self) -> Vec<String> {
+        let mut all = self.locales();
+        all.push(self.default_locale.0.clone());
+        all.sort_unstable();
+        all.dedup();
+        all
     }
 
     /// Every file-catalog entry as `(locale, key, value)` triples — used

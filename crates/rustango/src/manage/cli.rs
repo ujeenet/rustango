@@ -1658,6 +1658,12 @@ impl Cli {
             if let Some(prefix) = s.admin.url_prefix.as_deref().filter(|p| !p.is_empty()) {
                 routes.admin_url = prefix.trim_end_matches('/').to_owned();
             }
+            if let Some(timeout) = s.admin.session_timeout() {
+                routes.tenant_idle_timeout = Some(timeout);
+            }
+            if let Some(link) = &s.admin.docs_link {
+                routes.docs_link = link.clone();
+            }
             self.routes = Some(routes);
         }
 
@@ -2205,6 +2211,7 @@ impl Cli {
                     | Some("version")
                     | Some("--version")
                     | Some("make:viewset")
+                    | Some("make:views")
                     | Some("make:serializer")
                     | Some("make:form")
                     | Some("make:job")
@@ -3755,7 +3762,7 @@ fn apply_login_settings(a: &crate::config::AuthSettings) {
 /// hybrid projects can mix (e.g. set the apex via env, override
 /// just `admin_url` in TOML).
 #[cfg(all(feature = "config", feature = "tenancy"))]
-fn routes_from_settings(
+pub(crate) fn routes_from_settings(
     s: &crate::config::RoutesSettings,
     existing: Option<crate::tenancy::RouteConfig>,
 ) -> crate::tenancy::RouteConfig {
@@ -5635,12 +5642,18 @@ mod tests {
         s.admin.allowed_tables = vec!["orders".into(), "items".into()];
         s.admin.read_only_tables = vec!["orders".into()];
         s.admin.url_prefix = Some("/backoffice/".into());
+        s.admin.docs_link = Some(crate::server::DocsLink::hidden());
+        s.admin.session_timeout_minutes = Some(15);
         s.routes.admin_url = Some("/control".into());
         s.server.request_timeout_secs = Some(9);
         let pool = crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy");
         let builder = crate::server::Builder::from_pool(pool, "sqlite::memory:", "localhost");
         let cli = Cli::new().tenancy().with_settings(&s);
-        assert_eq!(cli.routes.as_ref().unwrap().admin_url, "/backoffice");
+        let routes = cli.routes.as_ref().unwrap();
+        assert_eq!(routes.admin_url, "/backoffice");
+        assert_eq!(routes.docs_link, crate::server::DocsLink::hidden());
+        let quarter = std::time::Duration::from_secs(15 * 60);
+        assert_eq!(routes.tenant_idle_timeout, Some(quarter));
         let b = cli.tenancy_builder(builder, None);
         assert_eq!(b.admin_subtitle.as_deref(), Some("Back office"));
         assert_eq!(b.show_only, ["orders", "items"]);

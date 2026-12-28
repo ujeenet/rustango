@@ -310,6 +310,7 @@ struct OpBrand {
     logo: OpLogo,
     primary_color: Option<String>,
     theme_mode: String,
+    docs_link: crate::server::DocsLink,
 }
 
 impl OpBrand {
@@ -321,6 +322,7 @@ impl OpBrand {
             logo: OpLogo::Builtin,
             primary_color: None,
             theme_mode: "auto".to_owned(),
+            docs_link: crate::server::DocsLink::default(),
         }
     }
 
@@ -549,8 +551,17 @@ impl OperatorConsole {
         self
     }
 
-    /// The tenant login URL and operator session lifetime of `routes`.
+    /// Where the sidebar's "Docs" link goes; the default is the rustango
+    /// docs of this version. `server::Builder` takes it from
+    /// [`RouteConfig::docs_link`](super::routes::RouteConfig::docs_link).
+    pub fn docs_link(mut self, link: crate::server::DocsLink) -> Self {
+        self.routes.docs_link = link;
+        self
+    }
+
+    /// The tenant login URL, operator session lifetime and docs link of `routes`.
     pub(crate) fn routes(mut self, routes: &super::routes::RouteConfig) -> Self {
+        self.routes.docs_link = routes.docs_link.clone();
         self.routes.login_url = routes.login_url.clone();
         self.routes.operator_session_ttl = routes.operator_session_ttl;
         self
@@ -572,9 +583,7 @@ impl OperatorConsole {
             self.secret,
             self.brand_storage,
             self.tenant_session_secret,
-            self.routes.impersonation_handoff_url,
-            self.routes.login_url,
-            self.routes.operator_session_ttl,
+            self.routes,
         )
     }
 }
@@ -599,6 +608,11 @@ pub(crate) const OPERATOR_TEMPLATES: &[(&str, &str)] = &[
     (
         "_icons.html",
         include_str!("../../admin/templates/_icons.html"),
+    ),
+    // One entry's changes, as the admin shows them.
+    (
+        "_audit_changes.html",
+        include_str!("../../admin/templates/_audit_changes.html"),
     ),
     (
         "_op_styles.html",
@@ -692,9 +706,7 @@ fn router_unlogged(
     secret: SessionSecret,
     brand_storage: BoxedStorage,
     tenant_session_secret: Option<SessionSecret>,
-    tenant_handoff_url: String,
-    tenant_login_url: String,
-    operator_session_ttl: std::time::Duration,
+    routes: super::routes::RouteConfig,
 ) -> Router {
     let tera = operator_tera();
     let edit_enabled = pools.is_some();
@@ -707,11 +719,14 @@ fn router_unlogged(
         session_secret: Arc::new(secret),
         tera: Arc::new(tera),
         brand_storage,
-        op_brand: Arc::new(OpBrand::from_env()),
+        op_brand: Arc::new(OpBrand {
+            docs_link: routes.docs_link,
+            ..OpBrand::from_env()
+        }),
         tenant_session_secret: tenant_session_secret.map(Arc::new),
-        tenant_handoff_url,
-        tenant_login_url,
-        session_lifetime: session::lifetime_secs(operator_session_ttl),
+        tenant_handoff_url: routes.impersonation_handoff_url,
+        tenant_login_url: routes.login_url,
+        session_lifetime: session::lifetime_secs(routes.operator_session_ttl),
         #[cfg(feature = "totp")]
         totp: Arc::new(totp::Gate::from_env()),
     };
@@ -1208,6 +1223,8 @@ fn inject_op_brand(ctx: &mut Context, brand: &OpBrand) {
     };
     ctx.insert("brand_logo_url", &logo_url);
     ctx.insert("theme_mode", &brand.theme_mode);
+    // Only `op_layout.html`, the signed-in shell, shows it.
+    ctx.insert("docs_url", &brand.docs_link.url());
     ctx.insert(
         "brand_css",
         &branding::build_op_brand_css(brand.primary_color.as_deref()),
@@ -1253,7 +1270,7 @@ async fn require_session(
             // its own cookie (a password change): the last one wins.
             if let Some(renewed) = payload
                 .renewed_within(state.session_lifetime)
-                .filter(|_| !sets_session_cookie(&resp))
+                .filter(|_| !crate::auth::signed_cookie::sets_cookie(resp.headers(), COOKIE_NAME))
             {
                 resp.headers_mut().append(
                     header::SET_COOKIE,
@@ -1621,18 +1638,6 @@ fn session_cookie(secret: &SessionSecret, payload: &SessionPayload) -> HeaderVal
     let left = payload.exp - chrono::Utc::now().timestamp();
     let value = session::encode(secret, payload);
     crate::auth::signed_cookie::console_cookie(COOKIE_NAME, &value, "/", left)
-}
-
-/// Whether `resp` already carries a console session `Set-Cookie`.
-fn sets_session_cookie(resp: &Response<Body>) -> bool {
-    resp.headers()
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .any(|v| {
-            v.split_once('=')
-                .is_some_and(|(name, _)| name.trim() == COOKIE_NAME)
-        })
 }
 
 /// The signed-in, active operator: the check every console request and

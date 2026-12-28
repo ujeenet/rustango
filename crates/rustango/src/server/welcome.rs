@@ -96,10 +96,11 @@ impl Welcome {
         let show = model.map(|m| self.show(m)).unwrap_or_default();
         let steps = self.steps(model);
         let version = env!("CARGO_PKG_VERSION");
+        let docs = super::VERSION_DOCS_URL;
         let main = format!(
             r#"<header class="bar">
 <span class="mark"><svg viewBox="-108 -108 216 216" aria-hidden="true"><path d="{GEAR}"/><circle r="38"/></svg>rustango <small>{version}</small></span>
-<nav><a href="https://rustango.com">Docs</a><a href="https://github.com/ujeenet/rustango/tree/main/crates/rustango/examples">Examples</a><a href="https://github.com/ujeenet/rustango">GitHub</a></nav>
+<nav><a href="{docs}">Docs</a><a href="https://github.com/ujeenet/rustango/tree/main/crates/rustango/examples">Examples</a><a href="https://github.com/ujeenet/rustango">GitHub</a></nav>
 </header>
 <main>
 <h1>{name} <span>is running.</span></h1>
@@ -359,6 +360,8 @@ mod tests {
         assert!(html.contains("Option&lt;String&gt;"), "{html}");
         assert!(html.contains("<code>welcome_probe</code>"), "{html}");
         assert!(html.contains(r#"href="/back""#), "{html}");
+        let docs = format!(r#"href="{}""#, crate::server::VERSION_DOCS_URL);
+        assert!(html.contains(&docs), "{html}");
     }
 
     /// Without a model or an admin there is nothing to link or draw.

@@ -30,8 +30,6 @@
 //! What a piece of work says about itself never holds a cache key, a file
 //! name, an address or an error's text.
 //!
-//! **This module may change before 1.0.**
-//!
 //! [guide]: https://github.com/ujeenet/rustango/blob/main/docs/telemetry.md
 
 // Which hooks call in here depends on the features.

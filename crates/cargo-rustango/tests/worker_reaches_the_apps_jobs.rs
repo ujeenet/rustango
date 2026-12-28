@@ -349,3 +349,64 @@ fn tenant_viewset_mounts_as_printed() {
     assert!(ok, "the mounted tenant viewset did not compile:\n{log}");
     assert_eq!(warnings, 0, "{warnings} warning(s):\n{log}");
 }
+
+/// `make:views` writes pages that compile clean and load, in both templates
+/// with HTML; the api one refuses and stays as it was.
+#[test]
+#[ignore = "compiles rustango; run with --ignored"]
+fn make_views_compiles_in_both_html_templates() {
+    if !in_repo() {
+        eprintln!("skipping: crates/rustango not alongside — not a repo checkout");
+        return;
+    }
+    let work = scratch();
+    for template in ["fullstack", "tenant", "api"] {
+        // `check` counts the warnings of a package named `probe`.
+        let name = format!("probe_{template}");
+        let out = Command::new(env!("CARGO_BIN_EXE_cargo-rustango"))
+            .current_dir(&work)
+            .args(["rustango", "new", &name, "--template", template])
+            .arg("--rustango-path")
+            .arg(rustango_crate())
+            .output()
+            .expect("run the scaffolder");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let root = work.join(&name);
+        let read = |f: &str| std::fs::read_to_string(root.join(f)).unwrap_or_default();
+        if template == "api" {
+            let out = Command::new(env!("CARGO"))
+                .current_dir(&root)
+                .args(["run", "-q", "--", "make:views", "Item"])
+                .env("CARGO_TARGET_DIR", shared_target())
+                .env("CARGO_INCREMENTAL", "0")
+                .env("CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS", "fallback")
+                .output()
+                .expect("run make:views");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{err}");
+            assert!(err.contains("has no HTML"), "{err}");
+            assert!(!root.join("templates").exists());
+            continue;
+        }
+        manage(&root, &["make:views", "Item"]);
+        let (file, mount) = match template {
+            "tenant" => ("src/urls.rs", ".merge(crate::item_views::router())"),
+            _ => (
+                "src/main.rs",
+                ".try_nest_with(\"/item\", probe_fullstack::item_views::router)",
+            ),
+        };
+        assert!(read(file).contains(mount), "{file}:\n{}", read(file));
+        assert!(read("Dockerfile").contains("COPY templates /app/templates"));
+        let loaded = manage(&root, &["check", "--templates"]);
+        assert!(loaded.contains("5 template(s)"), "{loaded}");
+        let (ok, warnings, log) = check(&root);
+        assert!(ok, "{template}: the pages did not compile:\n{log}");
+        assert_eq!(warnings, 0, "{template}: {warnings} warning(s):\n{log}");
+    }
+    let _ = std::fs::remove_dir_all(&work);
+}

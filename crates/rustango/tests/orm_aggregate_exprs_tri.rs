@@ -1,5 +1,5 @@
 //! Totals over an expression, date buckets, group keys that are expressions
-//! and `decimal_div` give one answer on every backend.
+//! `decimal_div` and trigonometry give one answer on every backend.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
@@ -807,6 +807,165 @@ async fn a_taken_name_is_refused(_: &Pool) {
     }
 }
 
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "oagg_angle")]
+pub struct Angle {
+    #[rustango(primary_key)]
+    pub id: i64,
+    pub x: Option<f64>,
+    pub n: i32,
+    #[rustango(max_digits = 8, decimal_places = 3)]
+    pub d: Decimal,
+}
+
+const ANGLES: [(Option<f64>, i32, &str); 6] = [
+    (Some(0.0), 0, "0"),
+    (Some(-0.5), 1, "-90.250"),
+    (Some(std::f64::consts::FRAC_PI_4), -180, "180"),
+    (Some(1.0e6), 360, "0.001"),
+    (Some(-1.0e-9), i32::MAX, "99999.999"),
+    (None, 1, "1"),
+];
+
+/// Each formula against the same one in Rust, NULL included.
+async fn angles_are(
+    pool: &Pool,
+    formulas: Vec<(&'static str, Expr, fn(f64, f64, f64) -> f64)>,
+    needs_x: bool,
+) {
+    let names: Vec<_> = formulas.iter().map(|(name, ..)| *name).collect();
+    let mut q = Angle::objects().aggregate().group_by("id");
+    for (name, e, _) in &formulas {
+        q = q.annotate(name, max(e.clone()).into());
+    }
+    let rows = q.order_by(&[("id", false)]).fetch(pool).await;
+    let rows = rows.unwrap_or_else(|e| panic!("{names:?}: {e}"));
+    assert_eq!(rows.len(), ANGLES.len());
+    for (row, (x, n, d)) in rows.iter().zip(ANGLES) {
+        for (name, _, rust) in &formulas {
+            let want = match x {
+                None if needs_x => {
+                    assert_eq!(row[*name], SqlValue::Null, "{name} of NULL");
+                    continue;
+                }
+                x => rust(
+                    x.unwrap_or_default(),
+                    f64::from(n),
+                    d.parse().expect("a number"),
+                ),
+            };
+            match row[*name] {
+                SqlValue::F64(got) => assert!(
+                    (got - want).abs() <= 1e-9 * want.abs().max(1.0),
+                    "{name} of {x:?}, {n}, {d}: {got} is not {want}"
+                ),
+                ref other => panic!("{name} is no f64: {other:?}"),
+            }
+        }
+    }
+}
+
+/// One answer for float, integer and decimal arguments; SQLite refuses the
+/// functions its build lacks, before anything runs.
+async fn trigonometry_agrees(pool: &Pool) {
+    use funcs::{atan2, cos, degrees, radians, sin, tan};
+    use rustango::sql::FetcherPool as _;
+    rustango::testkit::matrix::fresh_table::<Angle>(pool).await;
+    for (id, (x, n, d)) in (1..).zip(ANGLES) {
+        let d = dec(d);
+        Angle { id, x, n, d }.insert(pool).await.expect("angle");
+    }
+    angles_are(
+        pool,
+        vec![
+            ("rad_x", radians(F("x")), |x, _, _| x.to_radians()),
+            ("deg_x", degrees(F("x")), |x, _, _| x.to_degrees()),
+            // The factor applies to the whole argument.
+            ("rad_sum", radians(F("x") + 90.0_f64), |x, _, _| {
+                (x + 90.0).to_radians()
+            }),
+            ("back", degrees(radians(F("x"))), |x, _, _| x),
+        ],
+        true,
+    )
+    .await;
+    angles_are(
+        pool,
+        vec![
+            ("rad_n", radians(F("n")), |_, n, _| n.to_radians()),
+            ("deg_n", degrees(F("n")), |_, n, _| n.to_degrees()),
+            ("rad_d", radians(F("d")), |_, _, d| d.to_radians()),
+            ("deg_d", degrees(F("d")), |_, _, d| d.to_degrees()),
+            ("rad_lit", radians(180_i64), |_, _, _| std::f64::consts::PI),
+        ],
+        false,
+    )
+    .await;
+
+    // Binds on both sides of the function, and in it.
+    let half_turn = |lhs: Expr| {
+        Angle::objects()
+            .where_(Angle::n.gte(-200))
+            .where_raw(WhereExpr::ExprCompare {
+                lhs,
+                op: Op::Lt,
+                rhs: Expr::Literal(SqlValue::F64(-3.0)),
+            })
+            .where_(Angle::id.lt(100_i64))
+    };
+    let found = half_turn(radians(F("n") + 0_i32)).fetch(pool).await;
+    let found: Vec<_> = found.expect("where").iter().map(|a| a.id).collect();
+    assert_eq!(found, [3]);
+
+    let refused = |e: Expr| async move {
+        let e = Angle::objects()
+            .where_raw(WhereExpr::ExprCompare {
+                lhs: e,
+                op: Op::Lt,
+                rhs: Expr::Literal(SqlValue::F64(0.0)),
+            })
+            .fetch(pool)
+            .await
+            .expect_err("SQLite has no such function");
+        assert!(
+            matches!(e, ExecError::Sql(SqlError::OpNotSupportedInDialect { .. })),
+            "{e:?}"
+        );
+    };
+    if pool.dialect().kind() == DialectKind::Sqlite {
+        for e in [sin(F("x")), cos(F("x")), tan(F("x")), atan2(F("x"), 1_i64)] {
+            refused(e).await;
+        }
+        return;
+    }
+    angles_are(
+        pool,
+        vec![
+            ("sin_x", sin(F("x")), |x, _, _| x.sin()),
+            ("cos_x", cos(F("x")), |x, _, _| x.cos()),
+            ("tan_x", tan(F("x")), |x, _, _| x.tan()),
+            // `y` first: the quadrant tells the two apart.
+            ("at_xn", atan2(F("x"), F("n")), |x, n, _| x.atan2(n)),
+            ("at_nx", atan2(F("n"), F("x")), |x, n, _| n.atan2(x)),
+            ("mix", sin(radians(F("d"))) * F("x"), |x, _, d| {
+                d.to_radians().sin() * x
+            }),
+        ],
+        true,
+    )
+    .await;
+    angles_are(
+        pool,
+        vec![
+            ("sin_n", sin(F("n")), |_, n, _| n.sin()),
+            ("cos_d", cos(F("d")), |_, _, d| d.cos()),
+            ("west", atan2(0_i64, -1_i64), |_, _, _| std::f64::consts::PI),
+        ],
+        false,
+    )
+    .await;
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -829,5 +988,6 @@ tri_dialect_test! {
         a_division_is_decimal_and_null_for_zero,
         a_session_time_zone_changes_nothing,
         a_taken_name_is_refused,
+        trigonometry_agrees,
     ],
 }

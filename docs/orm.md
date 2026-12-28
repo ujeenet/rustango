@@ -27,7 +27,7 @@ Recent releases added a batch of features that aren't yet woven into every secti
 - **`.distinct_on(&["author"])`**: PG native; portable window-function fallback on MySQL / SQLite. "Latest per group" patterns.
 - **`bulk_upsert(rows, unique_fields, update_fields, &pool)`**: insert many rows, updating the ones that already exist. Tri-dialect ON CONFLICT / ON DUPLICATE KEY UPDATE. Rows that repeat a key: the last one wins.
 - **`explain_pool()`**: tri-dialect EXPLAIN. PG `EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS)` / MySQL `EXPLAIN ANALYZE` / SQLite `EXPLAIN QUERY PLAN`.
-- **DB function library**: `Cast`, `LPad`, `RPad`, `MD5`, `SHA1`, `SHA256`, `Position`, `Repeat`, `Reverse`, `Sign`, `Mod`, `Power`, `Sqrt`. Per-dialect emission with clear errors where SQLite lacks the function.
+- **DB function library**: `Cast`, `LPad`, `RPad`, `MD5`, `SHA1`, `SHA256`, `Position`, `Repeat`, `Reverse`, `Sign`, `Mod`, `Power`, `Sqrt`, `Sin`, `Cos`, `Tan`, `Atan2`, `Radians`, `Degrees`. Per-dialect emission with clear errors where SQLite lacks the function.
 - **Field types**: `rust_decimal::Decimal` (PG/MySQL native, SQLite via Decode shim), `chrono::NaiveTime`, `Vec<u8>` (`FieldType::Binary`) now accepted by `#[derive(Model)]` (v0.42).
 - **`ModelForm::prepare_save()` / `PreparedSave`** (v0.42): validate now, mutate the prepared write set, commit when ready.
 - **`#[rustango(unique_when(columns = "...", condition = "..."))]`**: partial unique constraints. "Unique email per non-deleted row" / "Unique slug per tenant".
@@ -139,6 +139,29 @@ let either_but_not_both = Post::objects()
 // or SQLite, so the writer emits a portable CASE-WHEN-1/0 tally
 // `% 2 = 1`; a NULL operand counts as false.
 ```
+
+### See the SQL of a query
+
+Do you wonder what a query sends to the database? Ask it. Nothing runs.
+
+```rust
+let drafts = Post::objects().where_(Post::status.eq("draft")).limit(10);
+
+// The text `fetch` sends, with placeholders: … WHERE "status" = $1 …
+let sql = drafts.clone().to_sql(&pool)?;
+
+// The text and the values.
+let stmt = drafts.clone().to_compiled(&pool)?;
+println!("{} takes {} values", stmt.sql, stmt.params().len());
+
+// The values in the text, for a log line: … WHERE "status" = 'draft' …
+tracing::debug!(sql = %drafts.to_sql_with_binds(&pool)?);
+```
+
+Scopes, soft delete, joins, the order and row locks are all in the text, in the dialect of the pool.
+
+- **Never run the text of `to_sql_with_binds`.** It is for your eyes only. The values are not escaped for every server setting, and bytes are only described, like `'<binary 12 bytes>'`.
+- **It shows secrets.** A password or token you filter by is in that text. `to_sql` has no values in it, and printing the result of `to_compiled` with `{:?}` shows how many values there are, not what they are.
 
 ### Comparison filters
 
@@ -330,12 +353,13 @@ tx.commit().await?;
 **Builder methods**: chain them to opt in:
 
 - `.select_for_update()`: plain `FOR UPDATE`.
+- `.for_share()`: a shared lock, see [below](#a-shared-lock).
 - `.skip_locked()`: append `SKIP LOCKED`; rows held by another tx are silently filtered out instead of blocking.
 - `.nowait()`: append `NOWAIT`; surface a driver error immediately if any matching row is locked. Mutually exclusive with `skip_locked` (writer picks the more permissive `SKIP LOCKED` if both are set).
 - `.no_key()`: emit `FOR NO KEY UPDATE` instead (PG 9.3+). Weaker lock that doesn't block writers touching only non-key columns.
 - `.of(&["table_or_alias", …])`: restrict the lock to specific tables when the query JOINs.
 
-Calling `.skip_locked()` / `.nowait()` / `.no_key()` / `.of(…)` without a prior `.select_for_update()` implicitly enables the lock.
+Calling `.skip_locked()` / `.nowait()` / `.no_key()` / `.of(…)` without a prior `.select_for_update()` or `.for_share()` implicitly enables the `FOR UPDATE` lock.
 
 **Tri-dialect behaviour:**
 
@@ -343,9 +367,38 @@ Calling `.skip_locked()` / `.nowait()` / `.no_key()` / `.of(…)` without a prio
 |---|---|
 | PostgreSQL | Full support: every flag emits its native syntax. |
 | MySQL 8.0.1+ | Supports everything except `NO KEY`. That flag falls back to plain `FOR UPDATE` (the stricter lock). |
+| MariaDB | Like MySQL, but it has no `OF`: every table the query reads is locked. `SKIP LOCKED` needs MariaDB 10.6. |
 | SQLite | No row-level lock syntax; the writer emits no clause. Open the transaction with `rustango::sql::write_transaction(&pool)`: it takes the database write lock at `BEGIN`, so a second worker waits and then sees the claimed row. A `transaction_pool` one locks nothing until it writes, and the second writer fails with `SQLITE_BUSY`. An `atomic` block does the same: its outermost SQLite block starts with `BEGIN IMMEDIATE`. |
 
 **Must run inside a transaction.** `FOR UPDATE` outside a tx is a no-op on PostgreSQL (the implicit single-statement tx releases the lock immediately) and an error on MySQL. Open it with `rustango::sql::write_transaction(&pool)` and read with `.fetch_on(&mut tx)`; that works on every backend.
+
+#### A shared lock
+
+Sometimes you only read a row, but it must not change until you are done. Call `.for_share()`. Others can still read the row and take a shared lock too. Nobody can change or delete it until your transaction ends.
+
+```rust
+use rustango::sql::{write_transaction, FetcherPool as _};
+
+let mut tx = write_transaction(&pool).await?;
+// The author cannot be deleted while we add a post.
+let author = Author::objects()
+    .where_(Author::name.eq("Ada"))
+    .for_share()
+    .fetch_on(&mut tx)
+    .await?;
+// ... insert the post on `tx` ...
+tx.commit().await?;
+```
+
+It works with `.skip_locked()`, `.nowait()` and `.of(…)`. `.no_key()` changes nothing here. If you call both `.for_share()` and `.select_for_update()`, the last one wins.
+
+| Database | What is sent |
+|---|---|
+| PostgreSQL, MySQL 8 | `FOR SHARE` |
+| MariaDB | `LOCK IN SHARE MODE` |
+| SQLite | nothing, as for `.select_for_update()`; `write_transaction` keeps other writers out |
+
+Do you want to change the row itself? Then use `.select_for_update()`. Two transactions that share a row and both try to write it wait for each other, and the database stops one with a deadlock error.
 
 ### Limiting how long a write waits for a busy table
 
@@ -699,12 +752,13 @@ The `*_expr` family (`eq_expr`, `ne_expr`, `lt_expr`, `lte_expr`, `gt_expr`, `gt
 
 ### Scalar functions — text, math, NULL handling
 
-`rustango::core::funcs` ships 72 scalar builders. The most-used ones, grouped:
+`rustango::core::funcs` ships 77 scalar builders. The most-used ones, grouped:
 
 | Group | Builders |
 |---|---|
 | **Text** | `lower`, `upper`, `length`, `trim`, `ltrim`, `rtrim`, `concat`, `substr`, `replace` |
 | **Math** | `abs`, `ceil`, `floor`, `round` (1-arg) / `round_to` (2-arg precision) |
+| **Trigonometry** | `sin`, `cos`, `tan`, `atan2`, `radians`, `degrees` |
 | **NULL** | `coalesce`, `greatest`, `least`, `nullif` |
 
 ```rust
@@ -760,6 +814,33 @@ Most functions emit identical SQL across PG / MySQL / SQLite. The divergent shap
 | `substr(s, 1, 3)` | `SUBSTRING(s FROM 1 FOR 3)` | `SUBSTRING(s, 1, 3)` | `SUBSTR(s, 1, 3)` |
 | `greatest([a, b])` | `GREATEST(a, b)` | `GREATEST(a, b)` | `MAX(a, b)` scalar |
 | `least([a, b])` | `LEAST(a, b)` | `LEAST(a, b)` | `MIN(a, b)` scalar |
+| `sin(x)`, `cos(x)`, `tan(x)`, `atan2(y, x)` | `SIN(x)`, … | `SIN(x)`, … | an error, see below |
+| `radians(x)`, `degrees(x)` | `RADIANS(x)`, … | `RADIANS(x)`, … | `(x * 0.017453292519943295)`, … |
+
+### Sines and angles
+
+`sin`, `cos` and `tan` read an angle in radians, not in degrees. A full circle is 360 degrees, or 2π radians. `radians` turns degrees into radians, `degrees` turns them back. `atan2(y, x)` gives the angle of the point `(x, y)`; `y` comes first.
+
+```rust
+use rustango::core::funcs::{degrees, radians, sin};
+use rustango::core::F;
+use rustango::sql::UpdaterPool as _;
+
+// How high does the ball go up? `angle` is in degrees.
+Player::objects()
+    .update()
+    .set_expr("lift", sin(radians(F("angle"))) * F("speed"))
+    .execute(&pool).await?;
+
+// And back: radians to degrees. This one also works on SQLite.
+Player::objects()
+    .update()
+    .set_expr("angle", degrees(F("angle_rad")))
+    .execute(&pool).await?;
+```
+
+- The result is a floating point number, and `NULL` gives `NULL`. The last digits may differ between databases, so compare with a small tolerance.
+- **SQLite has no `sin`, `cos`, `tan` and `atan2`.** The SQLite inside `sqlx` is built without its math functions, as for `sqrt` and `power`. You get `SqlError::OpNotSupportedInDialect` before anything runs. Read the row and work it out in Rust.
 
 ### Passing mixed arguments to a function
 
@@ -989,7 +1070,7 @@ let featured = Author::objects()
 
 ### When to drop to raw SQL instead
 
-The table above is a selection, not the whole set. `funcs` also has `cast`, the full-text family (`to_tsvector`, `plainto_tsquery`, `websearch_to_tsquery`, `ts_rank`, `ts_headline`), JSON path (`json_path`, `json_path_indexed`, `json_array_length`) and hashes (`md5`, `sha1`, `sha256`). Window functions are a separate module, `rustango::core::window`, documented below. Trigonometric functions are the notable gap. For those, and anything else the expression tree doesn't reach, see the [Raw SQL escape hatch](#raw-sql-escape-hatch).
+The table above is a selection, not the whole set. `funcs` also has `cast`, the full-text family (`to_tsvector`, `plainto_tsquery`, `websearch_to_tsquery`, `ts_rank`, `ts_headline`), JSON path (`json_path`, `json_path_indexed`, `json_array_length`) and hashes (`md5`, `sha1`, `sha256`). Window functions are a separate module, `rustango::core::window`, documented below. For anything else the expression tree doesn't reach, see the [Raw SQL escape hatch](#raw-sql-escape-hatch).
 
 ---
 
@@ -1838,6 +1919,42 @@ let adults = Event::objects()
 
 Read/write Rust types via `serde_json::from_value` / `to_value`.
 
+### What `json_contains` finds
+
+`json_contains(value)` asks: is all of `value` in the column? It works on every database.
+
+```rust
+use serde_json::json;
+
+// The column holds {"tags": ["a", "b"], "n": 1, "o": {"k": "v", "x": 2}}.
+let found = Event::objects()
+    .where_(Event::data.json_contains(json!({"tags": ["b"], "o": {"k": "v"}})))
+    .fetch(&pool)
+    .await?;
+// By name, below a key: `n` must hold 1.
+let one = Event::objects()
+    .filter("data__n__contains", json!(1))
+    .fetch(&pool)
+    .await?;
+```
+
+- **Objects:** the column has every key of `value`, and what is under each key matches too. More keys are fine.
+- **Arrays:** every item of `value` is somewhere in the array. The order does not count, and `["a", "a"]` asks the same as `["a"]`.
+- **One plain value:** the column is that value, or an array with it.
+- **Numbers:** `1` is `1.0`. It is not `"1"` and not `true`.
+- **null:** `{"a": null}` finds a key that holds `null`, not a missing key.
+- **Empty:** `{}` finds every object, `[]` every array.
+
+A row where the column itself is `NULL` is not found, and `exclude` does not return it either.
+
+Where the databases differ:
+
+- **MySQL and MariaDB find more.** They also look for a plain value or an object inside an array. `{"tags": "a"}` finds `{"tags": ["a"]}` there, and `[1]` finds `[[1, 2]]`. PostgreSQL and SQLite do not find these. Write the value with the shape of the column (`{"tags": ["a"]}`) and all of them agree.
+- **MariaDB finds even more.** It mixes the arrays inside an array: `[[1, 3]]` finds `[[1, 2], [3]]`, and `[[]]` finds `["a"]`. It reads whole numbers above 9007199254740992 as a double, so two of them can look the same.
+- **SQLite** reads whole numbers above 9223372036854775807 and all fractions as a double, so two very long numbers can look the same. JSON null below a key (`data__a__contains` with `null`) is not found; ask with `{"a": null}` on the column. Each object or array inside `value` makes the query longer: SQLite refuses a value with more than about 450 of them side by side, or more than 25 inside each other, with an error. A long list of plain values is fine. No index helps, so SQLite reads each row.
+
+The opposite question, `json_contained_by`, and the key tests (`JsonHasKey` and its siblings) do not work on SQLite. They fail with `SqlError::OpNotSupportedInDialect`.
+
 ### Key-path lookups
 
 `filter` reads into a JSON field with `__`: the middle segments are keys and
@@ -1879,9 +1996,8 @@ Indexes that serve these lookups:
 | MySQL / MariaDB | no index matches the key path; add an indexed generated column for the key and filter on that column | same |
 | SQLite | `CREATE INDEX ON event (json_extract(data, '$.user.age'))` | same |
 
-Backends differ in two places:
+Backends also differ in [what `json_contains` finds](#what-json_contains-finds) and here:
 
-- `json_contains` gives the same rows on PostgreSQL and MySQL when the value has the column's shape at each key (`{"tags": ["a"]}` against `{"tags": ["a", "b"]}`). MySQL also matches a scalar inside an array (`{"tags": "a"}`); PostgreSQL does not. SQLite has no containment.
 - `Event::data.contains(..)` / `icontains(..)` and admin `search_fields` match the stored JSON text. That agrees only inside one key or string value (`icontains("alice")`): SQLite stores `{"a":1}`, PostgreSQL and MySQL print `{"a": 1}`, keys ordered shortest first, then bytewise; SQLite keeps the text rustango wrote.
 
 ---

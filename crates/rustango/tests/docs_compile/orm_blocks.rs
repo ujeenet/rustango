@@ -55,6 +55,27 @@ mod b_bda3ad9f {
     }
 }
 
+// let drafts = Post::objects().where_(Post::status.eq("draft")).limit(10);
+mod b_db4737dc {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            let drafts = Post::objects().where_(Post::status.eq("draft")).limit(10);
+
+            // The text `fetch` sends, with placeholders: … WHERE "status" = $1 …
+            let sql = drafts.clone().to_sql(&pool)?;
+
+            // The text and the values.
+            let stmt = drafts.clone().to_compiled(&pool)?;
+            println!("{} takes {} values", stmt.sql, stmt.params().len());
+
+            // The values in the text, for a log line: … WHERE "status" = 'draft' …
+            tracing::debug!(sql = %drafts.to_sql_with_binds(&pool)?);
+        };
+        Ok(())
+    }
+}
+
 // use rustango::core::funcs::lower;
 mod b_56bb4f5f {
     use crate::prelude::*;
@@ -161,6 +182,27 @@ mod b_8ce5df71 {
             let by_isbn: HashMap<String, Book> = Book::objects()
                 .in_bulk(Book::isbn, ["isbn-1".to_string()], |b| b.isbn.clone(), &pool)
                 .await?;
+        };
+        Ok(())
+    }
+}
+
+// use rustango::sql::{write_transaction, FetcherPool as _};
+mod b_85f8e896 {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use rustango::sql::{write_transaction, FetcherPool as _};
+
+            let mut tx = write_transaction(&pool).await?;
+            // The author cannot be deleted while we add a post.
+            let author = Author::objects()
+                .where_(Author::name.eq("Ada"))
+                .for_share()
+                .fetch_on(&mut tx)
+                .await?;
+            // ... insert the post on `tx` ...
+            tx.commit().await?;
         };
         Ok(())
     }
@@ -455,6 +497,31 @@ mod b_f728f8a9 {
             Player::objects()
                 .update()
                 .set_expr("score_int", abs(round(F("score") * 100_f64)))
+                .execute(&pool).await?;
+        };
+        Ok(())
+    }
+}
+
+// use rustango::core::funcs::{degrees, radians, sin};
+mod b_2f3992d4 {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use rustango::core::funcs::{degrees, radians, sin};
+            use rustango::core::F;
+            use rustango::sql::UpdaterPool as _;
+
+            // How high does the ball go up? `angle` is in degrees.
+            Player::objects()
+                .update()
+                .set_expr("lift", sin(radians(F("angle"))) * F("speed"))
+                .execute(&pool).await?;
+
+            // And back: radians to degrees. This one also works on SQLite.
+            Player::objects()
+                .update()
+                .set_expr("angle", degrees(F("angle_rad")))
                 .execute(&pool).await?;
         };
         Ok(())
@@ -1020,6 +1087,28 @@ mod b_27f41daf {
         pub id: Auto<i64>,
         #[rustango(default = "'{}'")]
         pub data: serde_json::Value,
+    }
+}
+
+// use serde_json::json;
+mod b_1b5449cf {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use serde_json::json;
+
+            // The column holds {"tags": ["a", "b"], "n": 1, "o": {"k": "v", "x": 2}}.
+            let found = Event::objects()
+                .where_(Event::data.json_contains(json!({"tags": ["b"], "o": {"k": "v"}})))
+                .fetch(&pool)
+                .await?;
+            // By name, below a key: `n` must hold 1.
+            let one = Event::objects()
+                .filter("data__n__contains", json!(1))
+                .fetch(&pool)
+                .await?;
+        };
+        Ok(())
     }
 }
 

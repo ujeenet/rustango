@@ -599,6 +599,7 @@ async fn confirm_submit(
                 super::admin::route_ttl(p.routes)
                     .min(session.exp - chrono::Utc::now().timestamp())
                     .max(1),
+                p.routes.idle_limit(),
             ),
         ),
         // The stamp stands; this browser signs in again with the code.

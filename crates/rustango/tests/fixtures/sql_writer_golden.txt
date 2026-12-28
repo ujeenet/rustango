@@ -266,7 +266,8 @@ SELECT "id", "author", "category", "title", "slug", "body", "views", "published"
 SELECT `id`, `author`, `category`, `title`, `slug`, `body`, `views`, `published`, `created`, `data` FROM `gold_post` WHERE JSON_CONTAINS(`data`, ?)
 [Json(Object {"k": Number(1)})]
 == data__contains / sqlite ==
-ERR operator `@>` is not supported by the `sqlite` dialect
+SELECT "id", "author", "category", "title", "slug", "body", "views", "published", "created", "data" FROM "gold_post" WHERE (SELECT CASE WHEN rq_json_0.value IS NOT NULL THEN rq_json_hit.hit IS NOT NULL END FROM (SELECT rq_json_v AS value, CASE WHEN json_valid(rq_json_v) THEN json_type(rq_json_v) END AS type FROM (SELECT "data" AS rq_json_v)) AS rq_json_0 LEFT JOIN (SELECT 1 AS hit) AS rq_json_hit ON rq_json_0.type = 'object' AND NOT EXISTS (SELECT 1 FROM json_each(?) AS w WHERE NOT EXISTS (SELECT 1 FROM json_each(CASE WHEN rq_json_0.type = 'object' THEN rq_json_0.value END) AS t WHERE t.key = w.key AND t.value IS w.value AND (t.type = w.type OR (t.type IN ('integer', 'real') AND w.type IN ('integer', 'real'))))))
+[Json(Object {"k": Number(1)})]
 == data / postgres ==
 SELECT "id", "author", "category", "title", "slug", "body", "views", "published", "created", "data" FROM "gold_post" WHERE "data" = $1
 [Json(Array [Number(1), Number(2)])]

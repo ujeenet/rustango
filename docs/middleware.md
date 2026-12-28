@@ -174,7 +174,7 @@ to get the method.
 | Real client IP (behind proxies) | `RealIpLayer` | `.real_ip(..)`; read it with the `ClientAddr` extractor |
 | Request signals (`request_started` / `request_finished`) | `RequestSignalsLayer` | `.layer(..)` |
 | **Content & response** | | |
-| gzip/br compression | `CompressionLayer` | `.compression(..)` |
+| gzip/deflate compression | `CompressionLayer` | `.compression(..)` |
 | ETag / conditional GET | `EtagLayer` | `.etag(..)` |
 | Trailing-slash redirect | `TrailingSlashLayer` | `.trailing_slash(..)` |
 | Page caching | `CachePageLayer` | `.layer(..)` |
@@ -265,7 +265,8 @@ let app = Router::new()
 
 Handlers read the result with the `ActiveLocale` extractor. It's
 `Infallible`: if no middleware ran it falls back to `"en"`. It also carries
-RTL helpers so templates can branch on bidirectionality:
+RTL helpers so templates can branch on bidirectionality. Templates get the same
+two values as [`LANG` and `LANG_DIR`](i18n.md#the-language-in-templates-lang-and-lang_dir):
 
 ```rust
 loc.0            // the picked locale, e.g. "fr"
@@ -289,6 +290,9 @@ The resolution precedence, verified end-to-end:
 // Neither cookie nor a supported language → the default locale.
 //   (no headers)                                        → "en ltr"
 ```
+
+To let the visitor choose, mount [`set_language_router`](i18n.md#a-language-switcher):
+it writes this cookie.
 
 For URL-prefix locales (`/en/about`, `/fr/about`) instead of header
 negotiation, mount a sub-router per locale with `Router::nest("/fr", …)` and

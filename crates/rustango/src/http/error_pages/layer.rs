@@ -11,7 +11,7 @@ use axum::response::Response;
 use axum::Router;
 use tera::{Context, Tera};
 
-use super::{accept_mentions, accepts_html, error_words, KeepBody, Message, MAX_MESSAGE_BYTES};
+use super::{accepts_html, error_words, is_page_load, KeepBody, Message, MAX_MESSAGE_BYTES};
 
 /// Whose errors the layer dresses.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -206,24 +206,6 @@ impl ErrorPagesLayer {
     }
 }
 
-/// Whether a browser loads this as a page: a link, the address bar, a form
-/// or a frame. Browsers say so in `Sec-Fetch-*`; without them (plain HTTP,
-/// old browsers) `Accept` has to do.
-fn is_page_load(headers: &HeaderMap) -> bool {
-    let is = |name: &str, wanted: &[&str]| {
-        headers.get(name).is_none_or(|v| {
-            v.to_str()
-                .is_ok_and(|v| wanted.iter().any(|w| v.eq_ignore_ascii_case(w)))
-        })
-    };
-    accepts_html(headers)
-        && !accept_mentions(headers, "json")
-        && !headers.contains_key("hx-request")
-        && !headers.contains_key("x-requested-with")
-        && is("sec-fetch-mode", &["navigate"])
-        && is("sec-fetch-dest", &["document", "iframe", "frame"])
-}
-
 /// Adds `.error_pages(layer)` to a router.
 pub trait ErrorPagesRouterExt {
     #[must_use]
@@ -294,6 +276,7 @@ where
             uri: req.uri().clone(),
             #[cfg(feature = "admin")]
             nonce: req.extensions().get().cloned(),
+            locale: req.extensions().get().cloned(),
             kept: (*keeps_request && asker != Asker::Other).then(|| Kept::of(&req, asker)),
         });
         Dressing {
@@ -343,6 +326,8 @@ struct Seen {
     uri: axum::http::Uri,
     #[cfg(feature = "admin")]
     nonce: Option<crate::middleware::csp_nonce::Nonce>,
+    /// From a `LocaleMiddleware` outside this layer.
+    locale: Option<crate::i18n::middleware::ActiveLocale>,
     /// Only when the app has pages of its own.
     kept: Option<Kept>,
 }
@@ -519,6 +504,11 @@ async fn dress(seen: Seen, mut res: Response) -> Response {
         ctx.insert(k, &v);
     }
     ctx.insert("theme_mode", cfg.theme_mode);
+    // A `LocaleMiddleware` inside this layer tells it on the response.
+    if let Some(locale) = parts.extensions.get().or(seen.locale.as_ref()) {
+        let crate::i18n::middleware::ActiveLocale(code) = locale;
+        crate::i18n::tera_tags::insert_language(&mut ctx, code);
+    }
     if seen.asker == Asker::Htmx {
         if let Some(target) = cfg
             .htmx_target

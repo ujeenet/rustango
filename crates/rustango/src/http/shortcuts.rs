@@ -159,6 +159,9 @@ where
 /// is logged, not sent. For a nicer error page, render your own error
 /// template with this same helper.
 ///
+/// With `LocaleMiddleware` around the handler, `LANG` and `LANG_DIR` are
+/// there too, unless `ctx` has its own.
+///
 /// ```ignore
 /// let mut ctx = tera::Context::new();
 /// ctx.insert("post", &post);
@@ -166,7 +169,12 @@ where
 /// ```
 #[must_use]
 pub fn render(tera: &tera::Tera, name: &str, ctx: &tera::Context) -> Response {
-    match tera.render(name, ctx) {
+    let localized = crate::i18n::middleware::current().map(|locale| {
+        let mut ctx = ctx.clone();
+        crate::i18n::tera_tags::insert_language(&mut ctx, &locale.0);
+        ctx
+    });
+    match tera.render(name, localized.as_ref().unwrap_or(ctx)) {
         Ok(body) => axum::response::Html(body).into_response(),
         Err(e) => {
             let e = format!("template `{name}` failed: {e:?}");
@@ -180,6 +188,8 @@ pub fn render(tera: &tera::Tera, name: &str, ctx: &tera::Context) -> Response {
 ///
 /// Use it when the output is not an HTTP body: emails, reports, PDF
 /// source, snapshot tests, or a string spliced into a parent context.
+/// It never takes the visitor's language: a mail may go to somebody else. Name
+/// one with [`insert_language`](crate::i18n::tera_tags::insert_language).
 ///
 /// Unlike [`render`], which turns every failure into a 500, this returns
 /// the [`tera::Error`] so you can tell a missing template from a render

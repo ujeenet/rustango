@@ -129,6 +129,25 @@ fn jwt_custom_claim_decodes_in_place() {
     typed_read_costs_one_decode(|| c.get_custom("tags"), &tags());
 }
 
+/// Allocations and bytes of one `call`, after a warm-up. The counter also sees
+/// the pool's background work, which only adds, so the cheapest run is the cost.
+#[cfg(any(
+    feature = "_http_layers",
+    all(feature = "manage", feature = "config", feature = "sqlite")
+))]
+fn cheapest<R>(call: impl Fn() -> R) -> (usize, usize) {
+    drop(call());
+    (0..10)
+        .map(|_| {
+            let region = Region::new(GLOBAL);
+            drop(call());
+            let s = region.change();
+            (s.allocations + s.reallocations, s.bytes_allocated)
+        })
+        .min()
+        .unwrap()
+}
+
 /// Allocations of one request through `app`, after a warm-up one.
 #[cfg(feature = "_http_layers")]
 fn request_allocs(app: axum::Router) -> usize {
@@ -144,8 +163,7 @@ fn request_allocs(app: axum::Router) -> usize {
             .unwrap();
         rt.block_on(app.clone().oneshot(req)).unwrap()
     };
-    drop(call());
-    allocs(call).0
+    cheapest(call).0
 }
 
 /// With no subscriber listening, the request span adds no allocation.
@@ -207,11 +225,7 @@ fn request_cost(
         assert_eq!(res.status(), 200);
         res
     };
-    drop(call());
-    let region = Region::new(GLOBAL);
-    drop(call());
-    let s = region.change();
-    (s.allocations + s.reallocations, s.bytes_allocated)
+    cheapest(call)
 }
 
 #[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
@@ -435,11 +449,7 @@ fn plaintext_cost(app: axum::Router, rt: &tokio::runtime::Runtime) -> (usize, us
         assert_eq!(res.status(), 200);
         res
     };
-    drop(call());
-    let region = Region::new(GLOBAL);
-    drop(call());
-    let s = region.change();
-    (s.allocations + s.reallocations, s.bytes_allocated)
+    cheapest(call)
 }
 
 /// The `Cli` middleware stack's per-request cost over a bare router: its

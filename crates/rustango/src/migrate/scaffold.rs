@@ -510,6 +510,37 @@ pub(crate) fn add_cli_nest(
     Ok(true)
 }
 
+/// What [`copy_dir_in_dockerfile`] found or did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DockerCopy {
+    Added,
+    AlreadyThere,
+    NoPlace,
+    NoDockerfile,
+}
+
+/// Copy `dir` into the runtime stage of a generated `Dockerfile`, after the
+/// `COPY migrations` line that stage has.
+pub(crate) fn copy_dir_in_dockerfile(
+    project_root: &Path,
+    dir: &str,
+) -> Result<DockerCopy, MigrateError> {
+    let path = project_root.join("Dockerfile");
+    let Ok(body) = std::fs::read_to_string(&path) else {
+        return Ok(DockerCopy::NoDockerfile);
+    };
+    let line = format!("COPY {dir} /app/{dir}");
+    if body.lines().any(|l| l.trim() == line) {
+        return Ok(DockerCopy::AlreadyThere);
+    }
+    let anchor = "COPY migrations /app/migrations\n";
+    if !body.contains(anchor) {
+        return Ok(DockerCopy::NoPlace);
+    }
+    std::fs::write(path, body.replacen(anchor, &format!("{anchor}{line}\n"), 1))?;
+    Ok(DockerCopy::Added)
+}
+
 /// Add `mod <app_name>;` to `src/main.rs` or `src/lib.rs`. Returns
 /// `AlreadyRegistered` and rewrites nothing if the line is there.
 ///

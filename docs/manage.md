@@ -128,6 +128,7 @@ project and name the `dbmigrate` verb to use.
 |---|---|
 | `startapp <name>` | Scaffold an app module |
 | `make:viewset` / `make:serializer` / `make:form` | Generate a ViewSet, Serializer or Form |
+| `make:views <Model>` | Generate the HTML pages of a model: list, detail, create, edit and delete |
 | `make:job` / `make:scheduled` / `make:worker` / `make:middleware` / `make:notification` / `make:test` | Generate a queue job, a timer task, a worker binary, middleware, notification or test |
 | `make:api_routes <app> [--tenant]` | Generate an app's API route module |
 
@@ -725,6 +726,57 @@ The command adds the mount to `src/urls.rs`: `.merge(crate::post_view_set::route
 `--crate <path>` renames the framework crate in the generated `use` lines, for
 projects that import `rustango` under a different name.
 
+### `make:views <Model> [--tenant | --no-tenant] [--crate <path>]`
+
+Generates five HTML pages for a model: a list, a detail page, and the forms to
+create, edit and delete a row. Think of it as `make:viewset` for people instead
+of programs.
+
+```bash
+cargo run -- make:views Post
+cargo run -- make:views blog::models::Post   # two models are named Post
+```
+
+It writes:
+
+| File | What is in it |
+|---|---|
+| `src/post_views.rs` | The five [views](html-views.md) and their names: `post-list`, `post-detail`, `post-create`, `post-update`, `post-delete` |
+| `templates/posts_list.html`, `posts_detail.html`, `posts_form.html`, `posts_confirm_delete.html` | One template per page; both forms share one |
+| `templates/views_base.html` | The layout around them. All models share it, so a second run keeps yours |
+
+It also adds the module to `src/lib.rs`, mounts the pages at `/posts` (the table
+of the model), and adds `COPY templates /app/templates` to the `Dockerfile`. Then
+it prints what it did. When it finds no place for a line, it prints the line, and
+you add it.
+
+**Who gets in.** Pages that write are never open to everybody:
+
+| Project | Read | Create, edit, delete |
+|---|---|---|
+| One database (`fullstack`) | Everybody | A superuser who is signed in to the admin |
+| Tenants (`tenant`) | A signed-in user with `posts.view` | A signed-in user with `posts.add`, `posts.change` or `posts.delete` |
+
+A visitor without a login goes to the login page first. The mode comes from
+`Cargo.toml`, as for `make:viewset`; `--tenant` and `--no-tenant` override it.
+
+**Which fields.** Secrets are left out of every page, and the command names them.
+The forms ask for the fields a user can set, so not for `created_at` or a
+generated column. The three lists at the top of the file (`LISTED`, `SHOWN`,
+`EDITABLE`) are yours to change.
+
+**How they look.** The pages use the theme of the admin, so they look good from
+the start. The texts go through [`translate`](i18n.md#translating-in-templates-tera).
+Without a catalog you see the English text.
+
+It refuses, and writes nothing, when:
+
+- the model is not compiled in, or has no single primary key, or a secret one;
+- one of the files is there already;
+- a route name such as `post-list` is taken;
+- the project cannot serve HTML. The `api` template has no templates and no
+  login: use `make:viewset` there, or start with `--template fullstack`.
+
 ### `make:serializer <Name> [--model <Model>]`
 
 Generates a `#[derive(Serializer)]` struct — controls how a model is
@@ -942,7 +994,7 @@ Prints the **Rustango** framework version.
 
 ```bash
 $ cargo run -- version
-rustango 0.99.2
+rustango 0.99.3
 ```
 
 ### `about`
@@ -954,7 +1006,7 @@ variables. Drop this into support tickets when something's wrong.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.99.2
+  version:        0.99.3
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local

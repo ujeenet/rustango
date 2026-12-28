@@ -55,6 +55,7 @@ pub(crate) const SINGLE_DB_VERBS: &[&str] = &[
     "change-password",
     "audit-cleanup",
     "make:viewset",
+    "make:views",
     "make:api_routes",
     "make:serializer",
     "make:form",

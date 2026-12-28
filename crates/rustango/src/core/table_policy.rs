@@ -37,12 +37,18 @@ pub(crate) fn admin_generic(table: &str) -> bool {
     table_access(table).is_none_or(|access| access < TableAccess::OwnPages)
 }
 
-/// Panic unless a non-admin generic surface (`who`) may serve `schema`.
-pub(crate) fn assert_generic(schema: &ModelSchema, who: &str) {
+/// Whether a non-admin generic surface may serve `schema`.
+pub(crate) fn is_open(schema: &ModelSchema) -> bool {
     let access =
         table_access(schema.table).map_or(schema.table_access(), |r| r.max(schema.table_access()));
+    access == TableAccess::Open
+}
+
+/// Panic unless a non-admin generic surface (`who`) may serve `schema`.
+#[cfg(any(feature = "admin", feature = "template_views"))]
+pub(crate) fn assert_generic(schema: &ModelSchema, who: &str) {
     assert!(
-        access == TableAccess::Open,
+        is_open(schema),
         "{who}: `{}` is admin only (or served by its own pages or flow); a generic view cannot serve it",
         schema.table
     );
@@ -50,6 +56,7 @@ pub(crate) fn assert_generic(schema: &ModelSchema, who: &str) {
 
 /// Panic when `names` (the fields a generic surface `who` renders, accepts,
 /// filters, searches or sorts on) holds a credential of `schema`.
+#[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) fn assert_no_credentials<'a>(
     schema: &ModelSchema,
     who: &str,

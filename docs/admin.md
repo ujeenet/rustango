@@ -436,7 +436,7 @@ Each entry stores the table, primary key, operation, source, a per-field diff
 fingerprint. Two places surface it:
 
 - The model's **detail page** grows an **Audit trail** card listing recent
-  changes (who, when, and the diff), with a **View full history** link
+  changes (who, when, and what), with a **View full history** link
   (shown in the [detail screenshot](#inlines) above).
 - A row's entries are filed under its key's canonical text, so `/posts/007`
   and `/posts/7` share one history.
@@ -447,6 +447,11 @@ fingerprint. Two places surface it:
   (`?facet_show_all=<col>`) lists at most 200, so filter the feed to reach the rest.
   Under `with_user_perms`, tables with a queryset or `view` hook show here
   only to superusers.
+
+Both show one line per field: `price: 10 → 12` for a change, `price: 10` for a
+create or a delete. `none` in italics is a null and `empty` is an empty text. A
+value is cut after 80 characters and an entry lists 20 fields; **Full JSON**
+opens the whole entry. A secret shows as `[set]` or `[changed]`, never as its value.
 
 [![The Activity feed: every audited change across models with JSON diffs, facet cards by table/operation/source, and a cleanup form](img/admin-audit.png)](img/admin-audit.png)
 
@@ -777,6 +782,8 @@ theme_mode       = "auto"           # auto | light | dark
 url_prefix       = "/admin"
 allowed_tables   = []               # empty = every registered model
 read_only_tables = ["orders"]
+session_timeout_minutes = 30        # sign out after 30 quiet minutes
+docs_link        = "/handbook"      # false = no link
 ```
 
 | Key | Default | Falls back to | What it does |
@@ -789,9 +796,17 @@ read_only_tables = ["orders"]
 | `allowed_tables` | `[]`, every model | | Same as `show_only` |
 | `read_only_tables` | `[]` | | Same as `read_only` |
 | `require_access_admin` | `true` | | Tenant admin only: `true` is `ConsoleAccess::AccessAdmin` (a non-superuser needs `auth.access_admin`, else a 403), `false` is `AnyActiveUser` (every active user, limited to their table permissions) |
+| `session_timeout_minutes` | none: no limit | | Sign a user out after this many minutes without a request; see [Idle sign-out](#idle-sign-out). `0` is no limit |
+| `docs_link` | the rustango docs of your version | | The **Docs** link in the sidebar. A URL points it at your own handbook: an `http://` or `https://` address, or a path on this site. `false` hides it |
+
+The **Docs** link opens in a new tab. Only signed-in users see it, because its
+address names your rustango version. An admin without a login never shows it.
+The server itself never opens the address.
 
 A tenancy app (`Cli::tenancy()`) applies `title`, `subtitle`, `url_prefix`,
-`allowed_tables` and `read_only_tables` to the tenant admin too.
+`allowed_tables`, `read_only_tables`, `session_timeout_minutes` and `docs_link`
+to the tenant admin too.
+`docs_link` also goes to the operator console.
 
 `[brand]` also styles the built-in error pages, which a page load in a browser gets; see [Error pages](html-views.md#error-pages).
 
@@ -908,6 +923,10 @@ managed (made by `create_role`, `get_or_create_role` or `create-role`) is the on
 seeds and SSO role maps find by name, so only a superuser may create one here,
 rename or delete it, or change `managed`. Each such
 change leaves an audit row.
+The codename box of a role permission or a user permission suggests names while
+you type: those of the tables this admin serves. A non-superuser sees only
+codenames they hold, on tables they can see. You can still type any other name,
+for example `reports.export` that your own code checks.
 
 While an operator impersonates, no user row is signed in: `AdminSession.user_id` is
 `None` (an `Option<i64>`), and `TenantSessionPayload::user_id()` is `None`. The
@@ -922,6 +941,37 @@ framework logo (`rustango.png` under the static URL); the theme is
 [per-tenant branding](operator-console.md#per-tenant-branding).
 
 ---
+
+### Idle sign-out
+
+People leave an admin page open and walk away. `session_timeout_minutes`
+signs them out: after that many minutes without a request, the next click goes
+to the sign-in page. The page says why, and after the sign-in the user is back
+where they were. It is off until you set it.
+
+```toml
+[admin]
+session_timeout_minutes = 30
+```
+
+- **What counts as activity:** each request to the admin, also those a script
+  sends, such as the search in a foreign key field. A page that is only open
+  sends nothing. A form sent after the limit is not saved.
+- **The other limit stays.** A session also ends 8 hours after the sign-in in
+  this admin, and after `RouteConfig::tenant_session_ttl` (7 days) in the tenant
+  admin, however busy the user is.
+- **It can end a little early,** up to a tenth: 27 minutes instead of 30. The
+  time is in the session cookie, and the cookie is not written on each request.
+  There is no table and no extra query.
+- **Turning it on signs nobody out.** An older cookie counts as active now.
+
+| Where | What applies |
+|---|---|
+| This admin | the setting, or `.idle_timeout(Duration)` on the builder |
+| Your own pages behind `Builder::protect` | the same limit as this admin, and a visit there counts as activity |
+| The tenant admin, with impersonation | the setting, or `RouteConfig::tenant_idle_timeout` |
+| The operator console | not this setting: it always ends after 30 quiet minutes |
+| Your own pages with `SessionUser` | no limit, and a visit there is no activity for the admin. When the admin ends a quiet session, the user is signed out on these pages too |
 
 ## `Builder` reference
 
@@ -951,6 +1001,9 @@ Every method on `admin::Builder` (each returns `Self` for chaining unless noted)
 | `logout_url(u)` | POST target for the sidebar Logout button. Default `{admin_prefix}/logout`; tenant admins set it to their tenancy logout route. |
 | `secure_cookies(bool)` | Set the `Secure` (HTTPS-only) flag on the session cookie. `new` follows `[security].secure_cookies`, else secure unless `RUSTANGO_ENV` is `dev` or `test`. |
 | `theme_mode(m)` | `"light"` / `"dark"` / `"auto"`. |
+| `protect(router)` | Not a chain step: returns your own router with this admin's login in front, for superusers only. Needs `with_session_auth`. |
+| `idle_timeout(duration)` | Sign a user out after this long without a request; zero is no limit. See [Idle sign-out](#idle-sign-out). |
+| `docs_link(link)` | Where the sidebar's **Docs** link goes: `DocsLink::to("/handbook")?`, or `DocsLink::hidden()`. From `rustango::server`. |
 | `brand_logo_url(url)` | Logo above the title. |
 | `brand_favicon_url(url)` | Favicon URL; unset keeps the bundled icon. |
 | `brand_name(s)` / `brand_tagline(s)` | Per-tenant brand overrides. |

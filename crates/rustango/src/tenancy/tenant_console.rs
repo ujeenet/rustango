@@ -93,6 +93,11 @@ pub struct TenantSessionPayload {
     /// An impersonation's id, its handoff `jti`: ending it revokes this id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sid: Option<String>,
+    /// Last activity as Unix seconds, under
+    /// [`RouteConfig::tenant_idle_timeout`](super::routes::RouteConfig::tenant_idle_timeout).
+    /// `None` without one and in older cookies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<i64>,
 }
 
 with_setters!(TenantSessionPayload {
@@ -102,6 +107,7 @@ with_setters!(TenantSessionPayload {
     with_iat => iat: i64,
     with_pwf => pwf: PasswordFingerprint,
     with_sid => sid: Option<String>,
+    with_seen => seen: Option<i64>,
 });
 
 impl TenantSessionPayload {
@@ -123,6 +129,7 @@ impl TenantSessionPayload {
             iat: now,
             pwf,
             sid: None,
+            seen: None,
         }
     }
 
@@ -149,6 +156,7 @@ impl TenantSessionPayload {
             iat: now,
             pwf,
             sid: Some(sid.into()),
+            seen: None,
         }
     }
 

@@ -213,6 +213,31 @@ impl Shutdown {
         }
     }
 
+    /// [`Self::stopped`] for a task that wakes often: it takes the lock all
+    /// connections share once, not on every wake.
+    async fn stopping(&self) {
+        use std::future::Future as _;
+
+        let Some(conn) = &self.0 else {
+            return std::future::pending().await;
+        };
+        let mut stop = conn.stop.clone();
+        let changed = stop.changed();
+        tokio::pin!(changed);
+        let mut registered: Option<std::task::Waker> = None;
+        std::future::poll_fn(|cx| {
+            let known = registered
+                .as_ref()
+                .is_some_and(|waker| waker.will_wake(cx.waker()));
+            if known && matches!(conn.stop.has_changed(), Ok(false)) {
+                return std::task::Poll::Pending;
+            }
+            registered = Some(cx.waker().clone());
+            changed.as_mut().poll(cx).map(|_| ())
+        })
+        .await;
+    }
+
     /// `stream`, ended at shutdown: wrap an SSE body in it.
     pub fn cut<S: futures_util::Stream>(
         &self,
@@ -377,6 +402,53 @@ pub async fn serve_until_drained(
     app: axum::Router,
     drain: std::time::Duration,
 ) -> std::io::Result<()> {
+    drain_on(
+        Box::pin(shutdown_signal()),
+        listener,
+        BuiltRouter::new(app),
+        drain,
+    )
+    .await
+}
+
+/// What the serve loop can serve: a router, or one with typed layers around
+/// it, which saves the boxed copy `Router::layer` makes per request. Pass a
+/// router as [`BuiltRouter`]: a bare one fits too, but rebuilds its routes.
+#[cfg(feature = "_axum")]
+pub(crate) trait App:
+    tower::Service<
+        axum::http::Request<axum::body::Body>,
+        Response = axum::response::Response,
+        Error = std::convert::Infallible,
+        Future: Send,
+    > + Clone
+    + Send
+    + Sync
+    + 'static
+{
+}
+
+#[cfg(feature = "_axum")]
+impl<S> App for S where
+    S: tower::Service<
+            axum::http::Request<axum::body::Body>,
+            Response = axum::response::Response,
+            Error = std::convert::Infallible,
+            Future: Send,
+        > + Clone
+        + Send
+        + Sync
+        + 'static
+{
+}
+
+/// [`serve_until_drained`] for any [`App`].
+#[cfg(feature = "runserver")]
+pub(crate) async fn serve_app(
+    listener: tokio::net::TcpListener,
+    app: impl App,
+    drain: std::time::Duration,
+) -> std::io::Result<()> {
     drain_on(Box::pin(shutdown_signal()), listener, app, drain).await
 }
 
@@ -390,7 +462,7 @@ pub(crate) async fn serve_probes(
     drain_on(
         Box::pin(std::future::pending()),
         listener,
-        app,
+        BuiltRouter::new(app),
         std::time::Duration::ZERO,
     )
     .await
@@ -443,7 +515,7 @@ fn env_u64(name: &str, default: u64) -> u64 {
 async fn drain_on(
     signal: StopSignal,
     listener: tokio::net::TcpListener,
-    app: axum::Router,
+    app: impl App,
     drain: std::time::Duration,
 ) -> std::io::Result<()> {
     serve_with(signal, listener, app, drain, ConnLimits::from_env()).await
@@ -454,12 +526,13 @@ async fn drain_on(
 #[cfg(feature = "_axum")]
 fn conn_builder(
     limits: ConnLimits,
+    clock: std::sync::Arc<ConnClock>,
 ) -> hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor> {
     let mut builder =
         hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
     builder
         .http1()
-        .timer(hyper_util::rt::TokioTimer::new())
+        .timer(ConnTimer(clock))
         .header_read_timeout(limits.keep_alive);
     // Pings find a dead HTTP/2 peer; the timer makes them run.
     #[cfg(feature = "http2")]
@@ -472,84 +545,196 @@ fn conn_builder(
     builder
 }
 
+/// What one connection waits for. hyper starts a header timeout for every
+/// request; a tokio timer each time takes the runtime's timer lock twice per
+/// request. Here a request only writes its deadline, and the connection's
+/// one timer looks at it when it fires.
+#[cfg(feature = "_axum")]
+#[derive(Debug)]
+struct ConnClock {
+    opened: tokio::time::Instant,
+    /// hyper's deadline in microseconds after `opened`; [`Self::NONE`] while
+    /// no head is awaited.
+    head_due: std::sync::atomic::AtomicU64,
+    /// `head_due` passed, seen by the connection's timer.
+    overdue: std::sync::atomic::AtomicBool,
+    /// The first request head arrived.
+    served: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(feature = "_axum")]
+impl ConnClock {
+    const NONE: u64 = u64::MAX;
+
+    fn new() -> Self {
+        Self {
+            opened: tokio::time::Instant::now(),
+            head_due: std::sync::atomic::AtomicU64::new(Self::NONE),
+            overdue: std::sync::atomic::AtomicBool::new(false),
+            served: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// `at`, rounded up so the timer never fires before the deadline.
+    fn micros(&self, at: tokio::time::Instant) -> u64 {
+        let nanos = at.saturating_duration_since(self.opened).as_nanos();
+        u64::try_from(nanos.div_ceil(1_000)).unwrap_or(Self::NONE - 1)
+    }
+
+    /// hyper waits for a request head until `deadline`.
+    fn await_head(&self, deadline: tokio::time::Instant) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.overdue.store(false, Relaxed);
+        self.head_due.store(self.micros(deadline), Relaxed);
+    }
+
+    fn mark_served(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !self.served.load(Relaxed) {
+            self.served.store(true, Relaxed);
+        }
+    }
+
+    /// When to look again. A head awaited from now on is due no earlier than
+    /// `keep_alive` from now, so looking then is never late. `None`: the
+    /// first head did not come in time.
+    fn next_look(&self, limits: ConnLimits) -> Option<tokio::time::Instant> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let now = tokio::time::Instant::now();
+        let mut next = match self.head_due.load(Relaxed) {
+            Self::NONE => now + limits.keep_alive,
+            due => match self.opened + std::time::Duration::from_micros(due) {
+                due if due > now => due,
+                // The poll that follows ends the connection. A blocked write
+                // can put that off, so do not spin.
+                _ => {
+                    self.overdue.store(true, Relaxed);
+                    now + std::time::Duration::from_secs(1)
+                }
+            },
+        };
+        if !self.served.load(Relaxed) {
+            let first = self.opened + limits.first_head;
+            if first <= now {
+                return None;
+            }
+            next = next.min(first);
+        }
+        Some(next)
+    }
+}
+
+/// hyper's timer for one connection, over its [`ConnClock`].
+#[cfg(feature = "_axum")]
+#[derive(Debug)]
+struct ConnTimer(std::sync::Arc<ConnClock>);
+
+#[cfg(feature = "_axum")]
+impl hyper::rt::Timer for ConnTimer {
+    fn sleep(&self, duration: std::time::Duration) -> std::pin::Pin<Box<dyn hyper::rt::Sleep>> {
+        self.sleep_until(self.now() + duration)
+    }
+
+    fn sleep_until(
+        &self,
+        deadline: std::time::Instant,
+    ) -> std::pin::Pin<Box<dyn hyper::rt::Sleep>> {
+        self.0.await_head(deadline.into());
+        Box::pin(HeadDue(self.0.clone()))
+    }
+
+    /// In place: the default builds the new sleep first, and dropping the old
+    /// one would then clear the new deadline.
+    fn reset(
+        &self,
+        _sleep: &mut std::pin::Pin<Box<dyn hyper::rt::Sleep>>,
+        deadline: std::time::Instant,
+    ) {
+        self.0.await_head(deadline.into());
+    }
+
+    fn now(&self) -> std::time::Instant {
+        tokio::time::Instant::now().into()
+    }
+}
+
+/// Ready once the deadline passed. It wakes nobody: the connection's own
+/// timer polls the connection again.
+#[cfg(feature = "_axum")]
+#[derive(Debug)]
+struct HeadDue(std::sync::Arc<ConnClock>);
+
+#[cfg(feature = "_axum")]
+impl std::future::Future for HeadDue {
+    type Output = ();
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if self.0.overdue.load(std::sync::atomic::Ordering::Relaxed) {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    }
+}
+
+#[cfg(feature = "_axum")]
+impl hyper::rt::Sleep for HeadDue {}
+
+#[cfg(feature = "_axum")]
+impl Drop for HeadDue {
+    fn drop(&mut self) {
+        self.0
+            .head_due
+            .store(ConnClock::NONE, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// How many tasks accept connections: one per four worker threads, at most
+/// 16. One task cannot keep up on a large machine when clients reconnect often.
+/// They share one listener, so a taken port still fails to bind.
+#[cfg(feature = "_axum")]
+fn acceptors(workers: usize) -> usize {
+    (workers / 4).clamp(1, 16)
+}
+
 /// `axum::serve` gives hyper no timer, which turns its header timeout
 /// off; a slow client then held a connection forever.
 #[cfg(feature = "_axum")]
 async fn serve_with(
-    mut signal: StopSignal,
-    mut listener: tokio::net::TcpListener,
-    app: axum::Router,
+    signal: StopSignal,
+    listener: tokio::net::TcpListener,
+    app: impl App,
     drain: std::time::Duration,
     limits: ConnLimits,
 ) -> std::io::Result<()> {
-    use hyper_util::rt::TokioIo;
-    use tower::ServiceExt as _;
-
-    let app = BuiltRouter::new(app);
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(());
     // Each connection holds a receiver; all dropped means all closed.
     let (open_tx, open_rx) = tokio::sync::watch::channel(());
-    let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(
-        limits
-            .max_connections
-            .clamp(1, tokio::sync::Semaphore::MAX_PERMITS),
-    ));
-    loop {
-        // At the cap, stop accepting: the kernel backlog queues the rest.
-        let slot = tokio::select! {
-            slot = std::sync::Arc::clone(&slots).acquire_owned() => slot,
-            () = &mut signal => break,
-        };
-        let Ok(slot) = slot else { break };
-        let slot = std::sync::Arc::new(slot);
-        // `Listener::accept` retries accept errors (EMFILE) like `axum::serve`.
-        let (io, addr) = tokio::select! {
-            conn = axum::serve::Listener::accept(&mut listener) => conn,
-            () = &mut signal => break,
-        };
-        let served = std::sync::Arc::new(tokio::sync::Notify::new());
-        let on_request = std::sync::Arc::clone(&served);
-        let open = open_rx.clone();
-        // An upgraded socket outlives its connection future; this keeps it in the drain.
-        let shutdown = Shutdown::new(stop_rx.clone(), open.clone(), std::sync::Arc::clone(&slot));
-        // `ConnectInfo` feeds `access_log`, IP filters and per-IP limits.
-        let svc =
-            app.clone()
-                .map_request(move |mut req: axum::http::Request<hyper::body::Incoming>| {
-                    req.extensions_mut()
-                        .insert(axum::extract::ConnectInfo(addr));
-                    req.extensions_mut().insert(shutdown.clone());
-                    on_request.notify_one();
-                    req
-                });
-        let mut stop = stop_rx.clone();
-        tokio::spawn(async move {
-            let builder = conn_builder(limits);
-            let conn = builder.serve_connection_with_upgrades(
-                TokioIo::new(io),
-                hyper_util::service::TowerToHyperService::new(svc),
-            );
-            tokio::pin!(conn);
-            // Slowloris guard for the first head; hyper times the later ones.
-            let first_head = tokio::time::sleep(limits.first_head);
-            tokio::pin!(first_head);
-            let mut got_first = false;
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = conn.as_mut() => break,
-                    Ok(()) = stop.changed() => conn.as_mut().graceful_shutdown(),
-                    () = served.notified(), if !got_first => got_first = true,
-                    () = &mut first_head, if !got_first => break,
-                }
-            }
-            drop(open);
-            drop(slot);
-        });
+    let accept = Acceptor {
+        listener: std::sync::Arc::new(listener),
+        app,
+        slots: std::sync::Arc::new(tokio::sync::Semaphore::new(
+            limits
+                .max_connections
+                .clamp(1, tokio::sync::Semaphore::MAX_PERMITS),
+        )),
+        stop: stop_rx,
+        open: open_rx,
+        limits,
+    };
+    let mut accepting = tokio::task::JoinSet::new();
+    let workers = tokio::runtime::Handle::current().metrics().num_workers();
+    for _ in 1..acceptors(workers) {
+        accepting.spawn(accept.clone().run());
     }
-    drop(listener);
-    drop(open_rx);
+    accepting.spawn(accept.run());
+    signal.await;
     let _ = stop_tx.send(());
+    // The listener closes with its last acceptor.
+    while accepting.join_next().await.is_some() {}
     tokio::select! {
         () = open_tx.closed() => {}
         () = tokio::time::sleep(drain) => {
@@ -564,6 +749,122 @@ async fn serve_with(
     #[cfg(feature = "cache")]
     ReleaseRegistry::process().drain(RELEASE_WAIT).await;
     Ok(())
+}
+
+/// One accept loop of the server; the clones share the listener and the cap.
+#[cfg(feature = "_axum")]
+#[derive(Clone)]
+struct Acceptor<A> {
+    listener: std::sync::Arc<tokio::net::TcpListener>,
+    app: A,
+    slots: std::sync::Arc<tokio::sync::Semaphore>,
+    stop: tokio::sync::watch::Receiver<()>,
+    open: tokio::sync::watch::Receiver<()>,
+    limits: ConnLimits,
+}
+
+#[cfg(feature = "_axum")]
+impl<A: App> Acceptor<A> {
+    async fn run(self) {
+        let mut stop = self.stop.clone();
+        let stopped = stop.changed();
+        tokio::pin!(stopped);
+        loop {
+            // At the cap, stop accepting: the kernel backlog queues the rest.
+            let slot = tokio::select! {
+                slot = std::sync::Arc::clone(&self.slots).acquire_owned() => slot,
+                _ = &mut stopped => break,
+            };
+            let Ok(slot) = slot else { break };
+            let (io, addr) = tokio::select! {
+                conn = self.accept() => conn,
+                _ = &mut stopped => break,
+            };
+            let shutdown = Shutdown::new(
+                self.stop.clone(),
+                self.open.clone(),
+                std::sync::Arc::new(slot),
+            );
+            tokio::spawn(serve_conn(
+                self.app.clone(),
+                io,
+                addr,
+                shutdown,
+                self.limits,
+            ));
+        }
+    }
+
+    /// The next connection. A client that left is skipped; out of file
+    /// descriptors, it waits a second.
+    async fn accept(&self) -> (tokio::net::TcpStream, std::net::SocketAddr) {
+        use std::io::ErrorKind::{ConnectionAborted, ConnectionRefused, ConnectionReset};
+        loop {
+            match self.listener.accept().await {
+                Ok(conn) => return conn,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        ConnectionRefused | ConnectionAborted | ConnectionReset
+                    ) => {}
+                Err(e) => {
+                    tracing::error!(target: "rustango::shutdown", error = %e, "accept failed");
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+            }
+        }
+    }
+}
+
+/// Serve one connection. `shutdown` holds its slot and its place in the
+/// drain; an upgraded socket outlives this future and keeps its own copy.
+#[cfg(feature = "_axum")]
+async fn serve_conn(
+    app: impl App,
+    io: tokio::net::TcpStream,
+    addr: std::net::SocketAddr,
+    shutdown: Shutdown,
+    limits: ConnLimits,
+) {
+    use tower::ServiceExt as _;
+
+    let clock = std::sync::Arc::new(ConnClock::new());
+    let on_request = clock.clone();
+    let hold = shutdown.clone();
+    // `ConnectInfo` feeds `access_log`, IP filters and per-IP limits.
+    let svc = app.map_request(move |mut req: axum::http::Request<hyper::body::Incoming>| {
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(addr));
+        req.extensions_mut().insert(shutdown.clone());
+        on_request.mark_served();
+        req.map(axum::body::Body::new)
+    });
+    let builder = conn_builder(limits, clock.clone());
+    let conn = builder.serve_connection_with_upgrades(
+        hyper_util::rt::TokioIo::new(io),
+        hyper_util::service::TowerToHyperService::new(svc),
+    );
+    tokio::pin!(conn);
+    let look = tokio::time::sleep(limits.first_head.min(limits.keep_alive));
+    tokio::pin!(look);
+    let stopping = hold.stopping();
+    tokio::pin!(stopping);
+    let mut stopped = false;
+    loop {
+        tokio::select! {
+            biased;
+            _ = conn.as_mut() => break,
+            () = &mut stopping, if !stopped => {
+                stopped = true;
+                conn.as_mut().graceful_shutdown();
+            }
+            // An overdue head ends `conn` when the loop polls it again.
+            () = &mut look => match clock.next_look(limits) {
+                Some(at) => look.as_mut().reset(at),
+                None => break,
+            },
+        }
+    }
 }
 
 /// How long a stopping process waits for its last releases.
@@ -732,7 +1033,7 @@ mod tests {
                 let _ = on_stop.await;
             }),
             listener,
-            app,
+            BuiltRouter::new(app),
             std::time::Duration::from_millis(200),
         ));
 
@@ -778,7 +1079,7 @@ mod tests {
                 let _ = on_stop.await;
             }),
             listener,
-            app,
+            BuiltRouter::new(app),
             std::time::Duration::from_millis(200),
             ConnLimits {
                 first_head: std::time::Duration::from_millis(300),
@@ -860,7 +1161,7 @@ mod tests {
                 let _ = on_stop.await;
             }),
             listener,
-            app,
+            BuiltRouter::new(app),
             std::time::Duration::from_millis(200),
             ConnLimits {
                 first_head: std::time::Duration::from_secs(30),
@@ -911,7 +1212,7 @@ mod tests {
                 let _ = on_stop.await;
             }),
             listener,
-            app,
+            BuiltRouter::new(app),
             drain,
         ));
         (addr, stop, server)
@@ -1230,6 +1531,89 @@ mod tests {
             closed_by_server(&mut client).await,
             "idle keep-alive stayed open"
         );
+    }
+
+    /// A later head sent drop by drop is cut off too: a byte is no new start.
+    #[tokio::test]
+    async fn a_slow_second_header_is_cut_off() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (addr, _stop) = slow_client_server().await;
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nhost: x\r\n\r\n")
+            .await
+            .unwrap();
+        let mut buf = [0u8; 256];
+        assert!(client.read(&mut buf).await.unwrap() > 0, "first served");
+        let started = std::time::Instant::now();
+        let (mut read, mut write) = client.into_split();
+        let drip = tokio::spawn(async move {
+            let _ = write.write_all(b"GET / HTTP/1.1\r\nx: ").await;
+            while write.write_all(b"a").await.is_ok() {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        });
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+            while matches!(read.read(&mut buf).await, Ok(n) if n > 0) {}
+        })
+        .await;
+        drip.abort();
+        assert!(closed.is_ok(), "the dripped head held the connection");
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(1400),
+            "cut before the 1.5 s limit: {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// The limits count waiting for a head, not the handler's own time.
+    #[tokio::test]
+    async fn a_request_longer_than_every_limit_finishes() {
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(|| async {
+                tokio::time::sleep(std::time::Duration::from_millis(2_000)).await;
+                "done"
+            }),
+        );
+        let (addr, _stop) = serve_app(app, 10_000).await;
+        let resp = get(addr, "/").await;
+        assert!(resp.ends_with("done"), "{resp}");
+    }
+
+    #[test]
+    fn accept_loops_follow_the_worker_threads() {
+        for (workers, loops) in [(1, 1), (4, 1), (8, 2), (64, 16), (256, 16)] {
+            assert_eq!(acceptors(workers), loops, "{workers} workers");
+        }
+    }
+
+    /// Several accept loops share one cap, and all end at the stop signal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 12)]
+    async fn accept_loops_share_the_cap_and_the_stop() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (addr, stop) = capped_server(2).await;
+        let mut held = Vec::new();
+        for _ in 0..2 {
+            let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+            client
+                .write_all(b"GET / HTTP/1.1\r\nhost: x\r\n\r\n")
+                .await
+                .unwrap();
+            let mut buf = [0u8; 256];
+            assert!(client.read(&mut buf).await.unwrap() > 0, "under the cap");
+            held.push(client);
+        }
+        let third = tokio::time::timeout(std::time::Duration::from_millis(300), get(addr, "/"));
+        assert!(third.await.is_err(), "served past the cap");
+        stop.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while tokio::net::TcpStream::connect(addr).await.is_ok() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a loop still accepts after the stop signal");
     }
 }
 
