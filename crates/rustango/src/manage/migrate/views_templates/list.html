@@ -1,0 +1,40 @@
+{% extends "views_base.html" %}
+{# `translate` prints its key until you register a `Translator`. #}
+{% block title %}@T:PLURAL@{% endblock title %}
+{% block heading %}@T:PLURAL@{% endblock heading %}
+{% block actions %}<a class="btn btn-primary btn-sm" href="{{ url(name="@ROUTE@-create") }}">@T:New@</a>{% endblock actions %}
+{% block content %}
+<section class="card list-card">
+{% if object_list %}
+  <div class="table-wrap">
+    <table class="list-table">
+      <thead>
+        <tr>
+@LIST_HEAD@
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in object_list %}
+        <tr>
+@LIST_CELLS@
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="list-foot">
+    <span>@T:Total@: <b>{{ total }}</b></span>
+    <nav class="pager">
+      {% if prev_page_url %}<a href="{{ prev_page_url }}" rel="prev">@T:Previous@</a>{% endif %}
+      <span aria-current="page">{{ page }} / {{ total_pages }}</span>
+      {% if next_page_url %}<a href="{{ next_page_url }}" rel="next">@T:Next@</a>{% endif %}
+    </nav>
+  </div>
+{% else %}
+  <div class="empty">
+    <h2>@T:Nothing here yet@</h2>
+    <a class="btn btn-secondary" href="{{ url(name="@ROUTE@-create") }}">@T:New@</a>
+  </div>
+{% endif %}
+</section>
+{% endblock content %}

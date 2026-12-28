@@ -294,6 +294,7 @@ where
             uri: req.uri().clone(),
             #[cfg(feature = "admin")]
             nonce: req.extensions().get().cloned(),
+            locale: req.extensions().get().cloned(),
             kept: (*keeps_request && asker != Asker::Other).then(|| Kept::of(&req, asker)),
         });
         Dressing {
@@ -343,6 +344,8 @@ struct Seen {
     uri: axum::http::Uri,
     #[cfg(feature = "admin")]
     nonce: Option<crate::middleware::csp_nonce::Nonce>,
+    /// From a `LocaleMiddleware` outside this layer.
+    locale: Option<crate::i18n::middleware::ActiveLocale>,
     /// Only when the app has pages of its own.
     kept: Option<Kept>,
 }
@@ -519,6 +522,11 @@ async fn dress(seen: Seen, mut res: Response) -> Response {
         ctx.insert(k, &v);
     }
     ctx.insert("theme_mode", cfg.theme_mode);
+    // A `LocaleMiddleware` inside this layer tells it on the response.
+    if let Some(locale) = parts.extensions.get().or(seen.locale.as_ref()) {
+        let crate::i18n::middleware::ActiveLocale(code) = locale;
+        crate::i18n::tera_tags::insert_language(&mut ctx, code);
+    }
     if seen.asker == Asker::Htmx {
         if let Some(target) = cfg
             .htmx_target

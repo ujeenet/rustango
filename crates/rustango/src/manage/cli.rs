@@ -2205,6 +2205,7 @@ impl Cli {
                     | Some("version")
                     | Some("--version")
                     | Some("make:viewset")
+                    | Some("make:views")
                     | Some("make:serializer")
                     | Some("make:form")
                     | Some("make:job")
@@ -3755,7 +3756,7 @@ fn apply_login_settings(a: &crate::config::AuthSettings) {
 /// hybrid projects can mix (e.g. set the apex via env, override
 /// just `admin_url` in TOML).
 #[cfg(all(feature = "config", feature = "tenancy"))]
-fn routes_from_settings(
+pub(crate) fn routes_from_settings(
     s: &crate::config::RoutesSettings,
     existing: Option<crate::tenancy::RouteConfig>,
 ) -> crate::tenancy::RouteConfig {

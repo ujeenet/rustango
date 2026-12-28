@@ -1,0 +1,15 @@
+{% extends "views_base.html" %}
+{% block title %}@T:SINGULAR@ #{{ object.@PK@ }}{% endblock title %}
+{% block breadcrumb %}<nav class="breadcrumb" aria-label="breadcrumb"><ol><li><a href="{{ url(name="@ROUTE@-list") }}">@T:PLURAL@</a></li></ol></nav>{% endblock breadcrumb %}
+{% block heading %}@HEADING@{% endblock heading %}
+{% block actions %}
+<a class="btn btn-danger btn-sm" href="{{ url(name="@ROUTE@-delete", pk=object.@PK@) }}">@T:Delete@</a>
+<a class="btn btn-primary btn-sm" href="{{ url(name="@ROUTE@-update", pk=object.@PK@) }}">@T:Edit@</a>
+{% endblock actions %}
+{% block content %}
+<section class="card record-fields">
+  <dl>
+@DETAIL_ROWS@
+  </dl>
+</section>
+{% endblock content %}

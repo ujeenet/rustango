@@ -10,6 +10,14 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - ORM: `json_contains` works on SQLite.
 - ORM: `QuerySet::to_sql_with_binds` shows a query with its values in the text, for logs.
 - ORM: SQL functions `sin`, `cos`, `tan`, `atan2`, `radians` and `degrees`. On SQLite only the last two work; the others return an error.
+- Templates: `adapt_filter_safe` and `adapt_function_safe` register a helper whose text is printed as HTML.
+- `i18n::set_language_router`: a route that remembers the visitor's language.
+- Templates: `available_languages()` lists the languages for a switcher; `register_languages` sets the list.
+- Templates have `LANG` and `LANG_DIR` when `LocaleMiddleware` ran: the views, `shortcuts::render` and the error pages.
+- `i18n::tera_tags::insert_language` sets both for a mail or a job.
+- `html_tera()` knows `translate` and the other language helpers without a catalog.
+- `make:views <Model>` writes the HTML pages of a model, with templates and a login in front of the forms.
+- `admin::Builder::protect` puts the admin's login in front of your own router.
 
 ### Changed
 

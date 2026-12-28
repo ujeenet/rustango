@@ -55,6 +55,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Options
 
+- `cargo run -- make:views Post` writes the five pages of a model, with templates and a login in front of the forms.
 - Views: `ListView`, `DetailView`, `CreateView::for_model(SCHEMA, &["title"])`, `UpdateView`, `DeleteView`, also `TemplateView` and `RedirectView`.
 - Templates: `<table>_list.html`, `<table>_detail.html`, `<table>_form.html`, `<table>_confirm_delete.html`, or `.template("x.html")`.
 - `.filter_fields(..)`, `.search_fields(..)`, `.success_url("/posts")` (a named URL works too), `.validator(..)`, `.permissions_for_model()` with `.tenant_router(prefix, tera)`.

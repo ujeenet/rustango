@@ -65,6 +65,18 @@ use super::{negotiate_language, Locale};
 
 const DEFAULT_COOKIE: &str = "django_language";
 
+tokio::task_local! {
+    /// The request's locale, for a render that takes no request.
+    static CURRENT: ActiveLocale;
+}
+
+/// The locale of the request being answered; `None` when no
+/// [`LocaleMiddleware`] ran, as in a job.
+#[cfg(feature = "template_views")]
+pub(crate) fn current() -> Option<ActiveLocale> {
+    CURRENT.try_with(Clone::clone).ok()
+}
+
 /// The locale picked for the current request. Available as an
 /// extractor on handler signatures; populated by
 /// [`LocaleMiddleware`]. Falls back to `"en"` when no middleware ran.
@@ -157,6 +169,12 @@ impl LocaleMiddleware {
         self
     }
 
+    /// The cookie this middleware reads, if any.
+    #[cfg(any(feature = "admin", feature = "template_views"))]
+    pub(crate) fn cookie(&self) -> Option<&str> {
+        self.config.cookie_name.as_deref()
+    }
+
     /// Run the pick algorithm against a request. Pure — exposed for
     /// unit tests + direct use from custom middleware compositions.
     pub fn pick(&self, req: &Request<Body>) -> String {
@@ -218,13 +236,19 @@ where
     }
 
     fn call(&mut self, mut req: Request<Body>) -> Self::Future {
-        let picked = self.middleware.pick(&req);
-        req.extensions_mut().insert(ActiveLocale(picked));
+        let active = ActiveLocale(self.middleware.pick(&req));
+        req.extensions_mut().insert(active.clone());
+        // `set_language_router` asks it for the cookie name.
+        req.extensions_mut().insert(self.middleware.clone());
         let by_cookie = self.middleware.config.cookie_name.is_some();
         let fut = self.inner.call(req);
         // The locale came from these headers, so a shared cache must key on them.
         Box::pin(async move {
-            let mut resp = fut.await?;
+            let mut resp = CURRENT.scope(active.clone(), fut).await?;
+            // The error pages render outside this layer; an inner layer's pick stays.
+            if resp.extensions().get::<ActiveLocale>().is_none() {
+                resp.extensions_mut().insert(active);
+            }
             crate::http::vary::add_vary(resp.headers_mut(), "Accept-Language");
             if by_cookie {
                 crate::http::vary::add_vary(resp.headers_mut(), "Cookie");

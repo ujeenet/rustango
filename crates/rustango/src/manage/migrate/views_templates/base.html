@@ -1,0 +1,21 @@
+<!doctype html>
+{# The shared layout of the `manage make:views` pages. Change it once, for all of them. #}
+<html lang="{{ LANG | default(value="en") }}" dir="{{ LANG_DIR | default(value="ltr") }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}@APP@{% endblock title %}</title>
+  {# The framework's own theme, the one the admin uses. Link your stylesheet after it. #}
+  <link rel="stylesheet" href="@THEME@">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-title">
+      {% block breadcrumb %}{% endblock breadcrumb %}
+      <h1>{% block heading %}{% endblock heading %}</h1>
+    </div>
+    <div class="topbar-right">{% block actions %}{% endblock actions %}</div>
+  </header>
+  <main class="content">{% block content %}{% endblock content %}</main>
+</body>
+</html>

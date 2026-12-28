@@ -158,6 +158,10 @@ untouched.
 Nothing to change in your code. There is no migration.
 
 - `{:?}` of a `CompiledStatement` or `BindParams` no longer prints the bound values. Read them with `params()`.
+- Templates get `LANG` and `LANG_DIR` when `LocaleMiddleware` runs. A template
+  that tests whether `LANG` is defined now finds it. Your own `LANG` still wins.
+- `html_tera()` already has `translate`, `translate_plural` and the language
+  helpers. Your `i18n::tera_tags::register` still replaces them.
 
 ## 0.99.2
 
