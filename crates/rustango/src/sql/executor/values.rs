@@ -1093,7 +1093,7 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     /// # use rustango::sql::{ExecError, Pool};
     /// # #[derive(rustango::Model)]
     /// # #[rustango(table = "post")]
-    /// # struct Post {
+    /// # pub struct Post {
     /// #     #[rustango(primary_key)]
     /// #     id: i64,
     /// #     published: bool,

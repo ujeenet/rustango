@@ -886,7 +886,7 @@ jobs:
       fail-fast: false
       # The account has 20 runners. The database jobs wait for `tests_compile`, and
       # these rows must leave runners free for them by then.
-      max-parallel: 6
+      max-parallel: 8
       matrix:
         features:
           - sqlite                       # the bare ORM the manifest advertises
