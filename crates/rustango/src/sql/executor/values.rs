@@ -1089,9 +1089,20 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     /// The values are shown as they are, so passwords and tokens you filter
     /// by are in the text too. Log [`Self::to_sql`] where that matters.
     ///
-    /// ```ignore
-    /// let sql = Post::objects().filter("published", true).to_sql_with_binds(&pool)?;
+    /// ```no_run
+    /// # use rustango::sql::{ExecError, Pool};
+    /// # #[derive(rustango::Model)]
+    /// # #[rustango(table = "post")]
+    /// # struct Post {
+    /// #     #[rustango(primary_key)]
+    /// #     id: i64,
+    /// #     published: bool,
+    /// # }
+    /// # fn show(pool: &Pool) -> Result<(), ExecError> {
+    /// let sql = Post::objects().filter("published", true).to_sql_with_binds(pool)?;
     /// // -> "SELECT … FROM \"post\" WHERE \"published\" = TRUE"
+    /// # Ok(()) }
+    /// # fn main() {}
     /// ```
     ///
     /// # Errors

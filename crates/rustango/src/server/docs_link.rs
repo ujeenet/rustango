@@ -89,7 +89,9 @@ fn is_web_address(url: &str) -> bool {
 }
 
 fn is_site_path(url: &str) -> bool {
-    url.starts_with('/') && !url.starts_with("//") && is_plain(url)
+    url.starts_with('/')
+        && is_plain(url)
+        && crate::http::urls::url_has_allowed_host_and_scheme(url, &[], false)
 }
 
 /// `[admin] docs_link` as written.

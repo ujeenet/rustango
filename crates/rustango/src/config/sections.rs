@@ -452,7 +452,7 @@ pub struct AdminSettings {
     pub session_timeout_minutes: Option<u32>,
     /// The "Docs" link signed-in users see: `false` hides it, a URL
     /// replaces it. `None` is the docs of this rustango version.
-    pub docs_link: Option<crate::server::DocsLink>,
+    pub docs_link: Option<crate::server::docs_link::DocsLink>,
 }
 
 with_setters!(AdminSettings {
@@ -465,7 +465,7 @@ with_setters!(AdminSettings {
     with_url_prefix => url_prefix: Option<String>,
     with_require_access_admin => require_access_admin: Option<bool>,
     with_session_timeout_minutes => session_timeout_minutes: Option<u32>,
-    with_docs_link => docs_link: Option<crate::server::DocsLink>,
+    with_docs_link => docs_link: Option<crate::server::docs_link::DocsLink>,
 });
 
 impl AdminSettings {
@@ -1596,7 +1596,7 @@ mod tests {
 
     #[test]
     fn admin_docs_link_is_a_switch_or_a_checked_url() {
-        use crate::server::DocsLink;
+        use crate::server::docs_link::DocsLink;
         let read = |line: &str| toml::from_str::<AdminSettings>(line);
         assert_eq!(
             read("docs_link = false").unwrap().docs_link,

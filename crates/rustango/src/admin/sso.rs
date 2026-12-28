@@ -118,14 +118,6 @@ fn login_error(state: &AppState, code: &str) -> Response {
     Redirect::to(&format!("{}?sso_error={code}", login_path(state))).into_response()
 }
 
-fn cookie_attrs(secure: bool) -> &'static str {
-    if secure {
-        "; Secure"
-    } else {
-        ""
-    }
-}
-
 // GET /login/sso/{slug}: start the handshake for one provider.
 async fn sso_begin(
     State(state): State<AppState>,
@@ -486,10 +478,14 @@ mod second_factor {
         // Signed with the rest, so the code step keeps the provider's lifetime.
         pending.session_ttl = Some(session_ttl);
         pending.next = next;
+        let secure = if state.config.secure_cookies() {
+            "; Secure"
+        } else {
+            ""
+        };
         let cookie = format!(
-            "{PENDING_COOKIE}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={TTL_SECS}{s}",
+            "{PENDING_COOKIE}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={TTL_SECS}{secure}",
             seal(secret, &pending),
-            s = cookie_attrs(state.config.secure_cookies()),
         );
         let mut resp =
             crate::admin::login_view::sso_totp_response(state, extensions, headers, None).await;

@@ -97,7 +97,10 @@ where
 /// [`html_escape`](crate::text::html_escape)). The input comes in unescaped, so
 /// returning it as is lets a visitor run scripts in your page.
 ///
-/// ```ignore
+/// ```
+/// use rustango::templates::extensions::adapt_filter_safe;
+///
+/// let mut tera = rustango::templates::tera::Tera::default();
 /// tera.register_filter("bold", adapt_filter_safe(|v, _| {
 ///     let text = rustango::text::html_escape(v.as_str().unwrap_or(""));
 ///     Ok(format!("<b>{text}</b>").into())

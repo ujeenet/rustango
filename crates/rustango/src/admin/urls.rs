@@ -885,11 +885,14 @@ impl Builder {
     ///
     /// Build it like the admin itself, with the same prefix and the same secret:
     ///
-    /// ```ignore
-    /// let pages = Builder::from_settings(pool, &settings)
+    /// ```no_run
+    /// # use rustango::admin::{AdminSessionSecret, Builder};
+    /// # fn guard(pool: rustango::sql::Pool, secret: AdminSessionSecret, pages: axum::Router) {
+    /// let pages = Builder::new(pool)
     ///     .admin_prefix("/admin")
     ///     .with_session_auth(secret)
     ///     .protect(pages);
+    /// # }
     /// ```
     ///
     /// It guards the routes `router` has now, not ones you add later. It adds no

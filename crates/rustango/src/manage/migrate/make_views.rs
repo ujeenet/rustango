@@ -27,8 +27,9 @@ pub(super) fn make_views_cmd<W: Write>(
     has_feature: impl Fn(&str) -> bool,
 ) -> Result<(), MigrateError> {
     let (tenant, args) = split_tenant_flags("make:views", args, w)?;
-    refuse_without_html(tenant, has_feature)?;
+    // Before the feature check, so `--help` answers in every build.
     let (name, model, crate_root) = parse_name_and_model_as(&args, NameShape::Model)?;
+    refuse_without_html(tenant, has_feature)?;
     if model.is_some() {
         return Err(invalid(
             "make:views names the model itself: `make:views Post`, without --model",
@@ -460,7 +461,7 @@ impl Site {
             tenant_theme: "/_static/theme.css".to_owned(),
             login_url: "/login".to_owned(),
         };
-        #[cfg(feature = "config")]
+        #[cfg(all(feature = "config", feature = "manage"))]
         if let Ok(settings) = crate::config::Settings::load_from_env() {
             if let Some(prefix) = settings.admin_prefix() {
                 site.admin_theme = format!("{prefix}/__static__/theme.css");

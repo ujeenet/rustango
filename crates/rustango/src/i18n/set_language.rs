@@ -1,11 +1,12 @@
 //! The language switch: a `POST` that remembers the visitor's choice in the
 //! cookie [`LocaleMiddleware`] reads, then sends the browser back.
 //!
-//! ```ignore
+//! ```
+//! use axum::{routing::get, Router};
 //! use rustango::i18n::{middleware::LocaleMiddleware, set_language_router};
 //!
-//! let app = axum::Router::new()
-//!     .route("/", get(index))
+//! let app: Router = Router::new()
+//!     .route("/", get(|| async { "hello" }))
 //!     .merge(set_language_router(&["en", "fr"]))
 //!     .layer(LocaleMiddleware::new(&["en", "fr"]));
 //! ```

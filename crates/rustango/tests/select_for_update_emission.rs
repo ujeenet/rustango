@@ -8,7 +8,7 @@
 use rustango::sql::MySql;
 #[cfg(feature = "sqlite")]
 use rustango::sql::Sqlite;
-use rustango::sql::{Dialect, Postgres};
+use rustango::sql::{Dialect, DialectKind, Postgres};
 use rustango::Model;
 
 #[derive(Model)]
@@ -314,7 +314,7 @@ fn for_share_sits_where_for_update_does() {
                 d.compile_select(&qs.compile().unwrap()).unwrap().sql
             };
             let update = sql(shape().select_for_update());
-            let share = if d.name() == "mysql" {
+            let share = if d.kind() == DialectKind::Mysql {
                 "/*!80000 FOR SHARE */ /*M! LOCK IN SHARE MODE */"
             } else {
                 "FOR SHARE"

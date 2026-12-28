@@ -53,7 +53,7 @@ pub(crate) use builder::{FleetBoot, TenantTasksFn};
     feature = "tenancy",
     feature = "_http_layers"
 ))]
-mod docs_link;
+pub(crate) mod docs_link;
 #[cfg(feature = "_http_layers")]
 pub(crate) use docs_link::VERSION_DOCS_URL;
 #[cfg(any(

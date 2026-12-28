@@ -220,10 +220,10 @@ pub fn register_with(
 /// Pages of a request get both by themselves; call this where there is no
 /// request, such as a job or a mail:
 ///
-/// ```ignore
+/// ```
 /// let mut ctx = rustango::templates::tera::Context::new();
-/// rustango::i18n::tera_tags::insert_language(&mut ctx, &user.language);
-/// let email = renderer.render("welcome", &ctx)?;
+/// rustango::i18n::tera_tags::insert_language(&mut ctx, "ar");
+/// assert_eq!(ctx.get("LANG_DIR").and_then(|v| v.as_str()), Some("rtl"));
 /// ```
 pub fn insert_language(ctx: &mut tera::Context, locale: &str) {
     if !ctx.contains_key("LANG") {
