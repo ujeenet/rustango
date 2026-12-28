@@ -1695,6 +1695,7 @@ jobs:
           binary(=sse_table_tri) |
           binary(=mcp_events_tri) |
           binary(=session_statements_tri) |
+          binary(=statement_counts_tri) |
           binary(=tenant_cache_keys_tri) |
           binary(=tenant_registry_cache_tri) |
           binary(=tenant_mixed_registry_tri) |

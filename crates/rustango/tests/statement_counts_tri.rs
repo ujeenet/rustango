@@ -15,7 +15,7 @@ use rust_decimal::Decimal;
 use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
 use rustango::sql::query_counter::QueryCounter;
-use rustango::sql::{Auto, Pool};
+use rustango::sql::{Auto, DialectKind, Pool};
 use rustango::{tri_dialect_test, Model, Serializer};
 use serde_json::Value;
 use tower::ServiceExt as _;
@@ -149,7 +149,7 @@ async fn setup(pool: &Pool) {
     rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit log");
-    if pool.dialect().name() == "postgres" {
+    if pool.dialect().kind() == DialectKind::Postgres {
         for sql in [
             "CREATE OR REPLACE FUNCTION stmt_wide_slug() RETURNS trigger AS $$ BEGIN \
              NEW.slug := lower(NEW.title); RETURN NEW; END $$ LANGUAGE plpgsql",
@@ -254,8 +254,8 @@ async fn a_create_answers_the_row_it_wrote(pool: &Pool) {
             (&7.into(), &42.into()),
             "{made}"
         );
-        let slug = match pool.dialect().name() {
-            "postgres" => "one two",
+        let slug = match pool.dialect().kind() {
+            DialectKind::Postgres => "one two",
             _ => "none",
         };
         assert_eq!(v["slug"], slug, "{made}");
@@ -288,7 +288,7 @@ async fn an_update_answers_the_row_it_wrote(pool: &Pool) {
                 (&v["title"], &v["doubled"]),
                 (&title.into(), &doubled.into())
             );
-            if pool.dialect().name() == "postgres" {
+            if pool.dialect().kind() == DialectKind::Postgres {
                 assert_eq!(v["slug"], title.to_lowercase(), "{saved}");
             }
             let (_, read, _) = send(app, Method::GET, &uri, "").await;

@@ -2291,6 +2291,10 @@ pub(crate) async fn bulk_insert_rows_tx(
 }
 
 /// Every row `stmt`, a write with RETURNING, gives back. PG and SQLite only.
+#[cfg_attr(
+    not(any(feature = "postgres", feature = "sqlite")),
+    allow(unused_variables)
+)]
 async fn returned_rows_tx(
     tx: &mut PoolTx<'_>,
     stmt: crate::sql::CompiledStatement,
