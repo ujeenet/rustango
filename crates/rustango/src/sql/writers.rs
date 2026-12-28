@@ -2035,8 +2035,8 @@ fn helper_expr(item: &crate::core::OrderItem) -> Option<&crate::core::Expr> {
     }
 }
 
-/// Emit `FOR UPDATE [NO KEY] [OF t1, t2] [SKIP LOCKED | NOWAIT]` for
-/// `select_for_update(...)`.
+/// Emit `FOR [NO KEY] UPDATE | FOR SHARE [OF t1, t2] [SKIP LOCKED | NOWAIT]`
+/// for `select_for_update()` and `for_share()`.
 ///
 /// Postgres supports all of it. MySQL 8.0.1+ has everything but
 /// `NO KEY`, which falls back to the stricter plain `FOR UPDATE`.
@@ -2055,84 +2055,58 @@ fn write_lock_clause(b: &mut Sql<'_>, lock: &crate::core::LockMode) {
                 target: "rustango::sql::lock",
                 skip_locked = lock.skip_locked,
                 nowait = lock.nowait,
-                "select_for_update modifier dropped — SQLite has no row-level lock syntax. \
+                "{} modifier dropped — SQLite has no row-level lock syntax. \
                  The transaction's implicit global writer lock applies. \
                  Set `LockMode {{ silent_on_sqlite: true, .. }}` (or call \
-                 `.silent_on_sqlite()` on the QuerySet) to suppress this warning."
+                 `.silent_on_sqlite()` on the QuerySet) to suppress this warning.",
+                if lock.share { "for_share" } else { "select_for_update" }
             );
         }
         return;
     }
-    let of = |b: &mut Sql<'_>| {
-        if lock.of.is_empty() {
-            return;
-        }
-        let mut list = String::from("OF ");
-        for (i, t) in lock.of.iter().enumerate() {
-            if i > 0 {
-                list.push_str(", ");
-            }
-            b.d.push_quoted_ident(&mut list, t);
-        }
-        b.sql.push(' ');
-        if b.d.kind() == DialectKind::Mysql {
-            // MariaDB has no `OF`: it locks every table the query reads.
-            super::mysql::ByServer {
-                mysql: &list,
-                mariadb: "",
-            }
-            .write(&mut b.sql);
-        } else {
-            b.sql.push_str(&list);
-        }
-    };
-    // `SKIP LOCKED` or `NOWAIT`; one statement takes at most one.
+    // Both carry their leading space.
+    let mut of = String::new();
+    for (i, t) in lock.of.iter().enumerate() {
+        of.push_str(if i == 0 { " OF " } else { ", " });
+        b.d.push_quoted_ident(&mut of, t);
+    }
+    // One statement takes at most one.
     let wait = if lock.skip_locked {
-        Some("SKIP LOCKED")
+        " SKIP LOCKED"
     } else if lock.nowait {
-        Some("NOWAIT")
+        " NOWAIT"
     } else {
-        None
+        ""
     };
-    if lock.share {
-        match (b.d.kind(), wait) {
-            // `LOCK IN SHARE MODE NOWAIT` is a syntax error on MySQL 8, which
-            // needs `FOR SHARE`; MariaDB has only the older form.
-            (DialectKind::Mysql, Some(wait)) => {
-                b.sql.push(' ');
-                super::mysql::ByServer {
-                    mysql: &format!("FOR SHARE {wait}"),
-                    mariadb: &format!("LOCK IN SHARE MODE {wait}"),
-                }
-                .write(&mut b.sql);
-            }
-            (kind, _) => {
-                if let Some(suffix) = b.d.share_lock_suffix() {
-                    b.sql.push_str(suffix);
-                }
-                // MySQL's `LOCK IN SHARE MODE` takes no `OF`.
-                if kind == DialectKind::Postgres {
-                    of(b);
-                    if let Some(wait) = wait {
-                        b.sql.push(' ');
-                        b.sql.push_str(wait);
-                    }
-                }
-            }
+    let mysql = b.d.kind() == DialectKind::Mysql;
+    if lock.share && mysql {
+        // MariaDB has only the older form; MySQL 8 takes `OF` and a wait
+        // only after `FOR SHARE`.
+        b.sql.push(' ');
+        super::mysql::ByServer {
+            mysql: &format!("FOR SHARE{of}{wait}"),
+            mariadb: &format!("LOCK IN SHARE MODE{wait}"),
         }
+        .write(&mut b.sql);
         return;
     }
-    b.sql.push_str(" FOR ");
-    if lock.no_key && b.d.kind() == DialectKind::Postgres {
-        b.sql.push_str("NO KEY UPDATE");
-    } else {
-        b.sql.push_str("UPDATE");
-    }
-    of(b);
-    if let Some(wait) = wait {
+    b.sql.push_str(match (lock.share, lock.no_key && !mysql) {
+        (true, _) => " FOR SHARE",
+        (false, true) => " FOR NO KEY UPDATE",
+        (false, false) => " FOR UPDATE",
+    });
+    if mysql && !of.is_empty() {
+        // MariaDB has no `OF`: it locks every table the query reads.
         b.sql.push(' ');
-        b.sql.push_str(wait);
+        super::mysql::ByServer {
+            mysql: of.trim_start(),
+            mariadb: "",
+        }
+        .write(&mut b.sql);
+    } else {
+        b.sql.push_str(&of);
     }
+    b.sql.push_str(wait);
 }
 
 // ---- COUNT ----
@@ -4366,6 +4340,30 @@ fn json_path_text(
     Ok(json_path)
 }
 
+/// A SQLite JSON path as JSON text: `json_extract` would turn `"a"` into
+/// `a` and `true` into `1`. Invalid JSON reads as a missing key. Whether
+/// `lhs` was one.
+fn write_sqlite_json_node(b: &mut Sql<'_>, lhs: &crate::core::Expr) -> Result<bool, SqlError> {
+    let (
+        DialectKind::Sqlite,
+        crate::core::Expr::JsonPath {
+            source,
+            path,
+            as_: crate::core::JsonAs::Json,
+        },
+    ) = (b.d.kind(), lhs)
+    else {
+        return Ok(false);
+    };
+    let p = json_path_text(path, DialectKind::Sqlite)?;
+    b.sql.push_str("CASE WHEN json_valid(");
+    write_expr(b, source, None)?;
+    b.sql.push_str(") THEN ");
+    write_expr(b, source, None)?;
+    b.sql.push_str(&format!(" -> '{p}' END"));
+    Ok(true)
+}
+
 /// SQLite `json_path = <JSON null, object or array>` by value, as PG's
 /// `jsonb` compares: `json_extract` gives NULL for a JSON null and the
 /// stored text for an object, key order included. `Ok(false)`
@@ -5175,6 +5173,9 @@ fn write_function(
             }
             write_call_unary(b, "SQRT", args)
         }
+        F::Sin | F::Cos | F::Tan | F::Atan2 => write_trig(b, kind, args),
+        F::Radians => write_angle(b, "RADIANS", "0.017453292519943295", args),
+        F::Degrees => write_angle(b, "DEGREES", "57.29577951308232", args),
 
         // -------- more math and date helpers --------
         F::Log => write_log(b, args),
@@ -5511,6 +5512,57 @@ fn write_exp(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError
         });
     }
     write_call_unary(b, "EXP", args)
+}
+
+/// `SIN`, `COS`, `TAN` and `ATAN2`. Native on PG and MySQL; SQLite errors,
+/// see [`write_log`].
+fn write_trig(
+    b: &mut Sql<'_>,
+    kind: crate::core::ScalarFn,
+    args: &[crate::core::Expr],
+) -> Result<(), SqlError> {
+    use crate::core::ScalarFn as F;
+    let (name, op) = match kind {
+        F::Sin => ("SIN", "SIN (SQLite needs SQLITE_ENABLE_MATH_FUNCTIONS at build time; not enabled in sqlx-sqlite default build)"),
+        F::Cos => ("COS", "COS (SQLite needs SQLITE_ENABLE_MATH_FUNCTIONS at build time; not enabled in sqlx-sqlite default build)"),
+        F::Tan => ("TAN", "TAN (SQLite needs SQLITE_ENABLE_MATH_FUNCTIONS at build time; not enabled in sqlx-sqlite default build)"),
+        F::Atan2 => ("ATAN2", "ATAN2 (SQLite needs SQLITE_ENABLE_MATH_FUNCTIONS at build time; not enabled in sqlx-sqlite default build)"),
+        _ => unreachable!("write_trig only handles SIN, COS, TAN and ATAN2"),
+    };
+    let two = matches!(kind, F::Atan2);
+    if args.len() != 1 + usize::from(two) {
+        return Err(SqlError::FunctionArityMismatch {
+            func: name,
+            expected: if two { "2" } else { "1" },
+            got: args.len(),
+        });
+    }
+    if b.d.kind() == DialectKind::Sqlite {
+        return Err(SqlError::OpNotSupportedInDialect {
+            op,
+            dialect: b.d.name(),
+        });
+    }
+    write_call(b, name, args)
+}
+
+/// `RADIANS(x)` and `DEGREES(x)`. SQLite has neither, so `x` is multiplied by
+/// `factor`.
+fn write_angle(
+    b: &mut Sql<'_>,
+    name: &'static str,
+    factor: &str,
+    args: &[crate::core::Expr],
+) -> Result<(), SqlError> {
+    if b.d.kind() != DialectKind::Sqlite || args.len() != 1 {
+        return write_call_unary(b, name, args);
+    }
+    b.sql.push('(');
+    write_expr(b, &args[0], None)?;
+    b.sql.push_str(" * ");
+    b.sql.push_str(factor);
+    b.sql.push(')');
+    Ok(())
 }
 
 /// `PI()`. SQLite has no such function, so the constant is inlined.
@@ -6958,7 +7010,9 @@ fn write_expr_compare(
                 });
             };
             let lhs_start = b.sql.len();
-            write_expr(b, lhs, None)?;
+            if op != Op::JsonContains || !write_sqlite_json_node(b, lhs)? {
+                write_expr(b, lhs, None)?;
+            }
             let lhs_str = b.sql.split_off(lhs_start);
             let ty = expr_type(b, lhs);
             write_lhs_op(b, &lhs_str, op, v, ty, None)
@@ -7366,11 +7420,12 @@ fn write_lhs_op(
         }
         Op::JsonContains => {
             require_op(b.d, op)?;
-            let SqlValue::Json(_) = value else {
+            let SqlValue::Json(json) = value else {
                 return Err(SqlError::JsonOpRequiresJson);
             };
-            let p = b.bind_bare(value.clone());
-            b.d.write_json_contains(&mut b.sql, &qualified_col, &p);
+            let (d, mut out) = (b.d, String::new());
+            d.write_json_contains(&mut out, qualified_col, json, &mut |v| b.bind_bare(v));
+            b.sql.push_str(&out);
         }
         Op::JsonContainedBy => {
             require_op(b.d, op)?;

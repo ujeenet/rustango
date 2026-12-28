@@ -602,11 +602,23 @@ fn is_blocked_v4(ip: Ipv4Addr) -> bool {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn check_bounds_the_dns_lookup() {
-        let mut egress = Egress::public().unwrap();
-        egress.lookup = std::time::Duration::ZERO;
-        let err = egress.check("http://slow-resolver.invalid/").await;
+    #[test]
+    fn check_bounds_the_dns_lookup() {
+        // The one blocking thread is busy, so the lookup can never answer.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let err = runtime.block_on(async {
+            tokio::task::spawn_blocking(move || held.recv());
+            let mut egress = Egress::public().unwrap();
+            egress.lookup = std::time::Duration::from_millis(10);
+            egress.check("http://slow-resolver.invalid/").await
+        });
+        // Before the runtime drops: that waits for the thread.
+        drop(release);
         assert!(matches!(err, Err(TargetError::Dns(m)) if m == "lookup timed out"));
     }
 

@@ -156,6 +156,9 @@ fn function_type(kind: ScalarFn, args: &[Expr], column: FindColumn<'_>) -> Optio
         | F::ExtractSecond => Some(ValueType::plain(FieldType::I32)),
         F::Now | F::NowPlusSecs => Some(ValueType::plain(FieldType::DateTime)),
         F::TruncDate | F::DateBucket { .. } => Some(ValueType::plain(FieldType::Date)),
+        F::Sin | F::Cos | F::Tan | F::Atan2 | F::Radians | F::Degrees => {
+            Some(ValueType::plain(FieldType::F64))
+        }
         F::DecimalDiv => Some(ValueType::decimal(Some(DECIMAL_DIV_PLACES))),
         _ => None,
     }

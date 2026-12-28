@@ -1,0 +1,15 @@
+{#- What one audit entry `e` changed: a line per field, the JSON folded. -#}
+{% if e.lines %}
+<ul class="change-lines">
+  {%- for c in e.lines %}
+  <li>{% if c.field %}<span class="change-field">{{ c.field }}:</span> {% endif %}{% if c.before %}<span class="change-old{% if c.before.note %} change-note{% endif %}">{{ c.before.text }}</span> &rarr; {% endif %}<span class="change-new{% if c.after.note %} change-note{% endif %}">{{ c.after.text }}</span></li>
+  {%- endfor %}
+  {%- if e.more_lines %}
+  <li class="change-more">and {{ e.more_lines }} more</li>
+  {%- endif %}
+</ul>
+<details class="change-json">
+  <summary>Full JSON</summary>
+  <pre class="audit-changes">{{ e.changes }}</pre>
+</details>
+{% endif -%}

@@ -10,6 +10,11 @@
 //! 0.90.0 and later: `ledger/` comes from a run with `--features ledger`
 //! and `MYSQL_URL` set to an empty scratch database (MySQL probes every
 //! DDL unit, so its plans hold most `expect` kinds).
+//! 0.71.0 and later: `checkpoints/` comes from a run with
+//! `--features checkpoints`: an `adopt` and a `squash` checkpoint, and the
+//! database of an apply caught between two batches.
+//! Set `USER` to a made-up name: the ledger records it.
+//! Before 0.80.0, add `before_0_80` to the features of every run.
 #![allow(deprecated)]
 
 use std::collections::HashMap;
@@ -17,6 +22,11 @@ use std::path::{Path, PathBuf};
 
 use rustango::sql::{Auto, ForeignKey, Pool};
 use rustango::Model;
+
+#[cfg(not(feature = "before_0_80"))]
+use rustango::manage::migrate as verbs;
+#[cfg(feature = "before_0_80")]
+use rustango::migrate::manage as verbs;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "fmt_author")]
@@ -83,21 +93,23 @@ fn put(dir: &Path, name: &str, v: &impl serde::Serialize) {
 async fn manage(pool: &Pool, dir: &Path, args: &[&str]) {
     let mut out = Vec::new();
     let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-    rustango::manage::migrate::run_with_writer(pool, dir, args, &mut out)
+    verbs::run_with_writer(pool, dir, args, &mut out)
         .await
         .unwrap_or_else(|e| panic!("{e}\n{}", String::from_utf8_lossy(&out)));
     print!("{}", String::from_utf8_lossy(&out));
 }
 
-#[cfg(not(any(feature = "aliases", feature = "aliases_v1")))]
+#[cfg(not(any(feature = "aliases", feature = "aliases_v1", feature = "ledger", feature = "checkpoints", feature = "payloads")))]
 use rustango::migrate::file::{CallbackOp, Migration, Operation};
 
 #[tokio::main]
 async fn main() {
     let out = PathBuf::from(std::env::args().nth(1).expect("out dir"));
 
-    #[cfg(not(any(feature = "payloads", feature = "ledger")))]
+    #[cfg(not(any(feature = "payloads", feature = "ledger", feature = "checkpoints")))]
     migrations(&out).await;
+    #[cfg(feature = "checkpoints")]
+    checkpoints(&out).await;
     #[cfg(feature = "ledger")]
     ledger(&out).await;
     #[cfg(feature = "payloads")]
@@ -126,6 +138,103 @@ async fn migrations(out: &Path) {
     let v1 = out.join("v1");
     std::fs::create_dir_all(&v1).unwrap();
     manage(&pool, &v1, &["makemigrations"]).await;
+}
+
+/// `adopt/` (an adopted v1 project with one batched op after it),
+/// `adopt_midway.json` (its database, as statements, while the op runs) and
+/// `squash/` (two files and their checkpoint, with the state hashes the
+/// ledger gets for them).
+#[cfg(feature = "checkpoints")]
+async fn checkpoints(out: &Path) {
+    use serde_json::json;
+    let c = out.join("checkpoints");
+    let file = |id: &str, parent: &str, ops: serde_json::Value| {
+        json!({"engine": 2, "format": 1, "id": id, "app": "project", "parents": [parent],
+               "target": "tenant", "operations": ops})
+    };
+
+    let adopt = c.join("adopt");
+    std::fs::create_dir_all(&adopt).unwrap();
+    let db = out.join("midway.db");
+    let url = format!("sqlite://{}?mode=rwc", db.display());
+    let pool = Pool::connect(&url).await.unwrap();
+    manage(&pool, &adopt, &["makemigrations"]).await;
+    manage(&pool, &adopt, &["migrate"]).await;
+    run(&pool, "INSERT INTO fmt_author (id, name) VALUES (1, 'ann')").await;
+    for id in 1..=9 {
+        let sql = format!(
+            "INSERT INTO fmt_post (id, title, author, views, published) VALUES ({id}, 't', 1, 0, 1)"
+        );
+        run(&pool, &sql).await;
+    }
+    manage(&pool, &adopt, &["dbmigrate", "adopt"]).await;
+    // Adds, never sets: a batch that runs twice shows.
+    put(&adopt, "0003_count.json", &file("0003_count", "0002_adopt", json!([
+        {"op": "data_sql", "v": 1, "id": "count", "tables": {"read": ["fmt_post"], "write": ["fmt_post.views"]},
+         "up": {"any": "UPDATE {{t:fmt_post}} SET {{c:views}} = {{c:views}} + 1 WHERE {{batch_range}}"},
+         "batch": {"table": "fmt_post", "key": "id", "size": 2, "sleep_ms": 300},
+         "down": {"any": "UPDATE {{t:fmt_post}} SET {{c:views}} = {{c:views}} - 1 WHERE {{batch_range}}"}}])));
+    let copy = out.join("midway-copy.db");
+    let catch = async {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let done: Vec<(i64,)> = rustango::sql::raw_query_pool(
+                "SELECT COUNT(*) FROM fmt_post WHERE views = 1", Vec::new(), &pool).await.unwrap();
+            assert!(done[0].0 < 9, "the apply ended before it was caught");
+            if done[0].0 >= 4 {
+                return run(&pool, &format!("VACUUM INTO '{}'", copy.display())).await;
+            }
+        }
+    };
+    tokio::join!(manage(&pool, &adopt, &["dbmigrate", "apply"]), catch);
+    let copied = Pool::connect(&format!("sqlite://{}", copy.display())).await.unwrap();
+    put(&c, "adopt_midway.json", &dump(&copied).await);
+    // Engine v1's framework chain: engine v2 never reads it.
+    std::fs::remove_dir_all(adopt.join("system")).unwrap();
+
+    let squash = c.join("squash");
+    std::fs::create_dir_all(&squash).unwrap();
+    let mem = Pool::connect("sqlite::memory:").await.unwrap();
+    manage(&mem, &squash, &["dbmigrate", "make", "initial"]).await;
+    put(&squash, "0002_more.json", &file("0002_more", "0001_initial", json!([
+        {"op": "add_column", "v": 1, "table": "fmt_post",
+         "column": {"column": "rank", "ty": "i32", "nullable": true}},
+        {"op": "add_index", "v": 1, "table": "fmt_post", "name": "fmt_post_rank_idx",
+         "columns": ["rank"]}])));
+    manage(&mem, &squash, &["dbmigrate", "squash", "project", "0001_initial..0002_more"]).await;
+    manage(&mem, &squash, &["dbmigrate", "apply"]).await;
+    let hashes: Vec<(String, String)> = rustango::sql::raw_query_pool(
+        "SELECT id, state_after_hash FROM __rustango_migrations_v2", Vec::new(), &mem).await.unwrap();
+    put(&c, "squash_state_hashes.json", &hashes);
+}
+
+#[cfg(feature = "checkpoints")]
+async fn run(pool: &Pool, sql: &str) {
+    // `raw_execute_pool` took its arguments in another order in old releases.
+    let _: Vec<(i64,)> = rustango::sql::raw_query_pool(sql, Vec::new(), pool).await.unwrap();
+}
+
+/// The statements that make this SQLite database again.
+#[cfg(feature = "checkpoints")]
+async fn dump(pool: &Pool) -> Vec<String> {
+    let ask = |sql: String| async move {
+        let rows: Vec<(String, String)> =
+            rustango::sql::raw_query_pool(&sql, Vec::new(), pool).await.unwrap();
+        rows
+    };
+    let made = ask("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL \
+         AND name NOT LIKE 'sqlite_%' ORDER BY type = 'table' DESC, rowid".into()).await;
+    let mut out: Vec<String> = made.iter().map(|(_, sql)| sql.clone()).collect();
+    for (table, _) in made.iter().filter(|(_, sql)| sql.starts_with("CREATE TABLE")) {
+        let cols = ask(format!("SELECT name, type FROM pragma_table_info('{table}')")).await;
+        let names: Vec<String> = cols.iter().map(|(c, _)| format!("\"{c}\"")).collect();
+        let values: Vec<String> = names.iter().map(|c| format!("quote({c})")).collect();
+        let rows = ask(format!("SELECT '', {} FROM \"{table}\"", values.join(" || ', ' || "))).await;
+        for (_, row) in rows {
+            out.push(format!("INSERT INTO \"{table}\" ({}) VALUES ({row})", names.join(", ")));
+        }
+    }
+    out
 }
 
 /// The ledger's frozen unit plans after a run on MySQL, one row per file.
@@ -202,7 +311,8 @@ async fn ledger(out: &Path) {
     not(feature = "payloads"),
     not(feature = "aliases"),
     not(feature = "aliases_v1"),
-    not(feature = "ledger")
+    not(feature = "ledger"),
+    not(feature = "checkpoints")
 ))]
 async fn migrations(out: &Path) {
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
@@ -210,7 +320,7 @@ async fn migrations(out: &Path) {
     let v1 = out.join("v1");
     std::fs::create_dir_all(&v1).unwrap();
     manage(&pool, &v1, &["makemigrations"]).await;
-    let data = rustango::manage::migrate::make_data_migration(
+    let data = verbs::make_data_migration(
         &v1,
         "backfill_views",
         "UPDATE fmt_post SET views = 1 WHERE views = 0",

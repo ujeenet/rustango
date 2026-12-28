@@ -47,6 +47,23 @@ pub use builder::{ApiRouter, Builder};
 #[cfg(all(feature = "tenancy", feature = "manage"))]
 pub(crate) use builder::{FleetBoot, TenantTasksFn};
 
+#[cfg(any(
+    feature = "config",
+    feature = "admin",
+    feature = "tenancy",
+    feature = "_http_layers"
+))]
+pub(crate) mod docs_link;
+#[cfg(feature = "_http_layers")]
+pub(crate) use docs_link::VERSION_DOCS_URL;
+#[cfg(any(
+    feature = "config",
+    feature = "admin",
+    feature = "tenancy",
+    feature = "_http_layers"
+))]
+pub use docs_link::{DocsLink, DocsLinkError};
+
 /// Graceful-shutdown signal handling — SIGINT **and** SIGTERM in one place,
 /// so no serve path handles only half of them. See
 /// [`shutdown::shutdown_signal`].

@@ -650,6 +650,49 @@ pub fn sqrt(x: impl Into<Expr>) -> Expr {
     unary(ScalarFn::Sqrt, x)
 }
 
+// ---------- Trigonometry ----------
+
+/// `SIN(x)`, `x` in radians. Native on PG / MySQL; SQLite has the same
+/// build-flag limit as [`power`].
+#[must_use]
+pub fn sin(x: impl Into<Expr>) -> Expr {
+    unary(ScalarFn::Sin, x)
+}
+
+/// `COS(x)`, `x` in radians. Same SQLite limit as [`sin`].
+#[must_use]
+pub fn cos(x: impl Into<Expr>) -> Expr {
+    unary(ScalarFn::Cos, x)
+}
+
+/// `TAN(x)`, `x` in radians. Same SQLite limit as [`sin`].
+#[must_use]
+pub fn tan(x: impl Into<Expr>) -> Expr {
+    unary(ScalarFn::Tan, x)
+}
+
+/// `ATAN2(y, x)` — the angle of the point `(x, y)` in radians, from -π to
+/// π. `y` comes first, as in [`f64::atan2`]. Same SQLite limit as [`sin`].
+#[must_use]
+pub fn atan2(y: impl Into<Expr>, x: impl Into<Expr>) -> Expr {
+    Expr::Function {
+        kind: ScalarFn::Atan2,
+        args: vec![y.into(), x.into()],
+    }
+}
+
+/// `RADIANS(x)` — degrees to radians, on every backend.
+#[must_use]
+pub fn radians(x: impl Into<Expr>) -> Expr {
+    unary(ScalarFn::Radians, x)
+}
+
+/// `DEGREES(x)` — radians to degrees, on every backend.
+#[must_use]
+pub fn degrees(x: impl Into<Expr>) -> Expr {
+    unary(ScalarFn::Degrees, x)
+}
+
 // ---------- Logs, constants, intervals ----------
 
 /// `LN(x)` — natural log (base e). Native on PG / MySQL. On SQLite it

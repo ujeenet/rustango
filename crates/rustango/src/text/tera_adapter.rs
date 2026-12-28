@@ -68,10 +68,59 @@ fn json_to_tera(v: &Value) -> tera::Value {
     tera::Value::from_serializable(v)
 }
 
+/// [`json_to_tera`] with a string marked safe; anything else stays escaped.
+fn json_to_safe_tera(v: &Value) -> tera::Value {
+    match v {
+        Value::String(html) => tera::Value::safe_string(html),
+        other => json_to_tera(other),
+    }
+}
+
 /// Wrap a Tera 1-shaped filter for Tera 2: one serde round trip each way per call.
 /// Cost: ~36 ns per call over a native filter (release, short string; `benches/template_adapter.rs`).
 pub fn adapt_filter<F>(
     f: F,
+) -> impl Fn(&tera::Value, tera::Kwargs, &tera::State) -> tera::TeraResult<tera::Value>
+       + Send
+       + Sync
+       + 'static
+where
+    F: Fn(&Value, &HashMap<String, Value>) -> Result<Value> + Send + Sync + 'static,
+{
+    filter_with(f, json_to_tera)
+}
+
+/// [`adapt_filter`] whose string output is HTML: a template prints it
+/// without `| safe`.
+///
+/// Only for HTML you built yourself, with every value in it escaped (see
+/// [`html_escape`](crate::text::html_escape)). The input comes in unescaped, so
+/// returning it as is lets a visitor run scripts in your page.
+///
+/// ```
+/// use rustango::templates::extensions::adapt_filter_safe;
+///
+/// let mut tera = rustango::templates::tera::Tera::default();
+/// tera.register_filter("bold", adapt_filter_safe(|v, _| {
+///     let text = rustango::text::html_escape(v.as_str().unwrap_or(""));
+///     Ok(format!("<b>{text}</b>").into())
+/// }));
+/// ```
+pub fn adapt_filter_safe<F>(
+    f: F,
+) -> impl Fn(&tera::Value, tera::Kwargs, &tera::State) -> tera::TeraResult<tera::Value>
+       + Send
+       + Sync
+       + 'static
+where
+    F: Fn(&Value, &HashMap<String, Value>) -> Result<Value> + Send + Sync + 'static,
+{
+    filter_with(f, json_to_safe_tera)
+}
+
+fn filter_with<F>(
+    f: F,
+    output: fn(&Value) -> tera::Value,
 ) -> impl Fn(&tera::Value, tera::Kwargs, &tera::State) -> tera::TeraResult<tera::Value>
        + Send
        + Sync
@@ -87,7 +136,7 @@ where
         let input = serde_json::to_value(v).map_err(tera::Error::message)?;
         let args = kwargs_to_json(&kwargs)?;
         let out = f(&input, &args).map_err(tera::Error::message)?;
-        Ok(json_to_tera(&out))
+        Ok(output(&out))
     }
 }
 
@@ -98,9 +147,91 @@ pub fn adapt_function<F>(
 where
     F: Fn(&HashMap<String, Value>) -> Result<Value> + Send + Sync + 'static,
 {
+    function_with(f, json_to_tera)
+}
+
+/// [`adapt_function`] whose string output is HTML: a template prints it
+/// without `| safe`. The warning on [`adapt_filter_safe`] holds here too:
+/// escape every value you put in.
+pub fn adapt_function_safe<F>(
+    f: F,
+) -> impl Fn(tera::Kwargs, &tera::State) -> tera::TeraResult<tera::Value> + Send + Sync + 'static
+where
+    F: Fn(&HashMap<String, Value>) -> Result<Value> + Send + Sync + 'static,
+{
+    function_with(f, json_to_safe_tera)
+}
+
+fn function_with<F>(
+    f: F,
+    output: fn(&Value) -> tera::Value,
+) -> impl Fn(tera::Kwargs, &tera::State) -> tera::TeraResult<tera::Value> + Send + Sync + 'static
+where
+    F: Fn(&HashMap<String, Value>) -> Result<Value> + Send + Sync + 'static,
+{
     move |kwargs: tera::Kwargs, _: &tera::State| {
         let args = kwargs_to_json(&kwargs)?;
         let out = f(&args).map_err(tera::Error::message)?;
-        Ok(json_to_tera(&out))
+        Ok(output(&out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render(template: &str) -> String {
+        let mut tera = tera::Tera::default();
+        let echo = |v: &Value, _: &HashMap<String, Value>| Ok(v.clone());
+        tera.register_filter("plain", adapt_filter(echo));
+        tera.register_filter("html", adapt_filter_safe(echo));
+        let arg =
+            |a: &HashMap<String, Value>| a.get("v").cloned().ok_or_else(|| Error::msg("needs `v`"));
+        tera.register_function("plain", adapt_function(arg));
+        tera.register_function("html", adapt_function_safe(arg));
+        tera.autoescape_on(vec![""]);
+        let mut ctx = tera::Context::new();
+        ctx.insert("b", "<b>&</b>");
+        ctx.insert("list", &["<i>"]);
+        ctx.insert("none", &Value::Null);
+        match tera
+            .add_raw_template("t", template)
+            .and_then(|()| tera.render("t", &ctx))
+        {
+            Ok(out) => out,
+            Err(e) => format!("{e:?}"),
+        }
+    }
+
+    /// Only the safe adapters skip the escaping; the plain ones keep it.
+    #[test]
+    fn only_the_safe_adapters_print_html() {
+        assert_eq!(render("{{ b | html }}"), "<b>&</b>");
+        assert_eq!(render("{{ html(v=b) }}"), "<b>&</b>");
+        assert!(!render("{{ b | plain }}").contains("<b>"));
+        assert!(!render("{{ plain(v=b) }}").contains("<b>"));
+    }
+
+    /// Only a string is HTML: text inside a list is still escaped.
+    #[test]
+    fn a_list_from_a_safe_adapter_stays_escaped() {
+        assert!(!render("{{ list | html }}").contains("<i>"));
+        assert!(!render("{% for x in html(v=list) %}{{ x }}{% endfor %}").contains("<i>"));
+    }
+
+    #[test]
+    fn a_safe_adapter_handles_null_numbers_and_empty_text() {
+        assert_eq!(render("{{ none | html }}"), "");
+        assert_eq!(render("{{ 5 | html }}"), "5");
+        assert_eq!(render("{{ html(v='') }}"), "");
+    }
+
+    /// The errors of the plain adapters: an undefined input, a missing argument.
+    #[test]
+    fn a_safe_adapter_reports_errors() {
+        assert!(render("{{ html() }}").contains("needs `v`"));
+        assert!(render("{{ nothing | html }}")
+            .to_lowercase()
+            .contains("undefined"));
     }
 }

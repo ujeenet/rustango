@@ -78,22 +78,11 @@ pub(super) async fn audit_list(
     let view: Vec<_> = entries
         .iter()
         .map(|e| {
-            serde_json::json!({
-                "id": e.id,
-                "occurred_at": e.occurred_at.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
-                "entity_table": e.entity_table,
-                "entity_pk": e.entity_pk,
-                "record_query": record_query(&e.entity_table, &e.entity_pk),
-                "operation": e.operation,
-                "source": e.source,
-                "who": who(&e.source),
-                "what": what(&e.source),
-                // Pretty-printed: `changes` is the column that actually
-                // answers "what changed", and one long line of JSON is
-                // not an answer anybody reads.
-                "changes": serde_json::to_string_pretty(&e.changes)
-                    .unwrap_or_else(|_| e.changes.to_string()),
-            })
+            let mut ctx = crate::admin::audit::entry_ctx(e);
+            ctx["record_query"] = record_query(&e.entity_table, &e.entity_pk).into();
+            ctx["who"] = who(&e.source).into();
+            ctx["what"] = what(&e.source).into();
+            ctx
         })
         .collect();
 

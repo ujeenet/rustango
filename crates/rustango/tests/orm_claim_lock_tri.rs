@@ -142,13 +142,11 @@ async fn a_share_lock_keeps_nowait(pool: &Pool) {
     .insert(pool)
     .await
     .expect("job");
-    let mut share = Job::objects()
+    let share = Job::objects()
         .filter("id", 1_i64)
+        .for_share()
         .nowait()
-        .silent_on_sqlite()
-        .compile()
-        .expect("compile");
-    share.lock_mode.as_mut().expect("a lock").share = true;
+        .silent_on_sqlite();
     let mut tx = rustango::sql::write_transaction(pool).await.expect("tx");
     Job::objects()
         .filter("id", 1_i64)
@@ -157,7 +155,7 @@ async fn a_share_lock_keeps_nowait(pool: &Pool) {
         .fetch_on(&mut tx)
         .await
         .expect("hold the row");
-    let read = rustango::sql::select_rows_pool::<Job>(&share, pool);
+    let read = share.fetch(pool);
     let other = tokio::time::timeout(std::time::Duration::from_secs(5), read)
         .await
         .expect("the share lock waited: NOWAIT was dropped");
@@ -168,6 +166,41 @@ async fn a_share_lock_keeps_nowait(pool: &Pool) {
         assert!(other.is_err(), "read a locked row: {other:?}");
     }
     tx.rollback().await.expect("rollback");
+}
+
+/// Two transactions hold a share lock on one row at once; a third cannot
+/// lock it for an update. `OF` and `SKIP LOCKED` run on every server.
+async fn a_share_lock_is_shared_and_stops_writers(pool: &Pool) {
+    Job::objects().delete_on(pool).await.expect("clear");
+    for id in [1, 2] {
+        Job { id, worker: None }.insert(pool).await.expect("job");
+    }
+    let one = || Job::objects().filter("id", 1_i64).silent_on_sqlite();
+    let mut a = rustango::sql::transaction_pool(pool).await.expect("a");
+    let mut b = rustango::sql::transaction_pool(pool).await.expect("b");
+    for tx in [&mut a, &mut b] {
+        let rows = one().for_share().nowait().fetch_on(tx).await;
+        assert_eq!(rows.expect("both share the row").len(), 1);
+    }
+    let writer = one().select_for_update().nowait().fetch(pool).await;
+    let free = Job::objects()
+        .select_for_update()
+        .skip_locked()
+        .silent_on_sqlite()
+        .fetch(pool)
+        .await
+        .expect("skip the shared row");
+    if pool.dialect().kind() == DialectKind::Sqlite {
+        // No row locks: every read goes through.
+        assert_eq!((writer.expect("read").len(), free.len()), (1, 2));
+    } else {
+        assert!(writer.is_err(), "locked a shared row: {writer:?}");
+        assert_eq!(free.iter().map(|j| j.id).collect::<Vec<_>>(), [2]);
+    }
+    let of = one().for_share().of(&["ocl_job"]).skip_locked();
+    assert_eq!(of.fetch(pool).await.expect("of").len(), 1);
+    a.rollback().await.expect("rollback");
+    b.rollback().await.expect("rollback");
 }
 
 /// A single-row read fetches one row, so a later row that cannot decode
@@ -293,6 +326,7 @@ tri_dialect_test! {
         racing_atomic_workers_claim_distinct_jobs,
         pool_write_inside_a_default_atomic,
         a_share_lock_keeps_nowait,
+        a_share_lock_is_shared_and_stops_writers,
         a_write_waits_as_long_as_it_says,
         a_single_row_read_fetches_one_row,
         a_single_row_json_read_fetches_one_row,

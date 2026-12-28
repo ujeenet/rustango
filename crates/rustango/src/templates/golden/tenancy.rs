@@ -151,7 +151,10 @@ fn cases() -> Vec<(&'static str, Value)> {
             "op_login_totp.html#verify",
             console_with(json!({"theme_mode": "auto", "enroll": false, "next": "/op/"})),
         ),
-        ("op_welcome.html", console_with(json!({"section": "home"}))),
+        (
+            "op_welcome.html",
+            console_with(json!({"section": "home", "docs_url": "https://docs.example/?a=1&b=2"})),
+        ),
         (
             "op_totp.html",
             console_with(
@@ -176,7 +179,8 @@ fn cases() -> Vec<(&'static str, Value)> {
             console_with(json!({"section": "audit", "filter_entity_table": "org",
             "filter_entity_pk": "1", "filter_operation": "update",
             "entries": [{"occurred_at": "2026-01-02", "who": "root", "what": "update", "entity_table": "org",
-                         "record_query": "?pk=1", "entity_pk": "1", "changes": "name"}]})),
+                         "record_query": "?pk=1", "entity_pk": "1", "changes": "name",
+                         "lines": [{"field": "name", "before": {"text": "a", "note": false}, "after": {"text": "b", "note": false}}], "more_lines": 0}]})),
         ),
         (
             "op_orgs.html",

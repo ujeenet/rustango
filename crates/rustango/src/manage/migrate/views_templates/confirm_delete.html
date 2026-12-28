@@ -1,0 +1,22 @@
+{% extends "views_base.html" %}
+{% block title %}@T:Delete@ · @T:SINGULAR@{% endblock title %}
+{% block breadcrumb %}
+<nav class="breadcrumb" aria-label="breadcrumb"><ol>
+<li><a href="{{ url(name="@ROUTE@-list") }}">@T:PLURAL@</a></li>
+<li><a href="{{ url(name="@ROUTE@-detail", pk=object.@PK@) }}">#{{ object.@PK@ }}</a></li>
+</ol></nav>
+{% endblock breadcrumb %}
+{% block heading %}@T:Delete@{% endblock heading %}
+{% block content %}
+<form method="post" class="card narrow-form">
+  {{ csrf_input | safe }}
+  <div class="card-body stack">
+    <h2>@HEADING@</h2>
+    <p>@T:Delete this for good? You cannot undo it.@</p>
+    <div class="action-row">
+      <button type="submit" class="btn btn-danger-solid">@T:Delete@</button>
+      <a class="btn btn-ghost" href="{{ url(name="@ROUTE@-detail", pk=object.@PK@) }}">@T:Cancel@</a>
+    </div>
+  </div>
+</form>
+{% endblock content %}

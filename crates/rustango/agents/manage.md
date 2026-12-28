@@ -5,7 +5,7 @@
 ## When to use
 
 - Every app: `cargo rustango new myshop`, then edit `src/urls.rs` and `src/main.rs`.
-- Don't write files a generator writes: use `startapp`, `make:viewset`, `make:serializer`, `make:job`, `make:test`.
+- Don't write files a generator writes: use `startapp`, `make:viewset`, `make:views`, `make:serializer`, `make:job`, `make:test`.
 
 ## Cargo feature
 

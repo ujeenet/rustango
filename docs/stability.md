@@ -36,7 +36,9 @@ These parts can change in a minor release:
 
 ## Traits you implement
 
-When we add a method to a public trait that you implement (for example a storage backend, a cache backend or an auth backend), the new method always has a default body. Your implementation keeps building. A custom job queue implements `JobRegistry`, `JobSink` and `JobQueue`.
+When we add a method to a public trait that you implement (for example a storage backend, a cache backend, an auth backend or an [`Observer`](https://docs.rs/rustango/latest/rustango/observe/index.html)), the new method always has a default body. Your implementation keeps building. A custom job queue implements `JobRegistry`, `JobSink` and `JobQueue`.
+
+An `Observer` can get to hear of new kinds of work in a minor release, as new variants of `Work` and `End`. Both are `#[non_exhaustive]`, so your `match` already has an arm for them.
 
 Sealed traits (`Dialect`, `TenantDb`, `TenantPoolInvalidator`, `TenantProvisioner`, `TenantBound`) can't be implemented outside Rustango, so they can gain methods in a minor release.
 
@@ -48,7 +50,7 @@ Every other model method is on the prelude traits `ModelShortcuts`, `PkShortcuts
 
 ## Dependencies in the public API
 
-Rustango's public API exposes types from **axum**, **sqlx** and **Tera**, and `indexmap::IndexMap` in the OpenAPI model. A new major version of any of these is a breaking change for you, so it only lands in a new Rustango **major** version.
+Rustango's public API exposes types from **axum**, **sqlx** and **Tera**, `tracing::Span` in `rustango::observe`, and `indexmap::IndexMap` in the OpenAPI model. A new major version of any of these is a breaking change for you, so it only lands in a new Rustango **major** version.
 
 Other dependencies are private. We update them in any release.
 

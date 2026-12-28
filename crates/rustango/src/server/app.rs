@@ -217,12 +217,12 @@ impl AppBuilder {
     /// `bind` failure, or the underlying `axum::serve` returning
     /// an error.
     pub async fn serve(self, addr: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let app = self.into_app();
+        let app = self.into_service();
         crate::observe::announce();
         let listener =
             crate::server::bind_announced(addr, None, crate::server::shutdown::AddrFrom::Code)
                 .await?;
-        crate::server::shutdown::serve_until_drained(
+        crate::server::shutdown::serve_app(
             listener,
             app,
             crate::server::shutdown::DEFAULT_DRAIN_TIMEOUT,
@@ -231,35 +231,41 @@ impl AppBuilder {
         Ok(())
     }
 
-    /// The router `serve` runs. A handler panic is a logged 500.
+    /// What `serve` runs, as a router.
+    #[cfg(all(test, feature = "sqlite"))]
     fn into_app(self) -> Router {
-        let app = crate::http::error_format::tag_framework_fallbacks(
+        Router::new().fallback_service(self.into_service())
+    }
+
+    /// What `serve` runs. A handler panic is a logged 500.
+    fn into_service(self) -> impl crate::server::shutdown::App {
+        let (app, unmatched) = crate::http::error_format::mark_framework_fallbacks(
             self.api.unwrap_or_else(Router::new),
         );
-        let app = match &self.atomic_requests {
-            Some(requests) => app.layer(
-                crate::middleware::atomic_request::AtomicRequestLayer::new(self.pool.clone())
-                    .with(requests),
-            ),
-            None => app,
-        };
-        let app = app.layer(Extension(Arc::new(self.pool)));
+        let atomic = self.atomic_requests.as_ref().map(|requests| {
+            crate::middleware::atomic_request::AtomicRequestLayer::new(self.pool.clone())
+                .with(requests)
+        });
         #[cfg(feature = "template_views")]
         let pages = self
             .error_pages
             .map(crate::http::error_pages::layer::PagesStep::from);
         #[cfg(not(feature = "template_views"))]
         let pages = None::<tower::layer::util::Identity>;
-        // One `Router::layer`, outermost first. The format is outside every
-        // layer that answers an error; the pages dress the panic guard's 500.
-        app.layer(
-            tower::ServiceBuilder::new()
-                .layer(crate::http::error_format::RenderErrorsLayer::new(
-                    self.error_format,
-                ))
-                .option_layer(pages)
-                .layer(crate::panic_guard::CatchPanicsLayer),
-        )
+        // Around the whole router, not `Router::layer`: axum copies a layer and
+        // all it wraps for every request. Outermost first. The format is
+        // outside every layer that answers an error; the pages dress the panic
+        // guard's 500.
+        tower::ServiceBuilder::new()
+            .layer(crate::http::error_format::RenderErrorsLayer::new(
+                self.error_format,
+            ))
+            .option_layer(pages)
+            .layer(crate::panic_guard::CatchPanicsLayer)
+            .layer(Extension(Arc::new(self.pool)))
+            .option_layer(atomic)
+            .option_layer(unmatched)
+            .service(crate::server::shutdown::BuiltRouter::new(app))
     }
 }
 

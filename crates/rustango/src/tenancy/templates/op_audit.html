@@ -53,12 +53,7 @@ Registry-scoped — a tenant's own history lives in that tenant's admin.</p>
            title="Show only this record's history">{{ e.entity_pk }}</a>
       </td>
       <td>
-        {#- Collapsed by default: the JSON is the useful part but it is
-            also the tallest, and a page of expanded blobs is unreadable. -#}
-        <details>
-          <summary>changes</summary>
-          <pre class="audit-changes">{{ e.changes }}</pre>
-        </details>
+        {% include "_audit_changes.html" %}
       </td>
     </tr>
     {% endfor %}

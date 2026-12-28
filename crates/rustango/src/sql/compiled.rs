@@ -2,12 +2,13 @@
 
 use crate::core::{ModelSchema, SqlValue};
 
-use super::{Dialect, DialectKind, SqlError};
+use super::{literal, Dialect, DialectKind, SqlError};
 
 /// A parameterized statement ready to hand to a driver.
 ///
 /// `sql` uses dialect-specific placeholder syntax (e.g. `$1` for Postgres).
 /// The params are in placeholder order: `params()[i - 1]` binds `$i`.
+/// They can hold secrets, so `Debug` prints only how many there are.
 /// Built only by a dialect's writer or [`Self::new`], so every bind is
 /// one its dialect's driver can take:
 ///
@@ -145,6 +146,53 @@ impl CompiledStatement {
         self.leading
     }
 
+    /// The text with every bind written in place of its placeholder. For
+    /// reading only.
+    pub(crate) fn with_binds_shown(&self, d: &dyn Dialect) -> String {
+        let show = |n: usize| self.params().get(n).map(|v| literal::shown(d, v));
+        let numbered = d.kind() == DialectKind::Postgres;
+        let mut out = String::with_capacity(self.sql.len());
+        let mut rest = self.sql.as_str();
+        // The next bind, and the first one of the latest MySQL-only part: the
+        // MariaDB part after it reads the same binds (`mysql::ByServer`).
+        let (mut next, mut mysql_part) = (0, 0);
+        while let Some(at) = rest.find(['\'', '"', '`', '?', '$', '/']) {
+            out.push_str(&rest[..at]);
+            rest = &rest[at..];
+            let mut len = 1;
+            match rest.as_bytes()[0] {
+                // A quoted part is copied; a doubled quote opens the next one.
+                q @ (b'\'' | b'"' | b'`') => {
+                    len = rest[1..].find(q as char).map_or(rest.len(), |end| end + 2);
+                }
+                b'?' if !numbered => {
+                    if let Some(value) = show(next) {
+                        out.push_str(&value);
+                        rest = &rest[1..];
+                        next += 1;
+                        continue;
+                    }
+                }
+                b'$' if numbered => {
+                    let digits = rest[1..].bytes().take_while(u8::is_ascii_digit).count();
+                    let n = rest[1..=digits].parse::<usize>().ok();
+                    if let Some(value) = n.and_then(|n| show(n.checked_sub(1)?)) {
+                        out.push_str(&value);
+                        rest = &rest[1 + digits..];
+                        continue;
+                    }
+                }
+                _ if rest.starts_with("/*!80000") => mysql_part = next,
+                _ if rest.starts_with("/*M!") => next = mysql_part,
+                _ => {}
+            }
+            out.push_str(&rest[..len]);
+            rest = &rest[len..];
+        }
+        out.push_str(rest);
+        out
+    }
+
     /// The text and the checked binds, for the executor.
     pub(crate) fn into_parts(self) -> (String, BindParams) {
         (self.sql, self.params)
@@ -158,13 +206,21 @@ impl CompiledStatement {
 /// It also carries the temp tables the statement names, since every path
 /// to the driver hands these to a binder: the binder refuses the statement
 /// off the [`TempConn`](crate::sql::TempConn) that holds them.
-#[derive(Debug, Clone, PartialEq, Default)]
+///
+/// Binds can hold secrets, so `Debug` prints only how many there are.
+#[derive(Clone, PartialEq, Default)]
 pub struct BindParams {
     values: Vec<SqlValue>,
     /// Each temp-table reference, repeats kept (MySQL refuses a second).
     temps: Vec<&'static str>,
     /// See [`CompiledStatement::with_types_of_now`].
     anew: bool,
+}
+
+impl std::fmt::Debug for BindParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "BindParams({} hidden)", self.values.len())
+    }
 }
 
 impl BindParams {
@@ -325,5 +381,44 @@ mod tests {
             query: Box::new(SelectQuery::new(ITEM)),
         }];
         assert_eq!(lead(&head), [None, None, None]);
+    }
+
+    /// Every placeholder takes its own value: not one inside quotes, and the
+    /// MySQL and MariaDB spellings of one part take the same.
+    #[test]
+    fn binds_are_shown_in_place() {
+        let text = |s: &str| SqlValue::String(s.to_owned());
+        let shown = |d: &dyn Dialect, sql: &str, params| {
+            CompiledStatement::new(d, sql, params)
+                .expect("params")
+                .with_binds_shown(d)
+        };
+        assert_eq!(
+            shown(
+                &Postgres,
+                r#"SELECT "$1", '$1' WHERE a = $2 AND b = $1 AND c = $10"#,
+                vec![text("it's $2"), SqlValue::Null]
+            ),
+            r#"SELECT "$1", '$1' WHERE a = NULL AND b = 'it''s $2' AND c = $10"#
+        );
+        assert_eq!(
+            shown(
+                &Sqlite,
+                "a = ? AND 'it''s ?' = ? AND c = ?",
+                vec![text("?"), SqlValue::Binary(vec![1, 2])]
+            ),
+            "a = '?' AND 'it''s ?' = '<binary 2 bytes>' AND c = ?"
+        );
+        let one = SqlValue::Json(serde_json::json!([1]));
+        assert_eq!(
+            shown(
+                &MySql,
+                "x = ? AND /*!80000 `a?` = CAST(? AS JSON) */ /*M! JSON_EQUALS(a, ?) */ \
+                 AND y = /*!80000 CAST(*/?/*!80000 AS JSON)*/",
+                vec![SqlValue::I64(1), one, text("z")]
+            ),
+            "x = 1 AND /*!80000 `a?` = CAST('[1]' AS JSON) */ /*M! JSON_EQUALS(a, '[1]') */ \
+             AND y = /*!80000 CAST(*/'z'/*!80000 AS JSON)*/"
+        );
     }
 }

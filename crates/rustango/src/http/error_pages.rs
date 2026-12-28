@@ -190,6 +190,25 @@ pub(crate) fn accept_mentions(headers: &axum::http::HeaderMap, text: &str) -> bo
     })
 }
 
+/// Whether a browser loads this as a page: a link, the address bar, a form
+/// or a frame. Browsers say so in `Sec-Fetch-*`; without them (plain HTTP,
+/// old browsers) `Accept` has to do.
+#[cfg(any(feature = "admin", feature = "template_views"))]
+pub(crate) fn is_page_load(headers: &axum::http::HeaderMap) -> bool {
+    let is = |name: &str, wanted: &[&str]| {
+        headers.get(name).is_none_or(|v| {
+            v.to_str()
+                .is_ok_and(|v| wanted.iter().any(|w| v.eq_ignore_ascii_case(w)))
+        })
+    };
+    accepts_html(headers)
+        && !accept_mentions(headers, "json")
+        && !headers.contains_key("hx-request")
+        && !headers.contains_key("x-requested-with")
+        && is("sec-fetch-mode", &["navigate"])
+        && is("sec-fetch-dest", &["document", "iframe", "frame"])
+}
+
 /// A handler error for the error page: a 4xx carries its message, a
 /// 5xx logs its cause and keeps it out of the body (unless disclosed).
 #[derive(Debug)]

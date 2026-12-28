@@ -1058,8 +1058,10 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     /// Render this queryset to SQL in the pool's dialect, without
     /// running it. Handy for debugging, logging and snapshot tests.
     ///
-    /// The string holds placeholders, not the bound values. Use
-    /// [`Self::to_compiled`] when you need those too.
+    /// It is the text [`FetcherPool::fetch`](crate::sql::FetcherPool::fetch)
+    /// sends, with placeholders in place of the bound values. Use
+    /// [`Self::to_compiled`] when you need those too, or
+    /// [`Self::to_sql_with_binds`] to read them in the text.
     ///
     /// ```ignore
     /// let sql = Post::objects()
@@ -1074,9 +1076,39 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     /// [`ExecError::Query`] when the queryset fails to compile, and
     /// [`ExecError::Sql`] from the dialect's writer.
     pub fn to_sql(self, pool: &Pool) -> Result<String, ExecError> {
-        let q = self.compile()?;
-        let stmt = pool.render(|d| d.compile_select(&q))?;
-        Ok(stmt.sql)
+        Ok(self.to_compiled(pool)?.sql)
+    }
+
+    /// [`Self::to_sql`] with each bound value written in place of its
+    /// placeholder, for a log line or a debug session.
+    ///
+    /// **For reading only: never run this text.** The values are not
+    /// escaped for every server mode, and one the text cannot hold (bytes)
+    /// is only described.
+    ///
+    /// The values are shown as they are, so passwords and tokens you filter
+    /// by are in the text too. Log [`Self::to_sql`] where that matters.
+    ///
+    /// ```no_run
+    /// # use rustango::sql::{ExecError, Pool};
+    /// # #[derive(rustango::Model)]
+    /// # #[rustango(table = "post")]
+    /// # pub struct Post {
+    /// #     #[rustango(primary_key)]
+    /// #     id: i64,
+    /// #     published: bool,
+    /// # }
+    /// # fn show(pool: &Pool) -> Result<(), ExecError> {
+    /// let sql = Post::objects().filter("published", true).to_sql_with_binds(pool)?;
+    /// // -> "SELECT … FROM \"post\" WHERE \"published\" = TRUE"
+    /// # Ok(()) }
+    /// # fn main() {}
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Self::to_sql`].
+    pub fn to_sql_with_binds(self, pool: &Pool) -> Result<String, ExecError> {
+        Ok(self.to_compiled(pool)?.with_binds_shown(pool.dialect()))
     }
 
     /// `SELECT SUM(col)` over the matching rows, or `Ok(None)` when
@@ -1211,7 +1243,8 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     }
 
     /// [`Self::to_sql`] plus the bound parameters, as a
-    /// [`crate::sql::CompiledStatement`].
+    /// [`crate::sql::CompiledStatement`]. Its `Debug` shows the text and how
+    /// many values there are, not the values; read those with `params()`.
     ///
     /// # Errors
     /// As [`Self::to_sql`].

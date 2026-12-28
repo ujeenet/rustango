@@ -89,6 +89,19 @@ them at the same `prefix` (say `/posts`) gives the classic CRUD URL set:
 `posts_list.html`, `posts_detail.html`, and so on. Override any of them with
 `.template("my_name.html")`.
 
+### Let a command write them
+
+`make:views` writes all five views for a model, with their templates:
+
+```bash
+cargo run -- make:views Post
+```
+
+It reads the fields of the model and leaves out secrets, mounts the pages at
+`/<table>`, and prints what it did. The code is yours: read it, change it. Pages
+that write are never open to everybody. See
+[`make:views`](manage.md#makeviews-model---tenant----no-tenant---crate-path).
+
 ### Who may use a view
 
 A model view refuses to mount until you say who may use it, so a page cannot
@@ -350,7 +363,15 @@ let app = axum::Router::new()
 The Create, Update and Delete examples above use `.permissions_for_model()` and `.tenant_router(..)`, which need the `tenancy` feature. An app with one database mounts the same views with `.router(prefix, tera, pool)`. In a `Cli` app the two arguments come from here:
 
 - **The pool.** `Cli::nest_with` and `Cli::try_nest_with` call your function with the pool the server opened, so verbs such as `dbmigrate make` still run without a database.
-- **The Tera.** Build it once with `html_tera_from_glob`. The glob is relative to the folder the app runs in, so put `templates/` in the project root, next to `Cargo.toml`. The generated Dockerfile copies `migrations/` and `config/` but not `templates/`: add `COPY templates /app/templates`.
+- **The Tera.** Build it once with `html_tera_from_glob`. The glob is relative to the folder the app runs in, so put `templates/` in the project root, next to `Cargo.toml`. The generated Dockerfile copies `migrations/` and `config/` but not `templates/`: add `COPY templates /app/templates` (`make:views` adds it for you).
+- **The login.** The simplest guard for pages that write is the login of the [admin](admin.md). `admin::Builder::protect` puts it in front of your own router: a visitor goes to the admin's login page and comes back, and only a superuser gets in. Build it with the prefix and the secret of the admin you mount:
+
+```rust
+let writes = rustango::admin::Builder::from_settings(pool, &settings)
+    .admin_prefix("/admin")
+    .with_session_auth(secret)
+    .protect(writes); // your Router
+```
 
 This is a list page, a detail page and a "new post" form with its own handler, in `src/urls.rs`. The list and detail views are public. The form route has the Step 14 guard in front of it, so the handler can read the signed-in user, and the author comes from that user:
 
@@ -571,7 +592,8 @@ add a friendlier alias alongside `object_list` / `object`.
 
 Each entry in `form.fields` carries `name`, `column`, `ty`, `required`,
 `max_length` and `value`. `form.errors` is keyed by field name and holds one
-message per field, not a list. Every view also stamps `csrf_token` and
+message per field, not a list. With `LocaleMiddleware`, every page also has
+[`LANG` and `LANG_DIR`](i18n.md#the-language-in-templates-lang-and-lang_dir). Every view also stamps `csrf_token` and
 `csrf_input`, and every view router rejects a POST without a matching token.
 
 A checkbox and a `blank` string are never `required`, nor is a field with a
@@ -606,6 +628,31 @@ rustango::register_template_filter!("shout", shout);
 A filter that needs runtime state (the translator, an asset manifest) goes on
 the `html_tera()` value first; then call
 `rustango::templates::extensions::load_glob(&mut tera, "templates/**/*")`.
+
+Some helpers return HTML, such as a badge or an icon. `adapt_filter_safe` and
+`adapt_function_safe` register a closure whose text is printed as HTML, so the
+template needs no `| safe`:
+
+```rust
+use rustango::templates::extensions::{adapt_filter_safe, html_tera, load_glob};
+use rustango::text::html_escape;
+
+let mut tera = html_tera();
+tera.register_filter("badge", adapt_filter_safe(|value, _args| {
+    let text = html_escape(value.as_str().unwrap_or(""));   // escape first
+    Ok(format!(r#"<span class="badge">{text}</span>"#).into())
+}));
+load_glob(&mut tera, "templates/**/*")?;
+```
+
+```html
+{{ post.status | badge }}
+```
+
+> **Warning.** Use the safe pair only for HTML you built yourself, with every
+> value in it escaped. If you return a visitor's text as it is, that visitor can
+> run scripts in the pages of your other users. For plain text use
+> `adapt_filter` and `adapt_function`; they are always escaped.
 
 `rustango::templates::default_filters::FILTERS` lists every built-in filter by template name; `register_filters` installs them all.
 
@@ -846,6 +893,7 @@ Context:
 | `csrf_token`, `csrf_input` | A CSRF token and its hidden input, under your CSRF layer's cookie name. The cookie is set only when the template uses them |
 | `error_id` | The id of the log line when the admin logged the error, or `""` |
 | `csp_nonce` | This request's CSP nonce, or `""` |
+| `LANG`, `LANG_DIR` | The visitor's language and its text direction, when `LocaleMiddleware` ran |
 | `brand_name`, `brand_logo_url`, `brand_css`, `theme_mode` | From `[brand]` |
 
 `user` needs the `tenancy` feature and a tenant host; elsewhere it is null.

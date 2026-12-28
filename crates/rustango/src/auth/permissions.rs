@@ -1548,6 +1548,36 @@ pub fn model_codenames(table: &str) -> [String; 4] {
     ]
 }
 
+/// The framework codenames no model declares, as `(table, codename, name)`.
+pub(crate) fn reserved_codenames() -> Vec<(&'static str, String, &'static str)> {
+    use crate::orm::audit::AuditPerm;
+    // Listed under the audit table; `AuditLog` seeds no CRUD rows.
+    let audit = |perm: AuditPerm, name| ("rustango_audit_log", perm.codename().to_owned(), name);
+    #[allow(unused_mut)] // no optional feature is on
+    let mut all = vec![
+        (
+            AUTH_NAMESPACE,
+            ACCESS_ADMIN_CODENAME.to_owned(),
+            "Can access framework admin",
+        ),
+        audit(AuditPerm::View, "Can view the audit log"),
+        audit(AuditPerm::Delete, "Can clean up the audit log"),
+    ];
+    #[cfg(feature = "sso")]
+    all.push((
+        "rustango_sso_pending_signups",
+        APPROVE_SIGNUP_CODENAME.to_owned(),
+        "Can approve SSO sign-ups",
+    ));
+    // The Jobs page has no model to seed it.
+    #[cfg(all(feature = "admin", feature = "jobs-postgres"))]
+    all.extend(
+        crate::jobs::admin_ops::JobsPerm::ALL
+            .map(|p| (crate::jobs::admin_ops::LIVE, p.codename(), p.label())),
+    );
+    all
+}
+
 /// Create the permission rows of every registered model, on every backend.
 ///
 /// Unlike [`ensure_tables`], this is *not* redundant with the
@@ -1573,38 +1603,9 @@ pub fn model_codenames(table: &str) -> [String; 4] {
 pub async fn auto_create_permissions(pool: &crate::sql::Pool) -> Result<(), TenancyError> {
     use crate::core::{inventory, ModelEntry};
 
-    // Seed the framework-reserved codenames first — they aren't
-    // model-bound so the inventory loop below doesn't cover them.
-    seed_reserved_codename(
-        pool,
-        AUTH_NAMESPACE,
-        ACCESS_ADMIN_CODENAME,
-        "Can access framework admin",
-    )
-    .await?;
-    #[cfg(feature = "sso")]
-    seed_reserved_codename(
-        pool,
-        "rustango_sso_pending_signups",
-        APPROVE_SIGNUP_CODENAME,
-        "Can approve SSO sign-ups",
-    )
-    .await?;
-    for (codename, name) in [
-        (crate::orm::audit::VIEW_CODENAME, "Can view the audit log"),
-        (
-            crate::orm::audit::DELETE_CODENAME,
-            "Can clean up the audit log",
-        ),
-    ] {
-        // Listed under the audit table; `AuditLog` seeds no CRUD rows.
-        seed_reserved_codename(pool, "rustango_audit_log", codename, name).await?;
-    }
-    // The Jobs page has no model to seed it.
-    #[cfg(all(feature = "admin", feature = "jobs-postgres"))]
-    for perm in crate::jobs::admin_ops::JobsPerm::ALL {
-        let codename = perm.codename();
-        seed_reserved_codename(pool, crate::jobs::admin_ops::LIVE, &codename, perm.label()).await?;
+    // Not model-bound, so the inventory loop below doesn't cover them.
+    for (table, codename, name) in reserved_codenames() {
+        seed_reserved_codename(pool, table, &codename, name).await?;
     }
 
     for entry in inventory::iter::<ModelEntry> {

@@ -52,6 +52,8 @@ const MOVED_CHILDREN: &[&str] = &[
     "email::templates",
     "jobs::webhook_delivery",
     "query::list_params",
+    "i18n::set_language",
+    "server::docs_link",
     "server::shutdown",
     "server::welcome",
     "storage::uploads",
@@ -128,6 +130,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("core::clock", L0),
     // leaves ranked by their deps, not their group
     ("server::shutdown", L0),
+    ("server::docs_link", L0),
     ("http::body", L0),
     ("http::cookies", L0),
     ("http::vary", L0),
@@ -185,6 +188,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("storage::uploads", L2),
     ("file_name", L2),
     ("i18n", L2),
+    // a route with a form, a cookie and an error page
+    ("i18n::set_language", L3),
     // forms, api::
     // media ships an axum router with auth checks
     ("media", L3),

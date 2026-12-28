@@ -153,6 +153,25 @@ untouched.
 
 ---
 
+## 0.99.3
+
+Nothing to change in your code. There is no migration.
+
+- `{:?}` of a `CompiledStatement` or `BindParams` no longer prints the bound values. Read them with `params()`.
+- Templates get `LANG` and `LANG_DIR` when `LocaleMiddleware` runs. A template
+  that tests whether `LANG` is defined now finds it. Your own `LANG` still wins.
+- `html_tera()` already has `translate`, `translate_plural` and the language
+  helpers. Your `i18n::tera_tags::register` still replaces them.
+- The admin and the operator console have a new **Docs** link for signed-in
+  users. To hide it set `docs_link = false` under `[admin]`.
+- `[admin] session_timeout_minutes` is back, and now it works: it signs out a
+  user who sends no request for that long. It is off by default. While you roll
+  it out, servers of the older version still accept a quiet session.
+- New fields: `AdminSettings::docs_link` and `session_timeout_minutes`,
+  `RouteConfig::docs_link` and `tenant_idle_timeout`, and
+  `TenantSessionPayload::seen`. All three types are `#[non_exhaustive]`:
+  nothing to change. Old session cookies keep working.
+
 ## 0.99.2
 
 Without tenants and without `rustango-telemetry`, nothing in your code changes. There is no migration of its own.

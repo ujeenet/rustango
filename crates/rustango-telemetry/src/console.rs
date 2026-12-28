@@ -85,7 +85,7 @@ const COMMANDS: &str = "\
     reset-admin-totp clear-builtin-grants create-admin-role grant-admin-role revoke-admin-role \
     list-admin-roles flush prune clear-cache clearsessions createcachetable create-cache-table \
     createeventstable sendtestemail reseal-jobs inspectdb reset-password change-password \
-    audit-cleanup make:viewset make:api_routes make:serializer make:form make:job \
+    audit-cleanup make:viewset make:views make:api_routes make:serializer make:form make:job \
     make:scheduled make:worker make:notification make:middleware make:test create-tenant \
     test-tenant-connection drop-tenant purge-tenant list-tenants check-tenants repair-tenant \
     edit-tenant reseal-tenant-secrets list-hosts add-host remove-host set-host-enabled \

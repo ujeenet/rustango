@@ -1,5 +1,5 @@
 //! The anti-escalation rule on the grant helpers, and the audit row each
-//! grant change leaves, on every backend.
+//! grant change leaves, on every backend; the admin's grant forms.
 
 #![cfg(feature = "tenancy")]
 
@@ -414,9 +414,104 @@ async fn a_reseeded_codename_keeps_its_row(pool: &Pool) {
     assert_eq!(got, [("auth", "First"), ("other", "Third")]);
 }
 
+/// The codenames a grant form of the admin suggests, and the form.
+async fn suggested(admin: rustango::admin::Builder, uri: &str) -> (Vec<String>, String) {
+    use http_body_util::BodyExt as _;
+    use tower::ServiceExt as _;
+    let req = axum::http::Request::builder().uri(uri);
+    let req = req.body(axum::body::Body::empty()).unwrap();
+    let res = admin.admin_prefix("").build().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), 200, "{uri}");
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let body = String::from_utf8_lossy(&body).into_owned();
+    let list = body
+        .split_once(r#"<datalist id="codename_options">"#)
+        .and_then(|(_, rest)| rest.split_once("</datalist>"))
+        .unwrap_or_else(|| panic!("no list on {uri}: {body}"))
+        .0;
+    let names = list.split(r#"<option value=""#).skip(1);
+    let names = names.map(|o| o.split('"').next().unwrap().to_owned());
+    (names.collect(), body)
+}
+
+/// The grant forms suggest the codenames of the served tables and stay a
+/// text box; a user is shown only what they hold on tables they see.
+async fn the_grant_forms_suggest_codenames(pool: &Pool) {
+    let admin = || rustango::admin::Builder::new(pool.clone());
+    let has = |names: &[String], c: &str| names.iter().any(|n| n == c);
+    for t in ["rustango_role_permissions", "rustango_user_permissions"] {
+        let uri = format!("/{t}/new");
+        for admin in [admin(), admin().tenant_mode()] {
+            let (names, body) = suggested(admin, &uri).await;
+            for c in [
+                "rustango_users.change",
+                "auth.access_admin",
+                "rustango_audit_log.view_feed",
+            ] {
+                assert!(has(&names, c), "{t}: {c}: {names:?}");
+            }
+            assert!(
+                body.contains(r#"<input type="text" name="codename" list="codename_options""#),
+                "{body}"
+            );
+        }
+        let only = admin().show_only([t, "rustango_roles"]);
+        let (names, _) = suggested(only, &uri).await;
+        assert!(has(&names, "rustango_roles.add"), "{names:?}");
+        assert!(!has(&names, "rustango_users.change"), "{names:?}");
+
+        let held = [
+            format!("{t}.view"),
+            format!("{t}.add"),
+            // No `view`: the user does not see this table.
+            "rustango_users.change".to_owned(),
+        ];
+        let (names, body) = suggested(admin().with_user_perms(held), &uri).await;
+        assert_eq!(names, [format!("{t}.add"), format!("{t}.view")], "{body}");
+    }
+}
+
+/// A codename of the app's own, on no list, is saved and shown again.
+async fn an_own_codename_is_saved_from_the_form(pool: &Pool) {
+    use rustango::auth::permissions::RolePermission;
+    use rustango::sql::FetcherPool as _;
+    use tower::ServiceExt as _;
+    let role = role_with(pool, &["ge_app.publish"]).await;
+    let row = RolePermission::objects()
+        .filter("role_id", role.get())
+        .fetch(pool)
+        .await
+        .unwrap()
+        .remove(0);
+    let edit = format!("/rustango_role_permissions/{}", row.id.get().unwrap());
+    let admin = || rustango::admin::Builder::new(pool.clone()).admin_prefix("");
+    let (names, body) = suggested(admin(), &format!("{edit}/edit")).await;
+    assert!(!names.contains(&"ge_app.publish".to_owned()), "{names:?}");
+    assert!(body.contains(r#"value="ge_app.publish""#), "{body}");
+    let req = axum::http::Request::builder()
+        .method("POST")
+        .uri(&edit)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(axum::body::Body::from(format!(
+            "role_id={role}&codename=ge_app.unpublish"
+        )))
+        .unwrap();
+    let res = admin().build().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), 303);
+    let row = RolePermission::objects()
+        .filter("role_id", role.get())
+        .fetch(pool)
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(row.codename, "ge_app.unpublish");
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
+        the_grant_forms_suggest_codenames,
+        an_own_codename_is_saved_from_the_form,
         a_codename_not_held_cannot_be_granted,
         a_role_needs_all_its_codenames,
         own_roles_and_grants_are_off_limits,

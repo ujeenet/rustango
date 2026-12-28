@@ -24,7 +24,7 @@ use axum::{
     Router,
 };
 
-use super::session::{self, SESSION_COOKIE};
+use super::session;
 use super::urls::AppState;
 use super::user::AdminUser;
 use crate::auth::sso::link::{signal_refused, Account, AccountLookup, EmailLookup};
@@ -116,14 +116,6 @@ fn redirect_for(
 /// Details are logged, never shown to the user.
 fn login_error(state: &AppState, code: &str) -> Response {
     Redirect::to(&format!("{}?sso_error={code}", login_path(state))).into_response()
-}
-
-fn cookie_attrs(secure: bool) -> &'static str {
-    if secure {
-        "; Secure"
-    } else {
-        ""
-    }
 }
 
 // GET /login/sso/{slug}: start the handshake for one provider.
@@ -388,14 +380,11 @@ async fn mint_session(
         &auth_hash,
         user.sessions_revoked_at,
         ttl_secs,
-    );
-    let session_cookie = format!(
-        "{SESSION_COOKIE}={cookie_value}; Path=/; HttpOnly; SameSite=Lax{s}",
-        s = cookie_attrs(state.config.secure_cookies()),
+        state.config.idle,
     );
     let redirect_to = super::login_view::admin_landing(state, next);
     let mut resp = Redirect::to(&redirect_to).into_response();
-    if let Ok(v) = HeaderValue::from_str(&session_cookie) {
+    if let Some(v) = session::set_cookie(&cookie_value, state.config.secure_cookies()) {
         resp.headers_mut().append(header::SET_COOKIE, v);
     }
     clear_flow(&mut resp, state);
@@ -489,10 +478,14 @@ mod second_factor {
         // Signed with the rest, so the code step keeps the provider's lifetime.
         pending.session_ttl = Some(session_ttl);
         pending.next = next;
+        let secure = if state.config.secure_cookies() {
+            "; Secure"
+        } else {
+            ""
+        };
         let cookie = format!(
-            "{PENDING_COOKIE}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={TTL_SECS}{s}",
+            "{PENDING_COOKIE}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={TTL_SECS}{secure}",
             seal(secret, &pending),
-            s = cookie_attrs(state.config.secure_cookies()),
         );
         let mut resp =
             crate::admin::login_view::sso_totp_response(state, extensions, headers, None).await;

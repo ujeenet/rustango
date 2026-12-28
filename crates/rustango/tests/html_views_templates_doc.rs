@@ -9,8 +9,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rustango::templates::extensions::html_tera;
+use rustango::templates::extensions::{adapt_filter_safe, html_tera};
 use rustango::templates::tera::{Context, Tera};
+use rustango::text::html_escape;
 use serde_json::Value;
 
 // The section's example, as published.
@@ -37,6 +38,14 @@ fn check_tera() -> Tera {
     ));
     rustango::i18n::tera_tags::register(&mut tera, translator);
     rustango::http::static_files::AssetManifest::default().register_tera(&mut tera);
+    // The guide's own `badge` filter, as published.
+    tera.register_filter(
+        "badge",
+        adapt_filter_safe(|value, _args| {
+            let text = html_escape(value.as_str().unwrap_or(""));
+            Ok(format!(r#"<span class="badge">{text}</span>"#).into())
+        }),
+    );
     tera
 }
 

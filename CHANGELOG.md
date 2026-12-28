@@ -4,6 +4,35 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.99.3] — 2026-12-28
+
+### Added
+
+- ORM: `.for_share()` takes a shared row lock.
+- ORM: `json_contains` works on SQLite.
+- ORM: `QuerySet::to_sql_with_binds` shows a query with its values in the text, for logs.
+- ORM: SQL functions `sin`, `cos`, `tan`, `atan2`, `radians` and `degrees`. On SQLite only the last two work; the others return an error.
+- Templates: `adapt_filter_safe` and `adapt_function_safe` register a helper whose text is printed as HTML.
+- `i18n::set_language_router`: a route that remembers the visitor's language.
+- Templates: `available_languages()` lists the languages for a switcher; `register_languages` sets the list.
+- Templates have `LANG` and `LANG_DIR` when `LocaleMiddleware` ran: the views, `shortcuts::render` and the error pages.
+- `i18n::tera_tags::insert_language` sets both for a mail or a job.
+- `html_tera()` knows `translate` and the other language helpers without a catalog.
+- `make:views <Model>` writes the HTML pages of a model, with templates and a login in front of the forms.
+- `admin::Builder::protect` puts the admin's login in front of your own router.
+- Admin: the codename field of role and user permissions suggests the names this admin knows; any other name still works.
+- The admin, the tenant admin and the operator console link the rustango docs of your version after sign-in; `[admin] docs_link` changes or hides the link.
+- `[admin] session_timeout_minutes` signs a user of the admin or the tenant admin out after that many minutes without a request; off by default.
+
+### Changed
+
+- ORM: a share lock with `.of(…)` locks only the named tables on MySQL too.
+- ORM: `Debug` of a `CompiledStatement` shows how many binds it has, not their values.
+- Server: `AppBuilder` costs less per request, and every server takes reconnecting clients faster.
+- Server: large machines accept connections on several threads, one per four worker threads.
+- `rustango::observe` is final: the [stability promise](docs/stability.md) covers it from 1.0.
+- Audit log pages show one line per changed field, such as `price: 10 → 12`; the JSON is behind "Full JSON".
+
 ## [0.99.2] — 2026-12-26
 
 ### Added

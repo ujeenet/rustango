@@ -8,7 +8,7 @@
 use rustango::sql::MySql;
 #[cfg(feature = "sqlite")]
 use rustango::sql::Sqlite;
-use rustango::sql::{Dialect, Postgres};
+use rustango::sql::{Dialect, DialectKind, Postgres};
 use rustango::Model;
 
 #[derive(Model)]
@@ -278,11 +278,66 @@ fn of_calls_accumulate() {
     );
 }
 
-/// `qs` compiled with its lock switched to a share lock.
+/// `qs` with its lock switched to a share lock, set flags kept.
 fn shared(qs: rustango::query::QuerySet<Job>) -> rustango::core::SelectQuery {
-    let mut q = qs.compile().unwrap();
-    q.lock_mode.as_mut().expect("a lock").share = true;
-    q
+    qs.for_share().compile().unwrap()
+}
+
+#[test]
+fn for_share_and_for_update_the_last_one_wins() {
+    let pg = |qs: rustango::query::QuerySet<Job>| {
+        let q = qs.compile().unwrap();
+        Postgres.compile_select(&q).unwrap().sql
+    };
+    let sql = pg(Job::objects().for_share());
+    assert!(sql.ends_with(" FOR SHARE"), "{sql}");
+    let sql = pg(Job::objects().select_for_update().no_key().for_share());
+    assert!(sql.ends_with(" FOR SHARE"), "{sql}");
+    let sql = pg(Job::objects().for_share().select_for_update());
+    assert!(sql.ends_with(" FOR UPDATE"), "{sql}");
+}
+
+/// The lock stays where `select_for_update` puts it in the wrapped shapes.
+#[test]
+fn for_share_sits_where_for_update_does() {
+    let shapes: [fn() -> rustango::query::QuerySet<Job>; 2] = [
+        || Job::objects().union(Job::objects()),
+        || {
+            Job::objects()
+                .order_by(&[("status", false)])
+                .distinct_on(&["status"])
+        },
+    ];
+    for shape in shapes {
+        for d in dialects() {
+            let sql = |qs: rustango::query::QuerySet<Job>| {
+                d.compile_select(&qs.compile().unwrap()).unwrap().sql
+            };
+            let update = sql(shape().select_for_update());
+            let share = if d.kind() == DialectKind::Mysql {
+                "/*!80000 FOR SHARE */ /*M! LOCK IN SHARE MODE */"
+            } else {
+                "FOR SHARE"
+            };
+            assert_eq!(
+                sql(shape().for_share()),
+                update.replace("FOR UPDATE", share),
+                "{}",
+                d.name()
+            );
+        }
+    }
+}
+
+/// Every dialect of this build.
+fn dialects() -> Vec<&'static dyn Dialect> {
+    vec![
+        &Postgres,
+        #[cfg(feature = "mysql")]
+        &MySql,
+        #[cfg(feature = "sqlite")]
+        &Sqlite,
+    ]
 }
 
 #[test]
@@ -317,10 +372,13 @@ fn a_share_lock_keeps_nowait_and_skip_locked_on_mysql() {
         .unwrap()
         .sql;
     assert!(sql.ends_with(" LOCK IN SHARE MODE SKIP LOCKED */"), "{sql}");
-    // A plain share lock keeps the form both servers read.
+    // `OF` reaches MySQL only.
     let sql = MySql
-        .compile_select(&shared(Job::objects().select_for_update()))
+        .compile_select(&shared(Job::objects().of(&["sfu_job"])))
         .unwrap()
         .sql;
-    assert!(sql.ends_with(" LOCK IN SHARE MODE"), "{sql}");
+    assert!(
+        sql.ends_with(" /*!80000 FOR SHARE OF `sfu_job` */ /*M! LOCK IN SHARE MODE */"),
+        "{sql}"
+    );
 }

@@ -4,16 +4,16 @@
 //! type, so those all become TEXT or INTEGER.
 //!
 //! A few operators translate: `ILIKE` becomes
-//! `LOWER(col) LIKE LOWER(?)`, and `IS DISTINCT FROM` becomes `IS`.
-//! The JSONB containment operators do not, because SQLite's json1
-//! extension uses functions rather than operators, so a query using
-//! one gets [`SqlError::OpNotSupportedInDialect`].
+//! `LOWER(col) LIKE LOWER(?)`, `IS DISTINCT FROM` becomes `IS`, and
+//! JSON containment becomes `json_each` tests. The other JSONB operators
+//! do not translate, so a query using one gets
+//! [`SqlError::OpNotSupportedInDialect`].
 
 use std::borrow::Cow;
 
 use crate::core::{
     AggregateQuery, BulkInsertQuery, BulkUpdateQuery, ConflictClause, CountQuery, DeleteQuery,
-    FieldType, InsertQuery, ModelSchema, Op, SelectQuery, UpdateQuery,
+    FieldType, InsertQuery, ModelSchema, Op, SelectQuery, SqlValue, UpdateQuery,
 };
 
 use super::dialect::{datetime_bucket_mask, ListBind};
@@ -128,6 +128,75 @@ pub struct Sqlite;
 /// [`crate::sql::Pool::dialect`] hands back for a SQLite pool.
 #[cfg(feature = "sqlite")]
 pub static DIALECT: &Sqlite = &Sqlite;
+
+/// The test that the `(type, value)` row `rq_json_<depth>` contains `v`.
+/// The plain values of one object or array share a bind; each object or
+/// array inside takes a nested `EXISTS`.
+fn write_json_holds(
+    sql: &mut String,
+    depth: usize,
+    v: &serde_json::Value,
+    bind: &mut dyn FnMut(SqlValue) -> String,
+) {
+    use serde_json::Value;
+    let nests = |v: &Value| v.is_object() || v.is_array();
+    let (is, plain, inner): (_, Option<Value>, Vec<(Option<&String>, &Value)>) = match v {
+        Value::Object(map) => {
+            let plain: serde_json::Map<_, _> = map
+                .iter()
+                .filter(|(_, v)| !nests(v))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let inner = map.iter().filter(|(_, v)| nests(v));
+            (
+                "= 'object'",
+                (!plain.is_empty()).then_some(Value::Object(plain)),
+                inner.map(|(k, v)| (Some(k), v)).collect(),
+            )
+        }
+        Value::Array(items) => {
+            let plain: Vec<_> = items.iter().filter(|v| !nests(v)).cloned().collect();
+            let inner = items.iter().filter(|v| nests(v));
+            (
+                "= 'array'",
+                (!plain.is_empty()).then_some(Value::Array(plain)),
+                inner.map(|v| (None, v)).collect(),
+            )
+        }
+        // A lone value is held by an equal one, or by an array it is in.
+        _ => ("<> 'object'", Some(v.clone()), Vec::new()),
+    };
+    let row = format!("rq_json_{depth}");
+    // `json_each` raises on text that is no JSON, so other types give no rows.
+    let rows = format!("json_each(CASE WHEN {row}.type {is} THEN {row}.value END)");
+    sql.push_str(&format!("{row}.type {is}"));
+    if let Some(plain) = plain {
+        let same_key = if plain.is_object() {
+            "t.key = w.key AND "
+        } else {
+            ""
+        };
+        let p = bind(SqlValue::Json(plain));
+        sql.push_str(&format!(
+            " AND NOT EXISTS (SELECT 1 FROM json_each({p}) AS w WHERE NOT EXISTS (\
+             SELECT 1 FROM {rows} AS t WHERE {same_key}t.value IS w.value \
+             AND (t.type = w.type OR (t.type IN ('integer', 'real') \
+             AND w.type IN ('integer', 'real')))))"
+        ));
+    }
+    for (key, v) in inner {
+        let next = depth + 1;
+        sql.push_str(&format!(
+            " AND EXISTS (SELECT 1 FROM {rows} AS rq_json_{next} WHERE "
+        ));
+        if let Some(key) = key {
+            let p = bind(SqlValue::String(key.clone()));
+            sql.push_str(&format!("rq_json_{next}.key = {p} AND "));
+        }
+        write_json_holds(sql, next, v, bind);
+        sql.push(')');
+    }
+}
 
 impl super::dialect::sealed::Sealed for Sqlite {}
 
@@ -411,6 +480,30 @@ impl Dialect for Sqlite {
         true
     }
 
+    /// One test per object or array of `value`, as `@>` on Postgres. The
+    /// column is written once, so its own binds are not repeated; NULL stays
+    /// NULL and invalid JSON contains nothing.
+    fn write_json_contains(
+        &self,
+        sql: &mut String,
+        qualified_col: &str,
+        value: &serde_json::Value,
+        bind: &mut dyn FnMut(SqlValue) -> String,
+    ) {
+        // The test sits in the ON: its binds must come behind the column's.
+        // `json_type` raises on invalid JSON, and CASE is evaluated lazily.
+        sql.push_str(&format!(
+            "(SELECT CASE WHEN rq_json_0.value IS NOT NULL \
+             THEN rq_json_hit.hit IS NOT NULL END \
+             FROM (SELECT rq_json_v AS value, CASE WHEN json_valid(rq_json_v) \
+             THEN json_type(rq_json_v) END AS type \
+             FROM (SELECT {qualified_col} AS rq_json_v)) AS rq_json_0 \
+             LEFT JOIN (SELECT 1 AS hit) AS rq_json_hit ON "
+        ));
+        write_json_holds(sql, 0, value, bind);
+        sql.push(')');
+    }
+
     /// A Decimal binds as text, and text sorts above every number in an
     /// expression with no affinity such as `SUM(x)` or `x * 2`.
     fn write_decimal_param(&self, sql: &mut String, placeholder: &str) {
@@ -483,16 +576,12 @@ impl Dialect for Sqlite {
     }
 
     fn supports_op(&self, op: Op) -> bool {
-        // SQLite handles every operator lowered below. The JSONB
+        // SQLite handles every operator lowered below. These JSONB
         // operators are not translated into json1 function calls, so
         // they report "not supported" instead.
         !matches!(
             op,
-            Op::JsonContains
-                | Op::JsonContainedBy
-                | Op::JsonHasKey
-                | Op::JsonHasAnyKey
-                | Op::JsonHasAllKeys
+            Op::JsonContainedBy | Op::JsonHasKey | Op::JsonHasAnyKey | Op::JsonHasAllKeys
         )
     }
 
@@ -834,8 +923,8 @@ mod tests {
 
     #[test]
     fn supports_op_rejects_postgres_jsonb_operators() {
-        // The Postgres JSONB operators are not translated.
-        assert!(!Sqlite.supports_op(Op::JsonContains));
+        // Of the Postgres JSONB operators only `@>` is translated.
+        assert!(Sqlite.supports_op(Op::JsonContains));
         assert!(!Sqlite.supports_op(Op::JsonContainedBy));
         assert!(!Sqlite.supports_op(Op::JsonHasKey));
         assert!(!Sqlite.supports_op(Op::JsonHasAnyKey));

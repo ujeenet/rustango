@@ -26,7 +26,6 @@ mod query;
 mod queue;
 mod schema;
 pub mod subquery;
-#[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) mod table_policy;
 pub mod text_enum;
 mod validate;

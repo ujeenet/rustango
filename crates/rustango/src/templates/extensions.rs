@@ -55,7 +55,8 @@
 use tera::Tera;
 
 pub use crate::text::tera_adapter::{
-    adapt_filter, adapt_function, Error, Result, TeraFilterFn, TeraFunctionFn,
+    adapt_filter, adapt_filter_safe, adapt_function, adapt_function_safe, Error, Result,
+    TeraFilterFn, TeraFunctionFn,
 };
 
 /// One filter registration. Build it with
@@ -108,8 +109,9 @@ const ESCAPE_EVERY_TEMPLATE: &str = "";
 /// one already in. Use `{{ value | safe }}` for markup you trust.
 ///
 /// Tera checks filter and function names when templates load, so
-/// register anything else (`i18n::tera_tags::register`, an asset
-/// manifest) on this Tera before [`load_glob`].
+/// register anything else, such as an asset manifest, on this Tera before
+/// [`load_glob`]. `translate` is here without a catalog, so it prints its key;
+/// `i18n::tera_tags::register` gives it your [`Translator`](crate::i18n::Translator).
 #[must_use]
 pub fn html_tera() -> Tera {
     let mut tera = base_html_tera();
@@ -137,6 +139,11 @@ fn register_framework(tera: &mut Tera) {
         crate::templates::humanize::register_filters(tera);
         crate::text::dateformat::register_filters(tera);
         crate::i18n::timezone::register_filters(tera);
+        // No catalog: `translate` gives the key back until the app registers its own.
+        crate::i18n::tera_tags::register(
+            tera,
+            std::sync::Arc::new(crate::i18n::Translator::new(crate::i18n::Locale::new("en"))),
+        );
         crate::text::lorem::register_functions(tera);
         crate::forms::csrf::register_csrf_filter(tera);
         crate::http::urls::register_url_tag(tera);

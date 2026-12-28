@@ -10,8 +10,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::auth::signed_cookie::PasswordFingerprint;
 pub use crate::auth::signed_cookie::SessionSecret as AdminSessionSecret;
+use crate::auth::signed_cookie::{IdleLimit, PasswordFingerprint};
 
 tokio::task_local! {
     /// Per-request session, set by the `require_session` middleware, so
@@ -187,6 +187,10 @@ struct CookiePayload {
     /// `0` for older cookies.
     #[serde(default)]
     iat: i64,
+    /// Last activity, Unix seconds, under [`Builder::idle_timeout`](super::Builder::idle_timeout).
+    /// Absent without one and in older cookies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seen: Option<i64>,
 }
 
 /// The user a fresh admin cookie signs in: a real row, never an impersonation.
@@ -217,6 +221,8 @@ pub(crate) struct CookieAuth {
     pub(crate) iat: i64,
     /// Expiry, Unix seconds: a re-minted cookie keeps it.
     pub(crate) exp: i64,
+    /// Last activity, Unix seconds, when the cookie says.
+    pub(crate) seen: Option<i64>,
 }
 
 impl crate::auth::signed_cookie::Expiring for CookiePayload {
@@ -237,6 +243,7 @@ pub(crate) fn encode(
     session: CookieUser,
     auth_hash: &PasswordFingerprint,
     sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    idle: Option<IdleLimit>,
 ) -> String {
     encode_for(
         secret,
@@ -244,6 +251,7 @@ pub(crate) fn encode(
         auth_hash,
         sessions_revoked_at,
         DEFAULT_TTL_SECS,
+        idle,
     )
 }
 
@@ -254,9 +262,10 @@ pub(crate) fn encode_until(
     auth_hash: &PasswordFingerprint,
     sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
     exp: i64,
+    idle: Option<IdleLimit>,
 ) -> String {
     let left = (exp - chrono::Utc::now().timestamp()).clamp(1, DEFAULT_TTL_SECS);
-    encode_for(secret, session, auth_hash, sessions_revoked_at, left)
+    encode_for(secret, session, auth_hash, sessions_revoked_at, left, idle)
 }
 
 /// [`encode`] with a lifetime of `ttl_secs`.
@@ -266,6 +275,7 @@ pub(crate) fn encode_for(
     auth_hash: &PasswordFingerprint,
     sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
     ttl_secs: i64,
+    idle: Option<IdleLimit>,
 ) -> String {
     let payload = CookiePayload {
         user_id: session.id,
@@ -274,8 +284,35 @@ pub(crate) fn encode_for(
         exp: chrono::Utc::now().timestamp() + ttl_secs,
         auth_hash: auth_hash.clone(),
         iat: crate::auth::signed_cookie::issued_at(sessions_revoked_at),
+        seen: IdleLimit::stamp(idle),
     };
-    crate::auth::signed_cookie::SealedToken::seal(secret.key(), ADMIN_SESSION_TAG, &payload)
+    seal(secret, &payload)
+}
+
+fn seal(secret: &AdminSessionSecret, payload: &CookiePayload) -> String {
+    crate::auth::signed_cookie::SealedToken::seal(secret.key(), ADMIN_SESSION_TAG, payload)
+}
+
+fn open(secret: &AdminSessionSecret, value: &str) -> Option<CookiePayload> {
+    crate::auth::signed_cookie::SealedToken::open(secret.key(), ADMIN_SESSION_TAG, value).ok()
+}
+
+/// The cookie `value` with activity now. Its sign-in time, expiry and
+/// password binding stay, so it lives no longer and a logout still ends it.
+pub(crate) fn touched(secret: &AdminSessionSecret, value: &str, idle: IdleLimit) -> Option<String> {
+    let mut payload = open(secret, value)?;
+    payload.seen = IdleLimit::stamp(Some(idle));
+    Some(seal(secret, &payload))
+}
+
+/// The `Set-Cookie` of the session cookie `value`; an empty one deletes it.
+pub(crate) fn set_cookie(value: &str, secure: bool) -> Option<axum::http::HeaderValue> {
+    let gone = if value.is_empty() { "; Max-Age=0" } else { "" };
+    let secure = if secure { "; Secure" } else { "" };
+    axum::http::HeaderValue::from_str(&format!(
+        "{SESSION_COOKIE}={value}; Path=/; HttpOnly; SameSite=Lax{gone}{secure}"
+    ))
+    .ok()
 }
 
 /// Verify and decode a cookie value. Returns `Some` only when the
@@ -288,9 +325,7 @@ pub(crate) fn decode_full(
     secret: &AdminSessionSecret,
     value: &str,
 ) -> Option<(AdminSession, CookieAuth)> {
-    let payload: CookiePayload =
-        crate::auth::signed_cookie::SealedToken::open(secret.key(), ADMIN_SESSION_TAG, value)
-            .ok()?;
+    let payload = open(secret, value)?;
     Some((
         AdminSession::new(payload.user_id, payload.username, payload.is_superuser),
         CookieAuth {
@@ -298,6 +333,7 @@ pub(crate) fn decode_full(
             auth_hash: payload.auth_hash,
             iat: payload.iat,
             exp: payload.exp,
+            seen: payload.seen,
         },
     ))
 }
@@ -341,7 +377,7 @@ mod tests {
     fn round_trip_recovers_session_fields_and_auth_hash() {
         let secret = AdminSessionSecret::from_bytes(vec![42u8; 32]);
         let fp = PasswordFingerprint::of(&secret, "$argon2id$fake-hash");
-        let cookie = encode(&secret, user(7, "alice", true), &fp, None);
+        let cookie = encode(&secret, user(7, "alice", true), &fp, None, None);
         let (s, auth) = decode_full(&secret, &cookie).expect("valid cookie verifies");
         assert_eq!(s.user_id, Some(7));
         assert_eq!(auth.user_id, 7);
@@ -355,12 +391,12 @@ mod tests {
     fn a_reminted_cookie_keeps_its_expiry() {
         let secret = AdminSessionSecret::from_bytes(vec![42u8; 32]);
         let fp = PasswordFingerprint::of(&secret, "$argon2id$fake-hash");
-        let short = encode_for(&secret, user(7, "alice", true), &fp, None, 600);
+        let short = encode_for(&secret, user(7, "alice", true), &fp, None, 600, None);
         let exp = decode_full(&secret, &short).unwrap().1.exp;
-        let again = encode_until(&secret, user(7, "alice", true), &fp, None, exp);
+        let again = encode_until(&secret, user(7, "alice", true), &fp, None, exp, None);
         assert!((decode_full(&secret, &again).unwrap().1.exp - exp).abs() <= 1);
         let far = chrono::Utc::now().timestamp() + 10 * DEFAULT_TTL_SECS;
-        let capped = encode_until(&secret, user(7, "alice", true), &fp, None, far);
+        let capped = encode_until(&secret, user(7, "alice", true), &fp, None, far, None);
         let left = decode_full(&secret, &capped).unwrap().1.exp - chrono::Utc::now().timestamp();
         assert!(left <= DEFAULT_TTL_SECS);
     }
@@ -403,6 +439,7 @@ mod tests {
             user(1, "bob", false),
             &PasswordFingerprint::default(),
             None,
+            None,
         );
         let (body, _sig) = cookie.split_once('.').unwrap();
         let bad = format!("{body}.AAAA");
@@ -418,7 +455,49 @@ mod tests {
             user(1, "bob", false),
             &PasswordFingerprint::default(),
             None,
+            None,
         );
         assert!(decode_full(&secret_b, &cookie).is_none());
+    }
+
+    /// A renewal moves only the last activity; a cookie from before the
+    /// limit reads as before.
+    #[test]
+    fn a_renewed_cookie_differs_only_in_its_last_activity() {
+        let secret = AdminSessionSecret::from_bytes(vec![7u8; 32]);
+        let fp = PasswordFingerprint::of(&secret, "hash");
+        let limit = IdleLimit::new(Some(std::time::Duration::from_secs(60))).unwrap();
+        let old = encode_for(&secret, user(7, "alice", true), &fp, None, 600, None);
+        let (_, before) = decode_full(&secret, &old).expect("decodes");
+        assert_eq!(before.seen, None);
+        let renewed = touched(&secret, &old, limit).expect("renewed");
+        let (session, after) = decode_full(&secret, &renewed).expect("decodes");
+        assert_eq!(
+            (session.username.as_str(), session.is_superuser),
+            ("alice", true)
+        );
+        assert!(after.seen.is_some());
+        assert_eq!(
+            CookieAuth {
+                seen: None,
+                ..after
+            },
+            before
+        );
+        assert_eq!(touched(&secret, "junk", limit), None);
+    }
+
+    #[test]
+    fn the_session_cookie_header_sets_and_deletes() {
+        let text = |v: &str, s| set_cookie(v, s).unwrap().to_str().unwrap().to_owned();
+        assert_eq!(
+            text("v", true),
+            "rustango_admin_session=v; Path=/; HttpOnly; SameSite=Lax; Secure"
+        );
+        assert_eq!(
+            text("", false),
+            "rustango_admin_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+        );
+        assert!(set_cookie("a\nb", false).is_none());
     }
 }
