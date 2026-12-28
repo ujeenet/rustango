@@ -44,9 +44,17 @@ pub(crate) fn join(core: Core) {
     CORE.set(Some(core));
 }
 
-/// The core of the running thread; `None` outside the per-core mode.
+/// The core of the running thread; `None` outside the per-core mode, and in
+/// a drop that runs while the thread ends.
 pub(crate) fn current() -> Option<Core> {
-    CORE.with_borrow(Clone::clone)
+    CORE.try_with(|core| core.borrow().clone()).ok().flatten()
+}
+
+/// `index` and `count` of [`current`], without the cost of cloning a handle.
+pub(crate) fn place() -> Option<(usize, usize)> {
+    CORE.try_with(|core| core.borrow().as_ref().map(|c| (c.index, c.count)))
+        .ok()
+        .flatten()
 }
 
 /// The main runtime on a core thread, else the current one; `None` outside
@@ -95,6 +103,58 @@ impl<F: Future> Future for OnMain<F> {
         let main = self.main.clone();
         let _entered = main.as_ref().map(Handle::enter);
         self.work.as_mut().poll(cx)
+    }
+}
+
+/// A serve core for tests: a thread with its own runtime.
+#[cfg(test)]
+pub(crate) struct TestCore {
+    jobs: Option<tokio::sync::mpsc::UnboundedSender<Pin<Box<dyn Future<Output = ()> + Send>>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(test)]
+impl TestCore {
+    /// Core `index` of `count`; the running runtime is the main one.
+    pub(crate) fn start(index: usize, count: usize) -> Self {
+        let main = Handle::current();
+        let (jobs, mut queue) = tokio::sync::mpsc::unbounded_channel();
+        let thread = std::thread::spawn(move || {
+            join(Core { index, count, main });
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    while let Some(job) = queue.recv().await {
+                        tokio::spawn(job);
+                    }
+                });
+        });
+        Self {
+            jobs: Some(jobs),
+            thread: Some(thread),
+        }
+    }
+
+    /// Run `work` on this core from now on; the result is its answer.
+    pub(crate) fn run<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> impl Future<Output = T> {
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let job = async move { drop(answer.send(work.await)) };
+        self.jobs.as_ref().unwrap().send(Box::pin(job)).unwrap();
+        async { answered.await.expect("the work ran to its end") }
+    }
+
+    /// End the core's runtime and thread, cutting off what still runs there.
+    pub(crate) async fn end(mut self) {
+        drop(self.jobs.take());
+        let thread = self.thread.take().unwrap();
+        tokio::task::spawn_blocking(|| thread.join().unwrap())
+            .await
+            .unwrap();
     }
 }
 

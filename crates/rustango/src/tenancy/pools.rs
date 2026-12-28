@@ -3893,16 +3893,16 @@ mod ensure_sqlite_creates_tests {
 /// be reused.
 #[cfg(feature = "postgres")]
 fn reset_pg_search_path(
-    conn: crate::sql::DbConn<sqlx::Postgres>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-    Box::pin(reset_or_close(conn, "RESET search_path"))
+    conn: &mut crate::sql::DbConn<sqlx::Postgres>,
+) -> futures_util::future::BoxFuture<'_, bool> {
+    Box::pin(run_reset(conn, "RESET search_path"))
 }
 
-/// Run `reset` on a released connection; close it when that fails.
+/// Run `reset` on a released connection; `false` when that fails.
 #[cfg(feature = "postgres")]
-async fn reset_or_close(mut conn: crate::sql::DbConn<sqlx::Postgres>, reset: &'static str) {
-    match sqlx::query(reset).execute(&mut conn).await {
-        Ok(_) => drop(conn),
+async fn run_reset(conn: &mut crate::sql::DbConn<sqlx::Postgres>, reset: &'static str) -> bool {
+    match sqlx::query(reset).execute(conn).await {
+        Ok(_) => true,
         Err(error) => {
             tracing::warn!(
                 target: "rustango::tenancy::pools",
@@ -3911,7 +3911,7 @@ async fn reset_or_close(mut conn: crate::sql::DbConn<sqlx::Postgres>, reset: &'s
                 "could not reset a connection on release; closing it rather than \
                  returning it to its pool",
             );
-            let _ = conn.close().await;
+            false
         }
     }
 }
@@ -3922,15 +3922,15 @@ async fn reset_or_close(mut conn: crate::sql::DbConn<sqlx::Postgres>, reset: &'s
 /// statements in the one round trip `RESET search_path` took.
 #[cfg(feature = "postgres")]
 fn reset_pg_registry_conn(
-    mut conn: crate::sql::DbConn<sqlx::Postgres>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    conn: &mut crate::sql::DbConn<sqlx::Postgres>,
+) -> futures_util::future::BoxFuture<'_, bool> {
     Box::pin(async move {
         // sqlx's own cache must forget the statements `DISCARD ALL` drops.
         match conn
             .tracked(|c| Box::pin(sqlx::Connection::clear_cached_statements(c)))
             .await
         {
-            Ok(()) => reset_or_close(conn, "DISCARD ALL").await,
+            Ok(()) => run_reset(conn, "DISCARD ALL").await,
             Err(error) => {
                 tracing::warn!(
                     target: "rustango::tenancy::pools",
@@ -3938,7 +3938,7 @@ fn reset_pg_registry_conn(
                     "could not drop a tenant's prepared statements on release; closing the \
                      connection rather than returning it to its pool",
                 );
-                let _ = conn.close().await;
+                false
             }
         }
     })

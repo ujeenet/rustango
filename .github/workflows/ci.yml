@@ -1628,6 +1628,7 @@ jobs:
           (binary(=rustango) & test(/^jobs::run_list::tests::/)) |
           (binary(=rustango) & test(/^jobs::tables::tests::/)) |
           (binary(=rustango) & test(/^sql::executor::queue::tests::/)) |
+          (binary(=rustango) & test(/^sql::db_pool::cores_tests::/)) |
           binary(=agent_grants_unique_tri) |
           binary(=mcp_resources_order_tri) |
           binary(=mcp_add_skill_tools_tri) |
