@@ -961,6 +961,8 @@ pub struct TenantPools<DB: TenantDb> {
     maintenance: std::sync::RwLock<std::collections::BTreeMap<String, Parked>>,
     /// Ticks when the maintenance set changes, so tenant workers stop at once.
     maintenance_changed: tokio::sync::watch::Sender<()>,
+    /// The registry cache table was there at the last read of it.
+    maintenance_table_seen: std::sync::atomic::AtomicBool,
     /// The watcher runs; else [`Self::background_pool`] keeps the set fresh.
     watching_maintenance: std::sync::atomic::AtomicBool,
     /// When a background pool last read the set, with no watcher running.
@@ -1105,6 +1107,7 @@ impl<DB: TenantDb> TenantPools<DB> {
             database_name: Arc::default(),
             maintenance: std::sync::RwLock::default(),
             maintenance_changed: tokio::sync::watch::Sender::new(()),
+            maintenance_table_seen: std::sync::atomic::AtomicBool::new(false),
             watching_maintenance: std::sync::atomic::AtomicBool::new(false),
             maintenance_read: std::sync::Mutex::new(None),
             migrated_hooks: super::MigratedHooks::default(),
@@ -1633,7 +1636,11 @@ impl<DB: TenantDb> TenantPools<DB> {
     /// # Errors
     /// Reading the registry cache.
     pub(crate) async fn sync_maintenance(&self) -> Result<(), crate::migrate::MigrateError> {
-        let rows = crate::migrate::v2::ledger::cache_runs(&self.registry_pool()).await?;
+        let rows = crate::migrate::v2::ledger::cache_runs(
+            &self.registry_pool(),
+            &self.maintenance_table_seen,
+        )
+        .await?;
         let mut set = self
             .maintenance
             .write()

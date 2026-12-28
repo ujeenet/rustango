@@ -8,6 +8,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - ViewSet: a `PATCH` with a serializer reads the stored row once, not twice.
 - ViewSet and `ListView`: the last page of a list sends no `COUNT`; its rows already show the total.
+- Tenancy: the 5-second check for failed tenant migrations sends one statement, not two.
 
 ## [0.99.3] — 2026-12-27
 
