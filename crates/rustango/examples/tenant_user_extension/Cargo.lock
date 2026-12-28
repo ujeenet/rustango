@@ -2135,6 +2135,7 @@ checksum = "61e0cadeeb54426080b4c5395d59769ce8293f542cc25511c167c742b2175809"
 dependencies = [
  "globset",
  "indexmap",
+ "itoa",
  "serde",
  "walkdir",
 ]
