@@ -1546,6 +1546,7 @@ impl ::rustango::__rt::core::__PkKey for ArchiveNote {
     .with_audited_create(< ArchiveNote as ::rustango::__rt::core::Model >
     ::__rustango_audited_create).with_audited_update_record(< ArchiveNote as
     ::rustango::__rt::core::Model > ::__rustango_audited_update_record,)
-    .with_audited_cascade(< ArchiveNote as ::rustango::__rt::core::Model >
-    ::__rustango_audited_cascade)
+    .with_audited_row(< ArchiveNote as ::rustango::__rt::core::Model >
+    ::__rustango_audited_row).with_audited_cascade(< ArchiveNote as
+    ::rustango::__rt::core::Model > ::__rustango_audited_cascade)
 }

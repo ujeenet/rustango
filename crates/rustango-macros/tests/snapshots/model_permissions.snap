@@ -1194,6 +1194,7 @@ impl ::rustango::__rt::core::__PkKey for Perm {
     ::rustango::__rt::core::Model > ::__rustango_audited_delete,).with_audited_create(<
     Perm as ::rustango::__rt::core::Model > ::__rustango_audited_create)
     .with_audited_update_record(< Perm as ::rustango::__rt::core::Model >
-    ::__rustango_audited_update_record,).with_audited_cascade(< Perm as
-    ::rustango::__rt::core::Model > ::__rustango_audited_cascade)
+    ::__rustango_audited_update_record,).with_audited_row(< Perm as
+    ::rustango::__rt::core::Model > ::__rustango_audited_row).with_audited_cascade(< Perm
+    as ::rustango::__rt::core::Model > ::__rustango_audited_cascade)
 }
