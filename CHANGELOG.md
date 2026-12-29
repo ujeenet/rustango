@@ -60,7 +60,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Operator console: a purge started there is written to the audit log when it fails too.
 - A tenant's base host can no longer be the apex domain. A tenant that already has it can still be edited.
 - Operator names follow one rule in the console and the CLI: trimmed, not empty, not too long, not taken.
-- `seed-permissions`, `downgrade --all-tenants`, `migrate --fake --all-tenants` and `sso-check` report a tenant row they cannot read and fail. Before, they skipped it.
+- `seed-permissions` and `sso-check` report a tenant row they cannot read and fail. Before, they skipped it.
 - MySQL: a database made by a tenant setup hook gets the same collation as the tenant's own.
 - A tenant whose migration failed is kept offline on every server, also with `boot = "off"`.
 - `RegisteredHostResolver` sees a tenant changed on another server.

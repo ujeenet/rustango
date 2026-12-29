@@ -404,7 +404,7 @@ pub(super) async fn seed_permissions_cmd<W: Write + Send, DB: TenantDb>(
     let (targets, unreadable) = if let Some(s) = slug.as_deref() {
         (vec![named_tenant(&registry, s).await?], 0)
     } else {
-        super::migrations::active_tenants(pools, w).await?
+        active_tenants(pools, w).await?
     };
 
     if targets.is_empty() && unreadable == 0 {
@@ -480,4 +480,18 @@ async fn role_id_by_name(
         .next()
         .ok_or_else(|| TenancyError::Validation(format!("role `{name}` not found")))
         .and_then(|r| r.role_id().map_err(Into::into))
+}
+
+/// The active tenants, and how many rows cannot be read: each is reported to
+/// `w` and counts as a failed tenant, so one never stops the rest.
+async fn active_tenants<W: Write, DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    w: &mut W,
+) -> Result<(Vec<crate::core::tenant::Org>, usize), TenancyError> {
+    let (mut orgs, bad) = crate::tenancy::sweep::active_tenants_reporting(pools).await?;
+    for row in &bad {
+        writeln!(w, "unreadable: {row}")?;
+    }
+    orgs.sort_by(|a, b| a.slug.cmp(&b.slug));
+    Ok((orgs, bad.len()))
 }

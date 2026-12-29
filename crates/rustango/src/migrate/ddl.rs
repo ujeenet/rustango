@@ -229,11 +229,56 @@ pub fn create_constraints_sql_with_dialect(
     if dialect.inline_fks_in_create_table() {
         return Vec::new();
     }
-    let table = dialect.quote_ident(model.table);
-    inline_fk_clauses(dialect, model)
-        .into_iter()
-        .map(|clause| format!("ALTER TABLE {table} ADD {clause}"))
-        .collect()
+    let mut out = Vec::new();
+    for field in model.scalar_fields() {
+        let Some(rel) = field.relation else { continue };
+        let (to, on) = match rel {
+            Relation::Fk { to, on } | Relation::O2O { to, on } => (to, on),
+        };
+        let mut s = String::from("ALTER TABLE ");
+        s.push_str(&dialect.quote_ident(model.table));
+        s.push_str(" ADD CONSTRAINT ");
+        s.push_str(&dialect.quote_ident(&fk_constraint_name(model.table, field.column)));
+        s.push_str(" FOREIGN KEY (");
+        s.push_str(&dialect.quote_ident(field.column));
+        s.push_str(") REFERENCES ");
+        s.push_str(&dialect.quote_ident(to));
+        s.push_str(" (");
+        s.push_str(&dialect.quote_ident(on));
+        s.push(')');
+        if let Some(action) = field.fk_on_delete {
+            s.push_str(" ON DELETE ");
+            s.push_str(action.as_sql());
+        }
+        out.push(s);
+    }
+    // Composite FKs. The derive macro already checks that `from` and
+    // `on` have the same length.
+    for rel in model.composite_relations {
+        let mut s = String::from("ALTER TABLE ");
+        s.push_str(&dialect.quote_ident(model.table));
+        s.push_str(" ADD CONSTRAINT ");
+        s.push_str(&dialect.quote_ident(&fk_constraint_name(model.table, rel.name)));
+        s.push_str(" FOREIGN KEY (");
+        for (i, col) in rel.from.iter().enumerate() {
+            if i > 0 {
+                s.push_str(", ");
+            }
+            s.push_str(&dialect.quote_ident(col));
+        }
+        s.push_str(") REFERENCES ");
+        s.push_str(&dialect.quote_ident(rel.to));
+        s.push_str(" (");
+        for (i, col) in rel.on.iter().enumerate() {
+            if i > 0 {
+                s.push_str(", ");
+            }
+            s.push_str(&dialect.quote_ident(col));
+        }
+        s.push(')');
+        out.push(s);
+    }
+    out
 }
 
 /// The name of the UNIQUE constraint on `table.column`, at most 63 bytes.
@@ -306,9 +351,8 @@ pub(crate) fn check_on_delete(dialect: &dyn Dialect, model: &ModelSchema) -> Res
 
 // ============================================================ internals
 
-/// `CONSTRAINT … FOREIGN KEY …` clauses: joined with `, ` into a `CREATE
-/// TABLE (...)` body where `inline_fks_in_create_table()` is true (SQLite),
-/// after `ALTER TABLE … ADD` elsewhere.
+/// FK clauses to join with `, ` into a `CREATE TABLE (...)` body, for
+/// dialects where `inline_fks_in_create_table()` is true (SQLite).
 ///
 /// One clause per single-column FK or O2O field, and one per
 /// `composite_relations` entry.
@@ -319,55 +363,44 @@ fn inline_fk_clauses(dialect: &dyn Dialect, model: &ModelSchema) -> Vec<String> 
         let (to, on) = match rel {
             Relation::Fk { to, on } | Relation::O2O { to, on } => (to, on),
         };
-        let mut s = fk_clause(
-            dialect,
-            model.table,
-            field.column,
-            &[field.column],
-            to,
-            &[on],
-        );
+        let mut s = String::from("CONSTRAINT ");
+        s.push_str(&dialect.quote_ident(&fk_constraint_name(model.table, field.column)));
+        s.push_str(" FOREIGN KEY (");
+        s.push_str(&dialect.quote_ident(field.column));
+        s.push_str(") REFERENCES ");
+        s.push_str(&dialect.quote_ident(to));
+        s.push_str(" (");
+        s.push_str(&dialect.quote_ident(on));
+        s.push(')');
         if let Some(action) = field.fk_on_delete {
             s.push_str(" ON DELETE ");
             s.push_str(action.as_sql());
         }
         out.push(s);
     }
-    // The derive macro already checks that `from` and `on` have the same length.
     for rel in model.composite_relations {
-        out.push(fk_clause(
-            dialect,
-            model.table,
-            rel.name,
-            rel.from,
-            rel.to,
-            rel.on,
-        ));
+        let mut s = String::from("CONSTRAINT ");
+        s.push_str(&dialect.quote_ident(&fk_constraint_name(model.table, rel.name)));
+        s.push_str(" FOREIGN KEY (");
+        for (i, col) in rel.from.iter().enumerate() {
+            if i > 0 {
+                s.push_str(", ");
+            }
+            s.push_str(&dialect.quote_ident(col));
+        }
+        s.push_str(") REFERENCES ");
+        s.push_str(&dialect.quote_ident(rel.to));
+        s.push_str(" (");
+        for (i, col) in rel.on.iter().enumerate() {
+            if i > 0 {
+                s.push_str(", ");
+            }
+            s.push_str(&dialect.quote_ident(col));
+        }
+        s.push(')');
+        out.push(s);
     }
     out
-}
-
-/// One FK clause without its `ON DELETE`; `name` is the part of the
-/// constraint name after the table.
-fn fk_clause(
-    dialect: &dyn Dialect,
-    table: &str,
-    name: &str,
-    from: &[&str],
-    to: &str,
-    on: &[&str],
-) -> String {
-    let columns = |cols: &[&str]| {
-        let quoted: Vec<String> = cols.iter().map(|c| dialect.quote_ident(c)).collect();
-        quoted.join(", ")
-    };
-    format!(
-        "CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({})",
-        dialect.quote_ident(&fk_constraint_name(table, name)),
-        columns(from),
-        dialect.quote_ident(to),
-        columns(on),
-    )
 }
 
 fn write_column_def(s: &mut String, dialect: &dyn Dialect, field: &FieldSchema) {

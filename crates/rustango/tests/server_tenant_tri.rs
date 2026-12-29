@@ -1393,9 +1393,13 @@ async fn operations_wait_for_each_other_and_the_record_goes_last(pool: &Pool) {
         .await
         .expect("a setup run");
     let err = env.purge(&a).await.expect_err("a purge during a setup");
-    assert!(err.to_string().contains("a setup"), "{err}");
-    assert!(env.org(&a).await.unwrap().active);
     let id = setup.id.get().copied().unwrap();
+    assert!(
+        err.to_string()
+            .contains(&format!("setup or storage move (run {id}) is running")),
+        "{err}"
+    );
+    assert!(env.org(&a).await.unwrap().active);
     store::finish_run_text(&env.registry, id, RunState::Succeeded, None)
         .await
         .unwrap();
