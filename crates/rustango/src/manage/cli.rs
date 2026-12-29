@@ -2850,6 +2850,13 @@ impl Cli {
                     .into(),
             );
         }
+        #[cfg(all(feature = "config", not(feature = "compression")))]
+        if (self.settings_for_layers.as_ref()).is_some_and(|s| s.server.compression_level.is_some())
+        {
+            return Err(
+                "`[server] compression_level` needs rustango's `compression` feature".into(),
+            );
+        }
         // A typo must not migrate first. The workers' probes need no choice.
         let options = match role {
             Role::Server => self.serve_options()?,
@@ -3492,6 +3499,9 @@ fn inert_layer_settings(s: &crate::config::Settings) -> Vec<&'static str> {
     if s.server.max_body_bytes.is_some() {
         inert.push("server.max_body_bytes");
     }
+    if s.server.compression_level.is_some() {
+        inert.push("server.compression_level");
+    }
     if !s.server.routes.is_empty() {
         inert.push("server.routes");
     }
@@ -3581,11 +3591,17 @@ where
     use crate::middleware::cors::{AnswerCors, CorsLayer};
     use crate::middleware::request_timeout::{BoundLayer, RequestTimeoutLayer};
 
+    #[cfg(feature = "compression")]
+    let compress = crate::middleware::compression::CompressionLayer::from_settings(&s.server)
+        .map(|l| crate::middleware::compression::Compressor::of(&l));
+    #[cfg(not(feature = "compression"))]
+    let compress = None::<Identity>;
     // Outermost first. The timeout is next to the handler, so a wedged one
     // holds no other layer's state. The access log is not here:
     // `Cli::mount_observability` mounts it with or without settings.
     let stack = tower::ServiceBuilder::new()
         .option_layer(CorsLayer::from_settings(&s.security).map(AnswerCors::from))
+        .option_layer(compress)
         .option_layer(BodyLimitLayer::from_settings(&s.server).map(GateLayer::new))
         .option_layer(RequestTimeoutLayer::from_settings(&s.server).map(BoundLayer::from))
         .layer(inner);
@@ -7360,6 +7376,40 @@ mod error_format_tests {
         let mut cli = cli.api(routes());
         cli.settings_for_layers = Some(settings(format));
         cli.assemble_app(pool).expect("app")
+    }
+
+    /// `[server] compression_level` compresses the app's routes; unset does not.
+    #[cfg(feature = "compression")]
+    #[tokio::test]
+    async fn the_compression_level_setting_compresses_answers() {
+        let sizes =
+            futures_util::future::join_all([None, Some(1), Some(9)].map(|level| async move {
+                let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+                let long = (0..300)
+                    .map(|n| {
+                        format!(
+                            "{{\"id\":{n},\"name\":\"item {}\",\"active\":true}},",
+                            n * n
+                        )
+                    })
+                    .collect::<String>();
+                let mut cli = Cli::new()
+                    .api(Router::new().route("/long", axum::routing::get(|| async { long })));
+                let mut s = crate::config::Settings::default();
+                s.server.compression_level = level;
+                cli.settings_for_layers = Some(s);
+                let app = cli.assemble_app(pool).unwrap();
+                let req = axum::http::Request::get("/long").header("accept-encoding", "gzip");
+                let res = send(&app, req, Body::empty()).await;
+                let gzip = res.headers().contains_key("content-encoding");
+                assert_eq!(gzip, level.is_some());
+                let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+                    .await
+                    .unwrap();
+                body.len()
+            }))
+            .await;
+        assert!(sizes[0] > sizes[1] && sizes[1] > sizes[2], "{sizes:?}");
     }
 
     async fn send(app: &Router, req: axum::http::request::Builder, body: Body) -> Response {

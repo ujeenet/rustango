@@ -389,8 +389,19 @@ benchmark is like taking the brakes off a car to make it lighter.
 Compression works like packing a suitcase. Pack fast, and it is bigger. Fold
 everything neatly, and it is smaller, but it takes time.
 
-The **level** says how neatly, from 0 (no packing) to 9. The default is 4. Set it
-where you add the layer:
+The **level** says how neatly, from 1 to 9. Turn compression on for your own
+routes in the settings. It needs the `compression` feature:
+
+```toml
+[server]
+compression_level = 4
+```
+
+Without this key, nothing is compressed. The admin pages are not compressed
+either way.
+
+Or add the layer in code, for the whole router or a part of it. Its default level
+is 4:
 
 ```rust
 use rustango::middleware::compression::{CompressionLayer, CompressionRouterExt};

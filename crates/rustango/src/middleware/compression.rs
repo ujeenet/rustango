@@ -108,6 +108,13 @@ impl CompressionLayer {
         Self::default()
     }
 
+    /// `[server] compression_level`, or `None` when it is not set.
+    #[cfg(feature = "config")]
+    #[must_use]
+    pub fn from_settings(s: &crate::config::ServerSettings) -> Option<Self> {
+        s.compression_level.map(|n| Self::new().level(n))
+    }
+
     #[must_use]
     pub fn min_size_bytes(mut self, n: usize) -> Self {
         self.min_size_bytes = n;
@@ -141,14 +148,14 @@ pub trait CompressionRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> CompressionRouterExt for Router<S> {
     fn compression(self, layer: CompressionLayer) -> Self {
-        self.layer(Settings::of(&layer))
+        self.layer(Compressor::of(&layer))
     }
 }
 
 /// [`CompressionLayer`] as a plain copy: axum clones a layer's service per
 /// request, and a shared counter there slows every core.
 #[derive(Clone, Copy)]
-struct Settings {
+pub(crate) struct Compressor {
     min_size_bytes: usize,
     max_body_bytes: usize,
     level: u32,
@@ -156,8 +163,8 @@ struct Settings {
     encodings: [Option<Encoding>; 2],
 }
 
-impl Settings {
-    fn of(layer: &CompressionLayer) -> Self {
+impl Compressor {
+    pub(crate) fn of(layer: &CompressionLayer) -> Self {
         let first = layer.encodings.first().copied();
         let second = layer.encodings.iter().copied().find(|e| Some(*e) != first);
         Self {
@@ -189,7 +196,7 @@ impl Settings {
     }
 }
 
-impl<S> tower::Layer<S> for Settings {
+impl<S> tower::Layer<S> for Compressor {
     type Service = CompressService<S>;
     fn layer(&self, inner: S) -> Self::Service {
         CompressService {
@@ -200,9 +207,9 @@ impl<S> tower::Layer<S> for Settings {
 }
 
 #[derive(Clone)]
-struct CompressService<S> {
+pub(crate) struct CompressService<S> {
     inner: S,
-    settings: Settings,
+    settings: Compressor,
 }
 
 impl<S> tower::Service<Request<Body>> for CompressService<S>
@@ -234,8 +241,8 @@ where
 pin_project_lite::pin_project! {
     /// Boxes only a response it compresses.
     #[project = CompressProj]
-    enum CompressFuture<F> {
-        Handler { #[pin] fut: F, encoding: Option<Encoding>, settings: Settings },
+    pub(crate) enum CompressFuture<F> {
+        Handler { #[pin] fut: F, encoding: Option<Encoding>, settings: Compressor },
         Packing { work: Pin<Box<dyn Future<Output = Response<Body>> + Send>> },
     }
 }
@@ -269,8 +276,8 @@ where
     }
 }
 
-/// Compress a response that [`Settings::wants`] accepted.
-async fn pack(cfg: Settings, encoding: Encoding, response: Response<Body>) -> Response<Body> {
+/// Compress a response that [`Compressor::wants`] accepted.
+async fn pack(cfg: Compressor, encoding: Encoding, response: Response<Body>) -> Response<Body> {
     let (mut parts, body) = response.into_parts();
     let bytes = match collect_capped(body, cfg.max_body_bytes).await {
         Ok(Ok(b)) => b,

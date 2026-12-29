@@ -841,6 +841,10 @@ pub struct ServerSettings {
     /// body-limit layer: axum's 2 MiB default still caps typed extractors,
     /// but a handler streaming the raw `Body` reads it uncapped.
     pub max_body_bytes: Option<u64>,
+    /// Compress the answers of the app's own routes, from 1 (fastest) to 9
+    /// (smallest). `None` compresses nothing. Needs the `compression` feature.
+    #[serde(deserialize_with = "compression_level")]
+    pub compression_level: Option<u32>,
     /// Seconds open connections get to finish after SIGTERM before they
     /// are closed. `None` means 20. Keep it under the orchestrator's
     /// grace period (30 s on Kubernetes).
@@ -873,6 +877,15 @@ pub struct ServerSettings {
     /// Per-route body caps and timeouts, keyed by the route pattern as
     /// registered, e.g. `[server.routes."/api/uploads"]`.
     pub routes: std::collections::BTreeMap<String, RouteLimits>,
+}
+
+fn compression_level<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    match Option::deserialize(d)? {
+        Some(n) if !(1..=9).contains(&n) => Err(serde::de::Error::custom(
+            "must be 1 to 9; leave it out for no compression",
+        )),
+        level => Ok(level),
+    }
 }
 
 /// One `[server.routes."<pattern>"]` entry. Each value replaces the

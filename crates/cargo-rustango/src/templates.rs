@@ -1386,6 +1386,7 @@ pub fn config_default_toml(name: &str, backend: Backend) -> String {
 # bind                     = "127.0.0.1:8080"
 # request_timeout_secs     = 30
 # max_body_bytes           = 2097152   # 2 MiB
+# compression_level        = 4         # 1 = fast, 9 = small; unset = off; needs the `compression` feature
 # shutdown_timeout_secs    = 20        # drain after SIGTERM
 # runtime                  = "shared"  # or "per-core"; first read "Switch and switch back" in the speed tuning guide
 # max_connections          = 10000     # open at once; the next client waits

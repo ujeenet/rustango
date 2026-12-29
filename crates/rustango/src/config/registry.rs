@@ -194,6 +194,7 @@ pub(crate) const KEYS: &[Key] = &[
     },
     key("server.request_timeout_secs", F),
     key("server.max_body_bytes", F),
+    key("server.compression_level", F),
     key("server.shutdown_timeout_secs", F),
     key("server.migrate_on_boot", F),
     key("server.migrate_lock_timeout_secs", F),

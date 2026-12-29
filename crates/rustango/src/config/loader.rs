@@ -793,6 +793,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A level gzip does not have stops the boot and names the key.
+    #[test]
+    fn compression_level_is_1_to_9() {
+        let root = fresh_root("compression_level");
+        let load = |n: i64| {
+            let toml = format!("[server]\ncompression_level = {n}\n");
+            write(&root, "default.toml", &toml);
+            load_with_root(&root, "missing-env")
+        };
+        assert_eq!(load(9).unwrap().server.compression_level, Some(9));
+        for bad in [0, 10, -1] {
+            let text = load(bad).unwrap_err().to_string();
+            assert!(text.contains("server.compression_level"), "{text}");
+        }
+    }
+
     /// A typo in the serve loop's keys, or a 0, stops the boot and names the key.
     #[test]
     fn serve_loop_keys_refuse_nonsense() {
