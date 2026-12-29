@@ -68,6 +68,10 @@ impl Dialect for Postgres {
         DialectKind::Postgres
     }
 
+    fn quote_literal(&self, text: &str) -> String {
+        escape_string_literal(text)
+    }
+
     // Postgres uses ANSI-style double-quoted identifiers — same as the
     // trait default, no override needed for `quote_ident`.
 

@@ -653,13 +653,7 @@ fn try_merge_into_urls(path: &Path, router: &str) -> Result<EntryEditOutcome, Mi
 }
 
 fn validate_app_name(name: &str) -> Result<(), MigrateError> {
-    let bytes = name.as_bytes();
-    let valid = !bytes.is_empty()
-        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || *b == b'_');
-    if !valid || name == "_" {
+    if !crate::core::is_plain_identifier(name) || name == "_" {
         return Err(MigrateError::Validation(format!(
             "app name `{name}` is not a valid Rust identifier: it \
              must match [A-Za-z_][A-Za-z0-9_]*"

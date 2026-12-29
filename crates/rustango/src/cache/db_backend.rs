@@ -310,7 +310,7 @@ impl DatabaseCache {
     #[doc(hidden)]
     #[must_use]
     pub fn expires_index(&self) -> String {
-        const MAX_IDENT: usize = 63;
+        use crate::core::MAX_IDENT;
         // An index lives in its table's schema: name it from the bare table.
         let table = crate::sql::split_qualified(&self.table).1;
         let plain = format!("{table}_expires_idx");

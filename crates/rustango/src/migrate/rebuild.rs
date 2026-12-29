@@ -155,16 +155,15 @@ impl TableRebuild {
                 .any(|f| f.auto && f.primary_key && super::snapshot::is_integer_ty(&f.ty));
         if autoincrement {
             // Keep the high-water mark, or ids of deleted rows come back.
-            let lit = |s: &str| format!("'{}'", s.replace('\'', "''"));
             out.push(format!(
                 "DELETE FROM sqlite_sequence WHERE name = {}",
-                lit(new)
+                dialect.quote_literal(new)
             ));
             out.push(format!(
                 "INSERT INTO sqlite_sequence (name, seq) \
                  SELECT {}, seq FROM sqlite_sequence WHERE name = {}",
-                lit(new),
-                lit(old)
+                dialect.quote_literal(new),
+                dialect.quote_literal(old)
             ));
         }
         out.push(format!("DROP TABLE {}", dialect.quote_ident(old)));

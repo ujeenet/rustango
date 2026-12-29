@@ -58,19 +58,19 @@ pub(crate) fn write(d: &dyn Dialect, value: &SqlValue) -> Result<String, &'stati
         SqlValue::String(s) if kind == DialectKind::Mysql && s.contains('\\') => {
             return Err("text with a backslash cannot be written on this server")
         }
-        SqlValue::String(s) => quoted(d, s),
+        SqlValue::String(s) => d.quote_literal(s),
         SqlValue::DateTime(t) => match kind {
-            DialectKind::Mysql => quoted(d, &t.format("%F %T%.6f").to_string()),
+            DialectKind::Mysql => d.quote_literal(&t.format("%F %T%.6f").to_string()),
             _ => cast(
-                quoted(d, &super::sqlite::encode_datetime(*t)),
+                d.quote_literal(&super::sqlite::encode_datetime(*t)),
                 "timestamptz",
             ),
         },
-        SqlValue::Date(v) => cast(quoted(d, &v.format("%F").to_string()), "date"),
-        SqlValue::Time(v) => cast(quoted(d, &v.format("%T%.f").to_string()), "time"),
+        SqlValue::Date(v) => cast(d.quote_literal(&v.format("%F").to_string()), "date"),
+        SqlValue::Time(v) => cast(d.quote_literal(&v.format("%T%.f").to_string()), "time"),
         // SQLite keeps a UUID as its 16 bytes.
         SqlValue::Uuid(u) if kind == DialectKind::Sqlite => format!("X'{}'", u.simple()),
-        SqlValue::Uuid(u) => cast(quoted(d, &u.hyphenated().to_string()), "uuid"),
+        SqlValue::Uuid(u) => cast(d.quote_literal(&u.hyphenated().to_string()), "uuid"),
         _ => return Err("a value of this type cannot be written"),
     })
 }
@@ -84,16 +84,8 @@ pub(crate) fn shown(d: &dyn Dialect, value: &SqlValue) -> String {
             let items: Vec<String> = items.iter().map(|v| shown(d, v)).collect();
             format!("ARRAY[{}]", items.join(", "))
         }
-        _ => write(d, value).unwrap_or_else(|_| quoted(d, &value.to_display_string())),
+        _ => write(d, value).unwrap_or_else(|_| d.quote_literal(&value.to_display_string())),
     }
-}
-
-/// `E'…'` on PostgreSQL once a `\` is present, whatever the server's settings.
-fn quoted(d: &dyn Dialect, text: &str) -> String {
-    if d.kind() == DialectKind::Postgres {
-        return super::postgres::escape_string_literal(text);
-    }
-    d.quote_literal(text)
 }
 
 #[cfg(test)]

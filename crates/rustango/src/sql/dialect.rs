@@ -272,7 +272,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     }
 
     /// Quote text as an inline string literal, for the few spots
-    /// that take no bind. The default doubles `'`; MySQL also escapes `\`.
+    /// that take no bind. The default doubles `'`; MySQL and Postgres also escape `\`.
     fn quote_literal(&self, text: &str) -> String {
         format!("'{}'", text.replace('\'', "''"))
     }

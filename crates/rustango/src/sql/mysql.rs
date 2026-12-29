@@ -1823,7 +1823,8 @@ mod tests {
     #[test]
     fn quote_literal_escapes_backslash_and_quote() {
         assert_eq!(MySql.quote_literal(r"a\'b"), r"'a\\''b'");
-        assert_eq!(crate::sql::Postgres.quote_literal(r"a\'b"), r"'a\''b'");
+        assert_eq!(crate::sql::Postgres.quote_literal(r"a\'b"), r"E'a\\''b'");
+        assert_eq!(crate::sql::Postgres.quote_literal("a'b"), "'a''b'");
     }
 
     #[test]

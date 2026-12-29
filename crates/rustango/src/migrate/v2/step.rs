@@ -465,8 +465,8 @@ impl<'t> StepCtx<'t> {
         for (t, c) in std::mem::take(&mut self.resets) {
             let sql = format!(
                 "SELECT setval(pg_get_serial_sequence({}, {}), COALESCE((SELECT MAX({}) FROM {}), 0) + 1, false)",
-                quote_lit(&d.quote_ident(&t)),
-                quote_lit(c),
+                d.quote_literal(&d.quote_ident(&t)),
+                d.quote_literal(c),
                 d.quote_ident(c),
                 d.quote_ident(&t),
             );
@@ -474,10 +474,6 @@ impl<'t> StepCtx<'t> {
         }
         Ok(())
     }
-}
-
-fn quote_lit(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
 }
 
 /// A deadlock, serialization failure or lock timeout: the unit is retried.
