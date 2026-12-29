@@ -1246,6 +1246,7 @@ mod tests {
         copies: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         waits: bool,
         asked: bool,
+        ready: bool,
     }
 
     impl Clone for Probe {
@@ -1256,6 +1257,7 @@ mod tests {
                 copies: self.copies.clone(),
                 waits: self.waits,
                 asked: false,
+                ready: false,
             }
         }
     }
@@ -1273,11 +1275,12 @@ mod tests {
                 cx.waker().wake_by_ref();
                 return std::task::Poll::Pending;
             }
+            self.ready = true;
             std::task::Poll::Ready(Ok(()))
         }
 
         fn call(&mut self, _: axum::http::Request<axum::body::Body>) -> Self::Future {
-            assert!(!self.waits || self.asked, "called before it was ready");
+            assert!(self.ready, "called before it was ready");
             std::future::ready(Ok(axum::response::Response::new("ok".into())))
         }
     }
@@ -1291,6 +1294,7 @@ mod tests {
             copies: copies.clone(),
             waits: false,
             asked: false,
+            ready: false,
         };
         let (addr, _stop) = serve_any(runtime, app, 10_000).await;
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -1313,6 +1317,7 @@ mod tests {
             copies: std::sync::Arc::default(),
             waits: true,
             asked: false,
+            ready: false,
         };
         let (addr, _stop) = serve_any(runtime, app, 10_000).await;
         let resp = tokio::time::timeout(std::time::Duration::from_secs(3), get(addr, "/")).await;
