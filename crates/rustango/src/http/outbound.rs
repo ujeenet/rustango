@@ -560,7 +560,9 @@ fn embedded_v4(v6: Ipv6Addr) -> Vec<Ipv4Addr> {
 }
 
 /// Loopback, private, link-local, CGNAT, multicast, unspecified and
-/// other non-public ranges. IPv4 embedded in IPv6 is checked as IPv4.
+/// other non-public ranges of the IANA registries, but documentation ones:
+/// they lead nowhere, and tests use them as public. IPv4 embedded in IPv6 is
+/// checked as IPv4.
 fn is_blocked_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_blocked_v4(v4),
@@ -580,6 +582,9 @@ fn is_blocked_ip(ip: IpAddr) -> bool {
                 || (seg[0] & 0xfe00) == 0xfc00 // unique-local fc00::/7
                 || (seg[0] & 0xffc0) == 0xfe80 // link-local fe80::/10
                 || (seg[0] & 0xffc0) == 0xfec0 // site-local fec0::/10
+                || seg[0] == 0x5f00 // SRv6 routing inside a network
+                || (seg[0] == 0x2001 && seg[1] < 0x200) // IETF protocols 2001::/23
+                || (seg[..3] == [0x100, 0, 0] && seg[3] < 2) // discard and dummy
         }
     }
 }
@@ -594,6 +599,7 @@ fn is_blocked_v4(ip: Ipv4Addr) -> bool {
         || ip.is_broadcast()
         || (a == 100 && (b & 0xc0) == 64) // CGNAT 100.64.0.0/10
         || (a == 192 && b == 0 && c == 0) // 192.0.0.0/24
+        || (a == 192 && b == 88 && c == 99) // old 6to4 relays 192.88.99.0/24
         || (a == 198 && (b & 0xfe) == 18) // benchmarking 198.18.0.0/15
         || a >= 240 // reserved 240.0.0.0/4
 }
@@ -655,6 +661,12 @@ mod tests {
             "192.0.0.8",
             "198.18.0.1",
             "240.0.0.1",
+            "192.88.99.2",
+            "5f00::1",
+            "2001:2::1",
+            "2001:1ff:ffff::1",
+            "100::1",
+            "100:0:0:1::1",
         ] {
             assert!(is_blocked_ip(ip.parse().unwrap()), "{ip} should be blocked");
         }
@@ -662,6 +674,9 @@ mod tests {
             "93.184.216.34",
             "8.8.8.8",
             "2606:4700::1111",
+            "203.0.113.7", // documentation
+            "2001:200::1",
+            "100:0:0:2::1",
             "::ffff:8.8.8.8",
             "::ffff:0:808:808",
             "2002:808:808::1",

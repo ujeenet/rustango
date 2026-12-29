@@ -839,7 +839,7 @@ let target = Egress::public()?.check(&user_url).await?; // TargetError::Blocked 
 let resp = target.request(reqwest::Method::GET).send().await?;
 ```
 
-`Egress::public()` refuses loopback, private, link-local, CGNAT and metadata
+`Egress::public()` refuses loopback, private, link-local, CGNAT, metadata and other non-public
 addresses, never follows redirects, and checks every address again when it
 connects, so a name that changes its answer after the check (DNS rebinding) gets
 nowhere. `Egress::public_or_allowed()` also lets through the hosts and CIDRs in
