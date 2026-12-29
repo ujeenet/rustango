@@ -9,6 +9,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `[server] runtime = "shared"` or `"per-core"` switches the server mode in the settings file. `RUSTANGO_SERVE_RUNTIME` wins over it.
 - `[server] max_connections`, `header_read_timeout_secs` and `keep_alive_timeout_secs`. Their environment variables win over them.
 - Per-core mode logs one warning at start when the database pool is too small to split, with the size to set. `check --deploy` reports it too.
+- New projects show the new `[server]` keys as comments; an api project shows the environment variables.
 
 ### Fixed
 

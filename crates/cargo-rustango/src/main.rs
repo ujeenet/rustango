@@ -1544,6 +1544,41 @@ mod tests {
         }
     }
 
+    /// The serve loop's keys are in the files, off until uncommented; a
+    /// project that reads no settings gets the variables instead.
+    #[test]
+    fn new_projects_show_the_serve_runtime_switched_off() {
+        let on = |body: &str| -> toml::Table {
+            let block: String = body
+                .lines()
+                .skip_while(|l| !l.ends_with("[server]"))
+                .take_while(|l| !l.is_empty())
+                .map(|l| l.trim_start_matches("# "))
+                .filter(|l| l.starts_with('[') || l.contains(" = "))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            toml::from_str(&block).expect("the uncommented block parses")
+        };
+        let default = templates::config_default_toml("acme", Backend::Postgres);
+        let server = &on(&default)["server"];
+        assert_eq!(server["runtime"].as_str(), Some("shared"));
+        assert_eq!(server["max_connections"].as_integer(), Some(10_000));
+        assert_eq!(server["header_read_timeout_secs"].as_integer(), Some(30));
+        assert_eq!(server["keep_alive_timeout_secs"].as_integer(), Some(75));
+        let prod = templates::config_prod_settings_toml("acme");
+        assert_eq!(on(&prod)["server"]["runtime"].as_str(), Some("per-core"));
+        let live: toml::Table = toml::from_str(&prod).expect("prod parses");
+        assert!(live["server"].get("runtime").is_none(), "{prod}");
+        for template in [Template::Api, Template::Fullstack, Template::Tenant] {
+            let env = templates::env_example("acme", template, Backend::Postgres);
+            for var in ["TOKIO_WORKER_THREADS=", "RUSTANGO_SERVE_RUNTIME="] {
+                let line = env.contains(&format!("\n# {var}"));
+                assert_eq!(line, !template.reads_settings(), "{var}: {env}");
+                assert!(!env.contains(&format!("\n{var}")), "{var} is on: {env}");
+            }
+        }
+    }
+
     /// Settings has no root keys, so a rendered tier with one fails to
     /// load under `RUSTANGO_CONFIG_STRICT`.
     #[test]
