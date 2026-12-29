@@ -183,7 +183,7 @@ pub(super) async fn save_new(
 ) -> Result<Vec<SqlValue>, Response> {
     let mut retry = !crate::sql::in_atomic(&acq.pool);
     loop {
-        let mut tx = crate::sql::write_tx(&acq.pool)
+        let mut tx = RoutingClaims::begin_open(state.vs.schema.table, &acq.pool)
             .await
             .map_err(|e| Failed::query("viewset::create::begin", &e).into_response())?;
         let mut after = Vec::new();

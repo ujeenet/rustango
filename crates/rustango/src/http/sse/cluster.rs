@@ -257,7 +257,7 @@ where
         let wire = |secret| wire_channel(secret, &scope, &channel.name);
         let mut wires = vec![wire(&channel.secret)];
         wires.extend(channel.previous.as_ref().map(wire));
-        let listener = listen::listen(&pg, &wires).await?;
+        let listener = crate::serve_core::on_main(listen::listen(&pg, &wires)).await?;
         let local = KeyedEventBus::new(channel.capacity);
         let (bump, resync) = watch::channel(0);
         let channel = wires[0].as_str().into();
@@ -266,7 +266,10 @@ where
             local,
             channel,
             resync,
-            transport: Transport::Listen(pool.clone(), Arc::new(AbortOnDrop(tokio::spawn(feed)))),
+            transport: Transport::Listen(
+                pool.clone(),
+                Arc::new(AbortOnDrop(crate::serve_core::spawn_on_main(feed))),
+            ),
         })
     }
 
@@ -585,6 +588,25 @@ mod tests {
         drop(sub);
         tokio::time::sleep(Duration::from_millis(2500)).await;
         assert!(!link.polling(), "the poller outlived its last subscriber");
+    }
+
+    /// A poller a core started goes on when the core is gone.
+    #[tokio::test]
+    async fn the_poller_outlives_the_core() {
+        let pool = pool().await;
+        let bus: ClusterEventBus<i64, String> =
+            ClusterEventBus::table(&pool, channel("core")).unwrap();
+        let core = crate::serve_core::TestCore::start(0, 1);
+        let on = bus.clone();
+        let mut sub = core.run(async move { on.subscribe(1) }).await;
+        core.end().await;
+        // The poller starts at now, then reads.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        bus.publish(&1, &"heard".to_owned()).await.unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(5), sub.recv())
+            .await
+            .expect("delivered");
+        assert_eq!(got, Some(Recv::Event("heard".to_owned())));
     }
 
     /// Two tenants' scopes give two channels.

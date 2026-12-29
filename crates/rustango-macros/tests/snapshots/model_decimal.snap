@@ -1464,6 +1464,7 @@ impl ::rustango::__rt::core::__PkKey for Money {
     ::rustango::__rt::core::Model > ::__rustango_audited_delete,).with_audited_create(<
     Money as ::rustango::__rt::core::Model > ::__rustango_audited_create)
     .with_audited_update_record(< Money as ::rustango::__rt::core::Model >
-    ::__rustango_audited_update_record,).with_audited_cascade(< Money as
-    ::rustango::__rt::core::Model > ::__rustango_audited_cascade)
+    ::__rustango_audited_update_record,).with_audited_row(< Money as
+    ::rustango::__rt::core::Model > ::__rustango_audited_row).with_audited_cascade(<
+    Money as ::rustango::__rt::core::Model > ::__rustango_audited_cascade)
 }

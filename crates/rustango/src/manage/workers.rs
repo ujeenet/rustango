@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::server::shutdown::Pulse;
+use crate::server::shutdown::{BuiltRouter, Pulse};
 
 /// What a `Cli` run starts: the web server or only its workers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,7 +184,7 @@ const PULSE_LIMIT: Duration = Duration::from_secs(30);
 
 /// `run-workers`' `/health` and `/ready`, on their own port.
 pub(crate) struct Probes {
-    gate: super::boot_gate::BootGate,
+    gate: super::boot_gate::BootGate<BuiltRouter>,
     serving: tokio::task::JoinHandle<()>,
 }
 
@@ -201,7 +201,7 @@ impl Probes {
             crate::server::bind(addr, crate::server::shutdown::AddrFrom::Probes).await?;
         tracing::info!(target: "rustango::workers", addr = %bound, "probes on http://{bound}");
         let gate = super::boot_gate::BootGate::default();
-        let app = gate.router();
+        let app = gate.clone();
         let serving = tokio::spawn(async move {
             if let Err(e) = crate::server::shutdown::serve_probes(listener, app).await {
                 tracing::error!(target: "rustango::workers", error = %e, "the probe server stopped");
@@ -233,7 +233,7 @@ impl Probes {
                 }
             })
             .into_router();
-        self.gate.open(app);
+        self.gate.open(BuiltRouter::new(app));
     }
 }
 
@@ -341,7 +341,7 @@ mod tests {
     }
 
     #[cfg(feature = "sqlite")]
-    async fn status(app: &axum::Router, path: &str) -> (u16, String) {
+    async fn status(app: &impl crate::server::shutdown::App, path: &str) -> (u16, String) {
         use tower::ServiceExt as _;
         let req = axum::http::Request::get(path)
             .body(axum::body::Body::empty())
@@ -361,7 +361,7 @@ mod tests {
     async fn probes_follow_the_pulse_and_the_stop_flag() {
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
         let probes = Probes::bind(Some("127.0.0.1:0")).await.unwrap().unwrap();
-        let app = probes.gate.router();
+        let app = probes.gate.clone();
         assert_eq!(status(&app, "/health").await.0, 200);
         assert_eq!(status(&app, "/ready").await.0, 503);
 

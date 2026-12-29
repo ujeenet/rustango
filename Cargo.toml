@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "2"
 
 [workspace.package]
-version = "0.99.3"
+version = "0.99.4"
 readme = "README.md"
 edition = "2021"
 rust-version = "1.94"
@@ -17,8 +17,8 @@ categories = ["web-programming", "web-programming::http-server", "database", "au
 [workspace.dependencies]
 # The library `rustango`, plus the proc-macro crate that Rust requires to be
 # separate.
-rustango-macros     = { version = "=0.99.3", path = "crates/rustango-macros" }
-rustango            = { version = "0.99.3", path = "crates/rustango" }
+rustango-macros     = { version = "=0.99.4", path = "crates/rustango-macros" }
+rustango            = { version = "0.99.4", path = "crates/rustango" }
 
 # Async runtime
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "signal", "net"] }
@@ -112,7 +112,7 @@ base64 = "0.22"
 # Passkey (WebAuthn) crypto, pure Rust. `ciborium` parses CBOR
 # (attestation objects and COSE keys); `ring` verifies ES256 signatures.
 ciborium = "0.2"
-tera = { version = "2.4", default-features = false, features = ["preserve_order", "glob_fs"] }
+tera = { version = "2.4", default-features = false, features = ["preserve_order", "glob_fs", "no_fmt"] }
 
 # Caching
 redis = { version = "0.27", default-features = false, features = ["tokio-comp", "connection-manager", "script"] }

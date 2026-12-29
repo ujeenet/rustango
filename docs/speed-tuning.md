@@ -18,6 +18,7 @@ of the time the database is the limit, not your Rust code.
 - [The pool: when the database is the limit](#the-pool-when-the-database-is-the-limit)
 - [Ask once, not in a loop](#ask-once-not-in-a-loop)
 - [Worker threads](#worker-threads)
+- [One runtime per core](#one-runtime-per-core)
 - [SQLite for development](#sqlite-for-development)
 - [Middleware: what costs, what to keep](#middleware-what-costs-what-to-keep)
 - [A short checklist](#a-short-checklist)
@@ -209,14 +210,70 @@ TOKIO_WORKER_THREADS=4 ./target/release/myapp
 
 When to change it:
 
-- **In a container with a CPU limit.** Match the limit. Four threads fighting
-  over two cores is like four people sharing two chairs.
 - **When the database is on the same machine.** Leave some cores for it.
+
+In a Linux container with a CPU limit you have nothing to do: the number of
+threads follows the limit.
 
 More threads than cores does not make the app faster. It just adds switching.
 
 New connections are accepted on one thread for every four workers, at most 16.
 There is nothing to set.
+
+## One runtime per core
+
+Normally all worker threads share one queue of work. A request can start on one
+core and finish on another. That is fair, but the cores spend time talking to
+each other.
+
+You can give each core its own small server instead. A connection then stays on
+the core that accepted it. Think of a supermarket: one long shared line, or one
+line per checkout.
+
+```bash
+RUSTANGO_SERVE_RUNTIME=per-core ./target/release/myapp
+```
+
+| Value | What it does |
+|---|---|
+| `shared` (or not set) | One runtime for all threads. The default. |
+| `per-core` | One runtime per core. Not on Windows. |
+
+Any other value stops the start with an error, so a typo cannot hide. On Windows,
+`per-core` does too: use `shared` there.
+
+**What it gives you.** In our test with 4 server cores and 256 clients, against
+`shared`: about 9 % more plain requests, 16 % more requests with one PostgreSQL
+query, and 6 % more in a `Cli` app with the usual settings. Measure your own app.
+
+**The number of cores** is the number of worker threads, so
+`TOKIO_WORKER_THREADS` sets it.
+
+**Give it a big enough pool.** Each core gets its own part of the database pool,
+and so do the background jobs. That needs at least 2 connections for each part:
+
+```text
+pool_max_size >= 2 × (cores + 1)      # 8 cores: at least 18
+```
+
+A smaller pool still works, but all cores share it, and database requests can
+then be **slower** than in `shared` mode. This often happens with many small
+tenant pools. A busy core can borrow free connections from the others: at once
+when they were not used lately, after about a tenth of a second otherwise.
+
+**Never block in a handler.** In `shared` mode another thread can pick up the
+waiting requests. In `per-core` mode they wait on that core. Use
+`tokio::task::spawn_blocking` for slow, blocking work.
+`tokio::task::block_in_place` panics in this mode.
+
+Good to know:
+
+- Background jobs, the scheduler and tenant provisioning stay on the main
+  runtime. A process that only runs jobs (`run-workers`) ignores the setting.
+- `#[rustango::main]` sets the stack size of the core threads too.
+  `RUST_MIN_STACK` does not.
+- `after_connect` hooks run on the main runtime, and `min_connections` keeps
+  connections open for the main part only.
 
 ## SQLite for development
 
@@ -277,7 +334,7 @@ benchmark is like taking the brakes off a car to make it lighter.
 3. Count the queries per request. Remove the ones you do not need.
 4. Size the pool to the database, and count every replica.
 5. Make sure `configure_pools` runs before the first pool opens.
-6. Match worker threads to the CPU you really have.
+6. Try `RUSTANGO_SERVE_RUNTIME=per-core` with a big enough pool, and measure.
 7. Keep the safety layers. Drop only the dev-only ones.
 8. Measure again. Celebrate. Maybe with a coffee (a fast one).
 

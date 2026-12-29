@@ -438,6 +438,23 @@ pub async fn write_transaction(pool: &Pool) -> Result<PoolTx<'static>, ExecError
 /// Driver errors from `BEGIN`; [`ExecError::InAtomic`] on SQLite inside a
 /// block on `pool` that holds the write lock.
 pub async fn own_transaction(pool: &Pool) -> Result<PoolTx<'static>, ExecError> {
+    refuse_second_writer(pool)?;
+    begin(pool, true).await
+}
+
+/// [`own_transaction`] at READ COMMITTED, for work that locks rows which may
+/// not exist yet: MySQL's default level locks the gap instead, and two such
+/// transactions deadlock on their inserts.
+///
+/// # Errors
+/// As [`own_transaction`].
+#[cfg(feature = "tenancy")]
+pub(crate) async fn own_claim_transaction(pool: &Pool) -> Result<PoolTx<'static>, ExecError> {
+    refuse_second_writer(pool)?;
+    super::atomic::begin_read_committed(pool).await
+}
+
+fn refuse_second_writer(pool: &Pool) -> Result<(), ExecError> {
     if super::atomic::holds_sqlite_write_lock(pool) {
         return Err(ExecError::InAtomic {
             op: "own_transaction",
@@ -445,7 +462,7 @@ pub async fn own_transaction(pool: &Pool) -> Result<PoolTx<'static>, ExecError> 
                      holds it; commit after the block",
         });
     }
-    begin(pool, true).await
+    Ok(())
 }
 
 fn refuse_second(pool: &Pool, op: &'static str) -> Result<(), ExecError> {

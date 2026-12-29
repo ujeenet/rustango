@@ -123,7 +123,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{watch, Mutex, Notify};
 
 use super::run_list::{self, JobRun, RunFilter, RunPage, RunSummary};
 use super::runs::{
@@ -242,6 +242,46 @@ impl LimitedPoll {
             .none_at
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
+    }
+}
+
+/// The timed look for due jobs, shared by a queue's idle workers: one waits
+/// for it at a time, the others for a local wake or their turn.
+struct Lookout {
+    turn: Mutex<()>,
+    /// When the next look is due.
+    next: watch::Sender<tokio::time::Instant>,
+}
+
+impl Lookout {
+    fn new() -> Self {
+        Self {
+            turn: Mutex::default(),
+            next: watch::Sender::new(tokio::time::Instant::now()),
+        }
+    }
+
+    /// The next look is due in `wait`; the waiting worker follows.
+    fn look_in(&self, wait: Duration) {
+        let now = tokio::time::Instant::now();
+        // A poll "never" is far enough at a year.
+        let far = Duration::from_secs(365 * 24 * 60 * 60);
+        self.next.send_replace(now + wait.min(far));
+    }
+
+    /// Wait until the timed look is this worker's to make.
+    async fn my_look(&self, poll: Duration) {
+        let _turn = self.turn.lock().await;
+        let mut next = self.next.subscribe();
+        loop {
+            let at = *next.borrow_and_update();
+            tokio::select! {
+                () = tokio::time::sleep_until(at) => break,
+                _ = next.changed() => {}
+            }
+        }
+        // Set before the look, so one that stalls holds back no other worker.
+        self.look_in(poll);
     }
 }
 
@@ -770,7 +810,7 @@ impl PgJobQueue {
         self
     }
 
-    /// How long a worker waits between checks when the queue is empty.
+    /// How long the queue's idle workers, together, wait between checks.
     /// Default: 1 second. A lower value cuts latency but adds idle DB
     /// load. `dispatch` wakes workers directly, so this only matters
     /// when there is no work.
@@ -1148,14 +1188,15 @@ impl JobQueue for PgJobQueue {
         let (mut run, stop) = Running::new();
         super::local_wake::add_queue(&self.notify);
         let sink = Arc::new(self.sink());
+        let lookout = Arc::new(Lookout::new());
         for n in 0..self.worker_count {
-            let sink = sink.clone();
+            let (sink, lookout) = (sink.clone(), lookout.clone());
             let dead_letter = self.dead_letter.clone();
             let stop = stop.clone();
             let poll = self.poll_interval;
             let worker = self.worker(n);
             run.spawn(n, async move {
-                worker_loop(sink, dead_letter, stop, poll, worker).await;
+                worker_loop((sink, lookout), dead_letter, stop, poll, worker).await;
             });
         }
         if let Some(older_than) = self.reclaim_after {
@@ -1903,7 +1944,7 @@ async fn give_back(
 }
 
 async fn worker_loop(
-    sink: Arc<DbSink>,
+    (sink, lookout): (Arc<DbSink>, Arc<Lookout>),
     dead_letter: Arc<Mutex<Option<DeadLetterFn>>>,
     mut stop: StopSignal,
     poll_interval: Duration,
@@ -1915,6 +1956,8 @@ async fn worker_loop(
     let origin = Origin::Database(sink.clone());
     // When a claim began whose end is not known.
     let mut unsure = None;
+    // This look is the queue's timed one.
+    let mut timed = false;
     while !stop.is_set() {
         if let Some(began) = unsure {
             if let Err(e) = recover_claim(pool, &worker, began).await {
@@ -1933,16 +1976,21 @@ async fn worker_loop(
             // Stop fired during the pick: hand the row back unrun.
             Ok(Pick::Job(row)) if stop.is_set() => unpick(pool, &worker, row.id).await,
             Ok(Pick::Job(row)) => {
+                // More may be due: the next idle worker looks at once.
+                if std::mem::take(&mut timed) {
+                    lookout.look_in(Duration::ZERO);
+                }
                 run_one(pool, core, &dead_letter, &worker, row, &stop, &origin).await;
                 // Loop again immediately — there might be more.
             }
             Ok(Pick::Empty | Pick::Busy | Pick::Full | Pick::NoGate) => {
-                // No work — wait for either a poll tick or a notify.
-                tokio::select! {
-                    () = tokio::time::sleep(poll_interval) => {}
-                    () = notify.notified() => {}
-                    () = stop.wait() => {}
-                }
+                // No work: the queue looks again in a poll, or on a notify.
+                lookout.look_in(poll_interval);
+                timed = tokio::select! {
+                    () = lookout.my_look(poll_interval) => true,
+                    () = notify.notified() => false,
+                    () = stop.wait() => false,
+                };
             }
             Err(e) => {
                 unsure = unanswered(&e).then_some(began);
@@ -3979,6 +4027,78 @@ mod tests {
         .await;
         assert!(matches!(picked, Ok(Pick::Empty)));
         assert_eq!(reads, 0, "an idle poll read limits");
+    }
+
+    /// Four idle workers look once per poll together, and a timed look that
+    /// finds a job sends the next idle worker at once.
+    #[tokio::test(start_paused = true)]
+    async fn idle_workers_share_one_timed_look() {
+        const POLL: Duration = Duration::from_secs(1);
+        let lookout = Lookout::new();
+        lookout.look_in(POLL);
+        let looks = std::cell::Cell::new(0);
+        let idle = || async {
+            loop {
+                lookout.my_look(POLL).await;
+                looks.set(looks.get() + 1);
+                lookout.look_in(POLL);
+            }
+        };
+        let four = || futures_util::future::join_all([idle(), idle(), idle(), idle()]);
+        let ran = tokio::time::timeout(Duration::from_millis(10_500), four()).await;
+        assert!(ran.is_err(), "the workers never end");
+        assert_eq!(looks.get(), 10);
+
+        // Every worker finds a job on its timed look, and none waits a poll.
+        let start = tokio::time::Instant::now();
+        lookout.look_in(POLL);
+        let busy = || async {
+            lookout.my_look(POLL).await;
+            lookout.look_in(Duration::ZERO);
+        };
+        futures_util::future::join_all([busy(), busy(), busy(), busy()]).await;
+        assert!(start.elapsed() < POLL + Duration::from_millis(50));
+    }
+
+    /// The same through real workers on every backend. Claims are not counted
+    /// as queries; on MySQL and SQLite each one opens a transaction, which is.
+    #[cfg(all(feature = "tenancy", feature = "testkit"))]
+    mod shared_look {
+        use super::super::*;
+        use crate::sql::query_counter::QueryCounter;
+        use crate::testkit::matrix::OwnDatabase;
+
+        async fn no_table(_: &Pool) {}
+
+        async fn idle_workers_poll_as_one(pool: &Pool) {
+            const POLL: Duration = Duration::from_millis(200);
+            let db = OwnDatabase::on(pool).await;
+            PgJobQueue::ensure_table(&db.pool).await.expect("table");
+            let queue = PgJobQueue::with_workers(db.pool.clone(), 4);
+            let (sink, lookout) = (Arc::new(queue.sink()), Arc::new(Lookout::new()));
+            let (run, stop) = Running::<usize>::new();
+            let workers = (0..4).map(|n| {
+                let shared = (sink.clone(), lookout.clone());
+                let dead = queue.dead_letter.clone();
+                worker_loop(shared, dead, stop.clone(), POLL, queue.worker(n))
+            });
+            let looks = QueryCounter::scope(async {
+                let all = futures_util::future::join_all(workers);
+                let _ = tokio::time::timeout(POLL * 10, all).await;
+                QueryCounter::transactions()
+            })
+            .await;
+            drop(run);
+            if !crate::sql::claims_alone(&db.pool) {
+                // Four first looks, then at most one per poll.
+                assert!((8..=14).contains(&looks), "{looks} looks");
+            }
+        }
+
+        crate::tri_dialect_test!(
+            setup: no_table,
+            scenarios: [idle_workers_poll_as_one],
+        );
     }
 
     /// A claim of every column waits for another writer, as each claim does.

@@ -103,7 +103,7 @@ pub(super) async fn purge(
     // Detached: a client that goes away does not stop it halfway.
     let task = {
         let (state, op, slug) = (state.clone(), op.clone(), slug.clone());
-        tokio::spawn(async move {
+        crate::serve_core::spawn_on_main(async move {
             let report = pools.decommission(&slug, action).await?;
             audit(&state, &op, &slug, "tenant_purge").await;
             let brand =

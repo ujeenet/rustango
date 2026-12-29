@@ -226,6 +226,11 @@ Cuándo cambiarlo:
 Más threads que núcleos no hace la aplicación más rápida. Solo añade cambios
 de contexto.
 
+## Un runtime por núcleo
+
+Esta sección existe por ahora solo en inglés:
+[One runtime per core](https://github.com/ujeenet/rustango/blob/main/docs/speed-tuning.md#one-runtime-per-core).
+
 ## SQLite para desarrollo
 
 SQLite es genial para desarrollo y tests: sin servidor, solo un archivo.

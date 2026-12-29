@@ -27,11 +27,10 @@ pub struct TenantConn<DB: Database> {
     pub(crate) pool: PoolId,
 }
 
-/// Undo whatever session state the acquire path installed, then let the
-/// connection fall back to its pool. Takes ownership so the pool cannot
-/// hand the connection to anyone else until the reset has landed.
+/// Undo whatever session state the acquire path installed. `true` once the
+/// connection may go back to its pool, `false` to have it closed.
 pub(crate) type ResetFn<DB> =
-    fn(crate::sql::DbConn<DB>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+    for<'c> fn(&'c mut crate::sql::DbConn<DB>) -> futures_util::future::BoxFuture<'c, bool>;
 
 impl<DB: Database> TenantConn<DB> {
     /// A database-mode connection. Per-tenant pools carry no session
@@ -121,28 +120,14 @@ impl<DB: Database> std::ops::DerefMut for TenantConn<DB> {
 /// request silently inherits it.
 ///
 /// The reset runs in a spawned task because `Drop` cannot be async, but
-/// it is not racy: the task owns the `PoolConnection`, so the pool
-/// cannot hand it out again until the reset has completed and the task
-/// drops it.
-///
-/// The one residual case is a reset task cancelled by a runtime that is
-/// shutting down. That is benign in practice — the pool is being torn
-/// down with the runtime, so there is no later borrower to leak to.
+/// it is not racy: the task owns the connection, so the pool cannot hand
+/// it out again until the reset has completed. A reset that failed, was
+/// cut off or never ran (no runtime left) closes the connection: losing
+/// one is cheap, another tenant's `search_path` is a cross-tenant read.
 impl<DB: Database> Drop for TenantConn<DB> {
     fn drop(&mut self) {
-        let (Some(reset), Some(mut conn)) = (self.reset, self.inner.take()) else {
-            return;
-        };
-        // No runtime (a sync teardown, or the runtime is already gone)
-        // means nothing can run the reset. Fail **closed**: mark the
-        // connection to be closed on drop rather than returned, so a
-        // connection with a handler's `search_path` can never rejoin
-        // its pool. Losing one connection is cheap; handing the next
-        // borrower another tenant's `search_path` is a cross-tenant read.
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            conn.close_on_drop();
-            return;
-        };
-        handle.spawn(reset(conn));
+        if let (Some(reset), Some(conn)) = (self.reset, self.inner.take()) {
+            crate::sql::db_pool::reset_then_release(conn, reset);
+        }
     }
 }

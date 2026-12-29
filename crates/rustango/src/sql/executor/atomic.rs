@@ -304,17 +304,7 @@ fn ends_transaction(e: &sqlx::Error) -> bool {
             {
                 return true;
             }
-            #[cfg(feature = "postgres")]
-            if db
-                .try_downcast_ref::<sqlx::postgres::PgDatabaseError>()
-                .is_some_and(|p| {
-                    use sqlx::postgres::PgSeverity;
-                    matches!(p.severity(), PgSeverity::Fatal | PgSeverity::Panic)
-                })
-            {
-                return true;
-            }
-            false
+            crate::sql::db_pool::ends_session(e)
         }
         _ => false,
     }
@@ -403,9 +393,9 @@ impl Drop for Survivors {
         if work.is_empty() {
             return;
         }
-        match tokio::runtime::Handle::try_current() {
-            Ok(rt) => drop(rt.spawn(run_survivors(work))),
-            Err(_) => tracing::error!(
+        match crate::serve_core::main_handle() {
+            Some(rt) => drop(rt.spawn(run_survivors(work))),
+            None => tracing::error!(
                 target: "rustango::error",
                 "outside_atomic work dropped: no runtime to finish it"
             ),
@@ -1556,6 +1546,13 @@ where
             outermost(pool, id, enclosing, (begin, &opts), f, end).await
         }
     }
+}
+
+/// A write transaction at READ COMMITTED, outside any block.
+#[cfg(feature = "tenancy")]
+pub(super) async fn begin_read_committed(pool: &Pool) -> Result<PoolTx<'static>, ExecError> {
+    let opts = AtomicOptions::new().isolation(Isolation::ReadCommitted);
+    begin_block(pool, &opts, true).await
 }
 
 /// Begin the outermost block's transaction as `opts` say. Without a level or

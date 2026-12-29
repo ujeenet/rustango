@@ -1524,6 +1524,7 @@ impl Activity {
     ::rustango::__rt::core::Model > ::__rustango_audited_delete,).with_audited_create(<
     Activity as ::rustango::__rt::core::Model > ::__rustango_audited_create)
     .with_audited_update_record(< Activity as ::rustango::__rt::core::Model >
-    ::__rustango_audited_update_record,).with_audited_cascade(< Activity as
-    ::rustango::__rt::core::Model > ::__rustango_audited_cascade)
+    ::__rustango_audited_update_record,).with_audited_row(< Activity as
+    ::rustango::__rt::core::Model > ::__rustango_audited_row).with_audited_cascade(<
+    Activity as ::rustango::__rt::core::Model > ::__rustango_audited_cascade)
 }

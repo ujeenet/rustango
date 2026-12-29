@@ -30,14 +30,14 @@
 //! A `BodyLimitLayer` inside another can only lower the cap.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{MatchedPath, Request};
 use axum::http::{header, StatusCode};
-use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use axum::Router;
+
+use crate::middleware::gate::{Gate, GateLayer};
 
 #[derive(Clone, Debug)]
 pub struct BodyLimitLayer {
@@ -135,43 +135,40 @@ pub trait BodyLimitRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> BodyLimitRouterExt for Router<S> {
     fn body_limit(self, layer: BodyLimitLayer) -> Self {
-        let cfg = Arc::new(layer);
-        self.layer(axum::middleware::from_fn(
-            move |req: Request<Body>, next: Next| {
-                let cfg = cfg.clone();
-                async move { handle(cfg, req, next).await }
-            },
-        ))
+        self.layer(GateLayer::new(layer))
     }
 }
 
-async fn handle(cfg: Arc<BodyLimitLayer>, mut req: Request<Body>, next: Next) -> Response {
-    if !cfg.methods.is_empty() && !cfg.methods.contains(req.method()) {
-        return next.run(req).await;
-    }
-    let own = cfg.cap_for(&req);
-    let cap = effective_cap(&mut req, own);
-    if let Some(declared) = req
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok())
-    {
-        if usize::try_from(declared).map_or(true, |n| n > cap) {
-            return too_large(cap);
+impl Gate for BodyLimitLayer {
+    fn check(&self, req: &mut Request<Body>) -> Option<Response> {
+        if !self.methods.is_empty() && !self.methods.contains(req.method()) {
+            return None;
         }
+        let own = self.cap_for(req);
+        let cap = effective_cap(req, own);
+        if let Some(declared) = req
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            if usize::try_from(declared).map_or(true, |n| n > cap) {
+                return Some(too_large(cap));
+            }
+        }
+        // Chunked and HTTP/2 bodies carry no Content-Length: cap the stream,
+        // once. A third `Limited` hides the length error, so axum answers 400.
+        if req
+            .extensions()
+            .get::<StreamCap>()
+            .map_or(true, |c| cap < c.0)
+        {
+            req.extensions_mut().insert(StreamCap(cap));
+            let body = std::mem::take(req.body_mut());
+            *req.body_mut() = Body::new(http_body_util::Limited::new(body, cap));
+        }
+        None
     }
-    // Chunked and HTTP/2 bodies carry no Content-Length: cap the stream,
-    // once. A third `Limited` hides the length error, so axum answers 400.
-    if req
-        .extensions()
-        .get::<StreamCap>()
-        .map_or(true, |c| cap < c.0)
-    {
-        req.extensions_mut().insert(StreamCap(cap));
-        req = req.map(|body| Body::new(http_body_util::Limited::new(body, cap)));
-    }
-    next.run(req).await
 }
 
 /// The stream cap an outer layer already put on the body.

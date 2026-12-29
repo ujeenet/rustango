@@ -366,7 +366,7 @@ pub(crate) async fn apply_values_if(
         table_lock_wait: None,
     };
     let mut tx = if claims.is_empty() {
-        crate::sql::own_transaction(registry).await?
+        crate::sql::own_claim_transaction(registry).await?
     } else {
         claim_routing(registry, &claims, Claimant::Base(existing_id))
             .await

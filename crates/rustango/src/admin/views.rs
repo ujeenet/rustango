@@ -2852,6 +2852,15 @@ pub(crate) async fn create_submit(
     #[cfg(feature = "tenancy")]
     let mut retry = claims.retries();
     let (mut tx, pk, deferred) = loop {
+        #[cfg(feature = "tenancy")]
+        let mut tx = match claims
+            .begin(&state.pool, &crate::core::SqlValue::Null)
+            .await
+        {
+            Ok(tx) => tx,
+            Err(e) => return Ok(refused(claim_refusal(&state, model, e)).await),
+        };
+        #[cfg(not(feature = "tenancy"))]
         let mut tx = match crate::sql::write_tx(&state.pool).await {
             Ok(tx) => tx,
             Err(e) => return Ok(refused(write_error(&state, model, &e)).await),
