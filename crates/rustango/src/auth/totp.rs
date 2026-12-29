@@ -272,8 +272,9 @@ fn base32_decode(input: &str) -> Option<Vec<u8>> {
         if c == '=' || c.is_whitespace() {
             continue;
         }
-        let upper = c.to_ascii_uppercase();
-        let val = BASE32_ALPHABET.iter().position(|&b| b == upper as u8)? as u64;
+        // Not `as u8`: that reads `Ł` (U+0141) as `A`.
+        let upper = u8::try_from(c).ok()?.to_ascii_uppercase();
+        let val = BASE32_ALPHABET.iter().position(|&b| b == upper)? as u64;
         buffer = (buffer << 5) | val;
         bits += 5;
         if bits >= 8 {
@@ -407,6 +408,7 @@ mod tests {
     #[test]
     fn base32_decode_invalid_returns_none() {
         assert_eq!(base32_decode("not valid 0189!!"), None);
+        assert_eq!(base32_decode("ŁBCDEFGH"), None);
     }
 
     #[test]
