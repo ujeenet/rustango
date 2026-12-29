@@ -22,6 +22,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- `CompressionLayer`: `gzip;Q=0` with a capital Q refuses gzip, as `q=0` does.
 - Server: a connection timeout of many years in an environment variable is cut to one year. Before, it could make every connection fail.
 - Server: up to 4,096 clients can wait to be accepted, not 128. When many connected at once, some were turned away and waited a second.
 - Server: a connection that had just answered many requests at once could miss the stop signal and hold the shutdown up to its deadline.

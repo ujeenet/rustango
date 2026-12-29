@@ -479,7 +479,9 @@ fn pick_encoding(
             let (token, params) = raw.split_once(';').unwrap_or((raw, ""));
             let q = params
                 .split(';')
-                .find_map(|p| p.trim().strip_prefix("q=")?.parse::<f32>().ok())
+                .filter_map(|p| p.split_once('='))
+                .filter(|(name, _)| name.trim_start().eq_ignore_ascii_case("q"))
+                .find_map(|(_, q)| q.trim_end().parse::<f32>().ok())
                 .unwrap_or(1.0);
             (q > 0.0) == accepted && token.trim().eq_ignore_ascii_case(name)
         })
@@ -832,6 +834,7 @@ mod tests {
             Some(Encoding::Deflate)
         );
         assert_eq!(pick_encoding("gzip;q=0", supported), None);
+        assert_eq!(pick_encoding("gzip; Q=0", supported), None);
     }
 
     #[test]
