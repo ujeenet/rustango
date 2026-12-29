@@ -47,14 +47,16 @@ impl<A: App> hyper::service::Service<Request<Incoming>> for ConnService<A> {
         self.clock.mark_served();
         let req = req.map(Body::new);
         let mut app = self.app.borrow_mut();
-        // hyper gives no waker here, so an app that must wait gets its own copy.
+        // hyper gives no waker here, so an app that must wait moves into the
+        // future, with any place it took in a queue.
         if app
             .poll_ready(&mut Context::from_waker(Waker::noop()))
             .is_ready()
         {
             Either::Left(app.call(req))
         } else {
-            Either::Right(app.clone().oneshot(req))
+            let fresh = app.clone();
+            Either::Right(std::mem::replace(&mut *app, fresh).oneshot(req))
         }
     }
 }
