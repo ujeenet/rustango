@@ -246,7 +246,8 @@ impl Shutdown {
             if known && matches!(conn.stop.has_changed(), Ok(false)) {
                 return std::task::Poll::Pending;
             }
-            registered = Some(cx.waker().clone());
+            // Out of budget, `changed` only yields and keeps no waker.
+            registered = tokio::task::coop::has_budget_remaining().then(|| cx.waker().clone());
             changed.as_mut().poll(cx).map(|_| ())
         })
         .await;
@@ -1316,6 +1317,39 @@ mod tests {
         let (addr, _stop) = serve_any(runtime, app, 10_000).await;
         let resp = tokio::time::timeout(std::time::Duration::from_secs(3), get(addr, "/")).await;
         assert!(resp.unwrap().starts_with("HTTP/1.1 200"));
+    }
+
+    /// A task that spent its budget before the first look still sees the stop.
+    #[tokio::test]
+    async fn a_yielding_task_still_registers_for_the_stop() {
+        use std::future::Future as _;
+        let (stop, on_stop) = tokio::sync::watch::channel(());
+        let shutdown = Shutdown(Some(std::sync::Arc::new(ConnHold {
+            stop: on_stop,
+            _open: None,
+            _slot: None,
+        })));
+        let task = tokio::spawn(async move {
+            let stopping = shutdown.stopping();
+            tokio::pin!(stopping);
+            let mut first = true;
+            std::future::poll_fn(|cx| {
+                let spend = std::mem::take(&mut first);
+                while spend
+                    && std::pin::pin!(tokio::task::coop::consume_budget())
+                        .poll(cx)
+                        .is_ready()
+                {}
+                stopping.as_mut().poll(cx)
+            })
+            .await;
+        });
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        stop.send(()).unwrap();
+        let done = tokio::time::timeout(std::time::Duration::from_secs(3), task).await;
+        assert!(done.is_ok(), "the stop never woke the task");
     }
 
     /// Past `max_connections` a new connection waits until one closes; under it, none waits.
