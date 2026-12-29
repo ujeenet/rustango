@@ -274,23 +274,6 @@ impl CsrfConfig {
     }
 }
 
-/// Origin-header check — defense-in-depth over the double-submit
-/// cookie. Returns `true` if the request's Origin header is allowed:
-///
-/// * No Origin header → allow (some clients / curl don't send it).
-/// * Origin's scheme **and** host match the request → allow
-///   (same-origin POST is the common case). An Origin that is not
-///   `scheme://host` — empty, the opaque `null`, a bare hostname —
-///   never counts as same-origin, and a plain `http://` Origin does
-///   not match a request that visibly arrived over TLS.
-/// * Origin matches an entry in `trusted_origins` (exact or
-///   `*.subdomain.example.com` wildcard) → allow.
-/// * Anything else → reject.
-///
-/// An empty `trusted_origins` does not skip the check: the request's
-/// own `Host` is the implicit trusted origin, so same-origin traffic
-/// passes with no configuration and a foreign Origin is rejected by
-/// default.
 /// Split an `Origin` header into `(scheme, host[:port])`.
 ///
 /// `None` when it is not `scheme://host` — an empty header, the
@@ -331,11 +314,32 @@ fn request_is_https(h: &axum::http::HeaderMap, uri_is_https: bool) -> bool {
         .is_some_and(|v| {
             v.split(';')
                 .flat_map(|p| p.split(','))
-                .filter_map(|p| p.trim().strip_prefix("proto="))
-                .any(|p| p.trim_matches('"').eq_ignore_ascii_case("https"))
+                .filter_map(|p| p.trim().split_once('='))
+                .any(|(name, proto)| {
+                    name.eq_ignore_ascii_case("proto")
+                        && proto.trim_matches('"').eq_ignore_ascii_case("https")
+                })
         })
 }
 
+/// Origin-header check — defense-in-depth over the double-submit
+/// cookie. Returns `true` if the request's Origin header is allowed:
+///
+/// * No Origin header → allow over plain HTTP only (curl and other
+///   servers don't send it).
+/// * Origin's scheme **and** host match the request → allow
+///   (same-origin POST is the common case). An Origin that is not
+///   `scheme://host` — empty, the opaque `null`, a bare hostname —
+///   never counts as same-origin, and a plain `http://` Origin does
+///   not match a request that visibly arrived over TLS.
+/// * Origin matches an entry in `trusted_origins` (exact or
+///   `*.subdomain.example.com` wildcard) → allow.
+/// * Anything else → reject.
+///
+/// An empty `trusted_origins` does not skip the check: the request's
+/// own `Host` is the implicit trusted origin, so same-origin traffic
+/// passes with no configuration and a foreign Origin is rejected by
+/// default.
 fn origin_allowed(req: &Request<Body>, trusted: &[String]) -> bool {
     origin_allowed_in(req.headers(), uri_is_https(req.uri()), trusted)
 }
@@ -1445,6 +1449,21 @@ mod tests {
             origin_allowed(&post(None, "app.example.com", false), &empty),
             "no Origin over plain http stays allowed"
         );
+    }
+
+    /// RFC 7239 parameter names have no case.
+    #[test]
+    fn forwarded_proto_says_https_in_any_case() {
+        for (value, https) in [
+            ("proto=https;for=192.0.2.1", true),
+            ("For=192.0.2.1;Proto=\"HTTPS\"", true),
+            ("for=192.0.2.1;proto=http", false),
+            ("for=https", false),
+        ] {
+            let mut h = axum::http::HeaderMap::new();
+            h.insert("forwarded", value.parse().unwrap());
+            assert_eq!(request_is_https(&h, false), https, "{value}");
+        }
     }
 
     /// A wildcard entry covers a non-default port. Matching the raw

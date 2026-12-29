@@ -1018,6 +1018,8 @@ mod tests {
         shutdown_with_no_connections_is_immediate,
         #[cfg(feature = "http2")]
         h2c_prior_knowledge_is_served,
+        #[cfg(feature = "http2")]
+        an_http2_request_has_a_host_header,
         a_slow_header_is_cut_off,
         an_idle_keep_alive_connection_lives_to_its_own_limit,
         a_slow_second_header_is_cut_off,
@@ -1716,6 +1718,36 @@ mod tests {
         .expect("no reply")
         .unwrap();
         assert_eq!(head[3], 0x4, "first frame is SETTINGS: {head:?}");
+    }
+
+    /// HTTP/2 clients send `:authority`; same-origin checks read `Host`.
+    #[cfg(feature = "http2")]
+    async fn an_http2_request_has_a_host_header(runtime: ServeRuntime) {
+        use http_body_util::BodyExt as _;
+        use hyper_util::rt::{TokioExecutor, TokioIo};
+        let echo = |headers: axum::http::HeaderMap| async move {
+            let hosts = headers.get_all(axum::http::header::HOST);
+            let hosts: Vec<_> = hosts.iter().map(|h| h.to_str().unwrap()).collect();
+            hosts.join(" ")
+        };
+        let app = axum::Router::new().route("/", axum::routing::get(echo));
+        let (addr, _stop, _server) =
+            spawn_drained(runtime, app, std::time::Duration::from_secs(1)).await;
+        let io = TokioIo::new(tokio::net::TcpStream::connect(addr).await.unwrap());
+        let (mut client, conn) = hyper::client::conn::http2::handshake(TokioExecutor::new(), io)
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        for host in [None, Some("sent.test")] {
+            let mut req = axum::http::Request::get("http://app.test:8080/");
+            if let Some(host) = host {
+                req = req.header("host", host);
+            }
+            let req = req.body(axum::body::Body::empty()).unwrap();
+            let answer = client.send_request(req).await.unwrap();
+            let body = answer.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body, host.unwrap_or("app.test:8080"));
+        }
     }
 
     /// Reads until the server closes; `false` if it is still open at 3 s.

@@ -35,6 +35,20 @@ impl<A> ConnService<A> {
     }
 }
 
+/// HTTP/2 names the host in `:authority`. Give the app the `Host` it reads,
+/// as RFC 9113 (8.3.1) has a proxy to HTTP/1.1 do.
+#[cfg(feature = "http2")]
+fn fill_host<B>(req: &mut Request<B>) {
+    use axum::http::{header::HOST, HeaderValue, Version};
+    if req.version() != Version::HTTP_2 || req.headers().contains_key(HOST) {
+        return;
+    }
+    let authority = req.uri().authority();
+    if let Some(host) = authority.and_then(|a| HeaderValue::from_str(a.as_str()).ok()) {
+        req.headers_mut().insert(HOST, host);
+    }
+}
+
 impl<A: App> hyper::service::Service<Request<Incoming>> for ConnService<A> {
     type Response = A::Response;
     type Error = A::Error;
@@ -45,6 +59,8 @@ impl<A: App> hyper::service::Service<Request<Incoming>> for ConnService<A> {
         req.extensions_mut().insert(ConnectInfo(self.addr));
         req.extensions_mut().insert(self.shutdown.clone());
         self.clock.mark_served();
+        #[cfg(feature = "http2")]
+        fill_host(&mut req);
         let req = req.map(Body::new);
         let mut app = self.app.borrow_mut();
         // hyper gives no waker here, so an app that must wait moves into the

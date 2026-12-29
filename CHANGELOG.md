@@ -6,6 +6,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- `http2` feature: requests over HTTP/2 have a `Host` header. Before, the CSRF check refused forms sent over HTTP/2, and links built from the request had no host.
+- CSRF: `Forwarded: Proto=https` counts as HTTPS in any letter case.
 - `escapejs` escapes `$` and `{`, so a value cannot run `${...}` code in a JavaScript template string.
 - Webhook signatures: a sign such as `+f` is no longer read as a hex byte.
 - `CsvResponse` sends its download header for a non-ASCII file name too, and replaces characters that disguise the extension with `_`.
