@@ -363,9 +363,9 @@ fn floatformat(
 /// ```
 ///
 /// Every character that means something to HTML or to JS becomes a
-/// `\uXXXX` escape: quotes, slashes, brackets, `&`, `=`, `-`, `;`,
-/// backticks, U+2028 / U+2029 and all control characters. So no input
-/// can inject `</script>` or break the JS syntax.
+/// `\uXXXX` escape: quotes, backslashes, `<`, `>`, `&`, `=`, `-`, `;`,
+/// backticks, `$`, `{`, U+2028 / U+2029 and all control characters. So no
+/// input can inject `</script>` or break the JS syntax.
 fn escapejs(
     value: &Value,
     _: &HashMap<String, Value>,

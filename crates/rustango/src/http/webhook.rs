@@ -217,9 +217,9 @@ fn decode_signature(format: SignatureFormat, signature: &str) -> Option<Vec<u8>>
     match format {
         SignatureFormat::HexSha256WithPrefix => {
             let s = signature.strip_prefix("sha256=")?;
-            from_hex(s)
+            crate::hex::hex_decode(s).ok()
         }
-        SignatureFormat::HexSha256 => from_hex(signature),
+        SignatureFormat::HexSha256 => crate::hex::hex_decode(signature).ok(),
         SignatureFormat::Base64Sha256 => {
             use base64::Engine;
             base64::engine::general_purpose::STANDARD
@@ -227,18 +227,6 @@ fn decode_signature(format: SignatureFormat, signature: &str) -> Option<Vec<u8>>
                 .ok()
         }
     }
-}
-
-fn from_hex(s: &str) -> Option<Vec<u8>> {
-    if !s.len().is_multiple_of(2) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(s.len() / 2);
-    for chunk in s.as_bytes().chunks(2) {
-        let h = std::str::from_utf8(chunk).ok()?;
-        out.push(u8::from_str_radix(h, 16).ok()?);
-    }
-    Some(out)
 }
 
 #[cfg(test)]
@@ -404,24 +392,6 @@ mod tests {
             BODY,
             ""
         ));
-    }
-
-    #[test]
-    fn from_hex_roundtrip() {
-        let bytes: Vec<u8> = (0..=255).collect();
-        let hex = crate::hex::hex_encode(&bytes);
-        let decoded = from_hex(&hex).unwrap();
-        assert_eq!(decoded, bytes);
-    }
-
-    #[test]
-    fn from_hex_rejects_odd_length() {
-        assert_eq!(from_hex("abc"), None);
-    }
-
-    #[test]
-    fn from_hex_rejects_invalid_chars() {
-        assert_eq!(from_hex("zzzz"), None);
     }
 
     /// HMAC over an empty key is computable by anyone.

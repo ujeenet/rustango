@@ -680,22 +680,10 @@ pub fn file_response(
     res
 }
 
-/// Replace with `_` the characters that would let a filename forge extra
-/// `Content-Disposition` directives (`"`, `\\`), break the header (controls)
-/// or disguise the extension (bidi overrides such as U+202E).
+/// [`header_filename`](crate::text::header_filename), and `_` for the
+/// characters that would let a name forge extra directives (`"`, `\`).
 fn sanitize_attachment_filename(name: &str) -> String {
-    name.chars()
-        .map(|c| match c {
-            '"' | '\\' => '_',
-            c if c.is_control() => '_',
-            '\u{061c}'
-            | '\u{200e}'
-            | '\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}' => '_',
-            other => other,
-        })
-        .collect()
+    crate::text::header_filename(name).replace(['"', '\\'], "_")
 }
 
 #[cfg(test)]

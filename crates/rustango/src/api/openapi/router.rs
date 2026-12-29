@@ -47,10 +47,8 @@ fn spec_url(original: &Uri, inner: &Uri) -> String {
 }
 
 async fn swagger_ui(OriginalUri(original): OriginalUri, inner: Uri) -> Html<String> {
-    // A JS string; `<` escaped so the path cannot close the script.
-    let url = serde_json::to_string(&spec_url(&original, &inner))
-        .unwrap_or_default()
-        .replace('<', "\\u003c");
+    // A JS string that cannot close the script.
+    let url = crate::text::json_for_html(&spec_url(&original, &inner)).unwrap_or_default();
     Html(SWAGGER_HTML.replace("{{SPEC_URL}}", &url))
 }
 

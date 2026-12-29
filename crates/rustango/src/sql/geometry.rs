@@ -261,22 +261,11 @@ impl sqlx::Decode<'_, sqlx::Postgres> for Point {
             sqlx::postgres::PgValueFormat::Binary => decode_ewkb_point(value.as_bytes()?),
             sqlx::postgres::PgValueFormat::Text => {
                 let hex = value.as_str()?.trim();
-                let raw = decode_hex(hex)?;
+                let raw = crate::hex::hex_decode(hex)?;
                 decode_ewkb_point(&raw)
             }
         }
     }
-}
-
-#[cfg(feature = "postgres")]
-fn decode_hex(s: &str) -> Result<Vec<u8>, sqlx::error::BoxDynError> {
-    if !s.len().is_multiple_of(2) {
-        return Err("EWKB hex: odd length".into());
-    }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(Into::into))
-        .collect()
 }
 
 #[cfg(feature = "mysql")]
@@ -348,7 +337,8 @@ mod tests {
         encode_ewkb_point(&p, &mut buf);
         // Byte-for-byte equal to PostGIS `ST_AsEWKB(ST_SetSRID(ST_MakePoint(1.5,-2.25),4326))`:
         // 0101000020e6100000000000000000f83f00000000000002c0
-        let expected = decode_hex("0101000020e6100000000000000000f83f00000000000002c0").unwrap();
+        let expected =
+            crate::hex::hex_decode("0101000020e6100000000000000000f83f00000000000002c0").unwrap();
         assert_eq!(buf, expected, "EWKB encoding must match PostGIS");
         assert_eq!(decode_ewkb_point(&buf).unwrap(), p);
     }

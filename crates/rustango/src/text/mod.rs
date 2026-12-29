@@ -1549,6 +1549,7 @@ pub fn smart_split(text: &str) -> Vec<String> {
 /// * Selected ASCII punctuation escaped defensively
 ///   (`=`, `-`, `;`) so a payload like `</script><script>alert(1)`
 ///   cannot construct an event-handler attribute.
+/// * `$` and `{`, so `${...}` cannot run code in a template literal.
 /// * Line terminators U+2028 / U+2029 — JS treats these as line
 ///   terminators in pre-ES2019 engines, which would split a
 ///   string literal mid-content.
@@ -1568,7 +1569,7 @@ pub fn escapejs(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
-            '\\' | '\'' | '"' | '>' | '<' | '&' | '=' | '-' | ';' | '`' => {
+            '\\' | '\'' | '"' | '>' | '<' | '&' | '=' | '-' | ';' | '`' | '$' | '{' => {
                 out.push_str(&format!("\\u{:04X}", ch as u32));
             }
             '\u{2028}' | '\u{2029}' => {
@@ -1581,6 +1582,19 @@ pub fn escapejs(s: &str) -> String {
         }
     }
     out
+}
+
+/// `name` for a `Content-Disposition` header: `_` for each character that
+/// would break the header (controls) or disguise the extension (bidi
+/// overrides such as U+202E). The caller still handles `"` and `\`.
+#[cfg(any(feature = "admin", feature = "template_views"))]
+pub(crate) fn header_filename(name: &str) -> String {
+    let unsafe_char = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}'
+                | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    name.replace(unsafe_char, "_")
 }
 
 /// Embed a JSON-serialized `value` into a
@@ -3971,6 +3985,13 @@ mod tests {
         assert_eq!(escapejs("="), "\\u003D");
         assert_eq!(escapejs("-"), "\\u002D");
         assert_eq!(escapejs(";"), "\\u003B");
+    }
+
+    #[test]
+    fn escapejs_cannot_run_code_in_a_template_literal() {
+        assert_eq!(escapejs("${x}"), "\\u0024\\u007Bx}");
+        // The page itself may have a `$` before the value.
+        assert_eq!(escapejs("{x}"), "\\u007Bx}");
     }
 
     #[test]

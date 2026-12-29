@@ -1164,7 +1164,7 @@ where
             d: self.direction,
         };
         let json = serde_json::to_vec(&wire).expect("cursor position must serialize cleanly");
-        hex_encode(&json)
+        crate::hex::hex_encode(&json)
     }
 }
 
@@ -1179,7 +1179,7 @@ where
     /// - [`CursorError::Json`] when the bytes do not match the
     ///   expected position shape.
     pub fn decode(s: &str) -> Result<Self, CursorError> {
-        let bytes = hex_decode(s).map_err(CursorError::Decode)?;
+        let bytes = crate::hex::hex_decode(s).map_err(CursorError::Decode)?;
         let wire: CursorWire<T> =
             serde_json::from_slice(&bytes).map_err(|e| CursorError::Json(e.to_string()))?;
         Ok(Self {
@@ -1301,32 +1301,6 @@ impl<T, P: serde::Serialize> CursorPage<T, P> {
     #[must_use]
     pub fn previous_token(&self) -> Option<String> {
         self.previous.as_ref().map(Cursor::encode)
-    }
-}
-
-// `hex_decode` stays local: `crate::hex` has no decoder.
-use crate::hex::hex_encode;
-
-fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
-    if !s.len().is_multiple_of(2) {
-        return Err(format!("odd length: {}", s.len()));
-    }
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(s.len() / 2);
-    for chunk in bytes.chunks_exact(2) {
-        let hi = hex_nibble(chunk[0])?;
-        let lo = hex_nibble(chunk[1])?;
-        out.push((hi << 4) | lo);
-    }
-    Ok(out)
-}
-
-fn hex_nibble(b: u8) -> Result<u8, String> {
-    match b {
-        b'0'..=b'9' => Ok(b - b'0'),
-        b'a'..=b'f' => Ok(b - b'a' + 10),
-        b'A'..=b'F' => Ok(b - b'A' + 10),
-        other => Err(format!("non-hex byte: 0x{other:02x}")),
     }
 }
 
@@ -1633,31 +1607,6 @@ mod cursor_tests {
     struct CompositePos {
         created_at: String,
         id: i64,
-    }
-
-    // ---------- hex codec ----------
-
-    #[test]
-    fn hex_round_trip_random_bytes() {
-        let bytes: Vec<u8> = (0u8..=255).collect();
-        let encoded = hex_encode(&bytes);
-        assert_eq!(encoded.len(), 512);
-        assert_eq!(hex_decode(&encoded).unwrap(), bytes);
-    }
-
-    #[test]
-    fn hex_decode_accepts_mixed_case() {
-        assert_eq!(hex_decode("AbCdEf").unwrap(), vec![0xab, 0xcd, 0xef]);
-    }
-
-    #[test]
-    fn hex_decode_rejects_odd_length() {
-        assert!(hex_decode("abc").is_err());
-    }
-
-    #[test]
-    fn hex_decode_rejects_non_hex_byte() {
-        assert!(hex_decode("zz").is_err());
     }
 
     // ---------- Cursor encode/decode ----------

@@ -6,6 +6,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- `escapejs` escapes `$` and `{`, so a value cannot run `${...}` code in a JavaScript template string.
+- Webhook signatures: a sign such as `+f` is no longer read as a hex byte.
+- `CsvResponse` sends its download header for a non-ASCII file name too, and replaces characters that disguise the extension with `_`.
 - CSV exports also defuse a cell that starts with a line feed or a wide `＝`, `＋`, `－` or `＠`.
 
 ## [0.99.5] — 2026-12-29
