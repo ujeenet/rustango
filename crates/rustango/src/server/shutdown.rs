@@ -977,7 +977,7 @@ impl<S> tower::Layer<S> for CountBuilds {
 #[cfg(all(test, feature = "_axum"))]
 mod tests {
     use super::*;
-    #[cfg(feature = "runtime")]
+    #[cfg(any(feature = "runtime", target_os = "linux"))]
     use crate::server::bind_announced;
 
     /// Runs each body on both serve runtimes, `per_core` with four cores.
