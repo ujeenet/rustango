@@ -1012,7 +1012,7 @@ The cookie is `HttpOnly` and `SameSite=Lax`, but not `Secure`. Keep secrets out 
 
 ### CSV downloads
 
-`CsvResponse` makes the browser offer a "Save as" box. Build the body with `csv_from_json_rows`, which quotes fields and also defuses cells that start with `=`, `+`, `-` or `@`, so a spreadsheet cannot run them as formulas.
+`CsvResponse` makes the browser offer a "Save as" box. Build the body with `csv_from_json_rows`, which quotes fields and also defuses cells that start with `=`, `+`, `-` or `@` (also the wide Japanese forms), a tab or a line break, so a spreadsheet cannot run them as formulas.
 
 ```rust
 use rustango::http::csv_response::CsvResponse;

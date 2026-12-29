@@ -1530,38 +1530,6 @@ pub fn smart_split(text: &str) -> Vec<String> {
     out
 }
 
-/// Embed a JSON-serialized `value` into a
-/// `<script type="application/json" id="..."></script>` tag for
-/// safe pass-through to client-side JavaScript.
-///
-/// The canonical "ship a typed object from view to JS" path.
-/// Escapes the JSON XSS-defang characters (`<` `>` `&` plus the
-/// two Unicode line terminators U+2028 and U+2029) so the script
-/// element can't be terminated early by attacker-controlled
-/// content inside the serialized object.
-///
-/// Pair with `JSON.parse(document.getElementById('id').textContent)`
-/// on the client side.
-///
-/// # Errors
-/// Returns `serde_json::Error` only when `value` itself fails to
-/// serialize (e.g. NaN floats in a struct that rejects them) —
-/// the escaping pass is infallible.
-///
-/// ```ignore
-/// use rustango::text::json_script;
-///
-/// #[derive(serde::Serialize)]
-/// struct Bootstrap { user_id: u64, csrf: String }
-///
-/// let html = json_script(&Bootstrap { user_id: 42, csrf: "tok".into() },
-///                       "bootstrap-data")?;
-/// // → <script id="bootstrap-data" type="application/json">{"user_id":42,"csrf":"tok"}</script>
-/// ```
-///
-/// The `element_id` is HTML-attribute-escaped before insertion.
-/// `</script>` inside a string can't break out because `<` →
-/// `&lt;`-equivalent.
 /// Escape a string for safe embedding inside a JavaScript string
 /// literal in HTML.
 ///
@@ -1595,6 +1563,7 @@ pub fn smart_split(text: &str) -> Vec<String> {
 /// assert_eq!(escapejs("a<b"), "a\\u003Cb");
 /// assert_eq!(escapejs("\""), "\\u0022");
 /// ```
+#[must_use]
 pub fn escapejs(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -1614,6 +1583,38 @@ pub fn escapejs(s: &str) -> String {
     out
 }
 
+/// Embed a JSON-serialized `value` into a
+/// `<script type="application/json" id="..."></script>` tag for
+/// safe pass-through to client-side JavaScript.
+///
+/// The canonical "ship a typed object from view to JS" path.
+/// Escapes the JSON XSS-defang characters (`<` `>` `&` plus the
+/// two Unicode line terminators U+2028 and U+2029) so the script
+/// element can't be terminated early by attacker-controlled
+/// content inside the serialized object.
+///
+/// Pair with `JSON.parse(document.getElementById('id').textContent)`
+/// on the client side.
+///
+/// # Errors
+/// Returns `serde_json::Error` only when `value` itself fails to
+/// serialize (e.g. NaN floats in a struct that rejects them) —
+/// the escaping pass is infallible.
+///
+/// ```ignore
+/// use rustango::text::json_script;
+///
+/// #[derive(serde::Serialize)]
+/// struct Bootstrap { user_id: u64, csrf: String }
+///
+/// let html = json_script(&Bootstrap { user_id: 42, csrf: "tok".into() },
+///                       "bootstrap-data")?;
+/// // → <script id="bootstrap-data" type="application/json">{"user_id":42,"csrf":"tok"}</script>
+/// ```
+///
+/// The `element_id` is HTML-attribute-escaped before insertion.
+/// `</script>` inside a string can't break out, because `<` becomes
+/// `\u003C`.
 pub fn json_script<T: serde::Serialize>(
     value: &T,
     element_id: &str,
@@ -1696,8 +1697,8 @@ pub fn truncate_lines(text: &str, max_lines: usize, suffix: &str) -> String {
 ///
 /// CSV-injection defense (formula-prefix `=`, `+`, `-`, `@`, `\t`)
 /// is a separate concern — Excel will execute leading-`=` values
-/// as formulas regardless of quoting. Pair with a prefix-strip
-/// pass when the CSV will be opened in spreadsheet software.
+/// as formulas regardless of quoting. Pair with
+/// [`csv::neutralize_formula`] when a person opens the file.
 #[must_use]
 pub fn escape_csv(value: &str) -> String {
     let needs_quotes =

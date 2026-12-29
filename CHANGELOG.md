@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+
+- CSV exports also defuse a cell that starts with a line feed or a wide `＝`, `＋`, `－` or `＠`.
+
 ## [0.99.5] — 2026-12-29
 
 ### Added
