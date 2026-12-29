@@ -4,12 +4,6 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
-### Fixed
-
-- `parse_cookie_header` keeps the first value of a repeated cookie name, as `cookie_value` does. Before, it kept the last.
-- `TotpSecret::from_base32` refuses letters outside ASCII. Before, it read some of them, such as `Ł`, as another letter.
-- Static files: a `Range` header with a `+` before a number is ignored, as other malformed ones are.
-
 ## [0.99.5] — 2026-12-29
 
 ### Added
@@ -42,6 +36,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Webhook signatures in hex are read strictly: digits only.
 - `CsvResponse` sends its download header for a non-ASCII file name too, and replaces characters that disguise the extension with `_`.
 - CSV exports also defuse a cell that starts with a line feed or a wide `＝`, `＋`, `－` or `＠`.
+- `parse_cookie_header` keeps the first value of a repeated cookie name, as `cookie_value` does. Before, it kept the last.
+- `TotpSecret::from_base32` refuses letters outside ASCII. Before, it read some of them, such as `Ł`, as another letter.
+- Static files: a `Range` header with a `+` before a number is ignored, as other malformed ones are.
 
 ## [0.99.4] — 2026-12-28
 
