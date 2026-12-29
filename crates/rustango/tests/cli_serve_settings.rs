@@ -248,7 +248,9 @@ async fn the_environment_beats_the_runtime_in_the_file() {
 #[tokio::test]
 async fn a_typo_in_the_file_stops_the_start() {
     let project = Project::new("single", "[server]\nruntime = \"percore\"\n").await;
-    let out = project.run("runserver", &[]).output().unwrap();
+    // A start that gets past the typo must end too.
+    let env = [("RUSTANGO_BIND", "not-an-address")];
+    let out = project.run("runserver", &env).output().unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "{said}");
     assert!(said.contains("server.runtime"), "{said}");
