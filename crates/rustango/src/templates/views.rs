@@ -6733,9 +6733,9 @@ mod tests {
         assert_eq!(t.fill(&[("title", "a/b".to_owned())]).unwrap(), "/a/b");
     }
 
-    /// An all-dot value is no dot segment.
+    /// An all-dot value is sent encoded.
     #[test]
-    fn a_dot_value_stays_one_segment() {
+    fn a_dot_value_is_encoded() {
         let s = schema_two_fields();
         let path = SuccessTarget::new("/p/{title}", s, "CreateView", false);
         assert_eq!(

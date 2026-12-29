@@ -482,12 +482,18 @@ fn requested_range(
     let Some((a, b)) = spec.trim().split_once('-') else {
         return Ok(None);
     };
+    // Digits only: `parse` alone also takes a `+`.
+    let number = |s: &str| {
+        s.parse::<u64>()
+            .ok()
+            .filter(|_| s.bytes().all(|b| b.is_ascii_digit()))
+    };
     let (start, end) = match (a.trim(), b.trim()) {
         ("", "") => return Ok(None),
         // `bytes=-N`: the last N bytes.
         ("", n) => {
             // Malformed specs are ignored, not refused (RFC 9110 §14.2).
-            let Ok(n) = n.parse::<u64>() else {
+            let Some(n) = number(n) else {
                 return Ok(None);
             };
             if n == 0 || len == 0 {
@@ -496,14 +502,12 @@ fn requested_range(
             (len.saturating_sub(n), len - 1)
         }
         (a, b) => {
-            let (Ok(start), Ok(last)) = (
-                a.parse::<u64>(),
-                if b.is_empty() {
-                    Ok(u64::MAX)
-                } else {
-                    b.parse::<u64>()
-                },
-            ) else {
+            let last = if b.is_empty() {
+                Some(u64::MAX)
+            } else {
+                number(b)
+            };
+            let (Some(start), Some(last)) = (number(a), last) else {
                 return Ok(None);
             };
             if last < start {
@@ -1147,7 +1151,13 @@ mod tests {
         // Several ranges: the whole file is a valid answer.
         assert_eq!(ranged(server(&dir), "bytes=0-1,4-5").await.status(), 200);
         // Malformed specs are ignored, not refused (RFC 9110 §14.2).
-        for spec in ["bytes=abc-", "bytes=5-3", "bytes=-x", "bytes=1-y"] {
+        for spec in [
+            "bytes=abc-",
+            "bytes=5-3",
+            "bytes=-x",
+            "bytes=1-y",
+            "bytes=+2-4",
+        ] {
             assert_eq!(ranged(server(&dir), spec).await.status(), 200, "{spec}");
         }
     }

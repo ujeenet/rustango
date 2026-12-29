@@ -259,7 +259,7 @@ fn push_part(out: &mut String, part: &str) {
 /// It splits on `;`, then on the first `=` in each chunk, and trims
 /// spaces. A value wrapped in double quotes loses them, per RFC 6265
 /// §5.2. A bad chunk is skipped, and the good ones after it still
-/// parse.
+/// parse. A repeated name keeps the first value, as [`cookie_value`] does.
 ///
 /// Values come from the client, so treat every one as untrusted:
 /// check or decode it before you use it.
@@ -296,7 +296,8 @@ pub fn parse_cookie_header(header: &str) -> std::collections::HashMap<String, St
         if key.is_empty() {
             continue;
         }
-        out.insert(key.to_owned(), unquote(val.trim()).to_owned());
+        out.entry(key.to_owned())
+            .or_insert_with(|| unquote(val.trim()).to_owned());
     }
     out
 }
@@ -578,6 +579,12 @@ mod tests {
         // `name=` with nothing after.
         let m = parse_cookie_header("name=");
         assert_eq!(m.get("name"), Some(&String::new()));
+    }
+
+    #[test]
+    fn parse_cookie_header_first_duplicate_wins() {
+        let m = parse_cookie_header("a=1; a=2");
+        assert_eq!(m.get("a"), Some(&"1".to_owned()));
     }
 
     // -------- cookie_value --------

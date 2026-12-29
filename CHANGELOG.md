@@ -4,6 +4,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+
+- `parse_cookie_header` keeps the first value of a repeated cookie name, as `cookie_value` does. Before, it kept the last.
+- Static files: a `Range` header with a `+` before a number is ignored, as other malformed ones are.
+
 ## [0.99.5] — 2026-12-29
 
 ### Added
