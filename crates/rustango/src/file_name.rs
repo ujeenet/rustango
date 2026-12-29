@@ -10,6 +10,7 @@ const MAX_KEPT_EXT_BYTES: usize = 16;
 /// Drop directory parts and replace anything outside `[a-zA-Z0-9._-]`
 /// with `_`, so the result is safe to use as a storage key. This is
 /// what stops a client-supplied path from escaping the upload prefix.
+/// `.` and `..`, which name folders, become `_` and `__`.
 /// A name longer than [`MAX_FILENAME_BYTES`] is cut, keeping its extension.
 pub fn sanitize_filename(name: &str) -> String {
     // Keep the basename only; clients sometimes send a full path.
@@ -31,6 +32,8 @@ pub fn sanitize_filename(name: &str) -> String {
     }
     if out.is_empty() {
         out.push_str("upload");
+    } else if out == "." || out == ".." {
+        out = "_".repeat(out.len());
     }
     cap(out)
 }
@@ -61,6 +64,11 @@ mod tests {
         assert_eq!(sanitize_filename("My File.png"), "My_File.png");
         assert_eq!(sanitize_filename("évil.jpg"), "_vil.jpg");
         assert_eq!(sanitize_filename(""), "upload");
+        for (folder, name) in [(".", "_"), ("..", "__"), ("a/..", "__"), ("..\\..", "__")] {
+            assert_eq!(sanitize_filename(folder), name);
+        }
+        assert_eq!(sanitize_filename("..."), "...");
+        assert_eq!(sanitize_filename(".env"), ".env");
         // Windows separators, asserted on every platform.
         assert_eq!(sanitize_filename("C:\\windows\\evil.exe"), "evil.exe");
         assert_eq!(sanitize_filename("C:/Users/me/photo.jpg"), "photo.jpg");

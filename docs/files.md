@@ -447,6 +447,7 @@ use rustango::storage::uploads::sanitize_filename;
 sanitize_filename("../../etc/passwd");   // "passwd"   — no traversal
 sanitize_filename("my photo!.png");      // "my_photo_.png"
 sanitize_filename("");                    // "upload"   — never empty
+sanitize_filename("..");                  // "__"       — never a folder
 ```
 
 Names longer than 100 bytes (`MAX_FILENAME_BYTES`) are cut, keeping a short
