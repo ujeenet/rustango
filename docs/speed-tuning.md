@@ -379,10 +379,36 @@ benchmark is like taking the brakes off a car to make it lighter.
 | Layer | What to know |
 |---|---|
 | Access log | One log line per request. Keep it in production, but ship logs fast (stdout, not a slow file). `[logging] access_log = false` turns it off. See [The access log](logging.md#the-access-log). |
-| Compression | Costs CPU on every big response. Often better done by your proxy (nginx, a CDN). |
+| Compression | Costs CPU on every big response. Often better done by your proxy (nginx, a CDN). Or [lower the level](#the-compression-level). |
 | ETag | Hashes the response body. Helps only when clients send `If-None-Match`. |
 | CSP nonce | With the `admin` feature on, `Cli` adds it to every response. An API-only app can build without `admin`. |
 | Debug panel, live reload | Development only. Never in production. |
+
+### The compression level
+
+Compression works like packing a suitcase. Pack fast, and it is bigger. Fold
+everything neatly, and it is smaller, but it takes time.
+
+The **level** says how neatly, from 0 (no packing) to 9. The default is 4. Set it
+where you add the layer:
+
+```rust
+use rustango::middleware::compression::{CompressionLayer, CompressionRouterExt};
+
+let app = app.compression(CompressionLayer::new().level(1));
+```
+
+We measured JSON answers of 4 to 8 KB:
+
+| Level | Time per answer | Size of the answer |
+|---|--:|--:|
+| 1 | about 15 µs | 27–36 % bigger than level 4 |
+| 4 (default) | about 27 µs | |
+| 6 | about 32 µs | 1 % smaller than level 4 |
+
+Pick 1 when the CPU is full and your clients are near, such as other services in
+the same data centre. Keep 4 for browsers and phones: there the network is slower
+than your CPU.
 
 ## A short checklist
 

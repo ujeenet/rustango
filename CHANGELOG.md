@@ -11,10 +11,17 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Per-core mode logs one warning at start when the database pool is too small to split, with the size to set. `check --deploy` reports it too.
 - New projects show the new `[server]` keys as comments; an api project shows the environment variables.
 
+### Changed
+
+- Server: a connection keeps one copy of the app. Before, each request made its own.
+- `CompressionLayer`: less work for each answer it does not compress.
+- `CompressionLayer`: an answer of known size below `min_size_bytes` is sent on without reading it first.
+
 ### Fixed
 
 - Server: a connection timeout of many years in an environment variable is cut to one year. Before, it could make every connection fail.
 - Server: up to 4,096 clients can wait to be accepted, not 128. When many connected at once, some were turned away and waited a second.
+- Server: a connection that had just answered many requests at once could miss the stop signal and hold the shutdown up to its deadline.
 
 ## [0.99.4] — 2026-12-28
 
