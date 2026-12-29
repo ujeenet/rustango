@@ -61,7 +61,7 @@ impl AppBuilder {
     /// feature set, or driver connect failure.
     pub async fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
         // `bootstrap` may run before `serve` reads it.
-        crate::server::shutdown::ServeRuntime::from_env()?;
+        crate::server::shutdown::ServeRuntime::default().or_env()?;
         let url = crate::env::database_url_from_env().map_err(|e| {
             format!(
                 "{e}. Examples:\n  \
@@ -219,14 +219,15 @@ impl AppBuilder {
     /// `bind` failure, or the underlying `axum::serve` returning
     /// an error.
     pub async fn serve(self, addr: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let runtime = crate::server::shutdown::ServeRuntime::from_env()?;
+        let options = crate::server::shutdown::ServeOptions::from_env()?;
+        options.warn_small_pool(&self.pool);
         let app = self.into_service();
         crate::observe::announce();
         let listener =
             crate::server::bind_announced(addr, None, crate::server::shutdown::AddrFrom::Code)
                 .await?;
         crate::server::shutdown::serve_app(
-            runtime,
+            options,
             listener,
             app,
             crate::server::shutdown::DEFAULT_DRAIN_TIMEOUT,

@@ -328,6 +328,8 @@ pub mod __macro_internals {
     }
 }
 
+#[cfg(feature = "tenancy")]
+pub(crate) use db_pool::smallest_split_pool;
 pub use db_pool::{DbConn, DbPool, DbPoolOptions, DbTx};
 /// The per-dialect binders, so nothing outside `executor` copies them.
 #[cfg(feature = "mysql")]
@@ -352,6 +354,8 @@ pub(crate) use pool::PoolId;
 pub(crate) use pool::PoolRef;
 pub(crate) use pool::PoolRole;
 pub(crate) use pool::TenantPlace;
+#[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
+pub(crate) use pool::MAX_CONNECTIONS_ENV;
 #[cfg(feature = "jobs-postgres")]
 pub(crate) use pool::STEP_TIMEOUT;
 #[cfg(feature = "tenancy")]

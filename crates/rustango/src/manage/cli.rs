@@ -6,7 +6,7 @@ use std::pin::Pin;
 
 #[cfg(feature = "config")]
 use crate::middleware::gate::GateLayer;
-use crate::server::shutdown::{App, BuiltRouter, ServeRuntime};
+use crate::server::shutdown::{App, BuiltRouter, ServeOptions};
 #[cfg(any(feature = "config", feature = "tenancy"))]
 use axum::routing::Route;
 use axum::Router;
@@ -1561,6 +1561,8 @@ impl Cli {
     ///   env var still wins (deploy-time overrides need to beat
     ///   committed config), and any subsequent explicit
     ///   [`Cli::bind`] call wins over both.
+    /// - `Settings.server.runtime`, `max_connections` and the two connection
+    ///   timeouts → the serve loop. Their env vars still win.
     /// - `Settings.tenancy.apex_domain` → the tenancy apex host.
     ///   `RUSTANGO_APEX_DOMAIN` still wins.
     /// - The four pool caps of `Settings.tenancy` → the tenant pools, where
@@ -2400,6 +2402,15 @@ impl Cli {
         Ok(None)
     }
 
+    /// The environment over `[server]`, over the defaults.
+    fn serve_options(&self) -> std::io::Result<ServeOptions> {
+        #[cfg(feature = "config")]
+        if let Some(s) = &self.settings_for_layers {
+            return ServeOptions::from_settings(&s.server);
+        }
+        ServeOptions::from_env()
+    }
+
     /// `server.shutdown_timeout_secs`, or the default.
     fn drain_timeout(&self) -> std::time::Duration {
         #[cfg(feature = "config")]
@@ -2840,9 +2851,9 @@ impl Cli {
             );
         }
         // A typo must not migrate first. The workers' probes need no choice.
-        let runtime = match role {
-            Role::Server => ServeRuntime::from_env()?,
-            Role::Workers => ServeRuntime::Shared,
+        let options = match role {
+            Role::Server => self.serve_options()?,
+            Role::Workers => ServeOptions::default(),
         };
         // Else the workers would never start, and dispatches never run.
         #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
@@ -2904,7 +2915,7 @@ impl Cli {
         }
         #[cfg(feature = "tenancy")]
         if self.tenancy {
-            return self.runserver_tenancy(services, role, runtime).await;
+            return self.runserver_tenancy(services, role, options).await;
         }
         #[cfg(not(feature = "tenancy"))]
         if self.tenancy {
@@ -2918,7 +2929,7 @@ impl Cli {
         {
             let url = crate::env::database_url_or_advice()?;
             let pool = crate::sql::Pool::connect(&url).await?;
-            return self.serve_after_boot(pool, services, role, runtime).await;
+            return self.serve_after_boot(pool, services, role, options).await;
         }
         #[cfg(feature = "postgres")]
         {
@@ -2939,10 +2950,10 @@ impl Cli {
                 // necessary setup here rather than restructure the
                 // `#[cfg]` blocks at the top of the fn.
                 let pool = crate::sql::Pool::connect(&url).await?;
-                return self.serve_after_boot(pool, services, role, runtime).await;
+                return self.serve_after_boot(pool, services, role, options).await;
             }
             let pool = crate::sql::Pool::from(crate::sql::Pool::connect_postgres(&url).await?);
-            self.serve_after_boot(pool, services, role, runtime).await
+            self.serve_after_boot(pool, services, role, options).await
         } // end of #[cfg(feature = "postgres")] block for non-tenancy runserver
     }
 
@@ -2953,11 +2964,12 @@ impl Cli {
         pool: crate::sql::Pool,
         services: Option<super::app_services::AppServices>,
         role: Role,
-        runtime: ServeRuntime,
+        options: ServeOptions,
     ) -> Result<(), Box<dyn std::error::Error>> {
         if role == Role::Workers {
             return self.workers_after_boot(pool, services).await;
         }
+        options.warn_small_pool(&pool);
         let drain = self.drain_timeout();
         // Before migrating: a login route that counts per process stops the boot early.
         let app = self.assemble(pool.clone())?;
@@ -2998,7 +3010,7 @@ impl Cli {
                 .await
                 {
                     Ok(listener) => {
-                        crate::server::shutdown::serve_app(runtime, listener, app.into_app(), drain)
+                        crate::server::shutdown::serve_app(options, listener, app.into_app(), drain)
                             .await
                             .map_err(Into::into)
                     }
@@ -3014,7 +3026,7 @@ impl Cli {
         )
         .await?;
         let serving = tokio::spawn(crate::server::shutdown::serve_app(
-            runtime,
+            options,
             listener,
             gate.clone(),
             drain,
@@ -3114,7 +3126,7 @@ impl Cli {
         self,
         services: Option<super::app_services::AppServices>,
         role: Role,
-        runtime: ServeRuntime,
+        options: ServeOptions,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let url =
             crate::env::database_url_from_env().map_err(|e| -> Box<dyn std::error::Error> {
@@ -3130,17 +3142,17 @@ impl Cli {
         match open_registry(&url, true).await? {
             #[cfg(feature = "postgres")]
             crate::sql::Pool::Postgres(_) => {
-                self.runserver_tenancy_on::<sqlx::Postgres>(url, services, role, runtime)
+                self.runserver_tenancy_on::<sqlx::Postgres>(url, services, role, options)
                     .await
             }
             #[cfg(feature = "mysql")]
             crate::sql::Pool::Mysql(_) => {
-                self.runserver_tenancy_on::<sqlx::MySql>(url, services, role, runtime)
+                self.runserver_tenancy_on::<sqlx::MySql>(url, services, role, options)
                     .await
             }
             #[cfg(feature = "sqlite")]
             crate::sql::Pool::Sqlite(_) => {
-                self.runserver_tenancy_on::<sqlx::Sqlite>(url, services, role, runtime)
+                self.runserver_tenancy_on::<sqlx::Sqlite>(url, services, role, options)
                     .await
             }
         }
@@ -3155,7 +3167,7 @@ impl Cli {
         registry_url: String,
         services: Option<super::app_services::AppServices>,
         role: Role,
-        runtime: ServeRuntime,
+        options: ServeOptions,
     ) -> Result<(), Box<dyn std::error::Error>> {
         // Tenant logins are always mounted; refuse before the fleet migrates.
         #[cfg(feature = "admin")]
@@ -3305,7 +3317,7 @@ impl Cli {
             return Ok(());
         }
         let hooks = (self.seed.take(), self.before_serve.take());
-        serve_tenancy(builder, &self.bind, fleet_boot, runtime, hooks).await?;
+        serve_tenancy(builder, &self.bind, fleet_boot, options, hooks).await?;
         run_shutdown_hook(on_shutdown).await;
         Ok(())
     }
@@ -3323,7 +3335,7 @@ async fn serve_tenancy<DB: crate::tenancy::TenantDb>(
         crate::tenancy::migrate_v2::FleetOptions,
         crate::server::FleetBoot,
     )>,
-    runtime: ServeRuntime,
+    options: ServeOptions,
     (seed, before_serve): (Option<SeedFn>, Option<SeedFn>),
 ) -> Result<(), Box<dyn std::error::Error>> {
     let any = seed.is_some() || before_serve.is_some();
@@ -3338,7 +3350,7 @@ async fn serve_tenancy<DB: crate::tenancy::TenantDb>(
         Some((dir, fleet, mode)) => {
             builder.fleet = fleet;
             builder
-                .serve_after_fleet(bind, dir, mode, runtime, hooks)
+                .serve_after_fleet(bind, dir, mode, options, hooks)
                 .await
         }
         None => {
@@ -3348,7 +3360,7 @@ async fn serve_tenancy<DB: crate::tenancy::TenantDb>(
                     .await?;
             }
             builder
-                .serve_from(bind, crate::server::shutdown::AddrFrom::RunServer, runtime)
+                .serve_from(bind, crate::server::shutdown::AddrFrom::RunServer, options)
                 .await
         }
     }
@@ -7052,7 +7064,7 @@ mod observability_without_admin_tests {
             crate::tenancy::migrate_v2::FleetOptions::default(),
             crate::server::FleetBoot::Migrate,
         ));
-        let server = serve_tenancy(b, &addr, fleet, ServeRuntime::default(), (Some(seed), None));
+        let server = serve_tenancy(b, &addr, fleet, ServeOptions::default(), (Some(seed), None));
         let ready = async {
             for _ in 0..200 {
                 if let Ok(mut s) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await {

@@ -855,6 +855,21 @@ pub struct ServerSettings {
     /// believed, so logs and per-IP limits see the real client. Empty
     /// trusts none. `Cli::with_trusted_proxies` in code wins.
     pub trusted_proxies: Vec<String>,
+    /// Which threads run the handlers: `"shared"` (default) or `"per-core"`,
+    /// one runtime per CPU core, which needs handlers that never block and a
+    /// `[database] pool_max_size` of at least 2 × (cores + 1). Not on
+    /// Windows. The `RUSTANGO_SERVE_RUNTIME` env var wins over it.
+    pub runtime: Option<crate::server::shutdown::ServeRuntime>,
+    /// Connections open at once, WebSockets included; the next client waits.
+    /// `None` means 10 000. `RUSTANGO_MAX_CONNECTIONS` wins over it.
+    pub max_connections: Option<std::num::NonZeroUsize>,
+    /// Seconds a new connection gets to send its first request head. `None`
+    /// means 30. `RUSTANGO_HEADER_READ_TIMEOUT_SECS` wins over it.
+    pub header_read_timeout_secs: Option<std::num::NonZeroU64>,
+    /// Seconds an idle connection stays open for its next request. `None`
+    /// means 75. Keep it above the proxy's idle timeout, or it answers 502.
+    /// `RUSTANGO_KEEP_ALIVE_TIMEOUT_SECS` wins over it.
+    pub keep_alive_timeout_secs: Option<std::num::NonZeroU64>,
     /// Per-route body caps and timeouts, keyed by the route pattern as
     /// registered, e.g. `[server.routes."/api/uploads"]`.
     pub routes: std::collections::BTreeMap<String, RouteLimits>,

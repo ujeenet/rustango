@@ -11,9 +11,15 @@
 
 #[cfg(feature = "_axum")]
 mod cores;
+#[cfg(any(feature = "_axum", feature = "config"))]
+pub(crate) mod options;
 
 #[cfg(feature = "_axum")]
-pub(crate) use cores::ServeRuntime;
+use options::ConnLimits;
+#[cfg(feature = "_axum")]
+pub(crate) use options::ServeOptions;
+#[cfg(any(feature = "_axum", feature = "config"))]
+pub use options::ServeRuntime;
 
 /// Waits until the process is asked to stop, by Ctrl-C (SIGINT) or
 /// SIGTERM; on Windows by Ctrl-C, Ctrl-Break, a closed console or a
@@ -408,8 +414,8 @@ pub async fn serve_until_drained(
     app: axum::Router,
     drain: std::time::Duration,
 ) -> std::io::Result<()> {
-    let runtime = ServeRuntime::from_env()?;
-    serve_app(runtime, listener, BuiltRouter::new(app), drain).await
+    let options = ServeOptions::from_env()?;
+    serve_app(options, listener, BuiltRouter::new(app), drain).await
 }
 
 /// What the serve loop can serve: a router, or one with typed layers around
@@ -443,11 +449,11 @@ impl<S> App for S where
 {
 }
 
-/// [`serve_until_drained`] for any [`App`], on a `runtime` the caller read
-/// before it bound or migrated.
+/// [`serve_until_drained`] for any [`App`], with the `options` the caller
+/// read before it bound or migrated.
 #[cfg(feature = "_axum")]
 pub(crate) async fn serve_app(
-    runtime: ServeRuntime,
+    options: ServeOptions,
     listener: tokio::net::TcpListener,
     app: impl App,
     drain: std::time::Duration,
@@ -456,9 +462,9 @@ pub(crate) async fn serve_app(
         target: "rustango::server",
         cores = main_workers(),
         "serving on the {} runtime",
-        runtime.as_str()
+        options.runtime.as_str()
     );
-    drain_on(Box::pin(shutdown_signal()), runtime, listener, app, drain).await
+    serve_with(Box::pin(shutdown_signal()), options, listener, app, drain).await
 }
 
 /// Serve `app` until the task is aborted, through a drain too: a worker's
@@ -468,69 +474,14 @@ pub(crate) async fn serve_probes(
     listener: tokio::net::TcpListener,
     app: impl App,
 ) -> std::io::Result<()> {
-    drain_on(
+    serve_with(
         Box::pin(std::future::pending()),
-        ServeRuntime::Shared,
+        ServeOptions::probes(),
         listener,
         app,
         std::time::Duration::ZERO,
     )
     .await
-}
-
-/// Per-connection time limits of the serve loop.
-#[cfg(feature = "_axum")]
-#[derive(Debug, Clone, Copy)]
-struct ConnLimits {
-    /// A new connection must send its first request head in this time.
-    first_head: std::time::Duration,
-    /// Idle time plus head of every later request. Must exceed the
-    /// proxy's idle timeout (ALB and nginx use 60 s), or it sees 502s.
-    keep_alive: std::time::Duration,
-    /// Open connections at most; the next waits in the listen backlog.
-    max_connections: usize,
-}
-
-#[cfg(feature = "_axum")]
-impl ConnLimits {
-    /// `RUSTANGO_HEADER_READ_TIMEOUT_SECS` (30), `RUSTANGO_KEEP_ALIVE_TIMEOUT_SECS` (75)
-    /// and `RUSTANGO_MAX_CONNECTIONS` (10 000).
-    fn from_env() -> Self {
-        Self {
-            first_head: env_secs("RUSTANGO_HEADER_READ_TIMEOUT_SECS", 30),
-            keep_alive: env_secs("RUSTANGO_KEEP_ALIVE_TIMEOUT_SECS", 75),
-            max_connections: usize::try_from(env_u64("RUSTANGO_MAX_CONNECTIONS", 10_000))
-                .unwrap_or(usize::MAX),
-        }
-    }
-}
-
-#[cfg(feature = "_axum")]
-fn env_secs(name: &str, default: u64) -> std::time::Duration {
-    std::time::Duration::from_secs(env_u64(name, default))
-}
-
-#[cfg(feature = "_axum")]
-fn env_u64(name: &str, default: u64) -> u64 {
-    match std::env::var(name) {
-        Err(_) => default,
-        Ok(v) => v.trim().parse::<u64>().ok().filter(|n| *n > 0).unwrap_or_else(|| {
-            tracing::warn!(target: "rustango::shutdown", var = name, value = ?v, default, "not a positive number; using the default");
-            default
-        }),
-    }
-}
-
-#[cfg(feature = "_axum")]
-async fn drain_on(
-    signal: StopSignal,
-    runtime: ServeRuntime,
-    listener: tokio::net::TcpListener,
-    app: impl App,
-    drain: std::time::Duration,
-) -> std::io::Result<()> {
-    let limits = ConnLimits::from_env();
-    serve_with(signal, runtime, listener, app, drain, limits).await
 }
 
 /// HTTP/1, plus h2c with the `http2` feature. hyper's header timeout
@@ -723,11 +674,10 @@ fn main_workers() -> usize {
 #[cfg(feature = "_axum")]
 async fn serve_with(
     signal: StopSignal,
-    runtime: ServeRuntime,
+    ServeOptions { runtime, limits }: ServeOptions,
     listener: tokio::net::TcpListener,
     app: impl App,
     drain: std::time::Duration,
-    limits: ConnLimits,
 ) -> std::io::Result<()> {
     let own_core = runtime == ServeRuntime::PerCore;
     let cores = if own_core {
@@ -1040,6 +990,14 @@ mod tests {
     #[cfg(feature = "runtime")]
     use crate::server::bind_announced;
 
+    /// `runtime` with the default limits.
+    fn on(runtime: ServeRuntime) -> ServeOptions {
+        ServeOptions {
+            runtime,
+            ..Default::default()
+        }
+    }
+
     /// Runs each body on both serve runtimes, `per_core` with four cores.
     macro_rules! on_both_runtimes {
         ($($(#[$cfg:meta])* $name:ident,)+) => {
@@ -1198,11 +1156,11 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop, on_stop) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(drain_on(
+        let server = tokio::spawn(serve_with(
             Box::pin(async move {
                 let _ = on_stop.await;
             }),
-            runtime,
+            on(runtime),
             listener,
             BuiltRouter::new(app),
             std::time::Duration::from_millis(200),
@@ -1253,15 +1211,17 @@ mod tests {
             Box::pin(async move {
                 let _ = on_stop.await;
             }),
-            runtime,
+            ServeOptions {
+                runtime,
+                limits: ConnLimits {
+                    first_head: std::time::Duration::from_millis(300),
+                    keep_alive: std::time::Duration::from_millis(1500),
+                    max_connections,
+                },
+            },
             listener,
             BuiltRouter::new(app),
             std::time::Duration::from_millis(200),
-            ConnLimits {
-                first_head: std::time::Duration::from_millis(300),
-                keep_alive: std::time::Duration::from_millis(1500),
-                max_connections,
-            },
         ));
         (addr, stop)
     }
@@ -1333,15 +1293,17 @@ mod tests {
             Box::pin(async move {
                 let _ = on_stop.await;
             }),
-            runtime,
+            ServeOptions {
+                runtime,
+                limits: ConnLimits {
+                    first_head: std::time::Duration::from_secs(30),
+                    keep_alive: std::time::Duration::from_secs(30),
+                    max_connections: 1,
+                },
+            },
             listener,
             BuiltRouter::new(app),
             std::time::Duration::from_millis(200),
-            ConnLimits {
-                first_head: std::time::Duration::from_secs(30),
-                keep_alive: std::time::Duration::from_secs(30),
-                max_connections: 1,
-            },
         ));
         let mut ws = tokio::net::TcpStream::connect(addr).await.unwrap();
         ws.write_all(
@@ -1369,7 +1331,7 @@ mod tests {
         drop(stop);
     }
 
-    /// `drain_on` serving `app` until the returned sender fires.
+    /// `serve_with` serving `app` until the returned sender fires.
     async fn spawn_drained(
         runtime: ServeRuntime,
         app: axum::Router,
@@ -1382,11 +1344,11 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop, on_stop) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(drain_on(
+        let server = tokio::spawn(serve_with(
             Box::pin(async move {
                 let _ = on_stop.await;
             }),
-            runtime,
+            on(runtime),
             listener,
             BuiltRouter::new(app),
             drain,
@@ -1990,9 +1952,9 @@ mod tests {
             let breaks = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let server = tokio::spawn(drain_on(
+            let server = tokio::spawn(serve_with(
                 Box::pin(std::future::pending()),
-                ServeRuntime::PerCore,
+                on(ServeRuntime::PerCore),
                 listener,
                 Brittle(breaks.clone()),
                 std::time::Duration::from_secs(1),

@@ -176,7 +176,7 @@ impl Builder<sqlx::Postgres> {
     /// invalid, an unknown `RUSTANGO_SERVE_RUNTIME`, or the connection failure.
     pub async fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
         // `migrate` and the seed may run before `serve` reads it.
-        crate::server::shutdown::ServeRuntime::from_env()?;
+        crate::server::shutdown::ServeRuntime::default().or_env()?;
         let apex = crate::tenancy::server::apex_domain();
         let registry_url = crate::env::database_url_from_env()?;
         let registry = sqlx::Postgres::connect_registry(&registry_url).await?;
@@ -1727,13 +1727,14 @@ impl<DB: TenantDb> Builder<DB> {
         addr: &str,
         dir: std::path::PathBuf,
         mode: FleetBoot,
-        runtime: crate::server::shutdown::ServeRuntime,
+        options: crate::server::shutdown::ServeOptions,
         after: H,
     ) -> Result<(), Box<dyn std::error::Error>>
     where
         H: FnOnce(crate::sql::DbPool<DB>) -> Fut,
         Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
     {
+        self.report_small_pools(options);
         let drain = self.drain_timeout;
         let gate = crate::manage::boot_gate::BootGate::default();
         // Only `run-server` serves after a boot fleet.
@@ -1745,7 +1746,7 @@ impl<DB: TenantDb> Builder<DB> {
         .await?;
         let port = listener.local_addr()?.port();
         let serving = tokio::spawn(crate::server::shutdown::serve_app(
-            runtime,
+            options,
             listener,
             gate.clone(),
             drain,
@@ -1873,6 +1874,12 @@ impl<DB: TenantDb> Builder<DB> {
         Ok(())
     }
 
+    /// Log the pools `options` cannot split between the cores.
+    fn report_small_pools(&self, options: crate::server::shutdown::ServeOptions) {
+        options.warn_small_pool(&self.pools.registry_pool());
+        options.note_small_tenant_pools(self.pools.pool_config());
+    }
+
     #[allow(clippy::unused_self)]
     fn warn_email_gaps(&self) {
         #[cfg(feature = "sso")]
@@ -1888,8 +1895,8 @@ impl<DB: TenantDb> Builder<DB> {
     /// # Errors
     /// As [`Self::into_router`], plus a bind failure on `addr`.
     pub async fn serve(self, addr: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let runtime = crate::server::shutdown::ServeRuntime::from_env()?;
-        self.serve_from(addr, crate::server::shutdown::AddrFrom::Code, runtime)
+        let options = crate::server::shutdown::ServeOptions::from_env()?;
+        self.serve_from(addr, crate::server::shutdown::AddrFrom::Code, options)
             .await
     }
 
@@ -1898,10 +1905,11 @@ impl<DB: TenantDb> Builder<DB> {
         mut self,
         addr: &str,
         from: crate::server::shutdown::AddrFrom,
-        runtime: crate::server::shutdown::ServeRuntime,
+        options: crate::server::shutdown::ServeOptions,
     ) -> Result<(), Box<dyn std::error::Error>> {
         // Before the fleet or the registry is touched: tenant logins count on it.
         crate::auth::account_lockout::require_shared_on(&crate::env::Tier::current())?;
+        self.report_small_pools(options);
         let drain = self.drain_timeout;
         let apex = self.apex.clone();
         self.warn_email_gaps();
@@ -1911,7 +1919,7 @@ impl<DB: TenantDb> Builder<DB> {
         let app = tag_listener_port(app, &listener)?;
         let (app, jobs) = jobs.start(app).await?;
         let app = BuiltRouter::new(app);
-        let served = crate::server::shutdown::serve_app(runtime, listener, app, drain).await;
+        let served = crate::server::shutdown::serve_app(options, listener, app, drain).await;
         jobs.shutdown().await;
         served?;
         Ok(())

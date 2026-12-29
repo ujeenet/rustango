@@ -231,14 +231,25 @@ You can give each core its own small server instead. A connection then stays on
 the core that accepted it. Think of a supermarket: one long shared line, or one
 line per checkout.
 
-```bash
-RUSTANGO_SERVE_RUNTIME=per-core ./target/release/myapp
+```toml
+# config/prod_settings.toml
+[server]
+runtime = "per-core"
 ```
 
 | Value | What it does |
 |---|---|
-| `shared` (or not set) | One runtime for all threads. The default. |
-| `per-core` | One runtime per core. Not on Windows. |
+| `"shared"` (or not set) | One runtime for all threads. The default. |
+| `"per-core"` | One runtime per core. Not on Windows. |
+
+Or set a variable. It wins over the file:
+
+```bash
+RUSTANGO_SERVE_RUNTIME=per-core ./target/release/myapp
+```
+
+Use the variable if your app does not read settings: that is an app without
+`Cli::with_settings...`, or one built with `AppBuilder`.
 
 Any other value stops the start with an error, so a typo cannot hide. On Windows,
 `per-core` does too: use `shared` there.
@@ -258,9 +269,15 @@ pool_max_size >= 2 × (cores + 1)      # 8 cores: at least 18
 ```
 
 A smaller pool still works, but all cores share it, and database requests can
-then be **slower** than in `shared` mode. This often happens with many small
-tenant pools. A busy core can borrow free connections from the others: at once
-when they were not used lately, after about a tenth of a second otherwise.
+then be **slower** than in `shared` mode. The server logs a warning at start with
+your numbers and the size to set. `cargo run -- check --deploy` says the same,
+for the machine it runs on.
+
+This often happens with many small tenant pools. The warning is about the main
+pool only. For the tenant pools, the start log has an `INFO` line.
+
+A busy core can borrow free connections from the others: at once when they were
+not used lately, after about a tenth of a second otherwise.
 
 **Never block in a handler.** In `shared` mode another thread can pick up the
 waiting requests. In `per-core` mode they wait on that core. Use
@@ -275,6 +292,45 @@ Good to know:
   `RUST_MIN_STACK` does not.
 - `after_connect` hooks run on the main runtime, and `min_connections` keeps
   connections open for the main part only.
+
+### Switch and switch back
+
+Before you set `per-core`, check four things:
+
+1. **No handler blocks.** Look for slow file reads, password hashing, big loops
+   and `std::thread::sleep`. Move them into `tokio::task::spawn_blocking`.
+2. **No `tokio::task::block_in_place`,** in your code or in a crate you call.
+   It panics.
+3. **The pool is big enough.** Set `[database] pool_max_size` to at least
+   2 × (cores + 1). `cargo run -- check --deploy` tells you if it is not.
+4. **The server does not run on Windows.**
+
+Then set `runtime = "per-core"` and restart. Read the start log. It names the mode:
+
+```text
+INFO rustango::server: serving on the per-core runtime cores=8
+```
+
+If there is a warning about the database pool, fix that first. Then measure your
+own app in both modes.
+
+To switch back, set `runtime = "shared"` or delete the line, and restart. In a
+hurry? `RUSTANGO_SERVE_RUNTIME=shared` wins over the file. Nothing is stored, so
+you can switch as often as you like. Your code, your data and your URLs stay the
+same.
+
+### Connection limits
+
+These three keys work in both modes. The defaults are fine for most apps.
+
+| `[server]` key | Variable | Default | What it does |
+|---|---|---|---|
+| `max_connections` | `RUSTANGO_MAX_CONNECTIONS` | 10 000 | Connections open at once, WebSockets too. The next client waits. |
+| `header_read_timeout_secs` | `RUSTANGO_HEADER_READ_TIMEOUT_SECS` | 30 | How long a new connection may take to send its first request. |
+| `keep_alive_timeout_secs` | `RUSTANGO_KEEP_ALIVE_TIMEOUT_SECS` | 75 | How long an idle connection stays open. Keep it above the idle timeout of your proxy, or users see 502 errors. |
+
+The variable wins over the file. A `0` in the file stops the start with an error.
+A `0` in a variable is skipped with a warning.
 
 ## SQLite for development
 
@@ -335,7 +391,8 @@ benchmark is like taking the brakes off a car to make it lighter.
 3. Count the queries per request. Remove the ones you do not need.
 4. Size the pool to the database, and count every replica.
 5. Make sure `configure_pools` runs before the first pool opens.
-6. Try `RUSTANGO_SERVE_RUNTIME=per-core` with a big enough pool, and measure.
+6. Try `[server] runtime = "per-core"` with a big enough pool, and measure. Read
+   [Switch and switch back](#switch-and-switch-back) first.
 7. Keep the safety layers. Drop only the dev-only ones.
 8. Measure again. Celebrate. Maybe with a coffee (a fast one).
 

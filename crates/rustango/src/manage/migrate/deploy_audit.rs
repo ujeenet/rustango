@@ -1,6 +1,7 @@
 //! `check --deploy` and `check --settings`.
 
 use super::*;
+use crate::server::shutdown::ServeOptions;
 
 /// Snapshot of the env vars `manage check --deploy` cares about.
 /// Lifted out so the audit logic is pure (testable without
@@ -254,18 +255,41 @@ pub(crate) fn login_store_audit(
 /// the prod tier. Pure function over the loaded settings + resolved
 /// tier, no env-var poking.
 ///
+/// `pool` is the one the server would use, for [`serve_audit`].
+///
 /// A missing `config/default.toml` warns on the prod tier only (the
 /// project might not use the layered loader at all). Bad TOML
 /// shape surfaces as a warning so the operator notices but the
 /// rest of the audit still runs.
 #[cfg(feature = "config")]
-pub(super) fn run_settings_audit(out: &mut DeployAuditFindings) {
+pub(super) fn run_settings_audit(pool: &crate::sql::Pool, out: &mut DeployAuditFindings) {
     use crate::config::Settings;
 
     let env_tier = Settings::current_env_tier();
     out.info
         .push(format!("config tier resolved to `{env_tier}`"));
-    settings_audit_loaded(&env_tier, Settings::load_from_env(), out);
+    let loaded = Settings::load_from_env();
+    // Without a usable file the server still reads the environment.
+    let server = loaded.as_ref().map(|s| s.server.clone());
+    serve_audit(
+        ServeOptions::from_settings(&server.unwrap_or_default()),
+        pool,
+        out,
+    );
+    settings_audit_loaded(&env_tier, loaded, out);
+}
+
+/// What a start would refuse or warn about in the serve loop's options, on
+/// any tier. The cores are this machine's.
+pub(super) fn serve_audit(
+    options: std::io::Result<ServeOptions>,
+    pool: &crate::sql::Pool,
+    out: &mut DeployAuditFindings,
+) {
+    match options {
+        Ok(options) => out.warnings.extend(options.small_pool(pool)),
+        Err(e) => out.errors.push(e.to_string()),
+    }
 }
 
 /// `check --settings`: where each setting comes from, values of secrets hidden.

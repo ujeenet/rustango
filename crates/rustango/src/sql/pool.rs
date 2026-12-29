@@ -676,6 +676,19 @@ impl Pool {
         }
     }
 
+    /// [`DbPool::too_small_for`](super::DbPool::too_small_for) of the pool inside.
+    #[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
+    pub(crate) fn too_small_for(&self, cores: usize) -> Option<(usize, usize)> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => p.too_small_for(cores),
+            #[cfg(feature = "mysql")]
+            Pool::Mysql(p) => p.too_small_for(cores),
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(p) => p.too_small_for(cores),
+        }
+    }
+
     /// Every connection is open and checked out: the next query waits.
     #[cfg(feature = "_http_layers")]
     #[must_use]

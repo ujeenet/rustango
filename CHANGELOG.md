@@ -4,7 +4,15 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `[server] runtime = "shared"` or `"per-core"` switches the server mode in the settings file. `RUSTANGO_SERVE_RUNTIME` wins over it.
+- `[server] max_connections`, `header_read_timeout_secs` and `keep_alive_timeout_secs`. Their environment variables win over them.
+- Per-core mode logs one warning at start when the database pool is too small to split, with the size to set. `check --deploy` reports it too.
+
 ### Fixed
+
+- Server: a connection timeout of many years in an environment variable is cut to one year. Before, it could make every connection fail.
 
 - Server: up to 4,096 clients can wait to be accepted, not 128. When many connected at once, some were turned away and waited a second.
 

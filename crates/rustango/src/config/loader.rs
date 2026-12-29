@@ -793,6 +793,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A typo in the serve loop's keys, or a 0, stops the boot and names the key.
+    #[test]
+    fn serve_loop_keys_refuse_nonsense() {
+        let root = fresh_root("serve_loop");
+        let refused = |key: &str, value: &str| {
+            write(
+                &root,
+                "default.toml",
+                &format!("[server]\n{key} = {value}\n"),
+            );
+            let err = load_with_root(&root, "missing-env").unwrap_err();
+            let text = err.to_string();
+            assert!(text.contains(&format!("server.{key}")), "{text}");
+            text
+        };
+        for typo in ["\"percore\"", "\"Per-Core\"", "\"\""] {
+            let text = refused("runtime", typo);
+            assert!(text.contains("expected `shared` or `per-core`"), "{text}");
+        }
+        for key in [
+            "max_connections",
+            "header_read_timeout_secs",
+            "keep_alive_timeout_secs",
+        ] {
+            assert!(refused(key, "0").contains("nonzero"), "{key}");
+            refused(key, "\"many\"");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// One non-UTF-8 env var must not panic the load.
     #[cfg(unix)]
     #[test]

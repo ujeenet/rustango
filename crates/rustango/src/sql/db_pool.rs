@@ -409,6 +409,12 @@ impl<DB: Database> Slice<DB> {
     }
 }
 
+/// The least connections a pool needs to be cut into slices: two for each
+/// core and for the main runtime.
+pub(crate) const fn smallest_split_pool(cores: usize) -> usize {
+    2 * (cores + 1)
+}
+
 /// The slices of the serve cores. They start without slots and take them
 /// from the main slice as they need them, so no slot is ever made or lost.
 struct Cores<DB: Database> {
@@ -632,6 +638,15 @@ impl<DB: Database> DbPool<DB> {
     #[cfg(all(feature = "sse", feature = "postgres"))]
     pub(crate) fn after_connect_hook(&self) -> Option<AfterConnect<DB>> {
         self.shared.options.after_connect.clone()
+    }
+
+    /// This pool's size and [`smallest_split_pool`] when it is below that;
+    /// `None` for an in-memory SQLite database, which no size splits.
+    #[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
+    pub(crate) fn too_small_for(&self, cores: usize) -> Option<(usize, usize)> {
+        let max = self.shared.options.max_connections as usize;
+        let split = self.shared.keep_one_open || self.shared.sliceable(cores);
+        (!split).then(|| (max, smallest_split_pool(cores)))
     }
 
     /// The pool's sizing and timing.
@@ -890,10 +905,12 @@ impl<DB: Database> Shared<DB> {
         self.cores.get().is_some()
     }
 
-    /// Two connections per core and for the main runtime. An in-memory
-    /// SQLite database stays on one slice: its connections are the database.
+    /// An in-memory SQLite database stays on one slice: its connections are
+    /// the database.
     fn sliceable(&self, cores: usize) -> bool {
-        cores > 0 && !self.keep_one_open && self.options.max_connections as usize / (cores + 1) >= 2
+        cores > 0
+            && !self.keep_one_open
+            && self.options.max_connections as usize >= smallest_split_pool(cores)
     }
 
     fn cut(&self, count: usize) -> Cores<DB> {

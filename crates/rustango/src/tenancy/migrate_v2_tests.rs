@@ -2170,7 +2170,7 @@ async fn boot_binds_before_the_fleet_runs() {
         &addr,
         root,
         crate::server::FleetBoot::Migrate,
-        crate::server::shutdown::ServeRuntime::default(),
+        crate::server::shutdown::ServeOptions::default(),
         |_| async { Ok(()) },
     );
     let client = async {

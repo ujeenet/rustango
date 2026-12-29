@@ -49,7 +49,8 @@ cargo run -- --help                  # every command your features have
 
 - The database: `DB_HOST`, `DB_USER`, `DB_NAME`, `DB_PASSWORD_FILE` and so on, or `DATABASE_URL`. A complete `DB_*` set wins, except over a `DATABASE_URL` typed in the shell when `DB_*` comes from `.env`.
 - Settings: `config/default.toml`, then `config/<env>_settings.toml`, then `RUSTANGO__SECTION__KEY`. `RUSTANGO_ENV` picks the file.
-- `RUSTANGO_SERVE_RUNTIME=per-core`: one runtime per CPU core, faster under load; handlers must never block, and the pool needs 2 × (cores + 1) connections. Default `shared`; an error on Windows.
+- `[server] runtime = "per-core"`: one runtime per CPU core. Handlers must never block or call `block_in_place`, and `[database] pool_max_size` must be at least 2 × (cores + 1): a smaller one is a warning at start and in `check --deploy`. Default `"shared"`; an error on Windows. `RUSTANGO_SERVE_RUNTIME` wins over it.
+- `[server] max_connections` (10000), `header_read_timeout_secs` (30), `keep_alive_timeout_secs` (75): `RUSTANGO_MAX_CONNECTIONS` and so on win over them. `0` in the file is an error.
 - `Cli`: `.nest_with("/admin", f)` (`f` gets the pool), `.jobs(..)`, `.scheduler(..)`, `.mailer(..)`, `.tenancy()`, `.with_csrf()`, `.error_format(..)`.
 - Tenants: `--tenant acme` or `--all-tenants` runs your own command for one or for all; read `ctx.tenant_pool()`.
 

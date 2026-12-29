@@ -1034,6 +1034,7 @@ production-readiness checks.
 - `RUSTANGO_APEX_DOMAIN` set — the warning fires for **every** project when unset or `localhost`, and says so; single-tenant projects can ignore it
 - The database address pointing at `localhost` / `127.0.0.1` (warning — usually a managed hostname in production)
 - `RUSTANGO_BIND` starting `127.0.0.1` (warning — loopback-only won't accept external traffic)
+- With `[server] runtime = "per-core"`: the database pool is big enough to split between the CPU cores of this machine ([Switch and switch back](speed-tuning.md#switch-and-switch-back))
 - A settings-tier audit over your TOML, flagging dev defaults left in a prod tier (needs the `config` feature)
 - `Meta.required_db_vendor` / `required_db_features` on every registered model, checked against the dialect you are actually connected to
 
@@ -2010,7 +2011,9 @@ own last ping.
 
 One `/ready` answer is reused for 1 second, so a probe flood runs the checks once
 a second; `HealthRouter::ready_cache(d)` changes it. The server holds at most
-`RUSTANGO_MAX_CONNECTIONS` (10 000) connections; the next waits in the backlog.
+`[server] max_connections` (10 000) connections; the next waits in the backlog.
+`RUSTANGO_MAX_CONNECTIONS` wins over the setting. See
+[Connection limits](speed-tuning.md#connection-limits).
 
 Run `manage dbmigrate apply` once as a pre-deploy Job and start the app with
 `[migrate] boot = "wait"`: `/ready` stays 503 until the Job has applied every
