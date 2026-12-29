@@ -36,6 +36,8 @@ A small speed release. Nothing in your code changes, and there is no migration. 
 - **A clean stop under load.** A busy connection no longer misses the stop signal. *For every app that restarts while people use it.*
 - **The right page after sign-in.** A page whose path only begins like the login page, such as `/admin/login_attempts`, is no longer skipped. *For the admin and the tenant admin.*
 - **Safer file names.** `sanitize_filename` never returns `.` or `..`. *For uploads that keep the client's name.* See [Files](files.md#safe-filenames).
+- **Forms work over HTTP/2.** With the `http2` feature, requests now carry a `Host` header, so same-site form posts pass the CSRF check. *For apps that turn on `http2`.*
+- **Safer exports and links.** CSV exports defuse more kinds of formula, a download keeps its name in any alphabet, and outbound calls refuse more addresses that are not public. *For exports, webhooks and links from users.*
 
 ### 0.99.4 (2026-12-28)
 

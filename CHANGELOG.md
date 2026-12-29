@@ -4,16 +4,6 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
-### Fixed
-
-- `http2` feature: requests over HTTP/2 have a `Host` header. Before, the CSRF check refused forms sent over HTTP/2, and links built from the request had no host.
-- Outbound calls also refuse `5f00::/16`, `2001::/23`, `100::/63` and `192.88.99.0/24`, which are not public. The allow list can let them in.
-- CSRF: `Forwarded: Proto=https` counts as HTTPS in any letter case.
-- `escapejs` escapes `$` and `{`, so a value cannot run `${...}` code in a JavaScript template string.
-- Webhook signatures: a sign such as `+f` is no longer read as a hex byte.
-- `CsvResponse` sends its download header for a non-ASCII file name too, and replaces characters that disguise the extension with `_`.
-- CSV exports also defuse a cell that starts with a line feed or a wide `＝`, `＋`, `－` or `＠`.
-
 ## [0.99.5] — 2026-12-29
 
 ### Added
@@ -39,6 +29,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Server: a connection that had just answered many requests at once could miss the stop signal and hold the shutdown up to its deadline.
 - After sign-in, a page whose path only begins like the login or logout page, such as `/admin/login_attempts`, is no longer skipped.
 - Postgres: a comment with a `\` is stored as written when `standard_conforming_strings` is off.
+- `http2` feature: requests over HTTP/2 have a `Host` header. Before, the CSRF check refused forms sent over HTTP/2, and links built from the request had no host.
+- Outbound calls also refuse `5f00::/16`, `2001::/23`, `100::/63` and `192.88.99.0/24`, which are not public. The allow list can let them in.
+- CSRF: `Forwarded: Proto=https` counts as HTTPS in any letter case.
+- `escapejs` also escapes `$` and `{`, so its output is safe in JavaScript template strings.
+- Webhook signatures in hex are read strictly: digits only.
+- `CsvResponse` sends its download header for a non-ASCII file name too, and replaces characters that disguise the extension with `_`.
+- CSV exports also defuse a cell that starts with a line feed or a wide `＝`, `＋`, `－` or `＠`.
 
 ## [0.99.4] — 2026-12-28
 

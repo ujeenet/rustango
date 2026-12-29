@@ -164,6 +164,11 @@ Nothing to change in your code. There is no migration.
   the feature off, the app refuses to start and says why.
 - **`sanitize_filename`** turns `.` and `..` into `_` and `__`. Other names are
   as before.
+- **Outbound calls** (webhooks, OAuth2, `Egress`) also refuse `5f00::/16`,
+  `2001::/23`, `100::/63` and `192.88.99.0/24`. If you call a server there, list
+  it in `RUSTANGO_OUTBOUND_ALLOW`.
+- **`escapejs`** also writes `$` and `{` as `\u0024` and `\u007B`. JavaScript
+  reads the same text.
 
 ## 0.99.4
 
