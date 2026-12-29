@@ -34,6 +34,8 @@ A small speed release. Nothing in your code changes, and there is no migration. 
 - **Less work per request.** A connection keeps one copy of the app, where each request used to make its own. *For every app.*
 - **Room for more clients at once.** Up to 4,096 can wait to connect, not 128. *For servers with sudden crowds.*
 - **A clean stop under load.** A busy connection no longer misses the stop signal. *For every app that restarts while people use it.*
+- **The right page after sign-in.** A page whose path only begins like the login page, such as `/admin/login_attempts`, is no longer skipped. *For the admin and the tenant admin.*
+- **Safer file names.** `sanitize_filename` never returns `.` or `..`. *For uploads that keep the client's name.* See [Files](files.md#safe-filenames).
 
 ### 0.99.4 (2026-12-28)
 

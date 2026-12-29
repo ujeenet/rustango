@@ -162,6 +162,8 @@ Nothing to change in your code. There is no migration.
   Without them the server works as before. The environment variables still win.
 - **`compression_level` needs the `compression` feature.** With the key set and
   the feature off, the app refuses to start and says why.
+- **`sanitize_filename`** turns `.` and `..` into `_` and `__`. Other names are
+  as before.
 
 ## 0.99.4
 

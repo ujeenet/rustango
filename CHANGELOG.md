@@ -4,15 +4,6 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
-### Changed
-
-- `sanitize_filename` turns `.` and `..` into `_` and `__`.
-
-### Fixed
-
-- After sign-in, a page whose path only begins like the login or logout page, such as `/admin/login_attempts`, is no longer skipped.
-- Postgres: a comment with a `\` is stored as written when `standard_conforming_strings` is off.
-
 ## [0.99.5] — 2026-12-29
 
 ### Added
@@ -28,6 +19,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Server: a connection keeps one copy of the app. Before, each request made its own.
 - `CompressionLayer` boxes a future only for an answer it compresses.
 - `CompressionLayer`: an answer of known size below `min_size_bytes` is sent on without reading it first.
+- `sanitize_filename` turns `.` and `..` into `_` and `__`.
 
 ### Fixed
 
@@ -35,6 +27,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Server: a connection timeout of many years in an environment variable is cut to one year. Before, it could make every connection fail.
 - Server: up to 4,096 clients can wait to be accepted, not 128. When many connected at once, some were turned away and waited a second.
 - Server: a connection that had just answered many requests at once could miss the stop signal and hold the shutdown up to its deadline.
+- After sign-in, a page whose path only begins like the login or logout page, such as `/admin/login_attempts`, is no longer skipped.
+- Postgres: a comment with a `\` is stored as written when `standard_conforming_strings` is off.
 
 ## [0.99.4] — 2026-12-28
 
