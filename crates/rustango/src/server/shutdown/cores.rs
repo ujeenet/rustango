@@ -34,6 +34,15 @@ impl ServeRuntime {
     fn parse(value: &str) -> io::Result<Self> {
         match value.trim() {
             "" | "shared" => Ok(Self::Shared),
+            // Cores share one listening socket. On Windows a core that loses the
+            // race for a client can hang in `accept`.
+            "per-core" if cfg!(windows) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "{}=per-core does not run on Windows: use \"shared\"",
+                    Self::VAR
+                ),
+            )),
             "per-core" => Ok(Self::PerCore),
             other => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -164,12 +173,18 @@ mod tests {
         for (value, want) in [
             ("", ServeRuntime::Shared),
             ("shared", ServeRuntime::Shared),
+            #[cfg(not(windows))]
             (" per-core ", ServeRuntime::PerCore),
         ] {
             assert_eq!(ServeRuntime::parse(value).unwrap(), want, "{value:?}");
             if !value.is_empty() {
                 assert_eq!(want.as_str(), value.trim());
             }
+        }
+        #[cfg(windows)]
+        {
+            let refused = ServeRuntime::parse("per-core").unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
         }
         for value in ["percore", "Per-Core", "1"] {
             let msg = ServeRuntime::parse(value).unwrap_err().to_string();

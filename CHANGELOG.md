@@ -8,7 +8,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
-- `RUSTANGO_SERVE_RUNTIME=per-core` serves on one runtime per CPU core, each with its own part of the database pool. Off by default.
+- `RUSTANGO_SERVE_RUNTIME=per-core` serves on one runtime per CPU core, each with its own part of the database pool. Off by default; not on Windows.
 
 ### Changed
 

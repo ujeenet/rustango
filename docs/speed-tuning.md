@@ -237,9 +237,10 @@ RUSTANGO_SERVE_RUNTIME=per-core ./target/release/myapp
 | Value | What it does |
 |---|---|
 | `shared` (or not set) | One runtime for all threads. The default. |
-| `per-core` | One runtime per core. |
+| `per-core` | One runtime per core. Not on Windows. |
 
-Any other value stops the start with an error, so a typo cannot hide.
+Any other value stops the start with an error, so a typo cannot hide. On Windows,
+`per-core` does too: use `shared` there.
 
 **What it gives you.** In our test with 4 server cores and 256 clients, against
 `shared`: about 9 % more plain requests, 16 % more requests with one PostgreSQL
