@@ -203,11 +203,11 @@ pub(crate) fn render_errors(router: Router, format: ErrorFormat) -> Router {
 /// The renderer as a tower layer, to stack with others under one
 /// `Router::layer`: no boxed service or future per request.
 #[derive(Clone)]
-pub(crate) struct RenderErrorsLayer(Arc<ErrorFormat>);
+pub(crate) struct RenderErrorsLayer(ErrorFormat);
 
 impl RenderErrorsLayer {
     pub(crate) fn new(format: ErrorFormat) -> Self {
-        Self(Arc::new(format))
+        Self(format)
     }
 }
 
@@ -224,12 +224,12 @@ impl<S> tower::Layer<S> for RenderErrorsLayer {
 #[derive(Clone)]
 pub(crate) struct RenderErrors<S> {
     inner: S,
-    format: Arc<ErrorFormat>,
+    format: ErrorFormat,
 }
 
 /// The request side a render needs, kept until the response.
 pub(crate) struct Seen {
-    format: Arc<ErrorFormat>,
+    format: ErrorFormat,
     method: Method,
     uri: axum::http::Uri,
     accept: Option<HeaderValue>,
