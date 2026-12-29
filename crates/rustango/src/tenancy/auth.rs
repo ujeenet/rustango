@@ -42,7 +42,6 @@ use crate::core::Column as _;
 #[cfg(feature = "postgres")]
 use crate::sql::sqlx::PgConnection;
 use crate::Model;
-use base64::Engine;
 
 use super::error::TenancyError;
 use super::password::{self, HashLane};
@@ -663,14 +662,7 @@ pub fn validate_tenant_user_schema(schema: &crate::core::ModelSchema) -> Result<
 /// headers; the caller surfaces a 401 in that case.
 #[must_use]
 pub fn parse_basic_auth(header_value: Option<&str>) -> Option<(String, String)> {
-    let raw = header_value?;
-    let encoded = raw.strip_prefix("Basic ")?;
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(encoded.trim())
-        .ok()?;
-    let s = String::from_utf8(decoded).ok()?;
-    let (user, pass) = s.split_once(':')?;
-    Some((user.to_owned(), pass.to_owned()))
+    crate::auth::basic::credentials(header_value?)
 }
 
 #[cfg(test)]

@@ -51,6 +51,8 @@ pub enum OperationStep {
     AppCleanup,
     /// Drop the databases an app's setup hook made, and their records.
     DropAppDatabases,
+    /// Copy the tenant's data to its new storage and switch the row to it.
+    MoveData,
 }
 
 impl OperationStep {
@@ -80,6 +82,7 @@ impl OperationStep {
             Self::StoreGeneration => "store_generation",
             Self::AppCleanup => "app_cleanup",
             Self::DropAppDatabases => "drop_app_databases",
+            Self::MoveData => "move_data",
         }
     }
 }

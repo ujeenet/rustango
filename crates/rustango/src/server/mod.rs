@@ -159,3 +159,14 @@ pub(crate) async fn bind_announced(
 /// See [`welcome::welcome_router`].
 #[cfg(feature = "_http_layers")]
 pub mod welcome;
+
+/// Refuse to start with a sealed field and no key: its first write would
+/// panic. Every server and worker start calls it.
+#[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
+pub(crate) fn refuse_unsealed_key() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "casts")]
+    if let Some(problem) = crate::orm::casts::sealed_key_problem() {
+        return Err(problem.into());
+    }
+    Ok(())
+}

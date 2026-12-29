@@ -1009,6 +1009,11 @@ impl ProvisionContext {
             .server
             .connect(super::db_server::ADMIN_CONNECT_TIMEOUT)
             .await?;
+        // As the tenant's own database; a fallback is logged there.
+        let registry = &self.inner.registry;
+        let (collation, _) =
+            super::provision::collation_for(&admin, registry, &access.server.name).await;
+        let admin = admin.with_collation(collation);
         let done = self.create_as(&admin, access, db).await;
         admin.close().await;
         done

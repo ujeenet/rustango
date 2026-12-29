@@ -1269,40 +1269,24 @@ pub(super) async fn rerun_setup(
     Extension(op): Extension<auth::Operator>,
     Path(slug): Path<String>,
 ) -> Response<Body> {
-    use crate::core::Column as _;
     let Some(provisioner) = state.provisioner.clone() else {
         return (StatusCode::NOT_FOUND, "this console cannot run setup").into_response();
     };
     if !provisioner.has_setup() {
         return (StatusCode::NOT_FOUND, "the app has no setup hooks").into_response();
     }
-    let org = match crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(slug.clone()))
-        .first(&state.registry)
-        .await
-    {
-        Ok(Some(o)) => o,
-        Ok(None) => return (StatusCode::NOT_FOUND, format!("no tenant `{slug}`")).into_response(),
-        Err(e) => return super::registry_fault("could not read the tenant", &e),
-    };
-    let run = match store::open_operation_run(
-        &state.registry,
+    let run_id = match super::decommission::open_run(
+        &state,
+        &op,
+        &slug,
         store::RunKind::Setup,
-        &org,
-        Some(&op.username),
+        "rerun_setup",
     )
     .await
     {
-        Ok(r) => r,
-        Err(e) => return super::registry_fault("could not open a run", &e),
-    };
-    let run_id = match run.id.require() {
         Ok(id) => id,
-        Err(e) => return super::unsaved_response(e),
+        Err(resp) => return resp,
     };
-    let mut extra = serde_json::Map::new();
-    extra.insert("run_id".into(), serde_json::json!(run_id));
-    super::emit_op_audit(&state.registry, &slug, &op, "rerun_setup", extra).await;
     // Detached: the run records the outcome.
     crate::serve_core::spawn_on_main(async move {
         let _ = provisioner.setup_in_run(run_id, &slug).await;

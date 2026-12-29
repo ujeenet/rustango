@@ -291,7 +291,7 @@ run page; the CLI prints the same steps. Every refusal comes first, in
 - another tenant's URL names the same database, or can't be read to rule
   it out (on MySQL and SQLite each one is checked by the live server and
   file, so an alias counts), or it is the registry's;
-- another purge or password change, or a setup, is running for the tenant;
+- another purge, password change, setup or storage move is running for the tenant;
 - the admin does not own the database (Postgres: it was made by another
   admin), or may not drop the login (see
   [PostgreSQL notes](#postgresql-notes)); on MySQL it needs global `DROP`

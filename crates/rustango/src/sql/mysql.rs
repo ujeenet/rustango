@@ -27,7 +27,14 @@ use crate::query::DateTimeKind;
 
 /// The insert id a skipped `DoNothing` insert reports. No auto-increment
 /// column reaches it: a signed BIGINT stops at 2^63 - 1.
-pub(crate) const SKIPPED_INSERT_ID: u64 = u64::MAX;
+const SKIPPED_INSERT_ID: u64 = u64::MAX;
+
+/// Whether a `DoNothing` insert skipped the row. The affected count cannot
+/// say: a skip reports one row too.
+#[cfg(feature = "mysql")]
+pub(crate) fn skipped_insert(done: &sqlx::mysql::MySqlQueryResult) -> bool {
+    done.last_insert_id() == SKIPPED_INSERT_ID
+}
 
 /// The scale of a model's `DECIMAL(65, 28)` column: `rust_decimal`'s 28
 /// fractional digits.

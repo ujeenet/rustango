@@ -65,6 +65,9 @@ mod api_key_id;
 #[cfg(any(feature = "tenancy", feature = "hmac-auth"))]
 pub use api_key_id::ApiKeyId;
 
+#[cfg(any(feature = "admin", feature = "tenancy", feature = "mcp"))]
+pub(crate) mod basic;
+
 /// The `Authorization: Bearer` credential: [`bearer::token`] reads it the
 /// way every built-in token login does.
 #[cfg(feature = "_axum")]

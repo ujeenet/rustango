@@ -406,9 +406,8 @@ async fn reseal_columns<W: Write + Send>(
         let mut after: Option<SqlValue> = None;
         loop {
             let page = match SealedCell::page(model, pk, column, after.take(), pool).await {
-                Ok(p) => p,
-                // A tenant made before the table existed has nothing to reseal.
-                Err(e) if missing_table(&e) => break,
+                Ok(Some(p)) => p,
+                Ok(None) => break,
                 Err(e) => {
                     tally.failed += 1;
                     writeln!(w, "  cast {owner}/{table}.{column}: cannot open: {e}")?;
@@ -482,8 +481,6 @@ async fn reseal_sso<W: Write + Send>(
 ) -> std::io::Result<()> {
     let rows = match rows {
         Ok(r) => r,
-        // A tenant made before the table existed has nothing to reseal.
-        Err(e) if missing_table(&e) => return Ok(()),
         Err(e) => {
             tally.failed += 1;
             return writeln!(w, "  sso {owner}: cannot open: {e}");
@@ -542,10 +539,16 @@ impl PageCell {
     }
 }
 
-/// A driver error for a table that is not there, on any backend.
+/// What a read of sealed cells found; `None` when the table is not there,
+/// as in a tenant made before it existed. Any other error is a failure: a
+/// skipped secret is lost with the old key.
 #[cfg(any(feature = "sso", feature = "totp", feature = "casts"))]
-fn missing_table(e: &str) -> bool {
-    e.contains("does not exist") || e.contains("no such table") || e.contains("doesn't exist")
+fn unless_missing_table<T>(read: Result<T, crate::sql::ExecError>) -> Result<Option<T>, String> {
+    match read {
+        Ok(found) => Ok(Some(found)),
+        Err(e) if e.is_missing_table() => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Re-seal every TOTP device secret of `M` on `pool`; `reseal` opens one
@@ -562,12 +565,9 @@ async fn reseal_totp<W: Write + Send, M: crate::admin::totp_store::DeviceTable>(
     let rows = crate::query::QuerySet::<M>::new()
         .values_list(&[M::OWNER, M::SECRET, M::PENDING])
         .fetch(pool)
-        .await
-        .map_err(|e| e.to_string());
-    let rows = match rows {
-        Ok(rows) => rows,
-        // Not created yet (or not migrated): nothing to reseal.
-        Err(e) if missing_table(&e) => return Ok(()),
+        .await;
+    let rows = match unless_missing_table(rows) {
+        Ok(rows) => rows.unwrap_or_default(),
         Err(e) => {
             tally.failed += 1;
             return writeln!(w, "  {label}: cannot open: {e}");
@@ -648,18 +648,19 @@ struct SealedCell {
 #[cfg(feature = "casts")]
 impl SealedCell {
     /// The non-null `column` cells of `model` with a key above `after`, raw,
-    /// at most [`CAST_PAGE`] rows in key order.
+    /// at most [`CAST_PAGE`] rows in key order. `None`: no such table.
     async fn page(
         model: &'static crate::core::ModelSchema,
         pk: &'static crate::core::FieldSchema,
         column: &'static str,
         after: Option<SqlValue>,
         pool: &crate::sql::Pool,
-    ) -> Result<CastPage, String> {
+    ) -> Result<Option<CastPage>, String> {
         let query = Self::page_query(model, pk, column, after);
-        let rows = crate::sql::fetch_values_list_on(pool, &query)
-            .await
-            .map_err(|e| e.to_string())?;
+        let rows = crate::sql::fetch_values_list_on(pool, &query).await;
+        let Some(rows) = unless_missing_table(rows)? else {
+            return Ok(None);
+        };
         let full = i64::try_from(rows.len()).unwrap_or(i64::MAX) >= CAST_PAGE;
         let mut page = CastPage {
             cells: Vec::new(),
@@ -682,7 +683,7 @@ impl SealedCell {
                 _ => page.cells.push(PageCell::NotText(key)),
             }
         }
-        Ok(page)
+        Ok(Some(page))
     }
 
     /// The page's query: non-null cells only, so a sparse column costs no
@@ -782,7 +783,7 @@ impl SsoSecret {
         model: &'static crate::core::ModelSchema,
         pool: &crate::sql::Pool,
     ) -> Result<Vec<Self>, String> {
-        let rows = rows.fetch(pool).await.map_err(|e| e.to_string())?;
+        let rows = unless_missing_table(rows.fetch(pool).await)?.unwrap_or_default();
         Ok(rows
             .into_iter()
             .filter_map(|r| match r.as_slice() {
@@ -870,6 +871,64 @@ mod cast_tests {
         for after in [None, Some(SqlValue::I64(7))] {
             let q = super::SealedCell::page_query(m, &FIELDS[0], "v", after);
             assert!(not_null(&q.where_clause), "{:?}", q.where_clause);
+        }
+    }
+}
+
+#[cfg(all(test, any(feature = "sso", feature = "totp", feature = "casts")))]
+mod missing_table_tests {
+    use crate::sql::ExecError;
+
+    #[derive(Debug)]
+    struct Refused(&'static str, &'static str);
+    impl std::fmt::Display for Refused {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.1)
+        }
+    }
+    impl std::error::Error for Refused {}
+    impl sqlx::error::DatabaseError for Refused {
+        fn message(&self) -> &str {
+            self.1
+        }
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.0.into())
+        }
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    /// Only a missing table means "nothing to reseal"; a missing column or
+    /// a lost prepared statement must be reported.
+    #[test]
+    fn only_a_missing_table_is_skipped() {
+        let read = |code, text| {
+            let e = sqlx::Error::Database(Box::new(Refused(code, text)));
+            super::unless_missing_table::<()>(Err(ExecError::from(e)))
+        };
+        for (code, text) in [
+            ("42P01", "relation \"sso\" does not exist"),
+            ("42S02", "Table 'a.sso' doesn't exist"),
+            ("1", "no such table: sso"),
+        ] {
+            assert_eq!(read(code, text), Ok(None), "{text}");
+        }
+        for (code, text) in [
+            ("42703", "column \"pending\" does not exist"),
+            ("26000", "prepared statement \"s_3\" does not exist"),
+            ("3D000", "database \"acme\" does not exist"),
+        ] {
+            assert!(read(code, text).is_err(), "{text}");
         }
     }
 }

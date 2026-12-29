@@ -604,6 +604,8 @@ impl RegisteredHostResolver {
         // anything cached here. Throttled — see `GEN_CHECK_EVERY`.
         let st = state(registry);
         sync_generation(registry, &st).await;
+        // The cached value is an org, so a changed org row counts too.
+        sync_org_generation(registry, &st).await;
         // Cached, including the miss — see `RegistryState::host_cache`.
         match st.host_cache.get(&host) {
             Cached::Miss => return Ok(None),

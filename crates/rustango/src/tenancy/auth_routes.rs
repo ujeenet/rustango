@@ -933,6 +933,7 @@ async fn owed_code(
             crate::auth::login_throttle::CodeStep::SignIn,
         )
         .await;
+    crate::tenancy::user_totp::audit(pool, owner, "totp_failed").await;
     Err(CodeRefusal::Invalid)
 }
 

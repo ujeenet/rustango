@@ -639,6 +639,18 @@ async fn view_definition_pg(
 
 // -------------------------------------------------------------- MySQL
 
+/// The SQL for "in this database", and the name to bind first when it is a
+/// `?`. On MySQL `--schema` is the database name, so the Postgres default
+/// `public` means the connection's own.
+#[cfg(feature = "mysql")]
+fn my_database(schema: &str) -> (&'static str, Option<&str>) {
+    if schema == "public" || schema.is_empty() {
+        ("DATABASE()", None)
+    } else {
+        ("?", Some(schema))
+    }
+}
+
 #[cfg(feature = "mysql")]
 async fn list_tables_my(
     pool: &crate::sql::MySqlPool,
@@ -646,14 +658,10 @@ async fn list_tables_my(
     only: Option<&str>,
 ) -> Result<Vec<String>, MigrateError> {
     use sqlx::Row as _;
-    // On MySQL `--schema` is the database name, so the PG default
-    // `"public"` means nothing here: fall back to `DATABASE()`.
-    //
     // **Every string column needs `CAST(... AS CHAR)`.** MySQL 8
     // reports `information_schema` strings as VARBINARY, and sqlx
     // refuses to decode those as `String`.
-    let use_default = schema == "public" || schema.is_empty();
-    let here = if use_default { "DATABASE()" } else { "?" };
+    let (here, database) = my_database(schema);
     let one = if only.is_some() {
         " AND TABLE_NAME = ?"
     } else {
@@ -665,8 +673,8 @@ async fn list_tables_my(
         crate::sql::BASE_TABLE
     );
     let mut q = crate::sql::audited::query(sql);
-    if !use_default {
-        q = q.bind(schema);
+    if let Some(database) = database {
+        q = q.bind(database);
     }
     if let Some(t) = only {
         q = q.bind(t);
@@ -686,8 +694,7 @@ async fn list_columns_my(
 ) -> Result<Vec<ColumnRow>, MigrateError> {
     use sqlx::Row as _;
     // See `list_tables_my` for why every string column is `CAST AS CHAR`.
-    let use_default = schema == "public" || schema.is_empty();
-    let schema_filter = if use_default { "DATABASE()" } else { "?" };
+    let (here, database) = my_database(schema);
     let mut data_type = String::new();
     crate::sql::MYSQL_DATA_TYPE.write(&mut data_type);
     let sql = format!(
@@ -699,12 +706,12 @@ async fn list_columns_my(
                   CAST(EXTRA AS CHAR)          AS EXTRA,
                   CAST(VERSION() LIKE '%MariaDB%' AS SIGNED) AS IS_MARIADB
            FROM information_schema.columns c
-           WHERE TABLE_SCHEMA = {schema_filter} AND TABLE_NAME = ?
+           WHERE TABLE_SCHEMA = {here} AND TABLE_NAME = ?
            ORDER BY ORDINAL_POSITION"#
     );
     let mut q = crate::sql::audited::query(sql);
-    if !use_default {
-        q = q.bind(schema);
+    if let Some(database) = database {
+        q = q.bind(database);
     }
     q = q.bind(table);
     let rows = q.fetch_all(pool).await.map_err(MigrateError::Driver)?;
@@ -749,8 +756,8 @@ async fn list_pk_columns_my(
 ) -> Result<Vec<String>, MigrateError> {
     use sqlx::Row as _;
     // See `list_tables_my` for why every string column is `CAST AS CHAR`.
-    let use_default = schema == "public" || schema.is_empty();
-    let sql = if use_default {
+    let (here, database) = my_database(schema);
+    let sql = format!(
         r#"SELECT CAST(kcu.COLUMN_NAME AS CHAR) AS COLUMN_NAME
            FROM information_schema.TABLE_CONSTRAINTS tc
            JOIN information_schema.KEY_COLUMN_USAGE kcu
@@ -758,22 +765,12 @@ async fn list_pk_columns_my(
             AND tc.TABLE_SCHEMA = kcu.TABLE_SCHEMA
             AND tc.TABLE_NAME = kcu.TABLE_NAME
            WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
-             AND tc.TABLE_SCHEMA = DATABASE() AND tc.TABLE_NAME = ?
+             AND tc.TABLE_SCHEMA = {here} AND tc.TABLE_NAME = ?
            ORDER BY kcu.ORDINAL_POSITION"#
-    } else {
-        r#"SELECT CAST(kcu.COLUMN_NAME AS CHAR) AS COLUMN_NAME
-           FROM information_schema.TABLE_CONSTRAINTS tc
-           JOIN information_schema.KEY_COLUMN_USAGE kcu
-             ON tc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
-            AND tc.TABLE_SCHEMA = kcu.TABLE_SCHEMA
-            AND tc.TABLE_NAME = kcu.TABLE_NAME
-           WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
-             AND tc.TABLE_SCHEMA = ? AND tc.TABLE_NAME = ?
-           ORDER BY kcu.ORDINAL_POSITION"#
-    };
+    );
     let mut q = crate::sql::audited::query(sql);
-    if !use_default {
-        q = q.bind(schema);
+    if let Some(database) = database {
+        q = q.bind(database);
     }
     q = q.bind(table);
     let rows = q.fetch_all(pool).await.map_err(MigrateError::Driver)?;
@@ -791,23 +788,17 @@ async fn list_fks_my(
 ) -> Result<Vec<(String, String)>, MigrateError> {
     use sqlx::Row as _;
     // See `list_tables_my` for why every string column is `CAST AS CHAR`.
-    let use_default = schema == "public" || schema.is_empty();
-    let sql = if use_default {
+    let (here, database) = my_database(schema);
+    let sql = format!(
         r#"SELECT CAST(COLUMN_NAME AS CHAR)            AS COLUMN_NAME,
                   CAST(REFERENCED_TABLE_NAME AS CHAR)  AS REFERENCED_TABLE_NAME
            FROM information_schema.KEY_COLUMN_USAGE
-           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL
+           WHERE TABLE_SCHEMA = {here} AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL
            ORDER BY ORDINAL_POSITION"#
-    } else {
-        r#"SELECT CAST(COLUMN_NAME AS CHAR)            AS COLUMN_NAME,
-                  CAST(REFERENCED_TABLE_NAME AS CHAR)  AS REFERENCED_TABLE_NAME
-           FROM information_schema.KEY_COLUMN_USAGE
-           WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL
-           ORDER BY ORDINAL_POSITION"#
-    };
+    );
     let mut q = crate::sql::audited::query(sql);
-    if !use_default {
-        q = q.bind(schema);
+    if let Some(database) = database {
+        q = q.bind(database);
     }
     q = q.bind(table);
     let rows = q.fetch_all(pool).await.map_err(MigrateError::Driver)?;
@@ -831,32 +822,19 @@ async fn list_views_my(
 ) -> Result<Vec<String>, MigrateError> {
     use sqlx::Row as _;
     // See `list_tables_my` for why every string column is `CAST AS CHAR`.
-    let use_default = schema == "public" || schema.is_empty();
-    let sql = match (only, use_default) {
-        (Some(_), true) => {
-            r#"SELECT CAST(TABLE_NAME AS CHAR) AS TABLE_NAME FROM information_schema.views
-               WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?
-               ORDER BY TABLE_NAME"#
-        }
-        (Some(_), false) => {
-            r#"SELECT CAST(TABLE_NAME AS CHAR) AS TABLE_NAME FROM information_schema.views
-               WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
-               ORDER BY TABLE_NAME"#
-        }
-        (None, true) => {
-            r#"SELECT CAST(TABLE_NAME AS CHAR) AS TABLE_NAME FROM information_schema.views
-               WHERE TABLE_SCHEMA = DATABASE()
-               ORDER BY TABLE_NAME"#
-        }
-        (None, false) => {
-            r#"SELECT CAST(TABLE_NAME AS CHAR) AS TABLE_NAME FROM information_schema.views
-               WHERE TABLE_SCHEMA = ?
-               ORDER BY TABLE_NAME"#
-        }
+    let (here, database) = my_database(schema);
+    let one = if only.is_some() {
+        " AND TABLE_NAME = ?"
+    } else {
+        ""
     };
+    let sql = format!(
+        "SELECT CAST(TABLE_NAME AS CHAR) AS TABLE_NAME FROM information_schema.views \
+         WHERE TABLE_SCHEMA = {here}{one} ORDER BY TABLE_NAME"
+    );
     let mut q = crate::sql::audited::query(sql);
-    if !use_default {
-        q = q.bind(schema);
+    if let Some(database) = database {
+        q = q.bind(database);
     }
     if let Some(v) = only {
         q = q.bind(v);
@@ -874,19 +852,15 @@ async fn view_definition_my(
     schema: &str,
     view: &str,
 ) -> Result<Option<String>, MigrateError> {
-    let use_default = schema == "public" || schema.is_empty();
-    let sql = if use_default {
+    let (here, database) = my_database(schema);
+    let sql = format!(
         r#"SELECT CAST(VIEW_DEFINITION AS CHAR) AS VIEW_DEFINITION
            FROM information_schema.views
-           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?"#
-    } else {
-        r#"SELECT CAST(VIEW_DEFINITION AS CHAR) AS VIEW_DEFINITION
-           FROM information_schema.views
-           WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?"#
-    };
-    let mut q = sqlx::query_scalar::<_, Option<String>>(sql);
-    if !use_default {
-        q = q.bind(schema);
+           WHERE TABLE_SCHEMA = {here} AND TABLE_NAME = ?"#
+    );
+    let mut q = crate::sql::audited::query_scalar::<_, Option<String>>(sql);
+    if let Some(database) = database {
+        q = q.bind(database);
     }
     q = q.bind(view);
     let row = q.fetch_optional(pool).await.map_err(MigrateError::Driver)?;
@@ -1413,13 +1387,6 @@ fn emit_field_as<W: Write>(
 /// when it differs. The derive refuses a column like `Order-Date`
 /// there, naming it, instead of failing to parse the field.
 fn sanitize_field_name(name: &str) -> String {
-    const RUST_KEYWORDS: &[&str] = &[
-        "as", "break", "const", "continue", "else", "enum", "extern", "false", "fn", "for", "if",
-        "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return",
-        "static", "struct", "trait", "true", "type", "unsafe", "use", "where", "while", "async",
-        "await", "dyn", "abstract", "become", "box", "do", "final", "macro", "override", "priv",
-        "typeof", "unsized", "virtual", "yield", "try",
-    ];
     let mut s: String = name
         .chars()
         .map(|c| {
@@ -1439,7 +1406,7 @@ fn sanitize_field_name(name: &str) -> String {
     if matches!(s.as_str(), "self" | "super" | "crate") {
         // No raw form exists for these.
         s.push('_');
-    } else if RUST_KEYWORDS.contains(&s.as_str()) {
+    } else if super::scaffold::RUST_KEYWORDS.contains(&s.as_str()) {
         s.insert_str(0, "r#");
     }
     s
@@ -1776,6 +1743,7 @@ mod tests {
         assert_eq!(sanitize_field_name("Self"), "self_");
         assert_eq!(sanitize_field_name("-"), "_field");
         assert_eq!(sanitize_field_name("Type"), "r#type");
+        assert_eq!(sanitize_field_name("gen"), "r#gen");
     }
 
     #[test]

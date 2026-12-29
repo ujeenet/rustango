@@ -17,8 +17,6 @@ use super::migrate::{self as tenant_migrate, TenantMigrationEvent};
 use super::pools::TenantPools;
 use super::provision_store::{self as store, RunState};
 use crate::core::tenant::Org;
-use crate::core::Column as _;
-use crate::sql::FetcherPool as _;
 use crate::tenancy::TenantDb;
 
 /// Migrate one tenant, or every active one, recording into `run_id`.
@@ -113,13 +111,8 @@ async fn migrate_one<DB: TenantDb>(
     slug: &str,
     observer: &dyn tenant_migrate::TenantMigrationObserver,
 ) -> Result<(), TenancyError> {
-    let rows: Vec<Org> = Org::objects()
-        .where_(Org::slug.eq(slug.to_owned()))
-        .fetch(registry)
-        .await?;
-    let org = rows
-        .into_iter()
-        .next()
+    let org = Org::by_slug(registry, slug)
+        .await?
         .ok_or_else(|| TenancyError::Validation(format!("no tenant `{slug}`")))?;
 
     // The batch seam frames each tenant; a single run should read the

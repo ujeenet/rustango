@@ -4080,97 +4080,11 @@ fn resolve_assignment_expr(
             model: model.name,
             field: raw.field.clone(),
         })?;
-    validate_expr_columns_in_model(model, &raw.value)?;
+    crate::core::query::validate_expr_columns(model, &raw.value)?;
     Ok(Assignment {
         column: field.column,
         value: raw.value,
     })
-}
-
-/// Walk an [`crate::core::Expr`] and check every `Column` reference
-/// resolves on `model`. Same check `core::query::WhereExpr::validate`
-/// does for `ColumnCompare`, repeated here so the `UpdateBuilder` path
-/// catches a typo at `compile()` time instead of at the database.
-fn validate_expr_columns_in_model(
-    model: &'static ModelSchema,
-    expr: &crate::core::Expr,
-) -> Result<(), QueryError> {
-    use crate::core::Expr;
-    match expr {
-        Expr::Literal(_) => Ok(()),
-        Expr::Column(name) => {
-            if model.field_by_column(name).is_none() {
-                Err(QueryError::UnknownField {
-                    model: model.name,
-                    field: (*name).to_owned(),
-                })
-            } else {
-                Ok(())
-            }
-        }
-        Expr::BinOp { left, right, .. } => {
-            validate_expr_columns_in_model(model, left)?;
-            validate_expr_columns_in_model(model, right)
-        }
-        Expr::Function { args, .. } => {
-            for a in args {
-                validate_expr_columns_in_model(model, a)?;
-            }
-            Ok(())
-        }
-        Expr::Cast { expr: inner, .. } => validate_expr_columns_in_model(model, inner),
-        Expr::Case { branches, default } => {
-            for b in branches {
-                b.condition.validate(model)?;
-                validate_expr_columns_in_model(model, &b.then)?;
-            }
-            if let Some(d) = default {
-                validate_expr_columns_in_model(model, d)?;
-            }
-            Ok(())
-        }
-        // None of these resolve against this model. A subquery was
-        // already checked by its own `compile()`. An `OuterRef` was
-        // checked by the outer queryset. An `AliasedColumn` belongs to
-        // a joined alias and is checked by the JOIN writer.
-        // `AggregateSubquery` and `RelAggregate` resolve against the
-        // child model or relation table.
-        Expr::Subquery(_)
-        | Expr::AggregateSubquery(_)
-        | Expr::OuterRef(_)
-        | Expr::RelAggregate { .. }
-        | Expr::AliasedColumn { .. } => Ok(()),
-        // A window's partition_by, order_by and arg columns do belong
-        // to this model, so walk them.
-        Expr::Window(w) => {
-            for col in &w.partition_by {
-                if model.field_by_column(col).is_none() {
-                    return Err(QueryError::UnknownField {
-                        model: model.name,
-                        field: (*col).to_owned(),
-                    });
-                }
-            }
-            for o in &w.order_by {
-                if model.field_by_column(o.column).is_none() {
-                    return Err(QueryError::UnknownField {
-                        model: model.name,
-                        field: o.column.to_owned(),
-                    });
-                }
-            }
-            for arg in &w.args {
-                validate_expr_columns_in_model(model, arg)?;
-            }
-            Ok(())
-        }
-        // The writer refuses an aggregate where this walker runs; the
-        // places that take one go through `AggregateColumns`.
-        Expr::Aggregate(_) => Ok(()),
-        // Only a JSON path's `source` is a column expression; the
-        // steps are keys and indices, not model columns.
-        Expr::JsonPath { source, .. } => validate_expr_columns_in_model(model, source),
-    }
 }
 
 // ------------------------------------------------------------------ AggregateBuilder
@@ -4993,7 +4907,7 @@ impl AggregateColumns<'_> {
             o.column = resolve(o.column, w.typed.order(i))?;
         }
         for arg in &w.args {
-            validate_expr_columns_in_model(model, arg)?;
+            crate::core::query::validate_expr_columns(model, arg)?;
         }
         Ok(())
     }

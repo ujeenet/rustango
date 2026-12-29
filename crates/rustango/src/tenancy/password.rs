@@ -104,6 +104,33 @@ pub async fn verify_async(plaintext: &str, phc_hash: &str) -> Result<bool, Tenan
     verify_async_in(HashLane::Login, plaintext, phc_hash).await
 }
 
+/// [`verify_async`] for a change-password form: an unreadable hash is a wrong password.
+pub(crate) async fn verify_current(
+    plaintext: &str,
+    phc_hash: &str,
+) -> Result<bool, crate::auth::login_throttle::LoginRefused> {
+    match verify_async(plaintext, phc_hash).await {
+        Ok(ok) => Ok(ok),
+        Err(TenancyError::Busy) => Err(crate::auth::login_throttle::LoginRefused::Busy),
+        Err(_) => Ok(false),
+    }
+}
+
+/// The checks of a change-password form that need no row; the error is
+/// shown to the user. An empty `confirm` is one the client did not send.
+pub(crate) fn check_change(current: &str, new: &str, confirm: &str) -> Result<(), String> {
+    if current.is_empty() || new.is_empty() {
+        return Err("All fields are required.".to_owned());
+    }
+    if !confirm.is_empty() && confirm != new {
+        return Err("New password and confirmation did not match.".to_owned());
+    }
+    if new == current {
+        return Err("New password must differ from the current password.".to_owned());
+    }
+    crate::auth::password_validators::check_builtin_form_password(new).map_err(|e| e.message)
+}
+
 /// [`verify_dummy`] on the blocking pool. Use this from async code.
 ///
 /// # Errors

@@ -77,6 +77,42 @@ pub(crate) fn push_quoted_with(out: &mut String, name: &str, q: char) {
     out.push(q);
 }
 
+/// The `ON CONFLICT` clause Postgres and SQLite share; `excluded` is the
+/// word for the row that lost, in the dialect's usual case.
+pub(crate) fn write_on_conflict(
+    out: &mut String,
+    conflict: &crate::core::ConflictClause,
+    excluded: &str,
+) {
+    use crate::core::ConflictClause;
+    let ConflictClause::DoUpdate {
+        target,
+        update_columns,
+    } = conflict
+    else {
+        out.push_str(" ON CONFLICT DO NOTHING");
+        return;
+    };
+    out.push_str(" ON CONFLICT (");
+    for (i, col) in target.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        push_quoted_with(out, col, '"');
+    }
+    out.push_str(") DO UPDATE SET ");
+    for (i, col) in update_columns.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        push_quoted_with(out, col, '"');
+        out.push_str(" = ");
+        out.push_str(excluded);
+        out.push('.');
+        push_quoted_with(out, col, '"');
+    }
+}
+
 /// `name` as `(schema, table)`: a dotted name splits at its first dot.
 pub(crate) fn split_qualified(name: &str) -> (Option<&str>, &str) {
     match name.split_once('.') {

@@ -208,14 +208,6 @@ struct CodeForm {
     csrf: Option<String>,
 }
 
-async fn read_form(body: Body) -> Option<CodeForm> {
-    let bytes = http_body_util::BodyExt::collect(body)
-        .await
-        .ok()?
-        .to_bytes();
-    serde_urlencoded::from_bytes(&bytes).ok()
-}
-
 /// `GET/POST {login_url}/totp`.
 pub(super) async fn code_step(mut p: Page<'_>, parts: &Parts, body: Body) -> Response {
     match parts.method {
@@ -246,8 +238,9 @@ pub(super) async fn code_step(mut p: Page<'_>, parts: &Parts, body: Body) -> Res
 
 async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
     use crate::orm::signals::auth::{meta_from_parts, AuthFailureReason};
-    let Some(form) = read_form(body).await else {
-        return (StatusCode::BAD_REQUEST, "malformed form").into_response();
+    let form = match super::admin::read_form::<CodeForm>(body).await {
+        Ok(f) => f,
+        Err(refused) => return refused,
     };
     if !crate::forms::csrf::verify_form_token_under_layer(
         (&parts.uri, &parts.headers),
@@ -302,6 +295,7 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
             .settle_code(Some(false), code, CodeStep::SignIn)
             .await;
         if !code.is_empty() {
+            audit(p, &user, "totp_failed").await;
             door.failed(&user.username, AuthFailureReason::InvalidCredentials)
                 .await;
         }
@@ -514,19 +508,8 @@ async fn enrolment_secret(p: &Page<'_>, owner: Owner) -> Result<TotpSecret, crat
 
 /// Every code entered here is audited as failed or not; never the code itself.
 async fn audit(p: &Page<'_>, user: &User, action: &str) {
-    use crate::orm::audit::{AuditOp, AuditSource, PendingEntry};
-    let Ok(id) = user.id.require() else {
-        return;
-    };
-    let entry = PendingEntry::new(
-        "rustango_users",
-        id.to_string(),
-        AuditOp::Action,
-        AuditSource::User { id: id.to_string() },
-        serde_json::json!({ "action": action }),
-    );
-    if let Err(e) = crate::orm::audit::emit_one(p.pool, &entry).await {
-        warn!(target: LOG, slug = %p.org.slug, error = %e, action, "TOTP audit row");
+    if let Ok(id) = user.id.require() {
+        user_totp::audit(p.pool, Owner::new(&p.tenant, id), action).await;
     }
 }
 
@@ -539,8 +522,9 @@ async fn confirm_submit(
     parts: &Parts,
     body: Body,
 ) -> Response {
-    let Some(form) = read_form(body).await else {
-        return (StatusCode::BAD_REQUEST, "malformed form").into_response();
+    let form = match super::admin::read_form::<CodeForm>(body).await {
+        Ok(f) => f,
+        Err(refused) => return refused,
     };
     let owner = Owner::new(&p.tenant, session.user_id);
     let ip = crate::auth::login_throttle::ClientIp::from_parts(&parts.extensions, &parts.headers);
@@ -612,8 +596,9 @@ async fn confirm_submit(
 
 /// `POST {account_totp_url}/disable`: a current code turns the device off.
 async fn disable_submit(p: &Page<'_>, user: &User, parts: &Parts, body: Body) -> Response {
-    let Some(form) = read_form(body).await else {
-        return (StatusCode::BAD_REQUEST, "malformed form").into_response();
+    let form = match super::admin::read_form::<CodeForm>(body).await {
+        Ok(f) => f,
+        Err(refused) => return refused,
     };
     let Ok(uid) = user.id.require() else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "user has no id").into_response();

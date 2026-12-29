@@ -1384,17 +1384,30 @@ fn redirect_to_tenant_login(
     Redirect::to(&tenant_login_url(next_path, routes, cookie_path))
 }
 
+/// Read a small console form. These pages take a raw body, which axum's own
+/// limit does not cover, and some answer before sign-in.
+pub(super) async fn read_form<T: serde::de::DeserializeOwned>(body: Body) -> Result<T, Response> {
+    const MAX: usize = 64 * 1024;
+    let bytes =
+        match http_body_util::BodyExt::collect(http_body_util::Limited::new(body, MAX)).await {
+            Ok(b) => b.to_bytes(),
+            Err(e) if e.is::<http_body_util::LengthLimitError>() => {
+                return Err((StatusCode::PAYLOAD_TOO_LARGE, "form too large").into_response())
+            }
+            Err(_) => return Err((StatusCode::BAD_REQUEST, "could not read body").into_response()),
+        };
+    serde_urlencoded::from_bytes(&bytes)
+        .map_err(|_| (StatusCode::BAD_REQUEST, "malformed form").into_response())
+}
+
 /// The sign-in page that comes back to `next_path`.
 fn tenant_login_url(
     next_path: &str,
     routes: &super::routes::RouteConfig,
     cookie_path: &str,
 ) -> String {
-    let next = if next_path == routes.login_url || next_path.starts_with(&routes.logout_url) {
-        tenant_home(cookie_path)
-    } else {
-        next_path.to_string()
-    };
+    let next = tenant_next(Some(next_path), routes, cookie_path)
+        .unwrap_or_else(|| tenant_home(cookie_path));
     format!("{}?next={}", routes.login_url, urlencoding_lite(&next))
 }
 
@@ -1575,13 +1588,9 @@ async fn login_submit(
         tenant: Some(org.slug.clone()),
     };
 
-    let bytes = match http_body_util::BodyExt::collect(body).await {
-        Ok(b) => b.to_bytes(),
-        Err(_) => return (StatusCode::BAD_REQUEST, "could not read body").into_response(),
-    };
-    let form: LoginSubmitForm = match serde_urlencoded::from_bytes(&bytes) {
+    let form: LoginSubmitForm = match read_form(body).await {
         Ok(f) => f,
-        Err(_) => return (StatusCode::BAD_REQUEST, "malformed login form").into_response(),
+        Err(refused) => return refused,
     };
     let next = tenant_next(form.next.as_deref(), routes, cookie_path);
 
@@ -2071,11 +2080,9 @@ async fn pending_signups(
             user_id: i64,
             decision: String,
         }
-        let Ok(bytes) = axum::body::to_bytes(body, 64 * 1024).await else {
-            return StatusCode::BAD_REQUEST.into_response();
-        };
-        let Ok(form) = serde_urlencoded::from_bytes::<DecideForm>(&bytes) else {
-            return StatusCode::BAD_REQUEST.into_response();
+        let form = match read_form::<DecideForm>(body).await {
+            Ok(f) => f,
+            Err(refused) => return refused,
         };
         let decision = match form.decision.as_str() {
             "approve" => SignupDecision::Approve,
@@ -2232,15 +2239,9 @@ async fn change_password_submit(
     use crate::sql::FetcherPool as _;
 
     let secret = &cfg.secret;
-    let bytes = match http_body_util::BodyExt::collect(body).await {
-        Ok(b) => b.to_bytes(),
-        Err(_) => return (StatusCode::BAD_REQUEST, "could not read body").into_response(),
-    };
-    let form: ChangePasswordSubmitForm = match serde_urlencoded::from_bytes(&bytes) {
+    let form: ChangePasswordSubmitForm = match read_form(body).await {
         Ok(f) => f,
-        Err(_) => {
-            return (StatusCode::BAD_REQUEST, "malformed change-password form").into_response();
-        }
+        Err(refused) => return refused,
     };
     let redir_err = |msg: &str| -> Response {
         flash::signed_redirect(
@@ -2249,19 +2250,12 @@ async fn change_password_submit(
             flash::Flash::Error(msg),
         )
     };
-    if form.current_password.is_empty() || form.new_password.is_empty() {
-        return redir_err("All fields are required.");
-    }
-    if !form.confirm_password.is_empty() && form.confirm_password != form.new_password {
-        return redir_err("New password and confirmation did not match.");
-    }
-    if form.new_password == form.current_password {
-        return redir_err("New password must differ from the current password.");
-    }
-    if let Err(e) =
-        crate::auth::password_validators::check_builtin_form_password(&form.new_password)
-    {
-        return redir_err(&e.message);
+    if let Err(msg) = super::password::check_change(
+        &form.current_password,
+        &form.new_password,
+        &form.confirm_password,
+    ) {
+        return redir_err(&msg);
     }
     if user_id <= 0 {
         return redir_err("Session is missing a user id; please log in again.");
@@ -2280,13 +2274,7 @@ async fn change_password_submit(
     let Some(mut user) = users.into_iter().next() else {
         return redir_err("Your account no longer exists; please log in again.");
     };
-    let verify = async {
-        match super::password::verify_async(&form.current_password, &user.password_hash).await {
-            Ok(ok) => Ok(ok),
-            Err(super::TenancyError::Busy) => Err(crate::auth::login_throttle::LoginRefused::Busy),
-            Err(_) => Ok(false),
-        }
-    };
+    let verify = super::password::verify_current(&form.current_password, &user.password_hash);
     let Some(tenant) = crate::core::tenant::TenantSlug::of(org) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
     };
@@ -2403,8 +2391,11 @@ async fn set_password(
             }
         }
         axum::http::Method::POST => {
-            let form = match http_body_util::BodyExt::collect(body).await {
-                Ok(b) => serde_urlencoded::from_bytes::<SetPasswordForm>(&b.to_bytes()).ok(),
+            let form = match read_form::<SetPasswordForm>(body).await {
+                Ok(f) => Some(f),
+                Err(refused) if refused.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                    return refused;
+                }
                 Err(_) => None,
             };
             match form {

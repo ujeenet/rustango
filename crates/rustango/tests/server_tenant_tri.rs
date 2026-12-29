@@ -1405,7 +1405,8 @@ async fn operations_wait_for_each_other_and_the_record_goes_last(pool: &Pool) {
         .expect("first run");
     let err = env.purge(&a).await.expect_err("a second operation");
     assert!(
-        err.to_string().contains("another purge or password change"),
+        err.to_string()
+            .contains("another purge, password change, setup or storage move"),
         "{err}"
     );
     assert!(env.org(&a).await.unwrap().active);

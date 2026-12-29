@@ -17,7 +17,7 @@ use crate::tenancy::operators::{self as ops, Outcome};
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::TenantDb;
 
-fn explain(e: ops::OperatorError) -> TenancyError {
+pub(super) fn explain(e: ops::OperatorError) -> TenancyError {
     match e {
         ops::OperatorError::Driver(d) => TenancyError::from(d),
         other => TenancyError::Validation(other.to_string()),

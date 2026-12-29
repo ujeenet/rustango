@@ -117,11 +117,7 @@ pub async fn find_org<DB: TenantDb>(
     pools: &TenantPools<DB>,
     slug: &str,
 ) -> Result<Option<Org>, TenancyError> {
-    let mut rows: Vec<Org> = Org::objects()
-        .where_(Org::slug.eq(slug.to_owned()))
-        .fetch(&pools.registry_pool())
-        .await?;
-    Ok(rows.pop())
+    Ok(Org::by_slug(pools.registry(), slug).await?)
 }
 
 /// Provision a new tenant and run tenant-scoped migrations against it.
@@ -287,9 +283,12 @@ pub async fn create_operator_if_missing<DB: TenantDb>(
     if let Some(op) = existing.pop() {
         return Ok(op);
     }
+    let username = crate::tenancy::operators::free_username(&registry, username)
+        .await
+        .map_err(super::operators::explain)?;
     let mut op = Operator {
         id: Auto::default(),
-        username: username.to_owned(),
+        username,
         password_hash: crate::tenancy::password::hash_async(password).await?,
         active: true,
         created_at: chrono::Utc::now(),

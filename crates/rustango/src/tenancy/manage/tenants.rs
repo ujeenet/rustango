@@ -8,7 +8,6 @@ use std::path::Path;
 
 use crate::cli_args::ArgError;
 use crate::core::Column as _;
-use crate::sql::FetcherPool;
 
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::tenancy::error::TenancyError;
@@ -665,12 +664,7 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
     // The flag check is here rather than there because `--purge-database`
     // is this CLI's vocabulary; the engine enforces the same rule in its
     // own words for every other caller.
-    let registry = pools.registry_pool();
-    let existing: Vec<Org> = Org::objects()
-        .where_(Org::slug.eq(slug.clone()))
-        .fetch(&registry)
-        .await?;
-    let Some(org) = existing.into_iter().next() else {
+    let Some(org) = super::api::find_org(pools, &slug).await? else {
         return Err(TenancyError::Validation(format!(
             "purge-tenant: no tenant with slug `{slug}`"
         )));

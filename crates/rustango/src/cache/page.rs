@@ -826,17 +826,7 @@ fn tenant_keyed(tenant_agnostic: bool) -> bool {
 
 /// The request's host and full path, as its keys hold them.
 fn request_page(req: &Request<Body>) -> (&str, &axum::http::Uri) {
-    // HTTP/2 sends `:authority`, not `Host`.
-    let host = req
-        .headers()
-        .get(axum::http::header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .or_else(|| {
-            req.uri()
-                .authority()
-                .map(axum::http::uri::Authority::as_str)
-        })
-        .unwrap_or("");
+    let host = crate::http::urls::request_authority(req.headers(), req.uri()).unwrap_or("");
     // A nested router strips its prefix from `uri`; key on the full path.
     let uri = crate::http::urls::original_uri(req.uri(), req.extensions());
     (host, uri)

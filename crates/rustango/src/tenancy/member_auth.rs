@@ -417,48 +417,14 @@ struct BeginParams {
     next: Option<String>,
 }
 
-/// Best-effort external scheme+host for building absolute redirect URIs:
-/// the request scheme + `Host`. `X-Forwarded-Proto` / `X-Forwarded-Host`
-/// count only from a proxy named in `RealIpLayer::trust_proxies`.
-/// Default scheme is `https` for non-local hosts, `http` for
-/// `localhost` / `127.` so local plain-HTTP dev works.
+/// [`external_origin`](crate::http::urls::external_origin) as text.
 ///
 /// The result MUST be byte-identical at begin and callback — the
 /// `redirect_uri` is part of the OAuth2 signature the IdP validates.
-/// `None` when the host is not plain `host[:port]`.
 #[must_use]
 pub(crate) fn external_base(parts: &Parts) -> Option<String> {
-    let headers = &parts.headers;
-    fn first(v: &str) -> &str {
-        v.split(',').next().unwrap_or(v).trim()
-    }
-    let forwarded = |name: &str| {
-        crate::middleware::real_ip::trusted_forwarded(headers, &parts.extensions, name)
-    };
-
-    let proto = forwarded("x-forwarded-proto").map(str::to_owned);
-
-    let raw = forwarded("x-forwarded-host")
-        .or_else(|| {
-            headers
-                .get(header::HOST)
-                .and_then(|v| v.to_str().ok())
-                .map(first)
-        })
-        .unwrap_or("localhost");
-    let host = crate::http::urls::HostAuthority::parse(raw)?.to_string();
-
-    let scheme = proto.unwrap_or_else(|| {
-        if let Some(s) = parts.uri.scheme_str() {
-            s.to_owned()
-        } else if crate::http::urls::is_loopback_host(&host) {
-            "http".to_owned()
-        } else {
-            "https".to_owned()
-        }
-    });
-
-    Some(format!("{scheme}://{host}"))
+    crate::http::urls::external_origin(&parts.headers, &parts.extensions, &parts.uri)
+        .map(|origin| origin.to_string())
 }
 
 /// `GET {login_base}/providers` — the buttons for this router's page, as

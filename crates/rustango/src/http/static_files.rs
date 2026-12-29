@@ -55,8 +55,9 @@
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
+use crate::text::http_date::{http_date, parse_http_date};
 use axum::body::Body;
 use axum::extract::{Path as PathExt, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -322,7 +323,7 @@ async fn serve(
         }
     }
 
-    let last_modified = mtime.map(format_http_date);
+    let last_modified = mtime.map(http_date);
     let range = match requested_range(&headers, etag, last_modified.as_deref(), len) {
         Ok(r) => r,
         Err(()) => return range_not_satisfiable(len),
@@ -616,7 +617,7 @@ fn not_modified(mtime: Option<u64>, etag: Option<&str>, cache_control: &str) -> 
             h.insert(header::CACHE_CONTROL, v);
         }
     }
-    if let Some(v) = mtime.and_then(|s| HeaderValue::from_str(&format_http_date(s)).ok()) {
+    if let Some(v) = mtime.and_then(|s| HeaderValue::from_str(&http_date(s)).ok()) {
         h.insert(header::LAST_MODIFIED, v);
     }
     if let Some(v) = etag.and_then(|e| HeaderValue::from_str(e).ok()) {
@@ -678,42 +679,6 @@ fn loads_as_code(mime: &HeaderValue) -> bool {
         .iter()
         .any(|t| m.starts_with(t))
 }
-
-/// Format unix seconds as an IMF-fixdate (RFC 7231), the HTTP date
-/// format.
-fn format_http_date(secs: u64) -> String {
-    let dt = chrono::DateTime::<chrono::Utc>::from_timestamp(i64::try_from(secs).unwrap_or(0), 0)
-        .unwrap_or_else(chrono::Utc::now);
-    // chrono's RFC 2822 output ends in "+0000"; HTTP wants "GMT". Same
-    // shape otherwise, so write the format out by hand.
-    dt.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
-}
-
-/// Parse an IMF-fixdate back into unix seconds. Any other format
-/// gives `None`.
-fn parse_http_date(s: &str) -> Option<u64> {
-    let dt = chrono::DateTime::parse_from_rfc2822(s)
-        .or_else(|_| {
-            chrono::NaiveDateTime::parse_from_str(s, "%a, %d %b %Y %H:%M:%S GMT").map(|n| {
-                chrono::DateTime::from_naive_utc_and_offset(
-                    n,
-                    chrono::FixedOffset::east_opt(0).unwrap(),
-                )
-            })
-        })
-        .ok()?;
-    let ts = dt.timestamp();
-    if ts < 0 {
-        None
-    } else {
-        Some(u64::try_from(ts).ok()?)
-    }
-}
-
-// Keeps the `SystemTime` import used, so `-D warnings` stays happy.
-const _: fn() = || {
-    let _ = SystemTime::UNIX_EPOCH;
-};
 
 #[cfg(test)]
 mod tests {
@@ -1232,19 +1197,24 @@ mod tests {
         assert_eq!(get(app, "/leak").await.status(), 404);
     }
 
-    #[test]
-    fn http_date_round_trips() {
-        let secs = 1_714_651_200u64; // 2024-05-02T12:00:00Z
-        let s = format_http_date(secs);
-        let parsed = parse_http_date(&s).unwrap();
-        assert_eq!(parsed, secs);
-    }
-
-    #[test]
-    fn http_date_parses_rfc2822_form() {
-        // chrono RFC 2822 → numeric offset, not "GMT".
-        let parsed = parse_http_date("Thu, 02 May 2024 12:00:00 +0000").unwrap();
-        assert_eq!(parsed, 1_714_651_200);
+    /// Every date form HTTP allows revalidates, the two old ones too.
+    #[tokio::test]
+    async fn an_old_date_form_revalidates() {
+        let dir = TempDir::new().unwrap();
+        write_file(&dir, "x.txt", b"x");
+        for since in [
+            "Tue, 01 Jan 2069 00:00:00 GMT",
+            "Tuesday, 01-Jan-36 00:00:00 GMT",
+            "Tue Jan  1 00:00:00 2036",
+        ] {
+            let req = Request::builder()
+                .uri("/x.txt")
+                .header(header::IF_MODIFIED_SINCE, since)
+                .body(Body::empty())
+                .unwrap();
+            let resp = server(&dir).oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), 304, "{since}");
+        }
     }
 
     async fn body_of(resp: Response) -> Vec<u8> {

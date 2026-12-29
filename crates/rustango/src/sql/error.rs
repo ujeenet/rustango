@@ -1011,7 +1011,12 @@ impl ExecError {
     }
 
     /// A lock another session holds: MySQL 1205 and 3572, PG 55P03.
-    #[cfg(any(feature = "_axum", feature = "_dynmodels", feature = "jobs-postgres"))]
+    #[cfg(any(
+        feature = "_axum",
+        feature = "_dynmodels",
+        feature = "auth_flows",
+        feature = "jobs-postgres"
+    ))]
     pub(crate) fn is_lock_wait(&self) -> bool {
         self.lost_to()
             .is_some_and(crate::migrate::lock_wait::is_lock_wait)

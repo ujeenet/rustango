@@ -67,7 +67,7 @@ use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
 use axum::extract::Request;
-use axum::http::header::{CONTENT_LENGTH, HOST, SET_COOKIE, TRANSFER_ENCODING};
+use axum::http::header::{CONTENT_LENGTH, SET_COOKIE, TRANSFER_ENCODING};
 use axum::http::request::Parts;
 use axum::http::{HeaderName, HeaderValue, Method, Response, StatusCode};
 use axum::middleware::Next;
@@ -533,12 +533,8 @@ fn too_large() -> Response<Body> {
 fn key_digest(scope: &str, parts: &Parts, tenant: Option<&str>, key: &str) -> String {
     let mut h = KeyHasher(Sha256::new());
     h.field(scope.as_bytes());
-    let host = parts
-        .uri
-        .authority()
-        .map(|a| a.as_str().as_bytes())
-        .or_else(|| parts.headers.get(HOST).map(HeaderValue::as_bytes));
-    h.opt(host);
+    let host = crate::http::urls::request_authority(&parts.headers, &parts.uri);
+    h.opt(host.map(str::as_bytes));
     h.opt(tenant.map(str::as_bytes));
     // A resolved identity survives a token refresh; raw headers do not.
     if !principal_fields(&mut h, parts) {
@@ -1235,6 +1231,23 @@ mod tests {
             key_digest("", &a, None, "bc")
         );
         assert_eq!(key_digest("x", &a, None, "z").len(), 64);
+    }
+
+    /// `Host` is what the handlers see, so it wins over the URI's authority.
+    #[test]
+    fn the_key_host_is_the_one_the_app_sees() {
+        let at = |uri: &str, host: &str| {
+            key_digest(
+                "",
+                &parts_for(Request::builder().uri(uri).header("host", host)),
+                None,
+                "k",
+            )
+        };
+        assert_ne!(
+            at("http://a.example/x", "one.example"),
+            at("http://a.example/x", "two.example")
+        );
     }
 
     #[test]

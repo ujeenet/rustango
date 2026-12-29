@@ -1904,7 +1904,7 @@ fn validate_fields(request: &ProvisionRequest) -> Result<ProvisionRequest, Strin
     let pattern = request.host_pattern.clone().or_else(|| {
         default_host_pattern(request, crate::tenancy::server::configured_apex_domain())
     });
-    out.host_pattern = pattern.as_deref().map(validate_host_pattern).transpose()?;
+    out.host_pattern = pattern.as_deref().map(validate_new_host).transpose()?;
     if !is_routable(
         out.host_pattern.as_deref(),
         out.path_prefix.as_deref(),
@@ -2091,6 +2091,18 @@ pub(crate) fn validate_host_pattern(pattern: &str) -> Result<String, String> {
         }
     }
     Ok(normalized)
+}
+
+/// [`validate_host_pattern`] for a host a tenant gets now: not the apex,
+/// where the operator console and path-prefix tenants live.
+pub(crate) fn validate_new_host(pattern: &str) -> Result<String, String> {
+    let host = validate_host_pattern(pattern)?;
+    match crate::tenancy::server::configured_apex_domain() {
+        Some(apex) if super::org_host::is_apex(&host, &apex) => {
+            Err(super::org_host::HostError::IsApex(host).to_string())
+        }
+        _ => Ok(host),
+    }
 }
 
 /// The URL path segment this tenant answers to.
@@ -3128,7 +3140,7 @@ async fn registry_collation(
 
 /// The collation `admin` should create databases with, and a warning when
 /// it falls back to the server's own utf8mb4 default.
-async fn collation_for(
+pub(super) async fn collation_for(
     admin: &super::server_admin::ServerAdmin,
     registry: &crate::sql::Pool,
     server: &str,
@@ -4186,11 +4198,7 @@ pub async fn rerun_setup_in_run<DB: TenantDb>(
     let registry = pools.registry_pool();
     let rep = Reporter::new(None).persisting(&registry, run_id, slug);
     let result = async {
-        let org = Org::objects()
-            .where_(Org::slug.eq(slug.to_owned()))
-            .first(&registry)
-            .await?
-            .ok_or_else(|| TenancyError::Validation(format!("no tenant with slug `{slug}`")))?;
+        let org = super::decommission::tenant(&registry, slug).await?;
         if !pools.provision_hooks().has_setup() {
             return Err(TenancyError::Validation(
                 "this app has no setup hooks to run".to_owned(),
@@ -4229,11 +4237,7 @@ pub async fn rerun_setup<DB: TenantDb>(
 ) -> Result<super::provision_store::ProvisioningRun, TenancyError> {
     use super::provision_store as store;
     let registry = pools.registry_pool();
-    let org = Org::objects()
-        .where_(Org::slug.eq(slug.to_owned()))
-        .first(&registry)
-        .await?
-        .ok_or_else(|| TenancyError::Validation(format!("no tenant with slug `{slug}`")))?;
+    let org = super::decommission::tenant(&registry, slug).await?;
     let run =
         store::open_operation_run(&registry, store::RunKind::Setup, &org, requested_by).await?;
     let run_id = run.id.require()?;
@@ -4254,11 +4258,7 @@ pub async fn tenant_status<DB: TenantDb>(
         return Ok(None);
     }
     let registry = pools.registry_pool();
-    let org = Org::objects()
-        .where_(Org::slug.eq(slug.to_owned()))
-        .first(&registry)
-        .await?
-        .ok_or_else(|| TenancyError::Validation(format!("no tenant with slug `{slug}`")))?;
+    let org = super::decommission::tenant(&registry, slug).await?;
     let pool = pools.operator_pool_dyn(&org).await.ok().map(|(p, _)| p);
     let request = super::provision_hooks::StatusRequest::new(org.clone(), pool);
     let read = tokio::time::timeout(

@@ -98,10 +98,12 @@ pub enum RunKind {
     RotateLogin,
     /// The app's setup hooks run again on a live tenant.
     Setup,
+    /// A tenant's storage moved between a schema and a database.
+    MoveStorage,
 }
 
 impl RunKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Provision,
         Self::Migrate,
         Self::Purge,
@@ -109,6 +111,7 @@ impl RunKind {
         Self::AdoptLogin,
         Self::RotateLogin,
         Self::Setup,
+        Self::MoveStorage,
     ];
 
     #[must_use]
@@ -121,6 +124,7 @@ impl RunKind {
             Self::AdoptLogin => "adopt_login",
             Self::RotateLogin => "rotate_login",
             Self::Setup => "setup",
+            Self::MoveStorage => "move_storage",
         }
     }
 
@@ -135,6 +139,7 @@ impl RunKind {
             "adopt_login" => Self::AdoptLogin,
             "rotate_login" => Self::RotateLogin,
             "setup" => Self::Setup,
+            "move_storage" => Self::MoveStorage,
             _ => Self::Provision,
         }
     }
@@ -150,6 +155,7 @@ impl RunKind {
             Self::AdoptLogin => "Moving to its own login",
             Self::RotateLogin => "Rotating the login of",
             Self::Setup => "Rerunning the setup of",
+            Self::MoveStorage => "Moving the storage of",
         }
     }
 }
@@ -975,12 +981,13 @@ pub async fn open_operation_run(
                 | RunKind::AdoptLogin
                 | RunKind::RotateLogin
                 | RunKind::Setup
+                | RunKind::MoveStorage
         );
         if operation && !close_if_stale(registry, &other).await? {
             let run = other.id.require()?;
             let mut why = format!(
-                "another purge or password change, or a setup (run {run}), is running for this \
-                 tenant; wait for it"
+                "another purge, password change, setup or storage move (run {run}) is running for \
+                 this tenant; wait for it"
             );
             why.push_str(&retry_hint(registry, &other).await?);
             let why = RunText(why);

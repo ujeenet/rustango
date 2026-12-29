@@ -837,8 +837,7 @@ async fn insert_or_ignore_alone(pool: &Pool, query: &InsertQuery) -> Result<bool
                 crate::sql::audited::query(stmt.sql);
             let q = bind_my(q, stmt.params, &crate::sql::temp::NO_TEMPS)?;
             let done = q.execute(my).await?;
-            Ok(done.rows_affected() > 0
-                && done.last_insert_id() != crate::sql::mysql::SKIPPED_INSERT_ID)
+            Ok(done.rows_affected() > 0 && !crate::sql::mysql::skipped_insert(&done))
         }
         #[allow(unreachable_patterns)]
         _ => Ok(execute_pool(pool, &stmt.sql, stmt.params).await? > 0),
@@ -870,8 +869,7 @@ pub(crate) async fn insert_or_ignore_tx(
                 crate::sql::audited::query(stmt.sql);
             let q = bind_my(q, stmt.params, &tx.temps)?;
             let done = gate.check(q.execute(&mut **t).await.map_err(ExecError::from))?;
-            return Ok(done.rows_affected() > 0
-                && done.last_insert_id() != crate::sql::mysql::SKIPPED_INSERT_ID);
+            return Ok(done.rows_affected() > 0 && !crate::sql::mysql::skipped_insert(&done));
         }
     }
     Ok(execute_tx(tx, &stmt.sql, stmt.params).await? > 0)
@@ -1152,7 +1150,7 @@ async fn insert_mysql_auto_id(
     let q = bind_my(q, stmt.params, held)?;
     let done = q.execute(&mut *conn).await?;
     // A skipped `DoNothing` inserted no row, as RETURNING shows elsewhere.
-    if done.last_insert_id() == crate::sql::mysql::SKIPPED_INSERT_ID {
+    if crate::sql::mysql::skipped_insert(&done) {
         return Err(sqlx::Error::RowNotFound.into());
     }
     // `Auto<T>` is i64; ids above 2^63 cannot occur below the skip marker.

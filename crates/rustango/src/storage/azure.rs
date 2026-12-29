@@ -493,9 +493,8 @@ impl AzureBlobStorage {
             Payload::Bytes(b) => b.len() as u64,
             Payload::Stream(_, len) => *len,
         };
-        let date = chrono::Utc::now()
-            .format("%a, %d %b %Y %H:%M:%S GMT")
-            .to_string();
+        let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap_or(0);
+        let date = crate::text::http_date::http_date(now);
         let mut ms: Vec<(&str, String)> = vec![
             ("x-ms-date", date),
             ("x-ms-version", API_VERSION.to_owned()),

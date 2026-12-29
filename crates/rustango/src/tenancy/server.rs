@@ -176,8 +176,7 @@ impl LinkApex {
 
 /// `RUSTANGO_TENANT_PORT_ROUTING=1`: the app routes tenants by listener port itself.
 pub(crate) fn port_routing_setting() -> bool {
-    std::env::var("RUSTANGO_TENANT_PORT_ROUTING")
-        .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
+    crate::env::flag("RUSTANGO_TENANT_PORT_ROUTING")
 }
 
 /// `RUSTANGO_TENANT_SCHEME`, empty counted as unset. The one reader of it.

@@ -174,7 +174,7 @@ where
     let env_vars: Vec<(String, String)> = env_vars.into_iter().collect();
     let strict = env_vars
         .iter()
-        .any(|(k, v)| k == STRICT_VAR && is_truthy(v));
+        .any(|(k, v)| k == STRICT_VAR && crate::env::parse_flag(v) == Some(true));
     let Loaded {
         settings, ignored, ..
     } = load_report(root, env, env_vars)?;
@@ -209,13 +209,6 @@ where
 
 /// Turns unknown keys from a warning into a load error.
 const STRICT_VAR: &str = "RUSTANGO_CONFIG_STRICT";
-
-fn is_truthy(v: &str) -> bool {
-    matches!(
-        v.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
-    )
-}
 
 /// What one load read.
 pub(crate) struct Loaded {

@@ -552,7 +552,10 @@ pub(crate) fn check_value_type(
 
 /// Walk an [`Expr`] and confirm every `Column` it names resolves on
 /// `model`. Literals and arithmetic pass straight through.
-fn validate_expr_columns(model: &'static ModelSchema, expr: &Expr) -> Result<(), QueryError> {
+pub(crate) fn validate_expr_columns(
+    model: &'static ModelSchema,
+    expr: &Expr,
+) -> Result<(), QueryError> {
     match expr {
         Expr::Literal(_) => Ok(()),
         Expr::Column(name) => {

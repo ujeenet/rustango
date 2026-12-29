@@ -86,6 +86,23 @@ impl DeviceOwner for Owner {
     }
 }
 
+/// An audit row on the owner for a two-factor `action`, such as
+/// `totp_failed`; never the code itself.
+pub(super) async fn audit(pool: &Pool, owner: Owner, action: &str) {
+    use crate::orm::audit::{AuditOp, AuditSource, PendingEntry};
+    let id = owner.user_id.to_string();
+    let entry = PendingEntry::new(
+        "rustango_users",
+        id.clone(),
+        AuditOp::Action,
+        AuditSource::User { id },
+        serde_json::json!({ "action": action }),
+    );
+    if let Err(e) = crate::orm::audit::emit_security(pool, &entry).await {
+        tracing::warn!(target: "rustango::tenancy", org_id = owner.org_id, error = %e, action, "TOTP audit row");
+    }
+}
+
 impl DeviceTable for UserTotp {
     type Owner = Owner;
     const OWNER: &'static str = "user_id";

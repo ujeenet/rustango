@@ -1130,12 +1130,10 @@ impl<DB: TenantDb> Builder<DB> {
         if let Some(h) = &self.header_resolver {
             crate::tenancy::OrgResolver::check_boot(h, &crate::env::tier_from_env())?;
         }
-        // A sealed field's first write would panic instead.
-        #[cfg(feature = "casts")]
-        if let Some(problem) = crate::orm::casts::sealed_key_problem() {
-            return Err(problem.into());
-        }
+        crate::server::refuse_unsealed_key()?;
         crate::tenancy::boot_checks(self.pools.as_ref()).await?;
+        // Also with `[migrate] boot = "off"`: another process parks tenants.
+        self.pools.watch_maintenance();
         crate::tenancy::upgrade::refuse_old_registry(&self.pools.registry_pool()).await?;
         // Checked before the dispatcher routes anything to it.
         #[cfg(feature = "sso")]
@@ -1841,6 +1839,7 @@ impl<DB: TenantDb> Builder<DB> {
         let on_signal = crate::server::shutdown::StopOnSignal::listen();
         let stop = on_signal.flag();
         let probes = crate::manage::workers::Probes::bind(probe_addr.as_deref()).await?;
+        crate::server::refuse_unsealed_key()?;
         crate::tenancy::boot_checks_read_only(self.pools.as_ref()).await?;
         #[cfg(feature = "cache")]
         {

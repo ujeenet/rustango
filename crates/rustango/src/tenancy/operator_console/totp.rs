@@ -50,12 +50,7 @@ pub(super) struct Gate {
 
 impl Gate {
     pub(super) fn from_env() -> Self {
-        let on = std::env::var(REQUIRE_VAR).is_ok_and(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        });
+        let on = crate::env::flag(REQUIRE_VAR);
         Self {
             policy: if on {
                 Policy::Required

@@ -25,6 +25,10 @@ pub enum OperatorError {
     SelfDeactivation,
     /// Deactivating this one would leave no active operator at all.
     LastActive,
+    /// A new operator's username is blank or too long; why, for the form.
+    BadUsername(String),
+    /// An operator with this username exists.
+    Taken(String),
     Driver(crate::sql::ExecError),
 }
 crate::sql::retry_error!(OperatorError, [Driver]);
@@ -43,6 +47,8 @@ impl std::fmt::Display for OperatorError {
                 "this is the last active operator. Deactivating it would lock everyone \
                  out of the console, and only a shell on the registry could undo it."
             ),
+            Self::BadUsername(why) => write!(f, "{why}"),
+            Self::Taken(u) => write!(f, "an operator named `{u}` already exists"),
             Self::Driver(e) => write!(f, "{e}"),
         }
     }
@@ -79,6 +85,32 @@ pub async fn by_username(registry: &Pool, username: &str) -> Result<Operator, Op
         .into_iter()
         .next()
         .ok_or_else(|| OperatorError::NotFound(username.to_owned()))
+}
+
+/// The column's limit. A longer username is truncated by some backends
+/// and rejected by others; neither is a good way to find out.
+const USERNAME_MAX: usize = 64;
+
+/// `raw` as a new operator's username: trimmed, as sign-in reads it.
+///
+/// # Errors
+/// [`OperatorError::BadUsername`] when it is blank or too long,
+/// [`OperatorError::Taken`], or a driver error.
+pub(crate) async fn free_username(registry: &Pool, raw: &str) -> Result<String, OperatorError> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(OperatorError::BadUsername("a username is required".into()));
+    }
+    if name.chars().count() > USERNAME_MAX {
+        return Err(OperatorError::BadUsername(format!(
+            "a username may be at most {USERNAME_MAX} characters"
+        )));
+    }
+    match by_username(registry, name).await {
+        Ok(_) => Err(OperatorError::Taken(name.to_owned())),
+        Err(OperatorError::NotFound(_)) => Ok(name.to_owned()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Every operator, username order — the console's list and the CLI's.

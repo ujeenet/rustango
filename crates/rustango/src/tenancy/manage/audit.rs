@@ -24,8 +24,6 @@ use std::io::Write;
 
 use crate::cli_args::ArgError;
 use crate::core::tenant::Org;
-use crate::core::Column as _;
-use crate::sql::FetcherPool as _;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::TenantDb;
@@ -99,13 +97,8 @@ pub(super) async fn audit_cleanup_cmd<W: Write + Send, DB: TenantDb>(
     }
 
     if let Some(ref slug) = tenant_slug {
-        let found: Vec<Org> = Org::objects()
-            .where_(Org::slug.eq(slug.as_str()))
-            .fetch(&registry)
-            .await?;
-        let org = found
-            .into_iter()
-            .next()
+        let org = Org::by_slug(&registry, slug)
+            .await?
             .ok_or_else(|| TenancyError::Validation(format!("tenant `{slug}` not found")))?;
         // One named tenant: a failure is the answer to what was asked,
         // so it propagates rather than being collected.

@@ -207,14 +207,7 @@ pub async fn decommission<DB: TenantDb>(
     action: Action,
 ) -> Result<Report, TenancyError> {
     let registry = pools.registry_pool();
-    let rows: Vec<Org> = Org::objects()
-        .where_(Org::slug.eq(slug.to_owned()))
-        .fetch(&registry)
-        .await?;
-    let org = rows
-        .into_iter()
-        .next()
-        .ok_or_else(|| TenancyError::Validation(format!("no tenant with slug `{slug}`")))?;
+    let org = tenant(&registry, slug).await?;
 
     let mut report = Report {
         slug: slug.to_owned(),
@@ -267,7 +260,8 @@ pub async fn purge_recorded<DB: TenantDb>(
     let org = tenant(&registry, slug).await?;
     let run = store::open_operation_run(&registry, RunKind::Purge, &org, requested_by).await?;
     let run_id = run.id.require()?;
-    let report = purge_org_in_run(pools, &org, purge_database, observer, run_id).await;
+    // Read again: a storage move may have ended just before the run opened.
+    let report = purge_in_run(pools, slug, purge_database, observer, run_id).await;
     let run = store::run_by_id(&registry, run_id).await?.unwrap_or(run);
     report.map(|r| (run, r))
 }
@@ -358,10 +352,9 @@ async fn purge_org_in_run<DB: TenantDb>(
     result.map(|()| report)
 }
 
-async fn tenant(registry: &crate::sql::Pool, slug: &str) -> Result<Org, TenancyError> {
-    Org::objects()
-        .where_(Org::slug.eq(slug.to_owned()))
-        .first(registry)
+/// The tenant named `slug`, or the error every verb shows for none.
+pub(crate) async fn tenant(registry: &crate::sql::Pool, slug: &str) -> Result<Org, TenancyError> {
+    Org::by_slug(registry, slug)
         .await?
         .ok_or_else(|| TenancyError::Validation(format!("no tenant with slug `{slug}`")))
 }

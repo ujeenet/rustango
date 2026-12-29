@@ -350,6 +350,18 @@ pub struct StoredValueCheck {
 }
 
 impl Org {
+    /// The tenant named `slug`.
+    pub(crate) async fn by_slug(
+        registry: &crate::sql::Pool,
+        slug: &str,
+    ) -> Result<Option<Org>, crate::sql::ExecError> {
+        use crate::core::Column as _;
+        Org::objects()
+            .where_(Org::slug.eq(slug.to_owned()))
+            .first(registry)
+            .await
+    }
+
     /// Fetch `qs`, skipping rows whose storage mode or backend no variant
     /// reads, and return those rows too. One query when every row reads.
     ///

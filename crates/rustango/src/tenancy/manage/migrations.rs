@@ -331,6 +331,20 @@ pub(super) async fn showmigrations_cmd<W: Write, DB: TenantDb>(
 }
 
 /// A non-zero exit for any failed tenant, so a deploy can't go on half-migrated.
+/// The active tenants, and how many rows no variant reads: each is reported to
+/// `w` and counts as a failed tenant, so one never stops the rest.
+pub(super) async fn active_tenants<W: Write, DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    w: &mut W,
+) -> Result<(Vec<crate::core::tenant::Org>, usize), TenancyError> {
+    let (mut orgs, bad) = crate::tenancy::sweep::active_tenants_reporting(pools).await?;
+    for row in &bad {
+        writeln!(w, "unreadable: {row}")?;
+    }
+    orgs.sort_by(|a, b| a.slug.cmp(&b.slug));
+    Ok((orgs, bad.len()))
+}
+
 pub(super) fn tenant_failures(failed: usize, total: usize) -> Result<(), TenancyError> {
     if failed == 0 {
         return Ok(());
@@ -616,10 +630,7 @@ pub(super) async fn downgrade_cmd<W: Write, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    use crate::core::tenant::Org;
-    use crate::core::Column as _;
     use crate::migrate::Rollback;
-    use crate::sql::FetcherPool as _;
     use rustango::migrate::MigrationScope;
 
     let parsed = super::args::parse(
@@ -650,7 +661,7 @@ pub(super) async fn downgrade_cmd<W: Write, DB: TenantDb>(
             "--yes only applies to `--all-tenants`".into(),
         ));
     }
-    let orgs: Vec<Org> = match (slug, all) {
+    let (orgs, unreadable) = match (slug, all) {
         (Some(_), true) => {
             return Err(super::args::usage_error(
                 "--tenant and --all-tenants contradict each other — pass one".into(),
@@ -692,25 +703,14 @@ pub(super) async fn downgrade_cmd<W: Write, DB: TenantDb>(
             return Ok(());
         }
         (Some(slug), false) => {
-            let found: Vec<Org> = Org::objects()
-                .where_(Org::slug.eq(slug.to_owned()))
-                .fetch(&pools.registry_pool())
-                .await?;
-            if found.is_empty() {
-                return Err(TenancyError::Validation(format!(
-                    "tenant `{slug}` not found"
-                )));
-            }
-            found
-        }
-        (None, true) => {
-            Org::objects()
-                .where_(Org::active.eq(true))
-                .fetch(&pools.registry_pool())
+            let org = super::api::find_org(pools, slug)
                 .await?
+                .ok_or_else(|| TenancyError::Validation(format!("tenant `{slug}` not found")))?;
+            (vec![org], 0)
         }
+        (None, true) => active_tenants(pools, w).await?,
     };
-    if orgs.is_empty() {
+    if orgs.is_empty() && unreadable == 0 {
         writeln!(w, "no active tenants")?;
         return Ok(());
     }
@@ -724,7 +724,7 @@ pub(super) async fn downgrade_cmd<W: Write, DB: TenantDb>(
     let project = tenant_migrate::ScopedProject::of(dir, MigrationScope::Tenant).await?;
     let plan_sql = parsed.has("--plan");
     let run = !plan_sql && (!all || parsed.has("--yes"));
-    let mut failed = 0;
+    let mut failed = unreadable;
     for org in &orgs {
         let mut sql_lines: Vec<String> = Vec::new();
         let step = async {
@@ -800,7 +800,7 @@ pub(super) async fn downgrade_cmd<W: Write, DB: TenantDb>(
             "dry run: nothing rolled back; add --yes to run this plan"
         )?;
     }
-    tenant_failures(failed, orgs.len())
+    tenant_failures(failed, orgs.len() + unreadable)
 }
 
 // ---------- init-tenancy ----------
@@ -848,23 +848,12 @@ async fn fake_apply_across_tenants<W: Write, DB: TenantDb>(
     names: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    use crate::core::tenant::Org;
-    use crate::core::Column as _;
-    use crate::sql::FetcherPool as _;
-
-    let registry = pools.registry_pool();
-    let orgs: Vec<Org> = Org::objects()
-        .where_(Org::active.eq(true))
-        .fetch(&registry)
-        .await
-        .map_err(|e| {
-            TenancyError::Validation(format!("--fake --all-tenants: listing orgs failed: {e}"))
-        })?;
-    if orgs.is_empty() {
+    let (orgs, unreadable) = active_tenants(pools, w).await?;
+    if orgs.is_empty() && unreadable == 0 {
         writeln!(w, "no active tenants — nothing to stamp.")?;
         return Ok(());
     }
-    let mut failures = 0;
+    let mut failures = unreadable;
     for org in &orgs {
         writeln!(w, "tenant `{}`:", org.slug)?;
         let pool = match pools.operator_pool_dyn(org).await {
@@ -885,7 +874,7 @@ async fn fake_apply_across_tenants<W: Write, DB: TenantDb>(
         "stamped {} tenant(s); {failures} failure(s).",
         orgs.len()
     )?;
-    tenant_failures(failures, orgs.len())
+    tenant_failures(failures, orgs.len() + unreadable)
 }
 
 /// Each name must be a migration in `dir` of the scope being stamped:

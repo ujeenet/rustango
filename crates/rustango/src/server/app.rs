@@ -219,6 +219,10 @@ impl AppBuilder {
     /// `bind` failure, or the underlying `axum::serve` returning
     /// an error.
     pub async fn serve(self, addr: &str) -> Result<(), Box<dyn std::error::Error>> {
+        super::refuse_unsealed_key()?;
+        // Its login routes were mounted when the app built its router.
+        #[cfg(feature = "admin")]
+        crate::auth::account_lockout::require_shared_if_mounted(&crate::env::Tier::current())?;
         let options = crate::server::shutdown::ServeOptions::from_env()?;
         crate::server::pool_fit::warn_small_pool(options, &self.pool);
         let app = self.into_service();

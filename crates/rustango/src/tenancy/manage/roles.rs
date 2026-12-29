@@ -401,30 +401,19 @@ pub(super) async fn seed_permissions_cmd<W: Write + Send, DB: TenantDb>(
     }
 
     let registry = pools.registry_pool();
-    let targets: Vec<Org> = if let Some(s) = slug.as_deref() {
-        let orgs: Vec<Org> = Org::objects()
-            .where_(Org::slug.eq(s.to_owned()))
-            .fetch(&registry)
-            .await?;
-        if orgs.is_empty() {
-            return Err(TenancyError::Validation(format!("tenant `{s}` not found")));
-        }
-        orgs
+    let (targets, unreadable) = if let Some(s) = slug.as_deref() {
+        (vec![named_tenant(&registry, s).await?], 0)
     } else {
-        Org::objects()
-            .where_(Org::active.eq(true))
-            .order_by(&[("slug", false)])
-            .fetch(&registry)
-            .await?
+        super::migrations::active_tenants(pools, w).await?
     };
 
-    if targets.is_empty() {
+    if targets.is_empty() && unreadable == 0 {
         writeln!(w, "no active tenants to seed permissions for")?;
         return Ok(());
     }
 
     // One broken tenant must not stop the rest.
-    let mut failures = 0;
+    let mut failures = unreadable;
     for org in &targets {
         match seed_one(pools, org).await {
             Ok(()) => writeln!(w, "seeded `{}`", org.slug)?,
@@ -435,7 +424,7 @@ pub(super) async fn seed_permissions_cmd<W: Write + Send, DB: TenantDb>(
         }
     }
     writeln!(w, "done — {} tenant(s) processed", targets.len())?;
-    super::migrations::tenant_failures(failures, targets.len())
+    super::migrations::tenant_failures(failures, targets.len() + unreadable)
 }
 
 async fn seed_one<DB: TenantDb>(pools: &TenantPools<DB>, org: &Org) -> Result<(), TenancyError> {
@@ -454,15 +443,14 @@ async fn tenant_pool_for_slug<DB: TenantDb>(
     pools: &TenantPools<DB>,
     slug: &str,
 ) -> Result<crate::sql::Pool, TenancyError> {
-    let orgs: Vec<Org> = Org::objects()
-        .where_(Org::slug.eq(slug.to_owned()))
-        .fetch(&pools.registry_pool())
-        .await?;
-    let org = orgs
-        .into_iter()
-        .next()
-        .ok_or_else(|| TenancyError::Validation(format!("tenant `{slug}` not found")))?;
+    let org = named_tenant(pools.registry(), slug).await?;
     Ok(pools.operator_pool_dyn(&org).await?.0)
+}
+
+async fn named_tenant(registry: &crate::sql::Pool, slug: &str) -> Result<Org, TenancyError> {
+    Org::by_slug(registry, slug)
+        .await?
+        .ok_or_else(|| TenancyError::Validation(format!("tenant `{slug}` not found")))
 }
 
 async fn user_id_by_username(

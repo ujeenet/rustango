@@ -795,3 +795,25 @@ async fn wrong_codes_at_login_and_enroll_are_audited() {
     .await;
     assert_eq!(failed_rows(&pool, gina_id).await, 1, "enroll");
 }
+
+/// Asking for the code is not a failed sign-in; a wrong code is.
+#[tokio::test]
+async fn only_a_wrong_code_signals_a_failed_login() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static FAILED: AtomicUsize = AtomicUsize::new(0);
+    rustango::orm::signals::auth::connect_user_login_failed(|ctx| async move {
+        if ctx.attempted_username.as_deref() == Some("hana1715") {
+            FAILED.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let (pool, _alice) = seed().await;
+    enrolled_user(&pool, "hana1715").await;
+    let app = router(pool.clone());
+    let csrf = fetch_csrf(&app).await;
+    for (code, failed) in [("", 0), ("000000", 1)] {
+        let password = secrets::password("correct horse");
+        let (_s, session) = login(&app, &csrf, "hana1715", &password, code).await;
+        assert!(!session);
+        assert_eq!(FAILED.load(Ordering::SeqCst), failed, "{code:?}");
+    }
+}

@@ -432,6 +432,59 @@ pub(crate) fn request_authority<'a>(
     }
 }
 
+/// Scheme and host a browser reached this request on. See [`external_origin`].
+#[cfg(any(
+    all(feature = "tenancy", feature = "sso"),
+    feature = "admin-sso",
+    feature = "mcp"
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ExternalOrigin<'a> {
+    scheme: &'a str,
+    #[cfg_attr(not(feature = "admin-sso"), allow(dead_code))]
+    pub(crate) host: HostAuthority<'a>,
+}
+
+#[cfg(any(
+    all(feature = "tenancy", feature = "sso"),
+    feature = "admin-sso",
+    feature = "mcp"
+))]
+impl std::fmt::Display for ExternalOrigin<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}://{}", self.scheme, self.host)
+    }
+}
+
+/// The one rule for absolute URLs sent out, such as an SSO `redirect_uri`.
+/// Host and scheme come from a trusted proxy's `X-Forwarded-Host` and
+/// `X-Forwarded-Proto`; else the request's own host, with `http` only on
+/// loopback. `None` without a plain `host[:port]`.
+#[cfg(any(
+    all(feature = "tenancy", feature = "sso"),
+    feature = "admin-sso",
+    feature = "mcp"
+))]
+pub(crate) fn external_origin<'a>(
+    headers: &'a axum::http::HeaderMap,
+    extensions: &axum::http::Extensions,
+    uri: &'a axum::http::Uri,
+) -> Option<ExternalOrigin<'a>> {
+    use crate::middleware::real_ip::trusted_forwarded;
+    let raw = trusted_forwarded(headers, extensions, "x-forwarded-host")
+        .or_else(|| request_authority(headers, uri))?;
+    let host = HostAuthority::parse(raw)?;
+    let scheme = trusted_forwarded(headers, extensions, "x-forwarded-proto").unwrap_or_else(|| {
+        // A URI that says `http` proves nothing: a TLS proxy may speak plain HTTP/2 to us.
+        if is_loopback_host(raw) && uri.scheme_str() != Some("https") {
+            "http"
+        } else {
+            "https"
+        }
+    });
+    Some(ExternalOrigin { scheme, host })
+}
+
 /// `true` when `path` is under `prefix` by whole segment, so `/beacon`
 /// does not match `/beacon-admin`. A prefix ending in `/` matches its subtree.
 #[cfg_attr(not(any(feature = "_http_layers", feature = "csrf")), allow(dead_code))]
@@ -1764,6 +1817,49 @@ mod querystring_tests {
         ] {
             assert_eq!(HostAuthority::parse(bad), None, "{bad}");
         }
+    }
+
+    #[cfg(any(
+        all(feature = "tenancy", feature = "sso"),
+        feature = "admin-sso",
+        feature = "mcp"
+    ))]
+    #[test]
+    fn external_origin_is_what_the_browser_used() {
+        use crate::middleware::real_ip::TrustedRealIp;
+        let go = |uri: &str, headers: &[(&'static str, &str)], trusted: bool| {
+            let mut map = axum::http::HeaderMap::new();
+            for (name, value) in headers {
+                map.insert(*name, value.parse().unwrap());
+            }
+            let mut ext = axum::http::Extensions::new();
+            if trusted {
+                ext.insert(TrustedRealIp([10, 0, 0, 2].into()));
+            }
+            external_origin(&map, &ext, &uri.parse().unwrap()).map(|o| o.to_string())
+        };
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(
+            go("/", &[("host", "a.test")], false),
+            some("https://a.test")
+        );
+        let local = [("host", "acme.localhost:8000")];
+        assert_eq!(go("/", &local, false), some("http://acme.localhost:8000"));
+        let proxied = [
+            ("host", "app-internal"),
+            ("x-forwarded-host", "acme.test"),
+            ("x-forwarded-proto", "https"),
+        ];
+        assert_eq!(go("/", &proxied, true), some("https://acme.test"));
+        assert_eq!(go("/", &proxied, false), some("https://app-internal"));
+        // HTTP/2 names the host in the URI; its `http` is only the proxy's hop.
+        assert_eq!(go("http://a.test/x", &[], false), some("https://a.test"));
+        assert_eq!(
+            go("https://localhost/x", &[], false),
+            some("https://localhost")
+        );
+        assert_eq!(go("/", &[], false), None);
+        assert_eq!(go("/", &[("host", "a.test@evil.test")], false), None);
     }
 
     /// `[v6]:port` splits after the bracket, not at its first colon.

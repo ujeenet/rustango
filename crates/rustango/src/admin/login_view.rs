@@ -528,9 +528,9 @@ async fn login_submit(
                     attempt.failed().await;
                     let source = crate::orm::audit::AuditSource::User { id: id.to_string() };
                     account_audit_as(&state, id, source, "totp_failed").await;
+                    door.failed(&form.username, AuthFailureReason::InvalidCredentials)
+                        .await;
                 }
-                door.failed(&form.username, AuthFailureReason::InvalidCredentials)
-                    .await;
                 return login_response(
                     &state,
                     &extensions,
@@ -1055,7 +1055,7 @@ async fn totp_audit(state: &AppState, session: &AdminSession, user_id: i64, acti
 }
 
 /// An action row on admin user `user_id`'s entry, before a session exists.
-async fn account_audit_as(
+pub(super) async fn account_audit_as(
     state: &AppState,
     user_id: i64,
     source: crate::orm::audit::AuditSource,

@@ -15,7 +15,6 @@ use axum::http::{header, HeaderValue, Request};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
-use base64::Engine;
 
 use crate::http::error_pages::with_page_words;
 
@@ -26,13 +25,7 @@ struct Creds {
 }
 
 fn extract_basic(header_value: &HeaderValue) -> Option<(String, String)> {
-    let raw = header_value.to_str().ok()?.strip_prefix("Basic ")?;
-    let decoded = base64::engine::general_purpose::STANDARD.decode(raw).ok()?;
-    let text = String::from_utf8(decoded).ok()?;
-    let mut parts = text.splitn(2, ':');
-    let user = parts.next()?.to_owned();
-    let pass = parts.next()?.to_owned();
-    Some((user, pass))
+    crate::auth::basic::credentials(header_value.to_str().ok()?)
 }
 
 async fn basic_auth_middleware(
@@ -104,6 +97,7 @@ mod tests {
     use super::*;
     use axum::http::StatusCode;
     use axum::routing::get;
+    use base64::Engine as _;
     use tower::ServiceExt as _;
 
     async fn call(app: &Router, user_pass: &str) -> StatusCode {

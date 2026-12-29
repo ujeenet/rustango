@@ -696,19 +696,12 @@ fn tenant_policy(
 #[cfg(feature = "admin-sso")]
 /// Derive the absolute per-provider callback URL for this tenant from the
 /// request — tenants are host-based, so the redirect_uri is per-host +
-/// per-slug: `{scheme}://{host}{login_url}/sso/{slug}/callback`. Scheme
-/// honors `X-Forwarded-Proto` from a trusted proxy, else `https`.
+/// per-slug: `{origin}{login_url}/sso/{slug}/callback`, on
+/// [`external_origin`](crate::http::urls::external_origin).
 fn derive_redirect(parts: &Parts, routes: &RouteConfig, slug: &str) -> Option<String> {
-    let host =
-        crate::http::urls::HostAuthority::parse(parts.headers.get(header::HOST)?.to_str().ok()?)?;
-    let scheme = crate::middleware::real_ip::trusted_forwarded(
-        &parts.headers,
-        &parts.extensions,
-        "x-forwarded-proto",
-    )
-    .unwrap_or("https");
+    let origin = crate::http::urls::external_origin(&parts.headers, &parts.extensions, &parts.uri)?;
     Some(format!(
-        "{scheme}://{host}{}",
+        "{origin}{}",
         callback_path(&routes.login_url, slug)
     ))
 }
@@ -1593,5 +1586,7 @@ mod tests {
         assert!(super::derive_redirect(&parts("good.com@evil.com"), &routes, "g").is_none());
         let ok = super::derive_redirect(&parts("good.com:8443"), &routes, "g").unwrap();
         assert!(ok.starts_with("https://good.com:8443/"), "{ok}");
+        let local = super::derive_redirect(&parts("acme.localhost:8000"), &routes, "g").unwrap();
+        assert!(local.starts_with("http://acme.localhost:8000/"), "{local}");
     }
 }

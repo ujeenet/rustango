@@ -77,7 +77,9 @@ use crate::sql::UpdaterPool as _;
 use crate::tenancy::db_server::TenantDatabase;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::manage::args::{flag_error, next_value};
+use crate::tenancy::operation::{OpReporter, OperationStep};
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::provision_store::{self as store, RunKind};
 use crate::tenancy::SchemaName;
 
 /// Parsed `migrate-tenant-storage` arguments.
@@ -107,12 +109,8 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
     let parsed = parse_args(args)?;
 
     // 1. Look up the Org row.
-    let mut orgs: Vec<Org> = Org::objects()
-        .where_(Org::slug.eq(parsed.slug.clone()))
-        .fetch_on(pools.registry())
-        .await?;
-    let org = orgs
-        .pop()
+    let org = super::api::find_org(pools, &parsed.slug)
+        .await?
         .ok_or_else(|| TenancyError::Validation(format!("tenant `{}` not found", parsed.slug)))?;
 
     let current = org.storage_mode;
@@ -278,55 +276,76 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
     let slug = &parsed.slug;
     // Before going offline, so Ctrl-C reaches the code that comes back.
     let mut interrupt = Interrupt::listen()?;
-    // Created now, refused like `create-tenant` if it exists: a racing
-    // create must not end up sharing it. The restore replaces it.
-    if let Some(schema) = &target_schema {
-        crate::tenancy::provision::provision_schema(pools, schema, generation).await?;
-    }
-    // Every way out before the move owns the schema drops it again.
-    let offline = async {
-        if org.active {
-            writeln!(
+    // Keeps a purge, a password change and another move out until this ends.
+    let registry = pools.registry_pool();
+    let run = store::open_operation_run(&registry, RunKind::MoveStorage, &org, Some("cli")).await?;
+    let run = run.id.require()?;
+    let rep = OpReporter::new(None).persisting(&registry, run, slug);
+    let moved = async {
+        // What the plan above was made from; a move or an edit may have ended since.
+        let now = super::api::find_org(pools, slug).await?;
+        if now.is_none_or(|now| {
+            (now.storage_mode, &now.database_url, now.effective_schema())
+                != (org.storage_mode, &org.database_url, org.effective_schema())
+        }) {
+            return Err(TenancyError::Validation(format!(
+                "tenant `{slug}` changed meanwhile; nothing was moved, run it again"
+            )));
+        }
+        // Created now, refused like `create-tenant` if it exists: a racing
+        // create must not end up sharing it. The restore replaces it.
+        if let Some(schema) = &target_schema {
+            crate::tenancy::provision::provision_schema(pools, schema, generation).await?;
+        }
+        // Every way out before the move owns the schema drops it again.
+        let offline = async {
+            if org.active {
+                writeln!(
                 writer,
                 "  deactivating the tenant; if this run dies, run `edit-tenant {slug} --activate`"
             )?;
-            writeln!(
-                writer,
-                "  waiting {} s for running servers' tenant caches…",
-                parsed.drain_secs
-            )?;
-            set_active(pools, slug, id, false).await
-        } else {
-            writeln!(
-                writer,
-                "  the tenant is inactive and stays so; if an earlier move left it so, \
+                writeln!(
+                    writer,
+                    "  waiting {} s for running servers' tenant caches…",
+                    parsed.drain_secs
+                )?;
+                set_active(pools, slug, id, false).await
+            } else {
+                writeln!(
+                    writer,
+                    "  the tenant is inactive and stays so; if an earlier move left it so, \
                  run `edit-tenant {slug} --activate` afterwards"
-            )?;
-            Ok(())
+                )?;
+                Ok(())
+            }
         }
+        .await;
+        if let Err(e) = offline {
+            if let Some(schema) = &target_schema {
+                crate::tenancy::provision::release_schema(pools, schema).await;
+            }
+            return Err(e);
+        }
+        let ctx = MoveCtx {
+            pools,
+            parsed: &parsed,
+            id,
+            reactivate: org.active,
+            source_url: &source_url,
+            source_schema: source_schema.as_ref(),
+            target_url: &target_url,
+            target_stored,
+            target_schema: target_schema.as_ref(),
+            generation,
+            made: made.as_ref(),
+            run,
+        };
+        let work = Box::pin(ctx.run(restore, &mut interrupt, writer));
+        still_running(&rep, work).await
     }
     .await;
-    if let Err(e) = offline {
-        if let Some(schema) = &target_schema {
-            crate::tenancy::provision::release_schema(pools, schema).await;
-        }
-        return Err(e);
-    }
-    MoveCtx {
-        pools,
-        parsed: &parsed,
-        id,
-        reactivate: org.active,
-        source_url: &source_url,
-        source_schema: source_schema.as_ref(),
-        target_url: &target_url,
-        target_stored,
-        target_schema: target_schema.as_ref(),
-        generation,
-        made: made.as_ref(),
-    }
-    .run(restore, &mut interrupt, writer)
-    .await?;
+    rep.finish(moved.as_ref().err()).await;
+    moved?;
 
     writeln!(writer, "  Org row updated")?;
     // The old copy stays for the operator; its login must not, unless
@@ -514,6 +533,24 @@ struct MoveCtx<'a> {
     generation: crate::tenancy::logins::LoginGeneration,
     /// The record of a database rustango made for the tenant, deleted by the switch.
     made: Option<&'a TenantDatabase>,
+    /// The move's own run; the tenant's row changes only while it is open.
+    run: i64,
+}
+
+/// `work`, recording now and then that it goes on: a dump may take hours, and
+/// a silent run is taken for dead.
+async fn still_running<T>(rep: &OpReporter<'_>, work: impl std::future::Future<Output = T>) -> T {
+    rep.started(OperationStep::MoveData).await;
+    let beat = async {
+        loop {
+            tokio::time::sleep(store::STALE_RUN_AFTER / 6).await;
+            rep.started(OperationStep::MoveData).await;
+        }
+    };
+    tokio::select! {
+        done = work => done,
+        () = beat => unreachable!("the beat never ends"),
+    }
 }
 
 /// An error's text without its log prefix, to build a longer one from.
@@ -523,7 +560,7 @@ fn plain(e: &TenancyError) -> String {
 
 impl MoveCtx<'_> {
     /// No lock is held across the move: the switch and the reactivation
-    /// are short updates guarded by `active = false`. A suspension made
+    /// are short updates guarded by `active = false` and by the open run. A suspension made
     /// during the move is still undone by them; a "moved by migrate"
     /// marker column would fix that (0.62.0).
     async fn run<W: Write + Send>(
@@ -557,13 +594,34 @@ impl MoveCtx<'_> {
     }
 
     async fn come_back(&self) -> Result<(), TenancyError> {
-        let n = self
-            .offline()
-            .update()
-            .set_typed(Org::active.set(true))
-            .execute(&self.pools.registry_pool())
+        let mut tx = self.pools.pg_registry(&self.parsed.slug)?.begin().await?;
+        let back = self.offline().update().set_typed(Org::active.set(true));
+        let n = back.execute_on(&mut *tx).await?;
+        self.expect_ours(n, &mut tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Whether the update in `tx` found the tenant's row, now locked, and this
+    /// move's run is still open: a purge that took the run for dead closed it.
+    async fn expect_ours(
+        &self,
+        updated: u64,
+        tx: &mut crate::sql::DbTx<'_, crate::sql::sqlx::Postgres>,
+    ) -> Result<(), TenancyError> {
+        expect_one(updated, &self.parsed.slug)?;
+        let open = store::ProvisioningRun::objects()
+            .where_(store::ProvisioningRun::id.eq(self.run))
+            .where_(store::ProvisioningRun::state.eq(store::RunState::Running.as_str().to_owned()))
+            .fetch_on(&mut **tx)
             .await?;
-        expect_one(n, &self.parsed.slug)
+        if open.is_empty() {
+            return Err(TenancyError::Validation(format!(
+                "run {} of this move was closed meanwhile, so the tenant's row was left alone",
+                self.run
+            )));
+        }
+        Ok(())
     }
 
     /// `e`, plus the way back when the move left the tenant inactive.
@@ -744,7 +802,7 @@ impl MoveCtx<'_> {
         // The storage switch commits on its own registry transaction.
         let mut tx = self.pools.pg_registry(&self.parsed.slug)?.begin().await?;
         let n = update.execute_on(&mut *tx).await?;
-        expect_one(n, &self.parsed.slug)?;
+        self.expect_ours(n, &mut tx).await?;
         // The update holds the tenant's row, which a setup locks to record a
         // database: none can come after this read.
         let extra = TenantDatabase::objects()
@@ -1881,6 +1939,11 @@ mod tests {
         assert!(e.to_string().contains("acme_extra"), "{e}");
     }
 
+    async fn open_move(registry: &crate::sql::Pool, org: &Org) -> i64 {
+        let run = store::open_operation_run(registry, RunKind::MoveStorage, org, None).await;
+        *run.unwrap().id.get().unwrap()
+    }
+
     /// A failed move drops the schema it restored, and never one a tenant's
     /// row names: a switch can commit and still report an error.
     #[tokio::test]
@@ -1921,6 +1984,7 @@ mod tests {
             target_schema: Some(&schema),
             generation: crate::tenancy::logins::LoginGeneration::ZERO,
             made: None,
+            run: open_move(&registry, &org).await,
         };
         let make = || async {
             for stmt in [
@@ -1990,6 +2054,7 @@ mod tests {
         let pools = TenantPools::new(pg.clone());
         let parsed = parse_args(&s(&["acme", "--to", "schema"])).unwrap();
         let schema = SchemaName::parse("acme").unwrap();
+        let run = open_move(&registry, &org).await;
         let ctx = |made| MoveCtx {
             pools: &pools,
             parsed: &parsed,
@@ -2002,6 +2067,7 @@ mod tests {
             target_schema: Some(&schema),
             generation: crate::tenancy::logins::LoginGeneration::ZERO,
             made,
+            run,
         };
         // A setup rerun made a database after the move's first check.
         let mut late = TenantDatabase::new("acme", "s", "acme_late");
@@ -2010,11 +2076,24 @@ mod tests {
         let refused = ctx(Some(&record)).switch().await;
         let kept = TenantDatabase::of_org(&registry, &org).await.unwrap();
         late.delete(&registry).await.unwrap();
+        // A purge waits for the move; one that took its run for dead stops the switch.
+        let purge = store::open_operation_run(&registry, RunKind::Purge, &org, None).await;
+        let dead = MoveCtx {
+            run: run + 1000,
+            ..ctx(Some(&record))
+        };
+        let stopped = dead.switch().await;
+        let unmoved: Vec<Org> = Org::objects().fetch_on(&pg).await.unwrap();
         ctx(Some(&record)).switch().await.unwrap();
         let left = TenantDatabase::of_org(&registry, &org).await.unwrap();
         let moved: Vec<Org> = Org::objects().fetch_on(&pg).await.unwrap();
         pg.close().await;
         sqlx::query(drop_db).execute(&admin).await.unwrap();
+        let e = purge.expect_err("a purge ran during the move").to_string();
+        assert!(e.contains(&format!("run {run}")), "{e}");
+        let e = stopped.expect_err("a closed run moved the tenant");
+        assert!(e.to_string().contains("was closed meanwhile"), "{e}");
+        assert_eq!(unmoved[0].storage_mode, StorageMode::Database);
         let e = refused.expect_err("an app database would stay behind");
         assert!(e.to_string().contains("acme_late"), "{e}");
         assert_eq!(kept.unwrap().database_name, "acme");

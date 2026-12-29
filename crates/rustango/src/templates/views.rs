@@ -3799,25 +3799,10 @@ fn build_list_where(
 /// A `?field=value` filter typed as its field. `None` ignores the
 /// filter: an empty value, an unknown bool word, or anything unparsable.
 fn filter_value(field: &crate::core::FieldSchema, raw: &str) -> Option<SqlValue> {
-    use crate::core::FieldType as T;
     if raw.is_empty() {
         return None;
     }
-    match field.ty {
-        T::Bool => match raw.to_ascii_lowercase().as_str() {
-            "true" | "1" | "on" => Some(SqlValue::Bool(true)),
-            "false" | "0" | "off" => Some(SqlValue::Bool(false)),
-            _ => None,
-        },
-        T::DateTime => crate::forms::parse_form_value(field, Some(raw))
-            .ok()
-            .or_else(|| {
-                chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S")
-                    .ok()
-                    .map(|d| SqlValue::DateTime(d.and_utc()))
-            }),
-        _ => crate::forms::parse_form_value(field, Some(raw)).ok(),
-    }
+    crate::forms::parse_form_value(field, Some(raw)).ok()
 }
 
 /// The request's CSRF cookie as its CSRF layer configures it: an app's
@@ -6970,6 +6955,24 @@ mod tests {
             access: None,
             temporary: false,
         }))
+    }
+
+    /// A list filter reads the same yes/no words as a form and the API.
+    #[test]
+    fn a_bool_filter_knows_yes_and_no() {
+        use crate::core::{FieldSchema, FieldType, SqlValue};
+        let field = FieldSchema::new("live", "live", FieldType::Bool);
+        for (raw, want) in [
+            ("yes", Some(true)),
+            ("On", Some(true)),
+            ("no", Some(false)),
+            ("0", Some(false)),
+            ("", None),
+            ("maybe", None),
+        ] {
+            let got = filter_value(&field, raw);
+            assert_eq!(got, want.map(SqlValue::Bool), "{raw:?}");
+        }
     }
 
     /// A lookup field `parse_pk_string` refuses (a date) goes through `parse_form_value`.

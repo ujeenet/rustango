@@ -178,11 +178,7 @@ use crate::sql::{FetcherPool as _, Pool};
 /// # Errors
 /// Driver / query failures.
 pub async fn list_for_org(registry: &Pool, org_slug: &str) -> Result<Vec<TenantHost>, HostError> {
-    let Some(org) = crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(org_slug.to_owned()))
-        .first(registry)
-        .await?
-    else {
+    let Some(org) = crate::core::tenant::Org::by_slug(registry, org_slug).await? else {
         return Err(HostError::NoSuchOrg(org_slug.to_owned()));
     };
     let org_id = org.id.require()?;
@@ -209,6 +205,10 @@ pub async fn list_for_org(registry: &Pool, org_slug: &str) -> Result<Vec<TenantH
     Ok(out)
 }
 
+pub(crate) fn is_apex(host: &str, apex: &str) -> bool {
+    host.eq_ignore_ascii_case(apex.strip_suffix('.').unwrap_or(apex))
+}
+
 /// Bind an extra `hostname` to `org_slug`. `apex` is the server's apex host.
 ///
 /// # Errors
@@ -222,14 +222,12 @@ pub async fn add_host(
     apex: &str,
 ) -> Result<OrgHost, HostError> {
     let host = normalize_hostname(hostname)?;
-    if host.eq_ignore_ascii_case(apex.strip_suffix('.').unwrap_or(apex)) {
+    if is_apex(&host, apex) {
         return Err(HostError::IsApex(host));
     }
-    let Some(org) = crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(org_slug.to_owned()))
-        .first(registry)
-        .await?
-    else {
+    super::provision::validate_host_pattern(&host)
+        .map_err(|_| HostError::Invalid(hostname.to_owned()))?;
+    let Some(org) = crate::core::tenant::Org::by_slug(registry, org_slug).await? else {
         return Err(HostError::NoSuchOrg(org_slug.to_owned()));
     };
     let org_id = org.id.require()?;
@@ -746,11 +744,7 @@ fn other_org(rows: &[crate::core::tenant::Org], except_org: Option<i64>) -> bool
 /// when no extra row matches.
 pub async fn remove_host(registry: &Pool, org_slug: &str, hostname: &str) -> Result<(), HostError> {
     let host = normalize_hostname(hostname)?;
-    let Some(org) = crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(org_slug.to_owned()))
-        .first(registry)
-        .await?
-    else {
+    let Some(org) = crate::core::tenant::Org::by_slug(registry, org_slug).await? else {
         return Err(HostError::NoSuchOrg(org_slug.to_owned()));
     };
     if org.host_pattern.as_deref() == Some(host.as_str()) {
@@ -783,11 +777,7 @@ pub async fn set_host_enabled(
     enabled: bool,
 ) -> Result<(), HostError> {
     let host = normalize_hostname(hostname)?;
-    let Some(org) = crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(org_slug.to_owned()))
-        .first(registry)
-        .await?
-    else {
+    let Some(org) = crate::core::tenant::Org::by_slug(registry, org_slug).await? else {
         return Err(HostError::NoSuchOrg(org_slug.to_owned()));
     };
     if org.host_pattern.as_deref() == Some(host.as_str()) {
@@ -1055,7 +1045,7 @@ impl AdminClaims {
     ) -> Result<Self, String> {
         use crate::core::SqlValue;
         use crate::tenancy::provision::{
-            validate_host_pattern, validate_new_path_prefix, validate_port,
+            validate_host_pattern, validate_new_host, validate_new_path_prefix, validate_port,
         };
         let changed = |column: &str, now: &serde_json::Value| {
             before.is_none_or(|row| row.get(column).unwrap_or(&serde_json::Value::Null) != now)
@@ -1069,7 +1059,13 @@ impl AdminClaims {
             for (column, value) in values.iter_mut() {
                 let key = match *column {
                     "host_pattern" => text(value)
-                        .map(|h| validate_host_pattern(&h).map(ClaimKey::Host))
+                        .map(|h| {
+                            let mut h = validate_host_pattern(&h)?;
+                            if changed(column, &serde_json::json!(h)) {
+                                h = validate_new_host(&h)?;
+                            }
+                            Ok::<_, String>(ClaimKey::Host(h))
+                        })
                         .transpose()?,
                     // A kept prefix passes: one set before a console route took it stays editable.
                     "path_prefix" => text(value)

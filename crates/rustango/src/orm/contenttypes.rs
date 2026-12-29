@@ -1034,16 +1034,14 @@ async fn insert_retrying_deadlocks(
     row: &mut ContentType,
     pool: &crate::sql::Pool,
 ) -> Result<bool, ExecError> {
+    use std::time::Duration;
     const ATTEMPTS: u32 = 3;
     let mut attempt = 1;
     loop {
         match row.insert_or_ignore(pool).await {
             Err(e) if e.is_deadlock() && attempt < ATTEMPTS => {
-                let nanos = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.subsec_nanos());
-                let ms = 10 + u64::from(nanos % 40);
-                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                let (first, max) = (Duration::from_millis(50), Duration::from_millis(100));
+                tokio::time::sleep(crate::backoff::jittered(first, max, attempt)).await;
                 attempt += 1;
             }
             r => return r,

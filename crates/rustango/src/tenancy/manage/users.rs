@@ -100,17 +100,10 @@ pub(super) async fn create_operator_cmd<W: Write + Send, DB: TenantDb>(
     };
     let (plain, generated) = new_password("create-operator", &parsed, "Password: ")?;
 
-    // Reject duplicate username up front.
     let registry = pools.registry_pool();
-    let existing: Vec<crate::tenancy::Operator> = crate::tenancy::Operator::objects()
-        .where_(crate::tenancy::Operator::username.eq(username.clone()))
-        .fetch(&registry)
-        .await?;
-    if !existing.is_empty() {
-        return Err(TenancyError::Validation(format!(
-            "operator `{username}` already exists in the registry"
-        )));
-    }
+    let username = crate::tenancy::operators::free_username(&registry, &username)
+        .await
+        .map_err(super::operators::explain)?;
 
     let mut op = crate::tenancy::Operator {
         id: Auto::default(),
@@ -205,12 +198,7 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
     let (plain, generated) = new_password("create-user", &parsed, "Password: ")?;
 
     // Look up the tenant.
-    let registry = pools.registry_pool();
-    let orgs: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(slug.clone()))
-        .fetch(&registry)
-        .await?;
-    orgs.into_iter().next().ok_or_else(|| {
+    super::api::find_org(pools, &slug).await?.ok_or_else(|| {
         TenancyError::Validation(format!("create-user: no tenant with slug `{slug}`"))
     })?;
 
@@ -747,14 +735,7 @@ pub(super) async fn scoped_tenant<DB: TenantDb>(
     registry_url: &str,
     slug: &str,
 ) -> Result<(rustango::sql::Pool, crate::core::tenant::Org), TenancyError> {
-    let orgs: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(slug.to_owned()))
-        .fetch(&pools.registry_pool())
-        .await?;
-    let org = orgs
-        .into_iter()
-        .next()
-        .ok_or_else(|| TenancyError::Validation(format!("no tenant with slug `{slug}`")))?;
+    let org = crate::tenancy::decommission::tenant(pools.registry(), slug).await?;
     use crate::core::tenant::StorageMode;
     let mode = org.storage_mode;
     match mode {

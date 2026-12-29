@@ -1401,12 +1401,13 @@ fn sanitize_next_for_method(method: &axum::http::Method, path: &str) -> String {
     "/".to_owned()
 }
 
+/// A page of this console a sign-in may come back to.
+fn operator_next(next: Option<&str>) -> Option<String> {
+    crate::http::local_path::login_next(next, "/login", "/logout")
+}
+
 fn redirect_to_login(next_path: &str) -> Response<Body> {
-    let next = if next_path == "/login" || next_path.starts_with("/logout") {
-        "/".to_string()
-    } else {
-        next_path.to_string()
-    };
+    let next = operator_next(Some(next_path)).unwrap_or_else(|| "/".to_owned());
     let location = format!("/login?next={}", urlencoding_lite(&next));
     Redirect::to(&location).into_response()
 }
@@ -1737,19 +1738,12 @@ async fn change_password_submit(
     }
     let redir_err = |msg: &str| redir(flash::Flash::Error(msg));
 
-    if form.current_password.is_empty() || form.new_password.is_empty() {
-        return redir_err("All fields are required.");
-    }
-    if !form.confirm_password.is_empty() && form.confirm_password != form.new_password {
-        return redir_err("New password and confirmation did not match.");
-    }
-    if form.new_password == form.current_password {
-        return redir_err("New password must differ from the current password.");
-    }
-    if let Err(e) =
-        crate::auth::password_validators::check_builtin_form_password(&form.new_password)
-    {
-        return redir_err(&e.message);
+    if let Err(msg) = super::password::check_change(
+        &form.current_password,
+        &form.new_password,
+        &form.confirm_password,
+    ) {
+        return redir_err(&msg);
     }
 
     let Ok(op_id) = op.id.require() else {
@@ -1773,13 +1767,7 @@ async fn change_password_submit(
             return registry_fault("operator_console: change-password lookup", &e);
         }
     };
-    let verify = async {
-        match super::password::verify_async(&form.current_password, &op_row.password_hash).await {
-            Ok(ok) => Ok(ok),
-            Err(super::TenancyError::Busy) => Err(crate::auth::login_throttle::LoginRefused::Busy),
-            Err(_) => Ok(false),
-        }
-    };
+    let verify = super::password::verify_current(&form.current_password, &op_row.password_hash);
     let ok = match crate::auth::login_throttle::shared()
         .verify_current_password(
             &crate::auth::login_throttle::LoginScope::Operator,
@@ -2581,11 +2569,10 @@ use crate::http::url_codec::url_encode as urlencoding_lite;
 ///
 /// Only same-origin relative paths pass, so a post-login redirect
 /// cannot be pointed at another site. The check itself lives in
-/// [`crate::auth::decorators::safe_next`]. Message keys are dropped, so
+/// [`crate::http::local_path::login_next`]. Message keys are dropped, so
 /// `next` cannot carry text onto the page.
 fn sanitize_next(next: Option<&str>) -> String {
-    next.and_then(crate::http::local_path::safe_next)
-        .map_or_else(|| "/".to_owned(), flash::strip_from_next)
+    operator_next(next).map_or_else(|| "/".to_owned(), flash::strip_from_next)
 }
 
 // ============================================================== /orgs/{slug}/impersonate
@@ -3017,6 +3004,15 @@ mod sanitize_next_tests {
         for ok in ["/orgs", "/orgs/acme/edit", "/orgs?page=2&q=a"] {
             assert_eq!(sanitize_next(Some(ok)), ok, "{ok} should survive");
         }
+    }
+
+    /// `/logout` answers only POST; `/logout-help` is a page like any other.
+    #[test]
+    fn a_sign_in_never_lands_on_login_or_logout() {
+        for loops in ["/logout", "/login?next=%2F", "/login/totp"] {
+            assert_eq!(sanitize_next(Some(loops)), "/", "{loops}");
+        }
+        assert_eq!(sanitize_next(Some("/logout-help")), "/logout-help");
     }
 }
 

@@ -22,8 +22,8 @@
 //! So both surfaces call [`apply`] rather than each remembering.
 
 use crate::core::tenant::Org;
-use crate::core::{Column as _, Model as _};
-use crate::sql::{FetcherPool as _, Pool};
+use crate::core::Model as _;
+use crate::sql::Pool;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::org_host::{claim_routing, ClaimError, ClaimKey, Claimant};
 use crate::tenancy::{SecretsResolver as _, TenantSecrets};
@@ -221,12 +221,8 @@ pub(crate) async fn apply_values_if(
         "it commits on its own; run it outside the block",
     )?;
     use crate::core::SqlValue;
-    let existing = Org::objects()
-        .where_(Org::slug.eq(slug.to_owned()))
-        .fetch(registry)
+    let existing = Org::by_slug(registry, slug)
         .await?
-        .into_iter()
-        .next()
         .ok_or_else(|| TenancyError::Validation(format!("tenant `{slug}` not found")))?;
     let existing_id = existing.id.require()?;
 
@@ -289,8 +285,13 @@ pub(crate) async fn apply_values_if(
             ("host_pattern" | "path_prefix", v) if blank(&v) => SqlValue::Null,
             ("host_pattern", SqlValue::String(v)) => {
                 // Store the normalized form so it matches a `Host` header byte-for-byte.
-                let host = crate::tenancy::provision::validate_host_pattern(&v)
+                let mut host = crate::tenancy::provision::validate_host_pattern(&v)
                     .map_err(TenancyError::Validation)?;
+                // A kept host passes, so a tenant already on the apex stays editable.
+                if existing.host_pattern.as_deref() != Some(host.as_str()) {
+                    host = crate::tenancy::provision::validate_new_host(&host)
+                        .map_err(TenancyError::Validation)?;
+                }
                 claims.push(ClaimKey::Host(host.clone()));
                 SqlValue::String(host)
             }
@@ -423,6 +424,7 @@ mod tests {
             .await
             .unwrap();
         assert!(stale.is_none());
+        use crate::sql::FetcherPool as _;
         let rows: Vec<Org> = Org::objects().fetch(&pool).await.unwrap();
         assert_eq!(rows[0].database_url.as_deref(), Some(first));
         let fresh = apply_values_if(&pool, &secrets, "cas", set(), Some(first))

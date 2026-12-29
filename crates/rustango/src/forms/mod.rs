@@ -483,15 +483,9 @@ fn parse_plain(
         FieldType::Date => chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d")
             .map(SqlValue::Date)
             .map_err(|e| make_parse_err("Date", &e)),
-        FieldType::DateTime => {
-            if let Ok(d) = chrono::DateTime::parse_from_rfc3339(raw) {
-                return Ok(SqlValue::DateTime(d.with_timezone(&chrono::Utc)));
-            }
-            let ndt = chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S")
-                .or_else(|_| chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M"))
-                .map_err(|e| make_parse_err("DateTime", &e))?;
-            Ok(SqlValue::DateTime(ndt.and_utc()))
-        }
+        FieldType::DateTime => crate::text::dateparse::form_datetime(raw)
+            .map(SqlValue::DateTime)
+            .map_err(|e| make_parse_err("DateTime", &e)),
         FieldType::Json => {
             if raw.is_empty() {
                 Ok(SqlValue::Json(serde_json::json!({})))
@@ -1501,12 +1495,7 @@ impl DynamicForm {
                 }
                 DynamicFieldType::Datetime => {
                     if !raw_str.is_empty() {
-                        let ok = chrono::DateTime::parse_from_rfc3339(raw_str).is_ok()
-                            || chrono::NaiveDateTime::parse_from_str(raw_str, "%Y-%m-%dT%H:%M:%S")
-                                .is_ok()
-                            || chrono::NaiveDateTime::parse_from_str(raw_str, "%Y-%m-%dT%H:%M")
-                                .is_ok();
-                        if !ok {
+                        if crate::text::dateparse::form_datetime(raw_str).is_err() {
                             errors.add(&field.name, "Enter a valid date/time.");
                         }
                     }

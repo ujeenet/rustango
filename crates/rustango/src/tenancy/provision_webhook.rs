@@ -581,11 +581,7 @@ async fn retried_slug_still_ours(
     org_id: Option<i64>,
     host: super::provision_hooks::HostFrom,
 ) -> Result<Option<String>, super::TenancyError> {
-    use crate::core::Column as _;
-    let org = crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(slug.clone()))
-        .first(registry)
-        .await?;
+    let org = crate::core::tenant::Org::by_slug(registry, &slug).await?;
     if let Some(org) = org {
         let ours = org_id.is_some() && org.id.get().copied() == org_id;
         return Ok(ours.then_some(slug));

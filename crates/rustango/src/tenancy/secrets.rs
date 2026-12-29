@@ -241,7 +241,7 @@ impl TenantSecrets {
     pub fn new(resolver: impl SecretsResolver) -> Self {
         Self {
             resolver: std::sync::Arc::new(resolver),
-            require_sealed: std::env::var(REQUIRE_SEALED_VAR).is_ok_and(|v| v == "1"),
+            require_sealed: crate::env::flag(REQUIRE_SEALED_VAR),
         }
     }
 

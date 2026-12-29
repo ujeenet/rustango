@@ -75,19 +75,20 @@ fn login_path(state: &AppState) -> String {
     }
 }
 
-/// Per-provider callback URL built from the request host:
-/// `{scheme}://{host}{login_path}/sso/{slug}/callback`. The scheme
-/// comes from `X-Forwarded-Proto` sent by a trusted proxy, else `https`.
+/// Per-provider callback URL, `{origin}{login_path}/sso/{slug}/callback`, on
+/// [`external_origin`](crate::http::urls::external_origin).
 /// `None` for a host the admin's allowed hosts do not list.
 fn derive_bare_redirect(
     headers: &HeaderMap,
     extensions: &axum::http::Extensions,
+    uri: &axum::http::Uri,
     state: &AppState,
     slug: &str,
 ) -> Option<String> {
     redirect_for(
         headers,
         extensions,
+        uri,
         &login_path(state),
         state.config.allowed_hosts.as_ref(),
         slug,
@@ -97,19 +98,18 @@ fn derive_bare_redirect(
 fn redirect_for(
     headers: &HeaderMap,
     extensions: &axum::http::Extensions,
+    uri: &axum::http::Uri,
     login_path: &str,
     allowed: Option<&crate::middleware::host_validation::AllowedHostsLayer>,
     slug: &str,
 ) -> Option<String> {
-    let host = crate::http::urls::HostAuthority::parse(headers.get(header::HOST)?.to_str().ok()?)?;
+    let origin = crate::http::urls::external_origin(headers, extensions, uri)?;
+    let host = origin.host;
     if allowed.is_some_and(|a| !a.permits(&host.to_string())) {
         tracing::warn!(target: "rustango::admin::sso", %host, "SSO refused: the Host is not an allowed host");
         return None;
     }
-    let scheme =
-        crate::middleware::real_ip::trusted_forwarded(headers, extensions, "x-forwarded-proto")
-            .unwrap_or("https");
-    Some(format!("{scheme}://{host}{login_path}/sso/{slug}/callback"))
+    Some(format!("{origin}{login_path}/sso/{slug}/callback"))
 }
 
 /// Redirect back to the login page with a generic `?sso_error=` marker.
@@ -135,7 +135,8 @@ async fn sso_begin(
     {
         return refused;
     }
-    let Some(redirect_uri) = derive_bare_redirect(&headers, &extensions, &state, &slug) else {
+    let Some(redirect_uri) = derive_bare_redirect(&headers, &extensions, &uri, &state, &slug)
+    else {
         return login_error(&state, "config");
     };
     let cfg = match super::sso_provider::resolve_by_slug(&state.pool, &slug, redirect_uri).await {
@@ -178,6 +179,7 @@ async fn sso_callback(
     crate::http::Path(slug): crate::http::Path<String>,
     headers: HeaderMap,
     extensions: axum::http::Extensions,
+    uri: axum::http::Uri,
     Query(params): Query<CallbackParams>,
 ) -> Response {
     let Some(secret) = state.config.session_secret.as_ref() else {
@@ -219,7 +221,8 @@ async fn sso_callback(
     if !crate::auth::sso::claim_flow(&flow) {
         return login_error(&state, "expired");
     }
-    let Some(redirect_uri) = derive_bare_redirect(&headers, &extensions, &state, &slug) else {
+    let Some(redirect_uri) = derive_bare_redirect(&headers, &extensions, &uri, &state, &slug)
+    else {
         return login_error(&state, "config");
     };
     let cfg = match super::sso_provider::resolve_by_slug(&state.pool, &slug, redirect_uri).await {
@@ -586,9 +589,19 @@ mod second_factor {
                 attempt.prompted().await;
             } else {
                 attempt.failed().await;
+                let source = crate::orm::audit::AuditSource::User {
+                    id: pending.uid.to_string(),
+                };
+                crate::admin::login_view::account_audit_as(
+                    &state,
+                    pending.uid,
+                    source,
+                    "totp_failed",
+                )
+                .await;
+                let reason = crate::orm::signals::auth::AuthFailureReason::InvalidCredentials;
+                door.failed(&user.username, reason).await;
             }
-            let reason = crate::orm::signals::auth::AuthFailureReason::InvalidCredentials;
-            door.failed(&user.username, reason).await;
             return crate::admin::login_view::sso_totp_response(
                 &state,
                 &extensions,
@@ -671,7 +684,8 @@ mod redirect_tests {
         let ext = axum::http::Extensions::new();
         let allowed =
             crate::middleware::host_validation::AllowedHostsLayer::new(["admin.example.com"]);
-        let go = |host: &str, a| super::redirect_for(&headers(host), &ext, "/login", a, "g");
+        let uri = axum::http::Uri::from_static("/login/sso/g");
+        let go = |host: &str, a| super::redirect_for(&headers(host), &ext, &uri, "/login", a, "g");
         assert_eq!(
             go("admin.example.com:8443", Some(&allowed)).as_deref(),
             Some("https://admin.example.com:8443/login/sso/g/callback")
@@ -679,6 +693,22 @@ mod redirect_tests {
         assert_eq!(go("evil.example", Some(&allowed)), None);
         // No list: any plain host, as before.
         assert!(go("evil.example", None).is_some());
+        // Local work has no TLS.
+        assert_eq!(
+            go("localhost:8000", None).as_deref(),
+            Some("http://localhost:8000/login/sso/g/callback")
+        );
+        // The public host is the one checked, not the proxy's own.
+        let mut behind = headers("app-internal");
+        behind.insert("x-forwarded-host", "admin.example.com".parse().unwrap());
+        let mut trusted = axum::http::Extensions::new();
+        trusted.insert(crate::middleware::real_ip::TrustedRealIp(
+            [10, 0, 0, 2].into(),
+        ));
+        assert_eq!(
+            super::redirect_for(&behind, &trusted, &uri, "/login", Some(&allowed), "g").as_deref(),
+            Some("https://admin.example.com/login/sso/g/callback")
+        );
     }
 }
 

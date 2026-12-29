@@ -39,6 +39,33 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `parse_cookie_header` keeps the first value of a repeated cookie name, as `cookie_value` does. Before, it kept the last.
 - `TotpSecret::from_base32` refuses letters outside ASCII. Before, it read some of them, such as `Ł`, as another letter.
 - Static files: a `Range` header with a `+` before a number is ignored, as other malformed ones are.
+- Tenant admin: the sign-in, two-factor, change-password and set-password forms read at most 64 KiB and answer `413` above it. Before, they had no limit of their own.
+- Admin SSO and MCP: the return address uses `X-Forwarded-Host` from a trusted proxy, and `http` on a loopback host, as member sign-in does. Behind a proxy that changes `Host`, check the address registered at your identity provider.
+- SSO: a public host always gets `https` unless a trusted proxy says otherwise. A request with no host is refused; before, member sign-in used `localhost`.
+- `reseal-tenant-secrets` skips only a table that is missing. Before, on PostgreSQL, other errors such as a missing column were skipped without a word.
+- A wrong two-factor code in the tenant admin, the JSON login and the admin's SSO sign-in is written to the audit log.
+- Admin: asking for the two-factor code no longer sends the `user_login_failed` signal.
+- `ListView`: a yes/no filter also reads `yes` and `no`, as the REST API does.
+- `Authorization: Basic` is read in any letter case.
+- Operator console: after sign-in, `next=/logout` goes to the home page.
+- `IdempotencyLayer`: the key uses the `Host` header before the HTTP/2 authority, as the rest of the app does.
+- Static files: `If-Modified-Since` in the two older HTTP date forms is read too.
+- Every yes/no environment variable reads `1`, `true`, `yes` and `on`, in any letter case.
+- Forms and the REST API read a date-time with a space instead of `T`, or with a fraction of a second, in the same way.
+- `inspectdb` and the generators escape a column or field named `gen`.
+- Password reset and the other account flows answer `503` when the database is locked by another writer, not `500`.
+- Purge: a tenant whose PostgreSQL URL names no database is checked by its user name, the database it really uses. Before, a database shared with another tenant could be dropped.
+- `migrate-tenant-storage` is recorded as a run. A purge, password change or setup can no longer start in the middle of a move, nor a move in the middle of them.
+- Purge reads the tenant again after it opens its run, so a tenant moved meanwhile is not purged at its old place.
+- Operator console: a purge started there is written to the audit log when it fails too.
+- A tenant's base host can no longer be the apex domain. A tenant that already has it can still be edited.
+- Operator names follow one rule in the console and the CLI: trimmed, not empty, not too long, not taken.
+- `seed-permissions`, `downgrade --all-tenants`, `migrate --fake --all-tenants` and `sso-check` report a tenant row they cannot read and fail. Before, they skipped it.
+- MySQL: a database made by a tenant setup hook gets the same collation as the tenant's own.
+- A tenant whose migration failed is kept offline on every server, also with `boot = "off"`.
+- `RegisteredHostResolver` sees a tenant changed on another server.
+- A model with a sealed field and no key stops every server and worker at start, not only the multi-tenant server.
+- `AppBuilder` in production refuses a sign-in lockout that is not shared between servers, as `runserver` does.
 
 ## [0.99.4] — 2026-12-28
 

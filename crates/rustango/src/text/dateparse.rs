@@ -92,6 +92,24 @@ pub fn parse_datetime(s: &str) -> Option<DateTime<Utc>> {
     None
 }
 
+/// A date-time a form or a list filter posts: RFC 3339, or with no zone (read
+/// as UTC) and `T` or a space, down to minutes as a `datetime-local` input sends.
+#[cfg(feature = "forms")]
+pub(crate) fn form_datetime(s: &str) -> Result<DateTime<Utc>, chrono::ParseError> {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Ok(dt.with_timezone(&Utc));
+    }
+    let naive = |fmt| chrono::NaiveDateTime::parse_from_str(s, fmt);
+    naive("%Y-%m-%dT%H:%M:%S%.f")
+        .or_else(|e| {
+            naive("%Y-%m-%dT%H:%M")
+                .or_else(|_| naive("%Y-%m-%d %H:%M:%S%.f"))
+                .or_else(|_| naive("%Y-%m-%d %H:%M"))
+                .map_err(|_| e)
+        })
+        .map(|n| n.and_utc())
+}
+
 /// Render a `Duration` as a clock-style duration string: the
 /// inverse of [`parse_duration`].
 ///
@@ -331,6 +349,24 @@ fn parse_iso_duration(s: &str) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "forms")]
+    #[test]
+    fn a_form_datetime_takes_a_space_a_fraction_and_minutes() {
+        let want = form_datetime("2026-03-04T05:06:00Z").unwrap();
+        for s in [
+            "2026-03-04T05:06",
+            "2026-03-04 05:06",
+            "2026-03-04T05:06:00.000",
+            "2026-03-04 05:06:00",
+            "2026-03-04T07:06:00+02:00",
+        ] {
+            assert_eq!(form_datetime(s).unwrap(), want, "{s}");
+        }
+        for s in ["", "2026-03-04", "2026-13-04T05:06", "tomorrow"] {
+            assert!(form_datetime(s).is_err(), "{s}");
+        }
+    }
 
     // -------- parse_date --------
 

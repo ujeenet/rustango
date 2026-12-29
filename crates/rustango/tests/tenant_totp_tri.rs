@@ -328,6 +328,19 @@ impl Site {
         (secret, after)
     }
 
+    /// `totp_failed` audit rows on `user` in the tenant's database.
+    async fn failed_code_rows(&self, user: &User) -> usize {
+        use rustango::sql::FetcherPool as _;
+        rustango::orm::audit::AuditLog::objects()
+            .filter("entity_pk", user.id.get().unwrap().to_string())
+            .fetch(&self.db)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.changes["action"] == "totp_failed")
+            .count()
+    }
+
     async fn jwt_login(&self, user: &User, code: Option<&str>) -> (StatusCode, serde_json::Value) {
         let mut body = serde_json::json!({"username": user.username, "password": &secrets::password("tenant-totp-tri-pw")});
         if let Some(c) = code {
@@ -386,6 +399,9 @@ async fn the_password_sign_in_asks_for_the_code(pool: &Pool) {
 
         let wrong = site.code(&site.host, &pending, "000000").await;
         assert_eq!(wrong.session, None);
+        assert_eq!(site.failed_code_rows(&user).await, 1, "the wrong code");
+        site.code(&site.host, &pending, "").await;
+        assert_eq!(site.failed_code_rows(&user).await, 1, "no code is no guess");
         let right = code(&secret, 1);
         let ok = site.code(&site.host, &pending, &right).await;
         assert_eq!(ok.location, "/__admin/");
@@ -543,6 +559,18 @@ async fn the_code_step_rechecks_what_a_mint_checks(pool: &Pool) {
     }
 }
 
+/// A form page reads at most 64 KiB, before any sign-in.
+async fn a_huge_form_is_refused(pool: &Pool) {
+    let _g = SUITE.lock().await;
+    for site in sites(pool).await {
+        let huge = format!("username=a&_csrf=t&password={}", "x".repeat(70 * 1024));
+        for path in ["/__login", "/__login/totp"] {
+            let reply = site.send(&site.host, "POST", path, huge.clone(), "").await;
+            assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+        }
+    }
+}
+
 /// The JWT login of an enrolled user needs `totp_code`.
 async fn the_jwt_login_needs_the_code(pool: &Pool) {
     let _g = SUITE.lock().await;
@@ -557,6 +585,7 @@ async fn the_jwt_login_needs_the_code(pool: &Pool) {
         let (status, body) = site.jwt_login(&user, Some("000000")).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_eq!(body["error"], "totp_invalid");
+        assert_eq!(site.failed_code_rows(&user).await, 1);
         let (status, body) = site.jwt_login(&user, Some(&code(&secret, 1))).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(body["access"].is_string());
@@ -740,6 +769,7 @@ tri_dialect_test! {
         a_pending_cookie_stays_on_its_tenant,
         the_code_step_rechecks_what_a_mint_checks,
         the_jwt_login_needs_the_code,
+        a_huge_form_is_refused,
         basic_auth_refuses_an_enrolled_user,
         the_form_and_jwt_share_the_code_lock,
         a_failing_database_does_not_judge_the_code,

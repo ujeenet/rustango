@@ -742,27 +742,17 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     crate::auth::bearer::token(headers)
 }
 
-/// The request's origin, `scheme://host`, read from the headers. It
-/// honours `X-Forwarded-Proto` from a trusted proxy, and otherwise
-/// assumes `http` on a loopback host and `https` anywhere else.
-pub(crate) fn origin(headers: &HeaderMap, extensions: &axum::http::Extensions) -> String {
-    // Only a plain `host[:port]` goes into the discovery URLs.
-    let host = headers
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .and_then(crate::http::urls::HostAuthority::parse)
-        .map_or_else(|| "localhost".to_owned(), |h| h.to_string());
-    let scheme =
-        crate::middleware::real_ip::trusted_forwarded(headers, extensions, "x-forwarded-proto")
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                if crate::http::urls::is_loopback_host(&host) {
-                    "http".into()
-                } else {
-                    "https".into()
-                }
-            });
-    format!("{scheme}://{host}")
+/// The request's [`external_origin`](crate::http::urls::external_origin),
+/// `scheme://host`; `http://localhost` without a plain host.
+pub(crate) fn origin(
+    headers: &HeaderMap,
+    extensions: &axum::http::Extensions,
+    uri: &axum::http::Uri,
+) -> String {
+    crate::http::urls::external_origin(headers, extensions, uri).map_or_else(
+        || "http://localhost".to_owned(),
+        |origin| origin.to_string(),
+    )
 }
 
 /// The public base URL the MCP routes are mounted at. It is the
@@ -787,7 +777,7 @@ pub(crate) fn mount_base(
         .strip_suffix(strip_suffix)
         .unwrap_or(path)
         .trim_end_matches('/');
-    format!("{}{}", origin(headers, extensions), prefix)
+    format!("{}{}", origin(headers, extensions, original), prefix)
 }
 
 /// A `401` whose `WWW-Authenticate` header carries a
@@ -906,6 +896,11 @@ fn agent_key(raw: Option<&str>) -> AgentKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn origin(headers: &HeaderMap, extensions: &axum::http::Extensions) -> String {
+        super::origin(headers, extensions, &axum::http::Uri::from_static("/mcp"))
+    }
+
     use axum::http::Uri;
 
     /// The MCP router's lifecycle keeps revocations in the registry.

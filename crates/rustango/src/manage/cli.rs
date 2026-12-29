@@ -2976,6 +2976,7 @@ impl Cli {
         if role == Role::Workers {
             return self.workers_after_boot(pool, services).await;
         }
+        crate::server::refuse_unsealed_key()?;
         crate::server::pool_fit::warn_small_pool(options, &pool);
         let drain = self.drain_timeout();
         // Before migrating: a login route that counts per process stops the boot early.
@@ -3097,6 +3098,7 @@ impl Cli {
         pool: crate::sql::Pool,
         services: Option<super::app_services::AppServices>,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        crate::server::refuse_unsealed_key()?;
         let on_signal = crate::server::shutdown::StopOnSignal::listen();
         let probes = super::workers::Probes::bind(self.probe_addr.as_deref()).await?;
         if self.boot_migrate()? != BootMigrate::Skip {

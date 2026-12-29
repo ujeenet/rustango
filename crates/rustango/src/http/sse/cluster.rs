@@ -494,14 +494,17 @@ mod listen {
                 Ok(Some(note)) => super::deliver(&local, note.channel(), note.payload()),
                 Ok(None) | Err(_) => {
                     tracing::warn!(target: "rustango::sse::pg", channel, "event bus connection lost; reconnecting");
-                    let mut wait = Duration::from_millis(100);
+                    let mut tries = 0;
                     listener = loop {
                         match listen(&pg, &channels).await {
                             Ok(l) => break l,
                             Err(e) => {
                                 tracing::warn!(target: "rustango::sse::pg", channel, error = %e, "event bus reconnect failed");
-                                tokio::time::sleep(wait).await;
-                                wait = (wait * 2).min(Duration::from_secs(10));
+                                tries += 1;
+                                let (first, max) =
+                                    (Duration::from_millis(100), Duration::from_secs(10));
+                                tokio::time::sleep(crate::backoff::jittered(first, max, tries))
+                                    .await;
                             }
                         }
                     };

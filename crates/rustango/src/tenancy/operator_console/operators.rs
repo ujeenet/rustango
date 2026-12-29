@@ -47,10 +47,6 @@ use crate::core::Column as _;
 use crate::sql::{Auto, FetcherPool as _};
 use crate::tenancy::operators as ops;
 
-/// The column's limit. A longer username is truncated by some backends
-/// and rejected by others; neither is a good way to find out.
-const USERNAME_MAX: usize = 64;
-
 #[derive(Deserialize)]
 pub(super) struct OperatorsQuery {
     #[serde(default)]
@@ -226,38 +222,14 @@ pub(super) async fn operator_create(
     Extension(op): Extension<auth::Operator>,
     crate::http::Form(form): crate::http::Form<CreateForm>,
 ) -> Response<Body> {
-    let username = form.username.trim().to_owned();
-    if username.is_empty() {
-        return back_err(&state, &op, "A username is required.").await;
-    }
-    if username.chars().count() > USERNAME_MAX {
-        return back_err(
-            &state,
-            &op,
-            &format!("A username may be at most {USERNAME_MAX} characters."),
-        )
-        .await;
-    }
-
-    // Up front, so a duplicate reads as a duplicate rather than as
-    // whatever the unique index says.
-    match auth::Operator::objects()
-        .where_(auth::Operator::username.eq(username.clone()))
-        .fetch(&state.registry)
-        .await
-    {
-        Ok(existing) => {
-            if !existing.is_empty() {
-                return back_err(
-                    &state,
-                    &op,
-                    &format!("An operator named `{username}` already exists."),
-                )
-                .await;
-            }
+    // Up front, so a duplicate reads as one, not as what the unique index says.
+    let username = match ops::free_username(&state.registry, &form.username).await {
+        Ok(name) => name,
+        Err(ops::OperatorError::Driver(e)) => {
+            return back_err(&state, &op, &withheld(&op, "Registry lookup failed", &e)).await
         }
-        Err(e) => return back_err(&state, &op, &withheld(&op, "Registry lookup failed", &e)).await,
-    }
+        Err(e) => return back_err(&state, &op, &format!("{e}.")).await,
+    };
 
     let generated = form.generate.is_some();
     let plain = match chosen_password(generated, &form.password, &form.confirm_password) {

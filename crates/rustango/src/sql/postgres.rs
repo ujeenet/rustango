@@ -631,36 +631,7 @@ impl Dialect for Postgres {
         _columns: &[&str],
         conflict: &ConflictClause,
     ) -> Result<(), SqlError> {
-        match conflict {
-            ConflictClause::DoNothing => {
-                sql.push_str(" ON CONFLICT DO NOTHING");
-            }
-            ConflictClause::DoUpdate {
-                target,
-                update_columns,
-            } => {
-                sql.push_str(" ON CONFLICT (");
-                let mut first = true;
-                for col in target {
-                    if !first {
-                        sql.push_str(", ");
-                    }
-                    first = false;
-                    write_pg_ident(sql, col);
-                }
-                sql.push_str(") DO UPDATE SET ");
-                let mut first = true;
-                for col in update_columns {
-                    if !first {
-                        sql.push_str(", ");
-                    }
-                    first = false;
-                    write_pg_ident(sql, col);
-                    sql.push_str(" = EXCLUDED.");
-                    write_pg_ident(sql, col);
-                }
-            }
-        }
+        super::dialect::write_on_conflict(sql, conflict, "EXCLUDED");
         Ok(())
     }
 
@@ -766,21 +737,4 @@ impl Dialect for Postgres {
         write_bulk_update_pg(&mut b, query)?;
         b.finish()
     }
-}
-
-/// Direct Postgres-quoted identifier writer used by
-/// [`Postgres::write_conflict_clause`]. The conflict clause writes
-/// directly into a `&mut String` (it's part of the `Dialect` trait
-/// surface, not a `Sql<'_>` builder), so we need a small helper that
-/// doesn't go through the builder.
-fn write_pg_ident(sql: &mut String, name: &str) {
-    sql.push('"');
-    for ch in name.chars() {
-        if ch == '"' {
-            sql.push_str("\"\"");
-        } else {
-            sql.push(ch);
-        }
-    }
-    sql.push('"');
 }

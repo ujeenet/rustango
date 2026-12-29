@@ -21,7 +21,6 @@ use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -115,12 +114,9 @@ pub(crate) struct OAuthTokenForm {
 /// `None` when it is missing or malformed.
 fn basic_auth(headers: &HeaderMap) -> Option<(String, String)> {
     let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let b64 = raw.strip_prefix("Basic ")?.trim();
-    let decoded = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
-    let creds = String::from_utf8(decoded).ok()?;
-    let (id, secret) = creds.split_once(':')?;
+    let (id, secret) = crate::auth::basic::credentials(raw)?;
     let decode = crate::http::url_codec::url_decode_strict;
-    Some((decode(id)?, decode(secret)?))
+    Some((decode(&id)?, decode(&secret)?))
 }
 
 /// `POST {prefix}/oauth/token`: the OAuth 2.1 client-credentials
@@ -218,6 +214,7 @@ fn oauth_error(status: StatusCode, error: &str, description: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
 
     #[test]
     fn metadata_documents_advertise_client_credentials() {

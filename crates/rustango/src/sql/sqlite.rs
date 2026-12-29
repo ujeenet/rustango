@@ -733,36 +733,7 @@ impl Dialect for Sqlite {
         _columns: &[&str],
         conflict: &ConflictClause,
     ) -> Result<(), SqlError> {
-        match conflict {
-            ConflictClause::DoNothing => {
-                sql.push_str(" ON CONFLICT DO NOTHING");
-            }
-            ConflictClause::DoUpdate {
-                target,
-                update_columns,
-            } => {
-                sql.push_str(" ON CONFLICT (");
-                let mut first = true;
-                for col in target {
-                    if !first {
-                        sql.push_str(", ");
-                    }
-                    first = false;
-                    write_sqlite_ident(sql, col);
-                }
-                sql.push_str(") DO UPDATE SET ");
-                let mut first = true;
-                for col in update_columns {
-                    if !first {
-                        sql.push_str(", ");
-                    }
-                    first = false;
-                    write_sqlite_ident(sql, col);
-                    sql.push_str(" = excluded.");
-                    write_sqlite_ident(sql, col);
-                }
-            }
-        }
+        super::dialect::write_on_conflict(sql, conflict, "excluded");
         Ok(())
     }
 
@@ -835,19 +806,6 @@ impl Dialect for Sqlite {
         write_delete(&mut b, query)?;
         b.finish()
     }
-}
-
-/// Write a quoted identifier, doubling any embedded quote. It writes
-/// in place so the conflict-clause writer allocates no string.
-fn write_sqlite_ident(sql: &mut String, name: &str) {
-    sql.push('"');
-    for c in name.chars() {
-        if c == '"' {
-            sql.push('"');
-        }
-        sql.push(c);
-    }
-    sql.push('"');
 }
 
 #[cfg(test)]

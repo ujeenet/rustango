@@ -248,6 +248,21 @@ pub fn duration_millis(name: &str) -> Result<Duration, EnvError> {
     Ok(Duration::from_millis(ms))
 }
 
+/// Whether the yes/no variable `name` is on. Unset or blank is off, and so is
+/// a word [`parse_flag`] does not know, with a warning.
+#[cfg(feature = "tenancy")]
+pub(crate) fn flag(name: &str) -> bool {
+    let Ok(raw) = std::env::var(name) else {
+        return false;
+    };
+    parse_flag(&raw).unwrap_or_else(|| {
+        if !raw.trim().is_empty() {
+            tracing::warn!(target: "rustango::env", name, "not a yes/no value, so it counts as off: use 1 or 0");
+        }
+        false
+    })
+}
+
 /// The one yes/no set rustango reads flags with, any case: `1`/`true`/
 /// `yes`/`on` and `0`/`false`/`no`/`off`. `None` for anything else.
 pub(crate) fn parse_flag(raw: &str) -> Option<bool> {
@@ -1503,6 +1518,28 @@ fn resolve_with(vars: &Vars<'_>, file: &FileDatabase) -> Result<ResolvedDatabase
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every on/off variable takes the same words, in any case.
+    #[cfg(feature = "tenancy")]
+    #[test]
+    fn a_flag_reads_every_yes_word() {
+        const NAME: &str = "RUSTANGO_TEST_FLAG_WORDS";
+        assert!(!flag(NAME), "unset is off");
+        for (raw, on) in [
+            ("1", true),
+            ("true", true),
+            (" YES ", true),
+            ("on", true),
+            ("0", false),
+            ("off", false),
+            ("", false),
+            ("maybe", false),
+        ] {
+            std::env::set_var(NAME, raw);
+            assert_eq!(flag(NAME), on, "{raw:?}");
+        }
+        std::env::remove_var(NAME);
+    }
 
     fn with_env<F: FnOnce()>(name: &str, value: &str, f: F) {
         let mut g = crate::error::test_env::lock();

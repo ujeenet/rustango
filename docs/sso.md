@@ -49,11 +49,15 @@ unknown email; that is off by default.)
 ## Callback URLs
 
 The callback is built per request from the host and the `slug`:
-`https://<host><login>/sso/<slug>/callback`. On the admin surfaces the
-scheme is `https` unless a trusted proxy sends `X-Forwarded-Proto`; the
-member flow also uses `http` on a loopback host (see
-[Member SSO](#member-end-user-sso)). Register one URL per host the provider
-is used on.
+`https://<host><login>/sso/<slug>/callback`. Every sign-in surface builds it
+the same way:
+
+- **Host:** `X-Forwarded-Host` from a trusted proxy, else the request's `Host`.
+- **Scheme:** `X-Forwarded-Proto` from a trusted proxy, else `http` on a
+  loopback host (`localhost`, `*.localhost`, a loopback IP) and `https`
+  everywhere else, so `localhost.example.com` gets `https`.
+
+Register one URL per host the provider is used on.
 
 | Sign-in surface | Tenant on its own host | Tenant under a path prefix |
 |---|---|---|
@@ -406,11 +410,6 @@ A path-prefix tenant gets the same two routes under its prefix.
 
 Differences from the admin flow:
 
-- **Callback scheme.** The member `redirect_uri` takes its scheme from a
-  trusted proxy's `X-Forwarded-Proto` (and its host from
-  `X-Forwarded-Host`), else `http` on a loopback host
-  (`localhost`, `*.localhost`, a loopback IP) and `https` everywhere else,
-  so `localhost.example.com` gets `https`.
 - **Auto-provisioning.** A provider's `signup_mode` ([Who may sign up](#who-may-sign-up)) wins; with none set, `auto_provision = true` (opt-in; the default is `false`) works as `open`: a
   verified IdP email with no matching `rustango_users` row **creates**
   one — username from the email local-part (deduped on a clash), a real

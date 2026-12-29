@@ -740,7 +740,8 @@ enum Uses {
 }
 
 /// The database and user a tenant URL names, as the backend's driver
-/// reads it. A SQLite database is the file name without `.db`.
+/// reads it: Postgres opens the user's own database when a URL names none.
+/// A SQLite database is the file name without `.db`.
 fn url_database_and_user(backend: BackendKind, url: &str) -> (Option<String>, Option<String>) {
     #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
     use std::str::FromStr as _;
@@ -749,7 +750,7 @@ fn url_database_and_user(backend: BackendKind, url: &str) -> (Option<String>, Op
         BackendKind::Postgres => crate::sql::sqlx::postgres::PgConnectOptions::from_str(url)
             .map_or((None, None), |o| {
                 (
-                    o.get_database().map(str::to_owned),
+                    super::db_identity::url_database(url),
                     Some(o.get_username().to_owned()),
                 )
             }),
@@ -1351,6 +1352,19 @@ impl From<crate::sql::UnsavedRow> for DbServerError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PostgreSQL connects to the user's own database when the URL names none.
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn a_url_without_a_database_uses_the_one_of_its_user() {
+        let of = |url| url_database_and_user(BackendKind::Postgres, url);
+        let acme = || Some("acme".to_owned());
+        assert_eq!(of("postgres://acme:pw@db:5432"), (acme(), acme()));
+        assert_eq!(
+            of("postgres://acme:pw@db:5432/shop"),
+            (Some("shop".to_owned()), acme())
+        );
+    }
 
     /// A tenant URL finds its server's admin by host and port.
     #[test]

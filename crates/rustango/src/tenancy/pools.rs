@@ -1985,6 +1985,21 @@ pub trait TenantPoolInvalidator: Send + Sync + super::__sealed::Sealed {
         &self,
     ) -> Result<super::logins::LoginDeriver, super::logins::LoginError>;
 
+    /// Purge `slug`, its run naming who asked for it.
+    fn purge_by<'a>(
+        &'a self,
+        slug: &'a str,
+        purge_database: bool,
+        requested_by: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<super::decommission::Report, super::error::TenancyError>,
+                > + Send
+                + 'a,
+        >,
+    >;
+
     /// Take a tenant out of service — see
     /// [`crate::tenancy::decommission`].
     ///
@@ -2084,6 +2099,27 @@ impl<DB: TenantDb> TenantPoolInvalidator for TenantPools<DB> {
                 })
                 .await
                 .map_err(|e| e.to_string()))
+        })
+    }
+
+    fn purge_by<'a>(
+        &'a self,
+        slug: &'a str,
+        purge_database: bool,
+        requested_by: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<super::decommission::Report, super::error::TenancyError>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let by = Some(requested_by);
+            let purged =
+                super::decommission::purge_recorded(self, slug, purge_database, None, by).await;
+            Ok(purged?.1)
         })
     }
 

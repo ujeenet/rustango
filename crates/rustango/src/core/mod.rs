@@ -21,7 +21,7 @@ pub mod funcs;
 mod identity;
 pub(crate) mod intern;
 pub mod joins;
-mod query;
+pub(crate) mod query;
 #[cfg(feature = "jobs-postgres")]
 mod queue;
 mod schema;

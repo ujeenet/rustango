@@ -668,67 +668,19 @@ fn validate_app_name(name: &str) -> Result<(), MigrateError> {
     Ok(())
 }
 
-/// Keywords (2015–2024, strict and reserved) plus the crate names a module
-/// may not shadow. `cargo-rustango` keeps its own copy; it links no rustango.
+/// Rust keywords, 2015–2024, strict and reserved. `cargo-rustango` keeps its
+/// own copy; it links no rustango.
+pub(crate) const RUST_KEYWORDS: &[&str] = &[
+    "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate",
+    "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if", "impl",
+    "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref",
+    "return", "self", "static", "struct", "super", "trait", "true", "try", "type", "typeof",
+    "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
+];
+
+/// A keyword, or a crate name a module may not shadow.
 pub(crate) fn is_reserved_module_name(name: &str) -> bool {
-    const RESERVED: &[&str] = &[
-        "abstract",
-        "alloc",
-        "as",
-        "async",
-        "await",
-        "become",
-        "box",
-        "break",
-        "const",
-        "continue",
-        "core",
-        "crate",
-        "do",
-        "dyn",
-        "else",
-        "enum",
-        "extern",
-        "false",
-        "final",
-        "fn",
-        "for",
-        "gen",
-        "if",
-        "impl",
-        "in",
-        "let",
-        "loop",
-        "macro",
-        "match",
-        "mod",
-        "move",
-        "mut",
-        "override",
-        "priv",
-        "proc_macro",
-        "pub",
-        "ref",
-        "return",
-        "self",
-        "static",
-        "std",
-        "struct",
-        "super",
-        "trait",
-        "true",
-        "try",
-        "type",
-        "typeof",
-        "unsafe",
-        "unsized",
-        "use",
-        "virtual",
-        "where",
-        "while",
-        "yield",
-    ];
-    RESERVED.contains(&name)
+    RUST_KEYWORDS.contains(&name) || matches!(name, "alloc" | "core" | "proc_macro" | "std")
 }
 
 fn render_mod_template(app_name: &str) -> String {
@@ -760,7 +712,7 @@ fn render_mod_template(app_name: &str) -> String {
 /// See [`singularize`] for how the singular name is picked.
 fn render_models_template(app_name: &str, crate_root: &str) -> String {
     let singular = singularize(app_name);
-    let struct_name = pascal_case(&singular);
+    let struct_name = crate::text::snake_to_pascal(&singular);
     format!(
         "//! App models. Every `#[derive(Model)]` lives here.
 //!
@@ -811,21 +763,6 @@ fn singularize(name: &str) -> String {
     } else {
         name.to_owned()
     }
-}
-
-fn pascal_case(name: &str) -> String {
-    name.split('_')
-        .filter(|s| !s.is_empty())
-        .map(|s| {
-            let mut chars = s.chars();
-            chars
-                .next()
-                .map(|c| c.to_ascii_uppercase())
-                .into_iter()
-                .chain(chars.flat_map(char::to_lowercase))
-                .collect::<String>()
-        })
-        .collect::<String>()
 }
 
 /// Default `views.rs` body: one stub handler.
