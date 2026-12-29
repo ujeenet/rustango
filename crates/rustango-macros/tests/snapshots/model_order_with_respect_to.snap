@@ -1327,6 +1327,7 @@ impl ::rustango::__rt::core::__PkKey for SectionItem {
     .with_audited_create(< SectionItem as ::rustango::__rt::core::Model >
     ::__rustango_audited_create).with_audited_update_record(< SectionItem as
     ::rustango::__rt::core::Model > ::__rustango_audited_update_record,)
-    .with_audited_cascade(< SectionItem as ::rustango::__rt::core::Model >
-    ::__rustango_audited_cascade)
+    .with_audited_row(< SectionItem as ::rustango::__rt::core::Model >
+    ::__rustango_audited_row).with_audited_cascade(< SectionItem as
+    ::rustango::__rt::core::Model > ::__rustango_audited_cascade)
 }

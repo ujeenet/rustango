@@ -1522,7 +1522,7 @@ dependencies = [
 
 [[package]]
 name = "rustango"
-version = "0.99.3"
+version = "0.99.4"
 dependencies = [
  "argon2",
  "async-trait",
@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "rustango-macros"
-version = "0.99.3"
+version = "0.99.4"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -2117,6 +2117,7 @@ checksum = "61e0cadeeb54426080b4c5395d59769ce8293f542cc25511c167c742b2175809"
 dependencies = [
  "globset",
  "indexmap",
+ "itoa",
  "serde",
  "walkdir",
 ]

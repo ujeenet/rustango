@@ -225,7 +225,7 @@ fn purge_after_publish(pool: &Pool) {
     }
     let own = pool.clone();
     crate::sql::after_commit_on(pool, move || {
-        tokio::spawn(async move {
+        crate::serve_core::spawn_on_main(async move {
             loop {
                 match purge(&own).await {
                     Ok(true) => tokio::task::yield_now().await,
@@ -324,7 +324,7 @@ impl Poller {
         }
         // Weak: a running poller must not keep its buses' table alive.
         let me = Arc::downgrade(self);
-        *task = Some(tokio::spawn(run(me)));
+        *task = Some(crate::serve_core::spawn_on_main(run(me)));
     }
 
     /// Stop when no bus here has a subscriber. Decided under the task lock

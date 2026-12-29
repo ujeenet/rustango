@@ -6,6 +6,9 @@ use std::pin::Pin;
 
 #[cfg(feature = "config")]
 use crate::middleware::gate::GateLayer;
+use crate::server::shutdown::{App, BuiltRouter, ServeRuntime};
+#[cfg(any(feature = "config", feature = "tenancy"))]
+use axum::routing::Route;
 use axum::Router;
 #[cfg(feature = "config")]
 use tower::layer::util::{Identity, Stack};
@@ -258,12 +261,27 @@ async fn stop_services(running: Option<super::app_services::RunningServices>) {
     }
 }
 
+/// The app of [`Cli::assemble`]: its routes, and the layers around them all.
+/// Those wrap the router, not `Router::layer`: axum copies a layer and all it
+/// wraps for every request.
+struct Assembled<L> {
+    routes: Router,
+    outer: L,
+}
+
+impl<L: tower::Layer<BuiltRouter, Service: App>> Assembled<L> {
+    fn into_app(self) -> impl App {
+        self.outer.layer(BuiltRouter::new(self.routes))
+    }
+}
+
 /// Start the app's queue and scheduler, then hand `app`'s handlers the queue and mailer.
-async fn start_services(
-    app: Router,
+async fn start_services<L>(
+    mut app: Assembled<L>,
     pool: crate::sql::Pool,
     services: Option<super::app_services::AppServices>,
-) -> Result<(Router, Option<super::app_services::RunningServices>), Box<dyn std::error::Error>> {
+) -> Result<(Assembled<L>, Option<super::app_services::RunningServices>), Box<dyn std::error::Error>>
+{
     let Some(services) = services else {
         crate::observe::announce();
         return Ok((app, None));
@@ -273,7 +291,8 @@ async fn start_services(
         .await
         .map_err(|e| -> Box<dyn std::error::Error> { e })?;
     crate::observe::announce();
-    Ok((running.layer(app), Some(running)))
+    app.routes = running.layer(app.routes);
+    Ok((app, Some(running)))
 }
 
 /// After a server stopped: stop the app's services, then run `on_shutdown`
@@ -2456,10 +2475,11 @@ impl Cli {
     ///
     /// Every path extends the same `crate::sql::Pool`, so handlers extract
     /// one type on every backend.
-    fn assemble_app(
+    fn assemble(
         &mut self,
         pool: crate::sql::Pool,
-    ) -> Result<Router, Box<dyn std::error::Error>> {
+    ) -> Result<Assembled<impl tower::Layer<BuiltRouter, Service: App>>, Box<dyn std::error::Error>>
+    {
         // The app's routes, before every layer and page of ours.
         let mut api = crate::observe::routes(std::mem::take(&mut self.api));
         let admin = self.admin_prefix();
@@ -2496,16 +2516,14 @@ impl Cli {
         let csrf = self.csrf_layer();
         #[cfg(not(feature = "csrf"))]
         let csrf = None::<tower::layer::util::Identity>;
-        // One `Router::layer` for these: axum deep-clones every nested one per
-        // request. The panic guard sits inside CORS and the security headers,
-        // so a panic's 500 carries them. No layer outside reads the pool.
-        let api = api.layer(
-            tower::ServiceBuilder::new()
-                .layer(axum::Extension(pool))
-                .layer(crate::panic_guard::CatchPanicsLayer)
-                .option_layer(csrf)
-                .option_layer(unmatched),
-        );
+        // The panic guard sits inside CORS and the security headers, so a
+        // panic's 500 carries them. No layer outside reads the pool.
+        let inner = tower::ServiceBuilder::new()
+            .layer(axum::Extension(pool))
+            .layer(crate::panic_guard::CatchPanicsLayer)
+            .option_layer(csrf)
+            .option_layer(unmatched)
+            .into_inner();
         #[cfg(feature = "config")]
         let settings = self.settings_for_layers.as_ref();
         // This is the single-database app: the tenant-console routes do not exist.
@@ -2526,9 +2544,9 @@ impl Cli {
         // The error format renders outside every layer that answers an
         // error, so a page wins; inside the request id.
         #[cfg(not(feature = "config"))]
-        let api = (api, None::<std::convert::Infallible>);
+        let api = (api.layer(inner), None::<std::convert::Infallible>);
         #[cfg(feature = "config")]
-        let api = exempt_probes_if(hp, apply_settings_layers_or_warn(api, settings));
+        let api = exempt_probes_if(hp, apply_settings_layers_or_warn(api, settings, inner));
         self.mount_observability(api)
     }
 
@@ -2557,25 +2575,59 @@ impl Cli {
         self.assemble_app(pool)
     }
 
+    /// As [`Self::__served_router`], without the router around it: the very
+    /// service each request goes through.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    #[allow(clippy::type_complexity)]
+    pub fn __served_app(
+        mut self,
+        pool: crate::sql::Pool,
+    ) -> Result<
+        impl tower::Service<
+                axum::extract::Request,
+                Response = axum::response::Response,
+                Error = std::convert::Infallible,
+            > + Clone,
+        Box<dyn std::error::Error>,
+    > {
+        Ok(self.assemble(pool)?.into_app())
+    }
+
+    /// What `runserver` serves, as a router.
+    #[cfg(any(test, feature = "testkit"))]
+    fn assemble_app(
+        &mut self,
+        pool: crate::sql::Pool,
+    ) -> Result<Router, Box<dyn std::error::Error>> {
+        let app = self.assemble(pool)?.into_app();
+        Ok(Router::new().fallback_service(app))
+    }
+
+    /// The panic guard around CSRF.
+    #[cfg(feature = "tenancy")]
+    fn guard_layers(
+        &self,
+    ) -> impl tower::Layer<Route, Service: App> + Clone + Send + Sync + 'static {
+        #[cfg(feature = "csrf")]
+        let csrf = self.csrf_layer();
+        #[cfg(not(feature = "csrf"))]
+        let csrf = None::<tower::layer::util::Identity>;
+        tower::ServiceBuilder::new()
+            .layer(crate::panic_guard::CatchPanicsLayer)
+            .option_layer(csrf)
+            .into_inner()
+    }
+
     /// CSRF, the panic guard and the `[server]`/`[security]` layers the api
     /// router gets; the outer ones are the builder's.
     #[cfg(feature = "tenancy")]
     fn with_api_layers(&self, router: Router) -> Router {
-        #[cfg(feature = "csrf")]
-        let router = match self.csrf_layer() {
-            Some(layer) => router.layer(layer),
-            None => router,
-        };
-        let router = crate::panic_guard::catch_panics(router);
         #[cfg(feature = "config")]
-        let router = match self.settings_for_layers.as_ref() {
-            Some(s) => {
-                let (router, _outer) = apply_settings_layers(router, s);
-                router
-            }
-            None => router,
-        };
-        router
+        if let Some(s) = self.settings_for_layers.as_ref() {
+            return apply_settings_layers(router, s, self.guard_layers()).0;
+        }
+        router.layer(self.guard_layers())
     }
 
     /// Everything the tenancy builder must put on its outermost router:
@@ -2719,8 +2771,9 @@ impl Cli {
     /// the `api` template's build gets them too.
     fn mount_observability(
         &self,
-        (api, outer): (Router, Outer),
-    ) -> Result<Router, Box<dyn std::error::Error>> {
+        (routes, outer): (Router, Outer),
+    ) -> Result<Assembled<impl tower::Layer<BuiltRouter, Service: App>>, Box<dyn std::error::Error>>
+    {
         #[cfg(feature = "config")]
         let outer = OuterLayers::stack(outer);
         #[cfg(not(feature = "config"))]
@@ -2731,9 +2784,9 @@ impl Cli {
             .map(crate::http::error_pages::layer::PagesStep::from);
         #[cfg(not(feature = "template_views"))]
         let pages = None::<tower::layer::util::Identity>;
-        // One `Router::layer`, outermost first. The span stack itself lives in
-        // one place, shared with `server::Builder`.
-        let stack = tower::ServiceBuilder::new()
+        // Outermost first. The span stack itself lives in one place, shared
+        // with `server::Builder`.
+        let outer = tower::ServiceBuilder::new()
             .option_layer(
                 self.real_ip
                     .clone()
@@ -2754,7 +2807,7 @@ impl Cli {
             // Outside the timeout and the body limit, so their errors are
             // dressed; inside the security headers, for the CSP nonce.
             .option_layer(pages);
-        Ok(api.layer(stack))
+        Ok(Assembled { routes, outer })
     }
 
     /// `[logging] access_log = false` turns the request log off.
@@ -2786,6 +2839,11 @@ impl Cli {
                     .into(),
             );
         }
+        // A typo must not migrate first. The workers' probes need no choice.
+        let runtime = match role {
+            Role::Server => ServeRuntime::from_env()?,
+            Role::Workers => ServeRuntime::Shared,
+        };
         // Else the workers would never start, and dispatches never run.
         #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
         if !self.tenancy && self.tenant_jobs.is_some() {
@@ -2846,7 +2904,7 @@ impl Cli {
         }
         #[cfg(feature = "tenancy")]
         if self.tenancy {
-            return self.runserver_tenancy(services, role).await;
+            return self.runserver_tenancy(services, role, runtime).await;
         }
         #[cfg(not(feature = "tenancy"))]
         if self.tenancy {
@@ -2860,7 +2918,7 @@ impl Cli {
         {
             let url = crate::env::database_url_or_advice()?;
             let pool = crate::sql::Pool::connect(&url).await?;
-            return self.serve_after_boot(pool, services, role).await;
+            return self.serve_after_boot(pool, services, role, runtime).await;
         }
         #[cfg(feature = "postgres")]
         {
@@ -2881,10 +2939,10 @@ impl Cli {
                 // necessary setup here rather than restructure the
                 // `#[cfg]` blocks at the top of the fn.
                 let pool = crate::sql::Pool::connect(&url).await?;
-                return self.serve_after_boot(pool, services, role).await;
+                return self.serve_after_boot(pool, services, role, runtime).await;
             }
             let pool = crate::sql::Pool::from(crate::sql::Pool::connect_postgres(&url).await?);
-            self.serve_after_boot(pool, services, role).await
+            self.serve_after_boot(pool, services, role, runtime).await
         } // end of #[cfg(feature = "postgres")] block for non-tenancy runserver
     }
 
@@ -2895,13 +2953,14 @@ impl Cli {
         pool: crate::sql::Pool,
         services: Option<super::app_services::AppServices>,
         role: Role,
+        runtime: ServeRuntime,
     ) -> Result<(), Box<dyn std::error::Error>> {
         if role == Role::Workers {
             return self.workers_after_boot(pool, services).await;
         }
         let drain = self.drain_timeout();
         // Before migrating: a login route that counts per process stops the boot early.
-        let app = self.assemble_app(pool.clone())?;
+        let app = self.assemble(pool.clone())?;
         #[cfg(feature = "admin")]
         crate::auth::account_lockout::require_shared_if_mounted(&crate::env::Tier::current())?;
         let boot = self.boot_migrate()?;
@@ -2939,7 +2998,7 @@ impl Cli {
                 .await
                 {
                     Ok(listener) => {
-                        crate::server::shutdown::serve_until_drained(listener, app, drain)
+                        crate::server::shutdown::serve_app(runtime, listener, app.into_app(), drain)
                             .await
                             .map_err(Into::into)
                     }
@@ -2954,9 +3013,10 @@ impl Cli {
             crate::server::shutdown::AddrFrom::RunServer,
         )
         .await?;
-        let serving = tokio::spawn(crate::server::shutdown::serve_until_drained(
+        let serving = tokio::spawn(crate::server::shutdown::serve_app(
+            runtime,
             listener,
-            gate.router(),
+            gate.clone(),
             drain,
         ));
         let on_signal = crate::server::shutdown::StopOnSignal::listen();
@@ -2986,7 +3046,7 @@ impl Cli {
         drop(on_signal);
         let running = match booted {
             Ok((app, running)) => {
-                gate.open(app);
+                gate.open(app.into_app());
                 running
             }
             Err(e) => {
@@ -3054,6 +3114,7 @@ impl Cli {
         self,
         services: Option<super::app_services::AppServices>,
         role: Role,
+        runtime: ServeRuntime,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let url =
             crate::env::database_url_from_env().map_err(|e| -> Box<dyn std::error::Error> {
@@ -3069,17 +3130,17 @@ impl Cli {
         match open_registry(&url, true).await? {
             #[cfg(feature = "postgres")]
             crate::sql::Pool::Postgres(_) => {
-                self.runserver_tenancy_on::<sqlx::Postgres>(url, services, role)
+                self.runserver_tenancy_on::<sqlx::Postgres>(url, services, role, runtime)
                     .await
             }
             #[cfg(feature = "mysql")]
             crate::sql::Pool::Mysql(_) => {
-                self.runserver_tenancy_on::<sqlx::MySql>(url, services, role)
+                self.runserver_tenancy_on::<sqlx::MySql>(url, services, role, runtime)
                     .await
             }
             #[cfg(feature = "sqlite")]
             crate::sql::Pool::Sqlite(_) => {
-                self.runserver_tenancy_on::<sqlx::Sqlite>(url, services, role)
+                self.runserver_tenancy_on::<sqlx::Sqlite>(url, services, role, runtime)
                     .await
             }
         }
@@ -3094,6 +3155,7 @@ impl Cli {
         registry_url: String,
         services: Option<super::app_services::AppServices>,
         role: Role,
+        runtime: ServeRuntime,
     ) -> Result<(), Box<dyn std::error::Error>> {
         // Tenant logins are always mounted; refuse before the fleet migrates.
         #[cfg(feature = "admin")]
@@ -3134,19 +3196,14 @@ impl Cli {
         } else {
             api
         };
-        #[cfg(feature = "csrf")]
-        let api = match self.csrf_layer() {
-            Some(layer) => api.layer(layer),
-            None => api,
-        };
         // Inside CORS; the builder catches the admin and console routes.
-        let api = crate::panic_guard::catch_panics(api);
+        let guards = self.guard_layers();
         #[cfg(feature = "config")]
         let settings = self.settings_for_layers.as_ref();
         #[cfg(feature = "config")]
-        let (api, outer) = apply_settings_layers_or_warn(api, settings);
+        let (api, outer) = apply_settings_layers_or_warn(api, settings, guards);
         #[cfg(not(feature = "config"))]
-        let outer = None;
+        let (api, outer) = (api.layer(guards), None);
         // Not `mount_observability` here: this router is about to be
         // merged with the tenant admin and dispatched beside the
         // operator console, and layers applied now would reach neither.
@@ -3248,7 +3305,7 @@ impl Cli {
             return Ok(());
         }
         let hooks = (self.seed.take(), self.before_serve.take());
-        serve_tenancy(builder, &self.bind, fleet_boot, hooks).await?;
+        serve_tenancy(builder, &self.bind, fleet_boot, runtime, hooks).await?;
         run_shutdown_hook(on_shutdown).await;
         Ok(())
     }
@@ -3266,6 +3323,7 @@ async fn serve_tenancy<DB: crate::tenancy::TenantDb>(
         crate::tenancy::migrate_v2::FleetOptions,
         crate::server::FleetBoot,
     )>,
+    runtime: ServeRuntime,
     (seed, before_serve): (Option<SeedFn>, Option<SeedFn>),
 ) -> Result<(), Box<dyn std::error::Error>> {
     let any = seed.is_some() || before_serve.is_some();
@@ -3279,7 +3337,9 @@ async fn serve_tenancy<DB: crate::tenancy::TenantDb>(
     match fleet_boot {
         Some((dir, fleet, mode)) => {
             builder.fleet = fleet;
-            builder.serve_after_fleet(bind, dir, mode, hooks).await
+            builder
+                .serve_after_fleet(bind, dir, mode, runtime, hooks)
+                .await
         }
         None => {
             if any {
@@ -3288,7 +3348,7 @@ async fn serve_tenancy<DB: crate::tenancy::TenantDb>(
                     .await?;
             }
             builder
-                .serve_from(bind, crate::server::shutdown::AddrFrom::RunServer)
+                .serve_from(bind, crate::server::shutdown::AddrFrom::RunServer, runtime)
                 .await
         }
     }
@@ -3386,18 +3446,22 @@ fn mount_static_dirs(
 /// concluding the headers are being sent is entirely reasonable, and wrong.
 /// Naming the missing builder call turns that into a one-line fix.
 #[cfg(feature = "config")]
-fn apply_settings_layers_or_warn(
+fn apply_settings_layers_or_warn<L>(
     api: Router,
     settings: Option<&crate::config::Settings>,
-) -> (Router, Option<OuterLayers>) {
+    inner: L,
+) -> (Router, Option<OuterLayers>)
+where
+    L: tower::Layer<Route, Service: App> + Clone + Send + Sync + 'static,
+{
     match settings {
         Some(s) => {
-            let (api, outer) = apply_settings_layers(api, s);
+            let (api, outer) = apply_settings_layers(api, s, inner);
             (api, Some(outer))
         }
         None => {
             warn_if_settings_inert();
-            (api, None)
+            (api.layer(inner), None)
         }
     }
 }
@@ -3488,44 +3552,34 @@ fn warn_if_settings_inert() {
     );
 }
 
+/// Put `inner` and, around it, the opt-in `[server]`/`[security]` layers on
+/// `api`: one `Router::layer` for all, since axum copies and boxes each one
+/// per request. They stay inside the router because a route's own limits need
+/// its matched pattern.
 #[cfg(feature = "config")]
-fn apply_settings_layers(api: Router, s: &crate::config::Settings) -> (Router, OuterLayers) {
-    use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
-    use crate::middleware::cors::{CorsLayer, CorsRouterExt as _};
-    use crate::middleware::request_timeout::{RequestTimeoutLayer, RequestTimeoutRouterExt as _};
+fn apply_settings_layers<L>(
+    api: Router,
+    s: &crate::config::Settings,
+    inner: L,
+) -> (Router, OuterLayers)
+where
+    L: tower::Layer<Route, Service: App> + Clone + Send + Sync + 'static,
+{
+    use crate::middleware::body_limit::BodyLimitLayer;
+    use crate::middleware::cors::{AnswerCors, CorsLayer};
+    use crate::middleware::request_timeout::{BoundLayer, RequestTimeoutLayer};
 
-    let mut app = api;
-
-    // request_timeout (innermost — wraps the handler itself so a
-    // wedged future doesn't hold downstream layer state hostage).
-    // Opt-in: from_settings returns None when request_timeout_secs
-    // is unset or zero.
-    if let Some(layer) = RequestTimeoutLayer::from_settings(&s.server) {
-        app = app.request_timeout(layer);
-    }
-
-    // body_limit — gate on declared body size before the handler
-    // even starts.
-    if let Some(layer) = BodyLimitLayer::from_settings(&s.server) {
-        app = app.body_limit(layer);
-    }
-
-    // access_log is NOT mounted here any more. It lives in
-    // `Cli::mount_observability`, which runs whether or not the app
-    // calls `.with_settings_from_env()` — mounting it here made the
-    // request log, and with it the tenant field, conditional on a
-    // builder call the api template does not make. The redact
-    // list from `[audit] redact_query_params` still reaches the layer;
-    // `mount_observability` reads the same settings.
-
-    // CORS — opt-in (returns None when no origins configured).
-    if let Some(cors) = CorsLayer::from_settings(&s.security) {
-        app = app.cors(cors);
-    }
-
-    // The caller owns where these go: the whole router for one tenant,
-    // the builder's outermost router under tenancy.
-    (app, outer_layers(&s.security))
+    // Outermost first. The timeout is next to the handler, so a wedged one
+    // holds no other layer's state. The access log is not here:
+    // `Cli::mount_observability` mounts it with or without settings.
+    let stack = tower::ServiceBuilder::new()
+        .option_layer(CorsLayer::from_settings(&s.security).map(AnswerCors::from))
+        .option_layer(BodyLimitLayer::from_settings(&s.server).map(GateLayer::new))
+        .option_layer(RequestTimeoutLayer::from_settings(&s.server).map(BoundLayer::from))
+        .layer(inner);
+    // The caller owns where the outer ones go: the whole router for one
+    // tenant, the builder's outermost router under tenancy.
+    (api.layer(stack), outer_layers(&s.security))
 }
 
 /// The `[security]` outer layers the settings produced, if any.
@@ -5590,7 +5644,7 @@ mod tests {
         let pool = crate::sql::SqlitePool::connect(&url)
             .await
             .expect("connect");
-        let (_, outer) = apply_settings_layers(Router::new(), &s);
+        let (_, outer) = apply_settings_layers(Router::new(), &s, Identity::new());
         let builder = crate::server::Builder::from_pool(pool, url, "localhost");
         let app = cli
             .tenancy_builder(builder, Some(outer))
@@ -5761,7 +5815,7 @@ mod tests {
     fn apply_settings_layers_smoke() {
         let s = crate::config::Settings::default();
         let router: Router = Router::new();
-        let _ = apply_settings_layers(router, &s);
+        let _ = apply_settings_layers(router, &s, Identity::new());
     }
 
     /// `apply_settings_layers` mounts host_validation +
@@ -5777,7 +5831,7 @@ mod tests {
         s.security.secure_proxy_ssl_header = vec!["X-Forwarded-Proto".into(), "https".into()];
         s.security.secure_redirect_exempt = vec!["/health".into()];
         let router: Router = Router::new();
-        let _ = apply_settings_layers(router, &s);
+        let _ = apply_settings_layers(router, &s, Identity::new());
     }
 
     /// Both layers are opt-in — defaults don't mount them. The
@@ -5794,7 +5848,7 @@ mod tests {
         let s = crate::config::Settings::default();
         assert!(s.security.allowed_hosts.is_empty());
         assert!(s.security.secure_ssl_redirect.is_none());
-        let _ = apply_settings_layers(Router::new(), &s);
+        let _ = apply_settings_layers(Router::new(), &s, Identity::new());
     }
 
     /// `Cli::with_health` flips the flag for the runserver path.
@@ -6832,6 +6886,24 @@ mod observability_without_admin_tests {
         }
     }
 
+    /// A typo in the serve runtime stops the boot before it opens a database.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn an_unknown_serve_runtime_is_refused_before_the_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("app.db");
+        let mut env = crate::error::test_env::lock();
+        env.set("DATABASE_URL", format!("sqlite:{}?mode=rwc", db.display()));
+        env.set("RUSTANGO_SERVE_RUNTIME", "percore");
+        let err = Cli::new()
+            .bind("not-an-address")
+            .serve(Role::Server)
+            .await
+            .expect_err("a typo must not serve");
+        assert!(err.to_string().contains("RUSTANGO_SERVE_RUNTIME"), "{err}");
+        assert!(!db.exists(), "the database was opened first");
+    }
+
     /// A root `nest_with` (`[admin] url_prefix = "/"`) is a boot error, not an axum panic.
     #[tokio::test]
     async fn nest_with_at_the_root_is_refused() {
@@ -6980,7 +7052,7 @@ mod observability_without_admin_tests {
             crate::tenancy::migrate_v2::FleetOptions::default(),
             crate::server::FleetBoot::Migrate,
         ));
-        let server = serve_tenancy(b, &addr, fleet, (Some(seed), None));
+        let server = serve_tenancy(b, &addr, fleet, ServeRuntime::default(), (Some(seed), None));
         let ready = async {
             for _ in 0..200 {
                 if let Ok(mut s) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await {

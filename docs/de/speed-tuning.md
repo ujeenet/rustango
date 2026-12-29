@@ -229,6 +229,11 @@ Wann ändern:
 Mehr Threads als Kerne machen die App nicht schneller. Sie wechseln nur mehr
 hin und her.
 
+## Eine Laufzeit pro Kern
+
+Dieser Abschnitt ist zurzeit nur auf Englisch beschrieben:
+[One runtime per core](https://github.com/ujeenet/rustango/blob/main/docs/speed-tuning.md#one-runtime-per-core).
+
 ## SQLite in der Entwicklung
 
 SQLite ist toll für Entwicklung und Tests: kein Server, nur eine Datei.

@@ -928,6 +928,17 @@ impl ExecError {
             || (db.code().as_deref() == Some("1") && db.message().starts_with("no such column"))
     }
 
+    /// A statement names a table that does not exist.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn is_missing_table(&self) -> bool {
+        let Self::Driver(sqlx::Error::Database(db)) = self else {
+            return false;
+        };
+        // PG and MySQL SQLSTATEs; SQLite has one code for every error, so its text.
+        matches!(db.code().as_deref(), Some("42P01" | "42S02"))
+            || (db.code().as_deref() == Some("1") && db.message().starts_with("no such table"))
+    }
+
     /// The table or a column is not what the model was read as: a missing
     /// table or column, a value of another type, or a cell that does not decode.
     #[cfg(feature = "_dynmodels")]

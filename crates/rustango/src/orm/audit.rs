@@ -1724,6 +1724,37 @@ pub type AuditedUpdateRecord = for<'a, 't> fn(
     Box<dyn std::future::Future<Output = Result<(), crate::sql::ExecError>> + Send + 'a>,
 >;
 
+/// Builds the entry of a row a write returned whole, through
+/// `Model::__rustango_audited_row`; `None` when no row came back (MySQL).
+pub type AuditedRow = fn(
+    &crate::sql::InsertReturningPool,
+    AuditOp,
+) -> Option<Result<PendingEntry, crate::sql::ExecError>>;
+
+/// The `M` in `row`, as `entry` records it.
+#[doc(hidden)]
+pub fn entry_of_row<M: crate::sql::DecodeModel>(
+    row: &crate::sql::InsertReturningPool,
+    entry: impl Fn(&M) -> PendingEntry,
+) -> Option<Result<PendingEntry, crate::sql::ExecError>> {
+    row.model::<M>().map(|m| m.map(|m| entry(&m)))
+}
+
+/// Every column of `model`: what an [`AuditedRow`] needs returned.
+fn whole_row(model: &crate::core::ModelSchema) -> Vec<&'static str> {
+    model.scalar_fields().map(|f| f.column).collect()
+}
+
+/// A failed audit entry of a write on `table`.
+fn audit_failed(
+    table: &'static str,
+) -> impl FnOnce(crate::sql::ExecError) -> crate::sql::ExecError {
+    move |e| crate::sql::ExecError::AuditWrite {
+        table,
+        source: Box::new(e),
+    }
+}
+
 /// A one-row update that can run inside a caller's transaction with its
 /// audit entry. Absent for a model whose audit runs only on a pool.
 #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
@@ -1734,7 +1765,7 @@ pub(crate) struct TxUpdate(Option<UpdateRecorder>);
 #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
 #[derive(Clone, Copy)]
 enum UpdateRecorder {
-    Derived(AuditedUpdateRecord),
+    Derived(AuditedUpdateRecord, Option<AuditedRow>),
     #[cfg(feature = "_dynmodels")]
     Runtime(&'static crate::core::ModelSchema),
 }
@@ -1766,7 +1797,10 @@ impl TxUpdate {
             return Ok(Some(Self(None)));
         };
         match (entry.audited_update_record(), entry.audited_update()) {
-            (Some(record), _) => Ok(Some(Self(Some(UpdateRecorder::Derived(record))))),
+            (Some(record), _) => Ok(Some(Self(Some(UpdateRecorder::Derived(
+                record,
+                entry.audited_row(),
+            ))))),
             (None, Some(_)) if rechecks => Err(crate::sql::ExecError::AuditUnsupported {
                 table,
                 reason: "a scoped or hooked update needs an in-transaction audit",
@@ -1780,21 +1814,63 @@ impl TxUpdate {
     ///
     /// # Errors
     /// As [`crate::sql::update_tx`], plus the audit write.
+    #[cfg(feature = "template_views")]
     pub(crate) async fn run(
         self,
         tx: &mut crate::sql::PoolTx<'_>,
         query: &crate::core::UpdateQuery,
         pk: crate::core::SqlValue,
     ) -> Result<u64, crate::sql::ExecError> {
+        Ok(self.run_returning(tx, query, pk, &[]).await?.0)
+    }
+
+    /// [`Self::run`], also handing back the `returning` columns of the row it
+    /// wrote. No row when none are asked for, or for a runtime model.
+    ///
+    /// # Errors
+    /// As [`Self::run`]; MySQL has no RETURNING.
+    pub(crate) async fn run_returning(
+        self,
+        tx: &mut crate::sql::PoolTx<'_>,
+        query: &crate::core::UpdateQuery,
+        pk: crate::core::SqlValue,
+        returning: &[&'static str],
+    ) -> Result<(u64, Option<crate::sql::InsertReturningPool>), crate::sql::ExecError> {
         #[cfg(feature = "_dynmodels")]
         if let Some(UpdateRecorder::Runtime(_)) = self.0 {
-            return runtime::update(tx, query).await;
+            return Ok((runtime::update(tx, query).await?, None));
         }
-        let n = crate::sql::update_tx(query, tx).await?;
-        if n > 0 {
-            self.record(tx, query.model.table, pk).await?;
-        }
-        Ok(n)
+        let table = query.model.table;
+        let by_row = match self.0 {
+            Some(UpdateRecorder::Derived(_, by_row)) if tx.dialect().supports_returning() => by_row,
+            _ => None,
+        };
+        let (n, row) = if let Some(by_row) = by_row {
+            // The entry comes from the row the UPDATE returns, not from a re-read.
+            let all = whole_row(query.model);
+            let rows = crate::sql::update_returning_tx(tx, query, &all).await?;
+            let entries: Result<Vec<_>, _> = rows
+                .iter()
+                .filter_map(|row| by_row(row, AuditOp::Update))
+                .collect();
+            let entries = entries.map_err(audit_failed(table))?;
+            emit_many_tx(tx, &entries)
+                .await
+                .map_err(audit_failed(table))?;
+            (rows.len() as u64, rows.into_iter().next())
+        } else {
+            let (n, row) = if returning.is_empty() {
+                (crate::sql::update_tx(query, tx).await?, None)
+            } else {
+                let rows = crate::sql::update_returning_tx(tx, query, returning).await?;
+                (rows.len() as u64, rows.into_iter().next())
+            };
+            if n > 0 {
+                self.record(tx, table, pk).await?;
+            }
+            (n, row)
+        };
+        Ok((n, row.filter(|_| !returning.is_empty())))
     }
 
     /// Record the row `pk` as updated: its links changed, no column did.
@@ -1811,16 +1887,13 @@ impl TxUpdate {
             return Ok(());
         };
         let recorded = match record {
-            UpdateRecorder::Derived(record) => record(tx, pk).await,
+            UpdateRecorder::Derived(record, _) => record(tx, pk).await,
             #[cfg(feature = "_dynmodels")]
             UpdateRecorder::Runtime(model) => {
                 runtime::record(tx, model, &[pk], AuditOp::Update).await
             }
         };
-        recorded.map_err(|e| crate::sql::ExecError::AuditWrite {
-            table,
-            source: Box::new(e),
-        })
+        recorded.map_err(audit_failed(table))
     }
 }
 
@@ -2124,20 +2197,32 @@ pub(crate) async fn insert_returning_tx(
     query: &crate::core::InsertQuery,
     pk_field: &crate::core::FieldSchema,
 ) -> Result<(crate::core::SqlValue, crate::sql::InsertReturningPool), crate::sql::ExecError> {
-    let returning = crate::sql::insert_returning_tx(query, tx).await?;
+    let entry = crate::core::ModelEntry::for_schema(query.model);
+    // The entry comes from the row the INSERT returns, not from a re-read.
+    let by_row = entry
+        .and_then(|e| e.audited_row())
+        .filter(|_| tx.dialect().supports_returning());
+    let returning = if by_row.is_some() {
+        let whole = query.clone().returning(whole_row(query.model));
+        crate::sql::insert_returning_tx(&whole, tx).await?
+    } else {
+        crate::sql::insert_returning_tx(query, tx).await?
+    };
     let pk = crate::sql::inserted_pk(query, &returning, pk_field)?;
     #[cfg(feature = "_dynmodels")]
     if runtime::audits(query.model) {
         let new = std::slice::from_ref(&pk);
         runtime::record(tx, query.model, new, AuditOp::Create).await?;
     }
-    if let Some(record) = audited_create(query.model) {
-        record(tx, pk.clone())
-            .await
-            .map_err(|e| crate::sql::ExecError::AuditWrite {
-                table: query.model.table,
-                source: Box::new(e),
-            })?;
+    let failed = audit_failed(query.model.table);
+    if let Some(entry) = by_row.and_then(|entry| entry(&returning, AuditOp::Create)) {
+        let recorded = match entry {
+            Ok(entry) => emit_many_tx(tx, &[entry]).await,
+            Err(e) => Err(e),
+        };
+        recorded.map_err(failed)?;
+    } else if let Some(record) = entry.and_then(|e| e.audited_create()) {
+        record(tx, pk.clone()).await.map_err(failed)?;
     }
     Ok((pk, returning))
 }

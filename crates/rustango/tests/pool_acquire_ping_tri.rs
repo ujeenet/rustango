@@ -84,6 +84,9 @@ async fn drop_idle_then_query(pool: &Pool) {
     kill_idle(&fresh, pool).await;
     let stale = raw_execute_pool("SELECT 1", vec![], &fresh).await;
     assert!(stale.is_err(), "a recently idle connection was pinged");
+    // Its error closes it: it does not go back for the next caller to fail on.
+    let next = raw_execute_pool("SELECT 1", vec![], &fresh).await;
+    assert!(next.is_ok(), "the dead connection was reused: {next:?}");
 
     // Past the threshold, so the next checkout pings whatever the failure left idle.
     past_threshold().await;

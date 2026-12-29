@@ -7,6 +7,10 @@
 //! the driver was mid-exchange is closed, never reused; one left between
 //! rows of a result is pinged (which drains it) before it goes back.
 //!
+//! In the per-core serve mode a large enough pool works in slices, one per
+//! core and one for the main runtime. A connection is used only by the slice
+//! that opened it; the right to have one (a slot) moves between slices.
+//!
 //! ```no_run
 //! # #[cfg(feature = "postgres")]
 //! # async fn f(url: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -23,8 +27,8 @@
 
 use std::fmt;
 use std::ops::{Deref, DerefMut};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
@@ -38,6 +42,7 @@ use tokio::sync::{Notify, Semaphore};
 
 #[cfg(feature = "sqlite")]
 use super::sqlite_checkpoint::{CheckpointPlan, CheckpointStats, PoolLife};
+use crate::serve_core;
 
 type ConnOptions<DB> = <<DB as Database>::Connection as sqlx::Connection>::Options;
 
@@ -50,6 +55,14 @@ type AfterConnect<DB> = Arc<
 
 /// How long a graceful close may take before the socket is just dropped.
 pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a checkout waits in its own slice before it looks in the others.
+/// Doubled each time, up to the max, so thousands of waiters stay cheap.
+const LOOK_ELSEWHERE: Duration = Duration::from_millis(2);
+const LOOK_ELSEWHERE_MAX: Duration = Duration::from_millis(250);
+
+/// Another slice may take a slot whose connection was not needed this long.
+const SPARE_AFTER: Duration = Duration::from_millis(100);
 
 /// How a [`DbPool`] is sized and timed. Built like sqlx's `PoolOptions`.
 #[non_exhaustive]
@@ -361,13 +374,63 @@ struct Idle<DB: Database> {
     since: Instant,
 }
 
-struct Shared<DB: Database> {
-    connect_options: std::sync::RwLock<Arc<ConnOptions<DB>>>,
-    options: DbPoolOptions<DB>,
+/// The part of a pool one core uses; an unsliced pool is one slice. Aligned
+/// so that two cores never write to the same cache line.
+///
+/// Checked-out slots plus idle connections never pass `slots`: whoever holds
+/// a permit reuses an idle connection before it opens one.
+#[repr(align(128))]
+struct Slice<DB: Database> {
     /// One per connection a caller may hold or be opening.
     permits: Semaphore,
     /// A stack: the most recently used connection goes out first.
     idle: Mutex<Vec<Idle<DB>>>,
+    /// The permits this slice has, free or not.
+    slots: AtomicUsize,
+}
+
+impl<DB: Database> Slice<DB> {
+    fn new(slots: usize, room: usize) -> Self {
+        Self {
+            permits: Semaphore::new(slots),
+            idle: Mutex::new(Vec::with_capacity(room)),
+            slots: AtomicUsize::new(slots),
+        }
+    }
+
+    fn lock_idle(&self) -> std::sync::MutexGuard<'_, Vec<Idle<DB>>> {
+        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// For a caller holding a permit: `true` when it may open a connection
+    /// with these `idle` ones left alone.
+    fn has_room(&self, idle: &[Idle<DB>]) -> bool {
+        idle.len() <= self.permits.available_permits()
+    }
+}
+
+/// The slices of the serve cores. They start without slots and take them
+/// from the main slice as they need them, so no slot is ever made or lost.
+struct Cores<DB: Database> {
+    slices: Box<[Slice<DB>]>,
+    /// The slots a core's slice should have, and the main one.
+    share: usize,
+    main_share: usize,
+    /// Per slice, the main one first: checkouts waiting while it has less
+    /// than its share. Rarely written, so apart from the slices.
+    wanting: Box<[AtomicU32]>,
+}
+
+/// The slice off the serve cores: the main runtime, jobs, or all of an
+/// unsliced pool. The slice of core `n` is `n + 1`.
+const MAIN: usize = 0;
+
+struct Shared<DB: Database> {
+    connect_options: std::sync::RwLock<Arc<ConnOptions<DB>>>,
+    options: DbPoolOptions<DB>,
+    main: Slice<DB>,
+    /// Set by the first checkout on a serve core, if the pool is large enough.
+    cores: OnceLock<Cores<DB>>,
     counts: Arc<Counts>,
     closed: AtomicBool,
     reaper: AtomicBool,
@@ -441,6 +504,25 @@ fn drainable(before: State) -> State {
     }
 }
 
+/// Whether the server closed the connection with this error.
+pub(super) fn ends_session(e: &Error) -> bool {
+    let Error::Database(db) = e else {
+        return false;
+    };
+    #[cfg(feature = "postgres")]
+    if let Some(pg) = db.try_downcast_ref::<sqlx::postgres::PgDatabaseError>() {
+        use sqlx::postgres::PgSeverity;
+        return matches!(pg.severity(), PgSeverity::Fatal | PgSeverity::Panic);
+    }
+    // Shutdown, killed (MariaDB, MySQL), idle for too long.
+    #[cfg(feature = "mysql")]
+    if let Some(my) = db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
+        return matches!(my.number(), 1053 | 1927 | 3169 | 4031);
+    }
+    let _ = db;
+    false
+}
+
 /// What a checked-out connection is known to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
@@ -484,8 +566,8 @@ impl<DB: Database> DbPool<DB> {
             shared: Arc::new(Shared {
                 connect_options: std::sync::RwLock::new(Arc::new(connect_options)),
                 options,
-                permits: Semaphore::new(max),
-                idle: Mutex::new(Vec::with_capacity(max)),
+                main: Slice::new(max, max),
+                cores: OnceLock::new(),
                 counts: Arc::new(Counts {
                     size: AtomicU32::new(0),
                     changed: Notify::new(),
@@ -560,7 +642,7 @@ impl<DB: Database> DbPool<DB> {
 
     /// Open connections, idle or checked out, ones still connecting, and
     /// discarded ones still closing; those hold no slot, so this can briefly
-    /// pass the max.
+    /// pass the max (never in the per-core serve mode, where they hold one).
     #[must_use]
     pub fn size(&self) -> u32 {
         self.shared.counts.size.load(Ordering::Acquire)
@@ -569,7 +651,7 @@ impl<DB: Database> DbPool<DB> {
     /// Idle connections.
     #[must_use]
     pub fn num_idle(&self) -> usize {
-        self.shared.lock_idle().len()
+        self.shared.slices().map(|s| s.lock_idle().len()).sum()
     }
 
     /// `true` once [`Self::close`] was called.
@@ -599,26 +681,34 @@ impl<DB: Database> DbPool<DB> {
         #[cfg(feature = "sqlite")]
         shared.start_checkpointer();
         let deadline = tokio::time::Instant::now() + shared.options.acquire_timeout;
-        match tokio::time::timeout_at(deadline, shared.permits.acquire()).await {
-            Ok(Ok(permit)) => permit.forget(),
-            Ok(Err(_)) => return Err(Error::PoolClosed),
-            Err(_) => return Err(Error::PoolTimedOut),
-        }
         // From here `conn` holds the permit and gives it back on drop.
-        let mut conn = DbConn {
-            live: None,
-            state: State::Busy,
-            pool: Arc::clone(shared),
+        let mut conn = match shared.here() {
+            None => match tokio::time::timeout_at(deadline, shared.main.permits.acquire()).await {
+                Ok(Ok(permit)) => shared.hold(permit, MAIN),
+                Ok(Err(_)) => return Err(Error::PoolClosed),
+                Err(_) => return Err(Error::PoolTimedOut),
+            },
+            Some(at) => match shared.slice(at).permits.try_acquire() {
+                Ok(permit) => shared.hold(permit, at),
+                // Boxed: it must not make every checkout's future larger.
+                Err(_) => Box::pin(shared.wait(at, deadline)).await?,
+            },
         };
         if self.is_closed() {
             return Err(Error::PoolClosed);
         }
+        let slice = shared.slice(conn.slice);
         loop {
-            let idle = shared.lock_idle().pop();
+            let idle = slice.lock_idle().pop();
             let Some(idle) = idle else {
                 // Counted while it connects, so the top-up sees it.
                 let counted = Counted::new(&shared.counts);
-                let raw = shared.open(deadline).await?;
+                // A core's slice ends with its core; the main one must not.
+                let raw = if conn.slice == MAIN && serve_core::place().is_some() {
+                    serve_core::on_main(shared.open(deadline)).await?
+                } else {
+                    shared.open(deadline).await?
+                };
                 conn.live = Some(Live {
                     raw,
                     created: Instant::now(),
@@ -628,7 +718,11 @@ impl<DB: Database> DbPool<DB> {
                 return Ok(conn);
             };
             if shared.expired(&idle) {
-                shared.retire(idle.live);
+                if shared.is_sliced() {
+                    let _ = tokio::time::timeout_at(deadline, idle.live.close()).await;
+                } else {
+                    shared.retire(idle.live);
+                }
                 continue;
             }
             let ping = shared.options.test_before_acquire
@@ -657,13 +751,10 @@ impl<DB: Database> DbPool<DB> {
         if self.is_closed() {
             return None;
         }
-        shared.permits.try_acquire().ok()?.forget();
-        let mut conn = DbConn {
-            live: None,
-            state: State::Clean,
-            pool: Arc::clone(shared),
-        };
-        let mut idle = shared.lock_idle();
+        let at = shared.here().unwrap_or(MAIN);
+        let slice = shared.slice(at);
+        let mut conn = shared.hold(slice.permits.try_acquire().ok()?, at);
+        let mut idle = slice.lock_idle();
         let fresh = idle.last().is_some_and(|i| {
             !shared.expired(i)
                 && !shared.options.test_before_acquire
@@ -671,6 +762,7 @@ impl<DB: Database> DbPool<DB> {
         });
         if fresh {
             conn.live = idle.pop().map(|i| i.live);
+            conn.state = State::Clean;
             return Some(conn);
         }
         None
@@ -701,7 +793,9 @@ impl<DB: Database> DbPool<DB> {
     pub async fn close(&self) {
         let shared = &self.shared;
         shared.closed.store(true, Ordering::Release);
-        shared.permits.close();
+        for slice in shared.slices() {
+            slice.permits.close();
+        }
         #[cfg(feature = "sqlite")]
         if let Some(wal) = &shared.wal {
             wal.shutdown.notify_waiters();
@@ -727,17 +821,26 @@ impl<DB: Database> DbPool<DB> {
             tokio::pin!(changed);
             changed.as_mut().enable();
             // A release racing the flag may still have pushed one.
-            let idle = std::mem::take(&mut *shared.lock_idle());
-            for i in idle {
-                let Live { raw, _counted, .. } = i.live;
-                close_gracefully::<DB>(raw).await;
-                drop(_counted);
+            for slice in shared.slices() {
+                let idle = std::mem::take(&mut *slice.lock_idle());
+                for i in idle {
+                    i.live.close().await;
+                }
             }
             if shared.counts.size.load(Ordering::Acquire) == 0 {
                 return;
             }
             changed.await;
         }
+    }
+}
+
+impl<DB: Database> Live<DB> {
+    /// Close it; it counts in `size` until then.
+    async fn close(self) {
+        let Self { raw, _counted, .. } = self;
+        close_gracefully::<DB>(raw).await;
+        drop(_counted);
     }
 }
 
@@ -755,8 +858,169 @@ impl<DB: Database> Shared<DB> {
         )
     }
 
-    fn lock_idle(&self) -> std::sync::MutexGuard<'_, Vec<Idle<DB>>> {
-        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Every slice, the main one first.
+    fn slices(&self) -> impl Iterator<Item = &Slice<DB>> {
+        let cores = self.cores.get().into_iter().flat_map(|c| &c.slices);
+        std::iter::once(&self.main).chain(cores)
+    }
+
+    fn slice(&self, at: usize) -> &Slice<DB> {
+        match self.cores.get() {
+            Some(cores) if at != MAIN => &cores.slices[at - 1],
+            _ => &self.main,
+        }
+    }
+
+    /// The running thread's slice; `None` while the pool is not sliced.
+    fn here(&self) -> Option<usize> {
+        match serve_core::place() {
+            None => self.cores.get().map(|_| MAIN),
+            Some((core, count)) => {
+                let cores = match self.cores.get() {
+                    Some(cores) => cores,
+                    None if self.sliceable(count) => self.cores.get_or_init(|| self.cut(count)),
+                    None => return None,
+                };
+                Some(1 + core % cores.slices.len())
+            }
+        }
+    }
+
+    fn is_sliced(&self) -> bool {
+        self.cores.get().is_some()
+    }
+
+    /// Two connections per core and for the main runtime. An in-memory
+    /// SQLite database stays on one slice: its connections are the database.
+    fn sliceable(&self, cores: usize) -> bool {
+        cores > 0 && !self.keep_one_open && self.options.max_connections as usize / (cores + 1) >= 2
+    }
+
+    fn cut(&self, count: usize) -> Cores<DB> {
+        let max = self.options.max_connections as usize;
+        let share = max / (count + 1);
+        Cores {
+            slices: (0..count).map(|_| Slice::new(0, share)).collect(),
+            share,
+            main_share: max - share * count,
+            wanting: (0..=count).map(|_| AtomicU32::new(0)).collect(),
+        }
+    }
+
+    /// A checked-out slot of slice `at`, still without a connection.
+    fn hold(self: &Arc<Self>, permit: tokio::sync::SemaphorePermit<'_>, at: usize) -> DbConn<DB> {
+        permit.forget();
+        DbConn {
+            live: None,
+            state: State::Busy,
+            pool: Arc::clone(self),
+            slice: at,
+        }
+    }
+
+    /// How the slots of slice `at` compare with its share.
+    fn against_share(&self, cores: &Cores<DB>, at: usize) -> std::cmp::Ordering {
+        let share = if at == MAIN {
+            cores.main_share
+        } else {
+            cores.share
+        };
+        self.slice(at).slots.load(Ordering::Relaxed).cmp(&share)
+    }
+
+    /// Wait for a slot of slice `at`, or take one another slice can spare.
+    async fn wait(
+        self: &Arc<Self>,
+        at: usize,
+        deadline: tokio::time::Instant,
+    ) -> Result<DbConn<DB>, Error> {
+        let cores = self.cores.get().expect("only a sliced pool waits here");
+        let short = || self.against_share(cores, at).is_lt();
+        if short() {
+            if let Some(conn) = self.take(cores, at, SPARE_AFTER, deadline).await {
+                return Ok(conn);
+            }
+        }
+        let started = Instant::now();
+        let slice = self.slice(at);
+        // Kept across the looks elsewhere: it is this caller's place in the queue.
+        let mut turn = std::pin::pin!(slice.permits.acquire());
+        let mut wanting = None;
+        let mut look = LOOK_ELSEWHERE;
+        loop {
+            if wanting.is_none() && short() {
+                wanting = Some(Wanting::new(&cores.wanting[at]));
+            }
+            let until = (tokio::time::Instant::now() + look).min(deadline);
+            match tokio::time::timeout_at(until, turn.as_mut()).await {
+                Ok(Ok(permit)) => return Ok(self.hold(permit, at)),
+                Ok(Err(_)) => return Err(Error::PoolClosed),
+                Err(_) => {}
+            }
+            // The cores may have been cut after `close` went over the slices.
+            if self.is_closed() {
+                return Err(Error::PoolClosed);
+            }
+            if until >= deadline {
+                return Err(Error::PoolTimedOut);
+            }
+            // The longer the wait, the less idle a slot must be to be taken.
+            let spare_after = SPARE_AFTER.saturating_sub(started.elapsed());
+            if let Some(conn) = self.take(cores, at, spare_after, deadline).await {
+                return Ok(conn);
+            }
+            look = (look * 2).min(LOOK_ELSEWHERE_MAX);
+        }
+    }
+
+    /// Move a free slot of another slice to slice `to`: one it did not need
+    /// for `spare_after`, or any while it is over its share and `to` is under. The
+    /// connection behind the slot is closed first; it belongs to the other core.
+    async fn take(
+        self: &Arc<Self>,
+        cores: &Cores<DB>,
+        to: usize,
+        spare_after: Duration,
+        deadline: tokio::time::Instant,
+    ) -> Option<DbConn<DB>> {
+        let count = cores.wanting.len();
+        for from in (1..count).map(|i| (to + i) % count) {
+            let slice = self.slice(from);
+            let Ok(permit) = slice.permits.try_acquire() else {
+                continue;
+            };
+            let mut conn = self.hold(permit, from);
+            let owed =
+                self.against_share(cores, from).is_gt() && self.against_share(cores, to).is_lt();
+            let behind = {
+                let mut idle = slice.lock_idle();
+                if slice.has_room(&idle) {
+                    None
+                } else if owed || idle[0].since.elapsed() >= spare_after {
+                    Some(idle.remove(0).live)
+                } else {
+                    continue;
+                }
+            };
+            conn.move_to(to);
+            if let Some(live) = behind {
+                let _ = tokio::time::timeout_at(deadline, live.close()).await;
+            }
+            return Some(conn);
+        }
+        None
+    }
+
+    /// The slice a slot coming back to `from` should go to instead: one
+    /// under its share with a checkout waiting, while `from` is over its own.
+    fn wanted(&self, from: usize) -> Option<usize> {
+        let cores = self.cores.get()?;
+        if !self.against_share(cores, from).is_gt() {
+            return None;
+        }
+        (0..cores.wanting.len()).find(|&to| {
+            cores.wanting[to].load(Ordering::Relaxed) > 0 && self.against_share(cores, to).is_lt()
+        })
     }
 
     fn is_closed(&self) -> bool {
@@ -779,33 +1043,30 @@ impl<DB: Database> Shared<DB> {
 
     /// Close `live` off the caller's path; it counts in `size` until closed.
     fn retire(&self, live: Live<DB>) {
-        let Live { raw, _counted, .. } = live;
-        if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            rt.spawn(async move {
-                close_gracefully::<DB>(raw).await;
-                drop(_counted);
-            });
+        if let Some(rt) = serve_core::main_handle() {
+            rt.spawn(live.close());
         }
     }
 
-    /// A finished connection goes back on the stack, then its permit.
-    fn release(&self, live: Live<DB>) {
+    /// A finished connection goes back on its slice's stack; `Err` hands
+    /// back one to close. Its permit follows.
+    fn release(&self, live: Live<DB>, slice: &Slice<DB>) -> Result<(), Live<DB>> {
         // Only a transaction begun through the pool shows here, not a raw `BEGIN`.
         let in_tx =
             <DB::TransactionManager as TransactionManager>::get_transaction_depth(&live.raw) > 0;
         if self.too_old(&live) || in_tx {
-            return self.retire(live);
+            return Err(live);
         }
-        let mut idle = self.lock_idle();
+        let mut idle = slice.lock_idle();
         // Under the lock: `close` drains after setting the flag, so none is stranded.
         if self.is_closed() {
-            drop(idle);
-            return self.retire(live);
+            return Err(live);
         }
         idle.push(Idle {
             live,
             since: Instant::now(),
         });
+        Ok(())
     }
 
     /// A new connection, retried like sqlx's until `deadline` while the
@@ -824,14 +1085,18 @@ impl<DB: Database> Shared<DB> {
             match tokio::time::timeout_at(deadline, options.connect()).await {
                 Ok(Ok(mut raw)) => match &self.options.after_connect {
                     None => return Ok(raw),
-                    Some(hook) => match tokio::time::timeout_at(deadline, hook(&mut raw)).await {
-                        Ok(Ok(())) => return Ok(raw),
-                        Ok(Err(error)) => {
-                            tracing::error!(target: "rustango::sql::pool", %error, "error returned from after_connect");
-                            let _ = raw.close_hard().await;
+                    Some(hook) => {
+                        match tokio::time::timeout_at(deadline, serve_core::on_main(hook(&mut raw)))
+                            .await
+                        {
+                            Ok(Ok(())) => return Ok(raw),
+                            Ok(Err(error)) => {
+                                tracing::error!(target: "rustango::sql::pool", %error, "error returned from after_connect");
+                                let _ = raw.close_hard().await;
+                            }
+                            Err(_) => return Err(Error::PoolTimedOut),
                         }
-                        Err(_) => return Err(Error::PoolTimedOut),
-                    },
+                    }
                 },
                 Ok(Err(Error::Io(e))) if e.kind() == std::io::ErrorKind::ConnectionRefused => {}
                 Ok(Err(Error::Database(e))) if e.is_transient_in_connect_phase() => {}
@@ -877,7 +1142,7 @@ impl<DB: Database> Shared<DB> {
         if self.reaper.load(Ordering::Relaxed) || self.reaper.swap(true, Ordering::AcqRel) {
             return;
         }
-        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+        let Some(rt) = serve_core::main_handle() else {
             self.reaper.store(false, Ordering::Release);
             return;
         };
@@ -912,7 +1177,7 @@ impl<DB: Database> Shared<DB> {
         {
             return;
         }
-        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+        let Some(rt) = serve_core::main_handle() else {
             wal.started.store(false, Ordering::Release);
             return;
         };
@@ -929,10 +1194,10 @@ impl<DB: Database> Shared<DB> {
     /// Close expired idle connections, then top up to `min_connections`.
     async fn reap(self: &Arc<Self>) {
         let min = self.options.min_connections;
-        let expired: Vec<Idle<DB>> = {
-            let mut idle = self.lock_idle();
-            let mut open = self.counts.size.load(Ordering::Acquire);
-            let mut out = Vec::new();
+        let mut open = self.counts.size.load(Ordering::Acquire);
+        let mut expired = Vec::new();
+        for slice in self.slices() {
+            let mut idle = slice.lock_idle();
             // Oldest first; idle_timeout keeps `min`, max_lifetime does not.
             let mut i = 0;
             while i < idle.len() {
@@ -942,34 +1207,50 @@ impl<DB: Database> Shared<DB> {
                     .idle_timeout
                     .is_some_and(|max| idle[i].since.elapsed() >= max);
                 if too_old || (idle_long && open > min) {
-                    out.push(idle.remove(i));
+                    // Sliced, the slot stays taken until the close is done.
+                    let permit = if self.is_sliced() {
+                        let Ok(permit) = slice.permits.try_acquire() else {
+                            break;
+                        };
+                        Some(permit)
+                    } else {
+                        None
+                    };
+                    expired.push((idle.remove(i).live, permit));
                     open = open.saturating_sub(1);
                 } else {
                     i += 1;
                 }
             }
-            out
-        };
-        for i in expired {
-            let Live { raw, _counted, .. } = i.live;
-            close_gracefully::<DB>(raw).await;
-            drop(_counted);
+        }
+        for (live, permit) in expired {
+            live.close().await;
+            drop(permit);
         }
         let max = self.options.max_connections;
         while !self.is_closed() {
             let Some(counted) = Counted::reserve(&self.counts, min.min(max)) else {
                 return;
             };
-            let Ok(permit) = self.permits.try_acquire() else {
+            let Ok(permit) = self.main.permits.try_acquire() else {
                 return;
             };
+            // The total is under the max, but the main slice may be full.
+            if self.is_sliced() && !self.main.has_room(&self.main.lock_idle()) {
+                return;
+            }
             let deadline = tokio::time::Instant::now() + self.options.acquire_timeout;
             match self.open(deadline).await {
-                Ok(raw) => self.release(Live {
-                    raw,
-                    created: Instant::now(),
-                    _counted: counted,
-                }),
+                Ok(raw) => {
+                    let live = Live {
+                        raw,
+                        created: Instant::now(),
+                        _counted: counted,
+                    };
+                    if let Err(live) = self.release(live, &self.main) {
+                        self.retire(live);
+                    }
+                }
                 Err(error) => {
                     tracing::warn!(target: "rustango::sql::pool", %error, "could not open a connection for min_connections");
                     return;
@@ -977,6 +1258,22 @@ impl<DB: Database> Shared<DB> {
             }
             drop(permit);
         }
+    }
+}
+
+/// One checkout waiting in a slice under its share, while it lives.
+struct Wanting<'a>(&'a AtomicU32);
+
+impl<'a> Wanting<'a> {
+    fn new(count: &'a AtomicU32) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count)
+    }
+}
+
+impl Drop for Wanting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -991,6 +1288,8 @@ pub struct DbConn<DB: Database> {
     live: Option<Live<DB>>,
     state: State,
     pool: Arc<Shared<DB>>,
+    /// The slice its permit goes back to.
+    slice: usize,
 }
 
 impl<DB: Database> fmt::Debug for DbConn<DB> {
@@ -999,6 +1298,52 @@ impl<DB: Database> fmt::Debug for DbConn<DB> {
             .field("state", &self.state)
             .finish_non_exhaustive()
     }
+}
+
+/// A connection that can be closed instead of going back to its pool.
+pub(crate) trait Discard: Send + 'static {
+    fn discard(&mut self);
+}
+
+impl<DB: Database> Discard for DbConn<DB> {
+    fn discard(&mut self) {
+        self.close_on_drop();
+    }
+}
+
+/// A connection with its borrower's session state still on it: dropped
+/// before the reset is done, it is closed.
+struct Unreset<C: Discard>(Option<C>);
+
+impl<C: Discard> Drop for Unreset<C> {
+    fn drop(&mut self) {
+        if let Some(mut conn) = self.0.take() {
+            conn.discard();
+        }
+    }
+}
+
+/// Run `reset` on a released connection, on the main runtime, then let it go
+/// back to its pool. It is closed when `reset` answers `false`, panics, or
+/// never ran.
+pub(crate) fn reset_then_release<C, F>(conn: C, reset: F)
+where
+    C: Discard,
+    F: for<'c> FnOnce(&'c mut C) -> BoxFuture<'c, bool> + Send + 'static,
+{
+    let mut held = Unreset(Some(conn));
+    let Some(rt) = serve_core::main_handle() else {
+        return;
+    };
+    rt.spawn(async move {
+        let clean = match held.0.as_mut() {
+            Some(conn) => reset(conn).await,
+            None => false,
+        };
+        if clean {
+            drop(held.0.take());
+        }
+    });
 }
 
 impl<DB: Database> DbConn<DB> {
@@ -1012,9 +1357,11 @@ impl<DB: Database> DbConn<DB> {
         std::mem::replace(&mut self.state, State::Busy)
     }
 
-    /// The operation ended: a database error leaves the protocol in step.
+    /// The operation ended: a database error leaves the protocol in step,
+    /// unless the server ended the session with it.
     fn settle<T>(&mut self, before: State, result: &Result<T, Error>) {
         self.state = match result {
+            Err(e) if ends_session(e) => State::Busy,
             Ok(_) | Err(Error::Database(_)) => before,
             // Raised around the exchange, not inside it: a ping drains the rest.
             Err(
@@ -1141,6 +1488,23 @@ impl<DB: Database> DbConn<DB> {
         r
     }
 
+    /// Give its slot to slice `to`. Only with no connection, or one that is
+    /// closed before the permit goes back.
+    fn move_to(&mut self, to: usize) {
+        self.pool
+            .slice(self.slice)
+            .slots
+            .fetch_sub(1, Ordering::Relaxed);
+        self.pool.slice(to).slots.fetch_add(1, Ordering::Relaxed);
+        self.slice = to;
+    }
+
+    /// Close `live`, whose slot this is, then release the slot.
+    async fn close_and_release(self, live: Live<DB>) {
+        live.close().await;
+        drop(self);
+    }
+
     /// Ping an unchecked connection, then return or discard it.
     async fn check_and_release(mut self) {
         if let Ok(Ok(())) = tokio::time::timeout(CLOSE_TIMEOUT, self.raw_mut().ping()).await {
@@ -1176,26 +1540,43 @@ impl<DB: Database> AsMut<DB::Connection> for DbConn<DB> {
 
 impl<DB: Database> Drop for DbConn<DB> {
     fn drop(&mut self) {
-        if let Some(live) = self.live.take() {
-            match self.state {
-                State::Clean => self.pool.release(live),
-                State::Unchecked => {
-                    if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                        // The permit travels with the connection being checked.
-                        let conn = DbConn {
-                            live: Some(live),
-                            state: State::Busy,
-                            pool: Arc::clone(&self.pool),
-                        };
-                        rt.spawn(conn.check_and_release());
-                        return;
-                    }
-                    drop(live);
+        let slice = self.pool.slice(self.slice);
+        let wanted = self.pool.wanted(self.slice);
+        let slot = |live| DbConn {
+            live,
+            state: State::Busy,
+            pool: Arc::clone(&self.pool),
+            slice: self.slice,
+        };
+        let to_close = match (self.live.take(), self.state) {
+            (None, _) => None,
+            (Some(live), State::Clean) if wanted.is_none() => self.pool.release(live, slice).err(),
+            (Some(live), State::Unchecked) => {
+                if let Some(rt) = serve_core::main_handle() {
+                    // The permit travels with the connection being checked.
+                    rt.spawn(slot(Some(live)).check_and_release());
+                    return;
                 }
-                State::Busy => self.pool.retire(live),
+                drop(live);
+                None
+            }
+            (Some(live), State::Clean | State::Busy) => Some(live),
+        };
+        if let Some(live) = to_close {
+            // Sliced, the slot comes back once the connection is closed: a
+            // slot that moved must not leave its connection behind.
+            match serve_core::main_handle() {
+                Some(rt) if self.pool.is_sliced() => {
+                    rt.spawn(slot(None).close_and_release(live));
+                    return;
+                }
+                _ => self.pool.retire(live),
             }
         }
-        self.pool.permits.add_permits(1);
+        if let Some(to) = wanted.filter(|_| slice.has_room(&slice.lock_idle())) {
+            self.move_to(to);
+        }
+        self.pool.slice(self.slice).permits.add_permits(1);
     }
 }
 
@@ -1269,7 +1650,7 @@ impl<'a, DB: Database> DbTx<'a, DB> {
         let begun =
             <DB::TransactionManager as TransactionManager>::begin(conn.raw_mut(), statement).await;
         if let Err(e) = begun {
-            if matches!(e, Error::Database(_)) && depth == 0 {
+            if matches!(e, Error::Database(_)) && !ends_session(&e) && depth == 0 {
                 conn.state = before;
             }
             return Err(e);
@@ -1604,6 +1985,9 @@ macro_rules! conn_executor {
 conn_executor!("postgres", sqlx::Postgres);
 conn_executor!("mysql", sqlx::MySql);
 conn_executor!("sqlite", sqlx::Sqlite);
+
+#[cfg(test)]
+mod cores_tests;
 
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {

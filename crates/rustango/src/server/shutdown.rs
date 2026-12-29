@@ -9,6 +9,12 @@
 //! therefore drains on a laptop and dies mid-request in
 //! production, with exit code 0 and nothing in the log.
 
+#[cfg(feature = "_axum")]
+mod cores;
+
+#[cfg(feature = "_axum")]
+pub(crate) use cores::ServeRuntime;
+
 /// Waits until the process is asked to stop, by Ctrl-C (SIGINT) or
 /// SIGTERM; on Windows by Ctrl-C, Ctrl-Break, a closed console or a
 /// logoff / shutdown.
@@ -395,20 +401,15 @@ where
 /// ```
 ///
 /// # Errors
-/// What the server returns.
+/// What the server returns, and an unknown `RUSTANGO_SERVE_RUNTIME`.
 #[cfg(feature = "_axum")]
 pub async fn serve_until_drained(
     listener: tokio::net::TcpListener,
     app: axum::Router,
     drain: std::time::Duration,
 ) -> std::io::Result<()> {
-    drain_on(
-        Box::pin(shutdown_signal()),
-        listener,
-        BuiltRouter::new(app),
-        drain,
-    )
-    .await
+    let runtime = ServeRuntime::from_env()?;
+    serve_app(runtime, listener, BuiltRouter::new(app), drain).await
 }
 
 /// What the serve loop can serve: a router, or one with typed layers around
@@ -442,14 +443,22 @@ impl<S> App for S where
 {
 }
 
-/// [`serve_until_drained`] for any [`App`].
-#[cfg(feature = "runserver")]
+/// [`serve_until_drained`] for any [`App`], on a `runtime` the caller read
+/// before it bound or migrated.
+#[cfg(feature = "_axum")]
 pub(crate) async fn serve_app(
+    runtime: ServeRuntime,
     listener: tokio::net::TcpListener,
     app: impl App,
     drain: std::time::Duration,
 ) -> std::io::Result<()> {
-    drain_on(Box::pin(shutdown_signal()), listener, app, drain).await
+    tracing::info!(
+        target: "rustango::server",
+        cores = main_workers(),
+        "serving on the {} runtime",
+        runtime.as_str()
+    );
+    drain_on(Box::pin(shutdown_signal()), runtime, listener, app, drain).await
 }
 
 /// Serve `app` until the task is aborted, through a drain too: a worker's
@@ -457,12 +466,13 @@ pub(crate) async fn serve_app(
 #[cfg(feature = "manage")]
 pub(crate) async fn serve_probes(
     listener: tokio::net::TcpListener,
-    app: axum::Router,
+    app: impl App,
 ) -> std::io::Result<()> {
     drain_on(
         Box::pin(std::future::pending()),
+        ServeRuntime::Shared,
         listener,
-        BuiltRouter::new(app),
+        app,
         std::time::Duration::ZERO,
     )
     .await
@@ -514,11 +524,13 @@ fn env_u64(name: &str, default: u64) -> u64 {
 #[cfg(feature = "_axum")]
 async fn drain_on(
     signal: StopSignal,
+    runtime: ServeRuntime,
     listener: tokio::net::TcpListener,
     app: impl App,
     drain: std::time::Duration,
 ) -> std::io::Result<()> {
-    serve_with(signal, listener, app, drain, ConnLimits::from_env()).await
+    let limits = ConnLimits::from_env();
+    serve_with(signal, runtime, listener, app, drain, limits).await
 }
 
 /// HTTP/1, plus h2c with the `http2` feature. hyper's header timeout
@@ -700,44 +712,93 @@ fn acceptors(workers: usize) -> usize {
     (workers / 4).clamp(1, 16)
 }
 
+/// The worker threads of the runtime the server starts on.
+#[cfg(feature = "_axum")]
+fn main_workers() -> usize {
+    tokio::runtime::Handle::current().metrics().num_workers()
+}
+
 /// `axum::serve` gives hyper no timer, which turns its header timeout
 /// off; a slow client then held a connection forever.
 #[cfg(feature = "_axum")]
 async fn serve_with(
     signal: StopSignal,
+    runtime: ServeRuntime,
     listener: tokio::net::TcpListener,
     app: impl App,
     drain: std::time::Duration,
     limits: ConnLimits,
 ) -> std::io::Result<()> {
+    let own_core = runtime == ServeRuntime::PerCore;
+    let cores = if own_core {
+        Some(cores::Cores::start(main_workers()).await?)
+    } else {
+        None
+    };
+    // Where each accept loop runs, and what it accepts from.
+    let loops: Vec<_> = match &cores {
+        None => {
+            let main = tokio::runtime::Handle::current();
+            let listener = std::sync::Arc::new(listener);
+            vec![(main, listener); acceptors(main_workers())]
+        }
+        Some(cores) => cores
+            .share(listener)?
+            .into_iter()
+            .map(|(core, listener)| (core, std::sync::Arc::new(listener)))
+            .collect(),
+    };
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(());
     // Each connection holds a receiver; all dropped means all closed.
     let (open_tx, open_rx) = tokio::sync::watch::channel(());
-    let accept = Acceptor {
-        listener: std::sync::Arc::new(listener),
-        app,
-        slots: std::sync::Arc::new(tokio::sync::Semaphore::new(
-            limits
-                .max_connections
-                .clamp(1, tokio::sync::Semaphore::MAX_PERMITS),
-        )),
-        stop: stop_rx,
-        open: open_rx,
-        limits,
-    };
+    let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(
+        limits
+            .max_connections
+            .clamp(1, tokio::sync::Semaphore::MAX_PERMITS),
+    ));
+    // All loops are built before the first one serves.
+    let loops: Vec<_> = loops
+        .into_iter()
+        .map(|(on, listener)| {
+            let accept = Acceptor {
+                listener,
+                app: app.clone(),
+                slots: slots.clone(),
+                stop: stop_rx.clone(),
+                open: open_rx.clone(),
+                limits,
+                own_core,
+            };
+            (on, accept)
+        })
+        .collect();
+    drop((app, stop_rx, open_rx));
     let mut accepting = tokio::task::JoinSet::new();
-    let workers = tokio::runtime::Handle::current().metrics().num_workers();
-    for _ in 1..acceptors(workers) {
-        accepting.spawn(accept.clone().run());
+    for (on, accept) in loops {
+        accepting.spawn_on(accept.run(), &on);
     }
-    accepting.spawn(accept.run());
-    signal.await;
+    let died = tokio::select! {
+        () = signal => None,
+        ended = accepting.join_next(), if own_core => Some(match ended {
+            Some(Err(e)) => format!("a serve core stopped early: {e}"),
+            _ => "a serve core stopped early".to_owned(),
+        }),
+    };
+    if let Some(why) = &died {
+        tracing::error!(target: "rustango::shutdown", "{why}; stopping the server");
+    }
     let _ = stop_tx.send(());
-    // The listener closes with its last acceptor.
-    while accepting.join_next().await.is_some() {}
+    let stopped = tokio::time::Instant::now();
+    // The listener closes with its last acceptor. A core stuck in a handler
+    // cannot end its own, so this wait has a limit too.
+    let loops_end = drain.max(std::time::Duration::from_secs(1));
+    let _ = tokio::time::timeout(loops_end, async {
+        while accepting.join_next().await.is_some() {}
+    })
+    .await;
     tokio::select! {
         () = open_tx.closed() => {}
-        () = tokio::time::sleep(drain) => {
+        () = tokio::time::sleep(drain.saturating_sub(stopped.elapsed())) => {
             tracing::warn!(
                 target: "rustango::shutdown",
                 drain_secs = drain.as_secs(),
@@ -748,12 +809,14 @@ async fn serve_with(
     // The permits of the streams that just closed.
     #[cfg(feature = "cache")]
     ReleaseRegistry::process().drain(RELEASE_WAIT).await;
-    Ok(())
+    if let Some(cores) = cores {
+        cores.keep_until_main_ends();
+    }
+    died.map_or(Ok(()), |why| Err(std::io::Error::other(why)))
 }
 
-/// One accept loop of the server; the clones share the listener and the cap.
+/// One accept loop of the server; all share the cap.
 #[cfg(feature = "_axum")]
-#[derive(Clone)]
 struct Acceptor<A> {
     listener: std::sync::Arc<tokio::net::TcpListener>,
     app: A,
@@ -761,6 +824,8 @@ struct Acceptor<A> {
     stop: tokio::sync::watch::Receiver<()>,
     open: tokio::sync::watch::Receiver<()>,
     limits: ConnLimits,
+    /// The loop shares its thread with the handlers of its connections.
+    own_core: bool,
 }
 
 #[cfg(feature = "_axum")]
@@ -770,13 +835,7 @@ impl<A: App> Acceptor<A> {
         let stopped = stop.changed();
         tokio::pin!(stopped);
         loop {
-            // At the cap, stop accepting: the kernel backlog queues the rest.
-            let slot = tokio::select! {
-                slot = std::sync::Arc::clone(&self.slots).acquire_owned() => slot,
-                _ = &mut stopped => break,
-            };
-            let Ok(slot) = slot else { break };
-            let (io, addr) = tokio::select! {
+            let (slot, io, addr) = tokio::select! {
                 conn = self.accept() => conn,
                 _ = &mut stopped => break,
             };
@@ -795,24 +854,69 @@ impl<A: App> Acceptor<A> {
         }
     }
 
-    /// The next connection. A client that left is skipped; out of file
-    /// descriptors, it waits a second.
-    async fn accept(&self) -> (tokio::net::TcpStream, std::net::SocketAddr) {
+    /// The next connection and its slot. A client that left is skipped; out
+    /// of file descriptors, it waits a second.
+    async fn accept(
+        &self,
+    ) -> (
+        tokio::sync::OwnedSemaphorePermit,
+        tokio::net::TcpStream,
+        std::net::SocketAddr,
+    ) {
         use std::io::ErrorKind::{ConnectionAborted, ConnectionRefused, ConnectionReset};
         loop {
-            match self.listener.accept().await {
-                Ok(conn) => return conn,
-                Err(e)
+            // At the cap, stop accepting: the kernel backlog queues the rest.
+            let Ok(slot) = self.slots.clone().acquire_owned().await else {
+                return std::future::pending().await;
+            };
+            match self.accept_with(slot).await {
+                Some((slot, Ok((io, addr)))) => return (slot, io, addr),
+                Some((_, Err(e)))
                     if matches!(
                         e.kind(),
                         ConnectionRefused | ConnectionAborted | ConnectionReset
                     ) => {}
-                Err(e) => {
+                Some((_, Err(e))) => {
                     tracing::error!(target: "rustango::shutdown", error = %e, "accept failed");
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 }
+                None => {}
             }
         }
+    }
+
+    /// Accept for `slot`. A core gives the slot back while no client waits:
+    /// it may get stuck in a handler, and the others need every free slot.
+    /// `None`: a client came, but the slots are taken by now.
+    async fn accept_with(
+        &self,
+        slot: tokio::sync::OwnedSemaphorePermit,
+    ) -> Option<(
+        tokio::sync::OwnedSemaphorePermit,
+        std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)>,
+    )> {
+        use std::future::Future as _;
+        use std::task::Poll;
+
+        let accept = self.listener.accept();
+        tokio::pin!(accept);
+        let mut kept = Some(slot);
+        std::future::poll_fn(|cx| {
+            let slot = kept
+                .take()
+                .or_else(|| self.slots.clone().try_acquire_owned().ok());
+            let Some(slot) = slot else {
+                return Poll::Ready(None);
+            };
+            match accept.as_mut().poll(cx) {
+                Poll::Ready(conn) => Poll::Ready(Some((slot, conn))),
+                Poll::Pending => {
+                    kept = (!self.own_core).then_some(slot);
+                    Poll::Pending
+                }
+            }
+        })
+        .await
     }
 }
 
@@ -936,6 +1040,48 @@ mod tests {
     #[cfg(feature = "runtime")]
     use crate::server::bind_announced;
 
+    /// Runs each body on both serve runtimes, `per_core` with four cores.
+    macro_rules! on_both_runtimes {
+        ($($(#[$cfg:meta])* $name:ident,)+) => {
+            mod shared {
+                $($(#[$cfg])* #[tokio::test]
+                async fn $name() {
+                    super::$name(super::ServeRuntime::Shared).await;
+                })+
+            }
+            #[cfg(not(windows))]
+            mod per_core {
+                $($(#[$cfg])* #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+                async fn $name() {
+                    super::$name(super::ServeRuntime::PerCore).await;
+                })+
+            }
+        };
+    }
+
+    on_both_runtimes! {
+        an_endless_request_does_not_outlive_the_drain_deadline,
+        route_layers_are_built_once_not_per_request,
+        connections_past_the_cap_wait_for_a_slot,
+        #[cfg(feature = "websocket")]
+        an_open_websocket_holds_a_connection_slot,
+        the_handler_gets_the_peer_address,
+        an_in_flight_request_finishes_after_the_stop_signal,
+        an_sse_stream_ends_at_the_stop_signal,
+        #[cfg(all(feature = "cache", feature = "tenancy"))]
+        a_streams_permit_is_freed_before_the_server_returns,
+        #[cfg(feature = "websocket")]
+        a_websocket_gets_going_away_at_the_stop_signal,
+        the_drain_waits_for_a_held_signal,
+        shutdown_with_no_connections_is_immediate,
+        #[cfg(feature = "http2")]
+        h2c_prior_knowledge_is_served,
+        a_slow_header_is_cut_off,
+        an_idle_keep_alive_connection_lives_to_its_own_limit,
+        a_slow_second_header_is_cut_off,
+        a_request_longer_than_every_limit_finishes,
+    }
+
     /// A developer sees where the server listens, and the console URL with tenancy.
     #[cfg(feature = "runtime")]
     #[tokio::test]
@@ -1015,8 +1161,7 @@ mod tests {
 
     /// A request that never ends (long-poll, SSE) must not hold
     /// shutdown past the deadline.
-    #[tokio::test]
-    async fn an_endless_request_does_not_outlive_the_drain_deadline() {
+    async fn an_endless_request_does_not_outlive_the_drain_deadline(runtime: ServeRuntime) {
         use tokio::io::AsyncWriteExt as _;
         let app = axum::Router::new().route(
             "/poll",
@@ -1032,6 +1177,7 @@ mod tests {
             Box::pin(async move {
                 let _ = on_stop.await;
             }),
+            runtime,
             listener,
             BuiltRouter::new(app),
             std::time::Duration::from_millis(200),
@@ -1054,20 +1200,24 @@ mod tests {
     }
 
     /// Serve `/` with a 300 ms first-head and 1.5 s keep-alive limit; the stop sender keeps it up.
-    async fn slow_client_server() -> (std::net::SocketAddr, tokio::sync::oneshot::Sender<()>) {
-        capped_server(10_000).await
+    async fn slow_client_server(
+        runtime: ServeRuntime,
+    ) -> (std::net::SocketAddr, tokio::sync::oneshot::Sender<()>) {
+        capped_server(runtime, 10_000).await
     }
 
     /// [`slow_client_server`] with at most `max_connections` open.
     async fn capped_server(
+        runtime: ServeRuntime,
         max_connections: usize,
     ) -> (std::net::SocketAddr, tokio::sync::oneshot::Sender<()>) {
         let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
-        serve_app(app, max_connections).await
+        serve_app(runtime, app, max_connections).await
     }
 
     /// Serve `app` like [`capped_server`].
     async fn serve_app(
+        runtime: ServeRuntime,
         app: axum::Router,
         max_connections: usize,
     ) -> (std::net::SocketAddr, tokio::sync::oneshot::Sender<()>) {
@@ -1078,6 +1228,7 @@ mod tests {
             Box::pin(async move {
                 let _ = on_stop.await;
             }),
+            runtime,
             listener,
             BuiltRouter::new(app),
             std::time::Duration::from_millis(200),
@@ -1091,13 +1242,12 @@ mod tests {
     }
 
     /// The served router builds its routes once, not again per request.
-    #[tokio::test]
-    async fn route_layers_are_built_once_not_per_request() {
+    async fn route_layers_are_built_once_not_per_request(runtime: ServeRuntime) {
         let built = CountBuilds::default();
         let app = axum::Router::new()
             .route("/", axum::routing::get(|| async { "ok" }))
             .layer(built.clone());
-        let (addr, _stop) = serve_app(app, 10_000).await;
+        let (addr, _stop) = serve_app(runtime, app, 10_000).await;
         assert!(get(addr, "/").await.starts_with("HTTP/1.1 200"));
         let once = built.count();
         for _ in 0..3 {
@@ -1107,11 +1257,10 @@ mod tests {
     }
 
     /// Past `max_connections` a new connection waits until one closes; under it, none waits.
-    #[tokio::test]
-    async fn connections_past_the_cap_wait_for_a_slot() {
+    async fn connections_past_the_cap_wait_for_a_slot(runtime: ServeRuntime) {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         for (cap, waits) in [(1, true), (2, false)] {
-            let (addr, _stop) = capped_server(cap).await;
+            let (addr, _stop) = capped_server(runtime, cap).await;
             let mut first = tokio::net::TcpStream::connect(addr).await.unwrap();
             first
                 .write_all(b"GET / HTTP/1.1\r\nhost: x\r\n\r\n")
@@ -1136,8 +1285,7 @@ mod tests {
 
     /// An open WebSocket keeps its connection slot after the connection future ends.
     #[cfg(feature = "websocket")]
-    #[tokio::test]
-    async fn an_open_websocket_holds_a_connection_slot() {
+    async fn an_open_websocket_holds_a_connection_slot(runtime: ServeRuntime) {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let hub = crate::http::ws::WsHub::new(crate::http::sse::EventBus::<String>::new(4));
         let app = axum::Router::new()
@@ -1160,6 +1308,7 @@ mod tests {
             Box::pin(async move {
                 let _ = on_stop.await;
             }),
+            runtime,
             listener,
             BuiltRouter::new(app),
             std::time::Duration::from_millis(200),
@@ -1197,6 +1346,7 @@ mod tests {
 
     /// `drain_on` serving `app` until the returned sender fires.
     async fn spawn_drained(
+        runtime: ServeRuntime,
         app: axum::Router,
         drain: std::time::Duration,
     ) -> (
@@ -1211,6 +1361,7 @@ mod tests {
             Box::pin(async move {
                 let _ = on_stop.await;
             }),
+            runtime,
             listener,
             BuiltRouter::new(app),
             drain,
@@ -1230,8 +1381,7 @@ mod tests {
     }
 
     /// The handler sees the peer address through `ConnectInfo`.
-    #[tokio::test]
-    async fn the_handler_gets_the_peer_address() {
+    async fn the_handler_gets_the_peer_address(runtime: ServeRuntime) {
         use axum::extract::ConnectInfo;
         let app =
             axum::Router::new().route(
@@ -1242,15 +1392,15 @@ mod tests {
                     },
                 ),
             );
-        let (addr, _stop, _server) = spawn_drained(app, std::time::Duration::from_secs(1)).await;
+        let (addr, _stop, _server) =
+            spawn_drained(runtime, app, std::time::Duration::from_secs(1)).await;
         let resp = get(addr, "/ip").await;
         assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
         assert!(resp.ends_with("127.0.0.1"), "{resp}");
     }
 
     /// A request running at the stop signal finishes; then the server returns.
-    #[tokio::test]
-    async fn an_in_flight_request_finishes_after_the_stop_signal() {
+    async fn an_in_flight_request_finishes_after_the_stop_signal(runtime: ServeRuntime) {
         let app = axum::Router::new().route(
             "/slow",
             axum::routing::get(|| async {
@@ -1258,7 +1408,8 @@ mod tests {
                 "done"
             }),
         );
-        let (addr, stop, server) = spawn_drained(app, std::time::Duration::from_secs(10)).await;
+        let (addr, stop, server) =
+            spawn_drained(runtime, app, std::time::Duration::from_secs(10)).await;
         let client = tokio::spawn(async move { get(addr, "/slow").await });
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let started = std::time::Instant::now();
@@ -1277,8 +1428,7 @@ mod tests {
     }
 
     /// An open SSE stream ends at the stop signal, not at the drain deadline.
-    #[tokio::test]
-    async fn an_sse_stream_ends_at_the_stop_signal() {
+    async fn an_sse_stream_ends_at_the_stop_signal(runtime: ServeRuntime) {
         use axum::response::sse::{Event, Sse};
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let app = axum::Router::new().route(
@@ -1289,7 +1439,8 @@ mod tests {
                 Sse::new(shutdown.cut(endless))
             }),
         );
-        let (addr, stop, server) = spawn_drained(app, std::time::Duration::from_secs(60)).await;
+        let (addr, stop, server) =
+            spawn_drained(runtime, app, std::time::Duration::from_secs(60)).await;
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
         client
             .write_all(b"GET /events HTTP/1.1\r\nhost: x\r\n\r\n")
@@ -1315,8 +1466,7 @@ mod tests {
     /// The server returns after the release of the permit its last stream
     /// held: cut off, the permit would stay taken until its TTL.
     #[cfg(all(feature = "cache", feature = "tenancy"))]
-    #[tokio::test]
-    async fn a_streams_permit_is_freed_before_the_server_returns() {
+    async fn a_streams_permit_is_freed_before_the_server_returns(runtime: ServeRuntime) {
         use crate::cache::{BoxedCache, CacheScope};
         use axum::response::sse::{Event, Sse};
         use futures_util::StreamExt as _;
@@ -1339,7 +1489,8 @@ mod tests {
                 Sse::new(shutdown.cut(endless))
             }),
         );
-        let (addr, stop, server) = spawn_drained(app, std::time::Duration::from_secs(60)).await;
+        let (addr, stop, server) =
+            spawn_drained(runtime, app, std::time::Duration::from_secs(60)).await;
         let client = tokio::spawn(async move { get(addr, "/events").await });
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert!(seats.try_acquire().await.is_err(), "the stream holds it");
@@ -1354,8 +1505,7 @@ mod tests {
 
     /// A WebSocket gets Close 1001 at the stop signal, and the drain waits for it.
     #[cfg(feature = "websocket")]
-    #[tokio::test]
-    async fn a_websocket_gets_going_away_at_the_stop_signal() {
+    async fn a_websocket_gets_going_away_at_the_stop_signal(runtime: ServeRuntime) {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let hub = crate::http::ws::WsHub::new(crate::http::sse::EventBus::<String>::new(4));
         let app = axum::Router::new().route(
@@ -1370,7 +1520,8 @@ mod tests {
                 }
             }),
         );
-        let (addr, stop, server) = spawn_drained(app, std::time::Duration::from_secs(60)).await;
+        let (addr, stop, server) =
+            spawn_drained(runtime, app, std::time::Duration::from_secs(60)).await;
         let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
         tcp.write_all(
             b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
@@ -1409,8 +1560,7 @@ mod tests {
     }
 
     /// While a handler holds the signal, the drain waits for it.
-    #[tokio::test]
-    async fn the_drain_waits_for_a_held_signal() {
+    async fn the_drain_waits_for_a_held_signal(runtime: ServeRuntime) {
         let (held, on_held) = tokio::sync::oneshot::channel::<Shutdown>();
         let held = std::sync::Arc::new(std::sync::Mutex::new(Some(held)));
         let app = axum::Router::new().route(
@@ -1422,7 +1572,8 @@ mod tests {
                 async { "ok" }
             }),
         );
-        let (addr, stop, server) = spawn_drained(app, std::time::Duration::from_secs(60)).await;
+        let (addr, stop, server) =
+            spawn_drained(runtime, app, std::time::Duration::from_secs(60)).await;
         assert!(get(addr, "/").await.starts_with("HTTP/1.1 200"));
         let shutdown = on_held.await.unwrap();
         stop.send(()).unwrap();
@@ -1439,10 +1590,10 @@ mod tests {
     }
 
     /// With nothing open, shutdown does not wait for the drain deadline.
-    #[tokio::test]
-    async fn shutdown_with_no_connections_is_immediate() {
+    async fn shutdown_with_no_connections_is_immediate(runtime: ServeRuntime) {
         let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
-        let (addr, stop, server) = spawn_drained(app, std::time::Duration::from_secs(10)).await;
+        let (addr, stop, server) =
+            spawn_drained(runtime, app, std::time::Duration::from_secs(10)).await;
         assert!(get(addr, "/").await.starts_with("HTTP/1.1 200"));
         stop.send(()).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(1), server)
@@ -1454,11 +1605,11 @@ mod tests {
 
     /// An h2c prior-knowledge client gets HTTP/2 SETTINGS back.
     #[cfg(feature = "http2")]
-    #[tokio::test]
-    async fn h2c_prior_knowledge_is_served() {
+    async fn h2c_prior_knowledge_is_served(runtime: ServeRuntime) {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
-        let (addr, _stop, _server) = spawn_drained(app, std::time::Duration::from_secs(1)).await;
+        let (addr, _stop, _server) =
+            spawn_drained(runtime, app, std::time::Duration::from_secs(1)).await;
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
         // Preface, then an empty SETTINGS frame.
         client
@@ -1494,10 +1645,9 @@ mod tests {
     }
 
     /// A client that never finishes its headers is cut off.
-    #[tokio::test]
-    async fn a_slow_header_is_cut_off() {
+    async fn a_slow_header_is_cut_off(runtime: ServeRuntime) {
         use tokio::io::AsyncWriteExt as _;
-        let (addr, _stop) = slow_client_server().await;
+        let (addr, _stop) = slow_client_server(runtime).await;
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
         client
             .write_all(b"GET / HTTP/1.1\r\nhost: x\r\n")
@@ -1511,10 +1661,9 @@ mod tests {
 
     /// An idle keep-alive connection outlives the head limit and serves
     /// again, then closes at the keep-alive limit.
-    #[tokio::test]
-    async fn an_idle_keep_alive_connection_lives_to_its_own_limit() {
+    async fn an_idle_keep_alive_connection_lives_to_its_own_limit(runtime: ServeRuntime) {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let (addr, _stop) = slow_client_server().await;
+        let (addr, _stop) = slow_client_server(runtime).await;
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
         let mut buf = [0u8; 256];
         for _ in 0..2 {
@@ -1534,10 +1683,9 @@ mod tests {
     }
 
     /// A later head sent drop by drop is cut off too: a byte is no new start.
-    #[tokio::test]
-    async fn a_slow_second_header_is_cut_off() {
+    async fn a_slow_second_header_is_cut_off(runtime: ServeRuntime) {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let (addr, _stop) = slow_client_server().await;
+        let (addr, _stop) = slow_client_server(runtime).await;
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
         client
             .write_all(b"GET / HTTP/1.1\r\nhost: x\r\n\r\n")
@@ -1567,8 +1715,7 @@ mod tests {
     }
 
     /// The limits count waiting for a head, not the handler's own time.
-    #[tokio::test]
-    async fn a_request_longer_than_every_limit_finishes() {
+    async fn a_request_longer_than_every_limit_finishes(runtime: ServeRuntime) {
         let app = axum::Router::new().route(
             "/",
             axum::routing::get(|| async {
@@ -1576,7 +1723,7 @@ mod tests {
                 "done"
             }),
         );
-        let (addr, _stop) = serve_app(app, 10_000).await;
+        let (addr, _stop) = serve_app(runtime, app, 10_000).await;
         let resp = get(addr, "/").await;
         assert!(resp.ends_with("done"), "{resp}");
     }
@@ -1591,8 +1738,18 @@ mod tests {
     /// Several accept loops share one cap, and all end at the stop signal.
     #[tokio::test(flavor = "multi_thread", worker_threads = 12)]
     async fn accept_loops_share_the_cap_and_the_stop() {
+        for runtime in [
+            ServeRuntime::Shared,
+            #[cfg(not(windows))]
+            ServeRuntime::PerCore,
+        ] {
+            share_the_cap_and_the_stop(runtime).await;
+        }
+    }
+
+    async fn share_the_cap_and_the_stop(runtime: ServeRuntime) {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let (addr, stop) = capped_server(2).await;
+        let (addr, stop) = capped_server(runtime, 2).await;
         let mut held = Vec::new();
         for _ in 0..2 {
             let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -1614,6 +1771,275 @@ mod tests {
         })
         .await
         .expect("a loop still accepts after the stop signal");
+    }
+
+    /// The per-core mode alone; it does not run on Windows.
+    #[cfg(not(windows))]
+    mod cores_only {
+        use super::*;
+
+        /// Sets its flag when dropped.
+        struct OnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+        impl Drop for OnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        async fn soon(what: &str, done: impl Fn() -> bool) {
+            for _ in 0..150 {
+                if done() {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            panic!("not in 3 s: {what}");
+        }
+
+        /// `/` leaves a task behind on its core that never ends; `dropped` is
+        /// set when its runtime is gone.
+        fn leaves_a_task(dropped: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> axum::Router {
+            let dropped = dropped.clone();
+            axum::Router::new().route(
+                "/",
+                axum::routing::get(move || {
+                    let held = OnDrop(dropped.clone());
+                    async move {
+                        tokio::spawn(async move {
+                            let _held = held;
+                            std::future::pending::<()>().await;
+                        });
+                        "ok"
+                    }
+                }),
+            )
+        }
+
+        /// Handlers run on several cores, each knowing its own, and the port
+        /// stays exclusive.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn handlers_run_on_different_cores() {
+            use std::sync::{Arc, Condvar, Mutex};
+            type Seen = Arc<(Mutex<std::collections::BTreeSet<usize>>, Condvar)>;
+            let seen = Seen::default();
+            let on_request = seen.clone();
+            let app = axum::Router::new().route(
+                "/",
+                axum::routing::get(move || async move {
+                    let core = crate::serve_core::current().expect("not on a core");
+                    assert_eq!(core.count, 4);
+                    // Blocks this core until another one has a client too.
+                    {
+                        let (cores, changed) = &*on_request;
+                        let mut cores = cores.lock().unwrap();
+                        cores.insert(core.index);
+                        changed.notify_all();
+                        let limit = std::time::Duration::from_secs(10);
+                        drop(changed.wait_timeout_while(cores, limit, |c| c.len() < 2));
+                    }
+                    let blocking = tokio::task::spawn_blocking(crate::serve_core::current);
+                    assert_eq!(blocking.await.unwrap().unwrap().index, core.index);
+                    core.index.to_string()
+                }),
+            );
+            let minute = std::time::Duration::from_secs(60);
+            let (addr, stop, server) = spawn_drained(ServeRuntime::PerCore, app, minute).await;
+            let first = tokio::spawn(get(addr, "/"));
+            soon("the first client is served", || {
+                !seen.0.lock().unwrap().is_empty()
+            })
+            .await;
+            let second = get(addr, "/").await;
+            for resp in [first.await.unwrap(), second] {
+                assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+            }
+            assert_eq!(seen.0.lock().unwrap().len(), 2, "one core served both");
+            let taken = tokio::net::TcpListener::bind(addr).await.unwrap_err();
+            assert_eq!(taken.kind(), std::io::ErrorKind::AddrInUse);
+            stop.send(()).unwrap();
+            server.await.unwrap().unwrap();
+        }
+
+        /// Aborting the server closes the port and ends the cores.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_aborted_server_leaves_no_core_behind() {
+            let dropped = std::sync::Arc::default();
+            let minute = std::time::Duration::from_secs(60);
+            let app = leaves_a_task(&dropped);
+            let (addr, _stop, server) = spawn_drained(ServeRuntime::PerCore, app, minute).await;
+            assert!(get(addr, "/").await.starts_with("HTTP/1.1 200"));
+            assert!(!dropped.load(std::sync::atomic::Ordering::SeqCst));
+            server.abort();
+            soon("the core ends", || {
+                dropped.load(std::sync::atomic::Ordering::SeqCst)
+            })
+            .await;
+            soon("the port closes", || {
+                std::net::TcpStream::connect(addr).is_err()
+            })
+            .await;
+        }
+
+        /// Jobs and hooks run after the server: what a handler started on a core
+        /// still works then, and ends with the main runtime.
+        #[test]
+        fn cores_outlive_the_server_but_not_the_main_runtime() {
+            use std::sync::atomic::Ordering::SeqCst;
+            let main = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap();
+            let dropped = std::sync::Arc::default();
+            let (done, on_done) = tokio::sync::oneshot::channel();
+            let (go, on_go) = tokio::sync::oneshot::channel::<()>();
+            let once = std::sync::Arc::new(std::sync::Mutex::new(Some((on_go, done))));
+            let app = leaves_a_task(&dropped).route(
+                "/later",
+                axum::routing::get(move || {
+                    let (go, done) = once.lock().unwrap().take().unwrap();
+                    async move {
+                        tokio::spawn(async move {
+                            let _ = go.await;
+                            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                            let _ = done.send(crate::serve_core::current().is_some());
+                        });
+                        "ok"
+                    }
+                }),
+            );
+            main.block_on(async {
+                let minute = std::time::Duration::from_secs(60);
+                let (addr, stop, server) = spawn_drained(ServeRuntime::PerCore, app, minute).await;
+                assert!(get(addr, "/").await.starts_with("HTTP/1.1 200"));
+                assert!(get(addr, "/later").await.starts_with("HTTP/1.1 200"));
+                stop.send(()).unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(3), server)
+                    .await
+                    .expect("a detached task held the drain")
+                    .unwrap()
+                    .unwrap();
+                go.send(()).unwrap();
+                let on_core = tokio::time::timeout(std::time::Duration::from_secs(3), on_done)
+                    .await
+                    .expect("the core stopped with the server")
+                    .unwrap();
+                assert!(on_core);
+            });
+            assert!(!dropped.load(SeqCst));
+            drop(main);
+            assert!(dropped.load(SeqCst), "the main runtime left a core running");
+        }
+
+        /// Its clone panics on demand, which kills the accept loop that takes a client.
+        struct Brittle(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+        impl Clone for Brittle {
+            fn clone(&self) -> Self {
+                assert!(!self.0.load(std::sync::atomic::Ordering::SeqCst), "brittle");
+                Self(self.0.clone())
+            }
+        }
+
+        impl tower::Service<axum::http::Request<axum::body::Body>> for Brittle {
+            type Response = axum::response::Response;
+            type Error = std::convert::Infallible;
+            type Future = std::future::Ready<Result<Self::Response, Self::Error>>;
+
+            fn poll_ready(
+                &mut self,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Result<(), Self::Error>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+
+            fn call(&mut self, _req: axum::http::Request<axum::body::Body>) -> Self::Future {
+                std::future::ready(Ok(axum::response::Response::default()))
+            }
+        }
+
+        /// A core that stops accepting stops the server with an error.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_dead_core_stops_the_server() {
+            let breaks = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(drain_on(
+                Box::pin(std::future::pending()),
+                ServeRuntime::PerCore,
+                listener,
+                Brittle(breaks.clone()),
+                std::time::Duration::from_secs(1),
+            ));
+            assert!(get(addr, "/").await.starts_with("HTTP/1.1 200"));
+            breaks.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _client = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let err = tokio::time::timeout(std::time::Duration::from_secs(3), server)
+                .await
+                .expect("the server went on without the core")
+                .unwrap()
+                .unwrap_err();
+            assert!(err.to_string().contains("core stopped early"), "{err}");
+            assert!(tokio::net::TcpStream::connect(addr).await.is_err());
+        }
+
+        /// `/block` holds its core for `time`; `/` answers at once.
+        fn blocking_app(time: std::time::Duration) -> axum::Router {
+            axum::Router::new()
+                .route("/", axum::routing::get(|| async { "ok" }))
+                .route(
+                    "/block",
+                    axum::routing::get(move || async move {
+                        std::thread::sleep(time);
+                        "ok"
+                    }),
+                )
+        }
+
+        /// A core busy in a handler keeps no free slot from the other core.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_busy_core_holds_no_free_slot() {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            let app = blocking_app(std::time::Duration::from_secs(4));
+            let (addr, _stop) = serve_app(ServeRuntime::PerCore, app, 3).await;
+            let busy = tokio::spawn(get(addr, "/block"));
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let mut open = Vec::new();
+            for left in [1, 0] {
+                let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+                client
+                    .write_all(b"GET / HTTP/1.1\r\nhost: x\r\n\r\n")
+                    .await
+                    .unwrap();
+                let mut buf = [0u8; 256];
+                let read = client.read(&mut buf);
+                tokio::time::timeout(std::time::Duration::from_secs(1), read)
+                    .await
+                    .unwrap_or_else(|_| panic!("waited with {} slots free", left + 1))
+                    .unwrap();
+                open.push(client);
+            }
+            assert!(!busy.is_finished());
+            busy.abort();
+        }
+
+        /// A core stuck in a handler does not hold the stop past its limit.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_stuck_core_does_not_hold_the_stop() {
+            let app = blocking_app(std::time::Duration::from_secs(6));
+            let drain = std::time::Duration::from_millis(200);
+            let (addr, stop, server) = spawn_drained(ServeRuntime::PerCore, app, drain).await;
+            let busy = tokio::spawn(get(addr, "/block"));
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            stop.send(()).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(3), server)
+                .await
+                .expect("the stop waited for the stuck core")
+                .unwrap()
+                .unwrap();
+            busy.abort();
+        }
     }
 }
 

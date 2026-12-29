@@ -477,22 +477,35 @@ pub(crate) async fn cache_one(
     Ok(rows.into_iter().next())
 }
 
-/// Every cached tenant's `(slug, state, run_id)`.
+/// Every cached tenant's `(slug, state, run_id)`. `seen` is the caller's note
+/// that the cache table is there: a repeated read then looks for it only
+/// until it appears, and again after it is dropped.
 ///
 /// # Errors
 /// Driver failures.
 #[cfg(feature = "tenancy")]
 pub(crate) async fn cache_runs(
     registry: &Pool,
+    seen: &std::sync::atomic::AtomicBool,
 ) -> Result<Vec<(String, String, Option<String>)>, MigrateError> {
-    if !crate::migrate::try_table_exists_here(registry, TENANT_CACHE).await? {
-        return Ok(Vec::new());
+    use std::sync::atomic::Ordering::Relaxed;
+    if !seen.load(Relaxed) {
+        if !crate::migrate::try_table_exists_here(registry, TENANT_CACHE).await? {
+            return Ok(Vec::new());
+        }
+        seen.store(true, Relaxed);
     }
     let sql = format!(
         "SELECT slug, state, run_id FROM {}",
         registry.dialect().quote_ident(TENANT_CACHE)
     );
-    Ok(raw_query_pool(&sql, Vec::new(), registry).await?)
+    match raw_query_pool(&sql, Vec::new(), registry).await {
+        Err(e) if e.is_missing_table() => {
+            seen.store(false, Relaxed);
+            Ok(Vec::new())
+        }
+        rows => Ok(rows?),
+    }
 }
 
 /// Every cached tenant; none before the first fleet run.
@@ -2474,4 +2487,48 @@ mod plan_writer {
         assert_eq!(row.engine_version, older);
         row.units().unwrap();
     }
+}
+
+#[cfg(all(test, feature = "testkit", feature = "tenancy"))]
+mod cache_runs_tests {
+    use super::*;
+    use crate::sql::query_counter::QueryCounter;
+    use crate::testkit::matrix::OwnDatabase;
+    use std::sync::atomic::AtomicBool;
+
+    /// The scenario opens a database of its own, which has no table yet.
+    async fn no_table(_: &Pool) {}
+
+    /// The rows one read finds, and the statements it sent.
+    async fn read(pool: &Pool, seen: &AtomicBool) -> (usize, usize) {
+        QueryCounter::scope(async {
+            let rows = cache_runs(pool, seen).await.expect("never an error");
+            (rows.len(), QueryCounter::current())
+        })
+        .await
+    }
+
+    async fn the_cache_table_is_looked_up_until_it_is_there(pool: &Pool) {
+        let db = OwnDatabase::on(pool).await;
+        let (pool, seen) = (&db.pool, AtomicBool::new(false));
+        assert_eq!(read(pool, &seen).await, (0, 1), "no table");
+        assert_eq!(read(pool, &seen).await, (0, 1), "still no table");
+        cache_put(pool, "acme", "failed", None, None, "r1")
+            .await
+            .unwrap();
+        assert_eq!(read(pool, &seen).await, (1, 2), "created later");
+        assert_eq!(read(pool, &seen).await, (1, 1), "known");
+        crate::testkit::matrix::drop_table(pool, TENANT_CACHE).await;
+        assert_eq!(read(pool, &seen).await, (0, 1), "dropped");
+        assert_eq!(read(pool, &seen).await, (0, 1), "looked up, not read");
+        cache_put(pool, "acme", "failed", None, None, "r2")
+            .await
+            .unwrap();
+        assert_eq!(read(pool, &seen).await, (1, 2), "back again");
+    }
+
+    crate::tri_dialect_test!(
+        setup: no_table,
+        scenarios: [the_cache_table_is_looked_up_until_it_is_there],
+    );
 }

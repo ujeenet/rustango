@@ -33,6 +33,7 @@
 //! ```
 
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -42,8 +43,10 @@ use axum::http::header::{
     ACCESS_CONTROL_MAX_AGE, ACCESS_CONTROL_REQUEST_HEADERS, ORIGIN,
 };
 use axum::http::{Method, Request, Response, StatusCode};
-use axum::middleware::Next;
 use axum::Router;
+
+use crate::middleware::after::After;
+use crate::middleware::gate::GateFuture;
 
 /// Request headers the framework reads: bodies, auth, HMAC, idempotency, preconditions.
 #[cfg(feature = "config")]
@@ -291,7 +294,7 @@ impl CorsLayer {
 
     /// Resolve the `Access-Control-Allow-Origin` value for a given request `Origin`.
     /// Returns `None` when the origin should be rejected.
-    fn resolve_origin(&self, request_origin: Option<&str>) -> Option<String> {
+    fn resolve_origin<'a>(&self, request_origin: Option<&'a str>) -> Option<&'a str> {
         match (&self.allow_origin, request_origin) {
             // Never echo a concrete origin while credentials are on.
             //
@@ -300,19 +303,11 @@ impl CorsLayer {
             // So echoing here would turn "any origin" into "every
             // origin, with cookies", readable by any site the victim
             // visits. Answer `*` and let the browser block it.
-            (AllowOrigin::Any, _) if self.allow_credentials => Some("*".to_owned()),
-            (AllowOrigin::Any, Some(o)) => Some(o.to_owned()),
-            (AllowOrigin::Any, None) => Some("*".to_owned()),
+            (AllowOrigin::Any, _) if self.allow_credentials => Some("*"),
+            (AllowOrigin::Any, Some(o)) => Some(o),
+            (AllowOrigin::Any, None) => Some("*"),
             (AllowOrigin::List(list), Some(o)) => {
-                let lower = o.to_ascii_lowercase();
-                if list
-                    .iter()
-                    .any(|allowed| allowed.eq_ignore_ascii_case(&lower))
-                {
-                    Some(o.to_owned())
-                } else {
-                    None
-                }
+                list.iter().any(|a| a.eq_ignore_ascii_case(o)).then_some(o)
             }
             (AllowOrigin::List(_), None) => None,
         }
@@ -337,110 +332,150 @@ pub trait CorsRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> CorsRouterExt for Router<S> {
     fn cors(self, layer: CorsLayer) -> Self {
-        let cfg = Arc::new(layer);
-        self.layer(axum::middleware::from_fn(
-            move |req: Request<Body>, next: Next| {
-                let cfg = cfg.clone();
-                async move { handle(cfg, req, next).await }
-            },
-        ))
+        self.layer(AnswerCors::from(layer))
     }
 }
 
-async fn handle(cfg: Arc<CorsLayer>, req: Request<Body>, next: Next) -> Response<Body> {
-    let req_origin = req
-        .headers()
-        .get(ORIGIN)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
+/// The tower layer behind [`CorsRouterExt::cors`].
+#[derive(Clone)]
+pub(crate) struct AnswerCors(Arc<Answer>);
 
-    // Preflight: short-circuit and return CORS headers
-    if req.method() == Method::OPTIONS && req.headers().get(ORIGIN).is_some() {
-        let mut response = Response::builder()
-            .status(StatusCode::NO_CONTENT)
-            .body(Body::empty())
-            .unwrap();
-        // Echo requested headers back if a list isn't configured.
-        let request_headers = req
-            .headers()
-            .get(ACCESS_CONTROL_REQUEST_HEADERS)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        attach_cors_headers(
-            &cfg,
-            req_origin.as_deref(),
-            request_headers.as_deref(),
-            &mut response,
-        );
-        return response;
+impl From<CorsLayer> for AnswerCors {
+    fn from(cfg: CorsLayer) -> Self {
+        Self(Arc::new(Answer::new(cfg)))
     }
-
-    // Pass through to the inner handler, then attach CORS to its response.
-    let mut response = next.run(req).await;
-    attach_cors_headers(&cfg, req_origin.as_deref(), None, &mut response);
-    response
 }
 
-fn attach_cors_headers(
-    cfg: &CorsLayer,
-    request_origin: Option<&str>,
-    request_headers: Option<&str>,
-    response: &mut Response<Body>,
-) {
-    // The answer depends on Origin unless it is always `*`, refusals
-    // included, so a shared cache must key on it.
-    let always_wildcard = matches!(cfg.allow_origin, AllowOrigin::Any) && cfg.allow_credentials;
-    if !always_wildcard {
-        crate::http::vary::add_vary(response.headers_mut(), "Origin");
+impl<S> tower::Layer<S> for AnswerCors {
+    type Service = CorsService<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        CorsService {
+            inner,
+            answer: self.0.clone(),
+        }
     }
-    let Some(allow_origin) = cfg.resolve_origin(request_origin) else {
-        return;
-    };
-    let headers = response.headers_mut();
-    if let Ok(v) = HeaderValue::from_str(&allow_origin) {
-        headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, v);
+}
+
+#[derive(Clone)]
+pub(crate) struct CorsService<S> {
+    inner: S,
+    answer: Arc<Answer>,
+}
+
+/// What the response side needs: the layer and the request's `Origin`.
+type Seen = (Arc<Answer>, Option<HeaderValue>);
+
+impl<S> tower::Service<Request<Body>> for CorsService<S>
+where
+    S: tower::Service<Request<Body>, Response = Response<Body>>,
+{
+    type Response = Response<Body>;
+    type Error = S::Error;
+    type Future = GateFuture<After<S::Future, Seen, Response<Body>>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
+        self.inner.poll_ready(cx)
     }
 
-    if !cfg.allow_methods.is_empty() {
-        if let Ok(v) = HeaderValue::from_str(&cfg.allow_methods.join(", ")) {
-            headers.insert(ACCESS_CONTROL_ALLOW_METHODS, v);
+    fn call(&mut self, req: Request<Body>) -> Self::Future {
+        let origin = req.headers().get(ORIGIN);
+        // Preflight: answered here, the handler never sees it.
+        if req.method() == Method::OPTIONS && origin.is_some() {
+            let mut response = Response::new(Body::empty());
+            *response.status_mut() = StatusCode::NO_CONTENT;
+            let asked = req.headers().get(ACCESS_CONTROL_REQUEST_HEADERS);
+            self.answer.attach(origin, asked, &mut response);
+            return GateFuture::Answered {
+                answer: Some(response),
+            };
+        }
+        let seen = (self.answer.clone(), origin.cloned());
+        GateFuture::Passed {
+            fut: After::new(self.inner.call(req), seen, |(answer, origin), response| {
+                answer.attach(origin.as_ref(), None, response);
+            }),
+        }
+    }
+}
+
+/// A [`CorsLayer`] with its header values built once, not per response.
+pub(crate) struct Answer {
+    cfg: CorsLayer,
+    methods: Option<HeaderValue>,
+    headers: Option<HeaderValue>,
+    expose: Option<HeaderValue>,
+    max_age: Option<HeaderValue>,
+}
+
+impl Answer {
+    fn new(cfg: CorsLayer) -> Self {
+        let joined = |list: &[String]| {
+            (!list.is_empty())
+                .then(|| HeaderValue::from_str(&list.join(", ")).ok())
+                .flatten()
+        };
+        Self {
+            methods: joined(&cfg.allow_methods),
+            headers: joined(&cfg.allow_headers),
+            expose: joined(&cfg.expose_headers),
+            max_age: cfg.max_age.map(|age| HeaderValue::from(age.as_secs())),
+            cfg,
         }
     }
 
-    let allow_headers = if cfg.allow_headers.is_empty() {
-        // An echoed answer depends on the request, so a cache must key on it.
-        if request_headers.is_some() {
-            crate::http::vary::add_vary(headers, "Access-Control-Request-Headers");
-            crate::http::vary::add_vary(headers, "Access-Control-Request-Method");
+    fn attach(
+        &self,
+        request_origin: Option<&HeaderValue>,
+        request_headers: Option<&HeaderValue>,
+        response: &mut Response<Body>,
+    ) {
+        let cfg = &self.cfg;
+        let headers = response.headers_mut();
+        // One table growth for all of them.
+        headers.reserve(8);
+        // The answer depends on Origin unless it is always `*`, refusals
+        // included, so a shared cache must key on it.
+        let always_wildcard = matches!(cfg.allow_origin, AllowOrigin::Any) && cfg.allow_credentials;
+        if !always_wildcard {
+            crate::http::vary::add_vary(headers, "Origin");
         }
-        request_headers.map(str::to_owned)
-    } else {
-        Some(cfg.allow_headers.join(", "))
-    };
-    if let Some(h) = allow_headers {
-        if let Ok(v) = HeaderValue::from_str(&h) {
-            headers.insert(ACCESS_CONTROL_ALLOW_HEADERS, v);
+        let origin = request_origin.and_then(|v| Some((v, v.to_str().ok()?)));
+        let Some(allowed) = cfg.resolve_origin(origin.map(|(_, o)| o)) else {
+            return;
+        };
+        let value = match origin {
+            Some((v, o)) if o == allowed => v.clone(),
+            _ => HeaderValue::from_static("*"),
+        };
+        headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, value);
+
+        let mut set = |name, value: &Option<HeaderValue>| {
+            if let Some(v) = value {
+                headers.insert(name, v.clone());
+            }
+        };
+        set(ACCESS_CONTROL_ALLOW_METHODS, &self.methods);
+        set(ACCESS_CONTROL_ALLOW_HEADERS, &self.headers);
+        set(ACCESS_CONTROL_EXPOSE_HEADERS, &self.expose);
+        set(ACCESS_CONTROL_MAX_AGE, &self.max_age);
+
+        // No list: echo what the preflight asked for. That answer depends on
+        // the request, so a cache must key on it.
+        if let Some(asked) = request_headers.filter(|v| v.to_str().is_ok()) {
+            if cfg.allow_headers.is_empty() {
+                crate::http::vary::add_vary(headers, "Access-Control-Request-Headers");
+                crate::http::vary::add_vary(headers, "Access-Control-Request-Method");
+                headers.insert(ACCESS_CONTROL_ALLOW_HEADERS, asked.clone());
+            }
         }
-    }
 
-    if !cfg.expose_headers.is_empty() {
-        if let Ok(v) = HeaderValue::from_str(&cfg.expose_headers.join(", ")) {
-            headers.insert(ACCESS_CONTROL_EXPOSE_HEADERS, v);
-        }
-    }
-
-    // Never send credentials next to a wildcard: no browser honours
-    // that pair. The build-time warning tells the operator instead.
-    if cfg.allow_credentials && allow_origin != "*" {
-        headers.insert(
-            ACCESS_CONTROL_ALLOW_CREDENTIALS,
-            HeaderValue::from_static("true"),
-        );
-    }
-
-    if let Some(age) = cfg.max_age {
-        if let Ok(v) = HeaderValue::from_str(&age.as_secs().to_string()) {
-            headers.insert(ACCESS_CONTROL_MAX_AGE, v);
+        // Never send credentials next to a wildcard: no browser honours
+        // that pair. The build-time warning tells the operator instead.
+        if cfg.allow_credentials && allowed != "*" {
+            headers.insert(
+                ACCESS_CONTROL_ALLOW_CREDENTIALS,
+                HeaderValue::from_static("true"),
+            );
         }
     }
 }
@@ -449,11 +484,22 @@ fn attach_cors_headers(
 mod tests {
     use super::*;
 
+    fn attach_cors_headers(
+        cfg: &CorsLayer,
+        origin: Option<&str>,
+        asked: Option<&str>,
+        res: &mut Response<Body>,
+    ) {
+        let value = |v: &str| HeaderValue::from_str(v).unwrap();
+        let (origin, asked) = (origin.map(value), asked.map(value));
+        Answer::new(cfg.clone()).attach(origin.as_ref(), asked.as_ref(), res);
+    }
+
     #[test]
     fn resolve_any_with_origin() {
         let l = CorsLayer::new().allow_any_origin();
         assert_eq!(
-            l.resolve_origin(Some("https://x.com")).as_deref(),
+            l.resolve_origin(Some("https://x.com")),
             Some("https://x.com")
         );
     }
@@ -461,7 +507,7 @@ mod tests {
     #[test]
     fn resolve_any_without_origin_returns_wildcard() {
         let l = CorsLayer::new().allow_any_origin();
-        assert_eq!(l.resolve_origin(None).as_deref(), Some("*"));
+        assert_eq!(l.resolve_origin(None), Some("*"));
     }
 
     /// The credentialed wildcard hole. Echoing the request origin is
@@ -474,14 +520,14 @@ mod tests {
 
         let safe = CorsLayer::new().allow_any_origin();
         assert_eq!(
-            safe.resolve_origin(Some(evil)).as_deref(),
+            safe.resolve_origin(Some(evil)),
             Some(evil),
             "without credentials, echoing is fine and stays"
         );
 
         let holed = CorsLayer::new().allow_any_origin().allow_credentials(true);
         assert_eq!(
-            holed.resolve_origin(Some(evil)).as_deref(),
+            holed.resolve_origin(Some(evil)),
             Some("*"),
             "with credentials the origin must NOT be echoed — a reflected \
              concrete origin is what browsers accept, and is the hole"
@@ -577,7 +623,7 @@ mod tests {
     fn resolve_list_match() {
         let l = CorsLayer::new().allow_origins(vec!["https://app.example.com"]);
         assert_eq!(
-            l.resolve_origin(Some("https://app.example.com")).as_deref(),
+            l.resolve_origin(Some("https://app.example.com")),
             Some("https://app.example.com")
         );
     }
@@ -586,7 +632,7 @@ mod tests {
     fn resolve_list_case_insensitive() {
         let l = CorsLayer::new().allow_origins(vec!["https://APP.example.com"]);
         assert_eq!(
-            l.resolve_origin(Some("https://app.example.com")).as_deref(),
+            l.resolve_origin(Some("https://app.example.com")),
             Some("https://app.example.com")
         );
     }

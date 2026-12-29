@@ -1582,6 +1582,7 @@ impl ::rustango::__rt::core::__PkKey for Stamped {
     ::rustango::__rt::core::Model > ::__rustango_audited_delete,).with_audited_create(<
     Stamped as ::rustango::__rt::core::Model > ::__rustango_audited_create)
     .with_audited_update_record(< Stamped as ::rustango::__rt::core::Model >
-    ::__rustango_audited_update_record,).with_audited_cascade(< Stamped as
-    ::rustango::__rt::core::Model > ::__rustango_audited_cascade)
+    ::__rustango_audited_update_record,).with_audited_row(< Stamped as
+    ::rustango::__rt::core::Model > ::__rustango_audited_row).with_audited_cascade(<
+    Stamped as ::rustango::__rt::core::Model > ::__rustango_audited_cascade)
 }

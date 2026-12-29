@@ -65,14 +65,14 @@ fn runserver_body() -> String {
 /// Every serving path assembles its router in one place.
 ///
 /// A serving path is one that binds a listener. If some path binds
-/// without having called `assemble_app`, it is building its own router
+/// without having called `assemble`, it is building its own router
 /// and the next step it forgets will be silent.
 #[test]
 fn every_serving_path_goes_through_one_assembly() {
     let body = runserver_body();
 
     let first_bind = body.find("bind_announced(");
-    let first_assembly = body.find("self.assemble_app(");
+    let first_assembly = body.find("self.assemble(");
 
     assert!(
         first_bind.is_some(),
@@ -83,10 +83,10 @@ fn every_serving_path_goes_through_one_assembly() {
     // anywhere else in these paths is the drift.
     assert!(
         first_assembly.is_some_and(|a| Some(a) < first_bind) && !body.contains("Router::new("),
-        "`runserver` binds a listener before calling `assemble_app`, or \
+        "`runserver` binds a listener before calling `assemble`, or \
          builds a router of its own. A serving path that assembles its own \
          router will drift from the others — one of them \
-         then has no health endpoints. Route the new path through `assemble_app`.\n\n{body}"
+         then has no health endpoints. Route the new path through `assemble`.\n\n{body}"
     );
 }
 
@@ -102,7 +102,7 @@ fn the_health_merge_is_not_duplicated_across_arms() {
         merges, 1,
         "`health_router` is merged in {merges} places. One per serving path \
          is how one of them gets forgotten. It belongs \
-         in `assemble_app` only."
+         in `assemble` only."
     );
 }
 

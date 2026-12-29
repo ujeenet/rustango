@@ -430,10 +430,17 @@ impl PaginationStyle {
 /// [`crate::sql::select_rows_pool_with_related`], which decodes on all
 /// three backends, then maps each model through `S::from_model` and
 /// `to_value`.
-/// Outer `Err`: the row load failed. Inner `Err`: the body is invalid.
-type PatchCheck<'a> = Pin<
+/// Outer `Err`: the row did not decode. Inner `Err`: the body is invalid.
+type PatchCheck = Result<Result<(), crate::forms::FormErrors>, crate::sql::ExecError>;
+
+/// The stored row as a PATCH check wants it, read by the bridge that takes it back.
+#[cfg_attr(not(feature = "serializer"), allow(dead_code))]
+struct StoredModel(Box<dyn std::any::Any + Send>);
+
+/// The row a write locked, as the hooks judge it and as its serializer checks it.
+type StoredRow<'a> = Pin<
     Box<
-        dyn Future<Output = Result<Result<(), crate::forms::FormErrors>, crate::sql::ExecError>>
+        dyn Future<Output = Result<Option<(Value, StoredModel)>, crate::sql::ExecError>>
             + Send
             + 'a,
     >,
@@ -448,6 +455,14 @@ trait SerializerBridge: Send + Sync {
         q: &'a SelectQuery,
         related: &'a Related,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Value>, crate::sql::ExecError>> + Send + 'a>>;
+
+    /// One written row, rendered as [`Self::render_rows`] does with nothing
+    /// `related` to load; `None` when the write returned no row.
+    fn render_written(
+        &self,
+        row: &crate::sql::InsertReturningPool,
+        related: &Related,
+    ) -> Option<Result<Value, crate::sql::ExecError>>;
 
     /// Whether rendering reads the caller's codenames.
     #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
@@ -486,14 +501,15 @@ trait SerializerBridge: Send + Sync {
     /// per-field errors for a 400 response.
     fn validate_body(&self, body: &Value) -> Result<(), crate::forms::FormErrors>;
 
-    /// PATCH: validate `body` over the row `q` locks in `tx`.
-    /// No row skips the check; the UPDATE then answers 404.
-    fn validate_patch<'a>(
+    /// The row `q` locks in `tx`, for the hooks and for [`Self::validate_patch`].
+    fn read_stored<'a>(
         &'a self,
         tx: &'a mut crate::sql::PoolTx<'static>,
         q: &'a SelectQuery,
-        body: &'a Value,
-    ) -> PatchCheck<'a>;
+    ) -> StoredRow<'a>;
+
+    /// PATCH: validate `body` over the row [`Self::read_stored`] gave.
+    fn validate_patch(&self, stored: StoredModel, body: &Value) -> PatchCheck;
 
     /// Whether the serializer has a `validate_in` check.
     fn checks_in_tx(&self) -> bool;
@@ -544,6 +560,15 @@ trait SerializerBridge: Send + Sync {
 /// `S::from_model` and `S::Model`'s row decode.
 #[cfg(feature = "serializer")]
 struct Bridge<S>(PhantomData<S>);
+
+#[cfg(feature = "serializer")]
+impl<S: crate::api::serializer::ModelSerializer> Bridge<S> {
+    fn value_of(s: &S, m: &S::Model, ctx: &crate::api::serializer::SerializerContext) -> Value {
+        let mut v = s.to_value_in(ctx);
+        S::null_unloaded(m, &mut v);
+        v
+    }
+}
 
 #[cfg(feature = "serializer")]
 fn bridge<S>() -> Bridged
@@ -607,13 +632,19 @@ where
             Ok(out
                 .iter()
                 .zip(&models)
-                .map(|(s, m)| {
-                    let mut v = s.to_value_in(ctx);
-                    S::null_unloaded(m, &mut v);
-                    v
-                })
+                .map(|(s, m)| Self::value_of(s, m, ctx))
                 .collect())
         })
+    }
+
+    fn render_written(
+        &self,
+        row: &crate::sql::InsertReturningPool,
+        related: &Related,
+    ) -> Option<Result<Value, crate::sql::ExecError>> {
+        let ctx = &related.ctx;
+        let model = row.model::<S::Model>()?;
+        Some(model.map(|m| Self::value_of(&S::from_model_in(&m, ctx), &m, ctx)))
     }
 
     fn uses_context(&self) -> bool {
@@ -671,18 +702,24 @@ where
         s.validate()
     }
 
-    fn validate_patch<'a>(
+    fn read_stored<'a>(
         &'a self,
         tx: &'a mut crate::sql::PoolTx<'static>,
         q: &'a SelectQuery,
-        body: &'a Value,
-    ) -> PatchCheck<'a> {
+    ) -> StoredRow<'a> {
         Box::pin(async move {
-            let models = crate::sql::select_rows_tx_with_related::<S::Model>(q, tx).await?;
-            Ok(models
-                .first()
-                .map_or(Ok(()), |m| S::validate_patch(m, body)))
+            let fields: Vec<_> = q.model.scalar_fields().collect();
+            let row = crate::sql::select_one_row_both_tx::<S::Model>(tx, q, &fields).await?;
+            Ok(row.map(|(json, model)| (json, StoredModel(Box::new(model)))))
         })
+    }
+
+    fn validate_patch(&self, stored: StoredModel, body: &Value) -> PatchCheck {
+        let model = stored
+            .0
+            .downcast::<Result<S::Model, crate::sql::ExecError>>()
+            .unwrap_or_else(|_| unreachable!("a stored row of another serializer"));
+        Ok(S::validate_patch(&(*model)?, body))
     }
 
     fn checks_in_tx(&self) -> bool {
@@ -1240,6 +1277,15 @@ struct Related {
 }
 
 impl Related {
+    /// Whether a render reads nothing but the row itself.
+    fn is_empty(&self) -> bool {
+        let plan = &self.plan;
+        plan.joins.is_empty()
+            && plan.prefetch.is_empty()
+            && plan.links.is_empty()
+            && !plan.bridge.as_ref().is_some_and(|b| b.computes_batches())
+    }
+
     /// `q` with the joins added; a hidden parent decodes as not loaded.
     #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
     fn load(&self, q: &SelectQuery) -> SelectQuery {
@@ -2449,6 +2495,22 @@ impl AcquiredConn {
             .inspect_err(crate::sql::note_stale)
     }
 
+    /// The total of a list whose `(offset, limit, rows)` page was read: by
+    /// itself when the page shows it. A "view" hook may drop rows of a page,
+    /// so a `hooked` list always counts.
+    async fn total(
+        &mut self,
+        q: &CountQuery,
+        (offset, limit, rows): (i64, i64, usize),
+        hooked: bool,
+    ) -> Result<i64, crate::sql::ExecError> {
+        let shown = crate::query::list_params::total_of_last_page(offset, limit, rows);
+        match shown.filter(|_| !hooked) {
+            Some(total) => Ok(total),
+            None => self.count_rows(q).await,
+        }
+    }
+
     async fn select_one_as_json(
         &mut self,
         q: &SelectQuery,
@@ -2475,13 +2537,14 @@ impl AcquiredConn {
         crate::sql::select_rows_scoped_related::<T>(q, &self.pool).await
     }
 
-    /// Insert a row and return its primary key; audited models write a `create` row.
-    async fn insert_returning_pk(
+    /// Insert a row and return its primary key and the columns `q` returns;
+    /// audited models write a `create` row.
+    async fn insert_returning(
         &mut self,
         q: &InsertQuery,
         pk_field: &crate::core::FieldSchema,
-    ) -> Result<SqlValue, crate::sql::ExecError> {
-        crate::orm::audit::insert(&self.pool, q, pk_field).await
+    ) -> Result<(SqlValue, crate::sql::InsertReturningPool), crate::sql::ExecError> {
+        crate::orm::audit::insert_returning(&self.pool, q, pk_field).await
     }
 }
 
@@ -4404,7 +4467,8 @@ async fn run_list(
                 or_500!(render_list(&mut acq, (&select_q, related), &fields).await)
             };
             let (count, last_page) = if state.vs.count {
-                let count = or_500!(acq.count_rows(&count_q).await);
+                let window = (offset, page_size, results.len());
+                let count = or_500!(acq.total(&count_q, window, hooked).await);
                 (Some(count), Some(((count - 1).max(0) / page_size) + 1))
             } else {
                 (None, None)
@@ -4478,7 +4542,8 @@ async fn run_list(
                 or_500!(render_list(&mut acq, (&select_q, related), &fields).await)
             };
             let count = if state.vs.count {
-                Some(or_500!(acq.count_rows(&count_q).await))
+                let window = (offset, limit, results.len());
+                Some(or_500!(acq.total(&count_q, window, hooked).await))
             } else {
                 None
             };
@@ -5160,6 +5225,20 @@ enum ItemRead<'t> {
     /// Always; locked in `tx` when the write holds one, so the hooks judge
     /// the row the write changes and no other.
     Always(Option<&'t mut crate::sql::PoolTx<'static>>),
+    /// Locked in the transaction, and kept for the serializer's PATCH check.
+    Kept(
+        &'t mut crate::sql::PoolTx<'static>,
+        &'t dyn SerializerBridge,
+    ),
+}
+
+/// `q`, locking the rows it selects for the write that follows.
+fn locking(mut q: SelectQuery) -> SelectQuery {
+    q.lock_mode = Some(crate::core::LockMode {
+        silent_on_sqlite: true,
+        ..crate::core::LockMode::default()
+    });
+    q
 }
 
 /// Run the "view" hook, then `action`'s, on the stored row inside `scope`:
@@ -5171,26 +5250,33 @@ async fn gate_item(
     (pk_field, pk): (&'static crate::core::FieldSchema, &SqlValue),
     (scope, read): (&[WhereExpr], ItemRead<'_>),
     action: Option<&'static str>,
-) -> Result<(), Response> {
+) -> Result<Option<StoredModel>, Response> {
     let (schema, hooks) = (state.vs.schema, state.vs.hooks);
+    let mut kept = None;
     let hooked = hooks.judges(schema.table, action);
     let mut q = SelectQuery::by_pk(schema, pk_field.column, pk.clone());
     q.where_clause = narrow(q.where_clause, scope.to_vec());
     let verdict = match read {
-        ItemRead::IfHooked if !hooked => return Ok(()),
+        ItemRead::IfHooked if !hooked => return Ok(None),
         ItemRead::IfHooked | ItemRead::Always(None) => {
             let fields: Vec<_> = schema.scalar_fields().collect();
             let row = acq.select_one_as_json(&q, &fields).await;
             row.map(|row| row.map(|row| hooks.judge(schema.table, parts, &row, action)))
         }
         ItemRead::Always(Some(tx)) => hooks.judge_locked(tx, parts, q, action).await,
+        ItemRead::Kept(tx, bridge) => bridge.read_stored(tx, &locking(q)).await.map(|row| {
+            row.map(|(row, model)| {
+                kept = Some(model);
+                hooks.judge(schema.table, parts, &row, action)
+            })
+        }),
     }
     .map_err(|e| json_server_error("viewset::object_permissions", &e))?;
     use crate::auth::object_permissions::Verdict;
     match verdict {
         None | Some(Verdict::Hidden) => Err(json_error(StatusCode::NOT_FOUND, "not found")),
         Some(Verdict::Refused) => Err(json_error(StatusCode::FORBIDDEN, "forbidden")),
-        Some(Verdict::Allowed) => Ok(()),
+        Some(Verdict::Allowed) => Ok(kept),
     }
 }
 
@@ -5347,33 +5433,33 @@ enum NewAt<'a> {
     },
 }
 
-/// Run `INSERT … RETURNING <pk>`; `Err` carries the code and message of the
-/// answer, per [`write_failure`].
+/// Run `INSERT … RETURNING <returning>`, which names the key; `Err` carries
+/// the code and message of the answer, per [`write_failure`].
 async fn insert_one(
     state: &ViewSetState,
     acq: &mut AcquiredConn,
     (add_hooks, claims): (&WrittenRow, &RoutingClaims),
     (columns, values): (Vec<&'static str>, Vec<SqlValue>),
-    pk_field: &'static crate::core::FieldSchema,
-) -> Result<SqlValue, ApiError> {
+    (pk_field, returning): (&'static crate::core::FieldSchema, Vec<&'static str>),
+) -> Result<(SqlValue, crate::sql::InsertReturningPool), ApiError> {
     let query = InsertQuery {
         model: state.vs.schema,
         columns,
         values,
-        returning: vec![pk_field.column],
+        returning,
         on_conflict: None,
         generated: vec![],
         table_lock_wait: None,
     };
-    let pk_val = if add_hooks.on_rows() || claims.any() {
+    let inserted = if add_hooks.on_rows() || claims.any() {
         insert_admitted(acq, add_hooks, claims, &query, pk_field).await?
     } else {
-        acq.insert_returning_pk(&query, pk_field)
+        acq.insert_returning(&query, pk_field)
             .await
             .map_err(|e| write_failure("viewset::create", &e))?
     };
     wrote(state);
-    Ok(pk_val)
+    Ok(inserted)
 }
 
 /// The re-check of a row a write made or changed, inside the write's
@@ -5564,6 +5650,20 @@ impl RoutingClaims {
         }
     }
 
+    /// The transaction of a write to `table` that claims inside it, once
+    /// the hooks ran.
+    async fn begin_open(
+        table: &str,
+        pool: &Pool,
+    ) -> Result<crate::sql::WriteTx, crate::sql::ExecError> {
+        #[cfg(feature = "tenancy")]
+        if crate::tenancy::org_host::is_claimed_table(table) {
+            return crate::sql::claim_write_tx(pool).await;
+        }
+        let _ = table;
+        crate::sql::write_tx(pool).await
+    }
+
     /// Whether the write claims anything, and so needs its own transaction.
     fn any(&self) -> bool {
         #[cfg(feature = "tenancy")]
@@ -5622,7 +5722,7 @@ async fn insert_admitted(
     claims: &RoutingClaims,
     query: &InsertQuery,
     pk_field: &'static crate::core::FieldSchema,
-) -> Result<SqlValue, ApiError> {
+) -> Result<(SqlValue, crate::sql::InsertReturningPool), ApiError> {
     // MySQL breaks two claims of one free value with a deadlock: retry once.
     let mut retry = claims.any();
     loop {
@@ -5630,8 +5730,9 @@ async fn insert_admitted(
             .begin(&acq.pool, &SqlValue::Null)
             .await
             .map_err(|e| e.into_failure("viewset::create"))?;
-        let pk = match crate::orm::audit::insert_tx_on(&mut tx, query, pk_field).await {
-            Ok(pk) => pk,
+        let inserted = crate::orm::audit::insert_returning_tx(&mut tx, query, pk_field).await;
+        let (pk, row) = match inserted {
+            Ok(inserted) => inserted,
             Err(e) => {
                 let _ = tx.rollback().await;
                 if e.is_deadlock() && std::mem::take(&mut retry) {
@@ -5665,7 +5766,7 @@ async fn insert_admitted(
         tx.commit()
             .await
             .map_err(|e| write_failure("viewset::create", &e.into()))?;
-        return Ok(pk);
+        return Ok((pk, row));
     }
 }
 
@@ -5713,7 +5814,8 @@ async fn create_one(
         Ok(l) => l,
         Err(resp) => return resp,
     };
-    let pk = if let Some(app) = app {
+    let fields = state.effective_fields();
+    let (pk, echoed) = if let Some(app) = app {
         let rows = [hooked::NewRow {
             json,
             values: collected,
@@ -5721,7 +5823,7 @@ async fn create_one(
         }];
         let checks = (write_set, add_hooks);
         match hooked::save_new(state, acq, app, checks, (&rows, false), pk_field).await {
-            Ok(mut pks) => pks.remove(0),
+            Ok(mut pks) => (pks.remove(0), None),
             Err(resp) => return resp,
         }
     } else {
@@ -5738,13 +5840,25 @@ async fn create_one(
             Err(e) => return json_server_error("viewset::create::fk", &e),
         }
         let row = collected.into_iter().unzip();
-        match insert_one(state, acq, (add_hooks, &claims), row, pk_field).await {
-            Ok(pk) => pk,
+        // The INSERT returns the whole row when that is all the answer shows.
+        let whole = read_back.whole_row(state, acq).filter(|_| !claims.any());
+        let echoes = whole.is_some();
+        let on = (pk_field, whole.unwrap_or_else(|| vec![pk_field.column]));
+        match insert_one(state, acq, (add_hooks, &claims), row, on).await {
+            Ok((pk, row)) => {
+                let echoed = echoes
+                    .then(|| read_back.echo(&row, pk_field, &fields))
+                    .flatten();
+                (pk, echoed)
+            }
             Err(e) => return e.into_response(),
         }
     };
-    let fields = state.effective_fields();
-    let obj = match fetch_by_pk_scoped(state, acq, pk_field, pk.clone(), &fields, read_back).await {
+    let obj = match echoed {
+        Some(row) => row.map(Some),
+        None => fetch_by_pk_scoped(state, acq, pk_field, pk.clone(), &fields, read_back).await,
+    };
+    let obj = match obj {
         // Outside a global scope or filter backend: echo the key alone.
         Ok(row) => row.unwrap_or_else(|| key_only(pk_field, &pk)),
         Err(e) if read_back.may_answer_key() => saved_but(pk_field, &pk, &e),
@@ -5887,11 +6001,19 @@ async fn create_many(
     // validation cannot decide up front.
     // A claim MySQL broke with a deadlock: the whole batch is retried once.
     let mut retry = prepared.iter().any(|(_, c)| c.any());
+    // One claiming row makes the whole batch begin as a claim.
+    let claiming = prepared.iter().map(|(_, c)| c).find(|c| c.any());
     let (tx, pks) = 'attempt: loop {
-        let mut tx = match crate::sql::write_tx(&acq.pool).await {
+        let begun = match claiming {
+            Some(c) => c.begin(&acq.pool, &SqlValue::Null).await,
+            None => crate::sql::write_tx(&acq.pool).await.map_err(Into::into),
+        };
+        let mut tx = match begun {
             Ok(tx) => tx,
             Err(e) => {
-                return json_server_error("viewset::bulk_create::begin", &e);
+                return e
+                    .into_failure("viewset::bulk_create::begin")
+                    .into_response();
             }
         };
 
@@ -6130,6 +6252,11 @@ async fn update_inner(
         scope: &scope,
         item: (pk_field, &pk_val),
         app: app.as_ref(),
+        // A hook may write the row again after the UPDATE.
+        returning: match app {
+            Some(_) => Vec::new(),
+            None => read_back.whole_row(&state, &acq).unwrap_or_default(),
+        },
     };
     let mut retry = app.is_some() && !crate::sql::in_atomic(&acq.pool);
     let edited = loop {
@@ -6145,7 +6272,7 @@ async fn update_inner(
             }
         };
         let mut tx = match recorder {
-            Some(_) => match crate::sql::write_tx(&acq.pool).await {
+            Some(_) => match RoutingClaims::begin_open(state.vs.schema.table, &acq.pool).await {
                 Ok(tx) => Some(tx),
                 Err(e) => {
                     return Failed::read(app.is_some(), "viewset::update::begin", &e)
@@ -6159,7 +6286,7 @@ async fn update_inner(
         let failed = match edit.attempt(&mut acq, locked, &mut after).await {
             Ok(edited) => {
                 // With no hook, an edit that wrote nothing just releases the row lock.
-                let keep = edited == Edited::Written || app.is_some();
+                let keep = edited.written() || app.is_some();
                 if let Some(tx) = tx.filter(|_| keep) {
                     if let Err(e) = crate::sql::commit_then(&acq.pool, tx, after).await {
                         return match app {
@@ -6183,18 +6310,27 @@ async fn update_inner(
             _ => return failed.into_response(),
         }
     };
-    if edited == Edited::Written {
+    let written = edited.written();
+    if written {
         wrote(&state);
     }
 
     let fields = state.effective_fields();
     let saved_pk = pk_val.clone();
-    match fetch_by_pk_scoped(&state, &mut acq, pk_field, pk_val, &fields, &read_back).await {
+    let echoed = match edited {
+        Edited::Written(Some(row)) => read_back.echo(&row, pk_field, &fields),
+        _ => None,
+    };
+    let obj = match echoed {
+        Some(row) => row.map(Some),
+        None => fetch_by_pk_scoped(&state, &mut acq, pk_field, pk_val, &fields, &read_back).await,
+    };
+    match obj {
         Ok(Some(obj)) => state.vs.success(StatusCode::OK, obj),
         // The UPDATE committed; a row a filter backend or global scope hides answers 204.
-        Ok(None) if edited == Edited::Written => no_content(),
+        Ok(None) if written => no_content(),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "not found"),
-        Err(e) if edited == Edited::Written && read_back.may_answer_key() => state
+        Err(e) if written && read_back.may_answer_key() => state
             .vs
             .success(StatusCode::OK, saved_but(pk_field, &saved_pk, &e)),
         Err(e) => json_server_error("viewset::update::read_back", &e),
@@ -6202,11 +6338,17 @@ async fn update_inner(
 }
 
 /// How an update attempt that did not fail ended.
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Edited {
-    Written,
+    /// With the row as written, when the UPDATE returned it.
+    Written(Option<crate::sql::InsertReturningPool>),
     /// Nothing to store: answer with the row as it is.
     Unchanged,
+}
+
+impl Edited {
+    fn written(&self) -> bool {
+        matches!(self, Self::Written(_))
+    }
 }
 
 /// One PUT or PATCH, ready to run in a transaction, again if need be.
@@ -6221,6 +6363,8 @@ struct Edit<'a> {
     scope: &'a [WhereExpr],
     item: (&'static crate::core::FieldSchema, &'a SqlValue),
     app: Option<&'a AppCode<'a>>,
+    /// What the UPDATE returns for the answer; empty to read the row back.
+    returning: Vec<&'static str>,
 }
 
 impl Edit<'_> {
@@ -6240,11 +6384,12 @@ impl Edit<'_> {
         let bridge = write_set.bridge.as_ref();
         // The row, read before the body is parsed: hidden is a 404 before any
         // field or FK check can answer.
-        let read = (
-            self.scope,
-            ItemRead::Always(locked.as_mut().map(|(_, tx)| &mut **tx)),
-        );
-        gate_item(state, acq, self.parts, self.item, read, Some("change")).await?;
+        let read = match (locked.as_mut(), bridge) {
+            (Some((_, tx)), Some(bridge)) if partial => ItemRead::Kept(tx, bridge.as_ref()),
+            (locked, _) => ItemRead::Always(locked.map(|(_, tx)| &mut **tx)),
+        };
+        let read = (self.scope, read);
+        let stored = gate_item(state, acq, self.parts, self.item, read, Some("change")).await?;
 
         let bytes = self
             .buffered
@@ -6273,24 +6418,29 @@ impl Edit<'_> {
 
         let mut stored_row = SelectQuery::by_pk(schema, pk_field.column, pk_val.clone());
         stored_row.where_clause = narrow(stored_row.where_clause, self.scope.to_vec());
-        stored_row.lock_mode = Some(crate::core::LockMode {
-            silent_on_sqlite: true,
-            ..crate::core::LockMode::default()
-        });
+        let stored_row = locking(stored_row);
         // PATCH checks only the sent fields, over the stored row.
         let checked_body = match bridge {
             Some(bridge) if partial => {
                 let body = write_set.patch_body(bridge.as_ref(), &json);
-                let checked = match locked.as_mut() {
-                    Some((_, tx)) => bridge.validate_patch(tx, &stored_row, &body).await,
-                    None => match crate::sql::write_tx(&acq.pool).await {
-                        Ok(mut tx) => bridge.validate_patch(&mut tx, &stored_row, &body).await,
-                        Err(e) => return Err(Failed::read(hooked, "viewset::update::begin", &e)),
-                    },
+                let failed = |e| Failed::read(hooked, "viewset::update::validate", &e);
+                let stored = match stored {
+                    Some(stored) => Some(stored),
+                    None => {
+                        let mut tx = crate::sql::write_tx(&acq.pool)
+                            .await
+                            .map_err(|e| Failed::read(hooked, "viewset::update::begin", &e))?;
+                        let row = bridge.read_stored(&mut tx, &stored_row).await;
+                        row.map_err(failed)?.map(|(_, model)| model)
+                    }
                 };
-                checked
-                    .map_err(|e| Failed::read(hooked, "viewset::update::validate", &e))?
-                    .map_err(|errs| json_form_errors(&errs))?;
+                // No row skips the check; the UPDATE then answers 404.
+                if let Some(stored) = stored {
+                    bridge
+                        .validate_patch(stored, &body)
+                        .map_err(failed)?
+                        .map_err(|errs| json_form_errors(&errs))?;
+                }
                 body
             }
             _ => {
@@ -6349,10 +6499,10 @@ impl Edit<'_> {
             }
             return Err(json_error(StatusCode::BAD_REQUEST, "no fields to update").into());
         }
-        let edited = if unchanged {
+        let mut edited = if unchanged {
             Edited::Unchanged
         } else {
-            Edited::Written
+            Edited::Written(None)
         };
 
         let mut set = written.clone();
@@ -6397,21 +6547,28 @@ impl Edit<'_> {
         if !unchanged {
             let links = write_set.audited_links(&changes);
             let only_links = !links.is_empty();
+            // A claim may still rewrite a routing column of the row.
+            let returning: &[_] = if claims.any() { &[] } else { &self.returning };
             let row = async {
                 match query.set.is_empty() {
-                    false => recorder.run(tx, &query, pk_val.clone()).await,
+                    false => {
+                        recorder
+                            .run_returning(tx, &query, pk_val.clone(), returning)
+                            .await
+                    }
                     // Only links, and no column that stamps an update.
                     true if only_links => recorder
                         .record(tx, schema.table, pk_val.clone())
                         .await
-                        .map(|()| 1),
-                    true => Ok(1),
+                        .map(|()| (1, None)),
+                    true => Ok((1, None)),
                 }
             };
-            let n = crate::orm::audit::with_link_changes(links, row)
+            let (n, row) = crate::orm::audit::with_link_changes(links, row)
                 .await
                 .map_err(|e| Failed::write("viewset::update", &e, None))?;
             found(n)?;
+            edited = Edited::Written(row);
             write_set
                 .apply_links((&mut *tx, &mut *after), pk_val, changes)
                 .await
@@ -6682,6 +6839,34 @@ impl ReadBack {
 
     fn scope(&self) -> &[WhereExpr] {
         &self.scope
+    }
+
+    /// The columns a write returns when its row alone makes the answer:
+    /// nothing may hide the row, and nothing else is loaded for it. `None`
+    /// without RETURNING, and for a runtime model, which reads strictly.
+    fn whole_row(&self, state: &ViewSetState, acq: &AcquiredConn) -> Option<Vec<&'static str>> {
+        let alone = self.scope.is_empty() && self.view_gate.is_none() && self.related.is_empty();
+        let shown = |f: &&crate::core::FieldSchema| !self.pk_only || f.primary_key;
+        (alone && !state.vs.is_runtime() && acq.pool.dialect().supports_returning()).then(|| {
+            let shown = state.vs.schema.scalar_fields().filter(shown);
+            shown.map(|f| f.column).collect()
+        })
+    }
+
+    /// The answer from the row a write returned with [`Self::whole_row`].
+    fn echo(
+        &self,
+        row: &crate::sql::InsertReturningPool,
+        pk_field: &'static crate::core::FieldSchema,
+        fields: &[&'static crate::core::FieldSchema],
+    ) -> Option<Result<Value, crate::sql::ExecError>> {
+        if self.pk_only {
+            return row.json(&[pk_field]).map(Ok);
+        }
+        match &self.related.plan.bridge {
+            Some(bridge) => bridge.render_written(row, &self.related),
+            None => row.json(fields).map(Ok),
+        }
     }
 
     /// Whether app code renders the answer (`computed_batch`): its failure

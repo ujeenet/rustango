@@ -311,7 +311,7 @@ async fn claim_extra_host_once(
 ) -> Result<Claimed, HostError> {
     let key = ClaimKey::Host(host.to_owned());
     // A routing claim commits on its own, never with a caller's block.
-    let mut tx = crate::sql::own_transaction(registry).await?;
+    let mut tx = crate::sql::own_claim_transaction(registry).await?;
     let (row, _) = lock_key(&mut tx, &key, org_id, false)
         .await
         .map_err(ClaimError::into_host)?;
@@ -473,7 +473,7 @@ async fn claim_routing_holding_once(
     claimant: &mut Claimant<'_>,
 ) -> Result<crate::sql::PoolTx<'static>, ClaimError> {
     // A routing claim commits on its own, never with a caller's block.
-    let mut tx = crate::sql::own_transaction(registry).await?;
+    let mut tx = crate::sql::own_claim_transaction(registry).await?;
     let org_id = claimant.begin(&mut tx).await?;
     lock_and_claim(&mut tx, keys, held, org_id).await?;
     Ok(tx)
@@ -1014,6 +1014,13 @@ pub(crate) fn routing_written(table: &str) {
 
 inventory::submit! { crate::orm::signals::admin::AdminWriteHook(routing_written) }
 
+/// Whether a write to `table` can claim a host, path prefix or port.
+#[cfg(feature = "admin")]
+pub(crate) fn is_claimed_table(table: &str) -> bool {
+    use crate::core::Model as _;
+    table == crate::core::tenant::Org::SCHEMA.table || table == OrgHost::SCHEMA.table
+}
+
 /// What the generic admin's write of a `rustango_orgs` or
 /// `rustango_org_hosts` row claims, so it cannot take another tenant's
 /// host, path prefix or link port.
@@ -1218,7 +1225,8 @@ impl AdminClaims {
                         .into(),
                 )
             }
-            // No claim: the plain write joins a caller's block.
+            // No claim yet: the write joins a caller's block.
+            _ if self.retries() => Ok(crate::sql::claim_write_tx(registry).await?),
             _ => Ok(crate::sql::write_tx(registry).await?),
         }
     }

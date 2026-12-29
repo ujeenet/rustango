@@ -420,22 +420,20 @@ impl<C: TempHost> Drop for TempConn<C> {
             conn.temps = Held::default();
             return;
         }
-        // No runtime to clean it on: close it rather than return it dirty.
-        let Ok(rt) = tokio::runtime::Handle::try_current() else {
-            conn.close_on_drop();
-            return;
-        };
-        rt.spawn(async move {
-            if let Err(error) = clean(&mut conn).await {
-                tracing::warn!(
-                    target: "rustango::sql::temp",
-                    %error,
-                    "could not drop an unfinished TempConn's tables; closing the connection",
-                );
-                conn.close_on_drop();
-            }
-            // Reset before the connection goes back to the pool.
-            drop(std::mem::take(&mut conn.temps));
+        crate::sql::db_pool::reset_then_release(conn, |conn| {
+            Box::pin(async move {
+                let cleaned = clean(conn).await;
+                if let Err(error) = &cleaned {
+                    tracing::warn!(
+                        target: "rustango::sql::temp",
+                        %error,
+                        "could not drop an unfinished TempConn's tables; closing the connection",
+                    );
+                }
+                // Reset before the connection goes back to the pool.
+                drop(std::mem::take(&mut conn.temps));
+                cleaned.is_ok()
+            })
         });
     }
 }

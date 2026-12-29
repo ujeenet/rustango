@@ -13,7 +13,11 @@ pub(crate) const CREDENTIAL_HEADERS: [axum::http::HeaderName; 3] = [
 
 /// Add `token` to `Vary` unless it (or `*`) is already listed, folding
 /// every existing `Vary` value into one header.
-pub(crate) fn add_vary(headers: &mut HeaderMap, token: &str) {
+pub(crate) fn add_vary(headers: &mut HeaderMap, token: &'static str) {
+    if !headers.contains_key(VARY) {
+        headers.insert(VARY, HeaderValue::from_static(token));
+        return;
+    }
     let existing: Vec<&str> = headers
         .get_all(VARY)
         .iter()

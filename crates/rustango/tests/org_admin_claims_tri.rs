@@ -308,6 +308,31 @@ async fn admin_and_cli_racing_for_a_prefix_one_wins(pool: &Pool) {
     eprintln!("admin won {} / cli won {}", wins.0, wins.1);
 }
 
+/// Tenants with nothing in common are created and edited at once: MySQL must
+/// not lock the gap their new hosts share, which fails some with a deadlock.
+async fn unrelated_tenants_claim_at_once(pool: &Pool) {
+    let mut tasks = tokio::task::JoinSet::new();
+    for t in 0..8 {
+        let (pool, a) = (pool.clone(), name(pool, &format!("many-{t}")));
+        tasks.spawn(async move {
+            org(&pool, &a).await;
+            for i in 0..6 {
+                let patch = OrgPatch::default()
+                    .with_host_pattern(Some(format!("{a}-{i}.test")))
+                    .with_path_prefix(Some(format!("/{a}-{i}")));
+                apply(&pool, &a, &patch).await.expect("edit");
+                let made = format!("{a}-made-{i}");
+                let form = org_form(&made, &format!("{made}.test"), "", "");
+                let (status, html) = send(&pool, Method::POST, "/rustango_orgs", form).await;
+                assert!(status.is_redirection(), "{status}: {html}");
+            }
+        });
+    }
+    while let Some(done) = tasks.join_next().await {
+        done.expect("a claim failed");
+    }
+}
+
 /// Two admin creates of one free host: MySQL breaks the tie with a
 /// deadlock, which must retry and read "already used", not a failed save.
 async fn admin_org_creates_racing_for_a_host_one_wins(pool: &Pool) {
@@ -619,6 +644,66 @@ async fn viewset_org_creates_racing_for_a_host_one_wins(pool: &Pool) {
     }
 }
 
+/// A hook that reads in the write's transaction, then lets another tenant
+/// claim the host this write is about to take.
+struct Overtaken {
+    pool: Pool,
+    slug: String,
+    host: String,
+}
+
+impl rustango::api::viewset::WriteHooks for Overtaken {
+    type Model = OrgHost;
+
+    async fn before_save(
+        &self,
+        ctx: &mut rustango::api::viewset::WriteCtx<'_, OrgHost>,
+    ) -> Result<(), rustango::api::viewset::HookError> {
+        use rustango::sql::FetcherTx as _;
+        Org::objects().fetch_tx(ctx.tx()).await?;
+        let patch = OrgPatch::default().with_host_pattern(Some(self.host.clone()));
+        apply(&self.pool, &self.slug, &patch)
+            .await
+            .expect("other claim");
+        Ok(())
+    }
+}
+
+/// A claim committed after a write hook's read is still seen.
+async fn viewset_hooked_host_sees_a_claim_made_meanwhile(pool: &Pool) {
+    use rustango::core::Model as _;
+    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+        return; // One writer: nobody claims inside another's transaction.
+    }
+    let (mine, slug) = (name(pool, "hk-a"), name(pool, "hk-b"));
+    let id = org(pool, &mine).await;
+    org(pool, &slug).await;
+    let host = format!("{slug}.hooked.test");
+    let hooks = Overtaken {
+        pool: pool.clone(),
+        slug,
+        host: host.clone(),
+    };
+    let fields = &["id", "org_id", "hostname", "enabled"];
+    let app = rustango::api::viewset::ViewSet::for_model(OrgHost::SCHEMA, fields)
+        .write_hooks(hooks)
+        .allow_anonymous()
+        .router("/hosts", pool.clone());
+    let body = serde_json::json!({"org_id": id, "hostname": host, "enabled": true});
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/hosts")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    api_refused(status, &String::from_utf8_lossy(&bytes), "hooked host");
+}
+
 /// Turn tenant `id` off, with the run that made it in `state`.
 async fn half_made(pool: &Pool, slug: &str, id: i64, state: &str) {
     use rustango::sql::UpdaterPool as _;
@@ -708,6 +793,7 @@ tri_dialect_test! {
         viewset_host_create_refuses_a_base_host,
         viewset_org_edit_refuses_another_tenants_routing,
         viewset_org_creates_racing_for_a_host_one_wins,
+        viewset_hooked_host_sees_a_claim_made_meanwhile,
         admin_org_creates_racing_for_a_host_one_wins,
         admin_inline_host_refuses_a_base_host,
         admin_inline_host_sees_a_racing_base_claim,
@@ -718,6 +804,7 @@ tri_dialect_test! {
         admin_host_create_refuses_a_base_host,
         admin_org_edit_keeps_and_normalizes_its_own_routing,
         admin_and_cli_racing_for_a_prefix_one_wins,
+        unrelated_tenants_claim_at_once,
         admin_org_edit_keeps_a_legacy_console_prefix,
         console_edit_keeps_a_legacy_console_prefix,
         a_half_made_tenant_is_not_activated,

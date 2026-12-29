@@ -730,7 +730,7 @@ async fn an_fk_to_a_secret_key_still_has_a_display(pool: &Pool) {
     .await;
     assert!(!body.contains("live-tok-7f3a"), "{body}");
     assert_eq!(body, "set,-;");
-    assert_eq!(queries, 2, "the rows and their count");
+    assert_eq!(queries, 1, "the rows, whose last page is their count");
 }
 
 /// A queryset scope narrows every template view.

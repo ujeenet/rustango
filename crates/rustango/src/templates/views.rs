@@ -94,6 +94,7 @@ use crate::auth::access::Gate;
 use crate::core::{FieldSchema, Filter, ModelSchema, Op, SelectQuery, SqlValue, WhereExpr};
 use crate::sql::Pool;
 use crate::sql::{count_rows_pool, select_one_row_as_json, select_rows_as_json};
+use crate::text::tera_adapter::json_to_tera;
 
 /// [`stored_pk`], returning `404` from the handler when the value does not parse.
 macro_rules! pk_or_404 {
@@ -1395,18 +1396,12 @@ async fn handle_list(
         Err(refused) => return refused,
     };
 
-    let fields = resolved_fields(state.vs.schema, state.vs.fields.as_deref());
-    // One after the other: inside an atomic block both reads share one connection.
-    let rows_result = select_rows_as_json(&select_q, &fields, &state.pool).await;
-    let count_result = count_rows_pool(&count_q, &state.pool).await;
-    let mut object_list: Vec<Value> = match rows_result {
-        Ok(r) => r,
-        Err(e) => return read_failed("query rows", &e),
-    };
-    let total = match count_result {
-        Ok(c) => c,
-        Err(e) => return read_failed("count rows", &e),
-    };
+    let window = (page_size, offset);
+    let (mut object_list, total) =
+        match read_page(&state.vs, &state.pool, (&select_q, &count_q), window).await {
+            Ok(read) => read,
+            Err(refused) => return refused,
+        };
     if state.vs.fk_display {
         resolve_fk_displays_pool(state.vs.schema, &state.pool, &mut object_list, &parts).await;
     }
@@ -1467,6 +1462,32 @@ async fn list_queries(
     ))
 }
 
+/// The page's rows and the list's total, for the static and tenant handlers.
+/// A last page shows the total itself; a list with a "view" hook counts.
+async fn read_page(
+    vs: &ListView,
+    pool: &Pool,
+    (select_q, count_q): (&SelectQuery, &crate::core::CountQuery),
+    (page_size, offset): (i64, i64),
+) -> Result<(Vec<Value>, i64), Response> {
+    let fields = resolved_fields(vs.schema, vs.fields.as_deref());
+    let rows = select_rows_as_json(select_q, &fields, pool)
+        .await
+        .map_err(|e| read_failed("query rows", &e))?;
+    #[cfg(feature = "admin")]
+    let hooked = crate::auth::object_permissions::Hooks::All.any(vs.schema.table, "view");
+    #[cfg(not(feature = "admin"))]
+    let hooked = false;
+    let shown = crate::query::list_params::total_of_last_page(offset, page_size, rows.len());
+    let total = match shown.filter(|_| !hooked) {
+        Some(total) => total,
+        None => count_rows_pool(count_q, pool)
+            .await
+            .map_err(|e| read_failed("count rows", &e))?,
+    };
+    Ok((rows, total))
+}
+
 /// The list page context; both the static and the tenant handler build it here.
 fn list_context(
     vs: &ListView,
@@ -1481,17 +1502,12 @@ fn list_context(
     let mut ctx = Context::new();
     // `1 … 7 8 9 … 42` rather than one link per page.
     ctx.insert("page_marks", &page_marks(total, page_size, page));
-    // Moved in: `insert` would serialize a copy of every row.
-    let mut rows = serde_json::Map::new();
+    let rows = json_to_tera(&Value::Array(object_list));
     // `context_object_name` adds a second binding, `{{ posts }}`.
     if !vs.context_object_name.is_empty() {
-        rows.insert(
-            vs.context_object_name.clone(),
-            Value::Array(object_list.clone()),
-        );
+        ctx.insert_value(vs.context_object_name.clone(), rows.clone());
     }
-    rows.insert("object_list".to_owned(), Value::Array(object_list));
-    ctx.extend(Context::from_serialize(&Value::Object(rows)).expect("an object"));
+    ctx.insert_value("object_list", rows);
     ctx.insert("page", &page);
     ctx.insert("page_size", &page_size);
     ctx.insert("total", &total);
@@ -5142,8 +5158,7 @@ mod tenant {
             Err(msg) => return template_error(&msg),
         };
         // Use the tenant's tri-dialect Pool enum; runs the
-        // same code on PG / MySQL / SQLite. Routes through
-        // select_rows_as_json + count_rows_pool.
+        // same code on PG / MySQL / SQLite.
         let pool = t.pool().clone();
         let window = (page_size, offset);
         let (select_q, count_q) =
@@ -5151,16 +5166,11 @@ mod tenant {
                 Ok(q) => q,
                 Err(refused) => return refused,
             };
-        let fields = resolved_fields(state.vs.schema, state.vs.fields.as_deref());
-        let mut object_list = match crate::sql::select_rows_as_json(&select_q, &fields, &pool).await
-        {
-            Ok(r) => r,
-            Err(e) => return read_failed("query rows", &e),
-        };
-        let total = match crate::sql::count_rows_pool(&count_q, &pool).await {
-            Ok(c) => c,
-            Err(e) => return read_failed("count rows", &e),
-        };
+        let (mut object_list, total) =
+            match super::read_page(&state.vs, &pool, (&select_q, &count_q), window).await {
+                Ok(read) => read,
+                Err(refused) => return refused,
+            };
         if state.vs.fk_display {
             super::resolve_fk_displays_pool(state.vs.schema, &pool, &mut object_list, &parts).await;
         }

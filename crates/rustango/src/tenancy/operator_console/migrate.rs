@@ -76,7 +76,7 @@ async fn start(state: &ConsoleState, op: &auth::Operator, slug: Option<String>) 
     // Detached: the response is a link to the run, not the result.
     // Failures are recorded on the run, which is the only place anyone
     // will look for them.
-    tokio::spawn(crate::migrate::carry_timeouts(async move {
+    crate::serve_core::spawn_on_main(crate::migrate::carry_timeouts(async move {
         let _ = provisioner.migrate_in_run(run_id, slug.as_deref()).await;
     }));
 

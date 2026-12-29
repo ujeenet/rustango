@@ -878,7 +878,8 @@ key always breaks ties. They all compose.
 > limit/offset pagination assume a stable sort; ordering on a non-unique column
 > (or none) lets rows shift between pages — duplicated or skipped. Always add a
 > unique tiebreaker, e.g. `ordering = "-published_at, id"`. (Both also run
-> `COUNT(*)` per call; cursor pagination skips it for large tables.)
+> `COUNT(*)` for every page but the last; cursor pagination skips it for large
+> tables.)
 
 Three styles; page-number is the default. The list envelope differs per style:
 

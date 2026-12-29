@@ -6,7 +6,7 @@ pub use tokio;
 
 /// Stack of the thread `#[rustango::main]` runs on: Windows gives the
 /// real main thread only 1 MiB, too little for a debug build.
-pub const MAIN_STACK_SIZE: usize = 8 * 1024 * 1024;
+pub const MAIN_STACK_SIZE: usize = crate::serve_core::MAIN_STACK_SIZE;
 
 /// Run `body` on a thread named `main` with `stack_size` bytes of
 /// stack, and pass its exit code through; a panic in it resumes here.
@@ -14,6 +14,7 @@ pub fn run_on_main_thread<F>(stack_size: usize, body: F) -> std::process::ExitCo
 where
     F: FnOnce() -> std::process::ExitCode + Send + 'static,
 {
+    crate::serve_core::set_stack_size(stack_size);
     let thread = std::thread::Builder::new()
         .name("main".to_owned())
         .stack_size(stack_size)

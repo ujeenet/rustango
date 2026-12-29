@@ -107,7 +107,8 @@ type Line = (
     usize,
 );
 
-fn script(qty: &str) -> Vec<Line> {
+/// `read_back` is 1 where a write returns no row, so its answer is read back.
+fn script(qty: &str, read_back: usize) -> Vec<Line> {
     let row = |id: i64, name: &str, n: i64| {
         // serde_json sorts keys.
         let mut kv = [
@@ -130,7 +131,7 @@ fn script(qty: &str) -> Vec<Line> {
             201,
             row(1, "a", 5),
             Some("/items/1"),
-            2,
+            1 + read_back,
             0,
         ),
         (
@@ -156,7 +157,8 @@ fn script(qty: &str) -> Vec<Line> {
                 row(3, "c", 7)
             ),
             None,
-            2,
+            // The last page shows the count.
+            1,
             0,
         ),
         ("GET /items/2", "", 200, row(2, "b", 6), None, 1, 0),
@@ -166,17 +168,17 @@ fn script(qty: &str) -> Vec<Line> {
             200,
             row(2, "bb", 8),
             None,
-            3,
+            2 + read_back,
             1,
         ),
-        // A serializer's PATCH also reads the stored row to check the merge.
+        // A serializer's PATCH checks the merge on the locked row.
         (
             "PATCH /items/2",
             r#"{"name":"b3"}"#,
             200,
             row(2, "b3", 8),
             None,
-            if qty == "qty" { 3 } else { 4 },
+            2 + read_back,
             1,
         ),
         // Refused writes; the lines after them give their rollbacks time to run.
@@ -186,7 +188,7 @@ fn script(qty: &str) -> Vec<Line> {
             400,
             r#"{"error":"bad_request","message":"no fields to update","status":400}"#.into(),
             None,
-            if qty == "qty" { 1 } else { 2 },
+            1,
             1,
         ),
         (
@@ -205,8 +207,9 @@ fn script(qty: &str) -> Vec<Line> {
     ]
 }
 
-async fn run_script(app: &axum::Router, org: Option<&str>, qty: &str) {
-    for (line, body, status, answer, location, queries, transactions) in script(qty) {
+async fn run_script(app: &axum::Router, org: Option<&str>, qty: &str, returns: bool) {
+    let script = script(qty, usize::from(!returns));
+    for (line, body, status, answer, location, queries, transactions) in script {
         let want = Seen {
             status,
             body: answer,
@@ -223,14 +226,21 @@ fn plain() -> ViewSet {
 }
 
 async fn a_plain_viewset_answers_and_costs_the_same(pool: &Pool) {
-    run_script(&plain().router("/items", pool.clone()), None, "qty").await;
+    let returns = pool.dialect().supports_returning();
+    run_script(
+        &plain().router("/items", pool.clone()),
+        None,
+        "qty",
+        returns,
+    )
+    .await;
 }
 
 async fn one_serializer_answers_and_costs_the_same(pool: &Pool) {
     let app = plain()
         .serializer::<ItemOut>()
         .router("/items", pool.clone());
-    run_script(&app, None, "amount").await;
+    run_script(&app, None, "amount", pool.dialect().supports_returning()).await;
 }
 
 /// The counter sees the statements inside a transaction, and the
@@ -263,7 +273,9 @@ async fn the_counter_sees_transactions(pool: &Pool) {
         .router("/items", pool.clone());
     let seen = send(&audited, None, "POST /items", r#"{"name":"a"}"#).await;
     assert_eq!((seen.status, seen.transactions), (201, 1), "{seen:?}");
-    assert!(seen.queries > 2, "{seen:?}");
+    // INSERT and entry; without RETURNING the entry and the answer each read back.
+    let returns = pool.dialect().supports_returning();
+    assert_eq!(seen.queries, if returns { 2 } else { 4 }, "{seen:?}");
 
     let nested = QueryCounter::scope(async {
         QueryCounter::scope(async {
@@ -299,11 +311,12 @@ async fn a_tenant_router_answers_and_costs_the_same<DB: rustango::tenancy::Tenan
         SessionSecret::from_bytes(vec![4; 32]),
     ));
     let app = plain().tenant_router("/items").layer(axum::Extension(ctx));
+    let returns = tt.registry().dialect().supports_returning();
     for side in [Side::A, Side::B] {
         send(&app, Some(tt.slug(side)), "GET /items", "").await;
     }
     for side in [Side::A, Side::B] {
-        run_script(&app, Some(tt.slug(side)), "qty").await;
+        run_script(&app, Some(tt.slug(side)), "qty", returns).await;
     }
 }
 

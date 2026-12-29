@@ -92,6 +92,12 @@ pub enum PooledConn {
     Sqlite(crate::sql::DbConn<sqlx::Sqlite>),
 }
 
+impl crate::sql::db_pool::Discard for PoolConn {
+    fn discard(&mut self) {
+        self.close_on_drop();
+    }
+}
+
 impl Pool {
     /// Take one connection to run several queries on; see [`PoolConn`].
     ///
@@ -278,6 +284,20 @@ pub enum RowRef<'r> {
     Mysql(&'r sqlx::mysql::MySqlRow),
     #[cfg(feature = "sqlite")]
     Sqlite(&'r sqlx::sqlite::SqliteRow),
+}
+
+impl RowRef<'_> {
+    /// The row as a `T`, its columns found by name.
+    pub(crate) fn model<T: super::DecodeModel>(&self) -> Result<T, sqlx::Error> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(r) => <T as sqlx::FromRow<sqlx::postgres::PgRow>>::from_row(r),
+            #[cfg(feature = "mysql")]
+            Self::Mysql(r) => <T as sqlx::FromRow<sqlx::mysql::MySqlRow>>::from_row(r),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(r) => <T as sqlx::FromRow<sqlx::sqlite::SqliteRow>>::from_row(r),
+        }
+    }
 }
 
 /// Decode each row as it arrives, so raw rows are never all held.
@@ -984,6 +1004,20 @@ pub async fn write_tx(pool: &Pool) -> Result<WriteTx, ExecError> {
         // No block on `pool`: the write's own transaction.
         None => Ok(WriteTx(WriteTxConn::Own(
             super::tx::begin(pool, true).await?,
+        ))),
+    }
+}
+
+/// [`write_tx`] whose own transaction begins as `own_claim_transaction`.
+///
+/// # Errors
+/// As [`write_tx`].
+#[cfg(all(feature = "tenancy", feature = "admin"))]
+pub(crate) async fn claim_write_tx(pool: &Pool) -> Result<WriteTx, ExecError> {
+    match atomic::join(pool, Stmt::Write).await {
+        Some(w) => Ok(WriteTx(WriteTxConn::Joined(w?))),
+        None => Ok(WriteTx(WriteTxConn::Own(
+            atomic::begin_read_committed(pool).await?,
         ))),
     }
 }

@@ -148,7 +148,7 @@ pub async fn create_tenant<DB: TenantDb>(
         migrations_dir.to_owned(),
         slug.to_owned(),
     );
-    tokio::spawn(crate::migrate::carry_timeouts(async move {
+    crate::serve_core::spawn_on_main(crate::migrate::carry_timeouts(async move {
         create_tenant_inner(&pools, &url, &dir, &slug, opts).await
     }))
     .await

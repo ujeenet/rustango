@@ -1366,6 +1366,7 @@ impl ::rustango::__rt::core::__PkKey for Event {
     ::rustango::__rt::core::Model > ::__rustango_audited_delete,).with_audited_create(<
     Event as ::rustango::__rt::core::Model > ::__rustango_audited_create)
     .with_audited_update_record(< Event as ::rustango::__rt::core::Model >
-    ::__rustango_audited_update_record,).with_audited_cascade(< Event as
-    ::rustango::__rt::core::Model > ::__rustango_audited_cascade)
+    ::__rustango_audited_update_record,).with_audited_row(< Event as
+    ::rustango::__rt::core::Model > ::__rustango_audited_row).with_audited_cascade(<
+    Event as ::rustango::__rt::core::Model > ::__rustango_audited_cascade)
 }

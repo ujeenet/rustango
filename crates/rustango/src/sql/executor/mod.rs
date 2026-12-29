@@ -510,6 +510,8 @@ pub use row_to_json::row_to_json;
 pub use row_to_json::row_to_json_my;
 #[cfg(feature = "sqlite")]
 pub use row_to_json::row_to_json_sqlite;
+#[cfg(all(feature = "serializer", any(feature = "admin", feature = "tenancy")))]
+pub(crate) use row_to_json::select_one_row_both_tx;
 pub(crate) use row_to_json::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
 pub use row_to_json::{select_one_row_as_json, select_rows_as_json};
 #[cfg(any(feature = "admin", feature = "template_views"))]
@@ -739,10 +741,14 @@ pub(crate) use bind::bind_pg;
 pub(crate) use bind::bind_sqlite;
 
 mod tx;
+#[cfg(feature = "tenancy")]
+pub(crate) use tx::own_claim_transaction;
 pub use tx::{own_transaction, transaction_pool, write_transaction, PoolTx, TxConn};
 
 // One executor for every `_on` method.
 mod on;
+#[cfg(all(feature = "tenancy", feature = "admin"))]
+pub(crate) use on::claim_write_tx;
 pub(crate) use on::RowRef;
 use on::{on_pool, pool_exec, pool_rows};
 pub use on::{write_tx, PoolConn, PooledConn, ReusableExecutor, SqlExecutor, WriteTx};
@@ -2279,41 +2285,68 @@ pub(crate) async fn bulk_insert_rows_tx(
     let mut out = Vec::with_capacity(query.rows.len());
     let stmts = tx.render(|d| compile_bulk_insert_batches(d, query))?;
     for stmt in stmts {
-        // Gated like `execute_tx`: after a rollback this would commit in autocommit.
-        let gate = atomic::gate(tx)?;
-        let ran: Result<Vec<InsertReturningPool>, ExecError> = async {
-            crate::sql::query_counter::bump();
-            match &mut tx.conn {
-                #[cfg(feature = "postgres")]
-                TxConn::Postgres(t) => {
-                    Ok(
-                        bind_pg(crate::sql::audited::query(stmt.sql), stmt.params, &tx.temps)?
-                            .fetch_all(&mut **t)
-                            .await?
-                            .into_iter()
-                            .map(InsertReturningPool::PgRow)
-                            .collect::<Vec<_>>(),
-                    )
-                }
-                #[cfg(feature = "mysql")]
-                TxConn::Mysql(_) => unreachable!("refused above"),
-                #[cfg(feature = "sqlite")]
-                TxConn::Sqlite(t) => {
-                    Ok(
-                        bind_sqlite(crate::sql::audited::query(stmt.sql), stmt.params, &tx.temps)?
-                            .fetch_all(&mut **t)
-                            .await?
-                            .into_iter()
-                            .map(InsertReturningPool::SqliteRow)
-                            .collect::<Vec<_>>(),
-                    )
-                }
-            }
-        }
-        .await;
-        out.extend(gate.check(ran)?);
+        out.extend(returned_rows_tx(tx, stmt).await?);
     }
     Ok(out)
+}
+
+/// Every row `stmt`, a write with RETURNING, gives back. PG and SQLite only.
+#[cfg_attr(
+    not(any(feature = "postgres", feature = "sqlite")),
+    allow(unused_variables)
+)]
+async fn returned_rows_tx(
+    tx: &mut PoolTx<'_>,
+    stmt: crate::sql::CompiledStatement,
+) -> Result<Vec<InsertReturningPool>, ExecError> {
+    // Gated like `execute_tx`: after a rollback this would commit in autocommit.
+    let gate = atomic::gate(tx)?;
+    let ran: Result<Vec<InsertReturningPool>, ExecError> = async {
+        crate::sql::query_counter::bump();
+        match &mut tx.conn {
+            #[cfg(feature = "postgres")]
+            TxConn::Postgres(t) => {
+                Ok(
+                    bind_pg(crate::sql::audited::query(stmt.sql), stmt.params, &tx.temps)?
+                        .fetch_all(&mut **t)
+                        .await?
+                        .into_iter()
+                        .map(InsertReturningPool::PgRow)
+                        .collect::<Vec<_>>(),
+                )
+            }
+            #[cfg(feature = "mysql")]
+            TxConn::Mysql(_) => unreachable!("the MySQL writer refuses RETURNING"),
+            #[cfg(feature = "sqlite")]
+            TxConn::Sqlite(t) => {
+                Ok(
+                    bind_sqlite(crate::sql::audited::query(stmt.sql), stmt.params, &tx.temps)?
+                        .fetch_all(&mut **t)
+                        .await?
+                        .into_iter()
+                        .map(InsertReturningPool::SqliteRow)
+                        .collect::<Vec<_>>(),
+                )
+            }
+        }
+    }
+    .await;
+    gate.check(ran)
+}
+
+/// [`update_tx`] with `RETURNING <returning>`: the rows as written. PG and
+/// SQLite only.
+///
+/// # Errors
+/// As [`update_tx`]; the writer refuses RETURNING on MySQL.
+pub(crate) async fn update_returning_tx(
+    tx: &mut PoolTx<'_>,
+    query: &UpdateQuery,
+    returning: &[&'static str],
+) -> Result<Vec<InsertReturningPool>, ExecError> {
+    query.validate()?;
+    let stmt = tx.render(|d| crate::sql::compile_update_returning(d, query, returning))?;
+    returned_rows_tx(tx, stmt).await
 }
 
 /// `UPDATE` inside an open transaction; returns rows affected.

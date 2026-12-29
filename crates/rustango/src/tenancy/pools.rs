@@ -961,6 +961,8 @@ pub struct TenantPools<DB: TenantDb> {
     maintenance: std::sync::RwLock<std::collections::BTreeMap<String, Parked>>,
     /// Ticks when the maintenance set changes, so tenant workers stop at once.
     maintenance_changed: tokio::sync::watch::Sender<()>,
+    /// The registry cache table was there at the last read of it.
+    maintenance_table_seen: std::sync::atomic::AtomicBool,
     /// The watcher runs; else [`Self::background_pool`] keeps the set fresh.
     watching_maintenance: std::sync::atomic::AtomicBool,
     /// When a background pool last read the set, with no watcher running.
@@ -1105,6 +1107,7 @@ impl<DB: TenantDb> TenantPools<DB> {
             database_name: Arc::default(),
             maintenance: std::sync::RwLock::default(),
             maintenance_changed: tokio::sync::watch::Sender::new(()),
+            maintenance_table_seen: std::sync::atomic::AtomicBool::new(false),
             watching_maintenance: std::sync::atomic::AtomicBool::new(false),
             maintenance_read: std::sync::Mutex::new(None),
             migrated_hooks: super::MigratedHooks::default(),
@@ -1633,7 +1636,11 @@ impl<DB: TenantDb> TenantPools<DB> {
     /// # Errors
     /// Reading the registry cache.
     pub(crate) async fn sync_maintenance(&self) -> Result<(), crate::migrate::MigrateError> {
-        let rows = crate::migrate::v2::ledger::cache_runs(&self.registry_pool()).await?;
+        let rows = crate::migrate::v2::ledger::cache_runs(
+            &self.registry_pool(),
+            &self.maintenance_table_seen,
+        )
+        .await?;
         let mut set = self
             .maintenance
             .write()
@@ -1676,7 +1683,7 @@ impl<DB: TenantDb> TenantPools<DB> {
         }
         // Weak: the watcher never keeps the pools (and their connections) open.
         let pools = Arc::downgrade(self);
-        tokio::spawn(async move {
+        crate::serve_core::spawn_on_main(async move {
             // A watcher that dies (a panic, its runtime gone) hands the gate back.
             let _watching = Watching(pools.clone());
             let mut tick = tokio::time::interval(MAINTENANCE_RECHECK);
@@ -3893,16 +3900,16 @@ mod ensure_sqlite_creates_tests {
 /// be reused.
 #[cfg(feature = "postgres")]
 fn reset_pg_search_path(
-    conn: crate::sql::DbConn<sqlx::Postgres>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-    Box::pin(reset_or_close(conn, "RESET search_path"))
+    conn: &mut crate::sql::DbConn<sqlx::Postgres>,
+) -> futures_util::future::BoxFuture<'_, bool> {
+    Box::pin(run_reset(conn, "RESET search_path"))
 }
 
-/// Run `reset` on a released connection; close it when that fails.
+/// Run `reset` on a released connection; `false` when that fails.
 #[cfg(feature = "postgres")]
-async fn reset_or_close(mut conn: crate::sql::DbConn<sqlx::Postgres>, reset: &'static str) {
-    match sqlx::query(reset).execute(&mut conn).await {
-        Ok(_) => drop(conn),
+async fn run_reset(conn: &mut crate::sql::DbConn<sqlx::Postgres>, reset: &'static str) -> bool {
+    match sqlx::query(reset).execute(conn).await {
+        Ok(_) => true,
         Err(error) => {
             tracing::warn!(
                 target: "rustango::tenancy::pools",
@@ -3911,7 +3918,7 @@ async fn reset_or_close(mut conn: crate::sql::DbConn<sqlx::Postgres>, reset: &'s
                 "could not reset a connection on release; closing it rather than \
                  returning it to its pool",
             );
-            let _ = conn.close().await;
+            false
         }
     }
 }
@@ -3922,15 +3929,15 @@ async fn reset_or_close(mut conn: crate::sql::DbConn<sqlx::Postgres>, reset: &'s
 /// statements in the one round trip `RESET search_path` took.
 #[cfg(feature = "postgres")]
 fn reset_pg_registry_conn(
-    mut conn: crate::sql::DbConn<sqlx::Postgres>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    conn: &mut crate::sql::DbConn<sqlx::Postgres>,
+) -> futures_util::future::BoxFuture<'_, bool> {
     Box::pin(async move {
         // sqlx's own cache must forget the statements `DISCARD ALL` drops.
         match conn
             .tracked(|c| Box::pin(sqlx::Connection::clear_cached_statements(c)))
             .await
         {
-            Ok(()) => reset_or_close(conn, "DISCARD ALL").await,
+            Ok(()) => run_reset(conn, "DISCARD ALL").await,
             Err(error) => {
                 tracing::warn!(
                     target: "rustango::tenancy::pools",
@@ -3938,7 +3945,7 @@ fn reset_pg_registry_conn(
                     "could not drop a tenant's prepared statements on release; closing the \
                      connection rather than returning it to its pool",
                 );
-                let _ = conn.close().await;
+                false
             }
         }
     })

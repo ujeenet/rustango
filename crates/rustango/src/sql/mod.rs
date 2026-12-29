@@ -121,7 +121,9 @@ pub(crate) use writers::{
     compile_answer, compile_fill, create_view, drop_view, inline_condition, inline_expr,
     inline_query, routines, COLUMN_SLOT,
 };
-pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
+pub(crate) use writers::{
+    compile_date_buckets, compile_delete_plan, compile_update_returning, DateBucket,
+};
 
 pub use array::Array;
 pub use auto::{Auto, UnsavedRow};
@@ -187,6 +189,8 @@ pub use vector::Vector;
 pub(crate) use executor::after_commit_on;
 #[cfg(feature = "_axum")]
 pub(crate) use executor::atomic_request;
+#[cfg(all(feature = "tenancy", feature = "admin"))]
+pub(crate) use executor::claim_write_tx;
 #[cfg(any(feature = "jobs", feature = "cache"))]
 pub(crate) use executor::in_any_block;
 #[cfg(feature = "tenancy")]
@@ -195,6 +199,8 @@ pub(crate) use executor::insert_or_ignore_tx;
 pub(crate) use executor::lock_for_insert_tx;
 #[cfg(feature = "tenancy")]
 pub(crate) use executor::lock_on;
+#[cfg(feature = "tenancy")]
+pub(crate) use executor::own_claim_transaction;
 #[cfg(feature = "sse")]
 pub(crate) use executor::raw_write;
 #[cfg(any(feature = "tenancy", feature = "cache"))]
@@ -225,6 +231,7 @@ pub(crate) use executor::{ensure_indexes, index_names, BootIndex};
 pub(crate) use executor::cells_as_json_strict_on;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub(crate) use executor::select_rows_scoped_related;
+pub(crate) use executor::update_returning_tx;
 pub(crate) use executor::{in_migration_step, migration_step};
 pub(crate) use executor::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
 // The executor's entry points. `FetcherPool` & co are derive-implemented:
@@ -266,6 +273,8 @@ pub use executor::{
 pub(crate) use executor::one_row_as_json_on;
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 pub(crate) use executor::run_on;
+#[cfg(all(feature = "serializer", any(feature = "admin", feature = "tenancy")))]
+pub(crate) use executor::select_one_row_both_tx;
 #[cfg(any(
     feature = "tenancy",
     feature = "admin-staff",

@@ -48,7 +48,7 @@ use axum::http::{HeaderValue, Request, Response, StatusCode};
 use axum::middleware::Next;
 use axum::Router;
 use flate2::write::{GzEncoder, ZlibEncoder};
-use flate2::Compression;
+use flate2::{Compress, Compression, Crc, FlushCompress, Status};
 
 use crate::http::body::collect_capped;
 
@@ -304,6 +304,9 @@ async fn encode_off_runtime(
     bytes: axum::body::Bytes,
     level: u32,
 ) -> std::io::Result<Vec<u8>> {
+    if matches!(enc, Encoding::Gzip) && bytes.len() < BLOCKING_THRESHOLD {
+        return gzip_reused(&bytes, level);
+    }
     off_runtime(bytes, move |b| encode(enc, b, level)).await
 }
 
@@ -318,6 +321,50 @@ where
     tokio::task::spawn_blocking(move || f(&bytes))
         .await
         .map_err(std::io::Error::other)?
+}
+
+/// [`encode`] to gzip with this thread's compressor. Its state is about
+/// 300 KB, so making a new one costs more than compressing a small body. Not
+/// for the blocking pool, whose many threads would each keep one.
+fn gzip_reused(bytes: &[u8], level: u32) -> std::io::Result<Vec<u8>> {
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(u32, Compress)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    /// Deflate, no optional fields, no time, unknown system.
+    const HEADER: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255];
+
+    LAST.with_borrow_mut(|last| {
+        let deflate = match last {
+            Some((had, deflate)) if *had == level => {
+                deflate.reset();
+                deflate
+            }
+            _ => {
+                &mut last
+                    .insert((level, Compress::new(Compression::new(level), false)))
+                    .1
+            }
+        };
+        let mut out = Vec::with_capacity(bytes.len() / 2 + 64);
+        out.extend_from_slice(&HEADER);
+        let mut rest = bytes;
+        loop {
+            let before = deflate.total_in();
+            let status = deflate.compress_vec(rest, &mut out, FlushCompress::Finish)?;
+            // Fits: the body is under `BLOCKING_THRESHOLD`.
+            rest = &rest[(deflate.total_in() - before) as usize..];
+            if status == Status::StreamEnd {
+                break;
+            }
+            out.reserve(rest.len() / 2 + 64);
+        }
+        let mut crc = Crc::new();
+        crc.update(bytes);
+        out.extend_from_slice(&crc.sum().to_le_bytes());
+        out.extend_from_slice(&crc.amount().to_le_bytes());
+        Ok(out)
+    })
 }
 
 fn encode(enc: Encoding, bytes: &[u8], level: u32) -> std::io::Result<Vec<u8>> {
@@ -990,5 +1037,25 @@ mod tests {
         let default = compress_string(&payload).unwrap();
         let explicit = compress_string_with_level(&payload, 6).unwrap();
         assert_eq!(default, explicit);
+    }
+
+    /// Every body comes back whole, whatever the same compressor did before.
+    #[test]
+    fn a_reused_compressor_gives_the_same_bytes() {
+        let noise: Vec<u8> = (0..60_000u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        let text = b"rustango ".repeat(4000);
+        for level in [0, 1, 4, 4, 9] {
+            for body in [&noise[..], &text, b"", b"x", &noise[..700]] {
+                let packed = gzip_reused(body, level).unwrap();
+                let mut back = Vec::new();
+                GzDecoder::new(&packed[..]).read_to_end(&mut back).unwrap();
+                assert_eq!(back, body, "level {level}, {} bytes", body.len());
+                let fresh = encode(Encoding::Gzip, body, level).unwrap();
+                // The header differs in its "how hard" hint only.
+                assert_eq!(packed[10..], fresh[10..], "level {level}");
+            }
+        }
     }
 }

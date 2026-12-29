@@ -1901,6 +1901,7 @@ impl ::rustango::__rt::core::__PkKey for Constrained {
     .with_audited_create(< Constrained as ::rustango::__rt::core::Model >
     ::__rustango_audited_create).with_audited_update_record(< Constrained as
     ::rustango::__rt::core::Model > ::__rustango_audited_update_record,)
-    .with_audited_cascade(< Constrained as ::rustango::__rt::core::Model >
-    ::__rustango_audited_cascade)
+    .with_audited_row(< Constrained as ::rustango::__rt::core::Model >
+    ::__rustango_audited_row).with_audited_cascade(< Constrained as
+    ::rustango::__rt::core::Model > ::__rustango_audited_cascade)
 }
