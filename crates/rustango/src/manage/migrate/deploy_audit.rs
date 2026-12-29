@@ -291,7 +291,9 @@ pub(super) fn serve_audit(
     out: &mut DeployAuditFindings,
 ) {
     match options {
-        Ok(options) => out.warnings.extend(options.small_pool(pool)),
+        Ok(options) => out
+            .warnings
+            .extend(crate::server::pool_fit::small_pool(options, pool)),
         Err(e) => out.errors.push(e.to_string()),
     }
 }

@@ -17,7 +17,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Changed
 
 - Server: a connection keeps one copy of the app. Before, each request made its own.
-- `CompressionLayer`: less work for each answer it does not compress.
+- `CompressionLayer` boxes a future only for an answer it compresses.
 - `CompressionLayer`: an answer of known size below `min_size_bytes` is sent on without reading it first.
 
 ### Fixed

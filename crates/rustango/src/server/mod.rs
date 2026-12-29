@@ -64,6 +64,9 @@ pub(crate) use docs_link::VERSION_DOCS_URL;
 ))]
 pub use docs_link::{DocsLink, DocsLinkError};
 
+#[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
+pub(crate) mod pool_fit;
+
 /// Graceful-shutdown signal handling — SIGINT **and** SIGTERM in one place,
 /// so no serve path handles only half of them. See
 /// [`shutdown::shutdown_signal`].

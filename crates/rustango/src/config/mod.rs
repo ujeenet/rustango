@@ -43,7 +43,7 @@ pub(crate) mod registry;
 mod sections;
 
 /// `[server] runtime`.
-pub use crate::server::shutdown::ServeRuntime;
+pub use crate::server::shutdown::options::ServeRuntime;
 /// `[tenancy.schema_aliases] no_tenant`, nameable without the `tenancy` feature.
 pub use crate::sql::schema_alias::NoTenant;
 #[cfg(test)]

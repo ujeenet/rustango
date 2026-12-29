@@ -35,6 +35,16 @@ const fn key(path: &'static str, reader: Reader) -> Key {
     }
 }
 
+/// A key whose bare variables win over the file.
+const fn env_key(path: &'static str, reader: Reader, env: &'static [&'static str]) -> Key {
+    Key {
+        path,
+        reader,
+        secret: false,
+        env,
+    }
+}
+
 const fn secret(path: &'static str, reader: Reader) -> Key {
     Key {
         path,
@@ -139,20 +149,14 @@ pub(crate) const KEYS: &[Key] = &[
     key("admin.require_access_admin", TENANCY),
     key("admin.session_timeout_minutes", ADMIN),
     key("admin.docs_link", ADMIN),
-    Key {
-        path: "tenancy.apex_domain",
-        reader: F,
-        secret: false,
-        env: &["RUSTANGO_APEX_DOMAIN"],
-    },
+    env_key("tenancy.apex_domain", F, &["RUSTANGO_APEX_DOMAIN"]),
     key("tenancy.schema_aliases", F),
     key("tenancy.provision", F),
-    Key {
-        path: "tenancy.sso_central_host",
-        reader: F,
-        secret: false,
-        env: &["RUSTANGO_SSO_CENTRAL_HOST"],
-    },
+    env_key(
+        "tenancy.sso_central_host",
+        F,
+        &["RUSTANGO_SSO_CENTRAL_HOST"],
+    ),
     key("tenancy.max_cached_database_pools", TENANCY),
     key("tenancy.database_pool_max_connections", TENANCY),
     key("tenancy.max_cached_scoped_pools", TENANCY),
@@ -166,12 +170,7 @@ pub(crate) const KEYS: &[Key] = &[
     key("cache.redis_command_timeout_ms", CACHE),
     key("jobs.backend", JOBS),
     key("jobs.concurrency", JOBS),
-    Key {
-        path: "workers.probe_addr",
-        reader: F,
-        secret: false,
-        env: &["RUSTANGO_PROBE_ADDR"],
-    },
+    env_key("workers.probe_addr", F, &["RUSTANGO_PROBE_ADDR"]),
     key("mail.backend", MAIL),
     key("mail.smtp_host", MAIL),
     key("mail.smtp_port", MAIL),
@@ -186,12 +185,7 @@ pub(crate) const KEYS: &[Key] = &[
     key("mail.managers", MAIL),
     key("mail.allow_recipients", MAIL),
     key("mail.file_email_dir", MAIL),
-    Key {
-        path: "server.bind",
-        reader: F,
-        secret: false,
-        env: &["RUSTANGO_BIND"],
-    },
+    env_key("server.bind", F, &["RUSTANGO_BIND"]),
     key("server.request_timeout_secs", F),
     key("server.max_body_bytes", F),
     key("server.compression_level", F),
@@ -199,30 +193,26 @@ pub(crate) const KEYS: &[Key] = &[
     key("server.migrate_on_boot", F),
     key("server.migrate_lock_timeout_secs", F),
     key("server.trusted_proxies", F),
-    Key {
-        path: "server.runtime",
-        reader: F,
-        secret: false,
-        env: &[crate::server::shutdown::options::RUNTIME_ENV],
-    },
-    Key {
-        path: "server.max_connections",
-        reader: F,
-        secret: false,
-        env: &[crate::server::shutdown::options::MAX_CONNECTIONS_ENV],
-    },
-    Key {
-        path: "server.header_read_timeout_secs",
-        reader: F,
-        secret: false,
-        env: &[crate::server::shutdown::options::HEADER_READ_TIMEOUT_ENV],
-    },
-    Key {
-        path: "server.keep_alive_timeout_secs",
-        reader: F,
-        secret: false,
-        env: &[crate::server::shutdown::options::KEEP_ALIVE_TIMEOUT_ENV],
-    },
+    env_key(
+        "server.runtime",
+        F,
+        &[crate::server::shutdown::options::RUNTIME_ENV],
+    ),
+    env_key(
+        "server.max_connections",
+        F,
+        &[crate::server::shutdown::options::MAX_CONNECTIONS_ENV],
+    ),
+    env_key(
+        "server.header_read_timeout_secs",
+        F,
+        &[crate::server::shutdown::options::HEADER_READ_TIMEOUT_ENV],
+    ),
+    env_key(
+        "server.keep_alive_timeout_secs",
+        F,
+        &[crate::server::shutdown::options::KEEP_ALIVE_TIMEOUT_ENV],
+    ),
     key("server.routes", F),
     key("auth.jwt.access_ttl_secs", JWT),
     key("auth.jwt.refresh_ttl_secs", JWT),

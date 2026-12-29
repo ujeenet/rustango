@@ -20,8 +20,8 @@ pub(crate) mod options;
 use options::ConnLimits;
 #[cfg(feature = "_axum")]
 pub(crate) use options::ServeOptions;
-#[cfg(any(feature = "_axum", feature = "config"))]
-pub use options::ServeRuntime;
+#[cfg(feature = "_axum")]
+pub(crate) use options::ServeRuntime;
 
 /// Waits until the process is asked to stop, by Ctrl-C (SIGINT) or
 /// SIGTERM; on Windows by Ctrl-C, Ctrl-Break, a closed console or a
@@ -980,14 +980,6 @@ mod tests {
     #[cfg(feature = "runtime")]
     use crate::server::bind_announced;
 
-    /// `runtime` with the default limits.
-    fn on(runtime: ServeRuntime) -> ServeOptions {
-        ServeOptions {
-            runtime,
-            ..Default::default()
-        }
-    }
-
     /// Runs each body on both serve runtimes, `per_core` with four cores.
     macro_rules! on_both_runtimes {
         ($($(#[$cfg:meta])* $name:ident,)+) => {
@@ -1152,7 +1144,7 @@ mod tests {
             Box::pin(async move {
                 let _ = on_stop.await;
             }),
-            on(runtime),
+            ServeOptions::on(runtime),
             listener,
             BuiltRouter::new(app),
             std::time::Duration::from_millis(200),
@@ -1249,16 +1241,22 @@ mod tests {
         ready: bool,
     }
 
+    impl Probe {
+        fn new(copies: std::sync::Arc<std::sync::atomic::AtomicUsize>, waits: bool) -> Self {
+            Self {
+                copies,
+                waits,
+                asked: false,
+                ready: false,
+            }
+        }
+    }
+
     impl Clone for Probe {
         fn clone(&self) -> Self {
             self.copies
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Self {
-                copies: self.copies.clone(),
-                waits: self.waits,
-                asked: false,
-                ready: false,
-            }
+            Self::new(self.copies.clone(), self.waits)
         }
     }
 
@@ -1290,12 +1288,7 @@ mod tests {
     async fn requests_on_a_connection_do_not_copy_the_app(runtime: ServeRuntime) {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let copies = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let app = Probe {
-            copies: copies.clone(),
-            waits: false,
-            asked: false,
-            ready: false,
-        };
+        let app = Probe::new(copies.clone(), false);
         let (addr, _stop) = serve_any(runtime, app, 10_000).await;
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
         let mut buf = [0u8; 256];
@@ -1313,12 +1306,7 @@ mod tests {
 
     /// An app that is not ready at once still answers.
     async fn an_app_that_must_wait_is_still_served(runtime: ServeRuntime) {
-        let app = Probe {
-            copies: std::sync::Arc::default(),
-            waits: true,
-            asked: false,
-            ready: false,
-        };
+        let app = Probe::new(std::sync::Arc::default(), true);
         let (addr, _stop) = serve_any(runtime, app, 10_000).await;
         let resp = tokio::time::timeout(std::time::Duration::from_secs(3), get(addr, "/")).await;
         assert!(resp.unwrap().starts_with("HTTP/1.1 200"));
@@ -1464,7 +1452,7 @@ mod tests {
             Box::pin(async move {
                 let _ = on_stop.await;
             }),
-            on(runtime),
+            ServeOptions::on(runtime),
             listener,
             BuiltRouter::new(app),
             drain,
@@ -2070,7 +2058,7 @@ mod tests {
             let addr = listener.local_addr().unwrap();
             let server = tokio::spawn(serve_with(
                 Box::pin(std::future::pending()),
-                on(ServeRuntime::PerCore),
+                ServeOptions::on(ServeRuntime::PerCore),
                 listener,
                 Brittle(breaks.clone()),
                 std::time::Duration::from_secs(1),

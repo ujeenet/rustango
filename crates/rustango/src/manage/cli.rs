@@ -2976,7 +2976,7 @@ impl Cli {
         if role == Role::Workers {
             return self.workers_after_boot(pool, services).await;
         }
-        options.warn_small_pool(&pool);
+        crate::server::pool_fit::warn_small_pool(options, &pool);
         let drain = self.drain_timeout();
         // Before migrating: a login route that counts per process stops the boot early.
         let app = self.assemble(pool.clone())?;
@@ -3567,7 +3567,7 @@ fn warn_if_settings_inert() {
         settings = %inert.join(", "),
         "these settings are configured but NOT being applied — no settings layer is \
          installed. Add `.with_settings_from_env()` to the `Cli` builder chain to \
-         activate them (CORS, body limit, request timeout, security headers, \
+         activate them (CORS, compression, body limit, request timeout, security headers, \
          access-log switch, redacted query params). \
          A `[security] csp` you set also takes effect then, and can break \
          pages that use inline script."

@@ -843,6 +843,8 @@ pub struct ServerSettings {
     pub max_body_bytes: Option<u64>,
     /// Compress the answers of the app's own routes, from 1 (fastest) to 9
     /// (smallest). `None` compresses nothing. Needs the `compression` feature.
+    /// The size of a page with both a secret and a visitor's text can leak
+    /// the secret: send `Cache-Control: no-transform` on it.
     #[serde(deserialize_with = "compression_level")]
     pub compression_level: Option<u32>,
     /// Seconds open connections get to finish after SIGTERM before they
@@ -863,7 +865,7 @@ pub struct ServerSettings {
     /// one runtime per CPU core, which needs handlers that never block and a
     /// `[database] pool_max_size` of at least 2 × (cores + 1). Not on
     /// Windows. The `RUSTANGO_SERVE_RUNTIME` env var wins over it.
-    pub runtime: Option<crate::server::shutdown::ServeRuntime>,
+    pub runtime: Option<super::ServeRuntime>,
     /// Connections open at once, WebSockets included; the next client waits.
     /// `None` means 10 000. `RUSTANGO_MAX_CONNECTIONS` wins over it.
     pub max_connections: Option<std::num::NonZeroUsize>,

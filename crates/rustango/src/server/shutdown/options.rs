@@ -170,59 +170,27 @@ impl ServeOptions {
         })
     }
 
+    /// How many cores share the database pool, on the per-core runtime.
+    #[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
+    pub(crate) fn cores(self) -> Option<usize> {
+        (self.runtime == ServeRuntime::PerCore).then(super::main_workers)
+    }
+
+    /// `runtime` with the default limits.
+    #[cfg(test)]
+    pub(crate) fn on(runtime: ServeRuntime) -> Self {
+        Self {
+            runtime,
+            ..Self::default()
+        }
+    }
+
     /// These options on the main runtime, for a worker's probes.
     #[cfg(feature = "manage")]
     pub(super) fn probes() -> Self {
         Self {
             runtime: ServeRuntime::Shared,
             limits: ConnLimits::default().or_env(),
-        }
-    }
-}
-
-/// A pool the cores cannot split makes `per-core` slower without a sign of it.
-#[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
-impl ServeOptions {
-    /// Why `pool` does not fit the per-core runtime, and what to set.
-    pub(crate) fn small_pool(self, pool: &crate::sql::Pool) -> Option<String> {
-        if self.runtime != ServeRuntime::PerCore {
-            return None;
-        }
-        let cores = super::main_workers();
-        let (max, needed) = pool.too_small_for(cores)?;
-        Some(format!(
-            "the per-core runtime needs a bigger database pool: {max} connections cannot be \
-             split between {cores} cores, so all cores share them and database requests can be \
-             slower than on the shared runtime. Set `[database] pool_max_size` (or {}) to at \
-             least {needed}, or `[server] runtime` to \"shared\"",
-            crate::sql::MAX_CONNECTIONS_ENV
-        ))
-    }
-
-    /// Log [`Self::small_pool`], once per start.
-    pub(crate) fn warn_small_pool(self, pool: &crate::sql::Pool) {
-        if let Some(why) = self.small_pool(pool) {
-            tracing::warn!(target: "rustango::server", "{why}");
-        }
-    }
-
-    /// The same rule for the tenants' pools. No warning: they are many, and
-    /// small ones can be the right choice.
-    #[cfg(feature = "tenancy")]
-    pub(crate) fn note_small_tenant_pools(self, pools: &crate::tenancy::TenantPoolsConfig) {
-        let needed = crate::sql::smallest_split_pool(super::main_workers());
-        let (database, scoped) = (
-            pools.database_pool_max_connections,
-            pools.scoped_pool_max_connections,
-        );
-        if self.runtime == ServeRuntime::PerCore && (database.min(scoped) as usize) < needed {
-            tracing::info!(
-                target: "rustango::server",
-                database_pool_max_connections = database,
-                scoped_pool_max_connections = scoped,
-                "a tenant's pool is split between the cores from {needed} connections on; all \
-                 cores share a smaller one, which can be slower than on the shared runtime",
-            );
         }
     }
 }
@@ -315,33 +283,5 @@ mod tests {
         assert!(tokio::time::Instant::now()
             .checked_add(limits.keep_alive)
             .is_some());
-    }
-
-    /// The rule of `small_pool`, at its edge and with nothing to say.
-    #[cfg(all(feature = "manage", feature = "sqlite", not(windows)))]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_pool_too_small_to_split_is_reported_with_the_size_to_set() {
-        let tmp = tempfile::tempdir().unwrap();
-        let file = format!("sqlite:{}?mode=rwc", tmp.path().join("a.db").display());
-        let pool = |url: &str, max| {
-            let pool = crate::sql::SqlitePoolOptions::new()
-                .max_connections(max)
-                .connect_lazy(url)
-                .unwrap();
-            crate::sql::Pool::from(pool)
-        };
-        let on = |runtime| ServeOptions {
-            runtime,
-            ..Default::default()
-        };
-        let per_core = on(ServeRuntime::PerCore);
-        let said = per_core.small_pool(&pool(&file, 9)).expect("9 < 10");
-        for part in ["9 connections", "4 cores", "at least 10", "pool_max_size"] {
-            assert!(said.contains(part), "{part}: {said}");
-        }
-        assert_eq!(per_core.small_pool(&pool(&file, 10)), None);
-        // Never split, so no size helps.
-        assert_eq!(per_core.small_pool(&pool("sqlite::memory:", 1)), None);
-        assert_eq!(on(ServeRuntime::Shared).small_pool(&pool(&file, 1)), None);
     }
 }

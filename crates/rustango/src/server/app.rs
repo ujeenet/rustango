@@ -220,7 +220,7 @@ impl AppBuilder {
     /// an error.
     pub async fn serve(self, addr: &str) -> Result<(), Box<dyn std::error::Error>> {
         let options = crate::server::shutdown::ServeOptions::from_env()?;
-        options.warn_small_pool(&self.pool);
+        crate::server::pool_fit::warn_small_pool(options, &self.pool);
         let app = self.into_service();
         crate::observe::announce();
         let listener =

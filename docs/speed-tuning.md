@@ -280,9 +280,10 @@ A busy core can borrow free connections from the others: at once when they were
 not used lately, after about a tenth of a second otherwise.
 
 **Never block in a handler.** In `shared` mode another thread can pick up the
-waiting requests. In `per-core` mode they wait on that core. Use
-`tokio::task::spawn_blocking` for slow, blocking work.
-`tokio::task::block_in_place` panics in this mode.
+waiting requests. In `per-core` mode they wait on that core. Look for slow file
+reads, password hashing, big loops and `std::thread::sleep`, and move them into
+`tokio::task::spawn_blocking`. `tokio::task::block_in_place` panics in this mode,
+also when a crate you use calls it.
 
 Good to know:
 
@@ -295,17 +296,8 @@ Good to know:
 
 ### Switch and switch back
 
-Before you set `per-core`, check four things:
-
-1. **No handler blocks.** Look for slow file reads, password hashing, big loops
-   and `std::thread::sleep`. Move them into `tokio::task::spawn_blocking`.
-2. **No `tokio::task::block_in_place`,** in your code or in a crate you call.
-   It panics.
-3. **The pool is big enough.** Set `[database] pool_max_size` to at least
-   2 × (cores + 1). `cargo run -- check --deploy` tells you if it is not.
-4. **The server does not run on Windows.**
-
-Then set `runtime = "per-core"` and restart. Read the start log. It names the mode:
+First check the two rules above: a big enough pool, and no handler that blocks.
+Then set `runtime = "per-core"` and restart. The start log names the mode:
 
 ```text
 INFO rustango::server: serving on the per-core runtime cores=8
@@ -314,10 +306,8 @@ INFO rustango::server: serving on the per-core runtime cores=8
 If there is a warning about the database pool, fix that first. Then measure your
 own app in both modes.
 
-To switch back, set `runtime = "shared"` or delete the line, and restart. In a
-hurry? `RUSTANGO_SERVE_RUNTIME=shared` wins over the file. Nothing is stored, so
-you can switch as often as you like. Your code, your data and your URLs stay the
-same.
+To switch back, set `runtime = "shared"` or delete the line, and restart. The mode
+changes nothing in your code or your data.
 
 ### Connection limits
 
@@ -420,6 +410,12 @@ We measured JSON answers of 4 to 8 KB:
 Pick 1 when the CPU is full and your clients are near, such as other services in
 the same data centre. Keep 4 for browsers and phones: there the network is slower
 than your CPU.
+
+**Watch out for pages with a secret.** A compressed page gets smaller when the
+same text is in it twice. If a page shows a secret, such as the token of a form,
+next to text a visitor can choose, an attacker can guess the secret from the size
+of many answers. This attack is called BREACH. Send `Cache-Control: no-transform`
+with such a page, and it is not compressed.
 
 ## A short checklist
 

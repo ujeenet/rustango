@@ -1876,8 +1876,8 @@ impl<DB: TenantDb> Builder<DB> {
 
     /// Log the pools `options` cannot split between the cores.
     fn report_small_pools(&self, options: crate::server::shutdown::ServeOptions) {
-        options.warn_small_pool(&self.pools.registry_pool());
-        options.note_small_tenant_pools(self.pools.pool_config());
+        crate::server::pool_fit::warn_small_pool(options, &self.pools.registry_pool());
+        crate::server::pool_fit::note_small_tenant_pools(options, self.pools.pool_config());
     }
 
     #[allow(clippy::unused_self)]
