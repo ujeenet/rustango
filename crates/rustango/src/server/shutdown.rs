@@ -10,6 +10,8 @@
 //! production, with exit code 0 and nothing in the log.
 
 #[cfg(feature = "_axum")]
+mod conn_service;
+#[cfg(feature = "_axum")]
 mod cores;
 #[cfg(any(feature = "_axum", feature = "config"))]
 pub(crate) mod options;
@@ -880,24 +882,11 @@ async fn serve_conn(
     shutdown: Shutdown,
     limits: ConnLimits,
 ) {
-    use tower::ServiceExt as _;
-
     let clock = std::sync::Arc::new(ConnClock::new());
-    let on_request = clock.clone();
     let hold = shutdown.clone();
-    // `ConnectInfo` feeds `access_log`, IP filters and per-IP limits.
-    let svc = app.map_request(move |mut req: axum::http::Request<hyper::body::Incoming>| {
-        req.extensions_mut()
-            .insert(axum::extract::ConnectInfo(addr));
-        req.extensions_mut().insert(shutdown.clone());
-        on_request.mark_served();
-        req.map(axum::body::Body::new)
-    });
+    let svc = conn_service::ConnService::new(app, addr, shutdown, clock.clone());
     let builder = conn_builder(limits, clock.clone());
-    let conn = builder.serve_connection_with_upgrades(
-        hyper_util::rt::TokioIo::new(io),
-        hyper_util::service::TowerToHyperService::new(svc),
-    );
+    let conn = builder.serve_connection_with_upgrades(hyper_util::rt::TokioIo::new(io), svc);
     tokio::pin!(conn);
     let look = tokio::time::sleep(limits.first_head.min(limits.keep_alive));
     tokio::pin!(look);
@@ -1020,6 +1009,8 @@ mod tests {
     on_both_runtimes! {
         an_endless_request_does_not_outlive_the_drain_deadline,
         route_layers_are_built_once_not_per_request,
+        requests_on_a_connection_do_not_copy_the_app,
+        an_app_that_must_wait_is_still_served,
         connections_past_the_cap_wait_for_a_slot,
         #[cfg(feature = "websocket")]
         an_open_websocket_holds_a_connection_slot,
@@ -1204,6 +1195,14 @@ mod tests {
         app: axum::Router,
         max_connections: usize,
     ) -> (std::net::SocketAddr, tokio::sync::oneshot::Sender<()>) {
+        serve_any(runtime, BuiltRouter::new(app), max_connections).await
+    }
+
+    async fn serve_any(
+        runtime: ServeRuntime,
+        app: impl App,
+        max_connections: usize,
+    ) -> (std::net::SocketAddr, tokio::sync::oneshot::Sender<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop, on_stop) = tokio::sync::oneshot::channel::<()>();
@@ -1220,7 +1219,7 @@ mod tests {
                 },
             },
             listener,
-            BuiltRouter::new(app),
+            app,
             std::time::Duration::from_millis(200),
         ));
         (addr, stop)
@@ -1239,6 +1238,84 @@ mod tests {
             assert!(get(addr, "/").await.starts_with("HTTP/1.1 200"));
         }
         assert_eq!(built.count(), once, "layers rebuilt per request");
+    }
+
+    /// Counts its copies; with `waits`, not ready the first time it is asked.
+    struct Probe {
+        copies: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        waits: bool,
+        asked: bool,
+    }
+
+    impl Clone for Probe {
+        fn clone(&self) -> Self {
+            self.copies
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Self {
+                copies: self.copies.clone(),
+                waits: self.waits,
+                asked: false,
+            }
+        }
+    }
+
+    impl tower::Service<axum::http::Request<axum::body::Body>> for Probe {
+        type Response = axum::response::Response;
+        type Error = std::convert::Infallible;
+        type Future = std::future::Ready<Result<Self::Response, Self::Error>>;
+
+        fn poll_ready(
+            &mut self,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            if self.waits && !std::mem::replace(&mut self.asked, true) {
+                cx.waker().wake_by_ref();
+                return std::task::Poll::Pending;
+            }
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, _: axum::http::Request<axum::body::Body>) -> Self::Future {
+            assert!(!self.waits || self.asked, "called before it was ready");
+            std::future::ready(Ok(axum::response::Response::new("ok".into())))
+        }
+    }
+
+    /// A connection keeps one copy of the app: a copy per request writes to
+    /// counters all cores share.
+    async fn requests_on_a_connection_do_not_copy_the_app(runtime: ServeRuntime) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let copies = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let app = Probe {
+            copies: copies.clone(),
+            waits: false,
+            asked: false,
+        };
+        let (addr, _stop) = serve_any(runtime, app, 10_000).await;
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut buf = [0u8; 256];
+        let mut after_first = None;
+        for _ in 0..3 {
+            client
+                .write_all(b"GET / HTTP/1.1\r\nhost: x\r\n\r\n")
+                .await
+                .unwrap();
+            assert!(client.read(&mut buf).await.unwrap() > 0);
+            let now = copies.load(std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(*after_first.get_or_insert(now), now, "copied per request");
+        }
+    }
+
+    /// An app that is not ready at once still answers.
+    async fn an_app_that_must_wait_is_still_served(runtime: ServeRuntime) {
+        let app = Probe {
+            copies: std::sync::Arc::default(),
+            waits: true,
+            asked: false,
+        };
+        let (addr, _stop) = serve_any(runtime, app, 10_000).await;
+        let resp = tokio::time::timeout(std::time::Duration::from_secs(3), get(addr, "/")).await;
+        assert!(resp.unwrap().starts_with("HTTP/1.1 200"));
     }
 
     /// Past `max_connections` a new connection waits until one closes; under it, none waits.

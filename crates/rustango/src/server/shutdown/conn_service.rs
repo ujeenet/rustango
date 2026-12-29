@@ -1,0 +1,60 @@
+//! The app as one connection calls it.
+
+use std::cell::RefCell;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::task::{Context, Waker};
+
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::Request;
+use futures_util::future::Either;
+use hyper::body::Incoming;
+use tower::util::{Oneshot, ServiceExt as _};
+
+use super::{App, ConnClock, Shutdown};
+
+/// One connection's own copy of the app, called in place. A copy per request
+/// would write to reference counts all cores share, which gets slower with
+/// every core.
+pub(super) struct ConnService<A> {
+    app: RefCell<A>,
+    addr: SocketAddr,
+    shutdown: Shutdown,
+    clock: Arc<ConnClock>,
+}
+
+impl<A> ConnService<A> {
+    pub(super) fn new(app: A, addr: SocketAddr, shutdown: Shutdown, clock: Arc<ConnClock>) -> Self {
+        Self {
+            app: RefCell::new(app),
+            addr,
+            shutdown,
+            clock,
+        }
+    }
+}
+
+impl<A: App> hyper::service::Service<Request<Incoming>> for ConnService<A> {
+    type Response = A::Response;
+    type Error = A::Error;
+    type Future = Either<A::Future, Oneshot<A, Request<Body>>>;
+
+    fn call(&self, mut req: Request<Incoming>) -> Self::Future {
+        // `ConnectInfo` feeds `access_log`, IP filters and per-IP limits.
+        req.extensions_mut().insert(ConnectInfo(self.addr));
+        req.extensions_mut().insert(self.shutdown.clone());
+        self.clock.mark_served();
+        let req = req.map(Body::new);
+        let mut app = self.app.borrow_mut();
+        // hyper gives no waker here, so an app that must wait gets its own copy.
+        if app
+            .poll_ready(&mut Context::from_waker(Waker::noop()))
+            .is_ready()
+        {
+            Either::Left(app.call(req))
+        } else {
+            Either::Right(app.clone().oneshot(req))
+        }
+    }
+}

@@ -27,7 +27,7 @@
 
 use std::sync::Arc;
 
-use axum::{Extension, Router};
+use axum::Router;
 
 use crate::core::ModelSchema;
 use crate::sql::{raw_execute_pool, Pool};
@@ -257,6 +257,7 @@ impl AppBuilder {
             .map(crate::http::error_pages::layer::PagesStep::from);
         #[cfg(not(feature = "template_views"))]
         let pages = None::<tower::layer::util::Identity>;
+        let pool = OwnPool(Arc::new(self.pool));
         // Around the whole router, not `Router::layer`: axum copies a layer and
         // all it wraps for every request. Outermost first. The format is
         // outside every layer that answers an error; the pages dress the panic
@@ -267,10 +268,29 @@ impl AppBuilder {
             ))
             .option_layer(pages)
             .layer(crate::panic_guard::CatchPanicsLayer)
-            .layer(Extension(Arc::new(self.pool)))
+            .map_request(move |mut req: axum::extract::Request| {
+                req.extensions_mut().insert(pool.get());
+                req
+            })
             .option_layer(atomic)
             .option_layer(unmatched)
             .service(crate::server::shutdown::BuiltRouter::new(app))
+    }
+}
+
+/// The `Arc<Pool>` handlers extract, a new one per copy: each connection counts
+/// its requests on its own, not on one counter all cores share.
+struct OwnPool(Arc<Pool>);
+
+impl OwnPool {
+    fn get(&self) -> Arc<Pool> {
+        self.0.clone()
+    }
+}
+
+impl Clone for OwnPool {
+    fn clone(&self) -> Self {
+        Self(Arc::new(Pool::clone(&self.0)))
     }
 }
 
@@ -369,6 +389,39 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["message"], crate::error::body::OPAQUE_SERVER_ERROR);
         assert!(!v.to_string().contains("boom-2069"), "{v}");
+    }
+
+    /// A handler extracts the pool, and each copy of the app counts its own.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn each_app_copy_hands_out_its_own_pool_handle() {
+        use tower::ServiceExt as _;
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let api = Router::new().route(
+            "/",
+            axum::routing::get(move |axum::Extension(pool): axum::Extension<Arc<Pool>>| {
+                sink.lock().unwrap().push(pool);
+                async { "ok" }
+            }),
+        );
+        let app = AppBuilder::from_pool(pool).api(api).into_service();
+        let get = || {
+            axum::http::Request::get("/")
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+        let mut one = app.clone();
+        for _ in 0..2 {
+            let resp = one.ready().await.unwrap();
+            let resp = tower::Service::call(resp, get()).await.unwrap();
+            assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        }
+        app.clone().oneshot(get()).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert!(Arc::ptr_eq(&seen[0], &seen[1]), "same connection");
+        assert!(!Arc::ptr_eq(&seen[0], &seen[2]), "another connection");
     }
 
     /// The builder answers its own errors in the chosen format.
