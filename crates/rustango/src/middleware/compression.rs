@@ -36,8 +36,10 @@
 //! - Bodies over `max_body_bytes`, since we buffer the whole body.
 //! - Bodies with no known size (streams), and `206 Partial Content`.
 
+use std::future::Future;
 use std::io::Write;
-use std::sync::Arc;
+use std::pin::Pin;
+use std::task::{ready, Context, Poll};
 
 use axum::body::{Body, HttpBody as _};
 use axum::http::header::{
@@ -45,7 +47,6 @@ use axum::http::header::{
     ETAG,
 };
 use axum::http::{HeaderValue, Request, Response, StatusCode};
-use axum::middleware::Next;
 use axum::Router;
 use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::{Compress, Compression, Crc, FlushCompress, Status};
@@ -140,55 +141,136 @@ pub trait CompressionRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> CompressionRouterExt for Router<S> {
     fn compression(self, layer: CompressionLayer) -> Self {
-        let cfg = Arc::new(layer);
-        self.layer(axum::middleware::from_fn(
-            move |req: Request<Body>, next: Next| {
-                let cfg = cfg.clone();
-                async move { handle(cfg, req, next).await }
-            },
-        ))
+        self.layer(Settings::of(&layer))
     }
 }
 
-async fn handle(cfg: Arc<CompressionLayer>, req: Request<Body>, next: Next) -> Response<Body> {
-    // Pick the best encoding before consuming the request.
-    let chosen = req
-        .headers()
-        .get(ACCEPT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|h| pick_encoding(h, &cfg.encodings));
+/// [`CompressionLayer`] as a plain copy: axum clones a layer's service per
+/// request, and a shared counter there slows every core.
+#[derive(Clone, Copy)]
+struct Settings {
+    min_size_bytes: usize,
+    max_body_bytes: usize,
+    level: u32,
+    /// In preference order, each at most once.
+    encodings: [Option<Encoding>; 2],
+}
 
-    let response = next.run(req).await;
-
-    let Some(encoding) = chosen else {
-        return ensure_vary(response);
-    };
-    // A 206's `Content-Range` counts the raw bytes.
-    if !response.status().is_success() || response.status() == StatusCode::PARTIAL_CONTENT {
-        return ensure_vary(response);
-    }
-    if response.headers().get(CONTENT_ENCODING).is_some() {
-        return ensure_vary(response);
-    }
-    if cache_control_no_transform(&response) {
-        return ensure_vary(response);
-    }
-    if let Some(ct) = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-    {
-        if is_uncompressible(ct) {
-            return ensure_vary(response);
+impl Settings {
+    fn of(layer: &CompressionLayer) -> Self {
+        let first = layer.encodings.first().copied();
+        let second = layer.encodings.iter().copied().find(|e| Some(*e) != first);
+        Self {
+            min_size_bytes: layer.min_size_bytes,
+            max_body_bytes: layer.max_body_bytes,
+            level: layer.level,
+            encodings: [first, second],
         }
     }
 
-    // A stream (no exact size) passes through live; buffering it would stall it.
-    let size = response.body().size_hint().exact();
-    if size.is_none_or(|n| n > cfg.max_body_bytes as u64) {
-        return ensure_vary(response);
+    /// Whether to compress `response`, from its head and size alone.
+    fn wants(&self, response: &Response<Body>) -> bool {
+        // A stream (no exact size) passes through live; buffering it would stall it.
+        let Some(size) = response.body().size_hint().exact() else {
+            return false;
+        };
+        let headers = response.headers();
+        size >= self.min_size_bytes as u64
+            && size <= self.max_body_bytes as u64
+            && response.status().is_success()
+            // A 206's `Content-Range` counts the raw bytes.
+            && response.status() != StatusCode::PARTIAL_CONTENT
+            && !headers.contains_key(CONTENT_ENCODING)
+            && !cache_control_no_transform(response)
+            && !headers
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(is_uncompressible)
+    }
+}
+
+impl<S> tower::Layer<S> for Settings {
+    type Service = CompressService<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        CompressService {
+            inner,
+            settings: *self,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct CompressService<S> {
+    inner: S,
+    settings: Settings,
+}
+
+impl<S> tower::Service<Request<Body>> for CompressService<S>
+where
+    S: tower::Service<Request<Body>, Response = Response<Body>>,
+{
+    type Response = Response<Body>;
+    type Error = S::Error;
+    type Future = CompressFuture<S::Future>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
+        self.inner.poll_ready(cx)
     }
 
+    fn call(&mut self, req: Request<Body>) -> Self::Future {
+        let encoding = req
+            .headers()
+            .get(ACCEPT_ENCODING)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|h| pick_encoding(h, self.settings.encodings.iter().copied().flatten()));
+        CompressFuture::Handler {
+            fut: self.inner.call(req),
+            encoding,
+            settings: self.settings,
+        }
+    }
+}
+
+pin_project_lite::pin_project! {
+    /// Boxes only a response it compresses.
+    #[project = CompressProj]
+    enum CompressFuture<F> {
+        Handler { #[pin] fut: F, encoding: Option<Encoding>, settings: Settings },
+        Packing { work: Pin<Box<dyn Future<Output = Response<Body>> + Send>> },
+    }
+}
+
+impl<F, E> Future for CompressFuture<F>
+where
+    F: Future<Output = Result<Response<Body>, E>>,
+{
+    type Output = Result<Response<Body>, E>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        loop {
+            let work = match self.as_mut().project() {
+                CompressProj::Handler {
+                    fut,
+                    encoding,
+                    settings,
+                } => {
+                    let response = ready!(fut.poll(cx))?;
+                    match *encoding {
+                        Some(encoding) if settings.wants(&response) => {
+                            Box::pin(pack(*settings, encoding, response))
+                        }
+                        _ => return Poll::Ready(Ok(ensure_vary(response))),
+                    }
+                }
+                CompressProj::Packing { work } => return work.as_mut().poll(cx).map(Ok),
+            };
+            self.set(Self::Packing { work });
+        }
+    }
+}
+
+/// Compress a response that [`Settings::wants`] accepted.
+async fn pack(cfg: Settings, encoding: Encoding, response: Response<Body>) -> Response<Body> {
     let (mut parts, body) = response.into_parts();
     let bytes = match collect_capped(body, cfg.max_body_bytes).await {
         Ok(Ok(b)) => b,
@@ -201,11 +283,6 @@ async fn handle(cfg: Arc<CompressionLayer>, req: Request<Body>, next: Next) -> R
             return ensure_vary(resp);
         }
     };
-    if bytes.len() < cfg.min_size_bytes {
-        let mut resp = Response::from_parts(parts, Body::from(bytes));
-        ensure_vary_in_place(resp.headers_mut());
-        return resp;
-    }
 
     let compressed = match encode_off_runtime(encoding, bytes.clone(), cfg.level).await {
         Ok(c) => c,
@@ -384,43 +461,31 @@ fn encode(enc: Encoding, bytes: &[u8], level: u32) -> std::io::Result<Vec<u8>> {
     }
 }
 
-fn pick_encoding(accept_encoding: &str, supported: &[Encoding]) -> Option<Encoding> {
+fn pick_encoding(
+    accept_encoding: &str,
+    supported: impl IntoIterator<Item = Encoding>,
+) -> Option<Encoding> {
     // Pick the first encoding we support whose q > 0. This is not full
     // RFC 7231 q sorting: our own preference order wins.
-    let mut acceptable = Vec::new();
-    let mut refused = Vec::new();
-    for raw in accept_encoding.split(',') {
-        let raw = raw.trim();
-        if raw.is_empty() {
-            continue;
-        }
-        let (token, q) = raw.split_once(';').map_or((raw, 1.0), |(t, params)| {
+    let named = |name: &str, accepted: bool| {
+        accept_encoding.split(',').any(|raw| {
+            let (token, params) = raw.split_once(';').unwrap_or((raw, ""));
             let q = params
                 .split(';')
-                .find_map(|p| {
-                    let p = p.trim();
-                    p.strip_prefix("q=").and_then(|v| v.parse::<f32>().ok())
-                })
+                .find_map(|p| p.trim().strip_prefix("q=")?.parse::<f32>().ok())
                 .unwrap_or(1.0);
-            (t.trim(), q)
-        });
-        if q > 0.0 {
-            acceptable.push(token.to_ascii_lowercase());
+            (q > 0.0) == accepted && token.trim().eq_ignore_ascii_case(name)
+        })
+    };
+    let any = named("*", true);
+    supported.into_iter().find(|e| {
+        if any {
+            // `*` covers only the encodings not named with `q=0`.
+            !named(e.header_value(), false)
         } else {
-            refused.push(token.to_ascii_lowercase());
+            named(e.header_value(), true)
         }
-    }
-    // `*` covers only the encodings not named with `q=0`.
-    if acceptable.iter().any(|t| t == "*") {
-        return supported
-            .iter()
-            .copied()
-            .find(|e| !refused.iter().any(|t| t == e.header_value()));
-    }
-    supported
-        .iter()
-        .copied()
-        .find(|e| acceptable.iter().any(|t| t == e.header_value()))
+    })
 }
 
 fn cache_control_no_transform(resp: &Response<Body>) -> bool {
@@ -567,6 +632,34 @@ mod tests {
         // Both supported; the default order prefers gzip.
         let resp = req(big_json_app(), Some("deflate, gzip"), "/big").await;
         assert_eq!(resp.headers().get(CONTENT_ENCODING).unwrap(), "gzip");
+    }
+
+    #[tokio::test]
+    async fn the_layers_order_and_exact_minimum_size_count() {
+        let app = |encodings: Vec<Encoding>, min: usize| {
+            Router::new()
+                .route("/", get(|| async { "x".repeat(100) }))
+                .compression(
+                    CompressionLayer::new()
+                        .encodings(encodings)
+                        .min_size_bytes(min),
+                )
+        };
+        let (gz, de) = (Encoding::Gzip, Encoding::Deflate);
+        for (encodings, min, want) in [
+            (vec![de, gz], 100, Some("deflate")),
+            (vec![gz, gz, de], 100, Some("gzip")),
+            (vec![de], 100, Some("deflate")),
+            (vec![], 100, None),
+            (vec![gz], 101, None),
+        ] {
+            let resp = req(app(encodings, min), Some("gzip, deflate"), "/").await;
+            let got = resp.headers().get(CONTENT_ENCODING);
+            assert_eq!(got.map(|v| v.to_str().unwrap()), want);
+        }
+        // A repeated encoding still leaves room for the second one.
+        let resp = req(app(vec![gz, gz, de], 1), Some("deflate"), "/").await;
+        assert_eq!(resp.headers()[CONTENT_ENCODING], "deflate");
     }
 
     #[tokio::test]
@@ -726,28 +819,28 @@ mod tests {
 
     #[test]
     fn pick_encoding_respects_q_zero() {
-        let supported = vec![Encoding::Gzip, Encoding::Deflate];
+        let supported = [Encoding::Gzip, Encoding::Deflate];
         assert_eq!(
-            pick_encoding("gzip;q=0, deflate", &supported),
+            pick_encoding("gzip;q=0, deflate", supported),
             Some(Encoding::Deflate)
         );
-        assert_eq!(pick_encoding("gzip;q=0", &supported), None);
+        assert_eq!(pick_encoding("gzip;q=0", supported), None);
     }
 
     #[test]
     fn pick_encoding_handles_star() {
-        let supported = vec![Encoding::Gzip, Encoding::Deflate];
-        assert_eq!(pick_encoding("*", &supported), Some(Encoding::Gzip));
+        let supported = [Encoding::Gzip, Encoding::Deflate];
+        assert_eq!(pick_encoding("*", supported), Some(Encoding::Gzip));
     }
 
     #[test]
     fn star_skips_an_encoding_refused_with_q_zero() {
-        let supported = vec![Encoding::Gzip, Encoding::Deflate];
+        let supported = [Encoding::Gzip, Encoding::Deflate];
         assert_eq!(
-            pick_encoding("gzip;q=0, *", &supported),
+            pick_encoding("gzip;q=0, *", supported),
             Some(Encoding::Deflate)
         );
-        assert_eq!(pick_encoding("gzip;q=0, deflate;q=0, *", &supported), None);
+        assert_eq!(pick_encoding("gzip;q=0, deflate;q=0, *", supported), None);
     }
 
     /// Never an empty `200`: a body over the cap or with no known size passes through.
