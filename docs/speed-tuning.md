@@ -218,7 +218,8 @@ threads follows the limit.
 More threads than cores does not make the app faster. It just adds switching.
 
 New connections are accepted on one thread for every four workers, at most 16.
-There is nothing to set.
+Up to 4,096 more clients can wait in line. There is nothing to set, but the
+system can make the line shorter: on Linux, `net.core.somaxconn` is the limit.
 
 ## One runtime per core
 

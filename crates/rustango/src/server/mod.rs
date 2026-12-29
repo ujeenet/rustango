@@ -80,9 +80,44 @@ pub(crate) async fn bind(
         from,
         source,
     };
-    let listener = tokio::net::TcpListener::bind(addr).await.map_err(fail)?;
+    let listener = listen(addr).await.map_err(fail)?;
     let bound = listener.local_addr().map_err(fail)?;
     Ok((listener, bound))
+}
+
+/// Clients that may wait to be accepted; the system may allow fewer.
+#[cfg(feature = "_axum")]
+const BACKLOG: u32 = 4096;
+
+/// `TcpListener::bind` with room for [`BACKLOG`] clients. Its own 128 are full
+/// when many connect at once, and a client turned away waits a second.
+#[cfg(feature = "_axum")]
+async fn listen(addr: &str) -> std::io::Result<tokio::net::TcpListener> {
+    let open = |addr: std::net::SocketAddr| {
+        let socket = if addr.is_ipv4() {
+            tokio::net::TcpSocket::new_v4()?
+        } else {
+            tokio::net::TcpSocket::new_v6()?
+        };
+        // On Windows it would let another program take the port.
+        #[cfg(not(windows))]
+        socket.set_reuseaddr(true)?;
+        socket.bind(addr)?;
+        socket.listen(BACKLOG)
+    };
+    let mut failed = None;
+    for addr in tokio::net::lookup_host(addr).await? {
+        match open(addr) {
+            Ok(listener) => return Ok(listener),
+            Err(e) => failed = Some(e),
+        }
+    }
+    Err(failed.unwrap_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "could not resolve to any address",
+        )
+    }))
 }
 
 /// Bind `addr` and log where the server listens: every serve path binds

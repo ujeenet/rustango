@@ -1107,6 +1107,31 @@ mod tests {
         }
     }
 
+    /// Clients that connect at once wait in line; none is turned away. Linux
+    /// alone: macOS allows a line of 128.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn many_clients_may_wait_to_be_accepted() {
+        let listener = bind_announced("127.0.0.1:0", None, AddrFrom::Code)
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut waiting = Vec::new();
+        for n in 0..400 {
+            // A client turned away tries again after a second.
+            let client = tokio::time::timeout(
+                std::time::Duration::from_millis(900),
+                tokio::net::TcpStream::connect(addr),
+            );
+            waiting.push(
+                client
+                    .await
+                    .unwrap_or_else(|_| panic!("client {n}"))
+                    .unwrap(),
+            );
+        }
+    }
+
     /// A taken port names the address and every way to change it.
     #[cfg(feature = "runtime")]
     #[tokio::test]
