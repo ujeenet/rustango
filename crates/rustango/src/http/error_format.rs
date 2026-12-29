@@ -231,9 +231,14 @@ pub(crate) struct RenderErrors<S> {
 pub(crate) struct Seen {
     format: ErrorFormat,
     method: Method,
+    request_id: Option<String>,
+    /// `None` for the default format, which reads neither.
+    asked: Option<Asked>,
+}
+
+struct Asked {
     uri: axum::http::Uri,
     accept: Option<HeaderValue>,
-    request_id: Option<String>,
 }
 
 impl<S> tower::Service<Request> for RenderErrors<S>
@@ -259,9 +264,11 @@ where
         let seen = Seen {
             format: self.format.clone(),
             method: req.method().clone(),
-            uri: req.uri().clone(),
-            accept: req.headers().get(header::ACCEPT).cloned(),
             request_id: request_id_of(&req),
+            asked: (!matches!(self.format, ErrorFormat::Rustango)).then(|| Asked {
+                uri: req.uri().clone(),
+                accept: req.headers().get(header::ACCEPT).cloned(),
+            }),
         };
         After::new(self.inner.call(req), seen, render_step)
     }
@@ -285,15 +292,18 @@ fn render(seen: &Seen, res: Response) -> Response {
     };
     let err = err.for_client();
     let routed = parts.extensions.remove::<Routed>();
+    let asked = seen.asked.as_ref();
     let cx = ErrorContext {
         method: &seen.method,
-        path: seen.uri.path(),
+        path: asked.map_or("", |a| a.uri.path()),
         matched_route: routed
             .as_ref()
             .and_then(|r| r.0.as_ref())
             .map(MatchedPath::as_str),
         request_id: seen.request_id.as_deref(),
-        accept: seen.accept.as_ref().and_then(|v| v.to_str().ok()),
+        accept: asked
+            .and_then(|a| a.accept.as_ref())
+            .and_then(|v| v.to_str().ok()),
     };
     tracing::debug!(
         target: "rustango::http::errors",
