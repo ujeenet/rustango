@@ -25,6 +25,16 @@ Two conventions worth knowing:
 
 Newest first. Each entry links [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) for the steps and the GitHub release page for the full notes.
 
+### 0.99.5 (2026-12-29)
+
+A small speed release. Nothing in your code changes, and there is no migration. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0995) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.99.5)
+
+- **Server settings in the settings file.** `[server] runtime` switches between the shared and the per-core server. `max_connections` and two timeouts sit next to it. *For everyone who tunes a server.* See [Speed tuning](speed-tuning.md#switch-and-switch-back).
+- **Compression with one line.** `[server] compression_level` compresses the answers of your own routes. Level 1 is fast, level 9 is small. *For apps with big JSON or HTML answers and no proxy that compresses.* See [The compression level](speed-tuning.md#the-compression-level).
+- **Less work per request.** A connection keeps one copy of the app, where each request used to make its own. *For every app.*
+- **Room for more clients at once.** Up to 4,096 can wait to connect, not 128. *For servers with sudden crowds.*
+- **A clean stop under load.** A busy connection no longer misses the stop signal. *For every app that restarts while people use it.*
+
 ### 0.99.4 (2026-12-28)
 
 A speed release. Nothing in your code changes, and there is no migration. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0994) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.99.4)

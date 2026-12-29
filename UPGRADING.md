@@ -153,6 +153,16 @@ untouched.
 
 ---
 
+## 0.99.5
+
+Nothing to change in your code. There is no migration.
+
+- **New `[server]` keys:** `runtime`, `max_connections`,
+  `header_read_timeout_secs`, `keep_alive_timeout_secs` and `compression_level`.
+  Without them the server works as before. The environment variables still win.
+- **`compression_level` needs the `compression` feature.** With the key set and
+  the feature off, the app refuses to start and says why.
+
 ## 0.99.4
 
 Nothing to change in your code.

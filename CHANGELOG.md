@@ -4,6 +4,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.99.5] — 2026-12-29
+
 ### Added
 
 - `[server] runtime = "shared"` or `"per-core"` switches the server mode in the settings file. `RUSTANGO_SERVE_RUNTIME` wins over it.
