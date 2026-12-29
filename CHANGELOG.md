@@ -14,7 +14,6 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Fixed
 
 - Server: a connection timeout of many years in an environment variable is cut to one year. Before, it could make every connection fail.
-
 - Server: up to 4,096 clients can wait to be accepted, not 128. When many connected at once, some were turned away and waited a second.
 
 ## [0.99.4] — 2026-12-28
