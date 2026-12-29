@@ -71,8 +71,7 @@ pub(crate) async fn console_access(
 /// Whether `landing` opens the console, once the browser resolves it.
 /// Elsewhere the session cookie serves the app's own pages.
 pub(crate) fn leads_to_console(routes: &RouteConfig, landing: &str) -> bool {
-    use super::routes::path_is_under;
-    use crate::auth::decorators::{has_dot_segment, resolved_path};
+    use crate::http::local_path::{has_dot_segment, path_is_under, resolved_path};
     let admin = &routes.admin_url;
     let raw = landing.split(['?', '#']).next().unwrap_or_default();
     let path = resolved_path(landing);

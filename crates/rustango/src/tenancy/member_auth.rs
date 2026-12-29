@@ -380,7 +380,7 @@ impl Mount {
     /// A post-login `?next` this mount may land on: same-origin, and under
     /// the prefix on a path-prefix tenant (another tenant shares the origin).
     fn next(&self, raw: &str) -> Option<String> {
-        crate::auth::decorators::safe_next(raw)
+        crate::http::local_path::safe_next(raw)
             .filter(|n| super::routes::stays_under(n, &self.path))
     }
 
@@ -1081,7 +1081,7 @@ pub(crate) async fn tenant_user(pool: &Pool, id: i64) -> Option<User> {
 /// `//evil.example/x`, and the result goes straight into `LOCATION` via
 /// `redirect_with_cookie`.
 fn safe_landing(next: Option<&str>, landing: &str) -> String {
-    next.and_then(crate::auth::decorators::safe_next)
+    next.and_then(crate::http::local_path::safe_next)
         .unwrap_or_else(|| landing.to_owned())
 }
 

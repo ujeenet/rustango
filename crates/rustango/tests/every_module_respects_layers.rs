@@ -128,6 +128,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("boot_slot", L0),
     // leaf seams the ORM and auth use (path in http, layer L0)
     ("http::url_codec", L0),
+    ("http::local_path", L0),
     ("core::clock", L0),
     // leaves ranked by their deps, not their group
     ("server::shutdown", L0),

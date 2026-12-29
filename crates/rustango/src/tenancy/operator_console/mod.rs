@@ -2584,7 +2584,7 @@ use crate::http::url_codec::url_encode as urlencoding_lite;
 /// [`crate::auth::decorators::safe_next`]. Message keys are dropped, so
 /// `next` cannot carry text onto the page.
 fn sanitize_next(next: Option<&str>) -> String {
-    next.and_then(crate::auth::decorators::safe_next)
+    next.and_then(crate::http::local_path::safe_next)
         .map_or_else(|| "/".to_owned(), flash::strip_from_next)
 }
 

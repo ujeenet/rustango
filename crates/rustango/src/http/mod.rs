@@ -62,6 +62,10 @@ pub mod params;
 #[cfg(feature = "template_views")]
 pub mod shortcuts;
 
+/// Which paths are on this site, for `?next=` and tenant prefixes.
+#[cfg(feature = "_axum")]
+pub(crate) mod local_path;
+
 /// Table-driven HTTP redirects. Build a
 /// [`redirects::RedirectMap`] in code or from a CSV and mount
 /// [`redirects::redirects_middleware`]. A matching request returns

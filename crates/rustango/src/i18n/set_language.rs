@@ -104,6 +104,6 @@ async fn set_language(
         "/",
         COOKIE_TTL_SECS,
     );
-    let next = crate::auth::decorators::safe_next(&choice.next).unwrap_or_else(|| "/".to_owned());
+    let next = crate::http::local_path::safe_next(&choice.next).unwrap_or_else(|| "/".to_owned());
     ([(header::SET_COOKIE, cookie)], Redirect::to(&next)).into_response()
 }

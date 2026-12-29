@@ -275,7 +275,7 @@ pub(crate) fn same_site_url(spec: &str) -> Option<String> {
     if spec.starts_with("./") || spec.starts_with("../") {
         return Some(spec.to_owned());
     }
-    crate::auth::decorators::safe_next(spec)
+    crate::http::local_path::safe_next(spec)
 }
 
 /// Resolve a route name and params into a URL and return a `302 Found`

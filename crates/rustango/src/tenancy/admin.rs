@@ -2523,9 +2523,9 @@ pub(super) fn tenant_next(
     routes: &super::routes::RouteConfig,
     cookie_path: &str,
 ) -> Option<String> {
-    // `auth_decorators::login_next` owns the shape check (`safe_next`)
+    // `local_path::login_next` owns the shape check (`safe_next`)
     // and the login/logout loop guard. Do not hand-roll them here.
-    let s = crate::auth::decorators::login_next(next, &routes.login_url, &routes.logout_url)?;
+    let s = crate::http::local_path::login_next(next, &routes.login_url, &routes.logout_url)?;
     // A prefix tenant shares its host: `/` is the console, `/t2/` another tenant.
     super::routes::stays_under(&s, cookie_path).then_some(s)
 }

@@ -4,6 +4,15 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- `sanitize_filename` turns `.` and `..` into `_` and `__`.
+
+### Fixed
+
+- After sign-in, a page whose path only begins like the login or logout page, such as `/admin/login_attempts`, is no longer skipped.
+- Postgres: a comment with a `\` is stored as written when `standard_conforming_strings` is off.
+
 ## [0.99.5] — 2026-12-29
 
 ### Added

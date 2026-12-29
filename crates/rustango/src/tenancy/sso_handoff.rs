@@ -95,7 +95,7 @@ impl SsoSignIn {
         } else {
             format!("{}{path}", self.mount_path)
         };
-        let target = crate::auth::decorators::safe_next(&target)
+        let target = crate::http::local_path::safe_next(&target)
             .filter(|t| !t.contains('#'))
             .ok_or(HandoffError::UnsafePath)?;
         let uid = *self.user.id.get().ok_or(HandoffError::UserGone)?;

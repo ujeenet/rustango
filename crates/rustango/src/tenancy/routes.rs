@@ -38,6 +38,7 @@
 //! framework doesn't enforce non-collision — pick a prefix nothing
 //! else in your app uses.
 
+use crate::http::local_path::{has_dot_segment, path_is_under, resolved_path};
 use std::time::Duration;
 
 /// Seconds that override [`RouteConfig::impersonation_ttl`] on the server.
@@ -406,22 +407,12 @@ pub(crate) fn cookie_path<'a>(org: &'a crate::core::tenant::Org, path: &str) -> 
 /// Does a redirect to `next` stay under `cookie_path` (`/`: anywhere on this
 /// host), once the browser resolves `\`, `%2e` and dot segments?
 pub(crate) fn stays_under(next: &str, cookie_path: &str) -> bool {
-    use crate::auth::decorators::{has_dot_segment, resolved_path};
     if cookie_path == "/" {
         return true;
     }
     let raw = next.split(['?', '#']).next().unwrap_or_default();
     let path = resolved_path(next);
     path_is_under(raw, cookie_path) && path_is_under(&path, cookie_path) && !has_dot_segment(&path)
-}
-
-/// Is `path` at or below the path prefix `prefix` (`/acme`)?
-pub(crate) fn path_is_under(path: &str, prefix: &str) -> bool {
-    let p = prefix.trim_end_matches('/');
-    !p.is_empty()
-        && path
-            .strip_prefix(p)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 #[cfg(test)]

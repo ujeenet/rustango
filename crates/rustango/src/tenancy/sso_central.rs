@@ -521,7 +521,7 @@ async fn hand_back_origin(
     }
     let prefix = super::server::tenant_path_prefix(org.path_prefix.as_deref());
     if !prefix.is_empty()
-        && super::routes::path_is_under(&start.login_path, prefix)
+        && crate::http::local_path::path_is_under(&start.login_path, prefix)
         && crate::http::urls::normalize_host(&apex.get()).is_some_and(|a| a == host)
     {
         return Some(start.begin.clone());

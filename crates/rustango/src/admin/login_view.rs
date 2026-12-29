@@ -144,7 +144,7 @@ async fn login_response(
 /// A `next` this admin's sign-in may land on, as on the tenant admin.
 pub(super) fn admin_next(state: &AppState, next: Option<&str>) -> Option<String> {
     let p = &state.config.admin_prefix;
-    crate::auth::decorators::login_next(next, &format!("{p}/login"), &format!("{p}/logout"))
+    crate::http::local_path::login_next(next, &format!("{p}/login"), &format!("{p}/logout"))
 }
 
 /// Where a sign-in lands: a safe `next`, else the admin prefix.
@@ -1495,7 +1495,7 @@ impl SessionGate {
     ) -> Response {
         let next = (request.method() == axum::http::Method::GET)
             .then(|| {
-                crate::auth::decorators::login_next(
+                crate::http::local_path::login_next(
                     Some(wanted),
                     &self.login_path,
                     &self.logout_path,

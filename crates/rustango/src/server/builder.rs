@@ -2170,7 +2170,7 @@ pub(crate) async fn resolve(
             prefix = org
                 .path_prefix
                 .clone()
-                .filter(|p| crate::tenancy::routes::path_is_under(parts.uri.path(), p));
+                .filter(|p| crate::http::local_path::path_is_under(parts.uri.path(), p));
             if prefix.is_some() {
                 Resolution::PrefixTenant
             } else {

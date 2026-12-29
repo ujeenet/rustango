@@ -29,7 +29,7 @@ fn crate_root() -> PathBuf {
 const WEAK: &str = r#".starts_with("//")"#;
 
 /// Where the rule is allowed to live.
-const CANONICAL: &str = "src/auth/decorators.rs";
+const CANONICAL: &str = "src/http/local_path.rs";
 
 /// Files that may legitimately mention the weak shape for a reason
 /// other than sanitising a redirect, with that reason.
