@@ -1,6 +1,7 @@
 //! `check --deploy` and `check --settings`.
 
 use super::*;
+#[cfg(feature = "manage")]
 use crate::server::shutdown::ServeOptions;
 
 /// Snapshot of the env vars `manage check --deploy` cares about.
@@ -270,17 +271,20 @@ pub(super) fn run_settings_audit(pool: &crate::sql::Pool, out: &mut DeployAuditF
         .push(format!("config tier resolved to `{env_tier}`"));
     let loaded = Settings::load_from_env();
     // Without a usable file the server still reads the environment.
-    let server = loaded.as_ref().map(|s| s.server.clone());
-    serve_audit(
-        ServeOptions::from_settings(&server.unwrap_or_default()),
-        pool,
-        out,
-    );
+    #[cfg(feature = "manage")]
+    {
+        let server = loaded.as_ref().map(|s| s.server.clone());
+        let options = ServeOptions::from_settings(&server.unwrap_or_default());
+        serve_audit(options, pool, out);
+    }
+    #[cfg(not(feature = "manage"))]
+    let _ = pool;
     settings_audit_loaded(&env_tier, loaded, out);
 }
 
 /// What a start would refuse or warn about in the serve loop's options, on
 /// any tier. The cores are this machine's.
+#[cfg(feature = "manage")]
 pub(super) fn serve_audit(
     options: std::io::Result<ServeOptions>,
     pool: &crate::sql::Pool,

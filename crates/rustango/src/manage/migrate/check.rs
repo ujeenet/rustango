@@ -447,8 +447,12 @@ where
         // Gated by the `config` feature; no-op without it.
         #[cfg(feature = "config")]
         run_settings_audit(pool, &mut audit);
-        #[cfg(not(feature = "config"))]
-        serve_audit(ServeOptions::from_env(), pool, &mut audit);
+        #[cfg(all(feature = "manage", not(feature = "config")))]
+        serve_audit(
+            crate::server::shutdown::ServeOptions::from_env(),
+            pool,
+            &mut audit,
+        );
         #[cfg(feature = "cache")]
         login_store_audit(crate::auth::account_lockout::shared(), &mut audit);
         #[cfg(feature = "casts")]
