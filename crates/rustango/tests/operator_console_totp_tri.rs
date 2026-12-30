@@ -558,6 +558,8 @@ async fn another_operator_resets_a_lost_device(pool: &Pool) {
         "{}",
         location(&retry)
     );
+    // It signed them out, so it is on the trail too.
+    assert_eq!(audit_count(pool, &admin, "operator_totp_reset").await, 2);
     let old = send(&app, "GET", "/orgs", &session, String::new()).await;
     assert!(location(&old).starts_with("/login"), "{}", location(&old));
 }

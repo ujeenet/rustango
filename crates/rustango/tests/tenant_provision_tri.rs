@@ -916,6 +916,20 @@ async fn the_cli_fails_on_a_failed_migration_and_resumes(pool: &Pool) {
     let resumed = [&args[..], &["--resume"]].concat();
     env.run(&env.dir("good"), &resumed).await.expect("resume");
     assert!(env.org(&a).await.expect("row").active);
+
+    // Switched off by a way that unlinks no run, it can be switched on again.
+    use rustango::sql::UpdaterPool as _;
+    Org::objects()
+        .where_(Org::slug.eq(a.clone()))
+        .update()
+        .set("active", false)
+        .execute(&env.registry)
+        .await
+        .unwrap();
+    env.run(&env.dir("good"), &["edit-tenant", a.as_str(), "--activate"])
+        .await
+        .expect("the finished tenant still counts as half made");
+    assert!(env.org(&a).await.expect("row").active);
     env.clean(&[&a]).await;
 }
 

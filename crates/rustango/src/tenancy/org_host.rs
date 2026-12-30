@@ -1010,17 +1010,26 @@ pub(crate) fn is_claimed_table(table: &str) -> bool {
 pub(crate) enum AdminClaims {
     /// Another table, or no routing value changed.
     Nothing,
-    /// An edited tenant's new values, claimed before its UPDATE. `activates`:
-    /// the edit puts it live, refused after the UPDATE if its create did
-    /// not finish.
+    /// An edited tenant's new values, claimed before its UPDATE, and whether
+    /// the edit switches it on or off.
     OrgBefore {
         keys: Vec<ClaimKey>,
-        activates: bool,
+        switch: Option<Switch>,
     },
     /// A new tenant's values, claimed once its INSERT gave it an id.
     OrgAfter(Vec<ClaimKey>),
     /// An extra host: its written row is the lock; checked after the write.
     HostAfter(String),
+}
+
+/// An edit of a tenant's `active`.
+#[cfg(feature = "admin")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Switch {
+    /// Refused after the UPDATE if the tenant's create did not finish.
+    On,
+    /// It was live, so an old failed run must not keep it off for good.
+    Off,
 }
 
 #[cfg(feature = "admin")]
@@ -1096,7 +1105,15 @@ impl AdminClaims {
                 }
             }
             return Ok(match before {
-                Some(row) => Self::org_edit(keys, sets_active(values) && row["active"] != true),
+                Some(row) => {
+                    let was_live = row["active"] == true;
+                    let switch = match written_active(values) {
+                        Some(true) if !was_live => Some(Switch::On),
+                        Some(false) if was_live => Some(Switch::Off),
+                        _ => None,
+                    };
+                    Self::org_edit(keys, switch)
+                }
                 None if keys.is_empty() => Self::Nothing,
                 None => Self::OrgAfter(keys),
             });
@@ -1129,7 +1146,8 @@ impl AdminClaims {
     }
 
     /// [`Self::of`] for an edit without its stored row: every routing value
-    /// sent is claimed, before the UPDATE.
+    /// sent is claimed, before the UPDATE. Whether the tenant was live is not
+    /// known, so switching it off unlinks no run.
     ///
     /// # Errors
     /// As [`Self::of`].
@@ -1144,14 +1162,15 @@ impl AdminClaims {
             Self::OrgAfter(keys) => keys,
             _ => Vec::new(),
         };
-        Ok(Self::org_edit(keys, sets_active(values)))
+        let on = written_active(values) == Some(true);
+        Ok(Self::org_edit(keys, on.then_some(Switch::On)))
     }
 
-    fn org_edit(keys: Vec<ClaimKey>, activates: bool) -> Self {
-        if keys.is_empty() && !activates {
+    fn org_edit(keys: Vec<ClaimKey>, switch: Option<Switch>) -> Self {
+        if keys.is_empty() && switch.is_none() {
             return Self::Nothing;
         }
-        Self::OrgBefore { keys, activates }
+        Self::OrgBefore { keys, switch }
     }
 
     /// Claim all of it in `tx`, already open and written: no retry, and on
@@ -1249,22 +1268,31 @@ impl AdminClaims {
                 Ok(())
             }
             Self::OrgBefore {
-                activates: true, ..
-            } => match super::provision_store::activation_refused_tx(tx, id).await? {
-                Some(why) => Err(ClaimError::HalfMade(why)),
-                None => Ok(()),
-            },
+                switch: Some(switch),
+                ..
+            } => {
+                if *switch == Switch::On {
+                    if let Some(why) = super::provision_store::activation_refused_tx(tx, id).await?
+                    {
+                        return Err(ClaimError::HalfMade(why));
+                    }
+                }
+                let forget = super::provision_store::forget_unsucceeded_runs(id)?;
+                crate::sql::update_tx(&forget, tx).await?;
+                Ok(())
+            }
             Self::Nothing | Self::OrgBefore { .. } => Ok(()),
         }
     }
 }
 
-/// Whether a write of `rustango_orgs` sets `active`.
+/// The `active` a write of `rustango_orgs` stores, if it writes one.
 #[cfg(feature = "admin")]
-fn sets_active(values: &[(&'static str, crate::core::SqlValue)]) -> bool {
-    values
-        .iter()
-        .any(|(c, v)| *c == "active" && matches!(v, crate::core::SqlValue::Bool(true)))
+fn written_active(values: &[(&'static str, crate::core::SqlValue)]) -> Option<bool> {
+    values.iter().find_map(|(c, v)| match v {
+        crate::core::SqlValue::Bool(b) if *c == "active" => Some(*b),
+        _ => None,
+    })
 }
 
 #[cfg(feature = "admin")]

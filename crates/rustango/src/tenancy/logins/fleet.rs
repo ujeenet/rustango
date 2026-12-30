@@ -416,7 +416,8 @@ pub(crate) async fn ensure<DB: TenantDb>(
 }
 
 /// Give database tenant `org`'s own login its current derived password
-/// (fleet secret rotation); MySQL keeps the old one until `discard_old`.
+/// (fleet secret rotation); MySQL keeps the old one until `discard_old`,
+/// however often this runs.
 /// `None` for a tenant without one.
 ///
 /// # Errors
@@ -426,11 +427,14 @@ pub(crate) async fn rotate<DB: TenantDb>(
     org: &Org,
 ) -> Result<Option<super::admin::Rotated>, TenancyError> {
     let t = database_tenant(pools, org).await?;
-    let Some(login) = &t.login else {
+    let (Some(login), Some(url)) = (&t.login, &t.url) else {
         return Ok(None);
     };
     let admin = admin_for(pools, org, &t).await?;
-    let done = admin.rotate(login).await;
+    let old = login.on_previous();
+    let done = admin
+        .rotate_from(old.as_ref(), login, ProbeAt::Url(url))
+        .await;
     admin.close().await;
     Ok(Some(done?))
 }
@@ -455,7 +459,8 @@ pub(crate) async fn discard_old<DB: TenantDb>(
     Ok(Some(done?))
 }
 
-/// `--discard-old` waits for the previous secret to be unset everywhere.
+/// A step that drops the old password waits for the previous secret to be
+/// unset everywhere.
 pub(crate) fn refuse_previous(login: &TenantLogin) -> Result<(), LoginError> {
     match login.previous() {
         Some(_) => Err(LoginError::PreviousSecretSet),
@@ -468,14 +473,15 @@ pub(crate) fn refuse_previous(login: &TenantLogin) -> Result<(), LoginError> {
 ///
 /// # Errors
 /// [`LoginError::GenerationExhausted`], [`LoginError::UrlIsReference`] for
-/// a reference holding a password, or a failed step.
+/// a reference holding a password, [`LoginError::PreviousSecretSet`], or a
+/// failed step.
 pub(crate) async fn rotate_generation<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     observer: Option<&dyn OperationObserver>,
 ) -> Result<(), TenancyError> {
     let t = database_tenant(pools, org).await?;
-    let (TenantAuth::Derived(scope), Some(old)) = (&t.auth, &t.login) else {
+    let (TenantAuth::Derived(scope), Some(old), Some(at)) = (&t.auth, &t.login, &t.url) else {
         return Err(LoginError::NotDerived {
             slug: org.slug.clone(),
         }
@@ -489,7 +495,8 @@ pub(crate) async fn rotate_generation<DB: TenantDb>(
         None => None,
     };
     let admin = admin_for(pools, org, &t).await?;
-    let done = bump(pools, org, &admin, (old, &new, next), url, observer).await;
+    let logins = (old, &new, next);
+    let done = bump(pools, org, &admin, logins, ProbeAt::Url(at), url, observer).await;
     admin.close().await;
     done
 }
@@ -575,18 +582,21 @@ async fn strip_stored_password<DB: TenantDb>(
 
 /// Alter the password, store the new generation (and URL) only while the
 /// row still holds the old, then let pods move and drop the old password.
+/// Refused while the previous secret is set: pods still on it would be cut off.
 pub(crate) async fn bump<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     admin: &LoginAdmin,
     logins: (&TenantLogin, &TenantLogin, LoginGeneration),
+    at: ProbeAt<'_>,
     url: Option<(String, String)>,
     observer: Option<&dyn OperationObserver>,
 ) -> Result<(), TenancyError> {
+    refuse_previous(logins.0)?;
     let registry = pools.registry_pool();
     let run = store::open_operation_run(&registry, RunKind::RotateLogin, org, Some("cli")).await?;
     let rep = OpReporter::new(observer).persisting(&registry, run.id.require()?, &org.slug);
-    let done = bump_reported(pools, org, admin, logins, url, &rep).await;
+    let done = bump_reported(pools, org, admin, logins, at, url, &rep).await;
     rep.finish(done.as_ref().err()).await;
     done
 }
@@ -596,6 +606,7 @@ async fn bump_reported<DB: TenantDb>(
     org: &Org,
     admin: &LoginAdmin,
     (old, new, next): (&TenantLogin, &TenantLogin, LoginGeneration),
+    at: ProbeAt<'_>,
     url: Option<(String, String)>,
     rep: &OpReporter<'_>,
 ) -> Result<(), TenancyError> {
@@ -603,7 +614,8 @@ async fn bump_reported<DB: TenantDb>(
     // `LoginGeneration` never passes the column's range.
     let next = i32::try_from(next.get()).unwrap_or(i32::MAX);
     rep.started(Step::AlterPassword).await;
-    if let Err(e) = admin.rotate(new).await {
+    // A run that stopped before it stored the generation left both passwords.
+    if let Err(e) = admin.rotate_from(Some(old), new, at).await {
         return rep.fail(Step::AlterPassword, e.into()).await;
     }
     rep.ok(Step::AlterPassword).await;

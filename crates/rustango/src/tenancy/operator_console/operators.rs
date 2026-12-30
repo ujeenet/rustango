@@ -430,17 +430,18 @@ pub(super) async fn operator_reset_totp(
     if let Err(e) = operator_totp::ensure_table(&state.registry).await {
         return back_err(&state, &op, &withheld(&op, "Could not reset", &e)).await;
     }
-    match operator_totp::reset(&state.registry, &target).await {
-        Ok(0) => {
-            return back_ok(&format!(
-                "`{}` has no two-factor device; they are now signed out everywhere",
-                target.username
-            ))
-        }
-        Ok(_) => {}
+    let removed = match operator_totp::reset(&state.registry, &target).await {
+        Ok(n) => n,
         Err(e) => return back_err(&state, &op, &withheld(&op, "Could not reset", &e)).await,
-    }
+    };
+    // With no device too: it signed them out.
     audit(&state, &op, id, "operator_totp_reset", &target.username).await;
+    if removed == 0 {
+        return back_ok(&format!(
+            "`{}` has no two-factor device; they are now signed out everywhere",
+            target.username
+        ));
+    }
     back_ok(&format!(
         "removed the two-factor device of `{}` — they are now signed out everywhere",
         target.username

@@ -22,6 +22,7 @@ use axum::http::{Method, Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 
 use crate::admin::{AdminCrumb, AdminHtml, AdminPage, AdminViewCtx};
+use crate::auth::object_permissions::is_allowed;
 use crate::core::tenant::Org;
 use crate::core::Column as _;
 use crate::http::api_errors::ApiError;
@@ -139,7 +140,6 @@ async fn scoped_org(
     parts: &axum::http::request::Parts,
     action: &str,
 ) -> Result<Org, Response> {
-    use crate::auth::object_permissions::is_allowed;
     let not_found = || StatusCode::NOT_FOUND.into_response();
     let id = org_id(parts.uri.path()).ok_or_else(not_found)?;
     let model = <Org as crate::core::Model>::SCHEMA;
@@ -163,6 +163,11 @@ async fn scoped_org(
         .await
         .map_err(|e| ApiError::page_fault("admin tenants: reading the org", &e))?
         .ok_or_else(not_found)
+}
+
+/// The app's `add` hook refuses this user, as it does the admin's own add form.
+fn may_not_add(parts: &axum::http::request::Parts) -> Option<Response> {
+    (!is_allowed(TABLE, "add", parts, None)).then(|| StatusCode::FORBIDDEN.into_response())
 }
 
 fn requested_by() -> Option<String> {
@@ -267,6 +272,10 @@ async fn new_form(_pool: Pool, req: Request<Body>) -> Response {
     let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
         return not_admin();
     };
+    let (parts, _) = req.into_parts();
+    if let Some(refused) = may_not_add(&parts) {
+        return refused;
+    }
     let Some(p) = provision::admin_provisioner() else {
         return no_provisioner(&ctx);
     };
@@ -278,15 +287,19 @@ async fn new_submit(_pool: Pool, req: Request<Body>) -> Response {
     let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
         return not_admin();
     };
+    let (parts, body) = req.into_parts();
+    if let Some(refused) = may_not_add(&parts) {
+        return refused;
+    }
     let Some(p) = provision::admin_provisioner() else {
         return no_provisioner(&ctx);
     };
-    let host = req
-        .headers()
+    let host = parts
+        .headers
         .get(axum::http::header::HOST)
         .and_then(|v| v.to_str().ok())
         .map(ToOwned::to_owned);
-    let form = read_form(req).await;
+    let form = read_form(Request::from_parts(parts, body)).await;
     let again = |error: &str| {
         ctx.render(
             AdminPage::new(

@@ -1079,6 +1079,12 @@ async fn in_run<DB: TenantDb>(
     if let Err(e) = store::finish_run_text(&registry, run_id, state, error.as_ref()).await {
         tracing::warn!(target: "rustango::tenancy::provision", error = %e, "could not close provisioning run");
     }
+    if let (RunState::Succeeded, Ok(outcome)) = (state, &result) {
+        // Closed first: the run that made it live keeps its link.
+        if let Err(e) = store::unlink_unsucceeded_runs(&registry, outcome.org_id).await {
+            tracing::warn!(target: "rustango::tenancy::provision", error = %e, "could not unlink the tenant's failed runs");
+        }
+    }
 
     result
 }

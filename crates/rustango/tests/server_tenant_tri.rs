@@ -1517,6 +1517,54 @@ async fn an_adopted_tenant_survives_a_secret_rotation(pool: &Pool) {
     env.drop_login(&derived).await;
 }
 
+/// `--rotate` run again, as after a tenant that failed, keeps the pods still
+/// on the previous secret connected where the server keeps two passwords.
+async fn rotating_twice_keeps_pods_on_the_previous_secret(pool: &Pool) {
+    let _g = env_lock().lock().await;
+    prepare();
+    let env = Env::new(pool).await;
+    if !env.server_backend() {
+        return;
+    }
+    let a = slug("twice");
+    env.clean(&[&a]).await;
+    env.add_server_as("main", None).await;
+    env.server_tenant(&a).await;
+    let old = env.resolved_url(&env.org(&a).await.unwrap()).await;
+    std::env::set_var(
+        "RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS",
+        std::env::var("RUSTANGO_TENANT_ROLE_SECRET").unwrap(),
+    );
+    std::env::set_var("RUSTANGO_TENANT_ROLE_SECRET", ROTATED[0]);
+    let rotate = ["ensure-tenant-roles", "--rotate", "--tenant", &a];
+    let first = env.run(&rotate).await;
+    let second = env.run(&rotate).await;
+    let on_old = usable(&old).await;
+    // It would drop the old password at once.
+    let bump = ["ensure-tenant-roles", "--rotate-generation", "--tenant", &a];
+    let bumped = env.run(&bump).await;
+    let generation = env.org(&a).await.unwrap().login_generation;
+    std::env::remove_var("RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS");
+    let new = env.resolved_url(&env.org(&a).await.unwrap()).await;
+    let on_new = usable(&new).await;
+    let discard = ["ensure-tenant-roles", "--discard-old", "--tenant", &a];
+    let discarded = env.run(&discard).await;
+    let (new_after, old_after) = (usable(&new).await, usable(&old).await);
+    prepare();
+    env.clean(&[&a]).await;
+    env.drop_login(&user_of(&new)).await;
+
+    first.expect("rotate");
+    second.expect("rotate again");
+    assert_eq!(on_old, env.backend() == BackendKind::MySql, "old password");
+    assert!(on_new, "new password");
+    let e = bumped.expect_err("the previous secret is set").to_string();
+    assert!(e.contains("PREVIOUS is still set"), "{e}");
+    assert_eq!(generation, 0);
+    discarded.expect("discard");
+    assert!(new_after && !old_after, "{new_after} {old_after}");
+}
+
 /// A derived login's URL stored with its password is rewritten without it
 /// by `ensure-tenant-roles`, even once a rotation made that password stale.
 async fn ensure_strips_a_stored_derived_password(pool: &Pool) {
@@ -1618,6 +1666,7 @@ tri_dialect_test! {
         a_brought_database_with_a_quote_in_its_name_still_purges,
         adopt_moves_a_stored_login_to_its_own,
         an_adopted_tenant_survives_a_secret_rotation,
+        rotating_twice_keeps_pods_on_the_previous_secret,
         ensure_strips_a_stored_derived_password,
         a_create_uses_the_login_secrets_set_in_code,
         adopt_keeps_a_shared_login,

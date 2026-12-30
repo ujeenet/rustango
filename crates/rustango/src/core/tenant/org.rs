@@ -351,6 +351,14 @@ pub struct StoredValueCheck {
 }
 
 impl Org {
+    /// Whether `self` and `other` keep their tables in the same place.
+    #[cfg(any(feature = "jobs-postgres", feature = "mcp"))]
+    pub(crate) fn same_storage(&self, other: &Org) -> bool {
+        self.storage_mode == other.storage_mode
+            && self.database_url == other.database_url
+            && self.schema_name == other.schema_name
+    }
+
     /// The tenant named `slug`.
     pub(crate) async fn by_slug(
         registry: &crate::sql::Pool,

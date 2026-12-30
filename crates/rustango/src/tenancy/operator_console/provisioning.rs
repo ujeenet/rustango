@@ -38,7 +38,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
 use tera::Context;
 
-use super::{inject_op_brand, withheld, withheld_in, ConsoleState};
+use super::{emit_op_audit, inject_op_brand, withheld, withheld_in, ConsoleState};
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::sql::connect_diagnosis::redact;
 use crate::tenancy::auth;
@@ -791,21 +791,14 @@ pub(super) async fn test_connection(
 /// create a different tenant and borrowing that button.
 pub(super) async fn test_tenant_connection(
     State(state): State<ConsoleState>,
-    Extension(_op): Extension<auth::Operator>,
+    Extension(op): Extension<auth::Operator>,
     crate::http::Path(slug): crate::http::Path<String>,
 ) -> Response<Body> {
-    use crate::core::Column as _;
-    use crate::sql::FetcherPool as _;
-
     let Some(pools) = state.pools.clone() else {
         return probe_bad("This console is read-only.");
     };
-    let rows: Vec<Org> = match Org::objects()
-        .where_(Org::slug.eq(slug.clone()))
-        .fetch(&state.registry)
-        .await
-    {
-        Ok(r) => r,
+    let found = match Org::by_slug(&state.registry, &slug).await {
+        Ok(org) => org,
         Err(e) => {
             return probe_bad(&withheld(
                 "operator_console::test_tenant_connection",
@@ -815,7 +808,7 @@ pub(super) async fn test_tenant_connection(
             ));
         }
     };
-    let Some(org) = rows.into_iter().next() else {
+    let Some(org) = found else {
         return probe_bad(&format!("No tenant `{slug}`."));
     };
 
@@ -828,6 +821,10 @@ pub(super) async fn test_tenant_connection(
         .into_response();
     }
 
+    // It logs in with the tenant's password, so it is on the trail, as a
+    // saved server's test is.
+    let none = serde_json::Map::new();
+    emit_op_audit(&state.registry, &slug, &op, "test_connection", none).await;
     // A derived login falls back to the previous secret, as its pools do.
     match pools.probe_tenant(&org).await {
         Ok(Ok(ok)) => Probe::Ok {

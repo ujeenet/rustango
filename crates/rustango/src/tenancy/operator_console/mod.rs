@@ -2227,6 +2227,24 @@ fn redirect_with_notice(slug: &str, msg: &str) -> Response<Body> {
     )
 }
 
+/// The tenant a form names, or the way back for one that is gone.
+async fn tenant_or_back(state: &ConsoleState, slug: &str) -> Result<Org, Response<Body>> {
+    match Org::by_slug(&state.registry, slug).await {
+        Ok(Some(org)) => Ok(org),
+        Ok(None) => Err(flash::redirect(
+            "/orgs",
+            flash::Flash::Error(&format!("no tenant `{slug}`")),
+        )),
+        Err(e) => {
+            tracing::warn!(target: "rustango::tenancy::operator_console", error = %e, "org lookup failed");
+            Err(redirect_with_error(
+                slug,
+                "could not read the tenant; try again",
+            ))
+        }
+    }
+}
+
 fn redirect_with_error(slug: &str, msg: &str) -> Response<Body> {
     flash::redirect(
         &format!("/orgs/{}/edit", urlencoding_lite(slug)),
@@ -2362,6 +2380,10 @@ async fn org_edit_branding(
     Extension(op): Extension<auth::Operator>,
     mut mp: Multipart,
 ) -> Response<Body> {
+    // Purged since the page was opened: no file may be stored for it.
+    if let Err(back) = tenant_or_back(&state, &slug).await {
+        return back;
+    }
     let mut updates: Vec<(BrandAssetKind, &'static str, String)> = Vec::new();
     // Body limit or a cut-off upload: the client's doing, not a 500.
     let rejected = |e: axum::extract::multipart::MultipartError| {
@@ -2606,19 +2628,9 @@ async fn org_impersonate(
     };
     // Look up the org so we can refuse an inactive tenant and give the
     // audit row the right context.
-    let orgs: Vec<Org> = match Org::objects()
-        .where_(Org::slug.eq(slug.clone()))
-        .fetch(&state.registry)
-        .await
-    {
-        Ok(rows) => rows,
-        Err(e) => {
-            tracing::warn!(target: "rustango::tenancy::operator_console", error = %e, "org lookup failed");
-            return redirect_with_error(&slug, "could not read the tenant; try again");
-        }
-    };
-    let Some(org) = orgs.into_iter().next() else {
-        return flash::redirect("/orgs", flash::Flash::Error(&format!("no tenant `{slug}`")));
+    let org = match tenant_or_back(&state, &slug).await {
+        Ok(org) => org,
+        Err(back) => return back,
     };
     if !org.active {
         return redirect_with_error(

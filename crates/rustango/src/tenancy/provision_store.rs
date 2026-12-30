@@ -1333,8 +1333,8 @@ pub(crate) async fn activation_refused_tx(
 }
 
 /// Unlink `org_id` from every provision run that did not succeed: a running
-/// one can still end failed. Called once the org is activated, so a retry
-/// never resumes it.
+/// one can still end failed. Called once the org is live, or was until now, so
+/// a retry never resumes it and an old failure never keeps it off.
 pub(crate) fn forget_unsucceeded_runs(org_id: i64) -> Result<crate::core::UpdateQuery, ExecError> {
     ProvisioningRun::objects()
         .where_(ProvisioningRun::org_id.eq(Some(org_id)))
@@ -1346,9 +1346,15 @@ pub(crate) fn forget_unsucceeded_runs(org_id: i64) -> Result<crate::core::Update
         .map_err(ExecError::from)
 }
 
-/// Delete finished runs older than `cutoff`, and their events. A failed
-/// purge of a tenant that is still there stays: it may hold the list of the
-/// media files left to delete.
+/// [`forget_unsucceeded_runs`], run on its own.
+pub(crate) async fn unlink_unsucceeded_runs(registry: &Pool, org_id: i64) -> Result<(), ExecError> {
+    crate::sql::update_pool(&forget_unsucceeded_runs(org_id)?, registry).await?;
+    Ok(())
+}
+
+/// Delete finished runs older than `cutoff`, and their events. A failed run
+/// linked to a tenant stays: a create that keeps it switched off, or what a
+/// later purge or adopt still has to finish.
 ///
 /// Runs are append-only and one per tenant creation, so the table grows
 /// with provisioning activity and nothing removes it. Unfinished runs
@@ -1374,9 +1380,7 @@ pub async fn prune_runs(
         let Some(id) = run.id.get().copied() else {
             continue;
         };
-        let purge_failed = RunKind::parse(&run.kind) == RunKind::Purge
-            && RunState::parse(&run.state) == RunState::Failed;
-        if purge_failed && run.org_id.is_some() {
+        if run.org_id.is_some() && RunState::parse(&run.state) == RunState::Failed {
             continue;
         }
         // Children first: the FK points this way, and a database with
