@@ -296,7 +296,7 @@ fn cases() -> Vec<(&'static str, Value)> {
                 json!({"verb": "Provisioning", "slug": "acme", "run_id": "r1",
             "state": "failed", "terminal": false, "error": "e", "first_admin": "mail",
             "user_label": {"email": "Email", "username": "Username"},
-            "handover": {"mailed_to": "a@x.com", "username": "adm", "hours": 24, "link": "https://x/set", "mail_failed": true},
+            "handover": {"mailed_to": "a@x.com", "username": "adm", "hours": 24, "valid_for": "24 hours", "link": "https://x/set", "mail_failed": true},
             "events": [{"seq": 1, "step": "create", "status": "ok", "parts": [{"code": true, "text": "CREATE"}, {"code": false, "text": "done"}]}],
             "resume_error": "re", "resume": true}),
             ),
@@ -306,7 +306,7 @@ fn cases() -> Vec<(&'static str, Value)> {
             console_with(
                 json!({"verb": "Provisioning", "slug": "acme", "run_id": "r1",
             "state": "done", "terminal": true, "first_admin": "",
-            "handover": {"username": "adm", "hours": 24, "link": "https://x/set", "mail_failed": false},
+            "handover": {"username": "adm", "hours": 24, "valid_for": "24 hours", "link": "https://x/set", "mail_failed": false},
             "events": [{"seq": 1, "step": "create", "status": "info", "parts": [{"code": false, "text": "done"}]}]}),
             ),
         ),
