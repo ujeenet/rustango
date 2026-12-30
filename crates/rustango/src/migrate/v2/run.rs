@@ -38,7 +38,7 @@ pub(crate) struct Options {
     /// `--accept-step-change <id> --reason <why>`: resume a partial or
     /// failed data step whose code changed, recording the new hash.
     pub(crate) accept_step_change: Option<(String, String)>,
-    /// A fleet's run: `accept_step_change` may have nothing to accept here.
+    /// One of many runs: `accept_step_change` may have nothing to accept here.
     pub(crate) accept_step_unused: bool,
     /// A data unit's statement runs at most this long; `None` = 5 min.
     pub(crate) data_statement_timeout: Option<std::time::Duration>,
@@ -1095,6 +1095,11 @@ async fn migrate_project(
                 lock_scope: crate::migrate::LockScope::Session,
                 revoke_from: None,
                 plan: None,
+                accept_step_unused: opts.accept_step_unused
+                    || opts
+                        .accept_step_change
+                        .as_ref()
+                        .is_some_and(|(want, _)| step_elsewhere(project, want, Some(db))),
                 ..opts.clone()
             };
             let placement = Placement::for_run(&other).await?;
@@ -1799,6 +1804,16 @@ async fn rollback(
     })
 }
 
+/// Whether data step `id` is in a file of another database than `here`
+/// (`None`: this run's own).
+fn step_elsewhere(project: &Project, id: &str, here: Option<&str>) -> bool {
+    project.files.iter().any(|f| {
+        let mut ops = f.file.operations.iter();
+        f.file.database.as_deref() != here
+            && ops.any(|env| matches!(&env.op, Op::DataRust { id: own, .. } if own == id))
+    })
+}
+
 /// Data steps whose code hash changed since the ledger recorded it: a
 /// warning for an applied migration; for a partial or failed one, a
 /// refusal unless `--accept-step-change` names the step (5.2). Also the
@@ -1886,7 +1901,11 @@ async fn step_changes(
     // Only a partial or failed step's change is accepted; an applied one
     // only warns.
     if let Some((want, _)) = &opts.accept_step_change {
-        if accepted.is_empty() && !opts.accept_step_unused {
+        // A run of every database: the step may belong to a later one.
+        let later = opts.run_as.runs_databases()
+            && opts.database.is_none()
+            && step_elsewhere(project, want, None);
+        if accepted.is_empty() && !opts.accept_step_unused && !later {
             return Err(refused(
                 Code::StepChanged,
                 want,

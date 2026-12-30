@@ -1176,7 +1176,7 @@ fn decode_op(v: &Value, at: &str) -> Result<OpEnvelope, LoadError> {
         LoadError::new(Code::File, at, msg)
     };
     let stamped = obj.get("v").and_then(Value::as_u64).unwrap_or(0);
-    let op = if kind == "add_index" {
+    let mut op = if kind == "add_index" {
         payload.remove("op");
         let table = payload.remove("table");
         let concurrently = payload.remove("concurrently");
@@ -1196,6 +1196,12 @@ fn decode_op(v: &Value, at: &str) -> Result<OpEnvelope, LoadError> {
     } else {
         serde_json::from_value(Value::Object(payload)).map_err(bad)?
     };
+    // Rolled back, a generated column computes its values: nothing to archive.
+    if let Op::DropColumn { was, restore, .. } = &mut op {
+        if was.column.generated_as.is_some() {
+            *restore = Restore::ShapeOnly;
+        }
+    }
     if stamped < op.min_version() {
         return Err(LoadError::new(
             Code::File,

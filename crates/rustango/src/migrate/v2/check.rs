@@ -413,9 +413,14 @@ impl<'a> Known<'a> {
             );
         }
         // The registry's ledger never has them; the tenants' are not read here.
+        // A file newer than every tenant's cached head is on none of them.
         if tenancy {
-            let tenant = |l: &&super::load::Loaded| l.file.target == super::state::Target::Tenant;
-            let files = project.files.iter().filter(tenant);
+            let head = fleet_head(pool).await?;
+            let there = |l: &&super::load::Loaded| {
+                l.file.target == super::state::Target::Tenant
+                    && head.as_ref().is_none_or(|h| l.file.id <= *h)
+            };
+            let files = project.files.iter().filter(there);
             done.extend(files.map(|l| (l.file.app.clone(), l.file.id.clone())));
         }
         Ok(Self {
@@ -428,6 +433,21 @@ impl<'a> Known<'a> {
     fn applied(&self, l: &super::load::Loaded) -> bool {
         self.done.contains(&(l.file.app.clone(), l.file.id.clone()))
     }
+}
+
+/// The newest tenant file any tenant has, by the registry's cache; `None`
+/// before the first tenant ran.
+#[cfg(feature = "tenancy")]
+async fn fleet_head(registry: &Pool) -> Result<Option<String>, LoadError> {
+    let tenants = super::ledger::cache_all(registry).await;
+    let tenants =
+        tenants.map_err(|e| LoadError::new(super::Code::Io, "tenant cache", e.to_string()))?;
+    Ok(tenants.into_iter().filter_map(|(_, _, head, _)| head).max())
+}
+
+#[cfg(not(feature = "tenancy"))]
+async fn fleet_head(_: &Pool) -> Result<Option<String>, LoadError> {
+    Ok(None)
 }
 
 /// The `(app, id)` of every file the connected database has applied, counting

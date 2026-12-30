@@ -7414,6 +7414,24 @@ async fn check_does_not_ask_the_registry_about_tenant_files() {
     f.cli(&["dbmigrate", "apply"]).await.unwrap();
     let (Ok(out) | Err(out)) = f.cli(&["dbmigrate", "check"]).await;
     assert!(!out.contains("MV2-W012"), "{out}");
+
+    // Files no tenant has yet are pending.
+    put(
+        &f.dir(),
+        "0003_e",
+        &phased("0003_e", &["0002_c"], "expand", lite_table("e2")),
+    );
+    put(
+        &f.dir(),
+        "0004_c",
+        &phased("0004_c", &["0003_e"], "contract", lite_table("c2")),
+    );
+    let (Ok(out) | Err(out)) = f.cli(&["dbmigrate", "check"]).await;
+    assert!(
+        out.contains("`0004_c`") && out.contains("MV2-W012"),
+        "{out}"
+    );
+    assert!(!out.contains("`0002_c`"), "{out}");
 }
 
 /// The tenants' `check --drift` covers the tables of every database.

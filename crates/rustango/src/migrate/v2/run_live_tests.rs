@@ -3307,6 +3307,69 @@ async fn a_changed_step_is_warned_or_refused(b: B) {
     );
 }
 
+/// The same with a configured database in the run: a step of either one is
+/// accepted there, and one no file has is refused.
+async fn a_changed_step_is_accepted_in_its_own_database(b: B) {
+    let accept = |step: &str| Options {
+        accept_step_change: Some((step.into(), "reviewed".into())),
+        ..Options::default()
+    };
+    let crashing = Options {
+        crash: Some(Crash::AfterData(0)),
+        ..Options::default()
+    };
+    for far in [false, true] {
+        let what = format!("{b:?} far: {far}");
+        let Some(db) = fresh(b).await else { return };
+        let other = fresh(b).await.unwrap();
+        let alias = format!("mv2_accept_{b:?}_{far}").to_lowercase();
+        crate::orm::databases::register(alias.clone(), other.pool.clone());
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("migrations");
+        // `greet_v1` runs in one database, a plain table is made in the other.
+        let put_in = |id: &str, parents: &[&str], ops: Value, far: bool| {
+            let mut f = vs(id, parents, ops);
+            if far {
+                f["target"] = json!("database");
+                f["database"] = json!(alias);
+            }
+            put(&dir, id, &f);
+        };
+        let scoped = |mut op: Value, far: bool| {
+            op["table"]["scope"] = json!(if far { "database" } else { "tenant" });
+            op
+        };
+        let plain = json!({"op": "create_table", "v": 1, "table": {"name": "st_plain",
+            "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}});
+        put_in("0001_users", &[], json!([scoped(st_users(), far)]), far);
+        put_in("0001_plain", &[], json!([scoped(plain, !far)]), !far);
+        migrate(&db.pool, &dir, &opts()).await.expect(&what);
+        put_in(
+            "0002_step",
+            &["0001_users"],
+            json!([rust_op("greet_v1", json!("rust"))]),
+            far,
+        );
+
+        migrate(&db.pool, &dir, &crashing).await.expect_err(&what);
+        let home = if far { &other.pool } else { &db.pool };
+        record_greet_hash(home, "0000").await;
+        let r = migrate(&db.pool, &dir, &opts()).await;
+        assert_eq!(code(r), Code::StepChanged, "{what}");
+        let r = migrate(&db.pool, &dir, &accept("gret_v1")).await;
+        assert_eq!(code(r), Code::StepChanged, "{what}: a misspelled one");
+        let rep = migrate(&db.pool, &dir, &accept("greet_v1")).await;
+        let rep = rep.unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(rep.applied.contains(&"0002_step".to_owned()), "{what}");
+        for (pool, table) in [
+            (home, "st_user"),
+            (if far { &db.pool } else { &other.pool }, "st_plain"),
+        ] {
+            assert!(!columns(pool, table).await.is_empty(), "{what}: {table}");
+        }
+    }
+}
+
 /// Make `hash` the last one recorded for `greet_v1`.
 async fn record_greet_hash(pool: &Pool, hash: &str) {
     let detail = format!("greet_v1 {hash}");
@@ -7242,6 +7305,7 @@ per_backend!(
     a_panicking_step_is_resumable,
     a_missing_rust_step_runs_nothing,
     a_changed_step_is_warned_or_refused,
+    a_changed_step_is_accepted_in_its_own_database,
     an_old_step_hash_is_renewed,
     the_testing_helper_runs_a_step,
     the_testing_helper_runs_a_step_of_each_target,
@@ -10974,7 +11038,8 @@ async fn a_required_column_on_a_table_of_the_same_file(b: B) {
 }
 
 /// A NOT NULL generated column goes on a table with rows: the database
-/// computes it, so nothing has to fill it. Its values cannot be archived.
+/// computes it, so nothing has to fill it. An archive asked for on its drop
+/// is not made: a release that made one left files that say so.
 async fn a_generated_column_on_a_table_with_rows(b: B) {
     let Some(db) = fresh(b).await else { return };
     let pool = &db.pool;
@@ -11024,11 +11089,19 @@ async fn a_generated_column_on_a_table_with_rows(b: B) {
                     "was": double, "restore": "archive"}]),
         ),
     );
-    assert_eq!(
-        code(migrate(pool, &dir, &opts()).await),
-        Code::Unsupported,
-        "{b:?}"
-    );
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(columns(pool, "gc_t").await, ["id", "n"], "{b:?}");
+    let archive = super::super::format::archive_name(("project", "0003_gone"), "gc_t", "twice");
+    assert!(columns(pool, &archive).await.is_empty(), "{b:?}");
+    downgrade(pool, &dir, 1, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    let got: Vec<(i32,)> = raw_query_pool("SELECT twice FROM gc_t", Vec::new(), pool)
+        .await
+        .unwrap();
+    assert_eq!(got, [(8,)], "{b:?}");
 }
 
 /// `testing::at` runs a step of a registry file and of an every-database

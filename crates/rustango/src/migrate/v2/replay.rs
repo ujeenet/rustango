@@ -322,16 +322,6 @@ fn apply_op(
             restore,
         } => {
             let t = get(s, at, table)?;
-            if *restore == super::format::Restore::Archive && was.column.generated_as.is_some() {
-                return Err(coded(
-                    Code::Unsupported,
-                    at,
-                    format!(
-                        "drop_column `{table}.{column}` with `restore: \"archive\"`: a generated \
-                         column is computed again, so leave `restore` out"
-                    ),
-                ));
-            }
             if *restore == super::format::Restore::Archive
                 && t.columns.iter().filter(|c| c.primary_key).count() != 1
             {

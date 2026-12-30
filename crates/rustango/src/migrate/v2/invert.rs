@@ -227,7 +227,8 @@ pub(crate) fn invert(
         }
         Op::DropColumn { table, was, .. } => {
             let c = &was.column;
-            if !allow.data_loss {
+            // A generated column computes its values again.
+            if !allow.data_loss && c.generated_as.is_none() {
                 return Err(blocked(
                     at,
                     format!("drop_column `{table}.{}`: its values are gone; re-adding it empty needs --accept-data-loss", c.column),
