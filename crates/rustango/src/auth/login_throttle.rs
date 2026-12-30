@@ -46,7 +46,14 @@ use axum::response::Response;
 use tokio::sync::Notify;
 
 use crate::auth::account_lockout::{Reservation, ReservedSlot};
-#[cfg(feature = "oauth2")]
+#[cfg(all(
+    feature = "oauth2",
+    any(
+        feature = "manage",
+        feature = "admin-sso",
+        all(feature = "tenancy", feature = "sso")
+    )
+))]
 use crate::auth::oauth2::OAuthError;
 use crate::cache::{BoxedCache, OnStoreError};
 use crate::middleware::rate_limit::RateLimitLayer;
@@ -1160,7 +1167,14 @@ impl LoginAttempt {
 
     /// The handshake with an identity provider failed. Only a refusal counts:
     /// a provider that is away or set up wrong refused nobody.
-    #[cfg(feature = "oauth2")]
+    #[cfg(all(
+        feature = "oauth2",
+        any(
+            feature = "manage",
+            feature = "admin-sso",
+            all(feature = "tenancy", feature = "sso")
+        )
+    ))]
     pub(crate) async fn handshake_failed(self, e: &OAuthError) {
         if e.is_refusal() {
             self.failed().await;
