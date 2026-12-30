@@ -2352,7 +2352,7 @@ async fn sweep(
     Ok(own + seats.await?)
 }
 
-/// [`PgJobQueue::reclaim_stuck_after`]'s sweeps, one every `every`.
+/// [`PgJobQueue::reclaim_stuck_after`]'s sweeps, one about every `every`.
 async fn sweep_loop(
     pool: Pool,
     older_than: Duration,
@@ -2377,8 +2377,11 @@ async fn sweep_loop(
                 tracing::error!(target: "rustango::jobs::pg", error = %e, "stuck-job sweep failed")
             }
         }
+        // Not in step with other processes, and only longer: a sweep a little
+        // early finds a dead worker's row too young and leaves it for one more round.
+        let wait = every.mul_f64(1.0 + 0.1 * unit_random());
         tokio::select! {
-            () = tokio::time::sleep(every) => {}
+            () = tokio::time::sleep(wait) => {}
             () = stop.wait() => {}
         }
     }
@@ -2784,7 +2787,7 @@ async fn run_one(
         // A pickup past the cap runs nothing, so it is no attempt. The row
         // may count several: one cut short here leaves its count behind.
         job.attempt = (job.attempt - 1).min(job.max_attempts.max(1));
-        let msg = NO_ATTEMPTS_LEFT;
+        let msg = super::NO_ATTEMPTS_LEFT;
         // No row: the run that stopped is in the history as lost.
         let end = DeadEnd {
             error: msg,
@@ -3250,10 +3253,6 @@ async fn schedule_retry(
     let done = finish_write(pool, worker, id, "retry", write).await;
     log_finish("retry", id, worker, done);
 }
-
-/// The error of a job whose earlier runs spent its attempts.
-pub(super) const NO_ATTEMPTS_LEFT: &str =
-    "no attempts left: an earlier run stopped without finishing";
 
 /// How a job died: its error, and the history row of its last run.
 struct DeadEnd<'a> {

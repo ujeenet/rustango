@@ -134,11 +134,10 @@ pub fn set_pre_sign_up(hook: PreSignUpHook, timeout: Duration) -> Result<(), Hoo
 
 /// Run the hook, if one is set, on `call`. Fails closed.
 pub(crate) async fn run(call: PreSignUp<'_, '_>) -> Result<(), Refusal> {
-    use futures_util::FutureExt as _;
     let Some(Installed { hook, timeout }) = installed().get() else {
         return Ok(());
     };
-    let decided = std::panic::AssertUnwindSafe(hook(call)).catch_unwind();
+    let decided = crate::panic_guard::catch_unwind(async move { hook(call).await });
     let token = match tokio::time::timeout(*timeout, decided).await {
         Ok(Ok(Ok(()))) => return Ok(()),
         Ok(Ok(Err(veto))) => veto.token(),

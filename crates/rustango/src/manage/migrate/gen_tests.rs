@@ -1968,6 +1968,12 @@ fn deploy_audit_flags_a_process_local_lockout_only() {
         out.warnings.iter().any(|w| w.contains("stores nothing")),
         "{out:?}"
     );
+    // A lock of no length never locks either.
+    let mut out = DeployAuditFindings::default();
+    let zero = Lockout::new(Arc::new(SharedStandIn)).lockout_duration(std::time::Duration::ZERO);
+    login_store_audit(&zero, &mut out);
+    let named = |w: &String| w.contains("lockout_duration_secs = 0");
+    assert!(out.warnings.iter().any(named), "{out:?}");
     // Also behind a tenant scope.
     let scoped = crate::cache::ScopedCache::new(Arc::new(crate::cache::NullCache), "tenant:acme");
     let mut out = DeployAuditFindings::default();

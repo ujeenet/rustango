@@ -1015,7 +1015,7 @@ impl ExecError {
         feature = "_axum",
         feature = "_dynmodels",
         feature = "auth_flows",
-        feature = "jobs-postgres"
+        feature = "jobs"
     ))]
     pub(crate) fn is_lock_wait(&self) -> bool {
         self.lost_to()
@@ -1044,6 +1044,12 @@ impl ExecError {
     /// [`Self::is_transient`]: a commit whose answer got lost may have landed.
     pub(crate) fn is_outage(&self) -> bool {
         self.lost_to().is_some_and(is_outage_driver)
+    }
+
+    /// The database is busy or away: the same work can succeed a little later.
+    #[cfg(any(feature = "admin", feature = "auth_flows", feature = "jobs"))]
+    pub(crate) fn is_try_later(&self) -> bool {
+        self.is_transient() || self.is_lock_wait() || self.is_outage()
     }
 }
 
