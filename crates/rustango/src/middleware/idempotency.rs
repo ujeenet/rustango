@@ -78,8 +78,8 @@ use sha2::{Digest, Sha256};
 
 use crate::cache::keyspace::{Area, KeySpace};
 use crate::cache::{BoxedCache, OnStoreError};
-use crate::http::api_errors::{ApiError, ErrorCode};
-use crate::http::body::{collect_capped, read_or_refuse, too_large};
+use crate::http::api_errors::{read_or_refuse, too_large, ApiError, ErrorCode};
+use crate::http::body::collect_capped;
 use crate::http::vary::CREDENTIAL_HEADERS;
 
 const DEFAULT_HEADER: &str = "idempotency-key";
