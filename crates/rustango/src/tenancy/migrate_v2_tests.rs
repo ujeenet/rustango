@@ -5116,7 +5116,6 @@ async fn db_mode_connections_follow_parallel_mysql() {
 }
 
 /// The tenancy CLI's output, also when the verb fails.
-#[cfg(any(feature = "sqlite", feature = "postgres"))]
 async fn tenancy_cli_out<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
