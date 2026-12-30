@@ -29,6 +29,8 @@ use super::pools::TenantPools;
 use super::provision_store::{RunKind, RunText};
 use super::server_admin::{ForeignKeys, ServerAdmin};
 use super::server_tenant::ServerTenant;
+#[cfg(feature = "postgres")]
+use super::siblings::ServerPlace;
 use super::SchemaName;
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::core::Column as _;
@@ -1592,22 +1594,9 @@ async fn outside_dependents(
     }
 }
 
-/// Same Postgres database: host (case-insensitive), port and name.
-/// Text-level, so `localhost` and `127.0.0.1` differ; the session check covers that.
-#[cfg(feature = "postgres")]
-fn same_pg_database(
-    a: &crate::sql::sqlx::postgres::PgConnectOptions,
-    b: &crate::sql::sqlx::postgres::PgConnectOptions,
-) -> bool {
-    use crate::sql::pg_dial_host;
-    pg_dial_host(a).eq_ignore_ascii_case(&pg_dial_host(b))
-        && a.get_port() == b.get_port()
-        && a.get_database() == b.get_database()
-}
-
-#[cfg(feature = "postgres")]
 /// `url` is `org`'s resolved URL. The error names the stored reference:
 /// a resolved secret need not look like a URL, so `redact` cannot mask it.
+#[cfg(feature = "postgres")]
 fn parse_pg_url(
     org: &Org,
     url: &str,
@@ -1635,7 +1624,7 @@ fn refuse_registry_database<DB: TenantDb>(
     let Some(registry) = pg.registry().as_postgres() else {
         return Ok(());
     };
-    if same_pg_database(tenant, &registry.connect_options()) {
+    if ServerPlace::of_pg(tenant) == ServerPlace::of_pg(&registry.connect_options()) {
         return Err(TenancyError::Validation(
             "refusing to drop this tenant's database — it is the registry's own".into(),
         ));
@@ -1652,6 +1641,7 @@ async fn database_claimed<DB: TenantDb>(
     org_id: i64,
     tenant: &crate::sql::sqlx::postgres::PgConnectOptions,
 ) -> Result<Option<String>, TenancyError> {
+    let place = ServerPlace::of_pg(tenant);
     let others: Vec<Org> = Org::objects()
         .where_(Org::storage_mode.eq(StorageMode::Database))
         .where_(Org::backend_kind.eq_any_spelling(BackendKind::Postgres))
@@ -1665,7 +1655,7 @@ async fn database_claimed<DB: TenantDb>(
         let Some(url) = other_login(&pools.tenant_urls(), other).await? else {
             continue;
         };
-        if same_pg_database(tenant, &parse_pg_url(other, url.url())?) {
+        if ServerPlace::of_pg(&parse_pg_url(other, url.url())?) == place {
             return Ok(Some(other.slug.clone()));
         }
     }
