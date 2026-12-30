@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::Value;
 
+use crate::core::tenant::Org;
 use crate::tenancy::jwt_lifecycle::JwtLifecycle;
 use crate::text::json::{parse_max, MAX_JSON_BYTES};
 
@@ -150,7 +151,7 @@ async fn sse_in(
         Err(e) => return e.into_response(&headers, &extensions, &uri),
     };
     open_capped(
-        Liveness::of(t.pool(), &extensions),
+        Liveness::of(t.pool(), &t.org, &extensions),
         agent,
         exp.map(|exp| JwtBound { jwt, exp }),
         StreamCaps::from_env(),
@@ -164,27 +165,31 @@ async fn sse_in(
 struct Liveness {
     /// The tenant's pool, holding the agent row.
     pool: crate::sql::Pool,
-    /// The registry, holding the org row; `None` outside a tenant context.
-    registry: Option<crate::sql::Pool>,
+    /// The registry, and the org as the stream was opened on it; `None`
+    /// outside a tenant context.
+    home: Option<(crate::sql::Pool, Org)>,
 }
 
 impl Liveness {
-    /// `pool`, and the registry of the tenant context mounted in `extensions`.
-    fn of(pool: &crate::sql::Pool, extensions: &axum::http::Extensions) -> Self {
+    /// `org`'s `pool`, and the registry of the tenant context mounted in
+    /// `extensions`.
+    fn of(pool: &crate::sql::Pool, org: &Org, extensions: &axum::http::Extensions) -> Self {
         Self {
             pool: pool.clone(),
-            registry: crate::tenancy::middleware::session_keys(extensions).map(|k| k.registry),
+            home: crate::tenancy::middleware::session_keys(extensions)
+                .map(|k| (k.registry, org.clone())),
         }
     }
 
-    /// `Ok(false)` once the agent is revoked, or the org is deactivated or gone.
+    /// `Ok(false)` once the agent is revoked, or the org is deactivated, gone
+    /// or moved: `pool` is its old database, where no revoke arrives.
     async fn check(&self, agent: &super::McpAgent) -> Result<bool, String> {
-        if let Some(registry) = &self.registry {
+        if let Some((registry, opened)) = &self.home {
             // The resolver's cache: one query per tenant per TTL, not per stream.
             let org = crate::tenancy::active_org_by_id(registry, agent.org_id)
                 .await
                 .map_err(|e| e.to_string())?;
-            if org.is_none() {
+            if !org.is_some_and(|org| org.same_storage(opened)) {
                 return Ok(false);
             }
         }
@@ -614,15 +619,7 @@ mod tests {
         token: Option<JwtBound>,
         recheck: Duration,
     ) -> Response {
-        open_with(
-            Liveness {
-                pool,
-                registry: None,
-            },
-            agent,
-            token,
-            recheck,
-        )
+        open_with(Liveness { pool, home: None }, agent, token, recheck)
     }
 
     /// [`open`] re-checking against `live`.
@@ -684,10 +681,7 @@ mod tests {
         };
         let scope = agent.tenant_binding().namespace();
         let held = StreamSlot::acquire(&scope, agent.agent_id.get(), caps).unwrap();
-        let live = Liveness {
-            pool,
-            registry: None,
-        };
+        let live = Liveness { pool, home: None };
         let resp = open_capped(live, agent, None, caps, Shutdown::default()).await;
         assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
         drop(held);
@@ -731,7 +725,7 @@ mod tests {
             };
             let live = Liveness {
                 pool: pool.clone(),
-                registry: None,
+                home: None,
             };
             let resp = open_capped(live, agent.clone(), None, caps, Shutdown::default()).await;
             assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -755,10 +749,7 @@ mod tests {
             let open = |pool: crate::sql::Pool| {
                 let scope = agent.tenant_binding().namespace();
                 let slot = StreamSlot::acquire(&scope, agent.agent_id.get(), NO_CAP).unwrap();
-                let live = Liveness {
-                    pool,
-                    registry: None,
-                };
+                let live = Liveness { pool, home: None };
                 let seat = ClusterSeat::of(&agent, 1);
                 let every = Duration::from_millis(50);
                 drain(agent_sse(
@@ -846,10 +837,7 @@ mod tests {
         let scope = agent.tenant_binding().namespace();
         let slot = StreamSlot::acquire(&scope, agent.agent_id.get(), NO_CAP).unwrap();
         let resp = agent_sse(
-            Liveness {
-                pool,
-                registry: None,
-            },
+            Liveness { pool, home: None },
             agent,
             token,
             Duration::from_secs(3600),
@@ -902,13 +890,18 @@ mod tests {
         );
     }
 
-    /// Org `id`'s registry row in `pool`, `active` or not.
-    async fn seed_org(pool: &crate::sql::Pool, id: i64, active: bool) {
-        let mut org = crate::testkit::org_with(|o| {
+    /// Org `id` as a stream was opened on it.
+    fn org_row(id: i64) -> Org {
+        crate::testkit::org_with(|o| {
             o.id = crate::sql::Auto::Set(id);
             o.slug = format!("live-{id}");
-            o.active = active;
-        });
+        })
+    }
+
+    /// Org `id`'s registry row in `pool`, `active` or not.
+    async fn seed_org(pool: &crate::sql::Pool, id: i64, active: bool) {
+        let mut org = org_row(id);
+        org.active = active;
         org.insert(pool).await.unwrap();
     }
 
@@ -922,7 +915,7 @@ mod tests {
     ) -> bool {
         let live = Liveness {
             pool,
-            registry: Some(registry),
+            home: Some((registry, org_row(agent.org_id))),
         };
         let body = drain(open_with(live, agent, token, Duration::from_millis(300)));
         tokio::time::timeout(Duration::from_secs(1), body)
@@ -955,14 +948,26 @@ mod tests {
         assert!(!ends_within_a_second(pool.clone(), pool, agent, token).await);
     }
 
+    /// A moved org ends its streams: they hold a pool on its old database.
+    #[tokio::test]
+    async fn the_stream_ends_when_the_org_moves() {
+        let (pool, agent, token, _) = world(jwt(), false).await;
+        let mut org = org_row(agent.org_id);
+        org.active = true;
+        org.database_url = Some("sqlite:moved.db".into());
+        org.insert(&pool).await.unwrap();
+        assert!(ends_within_a_second(pool.clone(), pool, agent, token).await);
+    }
+
     /// The handler re-checks against the mounted tenant context's registry.
     #[tokio::test]
     async fn the_handler_wires_the_registry_from_the_tenant_context() {
         use crate::tenancy::extractors::TenantContext;
         use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
         let (pool, _, _, _) = world(jwt(), false).await;
-        assert!(Liveness::of(&pool, &axum::http::Extensions::new())
-            .registry
+        let org = org_row(1);
+        assert!(Liveness::of(&pool, &org, &axum::http::Extensions::new())
+            .home
             .is_none());
         let mut ext = axum::http::Extensions::new();
         ext.insert(std::sync::Arc::new(TenantContext {
@@ -971,7 +976,7 @@ mod tests {
             session_secret: SessionSecret::from_bytes(vec![1; 32]),
             operator_secret: SessionSecret::from_bytes(vec![2; 32]),
         }));
-        assert!(Liveness::of(&pool, &ext).registry.is_some());
+        assert!(Liveness::of(&pool, &org, &ext).home.is_some());
     }
 
     /// Another tenant's burst, past the buffer, does not drop this tenant's frame.

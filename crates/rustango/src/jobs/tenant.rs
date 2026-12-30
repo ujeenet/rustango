@@ -1947,7 +1947,7 @@ impl<DB: TenantDb> Supervisor<DB> {
             let id = slug.org_id;
             keep.insert(id);
             if let Some(t) = self.tenants.get_mut(&id) {
-                let moved = moved(&t.org, org);
+                let moved = !t.org.same_storage(org);
                 if moved {
                     t.ready = ReadyHooks::new(&self.ready_hooks);
                     // How its old database answered says nothing now.
@@ -2084,13 +2084,6 @@ fn log_phase(t: &TenantState, phase: Phase) {
             state = phase.name(), "tenant job worker recovered"
         );
     }
-}
-
-/// Whether `new` keeps its tables somewhere else than `old`.
-fn moved(old: &Org, new: &Org) -> bool {
-    old.storage_mode != new.storage_mode
-        || old.database_url != new.database_url
-        || old.schema_name != new.schema_name
 }
 
 /// The next wait of a backoff within `(first, max)`.

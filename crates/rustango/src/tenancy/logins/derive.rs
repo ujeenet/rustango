@@ -232,7 +232,6 @@ impl TenantLogin {
     }
 
     /// This login on the previous secret's password, for the fallback.
-    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     pub(crate) fn on_previous(&self) -> Option<Self> {
         self.previous.clone().map(|current| Self {
             login: self.login.clone(),

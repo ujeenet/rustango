@@ -481,7 +481,7 @@ async fn run(poller: Weak<Poller>) {
         if cursor.as_ref().is_some_and(Cursor::away) {
             (cursor, missed) = (None, true);
         }
-        match step(&p, &mut cursor).await {
+        match poll(&p, &mut cursor).await {
             Ok(()) => {
                 failing = false;
                 match cursor.as_mut() {
@@ -503,6 +503,17 @@ async fn run(poller: Weak<Poller>) {
         drop(p);
         tokio::time::sleep(POLL_EVERY).await;
     }
+}
+
+/// [`step`] with a time limit: a database gone silent must not stop events
+/// for good. Cut off half way it leaves no cursor, as what it skipped is unknown.
+async fn poll(p: &Poller, cursor: &mut Option<Cursor>) -> Result<(), ExecError> {
+    let pool = lock(&p.pool).clone();
+    let polled = crate::sql::within(&pool, step(p, cursor)).await;
+    if polled.is_err() {
+        *cursor = None;
+    }
+    polled?
 }
 
 /// One poll: new rows, then the missing ones, then now and then a purge.
@@ -848,6 +859,34 @@ mod tests {
         let p = Poller::of(&pool);
         let mut c = Some(Cursor::new(500, 1));
         step(&p, &mut c).await.unwrap();
+        assert!(c.is_some());
+    }
+
+    /// A poll of a database that never answers ends, and the next good one
+    /// starts anew, so subscribers are told to resync.
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn a_silent_database_does_not_stop_the_poller() {
+        use crate::testkit::silent_proxy::SilentProxy;
+        let Some(url) = crate::testkit::matrix::live_url("DATABASE_URL", "postgres") else {
+            return;
+        };
+        let proxy = SilentProxy::before(&url).await;
+        let pool = Pool::connect_with_timeout(&proxy.url, Duration::from_secs(1))
+            .await
+            .expect("pool");
+        ensure_events_table(&pool).await.expect("table");
+        let p = Poller::of(&pool);
+        let mut c = None;
+        poll(&p, &mut c).await.unwrap();
+        assert!(c.is_some());
+
+        proxy.silence(true);
+        let polled = tokio::time::timeout(Duration::from_secs(20), poll(&p, &mut c));
+        assert!(polled.await.expect("the poll hangs").is_err());
+        assert!(c.is_none(), "rows may be skipped without a resync");
+        proxy.silence(false);
+        poll(&p, &mut c).await.expect("the database is back");
         assert!(c.is_some());
     }
 }

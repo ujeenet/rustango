@@ -1869,6 +1869,8 @@ async fn ensure_indexes_locked(
     if missing.is_empty() {
         return Ok(());
     }
+    // A build can take long: the next boot must not wait on a lost machine.
+    conn.end_when_silent().await;
     // A plain build of an empty table is instant and waits on no old transaction.
     let probe = format!("SELECT 1 FROM {} LIMIT 1", d.quote_ident(table));
     let rows: Vec<(i32,)> = raw_query_on(&probe, Vec::new(), &mut conn).await?;

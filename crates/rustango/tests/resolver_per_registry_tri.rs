@@ -201,6 +201,32 @@ async fn header_and_port_lookups_are_cached(pool: &Pool) {
         .expect("drop org");
 }
 
+/// A path prefix or header in another case names no tenant on any backend:
+/// the router strips the exact prefix only.
+async fn prefix_and_header_match_the_exact_case(pool: &Pool) {
+    let slug = unique("case");
+    let port = free_port(pool).await;
+    let mut org = rustango::testkit::org_with(|o| {
+        o.slug = slug.clone();
+        o.display_name = slug.clone();
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.database_url = Some("sqlite::memory:".into());
+        o.path_prefix = Some(format!("/{slug}"));
+        o.port = Some(port);
+    });
+    org.insert(pool).await.expect("insert org");
+    invalidate_org_cache();
+    let [_, prefix, header, _] = answers(pool, &slug.to_uppercase(), port).await;
+    assert_eq!([prefix, header], [None, None]);
+    let [_, prefix, header, _] = answers(pool, &slug, port).await;
+    assert_eq!([prefix, header], [Some(slug.clone()), Some(slug.clone())]);
+    Org::objects()
+        .filter("slug", slug.as_str())
+        .delete_on(pool)
+        .await
+        .expect("drop org");
+}
+
 tri_dialect_test! {
     setup: setup,
     sqlite: file,
@@ -209,5 +235,6 @@ tri_dialect_test! {
         cached_orgs_stay_with_their_registry,
         a_broken_registry_does_not_trip_another,
         header_and_port_lookups_are_cached,
+        prefix_and_header_match_the_exact_case,
     ],
 }

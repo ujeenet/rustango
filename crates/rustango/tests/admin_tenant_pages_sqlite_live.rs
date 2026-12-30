@@ -37,6 +37,12 @@ fn not_locked(_: &axum::http::request::Parts, row: Option<&serde_json::Value>) -
 }
 rustango::register_object_permission!("rustango_orgs", "delete", not_locked);
 
+/// The `add` hook refuses a request with `?frozen`.
+fn not_frozen(parts: &axum::http::request::Parts, _: Option<&serde_json::Value>) -> bool {
+    parts.uri.query() != Some("frozen")
+}
+rustango::register_object_permission!("rustango_orgs", "add", not_frozen);
+
 /// The provisioner and the stop point of a purge belong to the process.
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -275,4 +281,22 @@ async fn the_tenant_pages_keep_to_the_row_scope() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(org(&b, "locked-one").await.is_some());
+}
+
+/// The `add` hook holds on "New tenant" as on the admin's own add form.
+#[tokio::test]
+async fn the_add_hook_refuses_a_new_tenant() {
+    let b = boot(Arc::default()).await;
+    let new = "/rustango_orgs/provision?frozen";
+    let (status, _) = post(&b, ALL, new, "name=Frozen+One").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(org(&b, "frozen-one").await.is_none(), "a tenant was made");
+    let app = rustango::admin::Builder::new(b.registry.clone())
+        .admin_prefix("")
+        .registry_mode()
+        .with_user_perms(ALL.iter().map(|p| (*p).to_owned()))
+        .build();
+    let page = Request::builder().uri(new).body(Body::empty()).unwrap();
+    let resp = app.oneshot(page).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN, "the form");
 }

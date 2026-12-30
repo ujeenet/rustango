@@ -188,6 +188,19 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `list-roles` is in name order.
 - `--help` in a tenancy project lists every command it runs.
 - First-admin links state their real validity, minutes too.
+- `ensure-tenant-roles --rotate` can be run again on MySQL 8.0.14+: servers still on the previous secret keep their connections. Before, a second run dropped the old password.
+- `ensure-tenant-roles --rotate-generation` is refused while `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` is set. Before, it cut off servers still on that secret.
+- Registry admin: "New tenant" asks the app's `add` permission hook on `rustango_orgs`, as the admin's own add form does.
+- A tenant that failed at first and was then resumed can be switched off and on again.
+- `prune_runs` keeps every failed run of a tenant that still exists. Before, pruning let a half-made tenant be switched on.
+- A failed read of `rustango_org_hosts` answers 503 on extra tenant hosts, not 404.
+- A server you build by hand answers 503 for a tenant whose migrations failed, also when another process ran them.
+- Live events and the check for tenants in maintenance go on after a database that stopped answering is back.
+- Operator console: resetting an operator without a two-factor device, and testing a tenant's connection, are in the audit log.
+- Operator console: a logo sent for a tenant that was purged meanwhile is refused, not stored.
+- MySQL: a path prefix or `X-Org` header in another letter case finds no tenant, as on the other databases.
+- MCP: an open stream ends within about a minute after its tenant moved to another database, so the client connects again.
+- PostgreSQL frees the lock of an index build or a tenant login change about a minute after the machine holding it is lost.
 
 ## [0.99.4] — 2026-12-28
 

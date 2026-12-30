@@ -187,6 +187,18 @@ impl PoolConn {
         &self.pool
     }
 
+    /// Have the server end this session, and free the locks it holds, about a
+    /// minute after its client goes silent. Best effort and PostgreSQL only.
+    /// The setting stays, so for a connection that is closed on drop.
+    pub(crate) async fn end_when_silent(&mut self) {
+        #[cfg(feature = "postgres")]
+        if matches!(self.conn, PooledConn::Postgres(_)) {
+            let _ = self
+                .execute_unprepared(crate::sql::postgres::SESSION_KEEPALIVE_SQL)
+                .await;
+        }
+    }
+
     /// Run a bind-free statement, such as DDL, unprepared.
     pub(crate) async fn execute_unprepared(&mut self, sql: &str) -> Result<(), sqlx::Error> {
         use sqlx::Executor as _;

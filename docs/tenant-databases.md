@@ -228,6 +228,7 @@ cargo run -- ensure-tenant-roles --discard-old              # after unsetting _P
   over. Without `RUSTANGO_SECRET_KEY` the switched URL is stored without a
   password; pods fill in the derived one.
 - `--rotate-generation` gives one tenant a new password. It needs `--tenant`.
+  It is refused while `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` is set.
   On MySQL 8.0.14+ the old one stays valid for two poll intervals; on
   PostgreSQL and MariaDB other pods may fail new connections for up to one
   poll interval.
@@ -239,7 +240,8 @@ cargo run -- ensure-tenant-roles --discard-old              # after unsetting _P
    `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS`, on every process. Roll every pod.
    Pools log in with whichever works.
 2. Run `ensure-tenant-roles --rotate`. Every own login gets the new
-   password. On MySQL 8.0.14+ the old one is kept.
+   password. On MySQL 8.0.14+ the old one is kept. If a tenant fails, run it
+   again: the old password still works.
 3. Unset `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` and roll every pod again.
 4. Run `ensure-tenant-roles --discard-old`. It is refused while the previous
    secret is still set.
@@ -604,7 +606,8 @@ With tenant provisioning on, the registry admin's **Organizations** page has
 **New tenant**: the same name-only form, through the same provisioner. A
 tenant's page has **Tenant actions**: its status lines, the databases the app
 made, **Rerun setup** and **Purge**. They keep to the admin's row scope: a tenant
-a user cannot see in the list is "not found" on these pages too.
+a user cannot see in the list is "not found" on these pages too. Your
+permission hooks on `rustango_orgs` hold here as well, **New tenant** included.
 
 | Page | Needs |
 |---|---|

@@ -200,6 +200,14 @@ Nothing to change in your code. There is no migration.
 - **Exit codes:** a lost database during `prune`, `clear-cache`,
   `createeventstable` or `create-admin` gives 1, not 65.
 - **`ensure-tenant-roles`** goes on past a failed tenant and fails at the end.
+- **`ensure-tenant-roles --rotate-generation`** is refused while
+  `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` is set. Finish the secret rotation first.
+- **Extra tenant hosts** answer 503, not 404, while `rustango_org_hosts` cannot
+  be read. The registry login needs `SELECT` on it.
+- **Hand-built servers and command binaries:** `scoped_pool`, `acquire` and
+  `ddl_pool` return `TenancyError::Maintenance` for a tenant whose migrations
+  failed. This reads the registry at most once every 5 seconds.
+- **MySQL:** a path prefix and the `X-Org` header must have the exact letter case.
 
 ## 0.99.4
 

@@ -362,6 +362,46 @@ async fn lifecycle(var: &str, backend: &str) {
     r.raw.close().await;
 }
 
+/// A rotation run twice, or after the secret was put back and set again,
+/// keeps both passwords working until the old one is discarded.
+async fn rotating_again_keeps_the_old_password(var: &str, backend: &str) {
+    let Some(r) = Run::new(var, backend).await else {
+        return;
+    };
+    let a = r.admin().await;
+    let fleet = Fleet::new(&r.plan, []);
+    let at = ProbeAt::Url(&r.url);
+    a.ensure(&r.login, &r.plan, Grantor::Admin, at, &fleet)
+        .await
+        .expect("ensure");
+    let next = LoginDeriver::new(SessionSecret::from_bytes(vec![10; 32]), None)
+        .login_for(r.plan.scope(), LoginGeneration::ZERO);
+    let works = async |login: &TenantLogin| match r.as_tenant(login.current()).await {
+        Ok(pool) => {
+            pool.close().await;
+            true
+        }
+        Err(_) => false,
+    };
+    let two = a.caps.dual_passwords;
+    for (old, new) in [
+        (&r.login, &next),
+        (&r.login, &next),
+        (&next, &r.login),
+        (&r.login, &next),
+    ] {
+        let done = a.rotate_from(Some(old), new, at).await.expect("rotate");
+        assert_eq!(done == Rotated::Retained, two);
+        assert!(works(new).await, "the new password");
+        assert_eq!(works(old).await, two, "the old password");
+    }
+    a.discard_old(next.login()).await.expect("discard");
+    assert!(works(&next).await, "the main password was discarded");
+    assert!(!works(&r.login).await, "the old password outlived discard");
+    a.close().await;
+    r.raw.close().await;
+}
+
 /// The lock lives on the pinned connection that took it, until unlock.
 async fn the_lock_is_pinned(var: &str, backend: &str) {
     let Some(r) = Run::new(var, backend).await else {
@@ -386,6 +426,14 @@ async fn the_lock_is_pinned(var: &str, backend: &str) {
         .await
         .unwrap()
     };
+    if r.kind == DialectKind::Postgres {
+        // The server drops this session about a minute after a silent client.
+        let idle: Vec<(String,)> =
+            raw_query_on("SHOW tcp_keepalives_idle", Vec::new(), &mut locked.conn)
+                .await
+                .unwrap();
+        assert_eq!(idle[0].0, "30");
+    }
     let key = format!("rgo_login:{}", r.login.name());
     let seen: Vec<(Option<String>,)> = if r.kind == DialectKind::Mysql {
         raw_query_pool(
@@ -1431,6 +1479,7 @@ async fn trigger_order_survives_a_rebuild(var: &str, backend: &str) {
 
 per_backend!(
     lifecycle,
+    rotating_again_keeps_the_old_password,
     the_lock_is_pinned,
     a_dropped_lock_is_freed,
     a_definer_blocks_the_drop,

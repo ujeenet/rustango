@@ -349,7 +349,7 @@ pub(crate) use pool::scheme_kind;
 pub(crate) use pool::tag_role;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::tag_tenant_database;
-#[cfg(any(feature = "jobs-postgres", feature = "tenancy"))]
+#[cfg(any(feature = "jobs-postgres", feature = "tenancy", feature = "sse"))]
 pub(crate) use pool::within;
 pub(crate) use pool::PoolId;
 #[cfg(any(feature = "_dynmodels", feature = "cache"))]

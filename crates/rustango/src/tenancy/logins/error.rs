@@ -333,10 +333,11 @@ pub enum LoginError {
     )]
     HasSiblings { slug: String },
 
-    /// `--discard-old` while pods may still log in with the old password.
+    /// `--discard-old` or `--rotate-generation` while pods may still log in
+    /// with the old password.
     #[error(
         "{} is still set, so pods may log in with the old password: unset it, roll every \
-         pod, then run `ensure-tenant-roles --discard-old`",
+         pod, then run this command again",
         super::ROLE_SECRET_PREVIOUS_ENV
     )]
     PreviousSecretSet,

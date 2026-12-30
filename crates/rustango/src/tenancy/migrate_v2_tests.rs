@@ -6139,6 +6139,35 @@ async fn a_tenant_failing_before_its_run_holds_the_fleet() {
     );
 }
 
+/// A process with no watcher, such as a hand-built server, reads the
+/// maintenance states itself before it serves a tenant.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn pools_with_no_watcher_refuse_a_parked_tenant() {
+    use crate::migrate::v2::ledger::cache_put;
+    let _g = serial().lock().await;
+    let f = LiteFleet::new().await;
+    f.add("t1", &f.url("t1.db"), true).await;
+    f.add("t2", &f.url("t2.db"), true).await;
+    let org = async |slug: &str| Org::by_slug(&f.registry, slug).await.unwrap().unwrap();
+    let (parked, fine) = (org("t1").await, org("t2").await);
+    cache_put(&f.registry, "t1", "failed", None, Some("x"), "r1")
+        .await
+        .unwrap();
+    for pool in [
+        f.pools.scoped_pool(&parked).await.map(drop),
+        f.pools.acquire(&parked).await.map(drop),
+        f.pools.ddl_pool(&parked).await.map(drop),
+    ] {
+        assert!(
+            matches!(pool, Err(TenancyError::Maintenance { .. })),
+            "{pool:?}"
+        );
+    }
+    let served = f.pools.scoped_pool(&fine).await;
+    assert!(!matches!(served, Err(TenancyError::Maintenance { .. })));
+}
+
 /// Each parked tenant has its own recheck timer: a busy one never keeps
 /// a fixed one on 503.
 #[cfg(feature = "sqlite")]

@@ -230,8 +230,8 @@ it. One with another plan takes it over, marking it `taken_over`, once its heart
 `--abandon-fleet-run` replaces it at once.
 
 A tenant that failed at boot answers 503 maintenance on every request that opens its database (a handler that
-never touches the tenant database still answers) until a run applies it. A running server reads the registry
-every 5 s, so a tenant that a later CLI run leaves failed or rolled back (`down --tenant`) answers 503 there too.
+never touches the tenant database still answers) until a run applies it. A running server, also one you build by
+hand, reads the registry every 5 s, so a tenant that a later CLI run leaves failed or rolled back (`down --tenant`) answers 503 there too.
 
 ### Rights
 

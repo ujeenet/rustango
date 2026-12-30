@@ -539,6 +539,42 @@ async fn a_failing_host_lookup_backs_off_instead_of_querying_per_request() {
     );
 }
 
+/// Only a missing table means "no extra hosts": any other failed read is an
+/// error, or a tenant's own domain answers 404. It backs off too, and leaves
+/// the tenants' own hosts alone.
+#[tokio::test]
+async fn a_host_table_that_cannot_be_read_is_an_error() {
+    use rustango::tenancy::{OrgResolver, RegisteredHostResolver, SubdomainResolver};
+    let _guard = cache_lock().lock().await;
+    let pool = registry_with_org().await;
+    add_host(&pool, "acme", "unread.acme.com", "apex.invalid")
+        .await
+        .expect("add");
+    let rename = async |from: &str, to: &str| {
+        let sql = format!("ALTER TABLE rustango_org_hosts RENAME COLUMN {from} TO {to}");
+        rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
+            .await
+            .expect("rename");
+        rustango::tenancy::invalidate_org_cache();
+    };
+    let resolve = async || {
+        RegisteredHostResolver::new("apex.invalid")
+            .resolve(&parts_for_host("unread.acme.com"), &pool)
+            .await
+    };
+    rename("enabled", "hidden").await;
+    assert!(resolve().await.is_err(), "answered as no tenant");
+    let base = SubdomainResolver::new("apex.invalid")
+        .resolve(&parts_for_host("acme.example.com"), &pool)
+        .await;
+    assert!(base.expect("the base host").is_some());
+    rename("hidden", "enabled").await;
+    assert!(resolve().await.is_err(), "asked again at once");
+    rustango::testkit::reset_host_generation();
+    let found = resolve().await.expect("readable again");
+    assert_eq!(found.map(|o| o.slug).as_deref(), Some("acme"));
+}
+
 async fn table_exists(pool: &Pool, table: &str) -> bool {
     let Pool::Sqlite(sq) = pool else {
         unreachable!("sqlite-only test")

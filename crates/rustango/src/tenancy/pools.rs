@@ -1010,6 +1010,9 @@ const MAINTENANCE_RECHECK: Duration = if cfg!(test) {
     Duration::from_secs(5)
 };
 
+/// How long a request waits for a maintenance read of its own.
+const MAINTENANCE_READ_WAIT: Duration = Duration::from_secs(5);
+
 /// Warns once a cache passes 80% of its cap, so the operator hears
 /// about it while it is still headroom and not an incident.
 ///
@@ -1711,20 +1714,31 @@ impl<DB: TenantDb> TenantPools<DB> {
             loop {
                 tick.tick().await;
                 let Some(pools) = pools.upgrade() else { return };
-                if let Err(e) = pools.sync_maintenance().await {
-                    tracing::warn!(
-                        target: "rustango::tenancy",
-                        error = %e,
-                        "reading tenant migration states failed; maintenance unchanged"
-                    );
-                }
+                pools.read_maintenance().await;
             }
         });
+    }
+
+    /// [`Self::sync_maintenance`] with a time limit; a failure keeps the set.
+    async fn read_maintenance(&self) {
+        let registry = self.registry_pool();
+        let read = crate::sql::within(&registry, self.sync_maintenance()).await;
+        if let Err(e) = read
+            .map_err(crate::migrate::MigrateError::from)
+            .and_then(|r| r)
+        {
+            tracing::warn!(
+                target: "rustango::tenancy",
+                error = %e,
+                "reading tenant migration states failed; maintenance unchanged"
+            );
+        }
     }
 
     /// Refuse a request pool for a tenant in maintenance. At most every few
     /// seconds the registry cache is read for it: a newer applied run frees it.
     pub(crate) async fn refuse_maintenance(&self, slug: &str) -> Result<(), TenancyError> {
+        self.read_maintenance_unwatched().await;
         // Hot path: a tenant not parked takes only the read lock.
         if !self
             .maintenance
@@ -2445,7 +2459,6 @@ impl<DB: TenantDb> TenantPools<DB> {
     /// [`TenancyError::RoleNotReady`] for a schema tenant whose role is
     /// not set up, else as [`Self::scoped_pool`].
     pub(crate) async fn background_pool(&self, org: &Org) -> Result<BackgroundPool, TenancyError> {
-        self.read_maintenance_unwatched().await;
         self.refuse_maintenance(&org.slug).await?;
         match org.storage_mode {
             StorageMode::Database => {
@@ -2499,7 +2512,7 @@ impl<DB: TenantDb> TenantPools<DB> {
         Ok(DB::into_pool(pool))
     }
 
-    /// With no watcher running (a worker or CLI binary), read the
+    /// With no watcher running (a hand-built server, a CLI binary), read the
     /// maintenance set at most every few seconds, so the gate holds there too.
     async fn read_maintenance_unwatched(&self) {
         if self.watching_maintenance.load(Ordering::Acquire) {
@@ -2515,11 +2528,12 @@ impl<DB: TenantDb> TenantPools<DB> {
             }
             *read = Some(Instant::now());
         }
-        if let Err(e) = self.sync_maintenance().await {
+        // A request waits here: a slow registry costs it no more than this.
+        let read = tokio::time::timeout(MAINTENANCE_READ_WAIT, self.read_maintenance());
+        if read.await.is_err() {
             tracing::warn!(
                 target: "rustango::tenancy",
-                error = %e,
-                "reading tenant migration states failed; maintenance unchanged"
+                "reading tenant migration states takes too long; maintenance unchanged"
             );
         }
     }
@@ -4088,6 +4102,27 @@ mod tests {
         );
     }
 
+    /// A maintenance read of a registry that never answers ends, so the
+    /// watcher reads again once it is back.
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn a_silent_registry_does_not_stop_the_maintenance_read() {
+        use crate::testkit::silent_proxy::SilentProxy;
+        let Some(url) = crate::testkit::matrix::live_url("DATABASE_URL", "postgres") else {
+            return;
+        };
+        let proxy = SilentProxy::before(&url).await;
+        let registry = Pool::connect_with_timeout(&proxy.url, Duration::from_secs(1))
+            .await
+            .expect("registry");
+        let pools = TenantPools::<sqlx::Postgres>::with_registry(registry);
+        pools.sync_maintenance().await.expect("a first read");
+        proxy.silence(true);
+        tokio::time::timeout(Duration::from_secs(20), pools.read_maintenance())
+            .await
+            .expect("the read hangs");
+    }
+
     /// Every public tenant accessor refuses a tenant parked in maintenance.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
@@ -4623,6 +4658,8 @@ mod tests {
     async fn a_schema_build_for_another_schema_is_not_shared() {
         let (addr, accepted, server) = silent_pg_server().await;
         let pools = Arc::new(TenantPools::new(lazy_pg(addr)));
+        // As on a server: no maintenance read of its own.
+        pools.watching_maintenance.store(true, Ordering::Release);
         let calls: Vec<_> = ["cold", "cold_v2"]
             .into_iter()
             .map(|schema| {
@@ -4651,6 +4688,8 @@ mod tests {
     async fn a_cold_schema_tenant_connects_once() {
         let (addr, accepted, server) = silent_pg_server().await;
         let pools = Arc::new(TenantPools::new(lazy_pg(addr)));
+        // As on a server: no maintenance read of its own.
+        pools.watching_maintenance.store(true, Ordering::Release);
         let org = cold_schema_org();
         let calls: Vec<_> = (0..16)
             .map(|_| {
@@ -4683,6 +4722,8 @@ mod tests {
             database_pool_acquire_timeout: timeout,
             ..TenantPoolsConfig::default()
         }));
+        // As on a server: no maintenance read of its own.
+        pools.watching_maintenance.store(true, Ordering::Release);
         let org = cold_schema_org();
         let start = std::time::Instant::now();
         let calls = (0..8).map(|_| {
