@@ -8,7 +8,8 @@ use rustango::core::Column as _;
 use rustango::mcp::notifications::subscribe;
 use rustango::sql::{atomic, ExecError, FetcherPool as _, Pool};
 use rustango::tenancy::{
-    add_skill_tools, create_skill, AgentError, AgentSkill, AgentSkillTool, TenantDb,
+    add_skill_tools, create_agent, create_skill, create_user_key, list_user_keys, AgentError,
+    AgentSkill, AgentSkillTool, TenantDb,
 };
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango::two_tenants_test;
@@ -130,11 +131,68 @@ async fn racing_callers_add_no_doubles<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert_eq!(total, 3);
 }
 
+/// `create_skill` adds the skill with each tool once, or nothing at all.
+async fn a_new_skill_is_all_or_nothing<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let pool = tt.pool(Side::A).await.unwrap();
+    let mut wanted = names(&["a"]);
+    wanted.push("x".repeat(151));
+    let r = create_skill(&pool, "writer", "Writer", "", "", &wanted).await;
+    assert!(r.is_err(), "a name past the column is refused");
+    let left = AgentSkill::objects().fetch(&pool).await.unwrap();
+    assert!(left.is_empty(), "the failed skill stayed");
+
+    let wanted = names(&["a", "b", "a"]);
+    create_skill(&pool, "writer", "Writer", "", "", &wanted)
+        .await
+        .expect("the corrected retry");
+    assert_eq!(tools_of(&pool, "writer").await, ["a", "b"]);
+}
+
+/// A user key whose grants fail leaves no key row.
+async fn a_new_user_key_is_all_or_nothing<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let (pool, _) = with_skill(tt, Side::A).await;
+    let mut owner = rustango::testkit::user();
+    owner.is_superuser = true;
+    owner.insert(&pool).await.unwrap();
+    let id = owner.id.get().copied().unwrap();
+    // Test-only DDL: the grant table goes away, like a write that fails.
+    let ddl = tt.pools().ddl_pool(tt.org(Side::A)).await.unwrap();
+    let sql = "ALTER TABLE rustango_agent_grants RENAME TO grants_away";
+    rustango::sql::raw_execute_pool(sql, Vec::new(), &ddl)
+        .await
+        .unwrap();
+    let r = create_user_key(&pool, id, "laptop", &names(&["reader"])).await;
+    assert!(r.is_err());
+    assert!(list_user_keys(&pool, id).await.unwrap().is_empty());
+}
+
+/// Callers that race for one name: one gets it, the others hear it is taken.
+async fn a_taken_agent_name_is_a_duplicate<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let pool = tt.pool(Side::A).await.unwrap();
+    let mut calls = tokio::task::JoinSet::new();
+    for _ in 0..3 {
+        let p = pool.clone();
+        calls.spawn(async move { create_agent(&p, "bot").await.map(|_| ()) });
+    }
+    let (made, refused): (Vec<_>, Vec<_>) =
+        calls.join_all().await.into_iter().partition(Result::is_ok);
+    assert_eq!(made.len(), 1);
+    for r in refused {
+        assert!(
+            matches!(&r, Err(AgentError::Duplicate(n)) if n == "bot"),
+            "{r:?}"
+        );
+    }
+}
+
 two_tenants_test! {
     scenarios: [
         adds_only_what_is_missing,
         follows_the_callers_block,
         all_or_nothing,
         racing_callers_add_no_doubles,
+        a_new_skill_is_all_or_nothing,
+        a_new_user_key_is_all_or_nothing,
+        a_taken_agent_name_is_a_duplicate,
     ],
 }

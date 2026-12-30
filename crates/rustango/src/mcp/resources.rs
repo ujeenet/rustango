@@ -127,6 +127,19 @@ pub async fn list_resources(ctx: &McpContext) -> Result<Value, JsonRpcError> {
     Ok(json!({ "resources": out }))
 }
 
+/// Every URI `resources/list` shows this agent; one may come twice.
+pub(super) async fn visible_uris(ctx: &McpContext) -> Result<Vec<String>, JsonRpcError> {
+    let skill_resources = crate::tenancy::resources_for_skills(&ctx.pool, &ctx.agent.skills)
+        .await
+        .map_err(internal)?;
+    let fixed = inventory::iter::<McpResource>
+        .into_iter()
+        .map(|r| r.uri.to_owned());
+    Ok(fixed
+        .chain(skill_resources.into_iter().map(|r| r.resource_uri))
+        .collect())
+}
+
 /// Add each skill resource once per URI, after any static one of that URI.
 /// `name` is required: `data.name`, else the URI's last segment.
 fn push_skill_resources(out: &mut Vec<Value>, skill: &[crate::tenancy::AgentSkillResource]) {

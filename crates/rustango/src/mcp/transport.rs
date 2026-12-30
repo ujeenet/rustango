@@ -644,6 +644,34 @@ mod tests {
         )
     }
 
+    /// No token for a user key whose owner is switched off or gone.
+    #[tokio::test]
+    async fn no_token_for_a_key_without_a_live_owner() {
+        use super::super::auth::{mint_agent_jwt, MintError};
+        let (pool, ..) = world(jwt(), false).await;
+        let mut owner = crate::testkit::user();
+        owner.insert(&pool).await.unwrap();
+        let id = owner.id.get().copied().unwrap();
+        let key = crate::tenancy::create_user_key(&pool, id, "laptop", &[])
+            .await
+            .unwrap();
+        let mint = || async {
+            let tenant = crate::core::tenant::TenantSlug::new(1, "acme");
+            let ip = crate::auth::login_throttle::ClientIp::default();
+            mint_agent_jwt(&jwt(), &pool, &tenant, &key.agent.name, &key.token, &ip)
+                .await
+                .map(|_| ())
+        };
+        assert!(mint().await.is_ok(), "a live owner's key");
+        owner.active = false;
+        owner.save(&pool).await.unwrap();
+        let off = mint().await;
+        assert!(matches!(off, Err(MintError::Unauthorized)), "switched off");
+        owner.delete(&pool).await.unwrap();
+        let gone = mint().await;
+        assert!(matches!(gone, Err(MintError::Unauthorized)), "gone");
+    }
+
     /// Past either cap a stream is refused; a closed stream frees its place.
     #[test]
     fn open_streams_are_capped_per_agent_and_per_tenant() {
@@ -965,12 +993,12 @@ mod tests {
             .registry
             .is_none());
         let mut ext = axum::http::Extensions::new();
-        ext.insert(std::sync::Arc::new(TenantContext {
-            pools: std::sync::Arc::new(TenantPools::new(pool.as_sqlite().unwrap().clone())),
-            resolver: ChainResolver::new(),
-            session_secret: SessionSecret::from_bytes(vec![1; 32]),
-            operator_secret: SessionSecret::from_bytes(vec![2; 32]),
-        }));
+        ext.insert(std::sync::Arc::new(TenantContext::new(
+            std::sync::Arc::new(TenantPools::new(pool.as_sqlite().unwrap().clone())),
+            ChainResolver::new(),
+            SessionSecret::from_bytes(vec![1; 32]),
+            SessionSecret::from_bytes(vec![2; 32]),
+        )));
         assert!(Liveness::of(&pool, &ext).registry.is_some());
     }
 

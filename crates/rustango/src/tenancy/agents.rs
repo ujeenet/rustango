@@ -13,6 +13,8 @@
 //! creation layer — the tables exist because migrations ran, exactly like
 //! the rest of the framework's own tables.
 
+use std::collections::HashSet;
+
 use super::password::HashLane;
 use crate::auth::User;
 use crate::orm::shortcuts::PkShortcuts as _;
@@ -217,8 +219,21 @@ pub async fn create_agent(pool: &Pool, name: &str) -> Result<AgentSecret, AgentE
         user_id: None,
         data: serde_json::json!({}),
     };
-    agent.insert(pool).await?;
+    // A call that took the name since the check, not a database fault.
+    agent
+        .insert(pool)
+        .await
+        .map_err(|e| or_duplicate(e, name))?;
     Ok(AgentSecret { agent, token })
+}
+
+/// The error of an insert that may have lost the race for `name`.
+fn or_duplicate(e: ExecError, name: &str) -> AgentError {
+    if e.is_unique_violation() {
+        AgentError::Duplicate(name.to_owned())
+    } else {
+        e.into()
+    }
 }
 
 /// Rotate an existing agent's secret — issues a new credential, invalidating
@@ -533,8 +548,10 @@ impl AgentSkillPermission {
     }
 }
 
-/// Create a skill bundling `tools` (by name). `name`/`description`/
-/// `instructions` are optional metadata.
+/// Create a skill bundling `tools` (by name, a repeated one once).
+/// `name`/`description`/`instructions` are optional metadata. The skill and
+/// its tools are added together, or not at all. A name no tool is registered
+/// under is added with a warning.
 ///
 /// # Errors
 /// [`AgentError::Duplicate`] if the codename is taken.
@@ -566,18 +583,58 @@ pub async fn create_skill(
         instructions: instructions.to_owned(),
         data: serde_json::json!({}),
     };
-    skill.insert(pool).await?;
-    let skill_id = skill.id.require()?;
-
-    for tool in tools {
-        let mut row = AgentSkillTool {
-            id: Auto::default(),
-            skill_id,
-            tool_name: tool.clone(),
-        };
-        row.insert(pool).await?;
-    }
+    let (inner, wanted) = (pool.clone(), tools.to_vec());
+    let skill = crate::sql::atomic(pool, |_tx| {
+        Box::pin(async move {
+            skill
+                .insert(&inner)
+                .await
+                .map_err(|e| or_duplicate(e, &skill.codename))?;
+            let skill_id = skill.id.require()?;
+            insert_tools(&inner, skill_id, HashSet::new(), wanted).await?;
+            Ok::<_, AgentError>(skill)
+        })
+    })
+    .await?;
+    warn_unregistered(codename, tools);
     Ok(skill)
+}
+
+/// Insert the names of `wanted` not in `have`, each once; how many.
+async fn insert_tools(
+    pool: &Pool,
+    skill_id: i64,
+    mut have: HashSet<String>,
+    wanted: Vec<String>,
+) -> Result<usize, ExecError> {
+    let mut added = 0;
+    for tool_name in wanted {
+        if have.insert(tool_name.clone()) {
+            AgentSkillTool {
+                id: Auto::default(),
+                skill_id,
+                tool_name,
+            }
+            .insert(pool)
+            .await?;
+            added += 1;
+        }
+    }
+    Ok(added)
+}
+
+/// Log each name of `tools` this process has registered no tool under.
+fn warn_unregistered(skill: &str, tools: &[String]) {
+    for name in tools {
+        if crate::mcp::tools::find_tool(name).is_none() {
+            tracing::warn!(
+                target: "rustango::mcp",
+                skill,
+                tool = %name,
+                "skill names a tool this process has not registered"
+            );
+        }
+    }
 }
 
 /// List all skills in the tenant, ordered by codename.
@@ -1157,19 +1214,27 @@ pub async fn create_user_key(
             "scoped": !skill_ids.is_empty(),
         }),
     };
-    agent.insert(pool).await?;
-    let agent_id = agent.id.require()?;
-
-    // Pin the scoped skills as grants (the per-key scope).
-    for sid in skill_ids {
-        let mut grant = AgentGrant {
-            id: Auto::default(),
-            agent_id,
-            skill_id: sid,
-            data: serde_json::json!({}),
-        };
-        grant.insert(pool).await?;
-    }
+    // The key and its grants together: a key left alone by a failed grant
+    // would stay in the user's list, its secret never shown.
+    let inner = pool.clone();
+    let agent = crate::sql::atomic(pool, |_tx| {
+        Box::pin(async move {
+            agent.insert(&inner).await?;
+            let agent_id = agent.id.require()?;
+            // Pin the scoped skills as grants (the per-key scope).
+            for skill_id in skill_ids {
+                let mut grant = AgentGrant {
+                    id: Auto::default(),
+                    agent_id,
+                    skill_id,
+                    data: serde_json::json!({}),
+                };
+                grant.insert(&inner).await?;
+            }
+            Ok::<_, AgentError>(agent)
+        })
+    })
+    .await?;
     Ok(AgentSecret { agent, token })
 }
 
@@ -1364,9 +1429,20 @@ impl LiveAgent {
     /// # Errors
     /// Propagates DB errors.
     pub(crate) async fn load(pool: &Pool, agent_id: i64) -> Result<Option<Self>, AgentError> {
-        let Some(agent) = fetch_agent(pool, agent_id).await?.filter(|a| a.active) else {
+        match fetch_agent(pool, agent_id).await? {
+            Some(agent) => Self::of(pool, agent).await,
+            None => Ok(None),
+        }
+    }
+
+    /// [`Self::load`] for an agent row just read.
+    ///
+    /// # Errors
+    /// Propagates DB errors.
+    pub(crate) async fn of(pool: &Pool, agent: Agent) -> Result<Option<Self>, AgentError> {
+        if !agent.active {
             return Ok(None);
-        };
+        }
         let owner = match agent.user_id {
             None => None,
             Some(uid) => match fetch_user(pool, uid).await? {
@@ -1505,16 +1581,7 @@ pub async fn add_skill_tools(
     .await?
     .ok_or_else(|| AgentError::NotFound(skill_codename.to_owned()))?;
     if added > 0 {
-        for name in tools {
-            if crate::mcp::tools::find_tool(name).is_none() {
-                tracing::warn!(
-                    target: "rustango::mcp",
-                    skill = skill_codename,
-                    tool = %name,
-                    "skill names a tool this process has not registered"
-                );
-            }
-        }
+        warn_unregistered(skill_codename, tools);
     }
     Ok(added)
 }
@@ -1541,7 +1608,7 @@ async fn insert_missing_tools(
     };
     let skill_id = skill.id.require()?;
     // Locked too: on MySQL a plain read could show a snapshot from before the wait.
-    let mut have: std::collections::HashSet<String> = AgentSkillTool::objects()
+    let have: HashSet<String> = AgentSkillTool::objects()
         .where_(AgentSkillTool::skill_id.eq(skill_id))
         .select_for_update()
         .fetch(pool)
@@ -1549,20 +1616,7 @@ async fn insert_missing_tools(
         .into_iter()
         .map(|t| t.tool_name)
         .collect();
-    let mut added = 0;
-    for tool_name in wanted {
-        if have.insert(tool_name.clone()) {
-            AgentSkillTool {
-                id: Auto::default(),
-                skill_id,
-                tool_name,
-            }
-            .insert(pool)
-            .await?;
-            added += 1;
-        }
-    }
-    Ok(Some(added))
+    insert_tools(pool, skill_id, have, wanted).await.map(Some)
 }
 
 /// Fetch the granted skills (by codename) — each is an MCP prompt source

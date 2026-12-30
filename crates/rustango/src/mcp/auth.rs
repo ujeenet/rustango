@@ -29,6 +29,7 @@ use crate::core::tenant::TenantSlug;
 use crate::core::UserId;
 use crate::http::api_errors::ApiError;
 use crate::sql::Pool;
+use crate::tenancy::agents::LiveAgent;
 use crate::tenancy::extractors::TenantScope;
 use crate::tenancy::jwt_lifecycle::{CustomClaims, JwtIssueError, JwtLifecycle};
 use crate::tenancy::{AgentError, TenancyError};
@@ -249,8 +250,15 @@ pub(crate) async fn mint_agent_jwt(
     secret: &str,
     ip: &ClientIp,
 ) -> Result<MintedToken, MintError> {
-    let check = crate::tenancy::authenticate_agent(pool, name, secret);
-    let agent = match gated(tenant, ip, check).await.map_err(MintError::Refused)? {
+    // A key whose owner is gone or switched off is refused here too, as on
+    // every later request.
+    let check = async {
+        match crate::tenancy::authenticate_agent(pool, name, secret).await? {
+            Some(agent) => LiveAgent::of(pool, agent).await,
+            None => Ok(None),
+        }
+    };
+    let live = match gated(tenant, ip, check).await.map_err(MintError::Refused)? {
         Ok(Some(a)) => a,
         Ok(None) => return Err(MintError::Unauthorized),
         Err(AgentError::Tenancy(TenancyError::Busy)) => {
@@ -260,16 +268,11 @@ pub(crate) async fn mint_agent_jwt(
             return Err(MintError::of("mcp agent authentication", &e));
         }
     };
-    let agent_id = agent.id.require().map_err(|e| {
+    let agent_id = live.id().map_err(|e| {
         tracing::error!(target: "rustango::mcp::auth", error = %e, "mcp agent row has no id");
         MintError::Internal
     })?;
-    // A user-owned key takes its capabilities from the owner's
-    // permissions. A machine agent has only its own grants.
-    let grants = match agent.user_id {
-        Some(uid) => crate::tenancy::resolve_user_agent_grants(pool, agent_id, uid).await,
-        None => crate::tenancy::resolve_agent_grants(pool, agent_id).await,
-    };
+    let grants = live.grants(pool).await;
     let (skills, tools) = grants.map_err(|e| MintError::of("mcp grant resolution", &e))?;
     let token = issue_agent_token(
         jwt,
@@ -277,8 +280,8 @@ pub(crate) async fn mint_agent_jwt(
         tenant,
         &skills,
         &tools,
-        agent.user_id.map(UserId::new),
-        &agent.secret_prefix,
+        live.agent.user_id.map(UserId::new),
+        &live.agent.secret_prefix,
     )
     .map_err(|e| {
         tracing::error!(target: "rustango::mcp::auth", error = %e, "mcp token issuance failed");
@@ -455,19 +458,18 @@ pub(crate) async fn authenticate_bearer_until(
             // active, and that its secret was not rotated. A revoked
             // key is then refused at once instead of working until it
             // expires.
-            let live =
-                match crate::tenancy::agents::LiveAgent::load(pool, agent.agent_id.get()).await {
-                    Ok(Some(live))
-                        if live.agent.user_id == agent.user_id.map(UserId::get)
-                            && live.agent.secret_prefix == agent.secret_prefix =>
-                    {
-                        live
-                    }
-                    Ok(_) => return Err(BearerRejection::Unauthorized),
-                    Err(e) => {
-                        return Err(e.into());
-                    }
-                };
+            let live = match LiveAgent::load(pool, agent.agent_id.get()).await {
+                Ok(Some(live))
+                    if live.agent.user_id == agent.user_id.map(UserId::get)
+                        && live.agent.secret_prefix == agent.secret_prefix =>
+                {
+                    live
+                }
+                Ok(_) => return Err(BearerRejection::Unauthorized),
+                Err(e) => {
+                    return Err(e.into());
+                }
+            };
             // Grants come from the rows, not the claims, as on the raw-key path.
             (agent.skills, agent.tools) = live.grants(pool).await?;
             Ok((agent, Some(exp)))
@@ -618,7 +620,7 @@ async fn verify_raw_with<E: From<AgentError> + From<crate::sql::UnsavedRow>>(
     // the row; caching it would keep using the wrong resolver for
     // the rest of the TTL after an owner change.
     // `LiveAgent::load` refuses an inactive key or owner.
-    let Some(live) = crate::tenancy::agents::LiveAgent::load(pool, agent_id).await? else {
+    let Some(live) = LiveAgent::load(pool, agent_id).await? else {
         raw_key_cache_forget(&cache_key);
         return Ok(None);
     };

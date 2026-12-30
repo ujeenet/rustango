@@ -47,6 +47,20 @@ fn set_log_level_validates() {
     assert_eq!(missing.code, rustango::mcp::codes::INVALID_PARAMS);
 }
 
+rustango::register_mcp_resource!("rustango://about", "About", "text/plain", || {
+    "a test server".to_string()
+});
+
+/// A static resource needs no grant to be listed or read, nor to be completed.
+#[tokio::test]
+async fn completion_suggests_static_resources() {
+    let c = ctx(&[]).await;
+    let out = complete(&c, json!({ "argument": { "value": "rustango://a" } }))
+        .await
+        .expect("complete");
+    assert_eq!(out["completion"]["values"], json!(["rustango://about"]));
+}
+
 #[tokio::test]
 async fn completion_suggests_granted_prompts_and_resources_by_prefix() {
     let c = ctx(&["greeter"]).await;

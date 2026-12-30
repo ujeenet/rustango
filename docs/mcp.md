@@ -289,7 +289,8 @@ create_skill(&pool, "calculator", "Calculator", "does arithmetic",
 grant_skill(&pool, &rustango::core::tenant::TenantSlug::new(1, "acme"), "calc-bot", "calculator").await?;
 ```
 
-**Add tools to a skill later.** `create_skill` makes a skill once. To give an
+**Add tools to a skill later.** `create_skill` makes a skill once, with all its
+tools or not at all. To give an
 existing skill more tools, call `add_skill_tools`. `tenant` is the request's
 `TenantSlug`.
 
