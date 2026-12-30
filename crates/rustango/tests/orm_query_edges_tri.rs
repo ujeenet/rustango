@@ -1938,6 +1938,39 @@ async fn a_negative_limit_or_offset_is_refused(pool: &Pool) {
     assert_eq!((far.0.len(), far.1), (0, 3));
 }
 
+/// `paginate` pages inside the queryset's own limit and offset, as its total
+/// counts; it used to replace both.
+async fn paginate_keeps_the_querysets_window(pool: &Pool) {
+    seed_scores(pool).await;
+    let mut item = Item::objects().fetch(pool).await.unwrap().remove(0);
+    for id in 4..=6 {
+        item.id = id;
+        item.insert(pool).await.expect("item");
+    }
+    let all = [1_i64, 2, 3, 4, 5, 6];
+    type Build = fn() -> rustango::query::QuerySet<Item>;
+    let every: Build = Item::objects;
+    let merged: Build = || Item::objects().union(Item::objects());
+    for (what, start) in [("plain", every), ("union", merged)] {
+        let sorted = || start().order_by(&[("id", false)]);
+        for (qs, want) in [
+            (sorted().limit(3), &all[..3]),
+            (sorted().offset(1).limit(3), &all[1..4]),
+            (sorted().offset(2), &all[2..]),
+            (sorted().limit(100), &all[..]),
+            (sorted().limit(0), &all[..0]),
+        ] {
+            let mut seen = Vec::new();
+            for page in 1..=4 {
+                let (rows, total) = qs.clone().paginate(page, 2, pool).await.expect(what);
+                assert_eq!(total, i64::try_from(want.len()).unwrap(), "{what}");
+                seen.extend(rows.iter().map(|i| i.id));
+            }
+            assert_eq!(seen, want, "{what}");
+        }
+    }
+}
+
 /// What follows a set operation reaches the merged rows or is refused; it
 /// must not reach the first queryset alone.
 async fn calls_after_a_set_operation(pool: &Pool) {
@@ -2122,6 +2155,7 @@ tri_dialect_test! {
         good_aggregate_columns_still_work,
         a_negative_limit_or_offset_is_refused,
         calls_after_a_set_operation,
+        paginate_keeps_the_querysets_window,
         values_keep_the_columns_of_a_written_join,
     ],
 }

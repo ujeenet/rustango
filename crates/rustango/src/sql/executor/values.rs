@@ -1141,7 +1141,8 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     ///
     /// `page` starts at 1, so `paginate(1, 10)` gives the first ten
     /// rows and `paginate(2, 10)` the next ten. An unordered queryset
-    /// pages in PK order.
+    /// pages in PK order. A `limit` or `offset` set before stays: with
+    /// `limit(100)`, pages of 20 end after page 5 and the total is at most 100.
     ///
     /// # Errors
     /// As [`crate::sql::CounterPool::count`] and
@@ -1159,11 +1160,9 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
         let total = <crate::query::QuerySet<T> as ::core::clone::Clone>::clone(&self)
             .count(pool)
             .await?;
-        let offset = crate::query::list_params::page_offset(page, per_page);
         let rows = self
             .ordered_or_by_pk()
-            .limit(per_page)
-            .offset(offset)
+            .page_within(page, per_page)
             .fetch(pool)
             .await?;
         Ok((rows, total))
