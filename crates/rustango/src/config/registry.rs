@@ -3,6 +3,8 @@
 //! A test walks the [`Settings`](super::Settings) type and fails when a field has no row
 //! here, so a new key needs a row. The reader a row names is not verified.
 
+use crate::server::shutdown::options;
+
 /// Who reads a key. There is no "nothing": such a key is removed and
 /// listed in [`REMOVED`], which the loader refuses.
 #[derive(Clone, Copy)]
@@ -193,25 +195,17 @@ pub(crate) const KEYS: &[Key] = &[
     key("server.migrate_on_boot", F),
     key("server.migrate_lock_timeout_secs", F),
     key("server.trusted_proxies", F),
-    env_key(
-        "server.runtime",
-        F,
-        &[crate::server::shutdown::options::RUNTIME_ENV],
-    ),
-    env_key(
-        "server.max_connections",
-        F,
-        &[crate::server::shutdown::options::MAX_CONNECTIONS_ENV],
-    ),
+    env_key("server.runtime", F, &[options::RUNTIME_ENV]),
+    env_key("server.max_connections", F, &[options::MAX_CONNECTIONS_ENV]),
     env_key(
         "server.header_read_timeout_secs",
         F,
-        &[crate::server::shutdown::options::HEADER_READ_TIMEOUT_ENV],
+        &[options::HEADER_READ_TIMEOUT_ENV],
     ),
     env_key(
         "server.keep_alive_timeout_secs",
         F,
-        &[crate::server::shutdown::options::KEEP_ALIVE_TIMEOUT_ENV],
+        &[options::KEEP_ALIVE_TIMEOUT_ENV],
     ),
     key("server.routes", F),
     key("auth.jwt.access_ttl_secs", JWT),
