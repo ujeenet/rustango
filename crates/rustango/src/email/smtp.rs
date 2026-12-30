@@ -358,30 +358,9 @@ fn send_error(e: lettre::transport::smtp::Error) -> MailError {
     }
 }
 
-/// Headers the envelope and MIME body own; a custom one would replace them.
-const RESERVED_HEADERS: &[&str] = &[
-    "from",
-    "to",
-    "cc",
-    "bcc",
-    "reply-to",
-    "sender",
-    "subject",
-    "mime-version",
-    "content-type",
-    "content-transfer-encoding",
-];
-
 /// One `Email.headers` entry as a raw lettre header.
 fn custom_header(name: &str, value: &str) -> Result<HeaderValue, MailError> {
-    if RESERVED_HEADERS
-        .iter()
-        .any(|r| r.eq_ignore_ascii_case(name))
-    {
-        return Err(MailError::BadHeader(format!(
-            "`{name}` is set from the Email fields, not a custom header"
-        )));
-    }
+    super::check_custom_header(name)?;
     let name = HeaderName::new_from_ascii(name.to_owned())
         .map_err(|e| MailError::BadHeader(format!("header name `{name}`: {e}")))?;
     Ok(HeaderValue::new(name, value.to_owned()))

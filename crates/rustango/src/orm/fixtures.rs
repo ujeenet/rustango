@@ -247,6 +247,7 @@ async fn insert_typed_row(
         columns.push(field.column);
         values.push(value);
     }
+    schema.stamp_insert(&mut columns, &mut values);
     let query = crate::core::InsertQuery {
         model: schema,
         columns,

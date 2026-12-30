@@ -114,14 +114,15 @@ impl Rows {
     async fn upload_form(self, wrong: Option<Wrong>) -> Answer {
         let recent = DynUpload::objects()
             .where_(DynUpload::table_id.eq(id_of(&self.row)))
-            .where_(DynUpload::who.eq(name_of(self.page.who.as_ref())))
             .order_by(&[("id", true)])
-            .limit(10)
+            .limit(200)
             .fetch(self.page.pool())
             .await
             .map_err(|e| self.page.refused(&e.into()))?;
         let recent: Vec<Value> = recent
             .iter()
+            .filter(|u| self.page.owns(u))
+            .take(10)
             .map(|u| {
                 json!({
                     "name": u.name, "url": self.url_of(u), "state": state_text(u.state),

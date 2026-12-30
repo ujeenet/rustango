@@ -1847,6 +1847,21 @@ impl ModelSchema {
 }
 
 impl ModelSchema {
+    /// Add the server-assigned columns a schema-built INSERT leaves out; a
+    /// column already there keeps its value.
+    pub(crate) fn stamp_insert(&self, columns: &mut Vec<&'static str>, values: &mut Vec<SqlValue>) {
+        let now = chrono::Utc::now();
+        for field in self.scalar_fields() {
+            if columns.contains(&field.column) {
+                continue;
+            }
+            if let Some(v) = field.insert_stamp(now) {
+                columns.push(field.column);
+                values.push(v);
+            }
+        }
+    }
+
     /// The declared [`Self::access`], or [`TableAccess::Open`] when undeclared.
     #[must_use]
     pub fn table_access(&self) -> TableAccess {

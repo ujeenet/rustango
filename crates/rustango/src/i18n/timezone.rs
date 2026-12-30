@@ -109,22 +109,18 @@ pub fn parse_offset(s: &str) -> Option<FixedOffset> {
     if s.eq_ignore_ascii_case("z") || s.eq_ignore_ascii_case("utc") {
         return Some(FixedOffset::east_opt(0).expect("UTC offset"));
     }
-    // "+HH:MM" / "-HH:MM" — try the chrono shape first.
+    // "+HH:MM" or "+HHMM", and the same with "-".
     if let Some(stripped) = s.strip_prefix('+').or_else(|| s.strip_prefix('-')) {
-        if let Some((hh, mm)) = stripped.split_once(':') {
+        let compact = stripped.len() == 4 && stripped.chars().all(|c| c.is_ascii_digit());
+        let parts = stripped
+            .split_once(':')
+            .or_else(|| compact.then(|| stripped.split_at(2)));
+        if let Some((hh, mm)) = parts {
             let h: i32 = hh.parse().ok()?;
             let m: i32 = mm.parse().ok()?;
             if !(0..=23).contains(&h) || !(0..=59).contains(&m) {
                 return None;
             }
-            let total = h * 3600 + m * 60;
-            let signed = if s.starts_with('-') { -total } else { total };
-            return FixedOffset::east_opt(signed);
-        }
-        // "+HHMM" without colon.
-        if stripped.len() == 4 && stripped.chars().all(|c| c.is_ascii_digit()) {
-            let h: i32 = stripped[..2].parse().ok()?;
-            let m: i32 = stripped[2..].parse().ok()?;
             let total = h * 3600 + m * 60;
             let signed = if s.starts_with('-') { -total } else { total };
             return FixedOffset::east_opt(signed);
@@ -245,6 +241,18 @@ fn localtime_filter(
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn an_offset_out_of_range_is_refused_in_both_spellings() {
+        for ok in ["+05:30", "+0530"] {
+            let got = parse_offset(ok).map(|o| o.local_minus_utc());
+            assert_eq!(got, Some(5 * 3600 + 30 * 60), "{ok}");
+        }
+        assert_eq!(parse_offset("-0530"), parse_offset("-05:30"));
+        for bad in ["+05:99", "+0599", "+2400"] {
+            assert_eq!(parse_offset(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn current_offset_defaults_to_utc_outside_scope() {

@@ -146,8 +146,13 @@ pub(super) async fn record(
     Ok(())
 }
 
-/// Run `query` with an entry for each row it changes.
-pub(crate) async fn update(tx: &mut PoolTx<'_>, query: &UpdateQuery) -> Result<u64, ExecError> {
+/// Run `query` with an entry for each row it changes. A soft delete or a
+/// restore keeps the whole row: its stamp is seldom a tracked column.
+pub(crate) async fn update(
+    tx: &mut PoolTx<'_>,
+    query: &UpdateQuery,
+    op: AuditOp,
+) -> Result<u64, ExecError> {
     query.validate()?;
     let model = query.model;
     let pk = key_of(model)?.column;
@@ -177,7 +182,12 @@ pub(crate) async fn update(tx: &mut PoolTx<'_>, query: &UpdateQuery) -> Result<u
         };
         let after = read(tx, model, now).await?;
         let both = after.iter().zip(&before);
-        let entries: Vec<_> = both.filter_map(|(a, b)| a.updated(model, b)).collect();
+        let entries: Vec<_> = both
+            .filter_map(|(a, b)| match op {
+                AuditOp::Update => a.updated(model, b),
+                _ => Some(a.entry(model, op)),
+            })
+            .collect();
         emit_many_tx(tx, &entries).await?;
     }
     Ok(affected)

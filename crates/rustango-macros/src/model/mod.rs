@@ -107,7 +107,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             ));
         }
     }
-    let display = container.display.map(|(name, _)| name);
+    let display = container.display.as_ref().map(|(name, _)| name.clone());
     let app_label = container.app.clone();
 
     // Validate admin field-name lists against declared field names.
@@ -194,11 +194,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
     }
 
-    check_known_columns(
-        &container.indexes,
-        container.get_latest_by.as_ref(),
-        &collected,
-    )?;
+    check_known_columns(&container, &collected)?;
 
     // Build the audit_track list for ModelSchema: None when no audit attr,
     // Some(empty) when audit present without track, Some(names) when explicit.
@@ -508,18 +504,17 @@ pub(crate) fn check_temporary(
     Ok(())
 }
 
-/// An index or `get_latest_by` name that is no column of the model is a
-/// compile error; an expression index such as `lower(email)` is not checked.
+/// An index, `get_latest_by` or relation name that is no column of the model
+/// is a compile error; an expression index such as `lower(email)` is not checked.
 pub(crate) fn check_known_columns(
-    indexes: &[IndexAttr],
-    get_latest_by: Option<&(String, bool, proc_macro2::Span)>,
+    container: &ContainerAttrs,
     collected: &CollectedFields,
 ) -> syn::Result<()> {
     let is_column = |c: &str| collected.column_entries.iter().any(|e| e.column == c);
     // Only plain names: an expression index such as `lower(email)` is legal.
     let plain = |c: &str| c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
     let mut found: Vec<(proc_macro2::Span, String)> = Vec::new();
-    for idx in indexes {
+    for idx in &container.indexes {
         for col in idx.columns.iter().filter(|c| plain(c) && !is_column(c)) {
             found.push((
                 idx.span,
@@ -527,7 +522,26 @@ pub(crate) fn check_known_columns(
             ));
         }
     }
-    if let Some((col, _, span)) = get_latest_by {
+    let of_relations = container
+        .generic_fks
+        .iter()
+        .flat_map(|g| {
+            let columns = [&g.ct_column, &g.pk_column];
+            columns.map(|c| (g.span, "generic_fk", c))
+        })
+        .chain(
+            container
+                .composite_fks
+                .iter()
+                .flat_map(|f| f.from.iter().map(|c| (f.span, "fk_composite", c))),
+        );
+    for (span, attr, col) in of_relations.filter(|(_, _, c)| !is_column(c)) {
+        found.push((
+            span,
+            format!("`{attr}`: `{col}` is not a column of this model"),
+        ));
+    }
+    if let Some((col, _, span)) = &container.get_latest_by {
         if !is_column(col) && !collected.field_names.iter().any(|n| n == col) {
             found.push((
                 *span,

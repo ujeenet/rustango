@@ -95,6 +95,10 @@ async fn repeat_workaround_executes_on_sqlite() {
     let p = pool().await;
     let e = funcs::repeat(F("label"), 3_i64);
     assert_expr_equals(&p, e, SqlValue::String("xxx".into())).await;
+    let e = funcs::repeat(F("label"), 0_i64);
+    assert_expr_equals(&p, e, SqlValue::String(String::new())).await;
+    let e = funcs::repeat("_a", 2_i64);
+    assert_expr_equals(&p, e, SqlValue::String("_a_a".into())).await;
 }
 
 #[tokio::test]

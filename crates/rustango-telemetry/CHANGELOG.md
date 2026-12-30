@@ -5,6 +5,10 @@ All notable changes to `rustango-telemetry`. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Only `/health` and `/ready` themselves are left out of the traces, not pages below them.
+
 ## [0.2.0] — 2026-12-26
 
 It needs rustango 0.99.2. What to change is in [the guide](https://github.com/ujeenet/rustango/blob/main/docs/telemetry.md#coming-from-version-01).

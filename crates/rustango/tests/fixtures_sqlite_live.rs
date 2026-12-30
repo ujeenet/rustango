@@ -102,3 +102,35 @@ async fn load_all_pool_orders_fixtures_on_sqlite() {
         .expect("load_all");
     assert_eq!(total, 2);
 }
+
+#[derive(rustango::Model, Debug)]
+#[rustango(table = "fixture_stamped")]
+pub struct Stamped {
+    #[rustango(primary_key, default_uuid_v7)]
+    pub id: rustango::sql::Auto<uuid::Uuid>,
+    #[rustango(max_length = 20)]
+    pub name: String,
+    #[rustango(auto_now_add)]
+    pub made: rustango::sql::Auto<chrono::DateTime<chrono::Utc>>,
+}
+
+/// A typed row gets what `insert` would fill; what the file gives stays.
+#[tokio::test]
+async fn a_typed_row_gets_its_server_made_columns() {
+    let pool = Pool::connect("sqlite::memory:").await.expect("pool");
+    rustango::testkit::matrix::fresh_table::<Stamped>(&pool).await;
+    let row = |v: serde_json::Value| v.as_object().unwrap().clone();
+    let f = Fixture::new("stamped")
+        .with_row(row(json!({"name": "new"})))
+        .with_row(row(json!({"name": "old", "made": "2020-01-02T03:04:05Z"})));
+    let n = f.load_into("fixture_stamped", &pool).await.expect("load");
+    assert_eq!(n, 2);
+    let rows = Stamped::objects().order_by(&[("name", false)]);
+    let rows = rustango::sql::FetcherPool::fetch(rows, &pool)
+        .await
+        .expect("fetch");
+    let now = chrono::Utc::now();
+    let made = |i: usize| *rows[i].made.get().unwrap();
+    assert!((now - made(0)).num_minutes() < 5, "{}", made(0));
+    assert_eq!(made(1).to_rfc3339(), "2020-01-02T03:04:05+00:00");
+}

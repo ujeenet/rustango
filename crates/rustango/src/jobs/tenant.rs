@@ -2548,11 +2548,9 @@ impl<DB: TenantDb> Turn<DB> {
         }
     }
 
-    /// The reclaim threshold: above the acquire timeout plus three beats,
-    /// so a heartbeat waiting for a connection never loses a live lease.
     fn reclaim_after(&self) -> Option<Duration> {
-        let floor =
-            self.pools.pool_config().database_pool_acquire_timeout + self.config.heartbeat * 3;
+        let acquire = self.pools.pool_config().database_pool_acquire_timeout;
+        let floor = super::lease_floor(acquire, self.config.heartbeat);
         self.config.reclaim_after.map(|d| d.max(floor))
     }
 }

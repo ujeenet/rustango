@@ -901,6 +901,7 @@ pub(crate) async fn loaddata_cmd<W: Write>(
                 values.push(values[i].clone());
             }
         }
+        schema.stamp_insert(&mut columns, &mut values);
         let mut row_links = Vec::new();
         for rel in schema.m2m.iter().filter(|r| r.auto_create) {
             match fields_obj.get(rel.name) {

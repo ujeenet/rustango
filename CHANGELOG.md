@@ -66,6 +66,18 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `RegisteredHostResolver` sees a tenant changed on another server.
 - A model with a sealed field and no key stops every server and worker at start, not only the multi-tenant server.
 - `AppBuilder` in production refuses a sign-in lockout that is not shared between servers, as `runserver` does.
+- PostgreSQL: `__in` and `__between` on a case-insensitive column over a relation ignore case, as `=` does.
+- A sum, average, minimum or maximum over many-to-many links reads a link table with `schema = "..."` in its schema.
+- `values_list` works after a union of queries that use `select_related`.
+- SQLite: `repeat(text, 0)` gives an empty text. Before, it gave the text once.
+- An audited `upsert` of a model with a `default_uuid_v7` key works, and the struct gets the key of the stored row.
+- Runtime models with an audit log: a delete, soft delete or restore by schema is written to it.
+- Fixtures: a row without its `default_uuid_v7`, `auto_now` or `auto_now_add` value gets one, as `insert` does.
+- Jobs: a worker that waits for a database connection keeps its job, also with a short `reclaim_stuck_after`.
+- The test and console mailers refuse a custom header that the SMTP mailer refuses.
+- A time zone offset such as `+0599` is refused, as `+05:99` is.
+- Derive: an unknown index method, an index with no column, and a `generic_fk` or `fk_composite` on a column the model does not have are compile errors.
+- `#[data_step]`: a `down` that is not `async` is a compile error. Before, it was left out without a word.
 
 ## [0.99.4] — 2026-12-28
 

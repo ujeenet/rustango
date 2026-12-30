@@ -5423,7 +5423,7 @@ fn write_position(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), Sql
 }
 
 /// `REPEAT(s, n)`. Native on PG and MySQL; SQLite builds it from
-/// `printf` and `replace`.
+/// `zeroblob` and `replace`.
 fn write_repeat(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError> {
     if args.len() != 2 {
         return Err(SqlError::FunctionArityMismatch {
@@ -5433,12 +5433,11 @@ fn write_repeat(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlEr
         });
     }
     if b.d.kind() == DialectKind::Sqlite {
-        // `printf('%.*c', n, '_')` makes `n` underscores, and
-        // `replace` swaps each for `s`. If `s` itself contains `_`,
-        // this breaks; repeat the string in Rust instead.
-        b.sql.push_str("replace(printf('%.*c', ");
+        // `n` zero bytes in hex are `n` times `00`, each swapped for `s`.
+        // `printf('%.*c')` would give one character for an `n` of 0.
+        b.sql.push_str("replace(hex(zeroblob(");
         write_expr(b, &args[1], None)?;
-        b.sql.push_str(", '_'), '_', ");
+        b.sql.push_str(")), '00', ");
         write_expr(b, &args[0], None)?;
         b.sql.push(')');
         return Ok(());
@@ -6789,7 +6788,7 @@ fn write_rel_correlation(
             b.sql.push_str(" FROM ");
             // One subquery deeper, so never derived (see `with_derived_dml_target`).
             let derive = b.derive_dml_target.take();
-            b.write_table(through, None);
+            b.write_table_in(schema_of_table(through), through, None);
             b.derive_dml_target = derive;
             b.sql.push_str(" WHERE ");
             b.write_ident(through);
@@ -6983,7 +6982,7 @@ fn write_expr_compare(
             }
             write_expr(b, lhs, None)?;
             let ty = expr_type(b, lhs);
-            write_in_list(b, op, elements, None, ty);
+            write_in_list(b, op, elements, lhs_cast(b, lhs), ty);
             Ok(())
         }
         Op::Between | Op::NotBetween => {
@@ -6999,9 +6998,10 @@ fn write_expr_compare(
             } else {
                 " BETWEEN "
             });
-            b.push_param_typed(bounds[0].clone(), None);
+            let cast = lhs_cast(b, lhs);
+            b.push_param_typed(bounds[0].clone(), cast);
             b.sql.push_str(" AND ");
-            b.push_param_typed(bounds[1].clone(), None);
+            b.push_param_typed(bounds[1].clone(), cast);
             Ok(())
         }
         Op::IsNull => {
@@ -7032,6 +7032,21 @@ fn write_expr_compare(
     }
 }
 
+/// The bind cast of the column `lhs` is, own or over a relation: a citext
+/// column compared with plain text would match by case.
+fn lhs_cast(b: &Sql<'_>, lhs: &crate::core::Expr) -> Option<BindCast> {
+    use crate::core::Expr;
+    match lhs {
+        Expr::Column(c) if !matches!(b.qualifier(), Some(Qualifier::Join(_))) => {
+            b.scope_model().and_then(|m| null_cast_for(b.d, m, c))
+        }
+        Expr::AliasedColumn { alias, column } => {
+            alias_model(b, alias).and_then(|m| null_cast_for(b.d, m, column))
+        }
+        _ => None,
+    }
+}
+
 /// The right side of `<lhs> <op> <rhs>`. SQLite's `json_extract` gives an
 /// SQL value, so a JSON literal is unwrapped the same way; its as-text path
 /// has no affinity, so a number gets NUMERIC to compare as one.
@@ -7042,17 +7057,7 @@ fn write_compare_rhs(
 ) -> Result<(), SqlError> {
     use crate::core::Expr;
     let (Expr::JsonPath { as_, .. }, Expr::Literal(v)) = (lhs, rhs) else {
-        // A relation lookup on a citext column needs its cast too.
-        let cast = match lhs {
-            Expr::Column(c) if !matches!(b.qualifier(), Some(Qualifier::Join(_))) => {
-                b.scope_model().and_then(|m| null_cast_for(b.d, m, c))
-            }
-            Expr::AliasedColumn { alias, column } => {
-                alias_model(b, alias).and_then(|m| null_cast_for(b.d, m, column))
-            }
-            _ => None,
-        };
-        return write_expr(b, rhs, cast);
+        return write_expr(b, rhs, lhs_cast(b, lhs));
     };
     let as_text = *as_ == crate::core::JsonAs::Text;
     let (open, close) = match (as_text, v) {

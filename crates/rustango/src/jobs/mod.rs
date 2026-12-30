@@ -1263,6 +1263,12 @@ fn attempts_spent(runs: u32, max_attempts: u32) -> bool {
     runs >= max_attempts.max(1)
 }
 
+/// The youngest lease a sweep may free: a heartbeat that waits for a
+/// connection must not lose a live one.
+pub(crate) fn lease_floor(acquire_timeout: Duration, heartbeat: Duration) -> Duration {
+    acquire_timeout + heartbeat * 3
+}
+
 /// A job's backoff, capped at a year so a runaway hook cannot overflow
 /// a deadline.
 fn cap_backoff(wait: Duration) -> Duration {
@@ -2079,6 +2085,12 @@ mod tests {
     use super::*;
     use serde::{Deserialize, Serialize};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_lease_outlives_a_heartbeat_that_waits_for_a_connection() {
+        let (acquire, beat) = (Duration::from_secs(30), Duration::from_secs(10));
+        assert_eq!(lease_floor(acquire, beat), Duration::from_secs(60));
+    }
 
     /// One retry rule for both queues: retry until `max_attempts` runs, then dead-letter.
     #[test]

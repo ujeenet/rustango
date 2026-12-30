@@ -1264,33 +1264,6 @@ pub fn refuse_unreadable_pk<'c, E: SqlExecutor<'c>>(
     })
 }
 
-/// The UUID PK a RETURNING row holds: the stored row's, not the one submitted.
-///
-/// # Errors
-/// [`ExecError::GeneratedPkUnreadable`] when the row holds no UUID key.
-#[doc(hidden)]
-pub fn returned_uuid(
-    model: &'static crate::core::ModelSchema,
-    returning: &crate::sql::InsertReturningPool,
-) -> Result<uuid::Uuid, ExecError> {
-    let pk = model
-        .primary_key()
-        .ok_or(ExecError::MissingPrimaryKey { table: model.table })?;
-    match generated_pk(returning, pk, model.table)? {
-        SqlValue::Uuid(u) => Ok(u),
-        SqlValue::String(s) => {
-            uuid::Uuid::parse_str(&s).map_err(|_| ExecError::GeneratedPkUnreadable {
-                table: model.table,
-                column: pk.column,
-            })
-        }
-        _ => Err(ExecError::GeneratedPkUnreadable {
-            table: model.table,
-            column: pk.column,
-        }),
-    }
-}
-
 /// Bound values are BLOBs; a column default may be TEXT. A TEXT
 /// key stays text, so a re-read by it binds what is stored.
 #[cfg(feature = "sqlite")]

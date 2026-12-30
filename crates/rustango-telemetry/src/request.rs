@@ -108,8 +108,7 @@ impl Pages {
             "/sso-shared",
             "/audit",
         ]);
-        let mut silent = vec!["/health", "/ready", "/_static", "/__static__"];
-        silent.extend(["/_brand", "/__brand__"]);
+        let silent = vec!["/_static", "/__static__", "/_brand", "/__brand__"];
         let own = |fixed: Vec<&str>, moved: &[&Option<String>]| {
             let moved = moved.iter().filter_map(|m| m.as_deref());
             let mut all: Vec<_> = moved
@@ -138,7 +137,8 @@ impl Pages {
     }
 
     pub(crate) fn is_silent(&self, path: &str) -> bool {
-        Self::find(&self.silent, path).is_some()
+        // A probe is one path: `/health/patients` is the app's own.
+        matches!(path, "/health" | "/ready") || Self::find(&self.silent, path).is_some()
     }
 
     fn find<'a>(prefixes: &'a [String], path: &str) -> Option<&'a str> {
@@ -744,5 +744,7 @@ mod tests {
         assert_eq!(named("/wp-login.php"), None);
         assert!(pages.is_silent("/health") && pages.is_silent("/files/a.css"));
         assert!(!pages.is_silent("/healthy") && !pages.is_silent("/"));
+        // The app's own page under a probe's name.
+        assert!(!pages.is_silent("/health/patients") && !pages.is_silent("/ready/1"));
     }
 }

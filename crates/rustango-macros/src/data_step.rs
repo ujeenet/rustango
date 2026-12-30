@@ -50,6 +50,16 @@ pub(crate) fn expand(args: TokenStream2, item: TokenStream2) -> syn::Result<Toke
             "a data step needs `async fn up(ctx, batch)`",
         ));
     }
+    let plain_down = imp.items.iter().find_map(|i| match i {
+        syn::ImplItem::Fn(m) if m.sig.ident == "down" && m.sig.asyncness.is_none() => Some(&m.sig),
+        _ => None,
+    });
+    if let Some(sig) = plain_down {
+        return Err(syn::Error::new_spanned(
+            sig,
+            "a data step's `down` must be `async fn down(ctx, batch)`",
+        ));
+    }
     let root = crate::rustango_root();
     let v2 = quote!(#root::__rt::migrate::v2);
     // What rustango 0.98 and older hashed; its text follows the compiler and the layout.
@@ -309,6 +319,22 @@ mod tests {
 
     fn form(src: &str) -> String {
         fixed_form(src.parse().unwrap())
+    }
+
+    /// A `down` with no `async` was dropped, so the step could not roll back.
+    #[test]
+    fn a_plain_down_is_refused() {
+        let step = quote! {
+            impl Move {
+                async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult { Ok(batch.done()) }
+                fn down(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult { Ok(batch.done()) }
+            }
+        };
+        let said = expand(quote!(app = "a", id = "b"), step).unwrap_err();
+        assert!(
+            said.to_string().contains("must be `async fn down"),
+            "{said}"
+        );
     }
 
     /// Frozen across releases, written out by hand.

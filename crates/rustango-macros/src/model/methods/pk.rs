@@ -150,6 +150,29 @@ pub(crate) fn emit_assign_auto_pk_pool_impl(cx: &ModelCtx) -> TokenStream2 {
                 }
             })
             .collect();
+        // An upsert may have kept a row with another Rust-made key.
+        let made_pk = cx.primary_key.and_then(|(_, pk)| {
+            fields
+                .uuid_v7_fields
+                .iter()
+                .find(|(_, column)| column == pk)
+        });
+        let made_pk_assign = made_pk.map(|(ident, column)| {
+            quote! {
+                if #root::__rt::sql::returning_has_pg(_returning_row, #column) {
+                    self.#ident = #root::__rt::sql::try_get_returning(_returning_row, #column)?;
+                }
+            }
+        });
+        let made_pk_assign_sqlite = made_pk.map(|(ident, column)| {
+            quote! {
+                if #root::__rt::sql::returning_has_sqlite(_returning_row, #column) {
+                    self.#ident = #root::__rt::sql::Auto::Set(#root::__rt::sql::try_get_flat_sqlite(
+                        _returning_row, #column
+                    )?);
+                }
+            }
+        });
         let stamp_assigns_my: Vec<TokenStream2> = fields
             .stamp_fields
             .iter()
@@ -195,6 +218,7 @@ pub(crate) fn emit_assign_auto_pk_pool_impl(cx: &ModelCtx) -> TokenStream2 {
                     &mut self,
                     _returning_row: &#root::__rt::sql::PgReturningRow,
                 ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
+                    #made_pk_assign
                     #( #auto_assigns )*
                     #( #generated_assigns )*
                     #( #stamp_assigns )*
@@ -217,6 +241,7 @@ pub(crate) fn emit_assign_auto_pk_pool_impl(cx: &ModelCtx) -> TokenStream2 {
                     &mut self,
                     _returning_row: &#root::__rt::sql::SqliteReturningRow,
                 ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
+                    #made_pk_assign_sqlite
                     #( #auto_assigns_sqlite )*
                     #( #generated_assigns_sqlite )*
                     #( #stamp_assigns_sqlite )*

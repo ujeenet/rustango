@@ -1838,7 +1838,7 @@ impl TxUpdate {
     ) -> Result<(u64, Option<crate::sql::InsertReturningPool>), crate::sql::ExecError> {
         #[cfg(feature = "_dynmodels")]
         if let Some(UpdateRecorder::Runtime(_)) = self.0 {
-            return Ok((runtime::update(tx, query).await?, None));
+            return Ok((runtime::update(tx, query, AuditOp::Update).await?, None));
         }
         let table = query.model.table;
         let by_row = match self.0 {
@@ -2251,7 +2251,7 @@ pub async fn update_as(
     #[cfg(feature = "_dynmodels")]
     if runtime::audits(query.model) {
         let mut tx = crate::sql::write_tx(pool).await?;
-        let n = runtime::update(&mut tx, query).await?;
+        let n = runtime::update(&mut tx, query, op).await?;
         tx.commit().await?;
         return Ok(n);
     }
@@ -2269,6 +2269,13 @@ pub async fn delete(
     pool: &crate::sql::Pool,
     query: &crate::core::DeleteQuery,
 ) -> Result<u64, crate::sql::ExecError> {
+    #[cfg(feature = "_dynmodels")]
+    if runtime::audits(query.model) {
+        let mut tx = crate::sql::write_tx(pool).await?;
+        let n = runtime::delete(&mut tx, query).await?;
+        tx.commit().await?;
+        return Ok(n);
+    }
     match crate::core::ModelEntry::for_schema(query.model).and_then(|e| e.audited_delete()) {
         Some(run) => run(pool, query).await,
         None => crate::sql::delete_pool(query, pool).await,
