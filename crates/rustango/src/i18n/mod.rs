@@ -1256,16 +1256,7 @@ fn parse_accept_language(header: &str) -> Vec<(String, u16)> {
             if lang.is_empty() {
                 return None;
             }
-            let mut q = 1000;
-            for kv in parts {
-                if let Some(rest) = kv.strip_prefix("q=") {
-                    // A non-finite q is as unusable as an unparsable one.
-                    if let Some(parsed) = rest.parse::<f32>().ok().filter(|p| p.is_finite()) {
-                        q = (parsed.clamp(0.0, 1.0) * 1000.0).round() as u16;
-                    }
-                }
-            }
-            Some((lang, q))
+            Some((lang, crate::http::qvalue::q_thousandths(parts)))
         })
         .collect()
 }
@@ -1285,6 +1276,13 @@ mod tests {
         Translator::new(Locale::new("en"))
             .add_locale(Locale::new("en"), en)
             .add_locale(Locale::new("fr"), fr)
+    }
+
+    /// The weight is read in any case, as in `Accept`: a refused language stays so.
+    #[test]
+    fn a_language_weight_is_read_in_any_case() {
+        let prefs = parse_accept_language("de; Q=0, en;q=0.5");
+        assert_eq!(prefs, [("de".to_owned(), 0), ("en".to_owned(), 500)]);
     }
 
     #[test]

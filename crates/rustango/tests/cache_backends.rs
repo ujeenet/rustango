@@ -618,3 +618,25 @@ async fn memory_and_file_incr_overflow_is_an_error() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A stored value of an older shape is computed again, not an error for its TTL.
+#[tokio::test]
+async fn get_or_set_replaces_a_value_it_cannot_read() {
+    let cache = InMemoryCache::new();
+    cache.set("k", r#"{"old":1}"#, None).await.unwrap();
+    let got: i64 = get_or_set(&cache, "k", || async { 7 }, None).await.unwrap();
+    assert_eq!(got, 7);
+    assert_eq!(cache.get("k").await.unwrap().as_deref(), Some("7"));
+}
+
+/// Counting on a `set_forever` key does not hand it to the evictor.
+#[tokio::test]
+async fn memory_incr_keeps_a_forever_key() {
+    let cache = InMemoryCache::new().with_max_entries(4);
+    cache.set_forever("n", "1").await.unwrap();
+    assert_eq!(cache.incr("n", 1, None).await.unwrap(), 2);
+    for i in 0..20 {
+        cache.set(&format!("k{i}"), "x", None).await.unwrap();
+    }
+    assert_eq!(cache.get("n").await.unwrap().as_deref(), Some("2"));
+}

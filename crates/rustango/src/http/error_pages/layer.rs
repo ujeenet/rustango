@@ -425,7 +425,8 @@ async fn dress(seen: Seen, mut res: Response) -> Response {
     // Who asked picks the body, so caches must key on it, passthroughs too.
     // A navigation's page is never cached and its passthroughs are untouched.
     if !navigation {
-        add_vary(res.headers_mut());
+        crate::http::vary::add_vary(res.headers_mut(), "Accept");
+        crate::http::vary::add_vary(res.headers_mut(), "HX-Request");
     }
     if res.extensions().get::<KeepBody>().is_some() {
         return res;
@@ -570,25 +571,6 @@ fn replaceable(res: &Response, plain: bool, html: bool) -> bool {
 fn set_body_headers(headers: &mut HeaderMap, content_type: &'static str) {
     super::strip_body_headers(headers);
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-}
-
-/// Add `Accept` and `HX-Request` to `Vary`, keeping the tokens already there.
-fn add_vary(headers: &mut HeaderMap) {
-    let present: Vec<String> = headers
-        .get_all(header::VARY)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .map(|t| t.trim().to_ascii_lowercase())
-        .collect();
-    if present.iter().any(|t| t == "*") {
-        return;
-    }
-    for name in ["Accept", "HX-Request"] {
-        if !present.iter().any(|t| t.eq_ignore_ascii_case(name)) {
-            headers.append(header::VARY, HeaderValue::from_static(name));
-        }
-    }
 }
 
 fn insert_no_user(ctx: &mut Context) {

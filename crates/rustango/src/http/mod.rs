@@ -136,8 +136,10 @@ pub mod static_files;
 #[cfg(feature = "_http_layers")]
 pub mod health;
 
-/// `Vary` header merging for the response layers.
 #[cfg(feature = "_axum")]
 pub(crate) mod body;
+/// The `q=` weight of `Accept`-style headers.
+pub(crate) mod qvalue;
+/// `Vary` header merging for the response layers.
 #[cfg(all(feature = "_axum", feature = "_tower"))]
 pub(crate) mod vary;

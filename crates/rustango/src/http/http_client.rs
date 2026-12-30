@@ -65,7 +65,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ::reqwest::header::{
-    HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE, LOCATION, RETRY_AFTER,
+    HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE, LOCATION,
 };
 use ::reqwest::{Method, Response, StatusCode, Url};
 use serde::Serialize;
@@ -709,10 +709,8 @@ fn retry_after(resp: &Response, policy: &RetryPolicy) -> Option<Duration> {
     if !policy.honor_retry_after {
         return None;
     }
-    let raw = resp.headers().get(RETRY_AFTER)?.to_str().ok()?;
-    // RFC 7231 allows seconds or an HTTP-date. Only seconds are supported.
-    let secs: u64 = raw.trim().parse().ok()?;
-    Some(Duration::from_secs(secs).min(policy.max_backoff))
+    let wait = crate::http::reqwest::retry_after(resp.headers(), chrono::Utc::now())?;
+    Some(wait.min(policy.max_backoff))
 }
 
 #[cfg(test)]
@@ -1053,6 +1051,30 @@ mod tests {
             "expected ~1s wait, got {elapsed:?}"
         );
         srv.abort();
+    }
+
+    /// The header may be an HTTP date, and `max_backoff` caps it.
+    #[test]
+    fn retry_after_reads_a_date() {
+        let policy = RetryPolicy {
+            max_backoff: Duration::from_secs(60),
+            ..RetryPolicy::default()
+        };
+        let of = |v: String| {
+            let resp = axum::http::Response::builder()
+                .header("retry-after", v)
+                .body("")
+                .unwrap();
+            retry_after(&resp.into(), &policy)
+        };
+        let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap();
+        let date = |at| crate::text::http_date::http_date(at);
+        let wait = of(date(now + 30)).expect("a date is read");
+        assert!((25..=30).contains(&wait.as_secs()), "{wait:?}");
+        assert_eq!(of(date(now + 900)), Some(Duration::from_secs(60)));
+        assert_eq!(of(date(now - 900)), Some(Duration::ZERO));
+        assert_eq!(of("7".into()), Some(Duration::from_secs(7)));
+        assert_eq!(of("soon".into()), None);
     }
 
     #[tokio::test]
