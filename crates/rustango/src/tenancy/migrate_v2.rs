@@ -497,6 +497,15 @@ pub(crate) enum UnknownCanary {
     Skip,
 }
 
+/// The one database a fleet run is told to migrate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Only {
+    /// `--registry`: no tenant runs.
+    Registry,
+    /// `--tenant <slug>`: the registry, then this tenant.
+    Tenant(String),
+}
+
 /// How a fleet run goes (8.3): `migrate-tenants` flags, or boot's
 /// `[migrate]` settings.
 #[derive(Debug, Clone, Default)]
@@ -530,6 +539,10 @@ pub(crate) struct FleetOptions {
     pub(crate) stale_after: Option<std::time::Duration>,
     /// How often the fleet record's heartbeat is refreshed; `None` = 30 s.
     pub(crate) heartbeat_every: Option<std::time::Duration>,
+    /// `--registry` or `--tenant <slug>`; `None` = every database.
+    pub(crate) only: Option<Only>,
+    /// `--accept-step-change` and the like. A drift reason needs `only`.
+    pub(crate) overrides: crate::migrate::v2::cli::Overrides,
 }
 
 impl FleetOptions {
@@ -549,12 +562,16 @@ pub(crate) struct TenantOutcome {
     pub(crate) error_class: Option<String>,
     /// The full error, for the operator's log only.
     pub(crate) error: Option<String>,
+    /// What its run warned about.
+    pub(crate) warnings: Vec<String>,
 }
 
 /// What a fleet run did.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FleetReport {
     pub(crate) registry: Vec<String>,
+    /// What the registry's run warned about.
+    pub(crate) warnings: Vec<String>,
     pub(crate) tenants: Vec<TenantOutcome>,
     /// `--max-failures` or a canary stopped the run; later tenants did not run.
     pub(crate) stopped: bool,
@@ -586,6 +603,11 @@ impl FleetReport {
         match self.tenants.iter_mut().find(|t| t.slug == o.slug) {
             Some(t) => {
                 t.applied.extend(o.applied);
+                for w in o.warnings {
+                    if !t.warnings.contains(&w) {
+                        t.warnings.push(w);
+                    }
+                }
                 if o.error_class.is_some() {
                     t.error_class = o.error_class;
                     t.error = o.error;
@@ -795,12 +817,27 @@ async fn fleet_orgs(
     let (orgs, inactive): (Vec<Org>, Vec<Org>) =
         orgs.into_iter().partition(|o| !fo.active_only || o.active);
     unknown.extend(inactive.iter().map(|o| format!("{} (inactive)", o.slug)));
+    let (orgs, left_out): (Vec<Org>, Vec<Org>) = orgs.into_iter().partition(|o| match &fo.only {
+        None => true,
+        Some(Only::Registry) => false,
+        Some(Only::Tenant(slug)) => *slug == o.slug,
+    });
+    unknown.extend(
+        left_out
+            .iter()
+            .map(|o| format!("{} (not in this run)", o.slug)),
+    );
     Ok((orgs, unknown))
 }
 
 /// `fo` with only the canaries a tenant of this run has, as
 /// [`FleetOptions::unknown_canary`] says.
 fn known_canaries(fo: &FleetOptions, orgs: &[Org]) -> Result<FleetOptions, TenancyError> {
+    if let (Some(Only::Tenant(slug)), []) = (&fo.only, orgs) {
+        return Err(TenancyError::Validation(format!(
+            "--tenant {slug}: no such tenant in this run; nothing was changed"
+        )));
+    }
     let (known, unknown): (Vec<String>, Vec<String>) = fo
         .canaries
         .iter()
@@ -824,6 +861,29 @@ fn known_canaries(fo: &FleetOptions, orgs: &[Org]) -> Result<FleetOptions, Tenan
     Ok(FleetOptions {
         canaries: known,
         ..fo.clone()
+    })
+}
+
+/// The registry run's options, for a real run and its plan. `requires:
+/// tenants:<id>` holds when each of `applied` has the id.
+fn registry_opts<'s>(
+    fo: &FleetOptions,
+    applied: impl IntoIterator<Item = &'s std::collections::BTreeSet<String>>,
+    unknown: Vec<String>,
+) -> Options {
+    let everywhere = applied.into_iter().cloned().reduce(|all, one| &all & &one);
+    let mut overrides = fo.overrides.clone();
+    if fo.only != Some(Only::Registry) {
+        overrides.drift = None;
+    }
+    overrides.opts(Options {
+        run_as: RunAs::Registry,
+        tenants_applied: Some(everywhere.unwrap_or_default()),
+        tenants_unknown: unknown,
+        accept_step_unused: true,
+        stop: fo.stop.clone(),
+        stale_after: fo.stale_after,
+        ..Options::default()
     })
 }
 
@@ -922,22 +982,7 @@ async fn fleet_work<DB: TenantDb>(
             .map(|t| format!("{} (unreachable)", t.slug)),
     );
     report.tenants.extend(unreachable);
-    // `requires: tenants:<id>` holds when every tenant has applied it.
-    let mut everywhere: Option<std::collections::BTreeSet<String>> = None;
-    for s in &surveyed {
-        everywhere = Some(match everywhere {
-            None => s.applied.clone(),
-            Some(all) => all.intersection(&s.applied).cloned().collect(),
-        });
-    }
-    let reg = Options {
-        run_as: RunAs::Registry,
-        tenants_applied: Some(everywhere.unwrap_or_default()),
-        tenants_unknown: unknown,
-        stop: fo.stop.clone(),
-        stale_after: fo.stale_after,
-        ..Options::default()
-    };
+    let reg = registry_opts(fo, surveyed.iter().map(|s| &s.applied), unknown);
     // One tip for every tenant: each distinct applied set plans once (4.4).
     let plan = std::sync::Arc::new(
         crate::migrate::v2::plan::TipPlanner::new(
@@ -974,6 +1019,10 @@ async fn fleet_work<DB: TenantDb>(
         .await
         .map_err(migrate_err)?;
     report.registry = ran.applied;
+    for warning in &ran.warnings {
+        tracing::warn!(target: "rustango::migrate", "registry: {warning}");
+    }
+    report.warnings = ran.warnings;
     if ran.stopped.is_some() {
         report.shutdown = true;
         return Ok(());
@@ -1474,6 +1523,7 @@ fn unreachable_of(slug: &str, e: &TenancyError) -> TenantOutcome {
         applied: Vec::new(),
         error_class: Some("unreachable".into()),
         error: Some(e.to_string()),
+        warnings: Vec::new(),
     }
 }
 
@@ -1595,7 +1645,10 @@ async fn prepare<DB: TenantDb>(pools: &TenantPools<DB>, t: &Target) -> Result<()
 
 /// Database mode with a separate migrator: the migrator owns the tenant's
 /// objects and the tenant login keeps rows only (8.1).
-async fn secure_migrator(pool: &crate::sql::Pool, target: &Target) -> Result<(), TenancyError> {
+pub(crate) async fn secure_migrator(
+    pool: &crate::sql::Pool,
+    target: &Target,
+) -> Result<(), TenancyError> {
     let Conn::Migrator { url, app, .. } = &target.conn else {
         return Ok(());
     };
@@ -1661,17 +1714,18 @@ const HOOK_FAILED: &str = "hook";
 
 impl Fleet<'_> {
     fn opts(&self, t: &Target, dry_run: bool, expand: bool) -> Options {
-        Options {
+        self.fo.overrides.opts(Options {
             registry_applied: Some(self.registry_applied.clone()),
             revoke_from: t.role.clone(),
             dry_run,
             stop_before_contract: expand,
             plan: Some(self.plan.clone()),
             fast_fresh: true,
+            accept_step_unused: true,
             stop: self.fo.stop.clone(),
             stale_after: self.fo.stale_after,
             ..tenant_opts(t)
-        }
+        })
     }
 
     /// Tenants with nothing to run: the registry cache says applied
@@ -1710,6 +1764,7 @@ impl Fleet<'_> {
                 applied: Vec::new(),
                 error_class: None,
                 error: None,
+                warnings: Vec::new(),
             });
         }
         Ok(())
@@ -1791,6 +1846,18 @@ impl Fleet<'_> {
         }
     }
 
+    /// The statements `t`'s run would run, refused as the run is.
+    async fn planned(&self, t: &Target, pool: &crate::sql::Pool) -> Result<Vec<String>, String> {
+        let why = self.blocker(t, pool).await.map_err(|e| e.to_string())?;
+        if let Some(why) = why {
+            return Err(why);
+        }
+        let place = Placement::for_run(pool).await.map_err(|e| e.to_string())?;
+        let opts = self.opts(t, true, self.fo.expand_only);
+        let ran = run::migrate_loaded(pool, &place, self.project, &opts).await;
+        ran.map(|r| r.planned).map_err(|e| e.to_string())
+    }
+
     /// One tenant's run, recorded in the registry cache. A failed or
     /// stopped tenant keeps the head it reached.
     async fn migrate_one(&self, t: &Target, expand: bool) -> Result<TenantOutcome, TenancyError> {
@@ -1805,7 +1872,10 @@ impl Fleet<'_> {
             Err(e) => (Err(("unreachable", e.to_string())), None),
         };
         Ok(match ran {
-            Ok(applied) => {
+            Ok((applied, warnings)) => {
+                for warning in &warnings {
+                    tracing::warn!(target: "rustango::migrate", "tenant {}: {warning}", t.slug);
+                }
                 cache_put(
                     self.registry,
                     &t.slug,
@@ -1820,6 +1890,7 @@ impl Fleet<'_> {
                     applied,
                     error_class: None,
                     error: None,
+                    warnings,
                 }
             }
             Err((class, e)) => {
@@ -1843,6 +1914,7 @@ impl Fleet<'_> {
                     applied: Vec::new(),
                     error_class: Some(class.to_owned()),
                     error: Some(e.to_string()),
+                    warnings: Vec::new(),
                 }
             }
         })
@@ -1865,14 +1937,17 @@ impl Fleet<'_> {
             })
     }
 
-    /// `t`'s run on its open pool: what it applied (a stop is a failure of
-    /// class `stopped`), and its head after either way.
+    /// `t`'s run on its open pool: what it applied and warned about (a stop
+    /// is a failure of class `stopped`), and its head after either way.
     async fn run_open(
         &self,
         t: &Target,
         pool: &crate::sql::Pool,
         expand: bool,
-    ) -> (Result<Vec<String>, (&'static str, String)>, Option<String>) {
+    ) -> (
+        Result<(Vec<String>, Vec<String>), (&'static str, String)>,
+        Option<String>,
+    ) {
         let ran = match boxed(|| self.prepared(t, pool)).await {
             Err(e) => Err(e),
             Ok(placement) => {
@@ -1880,7 +1955,7 @@ impl Fleet<'_> {
                 match run::migrate_loaded(pool, &placement, self.project, &opts).await {
                     Ok(rep) => match rep.stopped {
                         Some(why) => Err(("stopped", format!("{}: {why}", run::STOPPED))),
-                        None => Ok(rep.applied),
+                        None => Ok((rep.applied, rep.warnings)),
                     },
                     Err(e) => Err((run::error_class(&e), e.to_string())),
                 }
@@ -1888,12 +1963,12 @@ impl Fleet<'_> {
         };
         // The last stage: the tables are all there.
         let ran = match ran {
-            Ok(applied) if !expand => {
+            Ok((applied, warnings)) if !expand => {
                 super::migrate::seed_tenant_rows(pool, &t.slug).await;
                 self.hooks
                     .run(&t.org, pool, applied.clone())
                     .await
-                    .map(|()| applied)
+                    .map(|()| (applied, warnings))
                     .map_err(|e| (HOOK_FAILED, e.to_string()))
             }
             ran => ran,
@@ -2006,7 +2081,7 @@ pub(crate) async fn record_head(
 }
 
 /// What a fleet run would run, with nothing written: the registry's plan,
-/// then each tenant's against the registry's applied set (or why it is
+/// then each tenant's against what that leaves applied (or why it is
 /// refused).
 ///
 /// # Errors
@@ -2019,26 +2094,34 @@ pub(crate) async fn plan_fleet<DB: TenantDb>(
 ) -> Result<Vec<(String, Result<Vec<String>, String>)>, TenancyError> {
     let registry = pools.registry_pool();
     // The tenants the run would take, canaries first, refused as it refuses.
-    let (orgs, _) = fleet_orgs(&registry, fo).await?;
+    let (orgs, mut unknown) = fleet_orgs(&registry, fo).await?;
     let fo = &known_canaries(fo, &orgs)?;
     let project = crate::migrate::v2::load::load_project(dir)
         .map_err(|e| migrate_err(run::RunError::Load(e)))?;
-    let reg = Options {
-        run_as: RunAs::Registry,
-        dry_run: true,
-        ..Options::default()
-    };
-    let placement = Placement::for_run(&registry).await?;
-    let mut out = vec![(
-        "registry".to_owned(),
-        Ok(run::migrate_loaded(&registry, &placement, &project, &reg)
-            .await
-            .map_err(migrate_err)?
-            .planned),
-    )];
-    let applied = run::applied_ids(&registry, &reg)
+    let plan = crate::migrate::v2::plan::TipPlanner::new(
+        &project,
+        crate::migrate::v2::state::Target::Tenant,
+    )
+    .map_err(|e| migrate_err(run::RunError::Load(e)))?;
+    // Tenants are planned against the registry as its own run leaves it.
+    let after = run::registry_after(&registry, &project, &registry_opts(fo, [], Vec::new()))
         .await
         .map_err(migrate_err)?;
+    let taken = super::siblings::Taken::default();
+    let fleet = Fleet {
+        registry: &registry,
+        taken: &taken,
+        project: &project,
+        registry_applied: &after,
+        // A plan records no run.
+        run_id: "",
+        plan: std::sync::Arc::new(plan),
+        parallel: 1,
+        hooks: pools.migrated_hooks(),
+        fo,
+    };
+    let mut applied = Vec::new();
+    let mut out = Vec::new();
     let mut all = targets(pools, registry_url, Tenants::All).await?;
     all.retain(|(slug, _)| orgs.iter().any(|o| o.slug == *slug));
     all.sort_by_key(|(slug, _)| {
@@ -2048,29 +2131,38 @@ pub(crate) async fn plan_fleet<DB: TenantDb>(
             .unwrap_or(usize::MAX)
     });
     for (slug, t) in all {
+        let mut ids = None;
         let planned = match t {
             Reached::Unreachable(e) => Err(e.to_string()),
-            Reached::MissingSchema => Ok(vec!["schema missing, would create".to_owned()]),
+            Reached::MissingSchema => {
+                ids = Some(std::collections::BTreeSet::new());
+                Ok(vec!["schema missing, would create".to_owned()])
+            }
             Reached::Target(t) | Reached::MissingFile(t) => match t.open_to_plan().await {
                 Err(e) => Err(e.to_string()),
                 Ok(open) => {
-                    let opts = Options {
-                        dry_run: true,
-                        registry_applied: Some(applied.clone()),
-                        stop_before_contract: fo.expand_only,
-                        ..tenant_opts(&t)
-                    };
-                    let r = match Placement::for_run(&open.pool).await {
-                        Ok(p) => run::migrate_loaded(&open.pool, &p, &project, &opts).await,
-                        Err(e) => Err(run::RunError::Db(e)),
-                    };
+                    ids = run::applied_ids(&open.pool, &tenant_opts(&t)).await.ok();
+                    let r = fleet.planned(&t, &open.pool).await;
                     open.close().await;
-                    r.map(|r| r.planned).map_err(|e| e.to_string())
+                    r
                 }
             },
         };
+        match ids {
+            Some(ids) => applied.push(ids),
+            None => unknown.push(format!("{slug} (unreachable)")),
+        }
         out.push((format!("tenant {slug}"), planned));
     }
+    let reg = Options {
+        dry_run: true,
+        ..registry_opts(fo, &applied, unknown)
+    };
+    let placement = Placement::for_run(&registry).await?;
+    let ran = run::migrate_loaded(&registry, &placement, &project, &reg)
+        .await
+        .map_err(migrate_err)?;
+    out.insert(0, ("registry".to_owned(), Ok(ran.planned)));
     Ok(out)
 }
 

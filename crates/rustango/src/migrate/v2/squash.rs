@@ -199,9 +199,10 @@ pub(crate) fn squash(
             replaces.push(l.file.id.clone());
             let raw: Value =
                 serde_json::from_str(&l.body).map_err(|e| err(Code::File, &l.at, e.to_string()))?;
+            let mut created = super::replay::Created::default();
             for (n, env) in l.file.operations.iter().enumerate() {
                 let mut after = state.clone();
-                super::replay::apply(&mut after, &env.op, &l.at, &ctx, &[])?;
+                super::replay::apply(&mut after, &env.op, &l.at, &ctx, &mut created)?;
                 let owner = (l.file.app.as_str(), l.file.id.as_str());
                 if invert(&env.op, &after, Allow { data_loss: true }, &l.at, owner).is_err() {
                     irreversible = true;

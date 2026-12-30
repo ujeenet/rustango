@@ -175,6 +175,19 @@ async fn change_password_post_updates_stored_hash_when_current_matches<DB: Tenan
     // Tenant B's alice keeps her password.
     let twin = stored_hash(&tt.pool(Side::B).await.unwrap(), twin_id).await;
     assert!(rustango::auth::passwords::verify(&secrets::password("old-pw-secret"), &twin).unwrap());
+    // Her own history has it, in her tenant.
+    let rows = rustango::orm::audit::AuditLog::objects()
+        .filter("entity_table", "rustango_users")
+        .filter("entity_pk", user_id.to_string())
+        .fetch(&tt.pool(Side::A).await.unwrap())
+        .await
+        .unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r.source == format!("user:{user_id}")
+                && r.changes["action"] == "password_change"),
+        "{rows:?}"
+    );
 }
 
 async fn change_password_post_rejects_wrong_current<DB: TenantDb>(tt: &TwoTenants<DB>) {

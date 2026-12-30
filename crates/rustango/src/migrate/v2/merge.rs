@@ -101,6 +101,9 @@ pub(crate) fn merge(dir: &Path, folder: &Path) -> Result<PathBuf, LoadError> {
         "engine": 2, "id": id, "app": ls[0].file.app,
         "target": target.as_str(), "parents": parents, "operations": [],
     });
+    if let Some(db) = &ls[0].file.database {
+        body["database"] = db.as_str().into();
+    }
     super::format::stamp(&mut body, &path.display().to_string())?;
     write(&path, &body)?;
     if let Err(e) = super::load::load_project(dir) {
@@ -220,6 +223,7 @@ fn rebase_ops(body: &mut Value, mut state: super::state::State, target: Target, 
         return;
     };
     let mut kept = Vec::new();
+    let mut created = super::replay::Created::default();
     let mut live = true;
     for (i, mut o) in std::mem::take(ops).into_iter().enumerate() {
         let table = state.tables.get(o["table"].as_str().unwrap_or_default());
@@ -248,7 +252,7 @@ fn rebase_ops(body: &mut Value, mut state: super::state::State, target: Target, 
         // Past an op that does not replay, the rest stays as written.
         live = live
             && super::make::decode_one(&o, &format!("{at}#/operations/{i}"))
-                .and_then(|op| super::replay::apply(&mut state, &op, at, &ctx, &[]))
+                .and_then(|op| super::replay::apply(&mut state, &op, at, &ctx, &mut created))
                 .is_ok();
         kept.push(o);
     }

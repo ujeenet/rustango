@@ -4,11 +4,11 @@
 //! only its own statements, in place; defaults go out exactly as written;
 //! no `IF [NOT] EXISTS` except `create_extension`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::format::{File, Kind, Op, OpTx, Probe as FileProbe, ProbeKind};
-use super::replay::{apply, Ctx};
+use super::replay::{apply, Created, Ctx};
 use super::state::{
     Backend, CheckDef, ColumnDef, FkDef, IndexDef, OnDelete, State, TableState, Target,
 };
@@ -717,19 +717,20 @@ pub(crate) fn render_file(
         return Ok((Vec::new(), after));
     }
     let mut st = state.clone();
-    let mut created: BTreeSet<String> = BTreeSet::new();
+    let mut created = Created::default();
     let mut units = Vec::new();
     for (i, env) in file.operations.iter().enumerate() {
         let op_at = format!("{at}#/operations/{i}");
         let mut after = st.clone();
-        let here: Vec<&str> = created.iter().map(String::as_str).collect();
-        apply(&mut after, &env.op, &op_at, ctx, &here)?;
+        // What the op finds: the tables made before it.
+        let here = created.clone();
+        apply(&mut after, &env.op, &op_at, ctx, &mut created)?;
         let r = Render {
             before: &st,
             after: &after,
             d: dialect(b),
             b,
-            created: &created,
+            created: &here,
             at: &op_at,
             registry: ctx.target == Target::Registry,
             owner: Some((&file.app, &file.id)),
@@ -749,15 +750,6 @@ pub(crate) fn render_file(
             }
             u.op = i;
             units.push(u);
-        }
-        match &env.op {
-            Op::CreateTable { table, .. } | Op::CreateAdopted { table, .. } => {
-                created.insert(table.name.clone());
-            }
-            Op::RenameTable { from, to } if created.remove(from) => {
-                created.insert(to.clone());
-            }
-            _ => {}
         }
         st = after;
     }
@@ -869,7 +861,7 @@ struct Render<'a> {
     d: &'static dyn Dialect,
     b: Backend,
     /// Tables this file created before the op: no online recipe for them.
-    created: &'a BTreeSet<String>,
+    created: &'a Created,
     at: &'a str,
     /// A registry file: extensions go to [`EXTENSIONS_SCHEMA`] (8.2).
     registry: bool,
@@ -1268,7 +1260,7 @@ pub(crate) fn render_install(
         after
             .tables
             .insert(Arc::from(t.name.as_str()), Arc::new((*t).clone()));
-        let created = BTreeSet::new();
+        let created = Created::default();
         let r = Render {
             before: &before,
             after: &after,
@@ -2509,7 +2501,7 @@ impl Render<'_> {
         fill: Option<&str>,
     ) -> Result<Vec<Unit>, LoadError> {
         let d = self.d;
-        let not_null_no_default = column.required() && column.generated_as.is_none();
+        let not_null_no_default = column.required();
         if fill.is_some() && !not_null_no_default {
             return Err(self.err(
                 Code::Fill,

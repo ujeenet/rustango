@@ -82,6 +82,29 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A time zone offset such as `+0599` is refused, as `+05:99` is.
 - Derive: an unknown index method, an index with no column, and a `generic_fk` or `fk_composite` on a column the model does not have are compile errors.
 - `#[data_step]`: a `down` that is not `async` is a compile error. Before, it was left out without a word.
+- `dbmigrate` reads `--flag=value` like `--flag value`. Before, a single-database `down --database=reports` rolled back the main database.
+- Migrations v2: a file that creates a table and adds a required column to it in a later step applies, squashes and rolls back. Before, it was refused.
+- `dbmigrate apply --resume-forward --plan` only prints the plan. Before, it ran the half rolled back migration.
+- `dbmigrate down` in a tenancy project with a separate migrator login keeps the tenant login's rights on tables it renames or makes again (MySQL).
+- `dbmigrate down` stops on SIGTERM or Ctrl-C while it restores the rows of a data step without batches.
+- `dbmigrate make --merge` works in an app whose files name a configured database.
+- Migrations v2: a generated column can be added to a table with rows without a `--fill`. A `--fill` or an archive for it is refused.
+- `dbmigrate apply` in a tenancy project takes `--tenant <slug>`, `--registry`, `--accept-drift`, `--accept-step-change`, `--accept-archive-size`, `--accept-failover` and `--resume-forward`. Before, the errors named flags the command did not know.
+- `dbmigrate apply --plan` in a tenancy project makes the same checks as `apply`, and counts the registry's own new files.
+- `dbmigrate check --drift` also compares the tables that exist in every database, and lists temporary defaults in a tenancy project too.
+- `dbmigrate check` in a tenancy project no longer warns that applied tenant files are pending, and files of a configured database are looked up there.
+- Tenancy: warnings of a migration are printed with the database's name, and logged at boot.
+- `migrate::v2::testing::at` tests data steps of registry, every-database and configured-database files.
+- Password changes and resets, and operator changes from the command line, are written to the audit log.
+- `change-password` and `change-operator-password` refuse a new password equal to the current one.
+- `prune` and `flush` refuse a table, app or model name that does not exist.
+- Generators see `tenancy` in a multi-line or renamed dependency, and `make:api_routes` picks the tenant form by itself. `--no-tenant` turns that off.
+- `make:worker` is refused in a tenancy project, where it would read a queue no tenant uses. Use `run-workers`.
+- A blank `RUSTANGO_BIND` or `RUSTANGO_APEX_DOMAIN` counts as not set.
+- `check --deploy` sees every loopback address, ignores `[server] bind` when `RUSTANGO_BIND` is set, and warns about a database that is not PostgreSQL only in a tenancy project.
+- `startapp` in a tenancy project prints the same report as in others.
+- `cargo rustango new` offers MariaDB in its menu.
+- MySQL: a unique key with the same name as a foreign key is read as its own. Before, drift checks could mix them up.
 
 ## [0.99.4] — 2026-12-28
 

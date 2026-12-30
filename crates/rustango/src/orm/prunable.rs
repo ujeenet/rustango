@@ -35,8 +35,8 @@
 //!
 //! ```text
 //! cargo run -- prune                  # delete all registered models
-//! cargo run -- prune --model AuditEntry
-//! cargo run -- prune --except Sessions
+//! cargo run -- prune --model audit_entry      # the table name
+//! cargo run -- prune --except sessions
 //! cargo run -- prune --pretend        # count matches without deleting
 //! cargo run -- prune --batch 5000     # 5000 rows per DELETE
 //! ```

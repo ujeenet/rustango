@@ -302,29 +302,37 @@ pub(crate) async fn flush_cmd<W: Write>(
 
     // Collect target tables in inventory order.
     let mut targets: Vec<&'static crate::core::ModelSchema> = Vec::new();
+    // Names still to be found: a typo must not flush the rest.
+    let mut unknown_apps: Vec<&String> = parsed.apps.iter().collect();
+    let mut unknown_models: Vec<&String> = parsed.models.iter().collect();
     for entry in inventory::iter::<crate::core::ModelEntry>() {
         let schema = entry.schema;
-        if !flush_eligible(schema, scope) {
-            continue;
-        }
         let app = entry.resolved_app_label().unwrap_or("");
         let dotted = if app.is_empty() {
             schema.name.to_owned()
         } else {
             format!("{app}.{}", schema.name)
         };
+        let named = |m: &String| *m == dotted || m == schema.name;
+        unknown_apps.retain(|a| *a != app);
+        unknown_models.retain(|m| !named(m));
+        if !flush_eligible(schema, scope) {
+            continue;
+        }
         if !parsed.apps.is_empty() && !parsed.apps.iter().any(|a| a == app) {
             continue;
         }
-        if !parsed.models.is_empty()
-            && !parsed
-                .models
-                .iter()
-                .any(|m| m == &dotted || m == schema.name)
-        {
+        if !parsed.models.is_empty() && !parsed.models.iter().any(named) {
             continue;
         }
         targets.push(schema);
+    }
+    for (what, names) in [("app", unknown_apps), ("model", unknown_models)] {
+        if let Some(name) = names.first() {
+            return Err(MigrateError::Validation(format!(
+                "flush: no {what} `{name}`; nothing was changed"
+            )));
+        }
     }
     if targets.is_empty() {
         writeln!(w, "flush: no tables match the filter (nothing to do)")?;

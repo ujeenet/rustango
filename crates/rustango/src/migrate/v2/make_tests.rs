@@ -1736,3 +1736,27 @@ fn opts_for_check(o: &MakeOptions) -> MakeOptions {
         ..opts()
     }
 }
+
+/// A generated column on an existing table needs no fill, and takes none.
+#[test]
+fn a_generated_column_takes_no_fill() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    make(&dir, &dir, &models(json!({})), &opts())
+        .unwrap()
+        .unwrap();
+    let mut m = models(json!({}));
+    let extra: FieldSnapshot = serde_json::from_value(field(
+        "twice",
+        "i32",
+        json!({"nullable": false, "generated_as": "id * 2"}),
+    ))
+    .unwrap();
+    m.tables[1].fields.push(extra);
+    let mut o = opts();
+    o.fills.insert("mk_book.twice".into(), "0".into());
+    let e = make(&dir, &dir, &m, &o).unwrap_err();
+    assert_eq!(e.code, Code::Fill, "{e}");
+    assert!(e.to_string().contains("generated column"), "{e}");
+    assert!(make(&dir, &dir, &m, &opts()).unwrap().is_some());
+}

@@ -38,7 +38,12 @@ pub(super) const BACKENDS: &[(&str, Backend, &str)] = &[
         Backend::Sqlite,
         "a file beside the project — no server to run",
     ),
-    ("mysql", Backend::Mysql, "MySQL 8.0+ / MariaDB"),
+    ("mysql", Backend::Mysql, "MySQL 8.0.16 or newer"),
+    (
+        "mariadb",
+        Backend::Mariadb,
+        "MariaDB — migrations engine v1",
+    ),
 ];
 
 /// Ask for anything the flags did not already answer, then confirm.
@@ -127,7 +132,7 @@ fn equivalent_command(args: &NewArgs) -> String {
         "cargo rustango new {} --template {} --backend {}",
         args.name,
         args.template.name(),
-        args.backend.feature()
+        args.backend.label()
     );
     if !args.features.is_empty() {
         cmd.push_str(&format!(" --features {}", args.features.join(",")));
@@ -312,6 +317,7 @@ mod tests {
                 true,
             ),
             (Template::Api, Backend::Mysql, vec![], false),
+            (Template::Api, Backend::Mariadb, vec![], false),
             (Template::Tenant, Backend::Postgres, vec!["mcp"], false),
         ];
         for (template, backend, features, telemetry) in cases {
@@ -433,6 +439,19 @@ mod tests {
             "{}",
             equivalent_command(&args)
         );
+    }
+
+    /// Each server `--backend` knows is on the menu too.
+    #[test]
+    fn the_menu_offers_every_backend() {
+        for b in [
+            Backend::Postgres,
+            Backend::Sqlite,
+            Backend::Mysql,
+            Backend::Mariadb,
+        ] {
+            assert!(BACKENDS.iter().any(|(_, m, _)| *m == b), "{b:?}");
+        }
     }
 
     /// Every menu entry must map onto a value the flags accept, so a wizard

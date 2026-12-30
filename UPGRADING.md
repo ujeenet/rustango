@@ -169,6 +169,11 @@ Nothing to change in your code. There is no migration.
   it in `RUSTANGO_OUTBOUND_ALLOW`.
 - **`escapejs`** also writes `$` and `{` as `\u0024` and `\u007B`. JavaScript
   reads the same text.
+- **`change-password`** and `change-operator-password` refuse a new password
+  equal to the current one.
+- **`prune` and `flush`** refuse a table, app or model name that does not
+  exist. Check your scripts.
+- **`make:worker`** is refused in a tenancy project; use `run-workers`.
 
 ## 0.99.4
 

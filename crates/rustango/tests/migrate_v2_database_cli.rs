@@ -708,3 +708,85 @@ async fn rebase_reads_the_alias_ledger() {
     assert!(out.starts_with("Moved 0002_flagged to "), "{out}");
     assert!(!l.reports_dir.join("0002_flagged.json").exists());
 }
+
+/// `apply --database=<alias>` is `apply --database <alias>`: no other
+/// database is touched.
+#[tokio::test]
+async fn apply_with_an_equals_sign_stays_on_its_database() {
+    let _aliases = aliases().lock().await;
+    let l = lab().await;
+    let on_reports = format!("--database={R}");
+    cli(&l.pool, &l.dir, &["apply", &on_reports]).await.unwrap();
+    assert_eq!(applied(&l.reports).await, ["reports:0001_entries"]);
+    assert!(catalog(&l.primary).await.is_empty(), "the main one ran");
+    assert!(catalog(&l.archive).await.is_empty(), "the archive ran");
+}
+
+/// `down --database=<alias>` rolls back that database, never the main one.
+#[tokio::test]
+async fn down_with_an_equals_sign_stays_on_its_database() {
+    let _aliases = aliases().lock().await;
+    let l = lab().await;
+    cli(&l.pool, &l.dir, &["apply"]).await.unwrap();
+    let on_reports = format!("--database={R}");
+    cli(&l.pool, &l.dir, &["down", &on_reports]).await.unwrap();
+    assert_eq!(applied(&l.primary).await, ["project:0001_primary"]);
+    assert_eq!(applied(&l.archive).await, ["archive:0001_entries"]);
+    assert!(applied(&l.reports).await.is_empty());
+}
+
+/// Every other verb reads `--flag=value` as `--flag value` too.
+#[tokio::test]
+async fn the_other_verbs_read_an_equals_sign() {
+    let _aliases = aliases().lock().await;
+    let l = lab().await;
+    cli(&l.pool, &l.dir, &["apply", "--database", R])
+        .await
+        .unwrap();
+    for (verb, flag, value) in [
+        (&["status"][..], "--database", R),
+        (&["sql", "reports:0001_entries"], "--dialect", "mysql"),
+        (&["check", "--offline"], "--backends", "nope"),
+        (&["apply"], "--max-duration", "nope"),
+        (&["make"], "--rebase", "9999_nope"),
+        (&["squash"], "--prune", "9999_nope"),
+    ] {
+        let ran = |flags: Vec<String>| {
+            let args: Vec<String> = verb.iter().map(|v| (*v).to_owned()).chain(flags).collect();
+            let l = &l;
+            async move {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                cli(&l.pool, &l.dir, &args).await.map_err(|e| e.to_string())
+            }
+        };
+        let bare = ran(Vec::new()).await;
+        let spaced = ran(vec![flag.to_owned(), value.to_owned()]).await;
+        let joined = ran(vec![format!("{flag}={value}")]).await;
+        assert_ne!(spaced, bare, "{verb:?} {flag} does nothing here");
+        assert_eq!(joined, spaced, "{verb:?} {flag}");
+    }
+}
+
+/// Two leaves in an app of a configured database: `--rebase=<id>` moves one,
+/// `--merge` joins them.
+#[tokio::test]
+async fn two_leaves_of_an_alias_app_rebase_or_merge() {
+    let _aliases = aliases().lock().await;
+    for (args, made) in [
+        (["make", "--rebase=0002_b", "--app=reports"], "0003_b.json"),
+        (["make", "--merge", "--app=reports"], "0003_merge.json"),
+    ] {
+        let l = lab().await;
+        for (id, column) in [("0002_a", "a"), ("0002_b", "b")] {
+            write_migration(
+                &l.reports_dir,
+                add_column("reports", id, "0001_entries", column, Some(R)),
+            );
+        }
+        cli(&l.pool, &l.dir, &args)
+            .await
+            .unwrap_or_else(|e| panic!("{args:?}: {e}"));
+        assert!(l.reports_dir.join(made).is_file(), "{args:?}");
+        cli(&l.pool, &l.dir, &["apply"]).await.unwrap();
+    }
+}

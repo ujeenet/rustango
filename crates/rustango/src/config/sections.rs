@@ -379,7 +379,8 @@ impl DatabaseSettings {
 
 impl DatabaseSettings {
     /// Work out the backend: `self.backend` if set, else `self.driver`,
-    /// else the scheme of `self.url`. `None` when none is given. The result is
+    /// else the scheme of `self.url`. `None` when none is given, or for a name
+    /// no driver has (connecting refuses it). The result is
     /// always `"postgres"`, `"mysql"` or `"sqlite"`; aliases such as
     /// `"postgresql"` and `"mariadb"` collapse into those.
     ///
@@ -388,27 +389,10 @@ impl DatabaseSettings {
     /// settings are.
     #[must_use]
     pub fn resolved_backend(&self) -> Option<&'static str> {
-        if let Some(b) = self.backend.as_deref().or(self.driver.as_deref()) {
-            return Some(canonicalize_backend(b));
-        }
-        let url = self.url.as_deref()?;
-        let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
-        match scheme.as_str() {
-            "postgres" | "postgresql" => Some("postgres"),
-            "mysql" | "mariadb" => Some("mysql"),
-            "sqlite" => Some("sqlite"),
-            _ => None,
-        }
-    }
-}
-
-/// Map a backend alias to its canonical name.
-fn canonicalize_backend(raw: &str) -> &'static str {
-    match raw.to_ascii_lowercase().as_str() {
-        "postgres" | "postgresql" | "pg" => "postgres",
-        "mysql" | "mariadb" => "mysql",
-        "sqlite" | "sqlite3" => "sqlite",
-        _ => "postgres", // safest guess: most deploys are PG
+        use crate::env::DbDriver;
+        let named = self.backend.as_deref().or(self.driver.as_deref());
+        let name = named.or_else(|| self.url.as_deref()?.split(':').next())?;
+        DbDriver::parse(name).ok().map(DbDriver::scheme)
     }
 }
 
@@ -1562,6 +1546,16 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(s.resolved_backend(), Some("mysql"));
+    }
+
+    /// A typo is not Postgres: the connection refuses the same name.
+    #[test]
+    fn resolved_backend_of_an_unknown_name_is_none() {
+        let s = DatabaseSettings {
+            backend: Some("sqllite".into()),
+            ..Default::default()
+        };
+        assert_eq!(s.resolved_backend(), None);
     }
 
     #[test]

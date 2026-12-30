@@ -226,12 +226,12 @@ pub async fn reset_password_cmd<W: Write + Send>(
     let (plain, generated) = new_password("reset-password", &parsed)?;
     let user = admin_named(pool, "reset-password", &username).await?;
     store_password(pool, "reset-password", &user, &plain).await?;
-    audit_account(pool, &user, "password_reset").await?;
     writeln!(w, "password reset for admin user `{username}`")?;
     if generated {
         manage_interactive::print_secret_once(w, "generated password", &plain)?;
     }
-    Ok(())
+    // Last: a failed row must not hide a generated password.
+    audit_account(pool, &user, "password_reset").await
 }
 
 /// `change-password <username>`: a new password, after the current one.
@@ -281,12 +281,12 @@ pub async fn change_password_cmd<W: Write + Send>(
         ));
     }
     store_password(pool, "change-password", &user, &plain).await?;
-    audit_account(pool, &user, "password_change").await?;
     writeln!(w, "password changed for admin user `{username}`")?;
     if generated {
         manage_interactive::print_secret_once(w, "generated password", &plain)?;
     }
-    Ok(())
+    // Last: a failed row must not hide a generated password.
+    audit_account(pool, &user, "password_change").await
 }
 
 /// `set-admin-active <username> --on|--off`. Off also ends every session.
@@ -457,17 +457,8 @@ async fn store_password(
 
 /// One `source = cli` audit row on the admin user's own entry.
 async fn audit_account(pool: &Pool, user: &AdminUser, action: &str) -> Result<(), MigrateError> {
-    use crate::orm::audit::{AuditOp, AuditSource, PendingEntry};
-    crate::orm::audit::ensure_table(pool).await?;
-    let entry = PendingEntry::new(
-        AdminUser::SCHEMA.table,
-        admin_id(user)?.to_string(),
-        AuditOp::Action,
-        AuditSource::Custom("cli".into()),
-        serde_json::json!({ "action": action }),
-    );
-    crate::orm::audit::emit_one(pool, &entry).await?;
-    Ok(())
+    let table = AdminUser::SCHEMA.table;
+    crate::auth::account_audit::record_cli(pool, table, admin_id(user)?, action).await
 }
 
 // ---------- admin-staff roles ----------

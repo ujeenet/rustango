@@ -14,7 +14,7 @@ use super::ledger::{Ledger, ReadState, Row, RowState};
 use super::load::{load_project, Loaded, Project};
 use super::probe::{drift, probe, Verdict};
 use super::render::{render_plan, Expect, Place, TableRef, Unit, UnitKind};
-use super::replay::{apply, apply_file, Ctx};
+use super::replay::{apply, apply_file, Created, Ctx};
 use super::state::{Backend, ColumnDef, HashMemo, State, Target};
 use super::{Code, LoadError};
 use crate::migrate::places::Placement;
@@ -38,6 +38,8 @@ pub(crate) struct Options {
     /// `--accept-step-change <id> --reason <why>`: resume a partial or
     /// failed data step whose code changed, recording the new hash.
     pub(crate) accept_step_change: Option<(String, String)>,
+    /// A fleet's run: `accept_step_change` may have nothing to accept here.
+    pub(crate) accept_step_unused: bool,
     /// A data unit's statement runs at most this long; `None` = 5 min.
     pub(crate) data_statement_timeout: Option<std::time::Duration>,
     /// CLI `--max-duration`: stop cleanly between batches once it passes.
@@ -707,7 +709,7 @@ pub(crate) enum RunAs {
 impl RunAs {
     /// The chains it runs, in order: `every_database` first on a database
     /// of its own (design item 20); a schema-mode tenant shares the registry's.
-    fn chains(self) -> &'static [Target] {
+    pub(crate) fn chains(self) -> &'static [Target] {
         match self {
             Self::Single | Self::Tenant { own_database: true } => {
                 &[Target::EveryDatabase, Target::Tenant]
@@ -1884,7 +1886,7 @@ async fn step_changes(
     // Only a partial or failed step's change is accepted; an applied one
     // only warns.
     if let Some((want, _)) = &opts.accept_step_change {
-        if accepted.is_empty() {
+        if accepted.is_empty() && !opts.accept_step_unused {
             return Err(refused(
                 Code::StepChanged,
                 want,
@@ -3244,14 +3246,16 @@ impl Runner<'_> {
         let mut replace: Vec<(usize, Vec<Op>)> = Vec::new();
         // The state this file leaves: an adopted column may already be live as it.
         let mut end = state.clone();
+        let mut created = Created::default();
         for (i, env) in f.file.operations.iter().enumerate() {
             let at = format!("{}#/operations/{i}", f.at);
-            apply(&mut end, &env.op, &at, &self.ctx(), &[])?;
+            apply(&mut end, &env.op, &at, &self.ctx(), &mut created)?;
         }
+        created = Created::default();
         for (i, env) in f.file.operations.iter().enumerate() {
             let at = format!("{}#/operations/{i}", f.at);
             let mut after = before.clone();
-            apply(&mut after, &env.op, &at, &self.ctx(), &[])?;
+            apply(&mut after, &env.op, &at, &self.ctx(), &mut created)?;
             if let Op::CreateTable { table, .. } = &env.op {
                 // A table the migrations know (dropped and made again here) is theirs.
                 // Only a real run refuses: in a fleet's plan it would block every tenant.
@@ -3552,10 +3556,11 @@ impl Runner<'_> {
             return Ok(());
         }
         let mut st = before.clone();
+        let mut created = Created::default();
         for (i, env) in file.operations.iter().enumerate() {
             let at = format!("{at}#/operations/{i}");
             let mut after = st.clone();
-            apply(&mut after, &env.op, &at, &self.ctx(), &[])?;
+            apply(&mut after, &env.op, &at, &self.ctx(), &mut created)?;
             let target = match &env.op {
                 // The table's own name: `Unowned` refuses it on a real run.
                 Op::CreateTable { table, .. } => place_of(self.place(), &after, &table.name, &at)?
@@ -3791,6 +3796,10 @@ impl Runner<'_> {
                     ),
                 ));
             }
+        }
+        if self.opts.dry_run {
+            self.plan(&f.file.id, &units[first..]);
+            return Ok(());
         }
         let pos = i64::try_from(first).expect("unit index fits") - 1;
         self.ledger
@@ -4178,15 +4187,17 @@ impl Runner<'_> {
         }
         let ui = usize::try_from(n).unwrap_or(0);
         let mut batches_here = 0_u64;
+        // An undo restore runs in batches, also of a step that had none.
+        let restore = u.step.as_ref().filter(|s| s.reverse && s.undo);
         loop {
-            if let Some(bp) = &u.batch {
-                if batches_here > 0 || self.batches_run > 0 {
-                    if self.stopping() {
-                        return Err(RunError::Stopped(format!(
-                            "a shutdown signal between batches of `{}:{}`",
-                            k.0, k.1
-                        )));
-                    }
+            if batches_here > 0 || self.batches_run > 0 {
+                if (u.batch.is_some() || restore.is_some()) && self.stopping() {
+                    return Err(RunError::Stopped(format!(
+                        "a shutdown signal between batches of `{}:{}`",
+                        k.0, k.1
+                    )));
+                }
+                if let Some(bp) = &u.batch {
                     if self.out_of_time() {
                         return Err(RunError::Stopped(format!(
                             "--max-duration reached between batches of `{}:{}`",
@@ -4203,7 +4214,6 @@ impl Runner<'_> {
                     }
                 }
             }
-            let restore = u.step.as_ref().filter(|s| s.reverse && s.undo);
             let mut tries = 0_u32;
             let done = loop {
                 let attempt = match restore {
@@ -5203,13 +5213,10 @@ impl Runner<'_> {
                 // after the reverse ops before it (a rename, a move).
                 let (down, _, _, after) = &downs[d];
                 let mut st = after.clone();
-                let mut created: Vec<&str> = Vec::new();
+                let mut created = Created::default();
                 for (j, env) in down.operations[..k].iter().enumerate() {
                     let op_at = format!("rollback plan#/operations/{j}");
-                    apply(&mut st, &env.op, &op_at, &self.ctx(), &created)?;
-                    if let Op::CreateTable { table, .. } = &env.op {
-                        created.push(&table.name);
-                    }
+                    apply(&mut st, &env.op, &op_at, &self.ctx(), &mut created)?;
                 }
                 let places =
                     super::preflight::places(std::slice::from_ref(&need), self.place(), &st)
@@ -5412,7 +5419,6 @@ impl Runner<'_> {
         Ok(())
     }
 
-    /// The inverse of `file`'s ops, newest first, as a file to render.
     /// The inverse of `file`'s ops, newest first, and for each reverse op the
     /// index of the forward op it undoes.
     fn down_file(
@@ -5423,6 +5429,7 @@ impl Runner<'_> {
         allow: Allow,
     ) -> Result<(File, Vec<usize>), RunError> {
         let mut states = vec![before.clone()];
+        let mut created = Created::default();
         for (i, env) in file.operations.iter().enumerate() {
             let mut next = states.last().expect("seeded").clone();
             apply(
@@ -5430,7 +5437,7 @@ impl Runner<'_> {
                 &env.op,
                 &format!("{at}#/operations/{i}"),
                 &self.ctx(),
-                &[],
+                &mut created,
             )?;
             states.push(next);
         }

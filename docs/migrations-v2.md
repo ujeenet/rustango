@@ -78,7 +78,7 @@ An `<id>` is `<app>:<id>` (`orders:0002_fields`) or a bare id. A bare id that se
 | `--plan` / `--dry-run` | `apply`, `down` | Print what would run; write nothing. |
 | `--allow-rollback` | `apply` | Allow `apply <earlier id>` to roll back. |
 | `--resume-forward` | `apply` | Take a half rolled back file forward again. |
-| `--accept-drift <reason>` | `apply` | Record an adopt checkpoint over a database that differs from it. |
+| `--accept-drift <reason>` | `apply` | Record an adopt checkpoint over a database that differs from it. Under tenancy it is for one database: add `--tenant <slug>` or `--registry`. |
 | `--accept-step-change <step id> --reason <why>` | `apply` | Resume a partial or failed `data_rust` step whose code changed. |
 | `--accept-archive-size` | `apply` | Allow a `"restore": "archive"` drop to archive more than 256 MiB. |
 | `--accept-failover <reason>` | `apply` | Resume after a MySQL failover without ending the recorded DDL session. |
@@ -89,6 +89,7 @@ An `<id>` is `<app>:<id>` (`orders:0002_fields`) or a bare id. A bare id that se
 | `--assume-all-applied` | `squash --prune` | Prune without checking the databases. |
 | `--database <alias>` | `apply`, `down`, `status` | Work on that configured database's `database` chain. |
 | `--registry`, `--tenant <slug>`, `--all-tenants` | `down` (tenancy) | What to roll back; one is required. Tenants roll back before the registry. |
+| `--registry`, `--tenant <slug>` | `apply` (tenancy) | Only the registry, or only that tenant. Without them, every database. |
 | `--abandon-fleet-run` | `apply`, `down` (tenancy) | Replace an unfinished fleet run instead of refusing. |
 | `--table-lock-timeout <secs>` | any verb that migrates | How long a statement waits for a lock; beats `[migrate] table_lock_timeout_secs` (5 s). |
 
@@ -189,6 +190,12 @@ work per database: the registry first, then every tenant (inactive ones included
 - `apply` runs the registry chain once, then each tenant's, under one fleet lock. Flags: `--max-failures N`,
   `--fail-fast`, `--parallel K`, `--canary a,b`, `--active-only`, `--phase expand`, `--allow-mixed-heads`,
   `--abandon-fleet-run`, `--plan`. Contract files run only after every tenant reached its expand head.
+- `apply --tenant <slug>` or `--registry` runs one database only. The `--accept-…` flags and `--resume-forward` work
+  as on one database; without `--tenant` or `--registry` they count for every database, except `--accept-drift`,
+  which needs one of the two.
+- `apply --plan` makes the same checks as `apply` and counts what the registry would have after its own files, so a
+  tenant file that waits for one of them is planned too.
+- `check` reads the registry's ledger, not the tenants': it does not warn about pending tenant files. See `status`.
 - `down` needs `--registry`, `--tenant <slug>` or `--all-tenants`. With both tenants and `--registry`, the tenants
   roll back first; the first failure stops it, so the registry is never rolled back past a tenant.
 - `down N` counts N in each database's own ledger, read once when the run starts. If it fails part way, run the
@@ -198,7 +205,7 @@ work per database: the registry first, then every tenant (inactive ones included
 - Rolling back a `create_table` drops the table with its rows; `--accept-data-loss` only guards re-creating a
   dropped table or column empty.
 - `status` and `check --drift` list the registry, then each tenant.
-- A failed tenant is listed with its error. Every refusal (another plan's unfinished run, a blocker in any tenant,
+- A failed tenant is listed with its error, and a warning of a file with its database's name. Every refusal (another plan's unfinished run, a blocker in any tenant,
   an unknown `--canary`) comes before any write; boot's `[migrate] fleet_canaries` warns about an unknown slug and skips it. Canaries run first, in the order given.
 - SIGTERM or Ctrl-C during `apply` or `down`: each tenant finishes its unit in flight, no other database starts,
   and the command exits 75. The next run resumes.

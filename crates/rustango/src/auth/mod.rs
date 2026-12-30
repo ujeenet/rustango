@@ -85,6 +85,8 @@ pub mod flows;
 
 /// Whose grants and what they hold: the one reader every check shares.
 #[cfg(feature = "admin")]
+pub(crate) mod account_audit;
+#[cfg(feature = "admin")]
 pub(crate) mod grants;
 
 #[cfg(feature = "tenancy")]

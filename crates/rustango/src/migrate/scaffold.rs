@@ -335,6 +335,39 @@ pub(crate) fn renamed_dep(root: &Path) -> Option<String> {
         .map(|k| k.replace('-', "_"))
 }
 
+/// Whether `root`'s Cargo.toml turns `feature` on for its rustango dependency,
+/// under any key, in any layout.
+pub(crate) fn dep_has_feature(root: &Path, feature: &str) -> bool {
+    let Ok(toml) = std::fs::read_to_string(root.join("Cargo.toml")) else {
+        return false;
+    };
+    let dep = renamed_dep(root).unwrap_or_else(|| "rustango".to_owned());
+    let feature = format!("\"{feature}\"");
+    let (mut table, mut entry) = (String::new(), String::new());
+    for line in toml.lines() {
+        let line = line.split('#').next().unwrap_or_default();
+        entry.extend(line.chars().filter(|c| !c.is_whitespace()));
+        // An array over several lines is one entry.
+        if entry.contains('=') && entry.matches('[').count() > entry.matches(']').count() {
+            continue;
+        }
+        let e = std::mem::take(&mut entry);
+        if e.starts_with('[') {
+            table = e.replace(['[', ']'], "").replace('-', "_");
+        } else if let Some((key, value)) = e.split_once('=') {
+            let key = format!("{table}.{}", key.replace('-', "_"));
+            let ours = [
+                format!("dependencies.{dep}"),
+                format!("dependencies.{dep}.features"),
+            ];
+            if value.contains(&feature) && ours.iter().any(|o| key.ends_with(o)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Whether `toml` declares dependency `key` with `workspace = true`.
 fn inherits_dep(toml: &str, key: &str) -> bool {
     let mut in_table = false;

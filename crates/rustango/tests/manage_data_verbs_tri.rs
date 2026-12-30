@@ -674,6 +674,22 @@ async fn flush_yes_clears_the_table(pool: &Pool) {
     assert!(left.is_empty(), "flush left {} row(s)", left.len());
 }
 
+/// One misspelt name among good ones clears nothing.
+async fn flush_refuses_a_name_it_does_not_know(pool: &Pool) {
+    insert(pool, "kept").await;
+    for (flag, name) in [("--model", "cli1912.Rwo"), ("--app", "cli1921")] {
+        let err = manage(
+            pool,
+            &["flush", "--yes", "--model", "cli1912.Row", flag, name],
+        )
+        .await
+        .expect_err(flag);
+        assert!(err.contains(name), "{err}");
+    }
+    let left: Vec<Row> = Row::objects().fetch(pool).await.expect("fetch");
+    assert_eq!(left.len(), 1);
+}
+
 /// `flush` leaves unmanaged tables and views alone.
 async fn flush_skips_unmanaged_tables_and_views(pool: &Pool) {
     let _ = raw_execute_pool("DROP VIEW IF EXISTS cli2285_view", vec![], pool).await;
@@ -1442,6 +1458,7 @@ tri_dialect_test! {
     setup: setup,
     scenarios: [
         flush_yes_clears_the_table,
+        flush_refuses_a_name_it_does_not_know,
         flush_skips_unmanaged_tables_and_views,
         flush_refuses_when_an_unmanaged_table_references_a_target,
         flush_clears_children_before_parents,

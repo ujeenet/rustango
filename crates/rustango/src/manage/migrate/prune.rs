@@ -56,6 +56,24 @@ pub(crate) fn parse_prune_args(args: &[String]) -> Result<PruneArgs, MigrateErro
     Ok(out)
 }
 
+/// Refuse a `--model` or `--except` that names no registered table: ignored,
+/// a mistyped `--except` would delete the rows it was to keep.
+pub(crate) fn check_prune_names(args: &PruneArgs) -> Result<(), MigrateError> {
+    let known = crate::orm::prunable::registered_names();
+    let named = args.only.iter().chain(&args.except);
+    if let Some(name) = named.into_iter().find(|n| !known.contains(&n.as_str())) {
+        return Err(MigrateError::Validation(format!(
+            "prune: no prunable table `{name}`; registered: {}",
+            if known.is_empty() {
+                "none".to_owned()
+            } else {
+                known.join(", ")
+            }
+        )));
+    }
+    Ok(())
+}
+
 /// `manage audit-cleanup [--days <N> | --keep-last <N>] [--yes]`: audit-log
 /// retention on the one database, the rule the tenancy verb uses. With
 /// neither flag it deletes entries older than `[audit] retention_days`.
@@ -181,6 +199,7 @@ pub(super) async fn prune_cmd<W: Write>(
         }
         return Ok(());
     }
+    check_prune_names(&parsed)?;
     let opts = crate::orm::prunable::PruneOptions {
         only: parsed.only,
         except: parsed.except,

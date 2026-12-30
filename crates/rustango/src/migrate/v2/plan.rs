@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use super::format::{Kind, Op};
 use super::invert::{invert, Allow};
 use super::load::Project;
-use super::replay::{apply, apply_file, Ctx};
+use super::replay::{apply, apply_file, Created, Ctx};
 use super::state::{State, Target};
 use super::LoadError;
 
@@ -159,7 +159,7 @@ fn undo(
         _ => {
             // The inverse of a drop keeps the dropped table's PG names.
             for inv in invert(op, s, Allow { data_loss: true }, at, owner)? {
-                apply(s, &inv, at, &ctx(target), &[])?;
+                apply(s, &inv, at, &ctx(target), &mut Created::default())?;
             }
             Ok(())
         }

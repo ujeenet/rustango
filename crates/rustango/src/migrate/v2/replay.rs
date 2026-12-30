@@ -32,13 +32,10 @@ pub(crate) fn apply_file(
     if file.kind == Kind::Checkpoint {
         return apply_checkpoint(state, file, at);
     }
-    let mut created: Vec<&str> = Vec::new();
+    let mut created = Created::default();
     for (i, env) in file.operations.iter().enumerate() {
         let op_at = format!("{at}#/operations/{i}");
-        apply(state, &env.op, &op_at, ctx, &created)?;
-        if let Op::CreateTable { table, .. } = &env.op {
-            created.push(&table.name);
-        }
+        apply(state, &env.op, &op_at, ctx, &mut created)?;
     }
     Ok(())
 }
@@ -74,7 +71,33 @@ fn coded(code: Code, at: &str, msg: impl Into<String>) -> LoadError {
     LoadError::new(code, at, msg)
 }
 
-/// Replay one op.
+/// The tables one file made so far, under their present names: they hold no
+/// rows, so a required column added to one needs no `fill`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Created(std::collections::BTreeSet<String>);
+
+impl Created {
+    pub(crate) fn contains(&self, table: &str) -> bool {
+        self.0.contains(table)
+    }
+
+    fn note(&mut self, op: &Op) {
+        match op {
+            Op::CreateTable { table, .. } | Op::CreateAdopted { table, .. } => {
+                self.0.insert(table.name.clone());
+            }
+            Op::RenameTable { from, to } if self.0.remove(from) => {
+                self.0.insert(to.clone());
+            }
+            Op::DropTable { table, .. } => {
+                self.0.remove(table);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Replay one op of a file; `created` carries over from op to op.
 ///
 /// # Errors
 /// Any broken precondition, or a `was`/`from` that differs from state.
@@ -83,7 +106,19 @@ pub(crate) fn apply(
     op: &Op,
     at: &str,
     ctx: &Ctx<'_>,
-    created_here: &[&str],
+    created: &mut Created,
+) -> Result<(), LoadError> {
+    apply_op(s, op, at, ctx, created)?;
+    created.note(op);
+    Ok(())
+}
+
+fn apply_op(
+    s: &mut State,
+    op: &Op,
+    at: &str,
+    ctx: &Ctx<'_>,
+    created_here: &Created,
 ) -> Result<(), LoadError> {
     match op {
         Op::CreateTable {
@@ -267,7 +302,7 @@ pub(crate) fn apply(
                 None => add_column(s, at, table, column, None, created_here)?,
             }
             for index in indexes {
-                apply(
+                apply_op(
                     s,
                     &Op::AddIndex {
                         table: table.clone(),
@@ -287,6 +322,16 @@ pub(crate) fn apply(
             restore,
         } => {
             let t = get(s, at, table)?;
+            if *restore == super::format::Restore::Archive && was.column.generated_as.is_some() {
+                return Err(coded(
+                    Code::Unsupported,
+                    at,
+                    format!(
+                        "drop_column `{table}.{column}` with `restore: \"archive\"`: a generated \
+                         column is computed again, so leave `restore` out"
+                    ),
+                ));
+            }
             if *restore == super::format::Restore::Archive
                 && t.columns.iter().filter(|c| c.primary_key).count() != 1
             {
@@ -426,7 +471,7 @@ pub(crate) fn apply(
         Op::ArchiveRestore { .. } | Op::ArchiveDrop { .. } => {}
         Op::RawSql { .. } | Op::StateOnly { .. } => {
             for (i, nested) in op.nested(at)?.iter().enumerate() {
-                apply(s, nested, &format!("{at}/state/{i}"), ctx, created_here)?;
+                apply_op(s, nested, &format!("{at}/state/{i}"), ctx, created_here)?;
             }
         }
         Op::CreateExtension { name, .. } => {
@@ -609,7 +654,7 @@ fn add_column(
     table: &str,
     field: &Field,
     fill: Option<&str>,
-    created_here: &[&str],
+    created_here: &Created,
 ) -> Result<(), LoadError> {
     let c = &field.column;
     ident(at, &c.column)?;
@@ -631,7 +676,7 @@ fn add_column(
             "add_column cannot carry an FK: add the column, an index on it, then add_fk",
         ));
     }
-    if c.required() && fill.is_none() && !created_here.contains(&table) {
+    if c.required() && fill.is_none() && !created_here.contains(table) {
         return Err(coded(
             Code::Fill,
             at,

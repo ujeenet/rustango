@@ -74,7 +74,7 @@ pub(crate) struct Spec<'a> {
 }
 
 /// Arguments split by [`parse`]: flag values are never positionals.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Parsed {
     positionals: Vec<String>,
     switches: Vec<String>,

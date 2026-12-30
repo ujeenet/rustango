@@ -101,6 +101,7 @@ async fn prune_runs_tenant_models_on_the_tenants() {
         (&["prune", "--tenant", "nope"][..], "not found"),
         (&["prune", "--registry", "--tenant", "acme"], "pass one"),
         (&["prune", "--bogus"], "--bogus"),
+        (&["prune", "--except", "tpr_nte"], "tpr_nte"),
     ] {
         let err = run(args).await.expect_err(&args.join(" "));
         assert!(err.contains(want), "{args:?}: {err}");

@@ -544,11 +544,17 @@ mod my {
                 valid: true,
             });
         }
+        // MariaDB check names are per table, and only it names the table there.
+        let same_table = if mariadb {
+            "AND cc.TABLE_NAME = tc.TABLE_NAME"
+        } else {
+            ""
+        };
         let checks: Vec<(String, String, i64)> = raw_query_pool(
             &format!(
                 "SELECT CAST(tc.CONSTRAINT_NAME AS CHAR), CAST(cc.CHECK_CLAUSE AS CHAR), {enforced} \
                  FROM information_schema.TABLE_CONSTRAINTS tc JOIN information_schema.CHECK_CONSTRAINTS cc \
-                   ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME \
+                   ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME {same_table} \
                  WHERE {tc} AND tc.CONSTRAINT_TYPE = 'CHECK' ORDER BY 1",
                 tc = place(at, "tc.").0
             ),
@@ -583,7 +589,7 @@ mod my {
                  FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r \
                    ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME \
                    AND r.TABLE_NAME = k.TABLE_NAME \
-                 WHERE {k} \
+                 WHERE {k} AND k.REFERENCED_TABLE_NAME IS NOT NULL \
                  ORDER BY k.CONSTRAINT_NAME, k.ORDINAL_POSITION",
                 k = place(at, "k.").0
             ),

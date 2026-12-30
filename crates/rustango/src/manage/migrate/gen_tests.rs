@@ -875,7 +875,7 @@ fn startapp_report_does_not_ask_for_the_mod_it_added() {
     };
     let tmp = tempfile::tempdir().unwrap();
     let mut out = Vec::new();
-    write_startapp_report(&mut out, "shop", &report, tmp.path()).unwrap();
+    write_startapp_report(&mut out, "shop", &report, &[], tmp.path()).unwrap();
     let out = String::from_utf8(out).unwrap();
     assert!(!out.contains("add `mod"), "{out}");
     assert!(out.contains("makemigrations"), "{out}");
@@ -888,7 +888,7 @@ fn startapp_report_does_not_ask_for_the_mod_it_added() {
     )
     .unwrap();
     let mut out = Vec::new();
-    write_startapp_report(&mut out, "shop", &report, tmp.path()).unwrap();
+    write_startapp_report(&mut out, "shop", &report, &[], tmp.path()).unwrap();
     let out = String::from_utf8(out).unwrap();
     assert!(out.contains("cargo run -- dbmigrate make\n"), "{out}");
     assert!(out.contains("cargo run -- dbmigrate apply"), "{out}");
@@ -3265,27 +3265,150 @@ fn settings_audit_admin_empty_url_prefix_is_quiet() {
     );
 }
 
-/// Pairing `tenancy` feature with a non-PG backend
-/// is a misconfiguration: schema-mode tenancy needs Postgres.
-/// This test only runs when the test profile has tenancy on AND
-/// postgres is the active backend — every other feature combo
-/// makes the assertion logically unreachable.
-#[cfg(all(
-    feature = "config",
-    feature = "tenancy",
-    feature = "postgres",
-    any(feature = "sqlite", feature = "mysql"),
-))]
+/// A tenancy project whose registry is not on PostgreSQL is told what that
+/// means, from the address the server resolved; other projects are not.
 #[test]
-fn settings_audit_sqlite_backend_with_tenancy_warns_in_prod() {
-    let mut s = crate::config::Settings::default();
-    s.database.backend = Some("sqlite".into());
-    let r = settings_run("prod", &s);
+fn deploy_audit_names_a_registry_that_is_not_postgres() {
+    let on = |url: &str, apex_domain, tier: &str| {
+        let r = run(&DeployAuditEnv {
+            database_url: Ok(url.into()),
+            apex_domain,
+            rustango_env: Some(tier.into()),
+            ..good_prod_env()
+        });
+        r.warnings.iter().any(|w| w.contains("registry database"))
+    };
+    let tenancy = || ApexDomain::Tenancy(Some("app.example.com".into()));
+    assert!(on("mysql://u:p@db.example.com/x", tenancy(), "prod"));
+    assert!(on("sqlite:///srv/app.db", tenancy(), "prod"));
+    assert!(!on("mysql://u:p@db.example.com/x", tenancy(), "dev"));
+    assert!(!on("postgresql://u:p@db.example.com/x", tenancy(), "prod"));
+    assert!(!on(
+        "mysql://u:p@db.example.com/x",
+        ApexDomain::SingleTenant,
+        "prod"
+    ));
+}
+
+/// Every spelling of a loopback address is one.
+#[test]
+fn deploy_audit_knows_every_loopback_bind() {
+    for (bind, loopback) in [
+        ("127.0.0.1:8080", true),
+        ("127.0.0.2:8080", true),
+        ("[::1]:8080", true),
+        ("LocalHost:8080", true),
+        ("0.0.0.0:8080", false),
+        ("[::]:8080", false),
+        ("10.0.0.1:8080", false),
+        ("localhost.example.com:80", false),
+    ] {
+        let r = run(&DeployAuditEnv {
+            bind: Some(bind.into()),
+            ..good_prod_env()
+        });
+        let warned = r.warnings.iter().any(|w| w.contains("RUSTANGO_BIND"));
+        assert_eq!(warned, loopback, "{bind}: {:?}", r.warnings);
+    }
+}
+
+/// Unset mail sends nothing in prod; `console` prints the bodies.
+#[cfg(feature = "config")]
+#[test]
+fn settings_audit_tells_unset_mail_from_console() {
+    let mail = |backend: Option<&str>| {
+        let mut s = crate::config::Settings::default();
+        s.mail.backend = backend.map(str::to_owned);
+        settings_run("prod", &s)
+            .warnings
+            .into_iter()
+            .find(|w| w.contains("[mail]"))
+    };
+    let unset = mail(None).expect("unset warns");
     assert!(
-        r.warnings
-            .iter()
-            .any(|w| w.contains("[database]") && w.contains("tenancy")),
-        "expected backend × tenancy warning, got: {:?}",
-        r.warnings
+        unset.contains("no mail is sent") && !unset.contains("stdout"),
+        "{unset}"
     );
+    assert!(mail(Some("console")).unwrap().contains("stdout"));
+    assert_eq!(mail(Some("smtp")), None);
+}
+
+/// Runs `f` in a project with this Cargo.toml.
+fn in_project<T>(manifest: &str, f: impl FnOnce() -> T) -> T {
+    let _guard = cwd_lock().lock().unwrap_or_else(|p| p.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src/blog")).unwrap();
+    std::fs::write(dir.path().join("Cargo.toml"), manifest).unwrap();
+    let prev = std::env::current_dir().unwrap();
+    std::env::set_current_dir(dir.path()).unwrap();
+    let out = f();
+    let _ = std::env::set_current_dir(&prev);
+    out
+}
+
+const TENANCY_MANIFEST: &str = "[package]\nname = \"demo\"\n\n[dependencies.rustango]\n\
+    version = \"0.99\"\nfeatures = [\n    \"manage\", # verbs\n    \"tenancy\",\n]\n";
+
+/// The feature is found in any layout of the dependency, and only there.
+#[test]
+fn project_uses_tenancy_reads_every_layout() {
+    for (manifest, want) in [
+        (TENANCY_MANIFEST, true),
+        (
+            "[dependencies]\nrustango = { version = \"0.99\", features = [\n  \"tenancy\",\n] }\n",
+            true,
+        ),
+        (
+            "[dependencies]\nweb = { package = \"rustango\", version = \"0.99\", \
+             features = [\"tenancy\"] }\n",
+            true,
+        ),
+        (
+            "[dependencies]\nrustango.version = \"0.99\"\nrustango.features = [\"tenancy\"]\n",
+            true,
+        ),
+        (
+            "[dependencies]\n# rustango with \"tenancy\" later\nrustango = \"0.99\"\n",
+            false,
+        ),
+        (
+            "[dependencies.rustango]\nversion = \"0.99\"\n\n[features]\nx = [\"tenancy\"]\n",
+            false,
+        ),
+        (
+            "[dependencies]\nrustango = \"0.99\"\nrustango-x = { features = [\"tenancy\"] }\n",
+            false,
+        ),
+    ] {
+        assert_eq!(
+            in_project(manifest, project_uses_tenancy),
+            want,
+            "{manifest}"
+        );
+    }
+}
+
+/// `make:api_routes` picks the tenant form by itself, as `make:viewset` does.
+#[test]
+fn api_routes_follow_the_project_unless_told() {
+    let made = |args: &[&str]| {
+        in_project(TENANCY_MANIFEST, || {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            make_api_routes_cmd(&args, &mut Vec::new()).unwrap();
+            std::fs::read_to_string("src/blog/api_routes.rs").unwrap()
+        })
+    };
+    assert!(made(&["blog"]).contains("make:api_routes blog --tenant`"));
+    assert!(made(&["blog", "--no-tenant"]).contains("make:api_routes blog`"));
+}
+
+/// A tenancy project's jobs are in the tenants' queues: no one-queue worker.
+#[test]
+fn make_worker_is_refused_under_tenancy() {
+    let made = in_project(TENANCY_MANIFEST, || {
+        let r = make_worker_cmd(&["JobsWorker".to_owned()], &mut Vec::new());
+        (r, std::path::Path::new("src/bin").exists())
+    });
+    let e = made.0.expect_err("refused").to_string();
+    assert!(e.contains("run-workers") && !made.1, "{e}");
 }

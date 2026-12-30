@@ -343,6 +343,14 @@ impl std::fmt::Display for Tier {
     }
 }
 
+/// `RUSTANGO_BIND`; blank (an unset compose variable) counts as not set.
+#[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]
+pub(crate) fn bind_from_env() -> Option<String> {
+    std::env::var("RUSTANGO_BIND")
+        .ok()
+        .filter(|b| !b.trim().is_empty())
+}
+
 /// Listener address when neither `RUSTANGO_BIND` nor `[server] bind` is set:
 /// all interfaces on prod and staging, like their scaffolded tiers; loopback elsewhere.
 #[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]
@@ -502,7 +510,8 @@ impl DbDriver {
         }
     }
 
-    fn parse(s: &str) -> Result<Self, EnvError> {
+    /// The driver a name or a URL scheme stands for.
+    pub(crate) fn parse(s: &str) -> Result<Self, EnvError> {
         match s.trim().to_ascii_lowercase().as_str() {
             "postgres" | "postgresql" | "pg" => Ok(DbDriver::Postgres),
             "mysql" | "mariadb" => Ok(DbDriver::Mysql),
@@ -1539,6 +1548,15 @@ mod tests {
             assert_eq!(flag(NAME), on, "{raw:?}");
         }
         std::env::remove_var(NAME);
+    }
+
+    /// An unset compose variable arrives as an empty one: not an address.
+    #[test]
+    fn a_blank_bind_is_no_bind() {
+        with_env("RUSTANGO_BIND", " ", || assert_eq!(bind_from_env(), None));
+        with_env("RUSTANGO_BIND", "0.0.0.0:80", || {
+            assert_eq!(bind_from_env().as_deref(), Some("0.0.0.0:80"));
+        });
     }
 
     fn with_env<F: FnOnce()>(name: &str, value: &str, f: F) {

@@ -2322,6 +2322,7 @@ async fn change_password_submit(
             );
         }
     }
+    audit_password(tenant_pool, user_id, "password_change").await;
     // The old cookie no longer matches the hash: re-issue this one, so only
     // the other sessions end.
     user.password_hash = new_hash;
@@ -2349,6 +2350,20 @@ async fn change_password_submit(
         ),
     );
     resp
+}
+
+/// The user's own act on their password, once it is stored.
+async fn audit_password(tenant_pool: &crate::sql::Pool, user_id: i64, action: &str) {
+    crate::auth::account_audit::record_or_log(
+        tenant_pool,
+        <super::auth::User as crate::core::Model>::SCHEMA.table,
+        user_id,
+        crate::orm::audit::AuditSource::User {
+            id: user_id.to_string(),
+        },
+        action,
+    )
+    .await;
 }
 
 #[derive(serde::Deserialize)]
@@ -2419,7 +2434,10 @@ async fn set_password(
                         )
                         .await
                         {
-                            Ok(_) => Ok(true),
+                            Ok(user_id) => {
+                                audit_password(tenant_pool, user_id, "password_set").await;
+                                Ok(true)
+                            }
                             Err(AuthFlowError::WeakPassword(m)) => Err(m),
                             // The link is unused and stays good.
                             Err(AuthFlowError::Database(e)) => {

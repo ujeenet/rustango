@@ -509,8 +509,8 @@ impl Cli {
             before_serve: None,
             on_shutdown: None,
             nested: Vec::new(),
-            bind: std::env::var("RUSTANGO_BIND")
-                .unwrap_or_else(|_| crate::env::default_bind(&crate::env::tier_from_env()).into()),
+            bind: crate::env::bind_from_env()
+                .unwrap_or_else(|| crate::env::default_bind(&crate::env::tier_from_env()).into()),
             probe_addr: None,
             #[cfg(feature = "tenancy")]
             apex: None,
@@ -1593,7 +1593,7 @@ impl Cli {
         //
         // Env wins over TOML so deploy-time emergency overrides
         // don't require a config push + restart.
-        if std::env::var("RUSTANGO_BIND").is_err() {
+        if crate::env::bind_from_env().is_none() {
             if let Some(bind) = s.server.bind.as_deref() {
                 self.bind = bind.to_owned();
             }

@@ -57,7 +57,7 @@ pub(super) fn deploy_audit_env(tenancy: bool) -> DeployAuditEnv {
             let _ = tenancy;
             ApexDomain::SingleTenant
         },
-        bind: std::env::var("RUSTANGO_BIND").ok(),
+        bind: crate::env::bind_from_env(),
         disclose_errors: crate::error::body::disclose_server_errors(),
         template_debug: std::env::var("RUSTANGO_TEMPLATE_DEBUG")
             .is_ok_and(|raw| crate::env::parse_flag(&raw) == Some(true)),
@@ -220,10 +220,25 @@ pub(crate) fn run_deploy_audit(env: &DeployAuditEnv, out: &mut DeployAuditFindin
             .push("RUSTANGO_APEX_DOMAIN set to a non-localhost value".into()),
     }
 
+    // The address the server resolved, whichever place it came from.
+    if let (ApexDomain::Tenancy(_), Ok(url)) = (&env.apex_domain, &env.database_url) {
+        let scheme = url.split(':').next().unwrap_or_default();
+        let driver = crate::env::DbDriver::parse(scheme).ok();
+        let prod = crate::env::is_prod_tier(env.rustango_env.as_deref().unwrap_or_default());
+        if let Some(d) = driver.filter(|d| prod && *d != crate::env::DbDriver::Postgres) {
+            out.warnings.push(format!(
+                "the registry database is `{}` in a tenancy project: a schema per tenant needs \
+                 Postgres (it relies on `SET search_path`), so every tenant here needs a \
+                 database of its own",
+                d.scheme()
+            ));
+        }
+    }
+
     // RUSTANGO_BIND — warn if loopback-only. Common typo in dev
     // configs that get promoted to prod without rebinding.
     match env.bind.as_deref() {
-        Some(b) if b.starts_with("127.0.0.1") => {
+        Some(b) if is_loopback(b) => {
             out.warnings.push(format!(
                 "RUSTANGO_BIND={b} only listens on loopback — production usually wants \
                  `0.0.0.0:<port>` to accept external traffic"
@@ -231,6 +246,16 @@ pub(crate) fn run_deploy_audit(env: &DeployAuditEnv, out: &mut DeployAuditFindin
         }
         Some(_) | None => {} // either explicit non-loopback or framework default (0.0.0.0)
     }
+}
+
+/// Whether a listen address takes connections from this machine only.
+fn is_loopback(bind: &str) -> bool {
+    let bind = bind.trim();
+    if let Ok(at) = bind.parse::<std::net::SocketAddr>() {
+        return at.ip().is_loopback();
+    }
+    let host = bind.rsplit_once(':').map_or(bind, |(h, _)| h);
+    host.eq_ignore_ascii_case("localhost")
 }
 
 /// Login security state that each replica keeps to itself.
@@ -430,7 +455,13 @@ pub(super) fn settings_audit_loaded(
     out: &mut DeployAuditFindings,
 ) {
     let settings = match loaded {
-        Ok(s) => s,
+        Ok(mut s) => {
+            // It beats the file, and the environment pass checked it.
+            if crate::env::bind_from_env().is_some() {
+                s.server.bind = None;
+            }
+            s
+        }
         Err(e) if e.is_missing_config() => {
             if crate::env::is_prod_tier(env_tier) {
                 out.warnings.push(
@@ -641,40 +672,28 @@ pub fn settings_audit_check(
         );
     }
 
-    // Unset means console too: reset and magic-link URLs land in stdout.
-    if matches!(settings.mail.backend.as_deref(), None | Some("console")) {
-        out.warnings.push(
-            "[mail] backend unset or `console` in prod tier — mail bodies, including reset \
+    match settings.mail.backend.as_deref() {
+        // As `Cli` and `email::from_settings` treat it on this tier.
+        None => out.warnings.push(
+            "[mail] backend unset in prod tier — `Cli` builds no mailer and \
+             `email::from_settings` refuses, so no mail is sent. Set `smtp` (or `null`)."
+                .into(),
+        ),
+        Some("console") => out.warnings.push(
+            "[mail] backend = `console` in prod tier — mail bodies, including reset \
              and magic-link URLs, are printed to stdout. Set `smtp` (or `null`)."
                 .into(),
-        );
+        ),
+        Some(_) => {}
     }
 
     // [server] bind on loopback in prod. The env-var path catches
     // RUSTANGO_BIND; this catches the TOML case that bypasses it.
     if let Some(bind) = settings.server.bind.as_deref() {
-        if bind.starts_with("127.0.0.1") || bind.starts_with("localhost") {
+        if is_loopback(bind) {
             out.warnings.push(format!(
                 "[server] bind = `{bind}` in prod tier — only listens on loopback. \
                  Production usually wants `0.0.0.0:<port>` to accept external traffic."
-            ));
-        }
-    }
-
-    // Backend × tenancy alignment check. Schema-mode
-    // tenancy uses `SET search_path` which only Postgres supports.
-    // Flag config files that pair a non-PG backend with tenancy.
-    if let Some(backend) = settings.database.resolved_backend() {
-        let tenancy_on = crate::config::Settings::detected_features()
-            .iter()
-            .any(|f| *f == "tenancy");
-        if tenancy_on && backend != "postgres" {
-            out.warnings.push(format!(
-                "[database] backend = `{backend}` with `tenancy` feature on — \
-                 schema-mode multi-tenancy is Postgres-only by language semantics \
-                 (it relies on `SET search_path`). Either switch to a Postgres URL \
-                 in prod, or use database-mode tenants (`TenantPools<DB>`) for the \
-                 one-database-per-tenant model that works on sqlite/mysql."
             ));
         }
     }

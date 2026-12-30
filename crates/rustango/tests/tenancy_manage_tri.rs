@@ -2,6 +2,7 @@
 //! Each scenario gets a scratch registry, so no rows outlive it.
 
 #![cfg(all(feature = "tenancy", feature = "testkit", feature = "sqlite"))]
+#![recursion_limit = "256"]
 
 use std::path::{Path, PathBuf};
 #[cfg(feature = "postgres")]
@@ -18,6 +19,10 @@ use rustango::tri_dialect_test;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 #[path = "support/scratch_db.rs"]
 mod scratch_db;
+
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 
 /// Run `$body` with `$p` bound to a typed `TenantPools` over `$pool`.
 macro_rules! typed {
@@ -2283,6 +2288,90 @@ async fn org_path_prefix_is_indexed(pool: &Pool) {
     assert_eq!(n[0].0, 1, "{:?}", env.backend());
 }
 
+/// The `action`s the shell did on `table`, oldest first.
+async fn cli_actions(pool: &Pool, table: &str) -> Vec<String> {
+    let mut rows = rustango::orm::audit::AuditLog::objects()
+        .filter("entity_table", table)
+        .fetch(pool)
+        .await
+        .expect("audit rows");
+    rows.sort_by_key(|r| r.id.get().copied());
+    rows.iter()
+        .filter(|r| r.source == "cli")
+        .filter_map(|r| r.changes["action"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The verbs on operators and on tenant users leave an audit row where the
+/// account is; the current password is no new one.
+async fn account_verbs_are_audited(pool: &Pool) {
+    let mut env = Env::new(pool).await;
+    let mut org = env.own_tenant("au").await;
+    org.save(&env.registry).await.expect("insert org");
+    let dir = env.dir("migrations");
+    let (one, two, three) = (
+        secrets::password("Verb-pw-0001"),
+        secrets::password("Verb-pw-0002"),
+        secrets::password("Verb-pw-0003"),
+    );
+    env.migrate(&org, &dir).await;
+    let tenant = typed!(env.registry, p => p.scoped_pool(&org).await.expect("tenant pool"));
+    let slug = org.slug.clone();
+    for args in [
+        &["create-operator", "ada", "--password", &one][..],
+        &["create-operator", "grace", "--password", &one],
+        &["set-operator-active", "grace", "--off"],
+        &["set-operator-active", "grace", "--on"],
+        &["reset-operator-password", "ada", "--password", &two],
+        &[
+            "change-operator-password",
+            "ada",
+            "--current",
+            &two,
+            "--password",
+            &three,
+        ],
+        &["create-user", &slug, "bob", "--password", &one],
+        &["reset-password", &slug, "bob", "--password", &two],
+        &[
+            "change-password",
+            &slug,
+            "bob",
+            "--current",
+            &two,
+            "--password",
+            &three,
+        ],
+    ] {
+        env.run(&dir, args)
+            .await
+            .unwrap_or_else(|e| panic!("{}: {e}", args[0]));
+    }
+    for args in [
+        &["change-operator-password", "ada"][..],
+        &["change-password", &slug, "bob"],
+    ] {
+        let same = [args, &["--current", &three, "--password", &three]].concat();
+        let err = env.run(&dir, &same).await.expect_err("the same password");
+        assert!(err.to_string().contains("differ"), "{err}");
+    }
+    assert_eq!(
+        cli_actions(&env.registry, "rustango_operators").await,
+        [
+            "operator_create",
+            "operator_create",
+            "operator_deactivate",
+            "operator_activate",
+            "operator_reset_password",
+            "change_password",
+        ]
+    );
+    assert_eq!(
+        cli_actions(&tenant, "rustango_users").await,
+        ["password_reset", "password_change"]
+    );
+}
+
 tri_dialect_test! {
     setup: setup,
     sqlite: file,
@@ -2338,6 +2427,7 @@ tri_dialect_test! {
         check_names_pending_registry_system_steps,
         ignored_tenancy_flags_are_refused,
         prune_refuses_an_unknown_tenant,
+        account_verbs_are_audited,
         org_path_prefix_is_indexed,
     ],
 }
