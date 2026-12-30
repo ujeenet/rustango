@@ -1311,6 +1311,7 @@ async fn tenancy_deploy_findings<DB: TenantDb>(
     if facts.provisioning {
         secret_key_audit(crate::crypto::aead::key_status(), &mut out);
     }
+    previous_key_audit(&mut out);
     #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
     previous_key_job_audit(pools, &mut out).await;
     let timeout = pools.pool_config().database_pool_acquire_timeout;
@@ -1364,6 +1365,17 @@ async fn pool_cap_audit(
     }
 }
 
+/// Tenant URLs, server passwords, TOTP and SSO secrets need the previous key
+/// too, and nothing here counts them: say so for as long as it is set.
+fn previous_key_audit(out: &mut rustango::manage::migrate::DeployAuditFindings) {
+    use crate::crypto::aead::PREVIOUS_KEY_VAR;
+    if std::env::var_os(PREVIOUS_KEY_VAR).is_some() {
+        out.info.push(format!(
+            "{PREVIOUS_KEY_VAR} is set: run `reseal-tenant-secrets --apply` before unsetting it"
+        ));
+    }
+}
+
 /// Each database whose sealed job payloads still need the previous key;
 /// read only while `RUSTANGO_SECRET_KEY_PREVIOUS` is set.
 #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
@@ -1375,14 +1387,15 @@ async fn previous_key_job_audit<DB: TenantDb>(
     if std::env::var_os(PREVIOUS_KEY_VAR).is_none() {
         return;
     }
-    let found = match reseal::job_payloads(pools, false).await {
-        Ok(found) => found,
+    let (found, bad) = match reseal::job_payloads(pools, false).await {
+        Ok(read) => read,
         Err(e) => {
             out.warnings
                 .push(format!("could not read the sealed job payloads: {e}"));
             return;
         }
     };
+    out.warnings.extend(bad.iter().map(ToString::to_string));
     let mut waiting = Vec::new();
     for (label, rows) in found {
         match rows {
@@ -1396,7 +1409,7 @@ async fn previous_key_job_audit<DB: TenantDb>(
     if !waiting.is_empty() {
         out.warnings.push(format!(
             "sealed job payloads open only under {PREVIOUS_KEY_VAR}: {}; run \
-             `reseal-jobs --apply` before unsetting it",
+             `reseal-tenant-secrets --apply` before unsetting it",
             waiting.join(", ")
         ));
     }

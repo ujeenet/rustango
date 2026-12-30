@@ -142,6 +142,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Media: moving or tagging a file that is missing or deleted answers `404`.
 - `HttpClient` honours a `Retry-After` given as a date.
 - Flat pages: a path with spaces or non-ASCII letters is found.
+- `reseal-jobs` and `reseal-tenant-secrets` also re-encrypt the queued jobs of switched-off tenants. Before, those jobs were lost once the old key was unset.
+- `check --deploy` in a tenancy project says to run `reseal-tenant-secrets --apply` before `RUSTANGO_SECRET_KEY_PREVIOUS` is unset, not only `reseal-jobs`.
 
 ## [0.99.4] — 2026-12-28
 

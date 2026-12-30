@@ -1090,10 +1090,10 @@ Additional `--deploy` (production-hardening) checks:
 - ⚠️ An admin router with no authentication, a login lockout store that is per process, the database collation and time zone, models whose `required_db_vendor` or `required_db_features` the database lacks, and SSO providers that would refuse every user
 - ✅ Under `GrantSource::replace`: no framework grant table still holds rows (on a single database, or in each tenant, inactive ones too); `clear-builtin-grants` empties them. SSO role settings and role landing rules it would refuse are reported too
 - ✅ A registered sealed job has a `RUSTANGO_SECRET_KEY` (32+ bytes on prod)
-- ⚠️ Job rows that still need `RUSTANGO_SECRET_KEY_PREVIOUS` (run `reseal-jobs --apply`)
+- ⚠️ Job rows that still need `RUSTANGO_SECRET_KEY_PREVIOUS` (run `reseal-jobs --apply`; under tenancy `reseal-tenant-secrets --apply`)
 - ⚠️ A `[tenancy]` pool cap smaller than the number of active tenants (see [Tenant-pool tuning](manage.md#tenant-pool-tuning))
 
-`RUSTANGO_SECRET_KEY` is a different key: it encrypts stored secrets such as SSO client secrets and sealed job payloads (queued emails included; see [jobs](jobs.md#the-persistent-queue-production)). While `RUSTANGO_SECRET_KEY_PREVIOUS` is set, `check --deploy` warns about job rows that still need it until `reseal-jobs --apply` runs. When tenant provisioning is mounted, `check --deploy` warns if it is missing or shorter than 32 bytes.
+`RUSTANGO_SECRET_KEY` is a different key: it encrypts stored secrets such as SSO client secrets and sealed job payloads (queued emails included; see [jobs](jobs.md#the-persistent-queue-production)). While `RUSTANGO_SECRET_KEY_PREVIOUS` is set, `check --deploy` warns about job rows that still need it until `reseal-jobs --apply` runs. Under tenancy the old key also opens tenant URLs, server passwords, TOTP and SSO secrets, so run `reseal-tenant-secrets --apply` before you unset it; `check --deploy` says so for as long as it is set. When tenant provisioning is mounted, `check --deploy` warns if it is missing or shorter than 32 bytes.
 
 Returns non-zero exit on any **error-level** finding (good for CI gates). Warnings don't trigger failure but show in output.
 
