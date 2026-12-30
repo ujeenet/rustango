@@ -311,7 +311,11 @@ async fn a_stale_or_future_delivery_is_refused() {
     let b = boot(&holder).await;
     let now = chrono::Utc::now().timestamp();
 
-    for (label, ts) in [("stale", now - 3600), ("future", now + 3600)] {
+    for (label, ts) in [
+        ("stale", now - 3600),
+        ("future", now + 3600),
+        ("impossible", i64::MIN),
+    ] {
         let body = body_for(&unique("replay"), &unique("evt"), ts);
         let resp = b
             .app

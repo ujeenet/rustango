@@ -1825,7 +1825,7 @@ async fn provision_storage<DB: TenantDb>(
 /// The hostname label is strictest: RFC 1123 allows lowercase letters,
 /// digits and hyphens only, and no hyphen at either end. A slug with a
 /// space would give a live tenant nobody can reach.
-fn validate_slug(slug: &str) -> Result<(), String> {
+pub(crate) fn validate_slug(slug: &str) -> Result<(), String> {
     if slug.is_empty() {
         return Err("a slug is required".into());
     }

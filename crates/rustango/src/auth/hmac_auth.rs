@@ -605,13 +605,8 @@ fn date_within_tolerance(date_str: &str, tolerance_secs: u64) -> bool {
     let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(date_str) else {
         return false;
     };
-    let then = parsed.timestamp();
-    // A clock that cannot be read accepts no date.
-    let Ok(now) = crate::core::clock::unix_now_i64() else {
-        return false;
-    };
-    let delta = (now - then).abs();
-    u64::try_from(delta).map_or(false, |d| d <= tolerance_secs)
+    let max_age = std::time::Duration::from_secs(tolerance_secs);
+    crate::core::clock::within_age(parsed.timestamp(), max_age)
 }
 
 // =====================================================================

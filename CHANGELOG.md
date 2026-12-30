@@ -62,6 +62,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Schema aliases: a new tenant can no longer take a database name that belongs to a tenant from `url_template`. Before, its first run could use that tenant's database.
 - Purge: a tenant whose PostgreSQL URL names no database keeps that database safe also when it cannot sign in at the moment.
 - A tenant suspended on another server is never put back into the tenant cache by a lookup that was already running.
+- Tenant webhook: a slug that no hostname can hold (over 63 characters, or a hyphen at either end) is refused at once. Before, it was accepted and the run failed later.
+- Tenant webhook: an empty `host_pattern` or `display_name` counts as not sent.
 - `ensure-tenant-roles --adopt` waits 30 seconds before it drops the old login, also when it goes on after a stopped run. Before, other servers could lose their login.
 - Content type ids are read again after another server created or purged a tenant.
 - `migrate-tenant-storage` is recorded as a run. A purge, password change or setup can no longer start in the middle of a move, nor a move in the middle of them.

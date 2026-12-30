@@ -179,6 +179,8 @@ Nothing to change in your code. There is no migration.
 - **`oauth2_router`** over HTTPS names its flow cookie
   `__Host-rustango_oauth_flow`. A sign-in in progress during the upgrade starts
   again. A callback opened twice answers `400`.
+- **Tenant webhook:** a slug over 63 characters, or with a hyphen at either end,
+  gets a 4xx. Before, it got `202` and the run failed.
 - **`ensure-tenant-roles --adopt`** takes about 20 seconds longer per tenant.
 - **MCP metadata:** `authorization_servers` holds the issuer, such as
   `https://h/mcp`. A client that opened it as a document must add
