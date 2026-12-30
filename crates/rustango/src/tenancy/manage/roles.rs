@@ -8,7 +8,6 @@
 use std::io::Write;
 
 use crate::auth::{permissions, User};
-use crate::cli_args::ArgError;
 use crate::core::tenant::Org;
 use crate::core::Column as _;
 use crate::sql::FetcherPool as _;
@@ -17,7 +16,7 @@ use crate::tenancy::TenantDb;
 
 use super::super::error::TenancyError;
 use super::super::pools::TenantPools;
-use super::args::{next_value, parse, Spec};
+use super::args::{ask_required, parse, Spec};
 
 // ------------------------------------------------------------------ create-role
 
@@ -37,8 +36,8 @@ pub(super) async fn create_role_cmd<W: Write + Send, DB: TenantDb>(
             max_positionals: 2,
         },
     )?;
-    let slug = parsed.required(0, USAGE)?;
-    let name = parsed.required(1, USAGE)?;
+    let slug = ask_required(&parsed, 0, "Tenant slug: ", USAGE)?;
+    let name = ask_required(&parsed, 1, "Role name: ", USAGE)?;
     let description = parsed
         .value("--description")?
         .unwrap_or_default()
@@ -67,8 +66,8 @@ pub(super) async fn adopt_role_cmd<W: Write + Send, DB: TenantDb>(
             max_positionals: 2,
         },
     )?;
-    let slug = parsed.required(0, USAGE)?;
-    let name = parsed.required(1, USAGE)?;
+    let slug = ask_required(&parsed, 0, "Tenant slug: ", USAGE)?;
+    let name = ask_required(&parsed, 1, "Role name: ", USAGE)?;
     let pool = tenant_pool_for_slug(pools, &slug).await?;
     let id = permissions::adopt_role(&name, &pool).await?;
     writeln!(w, "role `{name}` (id={id}) on tenant `{slug}` is managed")?;
@@ -108,7 +107,7 @@ pub(super) async fn list_roles_cmd<W: Write + Send, DB: TenantDb>(
     w: &mut W,
 ) -> Result<(), TenancyError> {
     const USAGE: &str = "list-roles <slug>";
-    let slug = parse(
+    let parsed = parse(
         args,
         &Spec {
             verb: "list-roles",
@@ -117,8 +116,8 @@ pub(super) async fn list_roles_cmd<W: Write + Send, DB: TenantDb>(
             valued: &[],
             max_positionals: 1,
         },
-    )?
-    .required(0, USAGE)?;
+    )?;
+    let slug = ask_required(&parsed, 0, "Tenant slug: ", USAGE)?;
     let pool = tenant_pool_for_slug(pools, &slug).await?;
     // List via ORM + per-role count via separate fetches.
     // Trades one JOIN-with-GROUP-BY query for N+1 queries; for the
@@ -126,7 +125,10 @@ pub(super) async fn list_roles_cmd<W: Write + Send, DB: TenantDb>(
     // unnoticeable, and the code stays tri-dialect without per-
     // dialect SQL.
     use crate::auth::permissions::{Role, RolePermission};
-    let roles: Vec<Role> = Role::objects().fetch(&pool).await?;
+    let roles: Vec<Role> = Role::objects()
+        .order_by(&[("name", false)])
+        .fetch(&pool)
+        .await?;
     if roles.is_empty() {
         writeln!(w, "(no roles on tenant `{slug}`)")?;
         return Ok(());
@@ -191,9 +193,9 @@ async fn role_membership_cmd<W: Write + Send, DB: TenantDb>(
             max_positionals: 3,
         },
     )?;
-    let slug = parsed.required(0, usage)?;
-    let username = parsed.required(1, usage)?;
-    let role_name = parsed.required(2, usage)?;
+    let slug = ask_required(&parsed, 0, "Tenant slug: ", usage)?;
+    let username = ask_required(&parsed, 1, "Username: ", usage)?;
+    let role_name = ask_required(&parsed, 2, "Role name: ", usage)?;
 
     let pool = tenant_pool_for_slug(pools, &slug).await?;
     let user_id = user_id_by_username(&username, &pool).await?;
@@ -372,36 +374,26 @@ pub(super) async fn seed_permissions_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let mut slug: Option<String> = None;
-    let mut iter = args.iter();
-    while let Some(flag) = iter.next() {
-        match flag.as_str() {
-            "--slug" => slug = Some(next_value(&mut iter, "--slug")?),
-            "--help" | "-h" => {
-                writeln!(
-                    w,
-                    "seed-permissions [--slug <s>]\n  \
-                     Re-run auto_create_permissions for one (with --slug) or every\n  \
-                     active tenant, add missing content types, and ensure the\n  \
-                     permission and API-key tables.\n  \
-                     Idempotent — UNIQUE on (table_name, codename)\n  \
-                     means re-running on a populated catalog is a no-op."
-                )?;
-                return Ok(());
-            }
-            other => {
-                return Err(ArgError::unexpected(
-                    "seed-permissions",
-                    other,
-                    "seed-permissions [--slug <s>]",
-                )
-                .into());
-            }
-        }
-    }
+    const USAGE: &str = "seed-permissions [--slug <s>]\n  \
+        Re-run auto_create_permissions for one (with --slug) or every\n  \
+        active tenant, add missing content types, and ensure the\n  \
+        permission and API-key tables.\n  \
+        Idempotent — UNIQUE on (table_name, codename)\n  \
+        means re-running on a populated catalog is a no-op.";
+    let parsed = parse(
+        args,
+        &Spec {
+            verb: "seed-permissions",
+            usage: USAGE,
+            switches: &[],
+            valued: &["--slug"],
+            max_positionals: 0,
+        },
+    )?;
+    let slug = parsed.value("--slug")?;
 
     let registry = pools.registry_pool();
-    let (targets, unreadable) = if let Some(s) = slug.as_deref() {
+    let (targets, unreadable) = if let Some(s) = slug {
         (vec![named_tenant(&registry, s).await?], 0)
     } else {
         active_tenants(pools, w).await?

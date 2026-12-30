@@ -157,6 +157,20 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Media: moving or tagging a file that is missing or deleted answers `404`.
 - `HttpClient` honours a `Retry-After` given as a date.
 - Flat pages: a path with spaces or non-ASCII letters is found.
+- `reseal-jobs` and `reseal-tenant-secrets` also re-encrypt the queued jobs of switched-off tenants. Before, those jobs were lost once the old key was unset.
+- `check --deploy` in a tenancy project says to run `reseal-tenant-secrets --apply` before `RUSTANGO_SECRET_KEY_PREVIOUS` is unset, not only `reseal-jobs`.
+- Built-in commands no longer take the next flag as a value: `create-admin ann --password --superuser` is refused. Write `--password=--x` for a value that starts with `--`.
+- `create-tenant`, `drop-tenant` and the other tenant commands take `--flag=value` everywhere, and `--help` prints the usage of each.
+- A mistyped flag with a value, such as `--pasword=x`, is refused without printing the value.
+- The menu asks for every missing name instead of ending with a usage error.
+- The wizard no longer shows a password while you type it, and asks again when the two entries differ. It keeps the spaces around a password, piped ones too.
+- `create_operator_if_missing` and `create_user_if_missing` give the same account for a name with spaces around it and when two processes run them at once.
+- A lost database during `prune`, `clear-cache`, `createeventstable` or `create-admin` exits with code 1, so a Job tries again. Before it was 65.
+- `ensure-tenant-roles` goes on past a tenant that fails, then names every failed one and exits non-zero.
+- `ensure-tenant-roles --check` no longer stops at a tenant without a database URL.
+- `list-roles` is in name order.
+- `--help` in a tenancy project lists every command it runs.
+- First-admin links state their real validity, minutes too.
 
 ## [0.99.4] — 2026-12-28
 

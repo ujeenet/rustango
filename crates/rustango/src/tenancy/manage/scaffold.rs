@@ -10,9 +10,8 @@
 
 use std::io::Write;
 
-use crate::cli_args::ArgError;
 use crate::tenancy::error::TenancyError;
-use crate::tenancy::manage::args::next_value;
+use crate::tenancy::manage::args::{parse, Spec};
 
 /// Tenancy-aware `manage.rs` template. `Cli::tenancy()` makes the binary
 /// recognize `create-tenant` / `migrate-tenants` / `run-server` / etc. on
@@ -41,7 +40,7 @@ async fn main() -> std::process::ExitCode {
 ";
 
 /// `dir` is the project's migrations dir, which says its engine.
-pub(crate) fn startapp_cmd<W: Write>(
+pub(super) fn startapp_cmd<W: Write>(
     args: &[String],
     dir: &std::path::Path,
     w: &mut W,
@@ -57,31 +56,21 @@ fn startapp_in<W: Write>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    super::args::reject_leading_flag(args, "startapp", "app name", &usage())?;
-    let mut iter = args.iter();
-    let app_name = iter
-        .next()
-        .cloned()
-        .ok_or_else(|| super::args::usage_error(usage()))?;
-    let mut with_manage_bin = false;
-    let mut with_bootstrap = false;
-    let mut into: Option<String> = None;
-    while let Some(flag) = iter.next() {
-        match flag.as_str() {
-            "--with-manage-bin" => with_manage_bin = true,
-            "--with-bootstrap-migration" => with_bootstrap = true,
-            "--into" => {
-                into = Some(next_value(&mut iter, "--into")?);
-            }
-            "--help" | "-h" => {
-                writeln!(w, "{}", usage())?;
-                return Ok(());
-            }
-            other => {
-                return Err(ArgError::unexpected("startapp", other, &usage()).into());
-            }
-        }
-    }
+    let usage = usage();
+    let parsed = parse(
+        args,
+        &Spec {
+            verb: "startapp",
+            usage: &usage,
+            switches: &["--with-manage-bin", "--with-bootstrap-migration"],
+            valued: &["--into"],
+            max_positionals: 1,
+        },
+    )?;
+    let app_name = parsed.required(0, &usage)?;
+    let with_manage_bin = parsed.has("--with-manage-bin");
+    let with_bootstrap = parsed.has("--with-bootstrap-migration");
+    let into = parsed.value("--into")?;
     // The bootstrap files are engine v1; engine v2 ships those tables itself.
     if with_bootstrap {
         use crate::migrate::MigrateError;
@@ -98,9 +87,7 @@ fn startapp_in<W: Write>(
             Err(e) => return Err(e.into()),
         }
     }
-    let base_dir = into
-        .as_deref()
-        .map_or_else(|| "src".into(), rustango::migrate::scaffold::into_base_dir);
+    let base_dir = into.map_or_else(|| "src".into(), rustango::migrate::scaffold::into_base_dir);
     let base_label = rustango::migrate::scaffold::slash_path(&base_dir);
     let opts = rustango::migrate::scaffold::StartAppOptions {
         app_name: app_name.clone(),

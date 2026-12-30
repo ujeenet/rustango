@@ -338,6 +338,45 @@ async fn tenants_from_before_roles_get_them() {
     assert!(!env.role_exists(&role).await && !env.role_exists(&delta_role).await);
 }
 
+/// A tenant whose role was never made does not stop the one after it.
+#[tokio::test]
+async fn a_rotation_goes_on_past_a_tenant_without_a_role() {
+    let Some(env) = Env::boot("rgo_roles_sweep").await else {
+        return;
+    };
+    let (off, on) = (env.pools(false), env.pools(true));
+    env.run(&off, &["migrate-registry"])
+        .await
+        .expect("registry");
+    env.create_schema_tenant(&off, "sweepa").await;
+    env.create_schema_tenant(&off, "sweepb").await;
+    env.run(&on, &["ensure-tenant-roles", "--tenant", "sweepb"])
+        .await
+        .expect("a role for one");
+
+    let mut out: Vec<u8> = Vec::new();
+    let args = ["ensure-tenant-roles", "--rotate"].map(str::to_owned);
+    let e = rustango::tenancy::manage::run_with_writer(
+        &on,
+        env.db.url(),
+        env.dir.path(),
+        args,
+        &mut out,
+    )
+    .await
+    .expect_err("sweepa has no role");
+    let out = String::from_utf8_lossy(&out);
+    assert!(e.to_string().contains("failed for: sweepa"), "{e}: {out}");
+    assert!(out.contains("  sweepa: failed: "), "{out}");
+    assert!(out.contains("  sweepb: new password set"), "{out}");
+
+    for slug in ["sweepa", "sweepb"] {
+        env.run(&on, &["purge-tenant", slug, "--confirm", slug])
+            .await
+            .expect("purge");
+    }
+}
+
 /// With schema tenants, a registry login that cannot create roles is refused
 /// at boot, with the fix in the message.
 #[tokio::test]

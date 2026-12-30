@@ -661,6 +661,64 @@ mod tenants {
         assert!(done, "the re-sealed tenant job never ran: {out}");
     }
 
+    /// A switched-off tenant keeps its queue: its jobs move to the new key
+    /// too, or they are lost when the old key goes.
+    async fn a_switched_off_tenants_jobs_are_resealed<DB: TenantDb>(tt: &TwoTenants<DB>) {
+        use rustango::core::tenant::Org;
+        use rustango::core::Column as _;
+        use rustango::sql::UpdaterPool as _;
+        for verb in ["reseal-tenant-secrets", "reseal-jobs"] {
+            use_key(OLD_KEY, None);
+            let jobs = tenant_jobs();
+            record_runs(&jobs).await;
+            let qb = jobs.for_org(tt.org(Side::B), tt.pools()).await.unwrap();
+            qb.dispatch(&reset(verb)).await.unwrap();
+            let slug = tt.org(Side::B).slug.clone();
+            let registry = tt.pools().registry_pool();
+            let active = |on: bool| {
+                Org::objects()
+                    .where_(Org::slug.eq(slug.clone()))
+                    .update()
+                    .set_typed(Org::active.set(on))
+            };
+            active(false).execute(&registry).await.expect("switch off");
+
+            use_key(NEW_KEY, Some(OLD_KEY));
+            let check = tenancy_manage(tt, &["check", "--deploy"]).await;
+            assert!(
+                check.contains(&format!("{slug} (1)"))
+                    && check.contains("run `reseal-tenant-secrets --apply` before unsetting"),
+                "{check}"
+            );
+            let out = tenancy_manage(tt, &[verb, "--apply"]).await;
+            assert!(out.contains("1 re-sealed"), "{verb}: {out}");
+
+            active(true).execute(&registry).await.expect("switch on");
+            use_key(NEW_KEY, None);
+            let workers = jobs.start(tt.pools().clone()).await.expect("start");
+            let done = wait_until(|| ran(verb)).await;
+            workers.shutdown().await;
+            assert!(done, "the job of the switched-off tenant never ran: {out}");
+        }
+    }
+
+    /// Sealed tenant URLs need the old key too, and no job row waits for it:
+    /// `check --deploy` names the verb for as long as that key is set.
+    async fn check_names_the_reseal_verb_while_the_old_key_is_set<DB: TenantDb>(
+        tt: &TwoTenants<DB>,
+    ) {
+        use_key(NEW_KEY, Some(OLD_KEY));
+        let set = tenancy_manage(tt, &["check", "--deploy"]).await;
+        assert!(set.contains("RUSTANGO_SECRET_KEY_PREVIOUS is set"), "{set}");
+        assert!(set.contains("`reseal-tenant-secrets --apply`"), "{set}");
+        use_key(NEW_KEY, None);
+        let unset = tenancy_manage(tt, &["check", "--deploy"]).await;
+        assert!(
+            !unset.contains("RUSTANGO_SECRET_KEY_PREVIOUS is set"),
+            "{unset}"
+        );
+    }
+
     macro_rules! arm {
         ($name:ident, $db:ty, $ctor:ident) => {
             #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -710,5 +768,7 @@ mod tenants {
         reseal_jobs_keeps_each_tenant_binding,
         tenancy_check_warns_and_a_dry_run_writes_nothing,
         reseal_tenant_secrets_reseals_jobs,
+        a_switched_off_tenants_jobs_are_resealed,
+        check_names_the_reseal_verb_while_the_old_key_is_set,
     }
 }

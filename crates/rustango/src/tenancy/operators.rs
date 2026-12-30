@@ -91,12 +91,11 @@ pub async fn by_username(registry: &Pool, username: &str) -> Result<Operator, Op
 /// and rejected by others; neither is a good way to find out.
 const USERNAME_MAX: usize = 64;
 
-/// `raw` as a new operator's username: trimmed, as sign-in reads it.
+/// `raw` as an operator's username: trimmed, as sign-in reads it.
 ///
 /// # Errors
-/// [`OperatorError::BadUsername`] when it is blank or too long,
-/// [`OperatorError::Taken`], or a driver error.
-pub(crate) async fn free_username(registry: &Pool, raw: &str) -> Result<String, OperatorError> {
+/// [`OperatorError::BadUsername`] when it is blank or too long.
+pub(crate) fn clean_username(raw: &str) -> Result<&str, OperatorError> {
     let name = raw.trim();
     if name.is_empty() {
         return Err(OperatorError::BadUsername("a username is required".into()));
@@ -106,6 +105,15 @@ pub(crate) async fn free_username(registry: &Pool, raw: &str) -> Result<String, 
             "a username may be at most {USERNAME_MAX} characters"
         )));
     }
+    Ok(name)
+}
+
+/// [`clean_username`], and no operator has it.
+///
+/// # Errors
+/// As [`clean_username`], [`OperatorError::Taken`], or a driver error.
+pub(crate) async fn free_username(registry: &Pool, raw: &str) -> Result<String, OperatorError> {
+    let name = clean_username(raw)?;
     match by_username(registry, name).await {
         Ok(_) => Err(OperatorError::Taken(name.to_owned())),
         Err(OperatorError::NotFound(_)) => Ok(name.to_owned()),

@@ -188,6 +188,11 @@ Nothing to change in your code. There is no migration.
 - **`MediaManager`:** `tag`, `set_tags` and `move_to_collection` return
   `MediaError::NotFound` for a missing or deleted row. They read the row first,
   one more query per call.
+- **Command flags:** a value that starts with `--` needs the equals form, such as
+  `--password=--x`. A flag given twice is refused. Check your scripts.
+- **Exit codes:** a lost database during `prune`, `clear-cache`,
+  `createeventstable` or `create-admin` gives 1, not 65.
+- **`ensure-tenant-roles`** goes on past a failed tenant and fails at the end.
 
 ## 0.99.4
 

@@ -350,7 +350,7 @@ async fn new_submit(_pool: Pool, req: Request<Body>) -> Response {
             tracing::warn!(target: "rustango::tenancy::admin", error = %e, "first admin handover failed");
         }
         if let Some(admin) = &outcome.first_admin {
-            body = body.push(first_admin_note(admin, handover.ttl_hours()));
+            body = body.push(first_admin_note(admin, &handover.valid_for()));
             shows_link = admin
                 .handover
                 .as_ref()
@@ -383,7 +383,7 @@ fn already_sent(ctx: &AdminViewCtx, run_id: i64) -> Response {
     ctx.render(AdminPage::new("Form already sent", body).with_crumbs(crumbs(ctx)))
 }
 
-fn first_admin_note(admin: &super::first_admin::CreatedAdmin, hours: u64) -> AdminHtml {
+fn first_admin_note(admin: &super::first_admin::CreatedAdmin, valid_for: &str) -> AdminHtml {
     use super::first_admin::Handover;
     let user = text(&admin.username);
     match &admin.handover {
@@ -401,9 +401,9 @@ fn first_admin_note(admin: &super::first_admin::CreatedAdmin, hours: u64) -> Adm
                 .push(html(
                     "</code>. It is shown only now, works once, and expires in ",
                 ))
-                .push(text(&hours.to_string()))
+                .push(text(valid_for))
                 .push(html(
-                    " hours.</p><p><input type=\"text\" readonly size=\"80\" value=\"",
+                    ".</p><p><input type=\"text\" readonly size=\"80\" value=\"",
                 ))
                 .push(text(link.expose()))
                 .push(html("\"></p>")),

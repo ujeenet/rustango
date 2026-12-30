@@ -17,28 +17,42 @@ pub(super) struct ClearCacheArgs {
 }
 
 #[cfg(feature = "cache")]
-pub(super) fn parse_clear_cache_args(args: &[String]) -> Result<ClearCacheArgs, MigrateError> {
-    let mut out = ClearCacheArgs::default();
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--help" | "-h" => {
-                out.help = true;
-                return Ok(out);
-            }
-            "--table" => {
-                let v = iter.next().ok_or_else(|| missing_value("--table"))?;
-                out.table = Some(v.clone());
-            }
-            other if other.starts_with('-') => {
-                return Err(unknown_flag(other));
-            }
-            other => {
-                return Err(unexpected_positional(other));
-            }
-        }
+pub(super) fn parse_clear_cache_args(
+    verb: &str,
+    args: &[String],
+) -> Result<ClearCacheArgs, MigrateError> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        return Ok(ClearCacheArgs {
+            table: None,
+            help: true,
+        });
     }
-    Ok(out)
+    let usage = format!("{verb} [--table <name>]");
+    let parsed = parse(
+        args,
+        &Spec {
+            verb,
+            usage: &usage,
+            switches: &[],
+            valued: &["--table"],
+            max_positionals: 0,
+        },
+    )?;
+    Ok(ClearCacheArgs {
+        table: parsed.value("--table")?.map(str::to_owned),
+        help: false,
+    })
+}
+
+/// A cache error told by `verb`: a refusal stays one, a failed read or write
+/// is a failure to try again.
+#[cfg(feature = "cache")]
+fn failed(verb: &str, e: crate::cache::CacheError) -> MigrateError {
+    let source = match &e {
+        crate::cache::CacheError::Refused(_) => MigrateError::Validation(e.to_string()),
+        _ => MigrateError::Io(std::io::Error::other(e)),
+    };
+    MigrateError::during(verb, source)
 }
 
 /// `manage clear-cache [--table <name>]` (alias `clearsessions`) —
@@ -58,7 +72,7 @@ pub(super) async fn clear_cache_cmd<W: Write>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), MigrateError> {
-    let parsed = parse_clear_cache_args(args)?;
+    let parsed = parse_clear_cache_args(verb, args)?;
     if parsed.help {
         writeln!(w, "clear-cache [--table <name>]")?;
         writeln!(w, "  (alias: clearsessions)")?;
@@ -73,7 +87,7 @@ pub(super) async fn clear_cache_cmd<W: Write>(
     // registry. Resolved like the purge's own query, through the search path.
     let exists = crate::migrate::runner::try_table_resolves(pool, &table)
         .await
-        .map_err(|e| MigrateError::Validation(format!("{verb}: {e}")))?;
+        .map_err(|e| MigrateError::during(verb, e))?;
     if !exists {
         writeln!(
             w,
@@ -82,10 +96,7 @@ pub(super) async fn clear_cache_cmd<W: Write>(
         return Ok(());
     }
     let cache = crate::cache::DatabaseCache::new(pool.clone(), &table);
-    let rows = cache
-        .purge_expired()
-        .await
-        .map_err(|e| MigrateError::Validation(format!("{verb}: {e}")))?;
+    let rows = cache.purge_expired().await.map_err(|e| failed(verb, e))?;
     writeln!(w, "{verb}: purged {rows} expired row(s) from {table}")?;
     Ok(())
 }
@@ -107,7 +118,7 @@ pub(super) async fn createcachetable_cmd<W: Write>(
     // Reuse the `clear-cache` arg parser — it accepts the same
     // `--table` knob with no other state, so no need to duplicate
     // the parsing logic.
-    let parsed = parse_clear_cache_args(args)?;
+    let parsed = parse_clear_cache_args("createcachetable", args)?;
     if parsed.help {
         writeln!(w, "createcachetable [--table <name>]")?;
         writeln!(w, "  (alias: create-cache-table)")?;
@@ -127,7 +138,7 @@ pub(super) async fn createcachetable_cmd<W: Write>(
     cache
         .ensure_table()
         .await
-        .map_err(|e| MigrateError::Validation(format!("createcachetable: {e}")))?;
+        .map_err(|e| failed("createcachetable", e))?;
     writeln!(w, "createcachetable: ensured table {table} exists")?;
     Ok(())
 }

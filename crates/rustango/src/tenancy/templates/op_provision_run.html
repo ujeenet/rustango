@@ -21,11 +21,11 @@
 <div class="alert alert-secret" id="first-admin">
   {% if handover.mailed_to %}
   A set-password link for <code>{{ handover.username }}</code> was mailed to
-  <code>{{ handover.mailed_to }}</code>. It works once and expires in {{ handover.hours }} hours.
+  <code>{{ handover.mailed_to }}</code>. It works once and expires in {{ handover.valid_for }}.
   {% elif handover.link %}
   {% if handover.mail_failed %}The mail could not be sent. {% endif %}
   Give this set-password link to <code>{{ handover.username }}</code>. It is shown
-  only now, works once, and expires in {{ handover.hours }} hours.
+  only now, works once, and expires in {{ handover.valid_for }}.
   <div class="link-copy">
     <input type="text" id="handover-link" readonly value="{{ handover.link }}" aria-label="Set-password link"
            autocomplete="off">

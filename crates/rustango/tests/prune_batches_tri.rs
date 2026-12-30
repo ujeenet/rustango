@@ -194,12 +194,15 @@ async fn the_docs_example_prunes_old_visits(pool: &Pool) {
 
 #[cfg(feature = "manage")]
 async fn verb(pool: &Pool, args: &[&str]) -> Result<String, String> {
+    run_verb(pool, args).await.map_err(|e| e.to_string())
+}
+
+#[cfg(feature = "manage")]
+async fn run_verb(pool: &Pool, args: &[&str]) -> Result<String, rustango::migrate::MigrateError> {
     let dir = tempfile::tempdir().unwrap();
     let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
     let mut out = Vec::new();
-    rustango::manage::migrate::run_with_writer(pool, dir.path(), args, &mut out)
-        .await
-        .map_err(|e| e.to_string())?;
+    rustango::manage::migrate::run_with_writer(pool, dir.path(), args, &mut out).await?;
     Ok(String::from_utf8(out).unwrap())
 }
 
@@ -240,9 +243,12 @@ async fn an_error_tells_what_was_deleted_before(pool: &Pool) {
     let fifth = Item::objects().filter("age", 5_i64).fetch(pool).await;
     let item = *fifth.unwrap()[0].id.get().unwrap();
     Pin { id: 1, item }.insert(pool).await.expect("pin");
-    let e = verb(pool, &["prune", "--model", ITEM, "--batch", "2"])
+    let e = run_verb(pool, &["prune", "--model", ITEM, "--batch", "2"])
         .await
         .expect_err("the pinned row");
+    // The database failed, nobody refused: exit 1, which a Job runs again.
+    assert_eq!(rustango::migrate::MigrateExit::of(&e).code(), 1, "{e}");
+    let e = e.to_string();
     assert!(e.contains("(4 row(s) were deleted before)"), "{e}");
     assert_eq!(ages(pool).await, [200, 300, 5, 6, 7]);
 }
