@@ -644,8 +644,7 @@ impl<'d> Sql<'d> {
         match self.d.kind() {
             DialectKind::Mysql => {
                 // Whole seconds, rounded up: 0 would be raised to 1 with a warning.
-                let secs = limit.as_secs() + u64::from(limit.subsec_nanos() > 0);
-                let secs = secs.clamp(1, LOCK_WAIT_MAX_SECS);
+                let secs = crate::core::clock::ceil_secs(limit).clamp(1, LOCK_WAIT_MAX_SECS);
                 self.set_statement_var(StatementVar::both("lock_wait_timeout", secs));
                 self.set_statement_var(StatementVar {
                     mysql: None,

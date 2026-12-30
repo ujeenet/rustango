@@ -283,22 +283,12 @@ impl DistributedLock {
         // Frees both locks if this future is dropped mid-run (an aborted task).
         let mut held = ReleaseOnDrop(vec![running, guard]);
         let result = crate::panic_guard::catch_unwind(async move { body().await }).await;
-        let guard = held.0.pop().expect("held until here");
-        held.release().await;
-        match result {
-            Ok(Ok(v)) => {
-                guard.keep_until_ttl();
-                Some(Ok(v))
-            }
-            Ok(Err(e)) => {
-                guard.release().await;
-                Some(Err(e))
-            }
-            Err(panic) => {
-                guard.release().await;
-                std::panic::resume_unwind(panic)
-            }
+        if let Ok(Ok(_)) = &result {
+            // The window stays taken; only `running` is left to free.
+            held.0.pop().expect("held until here").keep_until_ttl();
         }
+        held.release().await;
+        result.map_or_else(|panic| std::panic::resume_unwind(panic), Some)
     }
 }
 
@@ -311,9 +301,12 @@ impl ReleaseOnDrop {
         Self(vec![guard])
     }
 
+    /// Each guard stays until its delete returned, so `Drop` retries one that
+    /// is cut off.
     pub(super) async fn release(&mut self) {
-        for guard in std::mem::take(&mut self.0) {
-            guard.release().await;
+        while let Some(guard) = self.0.first() {
+            guard.release_inner().await;
+            self.0.remove(0);
         }
     }
 }
@@ -328,7 +321,7 @@ impl Drop for ReleaseOnDrop {
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             let task = rt.spawn(async move {
                 for guard in guards {
-                    guard.release().await;
+                    guard.release_inner().await;
                 }
             });
             // A scheduler waits for its own; the server's stop for the rest.
@@ -412,10 +405,10 @@ impl LockGuard {
         }
     }
 
-    /// Release the lock, if we still hold it. Calling it again does
-    /// nothing.
+    /// Release the lock, if we still hold it. A call that is cut off is
+    /// finished in the background.
     pub async fn release(self) {
-        self.release_inner().await;
+        ReleaseOnDrop::one(self).release().await;
     }
 
     /// Drop the guard without releasing: the TTL frees the lock.
@@ -425,12 +418,6 @@ impl LockGuard {
     }
 
     async fn release_inner(&self) {
-        if self
-            .released
-            .swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
-            return;
-        }
         // Only while the value is still our token: after our TTL ran out
         // the lock may be someone else's.
         let freed = self.cache.delete_if(&self.key, &self.token).await;
@@ -441,6 +428,8 @@ impl LockGuard {
             let _ = crate::sql::outside_atomic(async move { cache.delete_if(&key, &token).await })
                 .await;
         }
+        self.released
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -1046,5 +1035,75 @@ mod tests {
             .unwrap();
         let acme = tenant_lock(&cache, 1, "acme");
         assert!(acme.try_acquire("j", ttl).await.is_some());
+    }
+
+    /// The first `delete_if` never answers, as when its caller is cut off.
+    struct HangsOnce(InMemoryCache, std::sync::atomic::AtomicBool);
+
+    #[async_trait::async_trait]
+    impl crate::cache::Cache for HangsOnce {
+        async fn get(&self, k: &str) -> Result<Option<String>, CacheError> {
+            self.0.get(k).await
+        }
+        async fn set(&self, k: &str, v: &str, t: Option<Duration>) -> Result<(), CacheError> {
+            self.0.set(k, v, t).await
+        }
+        async fn add(&self, k: &str, v: &str, t: Option<Duration>) -> Result<bool, CacheError> {
+            self.0.add(k, v, t).await
+        }
+        async fn delete(&self, k: &str) -> Result<(), CacheError> {
+            self.0.delete(k).await
+        }
+        async fn delete_if(&self, k: &str, v: &str) -> Result<bool, CacheError> {
+            if !self.1.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            self.0.delete_if(k, v).await
+        }
+        async fn exists(&self, k: &str) -> Result<bool, CacheError> {
+            self.0.exists(k).await
+        }
+        async fn clear(&self) -> Result<(), CacheError> {
+            self.0.clear().await
+        }
+        async fn touch(&self, k: &str, t: Option<Duration>) -> Result<bool, CacheError> {
+            self.0.touch(k, t).await
+        }
+    }
+
+    /// Run `f` until its first release hangs, cut it off, and let the retry run.
+    async fn cut_off<F: Future>(f: F) {
+        let cut = tokio::time::timeout(Duration::from_millis(50), f).await;
+        assert!(cut.is_err(), "the release did not hang");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    /// A release that is cut off is finished in the background, for a plain
+    /// lock and for both locks of a period run.
+    #[tokio::test]
+    async fn a_release_that_is_cut_off_is_retried() {
+        let day = Duration::from_secs(86_400);
+        let hanging =
+            || DistributedLock::new(StdArc::new(HangsOnce(InMemoryCache::new(), false.into())));
+
+        let l = hanging();
+        let guard = l.try_acquire("job", day).await.unwrap();
+        cut_off(guard.release()).await;
+        assert!(l.try_acquire("job", day).await.is_some(), "the lock stayed");
+
+        let l = hanging();
+        cut_off(l.once_in_window("j", day, 7, || async { Err::<(), _>("x") })).await;
+        let again = l.once_in_window("j", day, 7, || async { Ok::<_, ()>(()) });
+        assert_eq!(again.await, Some(Ok(())), "a failed run kept its locks");
+
+        // A run that succeeded keeps its window, and frees only the run lock.
+        let l = hanging();
+        cut_off(l.once_in_window("j", day, 7, || async { Ok::<_, ()>(()) })).await;
+        let again = l.once_in_window("j", day, 7, || async { Ok::<_, ()>(()) });
+        assert_eq!(again.await, None, "the window ran twice");
+        assert!(
+            l.try_acquire("j", day).await.is_some(),
+            "the run lock stayed"
+        );
     }
 }

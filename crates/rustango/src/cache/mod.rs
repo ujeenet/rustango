@@ -1859,7 +1859,7 @@ impl FileCache {
         ttl: Option<Duration>,
     ) -> Result<Option<i64>, CacheError> {
         let path = self.key_path(key);
-        let _lock = self.lock_entry(&path)?;
+        let lock = self.lock_entry(&path)?;
         let (cur, kept) = match Self::read_entry(&path)? {
             Entry::Live(v, at) => (
                 std::str::from_utf8(&v)
@@ -1879,6 +1879,9 @@ impl FileCache {
         };
         let tmp = self.write_tmp(&bytes)?;
         Self::put(&tmp, &path)?;
+        // Dropped first: the sweep takes stripe locks.
+        drop(lock);
+        self.after_write();
         Ok(Some(new))
     }
 
@@ -2504,6 +2507,19 @@ mod file_cache_tests {
             files < 300,
             "{files} entries after 512 writes with a cap of 16"
         );
+    }
+
+    /// Counters make files too: a rate limiter adds one per client and window.
+    #[tokio::test]
+    async fn file_cache_counters_enforce_the_cap() {
+        let dir = tmp_dir("capi");
+        let cache = FileCache::new(&dir).max_entries(16);
+        for i in 0..512 {
+            cache.incr(&format!("k{i}"), 1, None).await.unwrap();
+        }
+        let files = entry_files(&dir).len();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(files < 300, "{files} entries after 512 counts, cap 16");
     }
 
     /// Hold `key`'s stripe lock from outside the cache.

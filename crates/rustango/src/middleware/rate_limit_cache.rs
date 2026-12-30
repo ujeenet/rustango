@@ -50,6 +50,7 @@ use axum::Router;
 
 use crate::cache::keyspace::{Area, KeySpace};
 use crate::cache::{BoxedCache, OnStoreError};
+use crate::core::clock::ceil_secs;
 use crate::middleware::rate_limit::{
     key_of, limited_response, Bucket, KeyBy, OnLimited, RateLimitLayer, RateLimited,
 };
@@ -71,7 +72,8 @@ pub struct CacheRateLimitLayer {
 }
 
 impl CacheRateLimitLayer {
-    /// New limiter: `capacity` requests per `window`, keyed by IP.
+    /// New limiter: `capacity` requests per `window`, keyed by IP. The window
+    /// is counted in whole seconds, rounded up.
     #[must_use]
     pub fn new(cache: BoxedCache, capacity: u32, window: Duration) -> Self {
         Self {
@@ -122,7 +124,7 @@ impl CacheRateLimitLayer {
     }
 
     fn window_secs(&self) -> u64 {
-        self.window.as_secs().max(1)
+        ceil_secs(self.window).max(1)
     }
 
     /// `(now, window_start)` in unix seconds.
@@ -568,5 +570,15 @@ mod tests {
         let deny = l.on_store_error(OnStoreError::Deny);
         assert_eq!(deny.take("k").await, Err(1));
         assert_eq!(hit(deny).await, 429);
+    }
+
+    /// Rounded down, `10 per 1.5 s` would let 10 per second through.
+    #[test]
+    fn a_part_of_a_second_makes_the_window_longer() {
+        let window = |ms| {
+            let cache: BoxedCache = Arc::new(InMemoryCache::new());
+            CacheRateLimitLayer::new(cache, 10, Duration::from_millis(ms)).window_secs()
+        };
+        assert_eq!([0, 500, 1000, 1500, 60_000].map(window), [1, 1, 1, 2, 60]);
     }
 }

@@ -91,6 +91,19 @@ impl ScopedCache {
         Arc::new(self)
     }
 
+    /// [`Self::k`] for a prefix delete. The global app view keeps keys bare, so
+    /// a prefix that covers `tenant:` would reach every tenant's keys.
+    fn delete_prefix_key(&self, prefix: &str) -> Result<String, CacheError> {
+        let every_tenant = TENANT_PREFIX.starts_with(prefix) && self.prefix.is_empty();
+        if every_tenant {
+            return Err(CacheError::Refused(format!(
+                "the global app cache does not delete the prefix {prefix:?}: it covers every \
+                 tenant's sessions, locks and markers; use the root cache if that is what you mean"
+            )));
+        }
+        Ok(self.k(prefix))
+    }
+
     fn k(&self, key: &str) -> String {
         match &self.space {
             Some((space, area)) => space.key(*area, key),
@@ -142,13 +155,7 @@ impl Cache for ScopedCache {
     /// on the inner cache. The global app view has no namespace, so it
     /// refuses: that clear would wipe every tenant's keys.
     async fn clear(&self) -> Result<(), CacheError> {
-        if self.prefix.is_empty() {
-            return Err(CacheError::Refused(
-                "the global app cache has no prefix, so clear() would delete every                  tenant's sessions, locks and markers; call clear() on the root cache                  if that is what you mean"
-                    .to_owned(),
-            ));
-        }
-        self.inner.delete_prefix(&self.prefix).await
+        self.inner.delete_prefix(&self.delete_prefix_key("")?).await
     }
 
     fn is_process_local(&self) -> bool {
@@ -254,11 +261,16 @@ impl Cache for ScopedCache {
     /// Scopes nest: `ScopedCache::new(scoped.boxed(), "x")` gives
     /// `"<this>:x:"`.
     async fn delete_prefix(&self, prefix: &str) -> Result<(), CacheError> {
-        self.inner.delete_prefix(&self.k(prefix)).await
+        self.inner
+            .delete_prefix(&self.delete_prefix_key(prefix)?)
+            .await
     }
 
     async fn delete_prefixes(&self, prefixes: &[&str]) -> Result<(), CacheError> {
-        let scoped: Vec<String> = prefixes.iter().map(|p| self.k(p)).collect();
+        let scoped = prefixes
+            .iter()
+            .map(|p| self.delete_prefix_key(p))
+            .collect::<Result<Vec<String>, _>>()?;
         let refs: Vec<&str> = scoped.iter().map(String::as_str).collect();
         self.inner.delete_prefixes(&refs).await
     }
@@ -366,10 +378,25 @@ mod tests {
             Some("forged")
         );
         assert!(matches!(app.clear().await, Err(CacheError::Refused(_))));
+        // A prefix that covers `tenant:` is the same clear.
+        shared
+            .set("tenant:#org:1:acme:app:k", "1", None)
+            .await
+            .unwrap();
+        for prefix in ["", "t", "tenant"] {
+            let one = app.delete_prefix(prefix).await;
+            assert!(matches!(one, Err(CacheError::Refused(_))), "{prefix:?}");
+            let many = app.delete_prefixes(&["other", prefix]).await;
+            assert!(matches!(many, Err(CacheError::Refused(_))), "{prefix:?}");
+        }
         assert!(
             shared.exists("stats").await.unwrap(),
             "a global clear wiped the root"
         );
+        app.delete_prefix("tenant:").await.unwrap();
+        app.delete_prefix("st").await.unwrap();
+        assert!(shared.exists("tenant:#org:1:acme:app:k").await.unwrap());
+        assert!(!shared.exists("stats").await.unwrap());
     }
 
     /// Clearing `acme:` must not hit `acme-corp:`.
