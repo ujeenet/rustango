@@ -172,6 +172,11 @@ pub async fn soft_delete_tx(
         .into());
     }
     let query = __mark_query(model, col, pk_column, pk_value, Some(chrono::Utc::now()));
+    #[cfg(feature = "_dynmodels")]
+    if crate::orm::audit::runtime::audits(model) {
+        let op = crate::orm::audit::AuditOp::SoftDelete;
+        return Ok(crate::orm::audit::runtime::update(tx, &query, op).await?);
+    }
     Ok(crate::sql::update_tx(&query, tx).await?)
 }
 

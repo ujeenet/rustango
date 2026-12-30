@@ -456,17 +456,6 @@ pub(crate) fn emit_save(cx: &ModelCtx) -> Option<Parts> {
             } else {
                 quote!()
             };
-            let readback_assign = if pk_readback {
-                quote! {
-                    self.#pk_ident = #root::__rt::sql::Auto::Set(
-                        #root::__rt::sql::__macro_internals::returned_uuid(
-                            <Self as #root::__rt::core::Model>::SCHEMA, &_row,
-                        )?,
-                    );
-                }
-            } else {
-                quote!()
-            };
             let auto_now_idents = &fields.auto_now_idents;
             // Prefer the first `unique_together`: a server-assigned PK never
             // collides, so a PK-only target would always insert.
@@ -500,17 +489,20 @@ pub(crate) fn emit_save(cx: &ModelCtx) -> Option<Parts> {
                     #readback_guard
                     let _row = #root::__rt::sql::__macro_internals::insert_returning_on(_query, _executor)
                     .await?;
-                    #readback_assign
                     #root::__rt::sql::apply_auto_pk(_row, self)
                 },
             );
+            // The audit row needs the PK even when Rust filled it.
+            let key_for_the_audit = upsert_returning
+                .is_empty()
+                .then(|| quote!(.returning(::std::vec![ #pk_column ])));
             let pool_body = if audited_fields.is_some() {
                 restore_auto_now_unless(
                     auto_now_idents,
                     &unit_ret,
                     &unit_keep,
                     &quote! {
-                        let _query = self.__rustango_upsert_query();
+                        let _query = self.__rustango_upsert_query()#key_for_the_audit;
                         #root::__rt::audit::insert_one_with_audit(pool, &_query, self, |_m: &Self, _op| {
                             _m.__rustango_audit_entry(_op)
                         })

@@ -442,6 +442,36 @@ fn validate_like_smtp(email: &Email) -> Result<(), MailError> {
     for addr in addrs.chain(&email.from).chain(&email.reply_to) {
         mailbox_parts(addr)?;
     }
+    email
+        .headers
+        .iter()
+        .try_for_each(|(name, _)| check_custom_header(name))
+}
+
+/// Headers the envelope and MIME body own; a custom one would replace them.
+const RESERVED_HEADERS: &[&str] = &[
+    "from",
+    "to",
+    "cc",
+    "bcc",
+    "reply-to",
+    "sender",
+    "subject",
+    "mime-version",
+    "content-type",
+    "content-transfer-encoding",
+];
+
+/// Refuse an `Email.headers` name that is reserved.
+fn check_custom_header(name: &str) -> Result<(), MailError> {
+    if RESERVED_HEADERS
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case(name))
+    {
+        return Err(MailError::BadHeader(format!(
+            "`{name}` is set from the Email fields, not a custom header"
+        )));
+    }
     Ok(())
 }
 

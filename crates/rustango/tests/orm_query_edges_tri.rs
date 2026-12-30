@@ -1989,6 +1989,12 @@ async fn calls_after_a_set_operation(pool: &Pool) {
         .fetch(pool)
         .await;
     refused("select_related", e.err());
+    // A projection reads no related row, so an earlier `select_related` is no
+    // late call.
+    let q = pets()
+        .select_related("owner")
+        .union(pets().select_related("owner"));
+    q.values_list(&["id"]).fetch(pool).await.expect("values");
     // A typo keeps its own error.
     let e = both().filter("nope", 1_i64).compile().unwrap_err();
     assert!(!e.to_string().is_empty());

@@ -1280,6 +1280,9 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Event {
         &mut self,
         _returning_row: &::rustango::__rt::sql::PgReturningRow,
     ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        if ::rustango::__rt::sql::returning_has_pg(_returning_row, "id") {
+            self.id = ::rustango::__rt::sql::try_get_returning(_returning_row, "id")?;
+        }
         ::core::result::Result::Ok(())
     }
     fn __rustango_assign_from_mysql_id(
@@ -1299,6 +1302,11 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Event {
         &mut self,
         _returning_row: &::rustango::__rt::sql::SqliteReturningRow,
     ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        if ::rustango::__rt::sql::returning_has_sqlite(_returning_row, "id") {
+            self.id = ::rustango::__rt::sql::Auto::Set(
+                ::rustango::__rt::sql::try_get_flat_sqlite(_returning_row, "id")?,
+            );
+        }
         ::core::result::Result::Ok(())
     }
 }

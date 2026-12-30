@@ -333,8 +333,9 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
     pub async fn update(self, query: &UpdateQuery) -> Result<u64, ExecError> {
         if runtime::audits(query.model) {
             let query = query.clone();
-            let work =
-                self.in_tx(move |tx| Box::pin(async move { runtime::update(tx, &query).await }));
+            let work = self.in_tx(move |tx| {
+                Box::pin(async move { runtime::update(tx, &query, audit::AuditOp::Update).await })
+            });
             return work.await;
         }
         in_tenant_schema(self.schema, crate::sql::update_on(query, self.exec)).await

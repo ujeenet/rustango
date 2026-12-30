@@ -26,6 +26,23 @@ pub struct Note {
     pub name: String,
 }
 
+/// Audited, with an upsert target that is not the PK.
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "v71934_seat",
+    app = "v71934",
+    audit(track = "guest"),
+    unique_together = "room, place"
+)]
+pub struct Seat {
+    #[rustango(primary_key, default_uuid_v7)]
+    pub id: Auto<Uuid>,
+    pub room: i64,
+    pub place: i64,
+    #[rustango(max_length = 32)]
+    pub guest: String,
+}
+
 /// A Rust-filled `Auto` declared before the DB-filled PK: MySQL's
 /// `LAST_INSERT_ID()` belongs to the PK, not to the first `Auto` field.
 #[derive(Model, Debug, Clone)]
@@ -122,6 +139,36 @@ async fn audited_insert_fills_the_pk(pool: &Pool) {
         .expect("audit rows");
     assert_eq!(entries.len(), 1, "one audit row for the insert");
     assert_eq!(Note::objects().fetch(pool).await.expect("fetch").len(), 2);
+}
+
+/// An audited upsert keeps the stored row's key, in the struct and in the log.
+async fn audited_upsert_reads_the_stored_pk_back(pool: &Pool) {
+    rustango::testkit::matrix::fresh_table::<Seat>(pool).await;
+    let seat = |guest: &str| Seat {
+        id: Auto::Unset,
+        room: 1,
+        place: 2,
+        guest: guest.into(),
+    };
+    let mut first = seat("ann");
+    if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
+        first.upsert(pool).await.expect_err("nothing to read back");
+        return;
+    }
+    first.upsert(pool).await.expect("insert");
+    let mut second = seat("bob");
+    second.upsert(pool).await.expect("update");
+    assert_eq!(second.id.get(), first.id.get());
+    let stored = Seat::objects().fetch(pool).await.expect("fetch");
+    assert_eq!((stored.len(), stored[0].guest.as_str()), (1, "bob"));
+    assert_eq!(stored[0].id.get(), first.id.get());
+    let key = first.id.get().expect("id filled").to_string();
+    let log = rustango::orm::audit::fetch_for_entity(pool, "v71934_seat", &key)
+        .await
+        .expect("audit rows");
+    let mut ops: Vec<_> = log.iter().map(|e| e.operation.as_str()).collect();
+    ops.sort_unstable();
+    assert_eq!(ops, ["create", "update"]);
 }
 
 /// A skipped `insert_or_ignore` leaves no unsaved id behind.
@@ -407,6 +454,7 @@ tri_dialect_test! {
     setup: setup,
     scenarios: [
         audited_insert_fills_the_pk,
+        audited_upsert_reads_the_stored_pk_back,
         skipped_insert_or_ignore_keeps_the_pk_unset,
         unsaved_insert_or_ignore_resets_rust_filled_fields,
         bulk_writes_fill_the_pk,

@@ -729,16 +729,7 @@ pub fn stamp_auto_timestamps(
     columns: &mut Vec<&'static str>,
     values: &mut Vec<SqlValue>,
 ) {
-    let now = chrono::Utc::now();
-    for field in model.scalar_fields() {
-        if columns.contains(&field.column) {
-            continue;
-        }
-        if let Some(v) = field.insert_stamp(now) {
-            columns.push(field.column);
-            values.push(v);
-        }
-    }
+    model.stamp_insert(columns, values);
 }
 
 /// Restamp every `auto_now` column an UPDATE's `set` list does not

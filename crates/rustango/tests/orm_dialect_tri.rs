@@ -10,7 +10,7 @@ use rustango::core::{
 };
 use rustango::prelude::*;
 use rustango::sql::{Auto, InsertReturningPool, Pool};
-use rustango::testkit::matrix::fresh_table;
+use rustango::testkit::matrix::{drop_table, fresh_table};
 use rustango::{tri_dialect_test, Model};
 
 /// A natural string PK: no `id` column at all.
@@ -197,6 +197,35 @@ async fn citext_filter_ignores_case(pool: &Pool) {
     let list = SqlValue::List(vec!["BOB".into(), "X".into()]);
     assert_eq!(ids("name__in", list).await, [1], "IN");
     assert_eq!(ids("name__ne", "BOB".into()).await, Vec::<i64>::new(), "<>");
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "orm_dialect_tri_ci_pet")]
+#[rustango(app = "orm_dialect_tri")]
+pub struct CiPet {
+    #[rustango(primary_key)]
+    pub id: i64,
+    pub owner: rustango::sql::ForeignKey<CiName>,
+}
+
+/// As above, over a relation.
+async fn citext_filter_over_a_relation_ignores_case(pool: &Pool) {
+    // The pets reference the names: they go first, also after a failed run.
+    drop_table(pool, CiPet::SCHEMA.table).await;
+    citext_filter_ignores_case(pool).await;
+    fresh_table::<CiPet>(pool).await;
+    let owner = rustango::sql::ForeignKey::new(1);
+    CiPet { id: 7, owner }.insert(pool).await.unwrap();
+    let ids = |key: &'static str, v: SqlValue| async move {
+        let rows = CiPet::objects().filter(key, v).fetch(pool).await;
+        rows.unwrap().into_iter().map(|r| r.id).collect::<Vec<_>>()
+    };
+    let list = |a: &str, b: &str| SqlValue::List(vec![a.into(), b.into()]);
+    assert_eq!(ids("owner__name", "BOB".into()).await, [7], "=");
+    assert_eq!(ids("owner__name__in", list("BOB", "X")).await, [7], "IN");
+    let between = ids("owner__name__between", list("BOA", "BOC")).await;
+    assert_eq!(between, [7], "BETWEEN");
+    drop_table(pool, CiPet::SCHEMA.table).await;
 }
 
 /// A PK whose SQL column differs from its field name.
@@ -1666,6 +1695,7 @@ tri_dialect_test! {
         relation_date_lookup,
         citext_keeps_accents_and_spaces,
         citext_filter_ignores_case,
+        citext_filter_over_a_relation_ignores_case,
         pk_lookups_on_a_renamed_pk_column,
         nested_empty_and_is_true,
         distinct_on_keeps_join_columns_and_order,

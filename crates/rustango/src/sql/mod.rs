@@ -312,11 +312,11 @@ pub use executor::{bulk_insert_on, insert_on, update_on};
 #[doc(hidden)]
 pub mod __macro_internals {
     pub use super::executor::refuse_audited;
+    pub use super::executor::refuse_unreadable_pk;
     pub use super::executor::{
         bulk_insert_on, bulk_insert_owned_on, delete_on, insert_on, insert_owned_on,
         insert_returning_on, update_on,
     };
-    pub use super::executor::{refuse_unreadable_pk, returned_uuid};
     pub use super::executor::{row_saved, save_if_outcome, write_tx, WriteTx};
 
     /// The clock for `auto_now*` and soft-delete stamps, cut to the

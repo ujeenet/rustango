@@ -1,5 +1,6 @@
 //! Struct-level `#[rustango(...)]` attributes.
 
+use super::{index_method, non_empty_str, type_ident};
 use crate::model::attrs::ordering::{
     parse_fieldset_list, parse_formfield_overrides, parse_ordering_list, parse_prepopulated_list,
     parse_together_attr, split_field_list,
@@ -405,6 +406,7 @@ pub(crate) struct ExcludeAttr {
 /// from = ("table_name", "row_pk")))]` declaration. Multi-column foreign keys live on
 /// the model, not the field.
 pub(crate) struct CompositeFkAttr {
+    pub(crate) span: proc_macro2::Span,
     /// Logical relation name (free-form Rust identifier).
     pub(crate) name: String,
     /// SQL table name of the target.
@@ -419,6 +421,7 @@ pub(crate) struct CompositeFkAttr {
 /// ct_column = "content_type_id", pk_column = "object_pk"))]`
 /// declaration. Generic ("any model") FKs live on the model, not the field.
 pub(crate) struct GenericFkAttr {
+    pub(crate) span: proc_macro2::Span,
     /// Logical relation name (free-form Rust identifier).
     pub(crate) name: String,
     /// Source-side column carrying the `content_type_id` value.
@@ -998,24 +1001,9 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                 let mut intermediate_ident: Option<syn::Ident> = None;
                 let mut intermediate_fk_column: Option<String> = None;
                 let mut intermediate_pk_column: Option<String> = None;
-                fn parse_nonempty_string(
-                    inner: &syn::meta::ParseNestedMeta<'_>,
-                    field: &str,
-                ) -> syn::Result<String> {
-                    let s: LitStr = inner.value()?.parse()?;
-                    let raw = s.value();
-                    let trimmed = raw.trim();
-                    if trimmed.is_empty() {
-                        return Err(syn::Error::new(
-                            s.span(),
-                            format!("`through({field} = \"...\")` must not be empty"),
-                        ));
-                    }
-                    Ok(trimmed.to_owned())
-                }
                 meta.parse_nested_meta(|inner| {
                     if inner.path.is_ident("name") {
-                        accessor_name = Some(parse_nonempty_string(&inner, "name")?);
+                        accessor_name = Some(non_empty_str(&inner, "through", "name")?.0);
                         return Ok(());
                     }
                     if inner.path.is_ident("far") {
@@ -1024,44 +1012,26 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                         // `parse_nested_meta` shape; parsed back into a
                         // `syn::Ident` so the emitted accessor can
                         // reference the type directly.
-                        let s: LitStr = inner.value()?.parse()?;
-                        let raw = s.value();
-                        let trimmed = raw.trim();
-                        if trimmed.is_empty() {
-                            return Err(syn::Error::new(
-                                s.span(),
-                                "`through(far = \"...\")` must not be empty",
-                            ));
-                        }
-                        far_ident = Some(syn::Ident::new(trimmed, s.span()));
+                        far_ident = Some(type_ident(&inner, "through", "far")?);
                         return Ok(());
                     }
                     if inner.path.is_ident("far_fk_column") {
                         far_fk_column =
-                            Some(parse_nonempty_string(&inner, "far_fk_column")?);
+                            Some(non_empty_str(&inner, "through", "far_fk_column")?.0);
                         return Ok(());
                     }
                     if inner.path.is_ident("intermediate") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        let raw = s.value();
-                        let trimmed = raw.trim();
-                        if trimmed.is_empty() {
-                            return Err(syn::Error::new(
-                                s.span(),
-                                "`through(intermediate = \"...\")` must not be empty",
-                            ));
-                        }
-                        intermediate_ident = Some(syn::Ident::new(trimmed, s.span()));
+                        intermediate_ident = Some(type_ident(&inner, "through", "intermediate")?);
                         return Ok(());
                     }
                     if inner.path.is_ident("intermediate_fk_column") {
                         intermediate_fk_column =
-                            Some(parse_nonempty_string(&inner, "intermediate_fk_column")?);
+                            Some(non_empty_str(&inner, "through", "intermediate_fk_column")?.0);
                         return Ok(());
                     }
                     if inner.path.is_ident("intermediate_pk_column") {
                         intermediate_pk_column =
-                            Some(parse_nonempty_string(&inner, "intermediate_pk_column")?);
+                            Some(non_empty_str(&inner, "through", "intermediate_pk_column")?.0);
                         return Ok(());
                     }
                     Err(inner.error(
@@ -1134,55 +1104,21 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                 let mut self_pk_span: Option<proc_macro2::Span> = None;
                 meta.parse_nested_meta(|inner| {
                     if inner.path.is_ident("name") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        let raw = s.value();
-                        if raw.trim().is_empty() {
-                            return Err(syn::Error::new(
-                                s.span(),
-                                "`reverse_has(name = \"...\")` must not be empty",
-                            ));
-                        }
-                        accessor_name = Some(raw);
+                        accessor_name = Some(non_empty_str(&inner, "reverse_has", "name")?.0);
                         return Ok(());
                     }
                     if inner.path.is_ident("child") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        let raw = s.value();
-                        let trimmed = raw.trim();
-                        if trimmed.is_empty() {
-                            return Err(syn::Error::new(
-                                s.span(),
-                                "`reverse_has(child = \"...\")` must not be empty",
-                            ));
-                        }
-                        child_ident = Some(syn::Ident::new(trimmed, s.span()));
+                        child_ident = Some(type_ident(&inner, "reverse_has", "child")?);
                         return Ok(());
                     }
                     if inner.path.is_ident("child_fk_column") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        let raw = s.value();
-                        let trimmed = raw.trim();
-                        if trimmed.is_empty() {
-                            return Err(syn::Error::new(
-                                s.span(),
-                                "`reverse_has(child_fk_column = \"...\")` must not be empty",
-                            ));
-                        }
-                        child_fk_column = Some(trimmed.to_owned());
+                        child_fk_column = Some(non_empty_str(&inner, "reverse_has", "child_fk_column")?.0);
                         return Ok(());
                     }
                     if inner.path.is_ident("self_pk_column") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        let raw = s.value();
-                        let trimmed = raw.trim();
-                        if trimmed.is_empty() {
-                            return Err(syn::Error::new(
-                                s.span(),
-                                "`reverse_has(self_pk_column = \"...\")` must not be empty",
-                            ));
-                        }
-                        self_pk_column = Some(trimmed.to_owned());
-                        self_pk_span = Some(s.span());
+                        let (column, at) = non_empty_str(&inner, "reverse_has", "self_pk_column")?;
+self_pk_column = Some(column);
+self_pk_span = Some(at);
                         return Ok(());
                     }
                     Err(inner.error(
@@ -1242,64 +1178,25 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                 let mut self_pk_span: Option<proc_macro2::Span> = None;
                 meta.parse_nested_meta(|inner| {
                     if inner.path.is_ident("name") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        let raw = s.value();
-                        if raw.trim().is_empty() {
-                            return Err(syn::Error::new(
-                                s.span(),
-                                "`generic_has(name = \"...\")` must not be empty",
-                            ));
-                        }
-                        accessor_name = Some(raw);
+                        accessor_name = Some(non_empty_str(&inner, "generic_has", "name")?.0);
                         return Ok(());
                     }
                     if inner.path.is_ident("child") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        let trimmed = s.value().trim().to_owned();
-                        if trimmed.is_empty() {
-                            return Err(syn::Error::new(
-                                s.span(),
-                                "`generic_has(child = \"...\")` must not be empty",
-                            ));
-                        }
-                        child_ident = Some(syn::Ident::new(&trimmed, s.span()));
+                        child_ident = Some(type_ident(&inner, "generic_has", "child")?);
                         return Ok(());
                     }
                     if inner.path.is_ident("ct_column") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        let trimmed = s.value().trim().to_owned();
-                        if trimmed.is_empty() {
-                            return Err(syn::Error::new(
-                                s.span(),
-                                "`generic_has(ct_column = \"...\")` must not be empty",
-                            ));
-                        }
-                        ct_column = Some(trimmed);
+                        ct_column = Some(non_empty_str(&inner, "generic_has", "ct_column")?.0);
                         return Ok(());
                     }
                     if inner.path.is_ident("pk_column") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        let trimmed = s.value().trim().to_owned();
-                        if trimmed.is_empty() {
-                            return Err(syn::Error::new(
-                                s.span(),
-                                "`generic_has(pk_column = \"...\")` must not be empty",
-                            ));
-                        }
-                        pk_column = Some(trimmed);
+                        pk_column = Some(non_empty_str(&inner, "generic_has", "pk_column")?.0);
                         return Ok(());
                     }
                     if inner.path.is_ident("self_pk_column") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        let trimmed = s.value().trim().to_owned();
-                        if trimmed.is_empty() {
-                            return Err(syn::Error::new(
-                                s.span(),
-                                "`generic_has(self_pk_column = \"...\")` must not be empty",
-                            ));
-                        }
-                        self_pk_column = Some(trimmed);
-                        self_pk_span = Some(s.span());
+                        let (column, at) = non_empty_str(&inner, "generic_has", "self_pk_column")?;
+self_pk_column = Some(column);
+self_pk_span = Some(at);
                         return Ok(());
                     }
                     Err(inner.error(
@@ -1862,8 +1759,7 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                         return Ok(());
                     }
                     if inner.path.is_ident("method") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        method = s.value();
+                        method = index_method(&inner.value()?.parse()?)?;
                         return Ok(());
                     }
                     if inner.path.is_ident("include") {
@@ -1933,18 +1829,7 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                             name = Some(s.value());
                         } else if flag == "method" {
                             content.parse::<syn::Token![=]>()?;
-                            let s: LitStr = content.parse()?;
-                            let v = s.value();
-                            match v.as_str() {
-                                "btree" | "gin" | "gist" | "brin" | "spgist" | "hash"
-                                | "bloom" => method = v,
-                                other => {
-                                    return Err(syn::Error::new(
-                                        s.span(),
-                                        format!("unknown index method `{other}` (supported: btree, gin, gist, brin, spgist, hash, bloom)"),
-                                    ));
-                                }
-                            }
+                            method = index_method(&content.parse()?)?;
                         } else {
                             return Err(syn::Error::new(
                                 flag.span(),
@@ -1956,6 +1841,9 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                     cols_lit = meta.value()?.parse()?;
                 }
                 let columns = split_field_list(&cols_lit.value());
+                if columns.is_empty() {
+                    return Err(syn::Error::new(cols_lit.span(), "`index` names no column"));
+                }
                 out.indexes.push(IndexAttr {
                     span: meta.path.span(),
                     name,
@@ -2086,6 +1974,7 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
             }
             if meta.path.is_ident("generic_fk") {
                 let mut gfk = GenericFkAttr {
+                    span: meta.path.span(),
                     name: String::new(),
                     ct_column: String::new(),
                     pk_column: String::new(),
@@ -2124,6 +2013,7 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
             }
             if meta.path.is_ident("fk_composite") {
                 let mut fk = CompositeFkAttr {
+                    span: meta.path.span(),
                     name: String::new(),
                     to: String::new(),
                     from: Vec::new(),

@@ -5258,6 +5258,9 @@ fn compile_values_select<T: Model>(
     }
     // A projection reads no related row, so `select_related` adds nothing.
     qs.select_related.clear();
+    if let Some(head) = &mut qs.head_shape {
+        head.select_related = 0;
+    }
     let mut q = qs.compile()?;
     project_every_branch(&mut q, &projection, &joins)?;
     Ok(q)
@@ -5290,12 +5293,15 @@ fn resolve_projected_span(
 
 /// Set `cols` on `q` and on each set-op branch that projects nothing,
 /// so every branch of a union returns the same columns. Each one gets
-/// the JOINs its related columns read.
+/// the JOINs its related columns read, and drops its `select_related` columns.
 fn project_every_branch(
     q: &mut SelectQuery,
     cols: &[&'static str],
     joins: &[crate::core::Join],
 ) -> Result<(), QueryError> {
+    for j in &mut q.joins {
+        j.project.clear();
+    }
     for j in joins {
         match q.joins.iter().find(|e| e.alias == j.alias) {
             Some(e) if !same_join(e, j) => return Err(duplicate_join_alias(j.alias)),

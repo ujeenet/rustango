@@ -1109,10 +1109,22 @@ Two columns assigned in one call; caller never deals with the integer CT id by h
 ```rust
 #[derive(Model)]
 #[rustango(
-    generic_fk(name = "target", ct_column = "...", pk_column = "..."),
+    generic_fk(
+        name = "target",
+        ct_column = "target_content_type_id",
+        pk_column = "target_object_pk",
+    ),
     admin(list_display = "action, target, created_at"),
 )]
-pub struct Activity { /* ... */ }
+pub struct Activity {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    pub target_content_type_id: i64,
+    pub target_object_pk: i64,
+    pub action: String,
+    #[rustango(auto_now_add)]
+    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+}
 ```
 
 The admin list view at `/admin/cookbook_activity` shows `action | target | created_at`, where `target` is one clickable link per row. Raw `ct_column` / `pk_column` integers stay hidden.

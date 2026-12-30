@@ -835,8 +835,8 @@ impl PgJobQueue {
     /// `start`, then every `min(older_than, 60s)`. Default: 5 minutes.
     ///
     /// A worker killed mid-job never reaches `shutdown`, so this is what
-    /// frees its rows. `older_than` is raised to three of this queue's
-    /// heartbeats. The heartbeat runs in its own task, so a handler that
+    /// frees its rows. `older_than` is raised to the pool's acquire timeout
+    /// plus three of this queue's heartbeats. The heartbeat runs in its own task, so a handler that
     /// blocks its thread keeps its lease, except on a current-thread runtime.
     ///
     /// A worker also keeps its lease while it writes how a job ended, for 30
@@ -1200,7 +1200,10 @@ impl JobQueue for PgJobQueue {
             });
         }
         if let Some(older_than) = self.reclaim_after {
-            let older_than = older_than.max(self.heartbeat_interval * 3);
+            let older_than = older_than.max(super::lease_floor(
+                self.pool.acquire_timeout(),
+                self.heartbeat_interval,
+            ));
             let every = older_than.min(Duration::from_secs(60));
             let sweep = sweep_loop(
                 self.pool.clone(),
