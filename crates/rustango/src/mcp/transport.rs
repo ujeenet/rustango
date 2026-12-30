@@ -14,6 +14,7 @@ use axum::Json;
 use serde_json::Value;
 
 use crate::core::tenant::Org;
+use crate::http::api_errors::ApiError;
 use crate::tenancy::jwt_lifecycle::JwtLifecycle;
 use crate::text::json::{parse_max, MAX_JSON_BYTES};
 
@@ -213,13 +214,8 @@ async fn open_capped(
     shutdown: crate::server::shutdown::Shutdown,
 ) -> Response {
     let scope = agent.tenant_binding().namespace();
-    let full = || {
-        (
-            StatusCode::TOO_MANY_REQUESTS,
-            "too many open notification streams",
-        )
-            .into_response()
-    };
+    // Open streams are checked again once a minute.
+    let full = || ApiError::rate_limited_response("too many open notification streams", 60);
     let Some(slot) = StreamSlot::acquire(&scope, agent.agent_id.get(), caps) else {
         return full();
     };
@@ -712,6 +708,7 @@ mod tests {
         let live = Liveness { pool, home: None };
         let resp = open_capped(live, agent, None, caps, Shutdown::default()).await;
         assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(resp.headers()["retry-after"], "60");
         drop(held);
     }
 

@@ -92,6 +92,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::http::outbound::{self, TargetError, TargetPolicy};
+use crate::http::reqwest::chain_without_url;
 use crate::http::webhook::{sign as sign_body, sign_delivery, SignatureFormat};
 use crate::jobs::{exponential_backoff, Job, JobError, JobRegistry, JobSink};
 
@@ -414,14 +415,17 @@ async fn deliver(event: &WebhookEvent) -> Result<(), JobError> {
         Ok(r) => r,
         // A bad header never builds: retrying cannot fix it.
         Err(e) if e.is_builder() => {
-            return Err(JobError::Fatal(format!("request: {}", e.without_url())));
+            return Err(JobError::Fatal(format!(
+                "request: {}",
+                chain_without_url(e)
+            )));
         }
         Err(e) => {
             // Transport, DNS or TLS: worth retrying. No URL: its path
             // can be the receiver's secret.
             return Err(JobError::Retryable(format!(
                 "transport: {}",
-                e.without_url()
+                chain_without_url(e)
             )));
         }
     };
@@ -1618,5 +1622,20 @@ mod tests {
             "{err:?}"
         );
         srv.abort();
+    }
+
+    /// The error says why the connection failed, but not the URL.
+    #[tokio::test]
+    async fn a_refused_connection_is_named_without_the_url() {
+        let url = "http://127.0.0.1:1/hook/SECRETPATH";
+        let event =
+            WebhookEvent::new("id", "ping", url, "{}", "sig").with_allow_private_targets(true);
+        let Err(JobError::Retryable(msg)) = deliver(&event).await else {
+            panic!("delivered");
+        };
+        assert!(
+            msg.contains("refused") && !msg.contains("SECRETPATH"),
+            "{msg}"
+        );
     }
 }
