@@ -1145,7 +1145,7 @@ walk-through; `menu` is the standing list of what you can do afterwards.
 Walks a fresh project from "I just scaffolded this" to a working tenant,
 an operator, and a tenant superuser. Every step is opt-in — press `n` to
 skip one. Passwords are not shown while you type. If the two entries differ, it
-asks again.
+asks again. A script can pipe its answers in, one per line, the password too.
 
 ```bash
 cargo run -- wizard
