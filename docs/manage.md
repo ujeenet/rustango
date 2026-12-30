@@ -1953,7 +1953,8 @@ replicas, each pod keeps its own copy:
 - **JWT revocation.** Shared by default: `auth_routes` and the MCP router keep
   revoked tokens in the registry. An `InMemoryJtiStore` you install does not
   tell other replicas, so the prod tier refuses it in `auth_routes::JwtAuth` and
-  as the tenant admin's `impersonation_jti_store`.
+  as the tenant admin's `impersonation_jti_store`, which also keeps the used
+  hand-offs of the central SSO host.
 - **Mail and jobs.** `Cli::mailer` (else `[mail] backend`) is one mailer per
   process, given to handlers as `Extension<BoxedMailer>` and to `Cli::jobs`; the
   prod tier refuses a `console` or `memory` one. `Cli::jobs` (not with `Cli::tenancy`) builds the app's

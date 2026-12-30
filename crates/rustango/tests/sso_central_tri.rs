@@ -529,6 +529,137 @@ async fn a_state_is_claimed_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert!(second.contains("/handoff?sso_error="), "{second}");
 }
 
+/// A client address of its own for each call: the per-IP limit is shared by
+/// every test in the process.
+fn fresh_ip() -> std::net::SocketAddr {
+    static NEXT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    ([10, 77, 0, n], 4000).into()
+}
+
+/// The central callback of `at` with `query`, from `ip`.
+async fn callback_from(
+    app: &App,
+    at: &AtIdp,
+    query: &str,
+    ip: std::net::SocketAddr,
+) -> Response<Body> {
+    let mut req = Request::builder()
+        .uri(format!("/sso/corp/callback?{query}&state={}", at.state))
+        .header(header::HOST, CENTRAL)
+        .header(header::COOKIE, &at.flow)
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(axum::extract::ConnectInfo(ip));
+    send(app, req).await
+}
+
+/// A throttled callback answers the 429 and keeps its flow, so it works later.
+async fn a_throttled_callback_can_be_retried<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    use rustango::auth::login_throttle::{shared, ClientIp, LoginScope};
+    let idp = Idp::start().await;
+    let app = app(tt);
+    central_provider(tt, &idp).await;
+    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    let at = to_idp(&app, &idp, tt.host(Side::A), "/api/auth/sso/corp").await;
+    let ip = fresh_ip();
+    let mut ext = axum::http::Extensions::new();
+    ext.insert(axum::extract::ConnectInfo(ip));
+    let client = ClientIp::from_parts(&ext, &axum::http::HeaderMap::new());
+    for _ in 0..shared().limits().ip_limit {
+        // Another scope: every SSO sign-in from one address shares its limit.
+        let scope = LoginScope::Sso("spent-elsewhere".into());
+        let attempt = shared().begin(&scope, &client, "").await.unwrap();
+        attempt.failed().await;
+    }
+    let r = callback_from(&app, &at, "code=c", ip).await;
+    assert_eq!(
+        r.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        location(&r)
+    );
+    assert!(r.headers().contains_key(header::RETRY_AFTER));
+    assert!(
+        !r.headers().contains_key(header::SET_COOKIE),
+        "the flow stays"
+    );
+    let r = callback_from(&app, &at, "code=c", fresh_ip()).await;
+    assert!(location(&r).contains("/handoff?t="), "{}", location(&r));
+}
+
+/// Callbacks that failed because the provider was away spend no sign-in tries.
+async fn a_provider_outage_counts_no_failure<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let idp = Idp::start().await;
+    let app = app(tt);
+    central_provider(tt, &idp).await;
+    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    let (a, ip) = (tt.host(Side::A), fresh_ip());
+    idp.away(true);
+    for _ in 0..=rustango::auth::login_throttle::shared().limits().ip_limit {
+        let at = to_idp(&app, &idp, a, "/api/auth/sso/corp").await;
+        let r = callback_from(&app, &at, "code=c", ip).await;
+        assert!(
+            location(&r).contains("/handoff?sso_error="),
+            "{} {}",
+            r.status(),
+            location(&r)
+        );
+    }
+    idp.away(false);
+    let at = to_idp(&app, &idp, a, "/api/auth/sso/corp").await;
+    let r = callback_from(&app, &at, "code=c", ip).await;
+    assert!(
+        location(&r).contains("/handoff?t="),
+        "{} {}",
+        r.status(),
+        location(&r)
+    );
+}
+
+/// The provider's own error goes to the log, line breaks escaped.
+async fn a_provider_error_is_logged<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let idp = Idp::start().await;
+    let app = app(tt);
+    central_provider(tt, &idp).await;
+    let at = to_idp(&app, &idp, tt.host(Side::A), "/api/auth/sso/corp").await;
+    let buf = rustango::testkit::CaptureWriter::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(buf.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let query = "error=invalid_scope&error_description=no%0Asuch";
+    let r = callback_from(&app, &at, query, fresh_ip()).await;
+    assert!(
+        location(&r).contains("sso_error=denied"),
+        "{}",
+        location(&r)
+    );
+    let out = buf.contents();
+    assert!(out.contains("invalid_scope"), "{out}");
+    assert!(out.contains(r"no\nsuch"), "{out}");
+}
+
+/// A database that fails during the sign-in is not "you may not sign in".
+async fn a_database_error_is_no_refusal<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let idp = Idp::start().await;
+    let app = app(tt);
+    central_provider(tt, &idp).await;
+    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    let at = to_idp(&app, &idp, tt.host(Side::A), "/api/auth/sso/corp").await;
+    let ddl = tt.pools().ddl_pool(tt.org(Side::A)).await.unwrap();
+    rustango::sql::raw_execute_pool(
+        "ALTER TABLE rustango_users RENAME TO users_away",
+        Vec::new(),
+        &ddl,
+    )
+    .await
+    .unwrap();
+    let back = central_callback(&app, &at).await;
+    assert!(back.contains("sso_error=unavailable"), "{back}");
+}
+
 /// A tenant row with the provider's slug, added mid-flow, hides the shared
 /// row: the central callback refuses.
 async fn a_tenant_row_added_mid_flow_refuses<DB: TenantDb>(tt: &TwoTenants<DB>) {
@@ -684,6 +815,10 @@ rustango::two_tenants_test! {
         a_hand_back_is_for_its_page,
         a_hand_back_signs_in_once,
         a_state_is_claimed_once,
+        a_throttled_callback_can_be_retried,
+        a_provider_outage_counts_no_failure,
+        a_provider_error_is_logged,
+        a_database_error_is_no_refusal,
         a_tenant_row_added_mid_flow_refuses,
         a_deactivated_tenant_is_refused,
         the_central_host_is_reserved,

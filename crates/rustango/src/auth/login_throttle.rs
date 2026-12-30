@@ -46,6 +46,8 @@ use axum::response::Response;
 use tokio::sync::Notify;
 
 use crate::auth::account_lockout::{Reservation, ReservedSlot};
+#[cfg(feature = "oauth2")]
+use crate::auth::oauth2::OAuthError;
 use crate::cache::{BoxedCache, OnStoreError};
 use crate::middleware::rate_limit::RateLimitLayer;
 use crate::middleware::rate_limit_cache::CacheRateLimitLayer;
@@ -296,10 +298,11 @@ impl LoginDoor {
         .await;
     }
 
-    /// The handshake with an identity provider failed. One that is away or set
-    /// up wrong refused nobody.
+    /// The handshake with an identity provider failed: settle `attempt` and,
+    /// for a refusal, send the signal.
     #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
-    pub(crate) async fn handshake_failed(&self, e: &crate::auth::oauth2::OAuthError) {
+    pub(crate) async fn handshake_failed(&self, attempt: LoginAttempt, e: &OAuthError) {
+        attempt.handshake_failed(e).await;
         if e.is_refusal() {
             self.failed("", AuthFailureReason::Other).await;
         }
@@ -1153,6 +1156,17 @@ impl LoginAttempt {
     /// factor: give back the limit tokens, keep the username's failures.
     pub async fn prompted(mut self) {
         detached(self.held().release()).await;
+    }
+
+    /// The handshake with an identity provider failed. Only a refusal counts:
+    /// a provider that is away or set up wrong refused nobody.
+    #[cfg(feature = "oauth2")]
+    pub(crate) async fn handshake_failed(self, e: &OAuthError) {
+        if e.is_refusal() {
+            self.failed().await;
+        } else {
+            self.prompted().await;
+        }
     }
 
     /// Check a typed second-factor `code` with `redeem`, which also marks it

@@ -280,8 +280,8 @@ impl<DB: TenantDb, A> TenantAdminBuilder<DB, A> {
         self
     }
 
-    /// Where used impersonation handoff tokens and ended impersonations
-    /// are kept. The default is [`DbJtiStore`](super::DbJtiStore) on the
+    /// Where used handoff tokens (impersonation, central SSO) and ended
+    /// impersonations are kept. The default is [`DbJtiStore`](super::DbJtiStore) on the
     /// registry; pass another shared store such as Redis to replace it.
     /// Call it before or after [`Self::with_session`]; without a session it has no use.
     #[must_use]
@@ -680,6 +680,7 @@ async fn handle_request<DB: TenantDb>(
                         &org,
                         slug,
                         &cfg.secret,
+                        &cfg.jti,
                         cfg.console_access,
                         &pool,
                         &registry_pool,

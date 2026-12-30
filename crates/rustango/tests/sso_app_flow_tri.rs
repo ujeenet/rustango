@@ -288,6 +288,32 @@ async fn an_app_code_signs_in_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert!(spent.iter().any(|j| j.starts_with("sso-app:")), "{spent:?}");
 }
 
+/// Two redeems in a row prune the spent ids once: a range delete per
+/// sign-in would lock out concurrent ones on MySQL.
+async fn two_redeems_prune_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    use rustango::tenancy::used_jti::UsedJti;
+    let idp = Idp::start().await;
+    let app = app(tt);
+    shared_provider(tt, &idp, "open", false).await;
+    let a = tt.host(Side::A);
+    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    let mut left = Vec::new();
+    for old in ["long-gone-1", "long-gone-2"] {
+        UsedJti::new(old, 1).insert(&tt.registry()).await.unwrap();
+        let done = sign_in(&app, &idp, a, "/api/auth/sso/corp").await;
+        let who = redeem_on(&app, a, &code_of(&done.to), "staff", &done.browser).await;
+        assert!(who.contains(" corp staff "), "{who}");
+        left = UsedJti::objects()
+            .filter("jti__startswith", "long-gone-")
+            .values_list_flat("jti")
+            .fetch::<String>(&tt.registry())
+            .await
+            .unwrap();
+        assert!(!left.contains(&"long-gone-1".to_owned()), "{left:?}");
+    }
+    assert_eq!(left, ["long-gone-2"], "the second redeem pruned again");
+}
+
 /// A redeem reloads the user and rechecks the provider.
 async fn a_redeem_rechecks_the_user_and_the_provider<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let idp = Idp::start().await;
@@ -566,6 +592,7 @@ rustango::two_tenants_test! {
         a_logout_ends_the_session_whatever_its_body,
         a_login_pair_ends_with_the_providers_session,
         an_app_code_signs_in_once,
+        two_redeems_prune_once,
         a_redeem_rechecks_the_user_and_the_provider,
         a_shared_provider_links_by_email_only_with_an_override,
         an_unmigrated_override_table_keeps_its_rules,

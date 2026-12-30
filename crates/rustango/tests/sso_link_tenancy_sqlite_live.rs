@@ -8,10 +8,12 @@ use rustango::tenancy::operator_console::OperatorConsole;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
+use axum::response::IntoResponse as _;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use rustango::auth::sso::{LinkSource, SsoProvider};
@@ -89,6 +91,8 @@ struct Idp {
     issuer: String,
     claims: Arc<Mutex<serde_json::Value>>,
     id_token: Arc<Mutex<IdTokenPlan>>,
+    /// The token endpoint answers `503`.
+    away: Arc<AtomicBool>,
 }
 
 impl Idp {
@@ -112,6 +116,8 @@ impl Idp {
         let (key, rogue) = (Arc::new(Signer::new()), Arc::new(Signer::new()));
         let jwks = serde_json::json!({"keys": [key.jwk()]});
         let c = claims.clone();
+        let away = Arc::new(AtomicBool::new(false));
+        let gone = away.clone();
         let (plan, user, iss) = (id_token.clone(), claims.clone(), issuer.clone());
         let app = Router::new()
             .route(
@@ -122,6 +128,9 @@ impl Idp {
             .route(
                 "/token",
                 post(move || async move {
+                    if gone.load(Ordering::Relaxed) {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
                     let mut body =
                         serde_json::json!({"access_token": "at", "token_type": "Bearer"});
                     if let Some((extra, genuine)) = plan.lock().unwrap().clone() {
@@ -135,7 +144,7 @@ impl Idp {
                         let signer = if genuine { &key } else { &rogue };
                         body["id_token"] = signer.sign(&c).into();
                     }
-                    Json(body)
+                    Json(body).into_response()
                 }),
             )
             .route(
@@ -147,6 +156,7 @@ impl Idp {
             issuer,
             claims,
             id_token,
+            away,
         }
     }
 
@@ -3350,6 +3360,304 @@ async fn sso_refusals_are_throttled_apart_from_passwords() {
     );
     let rows = refused_rules(env.pool(), "corp", "sub-eve").await;
     assert_eq!(rows.len(), 5, "{rows:?}");
+}
+
+/// The member routes on `env`'s tenants, signing up whoever comes.
+fn member_app(env: &Env) -> Router {
+    let ctx = Arc::new(
+        rustango::tenancy::extractors::TenantContext::<sqlx::Sqlite>::new(
+            env._pools.clone(),
+            ChainResolver::new().push(SubdomainResolver::new("app.test")),
+            env.secret.clone(),
+            env.secret.clone(),
+        ),
+    );
+    rustango::tenancy::member_auth::member_sso_router_for::<sqlx::Sqlite>(
+        rustango::tenancy::MemberAuthConfig::default()
+            .with_auto_provision(true)
+            .with_error_url(Some("/failed".into())),
+    )
+    .layer(axum::Extension(ctx))
+}
+
+/// Link `root`, the bare admin's user, to the subject `sub-root`.
+async fn link_root(pool: &Pool) {
+    let key = rustango::auth::sso::resolve_by_slug(pool, "corp", String::new())
+        .await
+        .unwrap()
+        .unwrap()
+        .key(LinkSource::Admin);
+    let root = rustango::admin::AdminUser::objects()
+        .filter("username", "root")
+        .fetch(pool)
+        .await
+        .unwrap()
+        .remove(0);
+    let id = root.id.get().copied().unwrap();
+    rustango::auth::sso::link::create_link(pool, &key, "sub-root", id)
+        .await
+        .unwrap();
+}
+
+fn has_cookie(resp: &axum::response::Response, name: &str) -> bool {
+    set_cookies(resp).iter().any(|c| {
+        c.split_once('=')
+            .is_some_and(|(n, v)| n == name && !v.is_empty())
+    })
+}
+
+/// While the identity provider is away nobody was refused: once it is back,
+/// the first sign-in from that address works.
+#[tokio::test]
+async fn a_provider_outage_spends_no_sign_in_tries() {
+    let _g = SUITE.lock().await;
+    let env = boot().await;
+    let ann = env.user("ann", "ann@example.com", false).await;
+    env.tenant_provider("corp", true).await;
+    assert_eq!(env.sso("corp", "sub-ann", "ann@example.com").await, Ok(ann));
+    let limit = rustango::auth::login_throttle::shared().limits().ip_limit;
+    let members = member_app(&env);
+    let host = &env.tenants[0].host;
+    for (app, login, ip, code, cookie) in [
+        (
+            &env.admin,
+            "/__login",
+            "10.250.8.1",
+            "handshake",
+            COOKIE_NAME,
+        ),
+        (
+            &members,
+            "/auth",
+            "10.250.8.2",
+            "upstream",
+            rustango::tenancy::MEMBER_COOKIE,
+        ),
+    ] {
+        env.idp.away.store(true, Ordering::Relaxed);
+        for _ in 0..=limit {
+            let r = handshake_from(app, host, login, "corp", Some(ip)).await;
+            let to = location(&r);
+            assert!(to.ends_with(&format!("sso_error={code}")), "{login}: {to}");
+        }
+        env.idp.away.store(false, Ordering::Relaxed);
+        env.idp.assert("sub-ann", "ann@example.com");
+        let r = handshake_from(app, host, login, "corp", Some(ip)).await;
+        assert!(
+            has_cookie(&r, cookie),
+            "{login}: {} {}",
+            r.status(),
+            location(&r)
+        );
+    }
+
+    let (admin, pool, idp) = bare_admin().await;
+    link_root(&pool).await;
+    idp.assert("sub-root", "root@example.com");
+    idp.away.store(true, Ordering::Relaxed);
+    let bare = || handshake_from(&admin, "admin.test", "/login", "corp", Some("10.250.8.3"));
+    for _ in 0..=limit {
+        assert!(location(&bare().await).ends_with("sso_error=handshake"));
+    }
+    idp.away.store(false, Ordering::Relaxed);
+    let r = bare().await;
+    assert!(signed_in(&r), "{} {}", r.status(), location(&r));
+}
+
+/// Use up every sign-in try of `ip` for SSO.
+async fn spend_sso_tries(ip: &str) {
+    use rustango::auth::login_throttle::{shared, ClientIp, LoginScope};
+    let req = from_ip(Request::new(Body::empty()), Some(ip));
+    let client = ClientIp::from_parts(req.extensions(), req.headers());
+    // Every SSO scope shares the per-IP limit.
+    let scope = LoginScope::Sso("spent-elsewhere".into());
+    for _ in 0..shared().limits().ip_limit {
+        let attempt = shared().begin(&scope, &client, "").await.unwrap();
+        attempt.failed().await;
+    }
+}
+
+/// A member's throttled callback keeps its flow, so it works later.
+#[tokio::test]
+async fn a_throttled_member_callback_can_be_retried() {
+    let _g = SUITE.lock().await;
+    let env = boot().await;
+    env.tenant_provider("corp", false).await;
+    let app = member_app(&env);
+    let host = &env.tenants[0].host;
+    env.idp.assert("sub-new", "new@example.com");
+    let begin = Request::builder()
+        .uri("/auth/sso/corp")
+        .header(header::HOST, host)
+        .body(Body::empty())
+        .unwrap();
+    let begin = send(&app, begin).await;
+    let to = location(&begin);
+    note_nonce(&to);
+    let state = to
+        .split(['?', '&'])
+        .find_map(|kv| kv.strip_prefix("state="))
+        .unwrap()
+        .to_owned();
+    let flow = set_cookies(&begin).join("; ");
+    let callback = |ip: &'static str| {
+        let req = Request::builder()
+            .uri(format!("/auth/sso/corp/callback?code=c&state={state}"))
+            .header(header::HOST, host)
+            .header(header::COOKIE, &flow)
+            .body(Body::empty())
+            .unwrap();
+        send(&app, from_ip(req, Some(ip)))
+    };
+    spend_sso_tries("10.250.9.1").await;
+    let r = callback("10.250.9.1").await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(set_cookies(&r), Vec::<String>::new(), "the flow stays");
+    let r = callback("10.250.9.2").await;
+    assert!(
+        has_cookie(&r, rustango::tenancy::MEMBER_COOKIE),
+        "{} {}",
+        r.status(),
+        location(&r)
+    );
+}
+
+/// The console's hand-back from the central host is throttled before its
+/// one-time token is spent, and keeps the browser's cookie.
+#[tokio::test]
+async fn a_throttled_console_hand_back_can_be_retried() {
+    let _g = SUITE.lock().await;
+    let _central = EnvVar::set("RUSTANGO_SSO_CENTRAL_HOST", "sso.app.test");
+    let env = boot().await;
+    let ann = env.user("ann", "ann@example.com", false).await;
+    env.shared_provider("corp", true).await;
+    assert_eq!(env.sso("corp", "sub-ann", "ann@example.com").await, Ok(ann));
+    {
+        use rustango::sql::UpdaterPool as _;
+        rustango::tenancy::sso::SharedSsoProvider::objects()
+            .filter("slug", "corp")
+            .update()
+            .set("central_callback", true)
+            .execute(&env._pools.registry_pool())
+            .await
+            .unwrap();
+    }
+    let ctx = Arc::new(
+        rustango::tenancy::extractors::TenantContext::<sqlx::Sqlite>::new(
+            env._pools.clone(),
+            ChainResolver::new().push(SubdomainResolver::new("app.test")),
+            env.secret.clone(),
+            env.secret.clone(),
+        ),
+    );
+    let central = rustango::tenancy::sso_central::router().layer(axum::Extension(ctx));
+    let host = &env.tenants[0].host;
+    let ask = |app: &Router, host: &str, uri: &str, cookie: &str, ip: &str| {
+        let req = Request::builder()
+            .uri(uri)
+            .header(header::HOST, host)
+            .header(header::COOKIE, cookie)
+            .body(Body::empty())
+            .unwrap();
+        let (app, req) = (app.clone(), from_ip(req, Some(ip)));
+        async move { send(&app, req).await }
+    };
+    let path = |url: &str| url.splitn(4, '/').nth(3).map(|p| format!("/{p}")).unwrap();
+    let fine = "10.250.9.4";
+
+    let begun = ask(&env.admin, host, "/__login/sso/corp", "", fine).await;
+    let bind = set_cookies(&begun).join("; ");
+    let start = ask(&central, "sso.app.test", &path(&location(&begun)), "", fine).await;
+    let to = location(&start);
+    note_nonce(&to);
+    let state = to
+        .split(['?', '&'])
+        .find_map(|kv| kv.strip_prefix("state="))
+        .unwrap_or_else(|| panic!("central start: {} {to}", start.status()));
+    let flow = set_cookies(&start).join("; ");
+    let callback = format!("/sso/corp/callback?code=c&state={state}");
+    let back = ask(&central, "sso.app.test", &callback, &flow, fine).await;
+    let handoff = path(&location(&back));
+    assert!(handoff.contains("/handoff?t="), "{handoff}");
+
+    spend_sso_tries("10.250.9.3").await;
+    let r = ask(&env.admin, host, &handoff, &bind, "10.250.9.3").await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        set_cookies(&r),
+        Vec::<String>::new(),
+        "the bind cookie stays"
+    );
+    assert_eq!(r.headers()[header::REFERRER_POLICY], "no-referrer");
+    let r = ask(&env.admin, host, &handoff, &bind, fine).await;
+    assert!(
+        has_cookie(&r, COOKIE_NAME),
+        "{} {}",
+        r.status(),
+        location(&r)
+    );
+}
+
+/// A failing database is not "this account may not sign in".
+#[tokio::test]
+async fn a_database_error_is_no_refusal() {
+    use rustango::sql::raw_execute_pool;
+    let _g = SUITE.lock().await;
+    let env = boot().await;
+    let ann = env.user("ann", "ann@example.com", false).await;
+    env.tenant_provider("corp", true).await;
+    assert_eq!(env.sso("corp", "sub-ann", "ann@example.com").await, Ok(ann));
+    // Test-only DDL: the user table goes away, like a broken read.
+    let away = |table: &str| format!("ALTER TABLE {table} RENAME TO users_away");
+    raw_execute_pool(&away("rustango_users"), Vec::new(), env.pool())
+        .await
+        .unwrap();
+    let r = handshake(&env.admin, &env.tenants[0].host, "/__login", "corp").await;
+    assert_eq!(location(&r), "/__login?sso_error=config");
+
+    let (admin, pool, idp) = bare_admin().await;
+    link_root(&pool).await;
+    idp.assert("sub-root", "root@example.com");
+    raw_execute_pool(&away("rustango_admin_users"), Vec::new(), &pool)
+        .await
+        .unwrap();
+    let r = handshake(&admin, "admin.test", "/login", "corp").await;
+    assert!(
+        location(&r).ends_with("sso_error=config"),
+        "{} {}",
+        r.status(),
+        location(&r)
+    );
+}
+
+/// The error an identity provider sends back is logged at each door.
+#[tokio::test]
+async fn a_provider_error_is_logged() {
+    let _g = SUITE.lock().await;
+    let env = boot().await;
+    let (bare, _pool, _idp) = bare_admin().await;
+    let members = member_app(&env);
+    let host = env.tenants[0].host.as_str();
+    for (app, host, login) in [
+        (&env.admin, host, "/__login"),
+        (&members, host, "/auth"),
+        (&bare, "admin.test", "/login"),
+    ] {
+        let buf = rustango::testkit::CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(buf.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let req = Request::builder()
+            .uri(format!("{login}/sso/corp/callback?error=invalid_scope"))
+            .header(header::HOST, host)
+            .body(Body::empty())
+            .unwrap();
+        let r = send(app, req).await;
+        assert!(location(&r).ends_with("sso_error=denied"), "{login}");
+        assert!(buf.contents().contains("invalid_scope"), "{login}");
+    }
 }
 
 /// The tenant session lasts the shortest of the route, the provider and,

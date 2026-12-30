@@ -362,12 +362,12 @@ mod tests {
         let reg = crate::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .unwrap();
-        let ctx = Arc::new(TenantContext {
-            pools: Arc::new(TenantPools::new(reg)),
-            resolver: ChainResolver::new().push(NoId),
-            session_secret: SessionSecret::from_bytes(vec![7u8; 32]),
-            operator_secret: SessionSecret::from_bytes(vec![7u8; 32]),
-        });
+        let ctx = Arc::new(TenantContext::new(
+            Arc::new(TenantPools::new(reg)),
+            ChainResolver::new().push(NoId),
+            SessionSecret::from_bytes(vec![7u8; 32]),
+            SessionSecret::from_bytes(vec![7u8; 32]),
+        ));
         let ran = Arc::new(AtomicBool::new(false));
         let seen = ran.clone();
         let app = axum::Router::new()

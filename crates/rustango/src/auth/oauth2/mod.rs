@@ -119,7 +119,7 @@ pub enum OAuthError {
 #[cfg(feature = "oauth2")]
 impl OAuthError {
     /// The sign-in itself was bad, not the provider or its settings.
-    #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
+    #[cfg(feature = "admin")]
     pub(crate) fn is_refusal(&self) -> bool {
         match self {
             Self::StateMismatch | Self::FlowExpired | Self::MissingField(_) => true,

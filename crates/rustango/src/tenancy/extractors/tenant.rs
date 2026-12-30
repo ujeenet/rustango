@@ -37,6 +37,10 @@ pub struct TenantContext<DB: TenantDb> {
     pub session_secret: SessionSecret,
     /// Key that signs operator session cookies.
     pub operator_secret: SessionSecret,
+    /// Spent SSO handoff ids. One store per context: its prune limit is
+    /// per store, so a new one per request would prune on every write.
+    #[cfg(feature = "sso")]
+    pub(crate) jti: Arc<dyn crate::auth::jti_store::JtiStore>,
 }
 
 impl<DB: TenantDb> TenantContext<DB> {
@@ -49,6 +53,8 @@ impl<DB: TenantDb> TenantContext<DB> {
         operator_secret: SessionSecret,
     ) -> Self {
         Self {
+            #[cfg(feature = "sso")]
+            jti: crate::tenancy::used_jti::default_store(pools.registry_pool()),
             pools,
             resolver,
             session_secret,
@@ -696,12 +702,12 @@ mod one_context_tests {
         let reg = crate::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .unwrap();
-        Arc::new(TenantContext {
-            pools: Arc::new(TenantPools::new(reg)),
-            resolver: ChainResolver::new().push(Fixed(org(slug))),
-            session_secret: secret(),
-            operator_secret: secret(),
-        })
+        Arc::new(TenantContext::new(
+            Arc::new(TenantPools::new(reg)),
+            ChainResolver::new().push(Fixed(org(slug))),
+            secret(),
+            secret(),
+        ))
     }
 
     fn parts() -> Parts {
@@ -776,12 +782,12 @@ mod one_context_tests {
             .unwrap();
         let mut p = parts();
         p.extensions
-            .insert(Arc::new(TenantContext::<sqlx::Postgres> {
-                pools: Arc::new(TenantPools::new(reg)),
-                resolver: ChainResolver::new().push(Fixed(org("pg"))),
-                session_secret: secret(),
-                operator_secret: secret(),
-            }));
+            .insert(Arc::new(TenantContext::<sqlx::Postgres>::new(
+                Arc::new(TenantPools::new(reg)),
+                ChainResolver::new().push(Fixed(org("pg"))),
+                secret(),
+                secret(),
+            )));
         p.extensions.insert(sqlite_ctx("sqlite").await);
         assert_eq!(auth_slug(&p).await, "pg");
         let got = Tenant::<sqlx::Sqlite>::from_request_parts(&mut p, &())
@@ -801,12 +807,12 @@ mod one_context_tests {
         let mut acme = org("acme");
         acme.id = crate::sql::Auto::Set(7);
         let full = sqlite_ctx("acme").await;
-        let full = Arc::new(TenantContext {
-            pools: full.pools.clone(),
-            resolver: ChainResolver::new().push(Fixed(acme)),
-            session_secret: secret(),
-            operator_secret: secret(),
-        });
+        let full = Arc::new(TenantContext::new(
+            full.pools.clone(),
+            ChainResolver::new().push(Fixed(acme)),
+            secret(),
+            secret(),
+        ));
         let mut p = parts();
         p.extensions.insert(full);
         assert!(!RequestTenant::unmounted(&p.extensions));

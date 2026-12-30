@@ -90,6 +90,17 @@ pub(crate) struct SessionKeys<'a> {
     pub session: &'a crate::tenancy::session::SessionSecret,
     pub operator: &'a crate::tenancy::session::SessionSecret,
     pub registry: Pool,
+    /// The context's store of spent handoff ids.
+    #[cfg(feature = "sso")]
+    pub jti: &'a Arc<dyn crate::auth::jti_store::JtiStore>,
+}
+
+#[cfg(feature = "sso")]
+impl SessionKeys<'_> {
+    /// Where this context's SSO hand-offs are spent.
+    pub(crate) fn spent(&self) -> crate::tenancy::impersonation_handoff::JtiBlacklist {
+        crate::tenancy::impersonation_handoff::JtiBlacklist::with_store(Arc::clone(self.jti))
+    }
 }
 
 /// The mounted context's [`SessionKeys`]. `None` when no context is mounted.

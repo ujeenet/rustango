@@ -56,6 +56,8 @@ pub use provider::{list_enabled, resolve_by_slug, ResolvedProvider, SsoProvider}
 #[cfg(doctest)]
 pub struct SsoRowsStayNonExhaustive;
 
+#[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
+use crate::auth::login_throttle::{LoginAttempt, LoginDoor};
 use crate::auth::oauth2::{providers, OAuth2Provider, OAuthError};
 use crate::http::outbound::TargetPolicy;
 use crate::http::reqwest::{ClientConfig, WithClientConfig};
@@ -74,6 +76,69 @@ pub const SSO_FLOW_COOKIE: &str = "rustango_admin_sso_flow";
 
 #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
 pub(crate) use crate::auth::oauth2::flow_cookie::{claim_flow, FlowCookie};
+
+/// The query of a provider's callback: `?code=…&state=…`, or `?error=…`.
+#[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct CallbackParams {
+    code: Option<String>,
+    pub(crate) state: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
+
+/// Why a callback query holds no code to trade.
+#[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoCode {
+    /// The provider answered with an error.
+    Denied,
+    /// `code` or `state` is missing.
+    Incomplete,
+}
+
+#[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
+impl CallbackParams {
+    /// The `(code, state)` to trade. A provider's error is logged here, for
+    /// `invalid_scope` and the like are the operator's to fix.
+    pub(crate) fn code_and_state(self, slug: &str) -> Result<(String, String), NoCode> {
+        if let Some(error) = self.error {
+            // `?`: the text comes from the URL, so line breaks stay escaped.
+            tracing::warn!(
+                target: "rustango::sso",
+                slug,
+                ?error,
+                description = ?self.error_description.unwrap_or_default(),
+                "the identity provider returned an error"
+            );
+            return Err(NoCode::Denied);
+        }
+        self.code.zip(self.state).ok_or(NoCode::Incomplete)
+    }
+}
+
+/// Trade the callback's code for the user's identity. A failure settles
+/// `attempt` and is reported on `door`.
+#[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
+pub(crate) async fn finish_handshake(
+    provider: &OAuth2Provider,
+    flow: &OAuth2Flow,
+    code: &str,
+    state: &str,
+    attempt: LoginAttempt,
+    door: &LoginDoor,
+) -> Result<(policy::Identity, LoginAttempt), OAuthError> {
+    match provider.complete(flow, code, state).await {
+        Ok((user, tokens)) => {
+            let who = policy::Identity::from_handshake(provider, user, &tokens, flow).await;
+            Ok((who, attempt))
+        }
+        Err(e) => {
+            door.handshake_failed(attempt, &e).await;
+            Err(e)
+        }
+    }
+}
 
 /// A fully-resolved SSO provider config — the client secret is the
 /// decrypted value, ready to build a provider. Both surfaces normalize their stored config into this.

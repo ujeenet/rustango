@@ -1172,12 +1172,12 @@ impl<DB: TenantDb> Builder<DB> {
         // and fails closed; dev/staging keep the disk-persisted keys.
         let keys = crate::tenancy::session::ServerKeys::load()?;
         let (session_secret_for_tenant, operator_secret) = (keys.tenant, keys.operator);
-        let ctx = Arc::new(TenantContext {
-            pools: self.pools.clone(),
-            resolver: self.resolver(),
-            session_secret: session_secret_for_tenant.clone(),
-            operator_secret: operator_secret.clone(),
-        });
+        let ctx = Arc::new(TenantContext::new(
+            self.pools.clone(),
+            self.resolver(),
+            session_secret_for_tenant.clone(),
+            operator_secret.clone(),
+        ));
         let link_apex = crate::tenancy::server::LinkApex::new(self.apex.clone());
         #[cfg(feature = "sso")]
         let central_apex = link_apex.clone();

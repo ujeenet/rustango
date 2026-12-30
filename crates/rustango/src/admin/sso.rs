@@ -35,14 +35,6 @@ use crate::orm::signals::auth::{
 /// The auth-signal `source` for a bare-admin SSO sign-in.
 const SIGNAL_SOURCE: &str = "admin_sso";
 
-/// Query params on the IdP callback (`?code=…&state=…` or `?error=…`).
-#[derive(serde::Deserialize)]
-struct CallbackParams {
-    code: Option<String>,
-    state: Option<String>,
-    error: Option<String>,
-}
-
 /// SSO start params: where to land after sign-in, sealed into the flow.
 #[derive(serde::Deserialize, Default)]
 struct BeginParams {
@@ -185,11 +177,10 @@ async fn sso_callback(
     let Some(secret) = state.config.session_secret.as_ref() else {
         return login_error(&state, "disabled");
     };
-    if params.error.is_some() {
-        return login_error(&state, "denied");
-    }
-    let (Some(code), Some(cb_state)) = (params.code, params.state) else {
-        return login_error(&state, "callback");
+    let (code, cb_state) = match params.code_and_state(&slug) {
+        Ok(got) => got,
+        Err(NoCode::Denied) => return login_error(&state, "denied"),
+        Err(NoCode::Incomplete) => return login_error(&state, "callback"),
     };
     // Recover + verify the sealed flow from its cookie.
     let Some(sealed) = flow_cookie(&state).read(&headers) else {
@@ -241,14 +232,11 @@ async fn sso_callback(
             return login_error(&state, "config");
         }
     };
-    let identity = match provider.complete(&flow, &code, &cb_state).await {
-        Ok((u, tokens)) => {
-            crate::auth::sso::policy::Identity::from_handshake(&provider, u, &tokens, &flow).await
-        }
+    let handshake = finish_handshake(&provider, &flow, &code, &cb_state, attempt, &door).await;
+    let (identity, attempt) = match handshake {
+        Ok(done) => done,
         Err(e) => {
             tracing::warn!(target: "rustango::admin::sso", "handshake: {e}");
-            attempt.failed().await;
-            door.handshake_failed(&e).await;
             return login_error(&state, "handshake");
         }
     };
@@ -299,8 +287,9 @@ async fn sso_callback(
             return login_error(&state, "nouser");
         }
         Err(e) => {
+            // The database failed: that says nothing about the account.
             tracing::error!(target: "rustango::admin::sso", slug, "sso sign-in failed: {e}");
-            return login_error(&state, "nouser");
+            return login_error(&state, "config");
         }
     };
     let user = match accounts.user(uid).await {

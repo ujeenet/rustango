@@ -1085,14 +1085,14 @@ mod tests {
     async fn a_bound_key_only_acts_on_its_resolved_tenant() {
         use crate::tenancy::extractors::TenantContext;
         use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
-        let ctx = Arc::new(TenantContext {
-            pools: Arc::new(TenantPools::new(
+        let ctx = Arc::new(TenantContext::new(
+            Arc::new(TenantPools::new(
                 crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
             )),
-            resolver: ChainResolver::new().push(FirstLabel),
-            session_secret: SessionSecret::from_bytes(vec![1; 32]),
-            operator_secret: SessionSecret::from_bytes(vec![2; 32]),
-        });
+            ChainResolver::new().push(FirstLabel),
+            SessionSecret::from_bytes(vec![1; 32]),
+            SessionSecret::from_bytes(vec![2; 32]),
+        ));
         let keys: KeyResolver = Arc::new(|k| matches!(k, "k1" | "k2").then(|| b"secret".to_vec()));
         let tenant_of: KeyTenantResolver =
             Arc::new(|k| (k == "k1").then(|| crate::core::tenant::TenantSlug::new(1, "acme")));

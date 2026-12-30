@@ -1114,12 +1114,12 @@ mod tests {
         let mut user = crate::testkit::user();
         user.insert(&pool).await.unwrap();
         let id = user.user_id().unwrap();
-        let ctx = std::sync::Arc::new(TenantContext {
-            pools: std::sync::Arc::new(TenantPools::new(pool.as_sqlite().unwrap().clone())),
-            resolver: ChainResolver::new(),
-            session_secret: SessionSecret::from_bytes(vec![1; 32]),
-            operator_secret: SessionSecret::from_bytes(vec![2; 32]),
-        });
+        let ctx = std::sync::Arc::new(TenantContext::new(
+            std::sync::Arc::new(TenantPools::new(pool.as_sqlite().unwrap().clone())),
+            ChainResolver::new(),
+            SessionSecret::from_bytes(vec![1; 32]),
+            SessionSecret::from_bytes(vec![2; 32]),
+        ));
         let backend = JwtBackend::new(crate::auth::signed_cookie::SessionSecret::from_bytes(
             key.clone(),
         ));

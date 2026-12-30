@@ -4,8 +4,11 @@
 
 #![allow(dead_code)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use axum::http::StatusCode;
+use axum::response::IntoResponse as _;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 
@@ -49,6 +52,7 @@ pub struct Idp {
     pub issuer: String,
     claims: Arc<Mutex<serde_json::Value>>,
     nonce: Arc<Mutex<Option<String>>>,
+    away: Arc<AtomicBool>,
 }
 
 impl Idp {
@@ -72,6 +76,8 @@ impl Idp {
         let jwks = serde_json::json!({"keys": [key.jwk()]});
         let (user, iss, n) = (claims.clone(), issuer.clone(), nonce.clone());
         let info = claims.clone();
+        let away = Arc::new(AtomicBool::new(false));
+        let gone = away.clone();
         let app = Router::new()
             .route(
                 "/.well-known/openid-configuration",
@@ -81,6 +87,9 @@ impl Idp {
             .route(
                 "/token",
                 post(move || async move {
+                    if gone.load(Ordering::Relaxed) {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
                     let now = chrono::Utc::now().timestamp();
                     let u = user.lock().unwrap().clone();
                     let mut c = serde_json::json!({"iss": iss, "aud": "cid", "exp": now + 300,
@@ -92,6 +101,7 @@ impl Idp {
                         serde_json::json!({"access_token": "at", "token_type": "Bearer",
                         "id_token": key.sign(&c)}),
                     )
+                    .into_response()
                 }),
             )
             .route(
@@ -103,7 +113,13 @@ impl Idp {
             issuer,
             claims,
             nonce,
+            away,
         }
+    }
+
+    /// Whether the token endpoint answers `503`.
+    pub fn away(&self, away: bool) {
+        self.away.store(away, Ordering::Relaxed);
     }
 
     /// The user the next sign-in is: a verified email, plus `extra` claims

@@ -62,11 +62,15 @@ use serde::Deserialize;
 use crate::auth::signed_cookie::{secure_cookies, SessionSecret};
 use crate::auth::sso::link::{Account, AccountLookup, EmailLookup, LinkSource, ProviderKey};
 use crate::auth::sso::policy::{Identity, LoginPage, SignupMode, Surface};
-use crate::auth::sso::{build_provider_for, open_flow, seal_flow, FlowPurpose, FlowScope};
+use crate::auth::sso::{
+    build_provider_for, finish_handshake, open_flow, seal_flow, CallbackParams, FlowPurpose,
+    FlowScope, NoCode,
+};
 use crate::auth::User;
 use crate::core::tenant::TenantSlug;
 use crate::sql::Pool;
 use crate::tenancy::extractors::{Tenant, TenantScope};
+use crate::tenancy::middleware::session_keys;
 use crate::tenancy::sso::{resolve_provider, TenantProvider};
 use crate::tenancy::TenantDb;
 use std::future::Future;
@@ -404,15 +408,6 @@ impl Mount {
     }
 }
 
-/// Query params on the IdP callback (`?code=…&state=…` or `?error=…`).
-/// A `?next` here is ignored: the landing was sealed into the flow at begin.
-#[derive(Deserialize)]
-struct CallbackParams {
-    code: Option<String>,
-    state: Option<String>,
-    error: Option<String>,
-}
-
 /// The post-login `?next` on the begin URL (honored only when same-origin).
 #[derive(Deserialize, Default)]
 struct BeginParams {
@@ -610,12 +605,11 @@ async fn sso_callback_in(
     let clear_flow = |resp: Response| clear_flow(resp, &mount.path);
     let secret = t.session_secret().clone();
 
-    if let Some(err) = params.error {
-        tracing::warn!(target: "rustango::tenancy::member_auth", slug, error = %err, "IdP returned an error");
-        return sso_error(SsoFailure::Denied, &mount);
-    }
-    let (Some(code), Some(state)) = (params.code, params.state) else {
-        return sso_error(SsoFailure::Malformed, &mount);
+    // A `?next` here is ignored: the landing was sealed into the flow at begin.
+    let (code, state) = match params.code_and_state(slug) {
+        Ok(got) => got,
+        Err(NoCode::Denied) => return sso_error(SsoFailure::Denied, &mount),
+        Err(NoCode::Incomplete) => return sso_error(SsoFailure::Malformed, &mount),
     };
 
     let Some(sealed) = flow_cookie(&mount.path).read(&parts.headers) else {
@@ -652,7 +646,7 @@ async fn sso_callback_in(
     .await
     {
         Ok(a) => a,
-        Err(refused) => return clear_flow(refused),
+        Err(refused) => return refused,
     };
     // Claimed only past the throttle, so a throttled callback can be retried.
     if !crate::auth::sso::claim_flow(&flow) {
@@ -676,17 +670,16 @@ async fn sso_callback_in(
         }
     };
 
-    let identity = match provider.complete(&flow, &code, &state).await {
-        Ok((user, tokens)) => Identity::from_handshake(&provider, user, &tokens, &flow).await,
+    let handshake = finish_handshake(&provider, &flow, &code, &state, attempt, &door).await;
+    let (identity, attempt) = match handshake {
+        Ok(done) => done,
         Err(e) => {
             tracing::error!(target: "rustango::tenancy::member_auth", error = %e, "oauth2 complete failed");
-            door.handshake_failed(&e).await;
             let failure = match e {
                 crate::auth::oauth2::OAuthError::StateMismatch
                 | crate::auth::oauth2::OAuthError::FlowExpired => SsoFailure::Expired,
                 _ => SsoFailure::Upstream,
             };
-            attempt.failed().await;
             return clear_flow(sso_error(failure, &mount));
         }
     };
@@ -725,16 +718,17 @@ async fn sso_callback_in(
     };
     let member_id = admitted.user_id;
 
-    let member = match tenant_user(pool, member_id).await {
-        Some(u) if u.active => u,
-        Some(_) => {
+    let member = match admitted_user(pool, member_id).await {
+        Ok(Some(u)) if u.active => u,
+        Ok(Some(_)) => {
             tracing::warn!(target: "rustango::tenancy::member_auth", member_id, "member deactivated during sign-in");
             return clear_flow(sso_error(SsoFailure::Refused, &mount));
         }
-        None => {
+        Ok(None) => {
             tracing::warn!(target: "rustango::tenancy::member_auth", member_id, "member missing after sign-in");
             return clear_flow(sso_error(SsoFailure::Incomplete, &mount));
         }
+        Err(()) => return clear_flow(sso_error(SsoFailure::Incomplete, &mount)),
     };
     attempt.succeeded().await;
     let ttl = policy.session_ttl(config.session_ttl, member.is_superuser);
@@ -869,6 +863,9 @@ async fn handoff_member(
     let Some(tenant) = TenantSlug::of(&t.org) else {
         return sso_error(SsoFailure::Incomplete, mount);
     };
+    let Some(spent) = session_keys(&parts.extensions).map(|k| k.spent()) else {
+        return sso_error(SsoFailure::Unavailable, mount);
+    };
     let secret = t.session_secret().clone();
     let login_path = mount.url(&mount.login);
     let expect = central::Expect {
@@ -878,15 +875,8 @@ async fn handoff_member(
         slug,
         tenant: &tenant,
     };
-    let handed = match central::redeem_finish(
-        parts,
-        token,
-        &expect,
-        &secret,
-        t.registry(),
-        t.pool(),
-    )
-    .await
+    let handed = match central::redeem_finish(parts, token, &expect, &secret, &spent, t.pool())
+        .await
     {
         Ok(h) => h,
         Err(super::impersonation_handoff::HandoffError::StoreUnavailable) => {
@@ -1033,6 +1023,14 @@ pub(crate) async fn find_tenant_user(
         .await?
         .into_iter()
         .next())
+}
+
+/// [`find_tenant_user`] for a sign-in just admitted; a driver error is
+/// logged here, and is not a refusal.
+pub(crate) async fn admitted_user(pool: &Pool, id: i64) -> Result<Option<User>, ()> {
+    find_tenant_user(pool, id).await.map_err(|e| {
+        tracing::error!(target: "rustango::sso", error = %e, user_id = id, "reading the signed-in user failed");
+    })
 }
 
 /// The tenant user with this id, if it can be read.

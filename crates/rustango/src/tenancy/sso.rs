@@ -33,7 +33,8 @@ use crate::auth::sso::policy::{
 use crate::auth::sso::link::signal_refused;
 #[cfg(feature = "admin-sso")]
 use crate::auth::sso::{
-    build_provider_for, open_flow, seal_flow, FlowPurpose, FlowScope, SSO_FLOW_COOKIE,
+    build_provider_for, finish_handshake, open_flow, seal_flow, CallbackParams, FlowPurpose,
+    FlowScope, NoCode, SSO_FLOW_COOKIE,
 };
 #[cfg(feature = "admin-sso")]
 use crate::orm::signals::auth::{
@@ -58,15 +59,6 @@ const NO_ACCESS: &str = "no_access";
 /// The `?sso_error=` of a sign-up that waits for approval.
 pub(crate) const PENDING: &str = "pending";
 
-/// IdP callback params (`?code=…&state=…` or `?error=…`).
-#[cfg(feature = "admin-sso")]
-#[derive(serde::Deserialize, Default)]
-struct CallbackParams {
-    code: Option<String>,
-    state: Option<String>,
-    error: Option<String>,
-}
-
 /// SSO start params: where to land after sign-in, sealed into the flow.
 #[cfg(feature = "admin-sso")]
 #[derive(serde::Deserialize, Default)]
@@ -76,6 +68,8 @@ struct BeginParams {
 
 #[cfg(feature = "admin-sso")]
 use super::console_access::{ConsoleAccess, ConsoleRefused, ConsoleSignIn};
+#[cfg(feature = "admin-sso")]
+use super::impersonation_handoff::JtiBlacklist;
 #[cfg(feature = "admin-sso")]
 use super::member_auth;
 #[cfg(feature = "admin-sso")]
@@ -920,11 +914,10 @@ pub(super) async fn tenant_sso_callback(
 ) -> Response {
     let params: CallbackParams =
         serde_urlencoded::from_str(parts.uri.query().unwrap_or("")).unwrap_or_default();
-    if params.error.is_some() {
-        return login_error(routes, "denied");
-    }
-    let (Some(code), Some(cb_state)) = (params.code, params.state) else {
-        return login_error(routes, "callback");
+    let (code, cb_state) = match params.code_and_state(slug) {
+        Ok(got) => got,
+        Err(NoCode::Denied) => return login_error(routes, "denied"),
+        Err(NoCode::Incomplete) => return login_error(routes, "callback"),
     };
     let Some(sealed) = flow_cookie(cookie_path).read(&parts.headers) else {
         return login_error(routes, "expired");
@@ -985,12 +978,11 @@ pub(super) async fn tenant_sso_callback(
             return login_error(routes, "config");
         }
     };
-    let identity = match provider.complete(&flow, &code, &cb_state).await {
-        Ok((u, tokens)) => Identity::from_handshake(&provider, u, &tokens, &flow).await,
+    let handshake = finish_handshake(&provider, &flow, &code, &cb_state, attempt, &door).await;
+    let (identity, attempt) = match handshake {
+        Ok(done) => done,
         Err(e) => {
             tracing::warn!(target: "rustango::tenancy::sso", "handshake: {e}");
-            attempt.failed().await;
-            door.handshake_failed(&e).await;
             return login_error(routes, "handshake");
         }
     };
@@ -1020,10 +1012,12 @@ pub(super) async fn tenant_sso_callback(
             attempt.failed().await;
             return login_error(routes, REFUSED);
         }
-        Err(NotAdmitted::Failed) => return login_error(routes, REFUSED),
+        Err(NotAdmitted::Failed) => return login_error(routes, "config"),
     };
-    let Some(user) = member_auth::tenant_user(tenant_pool, uid).await else {
-        return login_error(routes, REFUSED);
+    let user = match member_auth::admitted_user(tenant_pool, uid).await {
+        Ok(Some(user)) => user,
+        Ok(None) => return login_error(routes, REFUSED),
+        Err(()) => return login_error(routes, "config"),
     };
     if !user.active {
         signal_refused(
@@ -1094,6 +1088,7 @@ pub(super) async fn tenant_sso_handoff(
     org: &Org,
     slug: &str,
     secret: &SessionSecret,
+    spent: &JtiBlacklist,
     rule: ConsoleAccess,
     tenant_pool: &Pool,
     registry_pool: &Pool,
@@ -1108,10 +1103,28 @@ pub(super) async fn tenant_sso_handoff(
         (Some(code), _) => login_error(routes, known_error(&code)),
         (None, None) => login_error(routes, "expired"),
         (None, Some(token)) => {
+            let scope = crate::auth::sso::policy::org_throttle_scope(org);
+            let door = login_door(org, SIGNAL_SOURCE, parts);
+            let begun = crate::auth::sso::policy::throttle_begin(
+                &scope,
+                &door,
+                &parts.extensions,
+                &parts.headers,
+            )
+            .await;
+            let attempt = match begun {
+                Ok(a) => a,
+                // The token and the bind cookie stay, so the browser can retry.
+                Err(mut refused) => {
+                    super::sso_handoff::no_leak(refused.headers_mut());
+                    return refused;
+                }
+            };
             handoff_session(
                 org,
                 slug,
                 secret,
+                spent,
                 rule,
                 tenant_pool,
                 registry_pool,
@@ -1119,6 +1132,7 @@ pub(super) async fn tenant_sso_handoff(
                 cookie_path,
                 parts,
                 &token,
+                attempt,
             )
             .await
         }
@@ -1155,6 +1169,7 @@ async fn handoff_session(
     org: &Org,
     slug: &str,
     secret: &SessionSecret,
+    spent: &JtiBlacklist,
     rule: ConsoleAccess,
     tenant_pool: &Pool,
     registry_pool: &Pool,
@@ -1162,6 +1177,7 @@ async fn handoff_session(
     cookie_path: &str,
     parts: &Parts,
     token: &str,
+    attempt: crate::auth::login_throttle::LoginAttempt,
 ) -> Response {
     use super::sso_central::{self as central, Purpose};
     let Some(tenant) = TenantSlug::of(org) else {
@@ -1174,15 +1190,8 @@ async fn handoff_session(
         slug,
         tenant: &tenant,
     };
-    let handed = match central::redeem_finish(
-        parts,
-        token,
-        &expect,
-        secret,
-        registry_pool,
-        tenant_pool,
-    )
-    .await
+    let handed = match central::redeem_finish(parts, token, &expect, secret, spent, tenant_pool)
+        .await
     {
         Ok(h) => h,
         Err(super::impersonation_handoff::HandoffError::StoreUnavailable) => {
@@ -1209,19 +1218,6 @@ async fn handoff_session(
     };
     let Some(uid) = handed.user.id.get().copied() else {
         return login_error(routes, REFUSED);
-    };
-    let scope = crate::auth::sso::policy::org_throttle_scope(org);
-    let door = login_door(org, SIGNAL_SOURCE, parts);
-    let attempt = match crate::auth::sso::policy::throttle_begin(
-        &scope,
-        &door,
-        &parts.extensions,
-        &parts.headers,
-    )
-    .await
-    {
-        Ok(a) => a,
-        Err(refused) => return refused,
     };
     let landing = tenant_landing(
         handed.next.as_deref(),

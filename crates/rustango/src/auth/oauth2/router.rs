@@ -237,6 +237,15 @@ async fn throttle_begin(
     }
 }
 
+/// Settle an attempt whose handshake failed.
+#[allow(clippy::unused_async)]
+async fn report_handshake(attempt: Attempt, e: &OAuthError) {
+    #[cfg(feature = "admin")]
+    attempt.handshake_failed(e).await;
+    #[cfg(not(feature = "admin"))]
+    let _ = (attempt, e);
+}
+
 /// Report a callback's outcome: a failure counts against the IP.
 #[allow(clippy::unused_async)]
 async fn report(attempt: Attempt, ok: bool) {
@@ -345,28 +354,26 @@ async fn callback_handler(
 
     let (user, tokens) = match provider.complete(&flow, &code, &callback_state).await {
         Ok(out) => out,
-        Err(OAuthError::StateMismatch) => {
-            return (StatusCode::BAD_REQUEST, "CSRF state mismatch").into_response()
-        }
-        // Audit N7b — a stale flow is a client/timeout condition, not an
-        // upstream-IdP failure: return 400 (like StateMismatch), not the
-        // catch-all 502 below.
-        Err(OAuthError::FlowExpired) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                "login flow expired — restart at /login",
-            )
-                .into_response()
-        }
         Err(e) => {
-            // `e` can carry the IdP body or upstream addresses: log it only.
-            tracing::warn!(target: "rustango::oauth2::router", error = %e, provider = %provider_name, "oauth2 callback failed");
-            report(attempt, false).await;
-            return (
-                StatusCode::BAD_GATEWAY,
-                "authentication failed at the identity provider",
-            )
-                .into_response();
+            report_handshake(attempt, &e).await;
+            // Audit N7b — a wrong state or a stale flow is a client condition,
+            // not an upstream-IdP failure: 400, not the catch-all 502.
+            let answer = match &e {
+                OAuthError::StateMismatch => (StatusCode::BAD_REQUEST, "CSRF state mismatch"),
+                OAuthError::FlowExpired => (
+                    StatusCode::BAD_REQUEST,
+                    "login flow expired — restart at /login",
+                ),
+                _ => {
+                    // `e` can carry the IdP body or upstream addresses: log it only.
+                    tracing::warn!(target: "rustango::oauth2::router", error = %e, provider = %provider_name, "oauth2 callback failed");
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        "authentication failed at the identity provider",
+                    )
+                }
+            };
+            return answer.into_response();
         }
     };
 
@@ -697,6 +704,51 @@ mod tests {
             .unwrap();
         let body = std::str::from_utf8(&body).unwrap();
         assert_eq!(body, "authentication failed at the identity provider");
+    }
+
+    /// A provider that is away spends no sign-in tries of the address; a
+    /// refused callback does.
+    #[cfg(feature = "admin")]
+    #[tokio::test]
+    async fn only_a_refused_handshake_counts_against_the_address() {
+        let registry = OAuth2Registry::new();
+        let mut p = providers::google("cid", "csec", "https://app/cb");
+        // Refused before any connection: the provider was never asked.
+        p.token_url = "https://10.9.8.7/token".into();
+        registry.register("acme", p);
+        let app = oauth2_router(registry, b"signing".to_vec(), true, dummy_success());
+        let ask = |uri: String, cookie: String| {
+            let mut req = Request::builder()
+                .uri(uri)
+                .header(header::COOKIE, cookie)
+                .body(Body::empty())
+                .unwrap();
+            let ip: std::net::SocketAddr = "10.250.6.1:4000".parse().unwrap();
+            req.extensions_mut().insert(axum::extract::ConnectInfo(ip));
+            app.clone().oneshot(req)
+        };
+        let limit = crate::auth::login_throttle::shared().limits().ip_limit;
+        for (forged, expect) in [
+            (false, StatusCode::BAD_GATEWAY),
+            (true, StatusCode::BAD_REQUEST),
+        ] {
+            for n in 0..limit {
+                let login = ask("/auth/acme/google/login".into(), String::new());
+                let login = login.await.unwrap();
+                assert_eq!(login.status(), StatusCode::SEE_OTHER, "{forged} {n}");
+                let to = login.headers()[header::LOCATION].to_str().unwrap();
+                let state = to
+                    .split(['?', '&'])
+                    .find_map(|kv| kv.strip_prefix("state="));
+                let state = if forged { "forged" } else { state.unwrap() };
+                let set = login.headers()[header::SET_COOKIE].to_str().unwrap();
+                let cookie = set.split(';').next().unwrap().to_owned();
+                let uri = format!("/auth/acme/google/callback?code=abc&state={state}");
+                assert_eq!(ask(uri, cookie).await.unwrap().status(), expect);
+            }
+        }
+        let login = ask("/auth/acme/google/login".into(), String::new());
+        assert_eq!(login.await.unwrap().status(), StatusCode::TOO_MANY_REQUESTS);
     }
 
     /// A flow begun at one tenant's provider is refused at another's callback.

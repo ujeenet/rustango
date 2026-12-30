@@ -29,7 +29,7 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
-use super::impersonation_handoff::{random_id, JtiBlacklist, APP_CODE_TAG};
+use super::impersonation_handoff::{random_id, APP_CODE_TAG};
 pub use super::impersonation_handoff::{HandoffError, HANDOFF_TTL_SECS};
 use super::member_auth::SsoSignIn;
 use crate::auth::signed_cookie::{secure_cookies, PasswordFingerprint, SessionSecret};
@@ -256,7 +256,7 @@ async fn open_app_code(
             Err(_) => return Err(HandoffError::StoreUnavailable),
         };
     if spend {
-        JtiBlacklist::with_store(super::used_jti::default_store(keys.registry.clone()))
+        keys.spent()
             .mark_used(&format!("{JTI_PREFIX}{}", c.jti), c.exp)
             .await?;
     }

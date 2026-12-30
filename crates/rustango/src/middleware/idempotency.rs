@@ -1798,14 +1798,14 @@ mod tests {
     async fn two_tenants_by_header_on_one_host_do_not_share_replays() {
         use crate::tenancy::extractors::TenantContext;
         use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
-        let ctx = StdArc::new(TenantContext {
-            pools: StdArc::new(TenantPools::new(
+        let ctx = StdArc::new(TenantContext::new(
+            StdArc::new(TenantPools::new(
                 crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
             )),
-            resolver: ChainResolver::new().push(XOrgResolver),
-            session_secret: SessionSecret::from_bytes(vec![1; 32]),
-            operator_secret: SessionSecret::from_bytes(vec![2; 32]),
-        });
+            ChainResolver::new().push(XOrgResolver),
+            SessionSecret::from_bytes(vec![1; 32]),
+            SessionSecret::from_bytes(vec![2; 32]),
+        ));
         let counter = StdArc::new(AtomicUsize::new(0));
         let app = counting_app(counter.clone(), IdempotencyLayer::new(cache()))
             .layer(axum::Extension(ctx));
@@ -1920,14 +1920,14 @@ mod tests {
     fn with_failing_context(app: Router) -> Router {
         use crate::tenancy::extractors::TenantContext;
         use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
-        app.layer(axum::Extension(StdArc::new(TenantContext {
-            pools: StdArc::new(TenantPools::new(
+        app.layer(axum::Extension(StdArc::new(TenantContext::new(
+            StdArc::new(TenantPools::new(
                 crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
             )),
-            resolver: ChainResolver::new().push(FailOrX),
-            session_secret: SessionSecret::from_bytes(vec![1; 32]),
-            operator_secret: SessionSecret::from_bytes(vec![2; 32]),
-        })))
+            ChainResolver::new().push(FailOrX),
+            SessionSecret::from_bytes(vec![1; 32]),
+            SessionSecret::from_bytes(vec![2; 32]),
+        ))))
     }
 
     /// No tenant matched (an apex webhook on a hand-built stack): keyed

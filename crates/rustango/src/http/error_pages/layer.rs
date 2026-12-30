@@ -735,14 +735,14 @@ mod tests {
             use crate::tenancy::extractors::TenantContext;
             use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
             let secret = || SessionSecret::from_bytes(vec![7; 32]);
-            let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-                pools: Arc::new(TenantPools::new(
+            let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+                Arc::new(TenantPools::new(
                     crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
                 )),
-                resolver: ChainResolver::new(),
-                session_secret: secret(),
-                operator_secret: secret(),
-            });
+                ChainResolver::new(),
+                secret(),
+                secret(),
+            ));
             let org = Arc::new(crate::testkit::org_with(|o| o.slug = "acme".into()));
             // A dispatched org is reused, so the page needs only the cookies.
             let dispatched = kept(Asker::Browser, |r| {

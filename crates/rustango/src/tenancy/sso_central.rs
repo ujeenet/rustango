@@ -37,10 +37,13 @@ use super::impersonation_handoff::{
     START_TAG,
 };
 use super::server::LinkApex;
+use crate::auth::login_throttle::{LoginAttempt, LoginDoor};
 use crate::auth::signed_cookie::{secure_cookies, PasswordFingerprint, SealedToken, SessionSecret};
 use crate::auth::sso::link::LinkSource;
-use crate::auth::sso::policy::{Identity, Surface};
-use crate::auth::sso::{build_provider_for, FlowCookie, OAuth2Flow};
+use crate::auth::sso::policy::Surface;
+use crate::auth::sso::{
+    build_provider_for, finish_handshake, CallbackParams, FlowCookie, NoCode, OAuth2Flow,
+};
 use crate::auth::User;
 use crate::core::tenant::{Org, TenantSlug};
 use crate::sql::Pool;
@@ -459,13 +462,6 @@ struct StartParams {
     t: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct CallbackParams {
-    code: Option<String>,
-    state: Option<String>,
-    error: Option<String>,
-}
-
 /// A plain page for a refusal with nowhere safe to send the browser.
 fn dead_end(status: StatusCode) -> Response {
     let mut resp = (
@@ -678,6 +674,7 @@ async fn central_callback(
     let Some(state) = q.state.as_deref() else {
         return dead_end(StatusCode::BAD_REQUEST);
     };
+    let spent = keys.spent();
     let cookie_name = flow_cookie_name(state);
     let cookie = FlowCookie::new(&cookie_name, "/", secure_cookies());
     let Some(Ok(cf)) = cookie
@@ -701,19 +698,41 @@ async fn central_callback(
     let Some(origin) = hand_back_origin(&registry, &org, &start, &apex).await else {
         return dead_end(StatusCode::FORBIDDEN);
     };
-    let mut resp =
-        match finish_central(&org, &start, flow, &q, &parts, &session, &registry, &slug).await {
-            Ok(fin) => {
-                let mut fin = fin;
-                fin.aud.clone_from(&origin);
-                let token = SealedToken::seal(session.key(), FINISH_TAG, &fin);
-                redirect(&format!(
-                    "{origin}{}/sso/{slug}/handoff?t={token}",
-                    start.login_path
-                ))
-            }
-            Err(why) => bounce(&origin, &start, why),
-        };
+    let finished = match q.code_and_state(&slug) {
+        Ok(got) => {
+            let scope = crate::auth::sso::policy::org_throttle_scope(&org);
+            let door = super::sso::login_door(&org, start.purpose.signal_source(), &parts);
+            let begun = crate::auth::sso::policy::throttle_begin(
+                &scope,
+                &door,
+                &parts.extensions,
+                &parts.headers,
+            )
+            .await;
+            let throttled = match begun {
+                Ok(attempt) => (attempt, door),
+                // The flow cookie stays, so a throttled callback can be retried.
+                Err(refused) => return refused,
+            };
+            finish_central(
+                &org, &start, flow, got, &parts, &session, &registry, &spent, &slug, throttled,
+            )
+            .await
+        }
+        Err(NoCode::Denied) => Err(Bounce::Denied),
+        Err(NoCode::Incomplete) => Err(Bounce::Expired),
+    };
+    let mut resp = match finished {
+        Ok(mut fin) => {
+            fin.aud.clone_from(&origin);
+            let token = SealedToken::seal(session.key(), FINISH_TAG, &fin);
+            redirect(&format!(
+                "{origin}{}/sso/{slug}/handoff?t={token}",
+                start.login_path
+            ))
+        }
+        Err(why) => bounce(&origin, &start, why),
+    };
     for c in cookie.clear() {
         append_cookie(&mut resp, &c);
     }
@@ -726,28 +745,18 @@ async fn finish_central(
     org: &Org,
     start: &Start,
     flow: OAuth2Flow,
-    q: &CallbackParams,
+    (code, state): (String, String),
     parts: &Parts,
     session: &SessionSecret,
     registry: &Pool,
+    spent: &JtiBlacklist,
     slug: &str,
+    (attempt, door): (LoginAttempt, LoginDoor),
 ) -> Result<Finish, Bounce> {
-    if q.error.is_some() {
-        return Err(Bounce::Denied);
-    }
-    let (Some(code), Some(state)) = (q.code.as_deref(), q.state.as_deref()) else {
-        return Err(Bounce::Expired);
-    };
-    let scope = crate::auth::sso::policy::org_throttle_scope(org);
-    let door = super::sso::login_door(org, start.purpose.signal_source(), parts);
-    let attempt =
-        crate::auth::sso::policy::throttle_begin(&scope, &door, &parts.extensions, &parts.headers)
-            .await
-            .map_err(|_| Bounce::Expired)?;
     // One callback per flow on every replica.
     let flow_exp = i64::try_from(flow.created_at).unwrap_or(0) + FLOW_TTL_SECS;
-    JtiBlacklist::with_store(super::used_jti::default_store(registry.clone()))
-        .mark_used(&format!("{FLOW_JTI_PREFIX}{}", sha256(state)), flow_exp)
+    spent
+        .mark_used(&format!("{FLOW_JTI_PREFIX}{}", sha256(&state)), flow_exp)
         .await
         .map_err(|e| match e {
             HandoffError::AlreadyUsed => Bounce::Expired,
@@ -761,7 +770,7 @@ async fn finish_central(
     crate::sql::schema_alias::request_scope(
         seed,
         admit_central(
-            org, start, flow, code, state, parts, session, registry, &pool, slug, attempt, &door,
+            org, start, flow, &code, &state, parts, session, registry, &pool, slug, attempt, &door,
         ),
     )
     .await
@@ -793,8 +802,8 @@ async fn admit_central(
     registry: &Pool,
     pool: &Pool,
     slug: &str,
-    attempt: crate::auth::login_throttle::LoginAttempt,
-    door: &crate::auth::login_throttle::LoginDoor,
+    attempt: LoginAttempt,
+    door: &LoginDoor,
 ) -> Result<Finish, Bounce> {
     let central = match sso_central_host() {
         Ok(Some(c)) => c,
@@ -827,15 +836,12 @@ async fn admit_central(
             tracing::error!(target: "rustango::tenancy::sso", "central callback build: {e}");
             Bounce::Config
         })?;
-    let identity = match provider.complete(&flow, code, state).await {
-        Ok((u, tokens)) => Identity::from_handshake(&provider, u, &tokens, &flow).await,
-        Err(e) => {
+    let (identity, attempt) = finish_handshake(&provider, &flow, code, state, attempt, door)
+        .await
+        .map_err(|e| {
             tracing::warn!(target: "rustango::tenancy::sso", "central handshake: {e}");
-            attempt.failed().await;
-            door.handshake_failed(&e).await;
-            return Err(Bounce::Handshake);
-        }
-    };
+            Bounce::Handshake
+        })?;
     let policy = match start.purpose {
         Purpose::Member => found
             .policy
@@ -865,11 +871,12 @@ async fn admit_central(
             attempt.failed().await;
             return Err(Bounce::Refused);
         }
-        Err(super::sso::NotAdmitted::Failed) => return Err(Bounce::Refused),
+        Err(super::sso::NotAdmitted::Failed) => return Err(Bounce::Config),
     };
-    let user = match super::member_auth::tenant_user(pool, admitted.user_id).await {
-        Some(u) if u.active => u,
-        _ => return Err(Bounce::Refused),
+    let user = match super::member_auth::admitted_user(pool, admitted.user_id).await {
+        Ok(Some(u)) if u.active => u,
+        Ok(_) => return Err(Bounce::Refused),
+        Err(()) => return Err(Bounce::Config),
     };
     attempt.succeeded().await;
     let now = chrono::Utc::now().timestamp();
@@ -922,7 +929,7 @@ pub(crate) async fn redeem_finish(
     token: &str,
     expect: &Expect<'_>,
     secret: &SessionSecret,
-    registry: &Pool,
+    spent: &JtiBlacklist,
     pool: &Pool,
 ) -> Result<Handed, HandoffError> {
     let fin: Finish = SealedToken::open(secret.key(), FINISH_TAG, token)
@@ -949,7 +956,7 @@ pub(crate) async fn redeem_finish(
     if !crate::crypto::internal::constant_time_compare(sent.as_bytes(), fin.bind.as_bytes()) {
         return Err(HandoffError::WrongBrowser);
     }
-    JtiBlacklist::with_store(super::used_jti::default_store(registry.clone()))
+    spent
         .mark_used(&format!("{FINISH_JTI_PREFIX}{}", fin.jti), fin.exp)
         .await?;
     let user = super::member_auth::find_tenant_user(pool, fin.uid)
