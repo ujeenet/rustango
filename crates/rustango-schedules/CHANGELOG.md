@@ -5,6 +5,10 @@ All notable changes to `rustango-schedules`. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The page says "Not recorded" for a job that was cancelled or removed, not "Finished".
+
 ## [0.2.0] — 2026-12-24
 
 It needs rustango 0.99.

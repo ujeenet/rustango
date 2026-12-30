@@ -153,7 +153,9 @@ fn job_words(job: Option<&JobState>) -> &'static str {
         Some(JobState::Waiting { attempts: 0, .. }) => "Waiting for a worker",
         Some(JobState::Waiting { .. }) => "Failed, will try again",
         Some(JobState::Failed { .. }) => "Failed",
-        _ => "Finished",
+        Some(_) => "Finished",
+        // Cancelled, removed, or ended with no history kept.
+        None => "Not recorded",
     }
 }
 

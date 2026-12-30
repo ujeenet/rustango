@@ -3,6 +3,13 @@
 All notable changes to `rustango-dynmodels`. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The crate has its own version number.
 
+## [Unreleased]
+
+### Fixed
+
+- The import page shows your own recent files, a superuser sees all, and dropping an index or a rule asks first.
+- A CSV export also defuses a cell that starts with a wide `＝`, `＋`, `－` or `＠`.
+
 ## [0.1.1] — 2026-12-25
 
 ### Fixed

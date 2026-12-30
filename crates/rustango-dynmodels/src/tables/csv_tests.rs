@@ -490,7 +490,7 @@ async fn an_export_is_safe_and_complete() {
         let shop = row(json!({"name": "@SUM(1)"}));
         let key = shops.insert(&shop, pool).await.unwrap();
         let key = &key.as_map()["id"];
-        let notes = ["=1+1", "-2", "+3", "\tx", "a,\"b\"", "fine"];
+        let notes = ["=1+1", "-2", "+3", "\tx", "a,\"b\"", "fine", "＝1"];
         let rows =
             notes.map(|n| row(json!({"note": n, "price": "-1.50", "open": true, "shop_id": key})));
         sales.insert_many(&rows, pool).await.unwrap();
@@ -501,8 +501,8 @@ async fn an_export_is_safe_and_complete() {
             "shop.name",
         ]);
         let (n, safe) = write(CsvExport::new(), q.clone()).await;
-        assert_eq!(n, 6);
-        let want = "note,price,open,shop.name\n'=1+1,-1.50,true,'@SUM(1)\n'-2,-1.50,true,'@SUM(1)\n'+3,-1.50,true,'@SUM(1)\n'\tx,-1.50,true,'@SUM(1)\n\"a,\"\"b\"\"\",-1.50,true,'@SUM(1)\nfine,-1.50,true,'@SUM(1)\n";
+        assert_eq!(n, 7);
+        let want = "note,price,open,shop.name\n'=1+1,-1.50,true,'@SUM(1)\n'-2,-1.50,true,'@SUM(1)\n'+3,-1.50,true,'@SUM(1)\n'\tx,-1.50,true,'@SUM(1)\n\"a,\"\"b\"\"\",-1.50,true,'@SUM(1)\nfine,-1.50,true,'@SUM(1)\n'＝1,-1.50,true,'@SUM(1)\n";
         assert_eq!(safe, want, "{at}");
         let (_, raw) = write(CsvExport::new().raw().delimiter(b';'), q.clone()).await;
         assert!(raw.contains("\n=1+1;-1.50;true;@SUM(1)\n"), "{at}: {raw}");

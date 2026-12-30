@@ -53,7 +53,7 @@
       <tbody>{% for i in indexes %}<tr>
         <td data-label="Columns"><code>{{ i.columns | join(sep=", ") }}</code>{% if i.only %}<br><small class="faint">Only rows where {{ i.only }}</small>{% endif %}</td>
         <td data-label="Rules">{% if i.unique %}No two the same{% else %}<span class="faint">None</span>{% endif %}</td>
-        {% if may_change %}<td class="col-actions"><form method="post" action="{{ base }}/{{ id }}/index/{{ i.name }}/drop">{{ csrf | safe }}<button type="submit" class="btn-row-action" aria-label="Drop the index on {{ i.columns | join(sep=", ") }}">Drop</button></form></td>{% endif %}
+        {% if may_change %}<td class="col-actions"><form method="post" action="{{ base }}/{{ id }}/index/{{ i.name }}/drop" data-confirm="Drop this index?" data-confirm-label="Drop">{{ csrf | safe }}<button type="submit" class="btn-row-action" aria-label="Drop the index on {{ i.columns | join(sep=", ") }}">Drop</button></form></td>{% endif %}
       </tr>{% endfor %}</tbody>
     </table></div>{% endif %}
   </section>
@@ -67,7 +67,7 @@
       <tbody>{% for r in checks %}<tr>
         <td data-label="Rule">{{ r.text }}</td>
         <td data-label="Name"><code>{{ r.name }}</code></td>
-        {% if may_change %}<td class="col-actions"><form method="post" action="{{ base }}/{{ id }}/rule/{{ r.name }}/drop">{{ csrf | safe }}<button type="submit" class="btn-row-action" aria-label="Drop the rule {{ r.name }}">Drop</button></form></td>{% endif %}
+        {% if may_change %}<td class="col-actions"><form method="post" action="{{ base }}/{{ id }}/rule/{{ r.name }}/drop" data-confirm="Drop this rule? Rows that break it can then be saved." data-confirm-label="Drop">{{ csrf | safe }}<button type="submit" class="btn-row-action" aria-label="Drop the rule {{ r.name }}">Drop</button></form></td>{% endif %}
       </tr>{% endfor %}</tbody>
     </table></div>{% endif %}
   </section>
