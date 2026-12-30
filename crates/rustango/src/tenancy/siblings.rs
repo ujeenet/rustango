@@ -1280,10 +1280,10 @@ pub(crate) struct NewTenant {
 /// [`SchemaAliasError::Collision`], a sibling name the rule renders badly,
 /// driver errors.
 pub(crate) async fn check_unique(
-    registry: &Pool,
-    secrets: &super::TenantSecrets,
+    urls: &super::pools::TenantUrls,
     new: &NewTenant,
 ) -> Result<(), TenancyError> {
+    let registry = urls.registry();
     let Some(rule) = crate::sql::schema_alias::schema_alias_rule() else {
         return Ok(());
     };
@@ -1302,7 +1302,7 @@ pub(crate) async fn check_unique(
     if wants.is_empty() {
         return Ok(());
     }
-    let taken = Taken::build(registry, secrets).await?;
+    let taken = Taken::build(registry, urls.secrets()).await?;
     let scope = Scope::of(registry);
     for w in &wants {
         taken.check(&w.physical)?;
@@ -1329,7 +1329,7 @@ pub(crate) async fn check_unique(
         }
     }
     if new.claim_own {
-        refuse_unclaimed_names(registry, secrets, &rule, &claims, scope, new, &wants).await?;
+        refuse_unclaimed_names(urls, &rule, &claims, scope, new, &wants).await?;
     }
     Ok(())
 }
@@ -1340,15 +1340,14 @@ pub(crate) async fn check_unique(
 /// it never claims one), which `new`'s first run would adopt. A row that
 /// cannot be read is [`Taken::check_new`]'s.
 async fn refuse_unclaimed_names(
-    registry: &Pool,
-    secrets: &super::TenantSecrets,
+    urls: &super::pools::TenantUrls,
     rule: &crate::sql::schema_alias::SchemaAliasRule,
     claims: &[TenantSibling],
     scope: Scope,
     new: &NewTenant,
     wants: &[Want],
 ) -> Result<(), TenancyError> {
-    use super::secrets::SecretsResolver as _;
+    let registry = urls.registry();
     let registry_place = ServerPlace::of_pool(registry);
     let (orgs, _) = Org::fetch_reporting(Org::objects(), registry).await?;
     for org in orgs {
@@ -1365,11 +1364,10 @@ async fn refuse_unclaimed_names(
                 .clone()
                 .map(|p| (p, org.effective_schema().to_owned()))
         } else {
-            let Some(reference) = org.database_url.as_deref() else {
-                continue;
-            };
-            match secrets.resolve(reference).await {
+            match urls.url(&org).await {
                 Ok(url) => ServerPlace::of_url(&url).zip(super::db_identity::url_database(&url)),
+                // Neither its own URL nor a template: it uses no database.
+                Err(TenancyError::MissingDatabaseUrl { .. }) => None,
                 Err(e) => {
                     tracing::warn!(target: "rustango::tenancy", tenant = %org.slug, error = %e,
                         "schema aliases: tenant URL unreadable; its siblings were not checked");

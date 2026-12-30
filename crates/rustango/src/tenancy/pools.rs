@@ -554,13 +554,22 @@ impl TenantUrls {
         &self.registry
     }
 
+    pub(crate) fn secrets(&self) -> &TenantSecrets {
+        &self.secrets
+    }
+
+    /// `org`'s URL, its own or the template's, before any login goes in.
+    pub(crate) async fn url(&self, org: &Org) -> Result<String, TenancyError> {
+        let reference = self.database_url_ref(org)?;
+        Ok(self.secrets.resolve(&reference).await?)
+    }
+
     /// See [`TenantPools::pool_login`].
     pub(crate) async fn pool_login(
         &self,
         org: &Org,
     ) -> Result<super::logins::PoolLogin, TenancyError> {
-        let reference = self.database_url_ref(org)?;
-        let url = self.secrets.resolve(&reference).await?;
+        let url = self.url(org).await?;
         let generation = super::logins::LoginGeneration::of(org)?;
         let login = super::logins::PoolLogin::resolve(
             &org.slug,

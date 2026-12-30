@@ -180,13 +180,19 @@ fn mysql_url(db: &str) -> String {
 
 #[cfg(all(feature = "sqlite", feature = "mysql"))]
 async fn add_org(pool: &Pool, slug: &str, url: &str) {
+    add_org_at(pool, slug, Some(url)).await;
+}
+
+/// [`add_org`], or with no URL a tenant that lives where the template says.
+#[cfg(all(feature = "sqlite", feature = "mysql"))]
+async fn add_org_at(pool: &Pool, slug: &str, url: Option<&str>) {
     let mut org = crate::testkit::org_with(|o| {
         o.id = crate::sql::Auto::default();
         o.slug = slug.into();
         o.display_name = slug.into();
         o.storage_mode = StorageMode::Database;
         o.backend_kind = BackendKind::MySql;
-        o.database_url = Some(url.to_owned());
+        o.database_url = url.map(str::to_owned);
         o.schema_name = None;
         o.host_pattern = None;
         o.port = None;
@@ -256,13 +262,6 @@ async fn spoil(pool: &Pool, slug: &str) {
 async fn an_unreadable_row_is_skipped_and_its_names_stay_its_own() {
     let _s = SERIAL.lock().await;
     let _rule = test_rule::warehouse(NoTenant::Error).await;
-    let new = |own: &str| NewTenant {
-        slug: "new".into(),
-        place: ServerPlace("db.example:3306".into()),
-        own: own.into(),
-        claim_own: true,
-        schema_mode: false,
-    };
     let refused = |e: TenancyError, name: &str| {
         assert!(
             matches!(&e, TenancyError::SchemaAlias(SchemaAliasError::Collision { name: n, with })
@@ -277,11 +276,11 @@ async fn an_unreadable_row_is_skipped_and_its_names_stay_its_own() {
     add_org(&pool, "a", &mysql_url("app_aaaaaaaaaaaa_web")).await;
     let taken = Taken::build(&pool, &secrets()).await.unwrap();
     assert_eq!(backfill(&pools, &taken).await.unwrap(), 2, "only a's");
-    check_unique(&pool, &secrets(), &new("app_cccccccccccc_web"))
+    check_unique(&pools.tenant_urls(), &new_tenant("app_cccccccccccc_web"))
         .await
         .expect("nothing in common with the bad row");
     // The bad row's sibling, as a new tenant's own database.
-    let e = check_unique(&pool, &secrets(), &new("app_bbbbbbbbbbbb_dw"))
+    let e = check_unique(&pools.tenant_urls(), &new_tenant("app_bbbbbbbbbbbb_dw"))
         .await
         .unwrap_err();
     refused(e, "app_bbbbbbbbbbbb_dw");
@@ -313,6 +312,44 @@ async fn an_unreadable_row_is_skipped_and_its_names_stay_its_own() {
         backfill(&pools, &taken).await.unwrap_err(),
         "app_cccccccccccc_web",
     );
+}
+
+/// A tenant about to be created on the MySQL server of [`mysql_url`].
+#[cfg(all(feature = "sqlite", feature = "mysql"))]
+fn new_tenant(own: &str) -> NewTenant {
+    NewTenant {
+        slug: "new".into(),
+        place: ServerPlace("db.example:3306".into()),
+        own: own.into(),
+        claim_own: true,
+        schema_mode: false,
+    }
+}
+
+/// A tenant with no URL of its own lives where the template says, so a new
+/// tenant may take neither its sibling nor, as a sibling, its database.
+#[cfg(all(feature = "sqlite", feature = "mysql"))]
+#[tokio::test]
+async fn a_template_tenants_names_are_not_free() {
+    let _s = SERIAL.lock().await;
+    let _rule = test_rule::warehouse(NoTenant::Error).await;
+    for (slug, own) in [
+        ("aaaaaaaaaaaa_web", "app_aaaaaaaaaaaa_dw"),
+        ("aaaaaaaaaaaa_dw", "app_aaaaaaaaaaaa_web"),
+    ] {
+        let (pool, pools) = sqlite_registry().await;
+        add_org_at(&pool, slug, None).await;
+        check_unique(&pools.tenant_urls(), &new_tenant(own))
+            .await
+            .expect("with no template the tenant has no database");
+        let urls = pools.url_template(mysql_url("app_{slug}")).tenant_urls();
+        let e = check_unique(&urls, &new_tenant(own)).await.unwrap_err();
+        assert!(
+            matches!(&e, TenancyError::SchemaAlias(SchemaAliasError::Collision { with, .. })
+                if with == "another tenant"),
+            "{e:?}"
+        );
+    }
 }
 
 /// Counts URL lookups; each reference is its own URL.

@@ -59,6 +59,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Data migration steps: `update` and `delete` respect `limit(n)`. Before, they changed every matching row.
 - `make:views`: the edit form keeps a stored `false` in an `Option<bool>` and a choice that is no longer listed. Run `make:views` again to get the new form.
 - `UpdateView`: an unticked checkbox saves `false` in an `Option<bool>` too. Before, it saved `NULL`.
+- Schema aliases: a new tenant can no longer take a database name that belongs to a tenant from `url_template`. Before, its first run could use that tenant's database.
 - `migrate-tenant-storage` is recorded as a run. A purge, password change or setup can no longer start in the middle of a move, nor a move in the middle of them.
 - Purge reads the tenant again after it opens its run, so a tenant moved meanwhile is not purged at its old place.
 - Operator console: a purge started there is written to the audit log when it fails too.

@@ -1173,7 +1173,7 @@ async fn provision_reported<DB: TenantDb>(
 
     // A database on a saved server gets its name now, so every check sees it.
     let (named, redraw) = named_on_server(pools.provision_hooks(), request);
-    let checked = match checked_request(&registry, pools.secrets(), registry_url, &named).await {
+    let checked = match checked_request(&pools.tenant_urls(), registry_url, &named).await {
         Ok(r) => r,
         Err(e) => {
             // A racing create's row may be what clashed.
@@ -2287,11 +2287,11 @@ impl CheckedRequest {
 /// Every free-text field, the database URL, then the routing clash check.
 /// Shared with `api::create_tenant`.
 pub(crate) async fn checked_request(
-    registry: &crate::sql::Pool,
-    secrets: &TenantSecrets,
+    urls: &super::pools::TenantUrls,
     registry_url: &str,
     request: &ProvisionRequest,
 ) -> Result<CheckedRequest, TenancyError> {
+    let (registry, secrets) = (urls.registry(), urls.secrets());
     let normalized = validate_fields(request).map_err(TenancyError::Validation)?;
     let backend = BackendKind::of(registry);
     if let Some(asked) = normalized.backend.filter(|b| *b != backend) {
@@ -2333,7 +2333,7 @@ pub(crate) async fn checked_request(
         source,
     };
     if let Some(new) = checked.names(registry) {
-        super::siblings::check_unique(registry, secrets, &new).await?;
+        super::siblings::check_unique(urls, &new).await?;
     }
     Ok(checked)
 }
@@ -3064,12 +3064,12 @@ impl RolledBack {
 /// and routing, the URL vetted, or server rights and names free. Returns
 /// an existing database's resolved URL, to probe; never show it.
 pub(crate) async fn dry_run(
-    registry: &crate::sql::Pool,
-    secrets: &TenantSecrets,
+    urls: &super::pools::TenantUrls,
     deriver: &super::logins::fleet::Deriver<'_>,
     registry_url: &str,
     request: &ProvisionRequest,
 ) -> Result<Option<String>, TenancyError> {
+    let registry = urls.registry();
     let taken = Org::objects()
         .where_(Org::slug.eq(request.slug.clone()))
         .first(registry)
@@ -3077,7 +3077,7 @@ pub(crate) async fn dry_run(
     if taken.is_some() {
         return Err(TakenName::Slug(request.slug.clone()).into());
     }
-    let checked = checked_request(registry, secrets, registry_url, request).await?;
+    let checked = checked_request(urls, registry_url, request).await?;
     let Some(server) = checked.server() else {
         return Ok(checked.probe_target().map(ToOwned::to_owned));
     };
@@ -4544,8 +4544,7 @@ impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
             let completed = self.with_default_host(&completed);
             let (named, _) = named_on_server(self.pools.provision_hooks(), &completed);
             let url = dry_run(
-                &registry,
-                self.pools.secrets(),
+                &self.pools.tenant_urls(),
                 &|| self.pools.login_deriver().cloned(),
                 &self.registry_url,
                 &named,
