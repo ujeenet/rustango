@@ -171,6 +171,25 @@ that `GET {prefix}` answers `429`. Set `RUSTANGO_MCP_SSE_PER_AGENT` /
 `RUSTANGO_MCP_SSE_PER_TENANT` to change them (`0` is no cap).
 With several replicas, see [Several processes](#several-processes).
 
+Some OAuth clients look for the authorization server's document at the root of
+the host, with the prefix at the end:
+`/.well-known/oauth-authorization-server/mcp`. A router nested under `/mcp`
+cannot answer there. If your client needs it, send that path to the document:
+
+```rust
+use axum::{response::Redirect, routing::get};
+use rustango::mcp;
+
+let api = axum::Router::new()
+    .nest("/mcp", mcp::secure_tenant_router_from_settings(&settings.mcp))
+    .route(
+        "/.well-known/oauth-authorization-server/mcp",
+        get(|| async { Redirect::temporary("/mcp/.well-known/oauth-authorization-server") }),
+    );
+```
+
+The document names the host of the request, so one route serves every tenant.
+
 ### Several processes
 
 A client's stream is open on one pod. A grant may happen on another, or in

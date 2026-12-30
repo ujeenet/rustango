@@ -558,7 +558,7 @@ impl ViewSet {
             Body::Replace | Body::Patch => WriteKind::Update,
         };
         let bridge = self.serializers.write(kind);
-        // The serializer's own limits: `validate()` refuses past them.
+        // The serializer's limits and the column's are both checked: the tighter one is true.
         let shape = bridge.and_then(|b| b.shape());
         let mut s = Schema::object();
         let mut required = Vec::new();
@@ -569,10 +569,10 @@ impl ViewSet {
             let key = self.body_key(f.name, kind);
             let mut prop = field_to_schema(f);
             if let Some(own) = shape.as_ref().and_then(|s| s.properties.get(key)) {
-                prop.min_length = own.min_length.or(prop.min_length);
-                prop.max_length = own.max_length.or(prop.max_length);
-                prop.minimum = own.minimum.or(prop.minimum);
-                prop.maximum = own.maximum.or(prop.maximum);
+                prop.min_length = tighter(own.min_length, prop.min_length, |a, b| a > b);
+                prop.max_length = tighter(own.max_length, prop.max_length, |a, b| a < b);
+                prop.minimum = tighter(own.minimum, prop.minimum, |a, b| a > b);
+                prop.maximum = tighter(own.maximum, prop.maximum, |a, b| a < b);
             }
             s = s.property(key, if f.nullable { prop.nullable() } else { prop });
             let defaulted = body == Body::Create && absent_takes_default(f, Encoding::Json);
@@ -746,6 +746,14 @@ impl ViewSet {
             Some(envelope) => envelope.schema(body),
             None => body,
         }
+    }
+}
+
+/// The stricter of two limits, where `stricter(a, b)` says `a` is.
+fn tighter<T: Copy>(a: Option<T>, b: Option<T>, stricter: fn(T, T) -> bool) -> Option<T> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(if stricter(a, b) { a } else { b }),
+        _ => a.or(b),
     }
 }
 

@@ -1334,6 +1334,36 @@ async fn update_view_keeps_line_breaks(pool: &Pool) {
     );
 }
 
+/// An empty object shows as an empty input: a save keeps it, and is no error.
+async fn update_view_keeps_an_empty_json_object(pool: &Pool) {
+    let (status, page) = send(
+        pool,
+        Method::POST,
+        "/events/new",
+        &form("2026-09-29", 7, true).replace("%7B%22k%22%3A1%7D", ""),
+    )
+    .await;
+    assert!(status.is_redirection(), "create: {status} {page}");
+    let e = events(pool).await.remove(0);
+    assert_eq!(e.meta, serde_json::json!({}));
+    let edit = format!("/events/{}/edit", e.id.get().expect("pk"));
+    let (status, page) = send(pool, Method::POST, &edit, "author_id=8&done=true&meta=").await;
+    assert!(status.is_redirection(), "update: {status} {page}");
+    let e = events(pool).await.remove(0);
+    assert_eq!((e.author_id, e.meta), (8, serde_json::json!({})));
+}
+
+/// A new row's text is stored with LF, and a line break counts once.
+async fn create_view_saves_line_breaks_as_lf(pool: &Pool) {
+    let long = "x".repeat(30);
+    let body = format!("title={long}%0D%0Ab&note=a%0D%0Ab");
+    let (status, page) = send(pool, Method::POST, "/stories/new", &body).await;
+    assert!(status.is_redirection(), "{status} {page}");
+    let now = story(pool).await;
+    assert_eq!(now.title, format!("{long}\nb"));
+    assert_eq!(now.note.as_deref(), Some("a\nb"));
+}
+
 /// The list's fields may be named by their SQL column.
 async fn list_view_takes_column_names(pool: &Pool) {
     for (writer, body) in [(1, "pear"), (2, "apple"), (1, "plum")] {
@@ -1379,6 +1409,8 @@ tri_dialect_test! {
         list_view_takes_column_names,
         update_view_keeps_what_its_inputs_cannot_show,
         update_view_keeps_line_breaks,
+        update_view_keeps_an_empty_json_object,
+        create_view_saves_line_breaks_as_lf,
         create_view_unsent_field_takes_the_column_default,
         form_views_ignore_unlisted_columns,
         update_view_keeps_an_unsent_field,

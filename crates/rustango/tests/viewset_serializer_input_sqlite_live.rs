@@ -904,6 +904,28 @@ fn spec_body(vs: rustango::api::viewset::ViewSet, path: &str, method: &str) -> s
     v[method]["requestBody"]["content"]["application/json"]["schema"].clone()
 }
 
+/// Its limits are looser than the column's, which a write checks too.
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Item)]
+struct WideItemSerializer {
+    #[serializer(max_length = 500)]
+    pub name: String,
+    #[serializer(max_length = 9)]
+    pub slug: String,
+}
+
+/// The spec states the stricter of the serializer's limit and the column's.
+#[cfg(feature = "openapi")]
+#[test]
+fn spec_request_bodies_carry_the_tighter_limit() {
+    use rustango::api::viewset::ViewSet;
+    let vs = ViewSet::for_model(Item::SCHEMA, &["id", "name", "slug"])
+        .serializer::<WideItemSerializer>();
+    let post = spec_body(vs, "/x", "post");
+    assert_eq!(post["properties"]["name"]["maxLength"], 120, "{post}");
+    assert_eq!(post["properties"]["slug"]["maxLength"], 9, "{post}");
+}
+
 /// Write bodies were the item schema, so a `read_only` field was
 /// offered, a `write_only` one hidden, and a `source` rename spelled as output.
 #[cfg(feature = "openapi")]

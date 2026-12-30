@@ -52,6 +52,32 @@ async fn authorization_server_metadata_advertises_client_credentials() {
     assert_eq!(body["grant_types_supported"][0], "client_credentials");
 }
 
+/// The recipe of docs/mcp.md for clients that ask at the host's root.
+#[tokio::test]
+async fn a_root_route_leads_to_the_nested_metadata() {
+    use axum::{response::Redirect, routing::get};
+    const DOCUMENT: &str = "/mcp/.well-known/oauth-authorization-server";
+    let secret = b"oauth-test-secret-thirty-two-bytes-min!!".to_vec();
+    let secret = rustango::auth::signed_cookie::SessionSecret::from_bytes(secret);
+    let mcp = rustango::mcp::tenant_router_authed(Arc::new(JwtLifecycle::new(secret)));
+    let app = axum::Router::new().nest("/mcp", mcp).route(
+        "/.well-known/oauth-authorization-server/mcp",
+        get(|| async { Redirect::temporary(DOCUMENT) }),
+    );
+    let ask = |path: &str| {
+        let req = Request::get(path).header("host", "app.example");
+        app.clone().oneshot(req.body(Body::empty()).unwrap())
+    };
+    let resp = ask("/.well-known/oauth-authorization-server/mcp")
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
+    let resp = ask(resp.headers()["location"].to_str().unwrap()).await;
+    let bytes = resp.unwrap().into_body().collect().await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes.to_bytes()).unwrap();
+    assert_eq!(body["issuer"], "https://app.example/mcp");
+}
+
 // localhost origin falls back to http (dev).
 #[tokio::test]
 async fn localhost_origin_uses_http() {

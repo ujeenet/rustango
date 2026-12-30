@@ -118,6 +118,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - MySQL: a unique key with the same name as a foreign key is read as its own. Before, drift checks could mix them up.
 - `UpdateView`: a field sent back as the form showed it keeps its stored value. Before, a save cut a date and time to whole seconds, turned an empty text into NULL and changed line breaks.
 - `ListView`: `filter_fields`, `search_fields` and `ordering_fields` accept a SQL column name, as documented. Before, such a filter was ignored and every row was listed.
+- `UpdateView` saves a row whose required JSON or list field is empty. Before, it said that the field is required.
+- `CreateView` stores text with LF line breaks and counts a line break once, as `UpdateView` does.
+- `make:views`: the edit form shows a short text with line breaks in a text area. Run `make:views` again to get the new form.
 - `UpdateView`: a save with nothing changed goes to the success page. Edited text is stored with LF line breaks.
 - `CreateView`, `UpdateView` and `DeleteView` refuse to mount on the tenant tables `rustango_orgs` and `rustango_org_hosts`. They cannot check that a host is free.
 - Translations editor: a save writes only the cells you changed. Before, it could undo what another person saved meanwhile.
@@ -150,7 +153,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Page links: a `?` inside a query value is kept.
 - MCP: with `allowed_origins`, a browser can read the 429 and 413 answers and the `Retry-After` and `WWW-Authenticate` headers. Preflight requests no longer count against the rate limit.
 - MCP: the protected-resource document names the issuer, as RFC 9728 asks, not the address of its metadata.
-- ViewSet OpenAPI: request bodies state the serializer's length and number limits.
+- ViewSet OpenAPI: request bodies state the serializer's length and number limits, or the column's where they are stricter.
 - Media: moving or tagging a file that is missing or deleted answers `404`.
 - `HttpClient` honours a `Retry-After` given as a date.
 - Flat pages: a path with spaces or non-ASCII letters is found.

@@ -77,7 +77,12 @@ pub(crate) fn log_weak_store(store: SecurityStore, weakness: Weakness) {
 }
 
 /// The one wording every weak store is logged and refused with.
-pub(crate) fn weak_store_message(store: SecurityStore, weakness: Weakness) -> String {
+fn weak_store_message(store: SecurityStore, weakness: Weakness) -> String {
+    message(store, weakness, "`[cache] backend = \"redis\"` or ")
+}
+
+/// `setting` is the settings key to name before the call, if the app reads one.
+fn message(store: SecurityStore, weakness: Weakness, setting: &str) -> String {
     let name = store.name();
     match (store, weakness) {
         (SecurityStore::JtiStore, _) => format!(
@@ -92,8 +97,7 @@ pub(crate) fn weak_store_message(store: SecurityStore, weakness: Weakness) -> St
         ),
         (_, Weakness::ProcessLocal) => format!(
             "{name} counts in this process only, so each replica allows its own attempts; \
-             install a shared cache with `[cache] backend = \"redis\"` or \
-             `rustango::cache::configure_shared(cache)`"
+             install a shared cache with {setting}`rustango::cache::configure_shared(cache)`"
         ),
         (_, Weakness::StoresNothing) => format!(
             "{name} uses a cache that stores nothing (`NullCache`), so it never counts; \
@@ -118,11 +122,18 @@ pub(crate) struct WeakStore {
 
 impl std::fmt::Display for WeakStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "the prod tier refuses to start: {}",
-            weak_store_message(self.store, self.weakness)
-        )
+        let message = weak_store_message(self.store, self.weakness);
+        write!(f, "{REFUSED}: {message}")
+    }
+}
+
+const REFUSED: &str = "the prod tier refuses to start";
+
+#[cfg(all(feature = "admin", feature = "runserver"))]
+impl WeakStore {
+    /// The refusal for an app that reads no settings file: it names only code.
+    pub(crate) fn without_settings(self) -> String {
+        format!("{REFUSED}: {}", message(self.store, self.weakness, ""))
     }
 }
 
@@ -186,6 +197,20 @@ mod tests {
             msg.contains("prod tier refuses") && msg.contains("redis"),
             "{msg}"
         );
+    }
+
+    /// An app without a settings file is told only what it can do in code.
+    #[cfg(all(feature = "admin", feature = "runserver"))]
+    #[test]
+    fn a_refusal_without_settings_names_only_code() {
+        let weak = WeakStore {
+            store: SecurityStore::AccountLockout,
+            weakness: Weakness::ProcessLocal,
+        };
+        let msg = weak.without_settings();
+        assert!(msg.starts_with("the prod tier refuses to start: "), "{msg}");
+        assert!(msg.contains("cache::configure_shared(cache)"), "{msg}");
+        assert!(!msg.contains("[cache]"), "{msg}");
     }
 
     #[test]

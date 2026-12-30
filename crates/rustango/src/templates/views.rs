@@ -2513,12 +2513,13 @@ fn form_fields(
 }
 
 /// Whether the input must be filled. An unticked checkbox is `false`, a
-/// `blank` string may be empty, and on create an empty defaulted field
-/// takes its column default, so none of those is `required`.
+/// `blank` string may be empty, empty JSON is `{}`, an empty list has no
+/// items, and on create an empty defaulted field takes its column default,
+/// so none of those is `required`.
 fn input_required(f: &FieldSchema, kind: crate::core::WriteKind) -> bool {
     use crate::core::FieldType as T;
     !f.nullable
-        && f.ty != T::Bool
+        && !matches!(f.ty, T::Bool | T::Json | T::Array(_))
         && !(f.blank && f.ty == T::String)
         && !(kind == crate::core::WriteKind::Insert
             && crate::forms::absent_takes_default(f, crate::forms::Encoding::Form))
@@ -2850,42 +2851,36 @@ async fn handle_create_post(
     parts: Parts,
     crate::http::Form(form): crate::http::Form,
 ) -> Response {
-    let form = canonical_form(state.schema, form);
-    let (mut columns, mut values, mut errors) = parse_request_form(
-        (state.schema, &state.fields),
-        &form,
-        crate::core::WriteKind::Insert,
-        &parts,
-    );
-    merge_validator_errors(state.validator.as_ref(), &form, &mut errors);
+    let to = (state.validator.as_ref(), &state.success);
+    save_create((&state.pool, &parts), &state.page(), form, to).await
+}
+
+/// CreateView's POST, shared by the static and tenant routers.
+async fn save_create(
+    (pool, parts): (&Pool, &Parts),
+    page: &FormPage<'_>,
+    form: HashMap<String, String>,
+    (validator, success): (Option<&Validator>, &SuccessTarget),
+) -> Response {
+    let schema = page.schema;
+    let mut form = canonical_form(schema, form);
+    crate::forms::input_value::settle_text(schema, &mut form, None);
+    let kind = crate::core::WriteKind::Insert;
+    let (mut columns, mut values, mut errors) =
+        parse_request_form((schema, page.fields), &form, kind, parts);
+    merge_validator_errors(validator, &form, &mut errors);
+    let again = |errors| {
+        let csrf = CsrfCookie::of(parts);
+        page.render(&FormMode::Create, &form, &errors, &csrf, parts)
+    };
     if !errors.is_empty() {
-        return state.page().render(
-            &FormMode::Create,
-            &form,
-            &errors,
-            &CsrfCookie::of(&parts),
-            &parts,
-        );
+        return again(errors);
     }
     // Schema-driven INSERT: nothing else supplies these.
-    crate::forms::stamp_auto_timestamps(state.schema, &mut columns, &mut values);
-    match create_insert(
-        (&state.pool, &parts),
-        state.schema,
-        &state.success,
-        columns,
-        values,
-    )
-    .await
-    {
+    crate::forms::stamp_auto_timestamps(schema, &mut columns, &mut values);
+    match create_insert((pool, parts), schema, success, columns, values).await {
         Ok(url) => axum::response::Redirect::to(&url).into_response(),
-        Err(WriteFailed::Refused(errors)) => state.page().render(
-            &FormMode::Create,
-            &form,
-            &errors,
-            &CsrfCookie::of(&parts),
-            &parts,
-        ),
+        Err(WriteFailed::Refused(errors)) => again(errors),
         Err(WriteFailed::Error(resp)) => resp,
     }
 }
@@ -5479,39 +5474,8 @@ mod tenant {
         t: TenantScope,
         crate::http::Form(form): crate::http::Form,
     ) -> Response {
-        let form = super::canonical_form(state.schema, form);
-        let (mut columns, mut values, mut errors) = super::parse_request_form(
-            (state.schema, &state.fields),
-            &form,
-            crate::core::WriteKind::Insert,
-            &parts,
-        );
-        super::merge_validator_errors(state.validator.as_ref(), &form, &mut errors);
-        if !errors.is_empty() {
-            let csrf = CsrfCookie::of(&parts);
-            return state
-                .page()
-                .render(&super::FormMode::Create, &form, &errors, &csrf, &parts);
-        }
-        // Schema-driven INSERT: nothing else supplies these.
-        crate::forms::stamp_auto_timestamps(state.schema, &mut columns, &mut values);
-        let insert = super::create_insert(
-            (t.pool(), &parts),
-            state.schema,
-            &state.success,
-            columns,
-            values,
-        );
-        match insert.await {
-            Ok(url) => axum::response::Redirect::to(&url).into_response(),
-            Err(super::WriteFailed::Refused(errors)) => {
-                let csrf = CsrfCookie::of(&parts);
-                state
-                    .page()
-                    .render(&super::FormMode::Create, &form, &errors, &csrf, &parts)
-            }
-            Err(super::WriteFailed::Error(resp)) => resp,
-        }
+        let to = (state.validator.as_ref(), &state.success);
+        super::save_create((t.pool(), &parts), &state.page(), form, to).await
     }
 
     pub(super) async fn handle_update_get_tenant(
@@ -5628,6 +5592,28 @@ mod tests {
                     "{view} served {}",
                     s.table
                 );
+            }
+        }
+    }
+
+    /// An input that shows an empty value for a stored one cannot be required.
+    #[test]
+    fn empty_json_and_lists_are_not_required() {
+        let title = &schema_two_fields().fields[1];
+        let of = |ty| FieldSchema {
+            ty,
+            ..title.clone()
+        };
+        for kind in [
+            crate::core::WriteKind::Insert,
+            crate::core::WriteKind::Update,
+        ] {
+            assert!(input_required(title, kind));
+            for ty in [
+                FieldType::Json,
+                FieldType::Array(crate::core::ArrayElem::Text),
+            ] {
+                assert!(!input_required(&of(ty), kind), "{ty:?}");
             }
         }
     }

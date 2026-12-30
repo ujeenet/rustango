@@ -411,6 +411,17 @@ async fn the_pages_turn_and_translate(pool: &Pool) {
     }
     let page = b.get(&edit).await;
     assert!(page.body.contains(">حفظ</button>"), "{}", page.body);
+
+    // A one-line input would drop the line break on the next save.
+    let mut g = gadget("two\nlines");
+    g.insert(pool).await.expect("gadget");
+    let edit = format!("/gadget/{}/edit", g.id.get().expect("pk"));
+    let page = b.get(&edit).await;
+    assert!(
+        page.body.contains("<textarea id=\"id_name\""),
+        "{}",
+        page.body
+    );
 }
 
 fn gadget(name: &str) -> Gadget {

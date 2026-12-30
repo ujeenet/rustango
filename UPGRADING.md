@@ -183,6 +183,9 @@ Nothing to change in your code. There is no migration.
   now sorts the result. A column that the result does not have is refused with
   `QueryError::OrderNotInResult`; before, the order was dropped. Remove such an
   `order_by`, or group by its column.
+- **`AppBuilder` on the prod tier** refuses to serve sign-in pages while the
+  account lockout counts in one process only. Call
+  `rustango::cache::configure_shared(cache)` with a Redis or database cache first.
 - **MCP metadata:** `authorization_servers` holds the issuer, such as
   `https://h/mcp`. A client that opened it as a document must add
   `/.well-known/oauth-authorization-server`.

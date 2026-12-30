@@ -48,7 +48,7 @@
       <input type="time" step="any" id="id_{{ field.name }}" name="{{ field.name }}" value="{{ field.value }}"{% if field.required %} required{% endif %}>
       {% elif field.ty == "datetime" %}
       <input type="datetime-local" step="any" id="id_{{ field.name }}" name="{{ field.name }}" value="{{ field.value }}"{% if field.required %} required{% endif %}>
-      {% elif field.ty == "uuid" or field.max_length and field.max_length <= 255 %}
+      {% elif field.ty == "uuid" or field.max_length and field.max_length <= 255 and field.value is not containing(pat="\n") %}
       <input type="text" id="id_{{ field.name }}" name="{{ field.name }}" value="{{ field.value }}"{% if field.max_length %} maxlength="{{ field.max_length }}"{% endif %}{% if field.required %} required{% endif %}>
       {% else %}
       {# The line break after the tag is not part of the value. #}
