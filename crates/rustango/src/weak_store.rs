@@ -13,17 +13,19 @@ pub(crate) enum SecurityStore {
     HmacNonce,
     JtiStore,
     Mailer,
+    OneTimeLink,
 }
 
 impl SecurityStore {
     #[cfg_attr(not(feature = "cache"), allow(dead_code))]
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::AccountLockout,
         Self::LoginThrottle,
         Self::RateLimit,
         Self::HmacNonce,
         Self::JtiStore,
         Self::Mailer,
+        Self::OneTimeLink,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -34,6 +36,7 @@ impl SecurityStore {
             Self::HmacNonce => "HMAC nonce store",
             Self::JtiStore => "JWT revocation store",
             Self::Mailer => "mailer",
+            Self::OneTimeLink => "one-time link store",
         }
     }
 }
@@ -94,6 +97,10 @@ fn message(store: SecurityStore, weakness: Weakness, setting: &str) -> String {
             "{name} keeps mail in this process (`console` or `memory`), so password-reset \
              links never leave the server; set `[mail] backend = \"smtp\"` or pass \
              `Cli::mailer`"
+        ),
+        (SecurityStore::OneTimeLink, Weakness::ProcessLocal) => format!(
+            "{name} is in-memory: a used link works again on other replicas and after a \
+             restart; pass the `*_single_use` helpers a shared cache"
         ),
         (_, Weakness::ProcessLocal) => format!(
             "{name} counts in this process only, so each replica allows its own attempts; \

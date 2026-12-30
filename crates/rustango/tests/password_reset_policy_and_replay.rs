@@ -207,6 +207,47 @@ async fn a_weak_password_does_not_consume_the_link() {
     );
 }
 
+/// A server too busy to hash keeps the link: the user was told to try later.
+#[cfg(feature = "testkit")]
+#[tokio::test]
+async fn a_busy_server_does_not_consume_the_link() {
+    let pool = pool_with_user().await;
+    let (url, c) = (link(&pool), cache());
+
+    let held = rustango::auth::passwords::hold_all_hash_slots().await;
+    let err = confirm_once(&pool, &url, STRONG, &c).await.unwrap_err();
+    assert!(
+        matches!(&err, AuthFlowError::Database(f) if f.is_try_later()),
+        "{err:?}"
+    );
+    drop(held);
+    assert_eq!(confirm_once(&pool, &url, STRONG, &c).await, Ok(1));
+    // Used now, for real.
+    let again = confirm_once(&pool, &url, STRONG, &c).await;
+    assert_eq!(again, Err(AuthFlowError::AlreadyUsed));
+}
+
+/// A write the database failed gives the link back.
+#[tokio::test]
+async fn a_failed_write_gives_the_link_back() {
+    let pool = pool_with_user().await;
+    let (url, c) = (link(&pool), cache());
+    let rename = |from: &str, to: &str| {
+        let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+        let pool = pool.clone();
+        async move {
+            rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
+                .await
+                .expect("rename");
+        }
+    };
+    rename("prp_users", "prp_away").await;
+    let err = confirm_once(&pool, &url, STRONG, &c).await.unwrap_err();
+    assert!(matches!(err, AuthFlowError::Database(_)), "{err:?}");
+    rename("prp_away", "prp_users").await;
+    assert_eq!(confirm_once(&pool, &url, STRONG, &c).await, Ok(1));
+}
+
 /// Two caches are two blacklists — the same footgun as the JWT stores.
 /// Pinned so nobody concludes single-use is a property of the token.
 #[tokio::test]

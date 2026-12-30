@@ -131,7 +131,10 @@ pub(crate) fn note_on_shared(store: SecurityStore) {
 }
 
 /// [`note_weak_store`] for a store on `cache`, if `cache` is weak.
-#[cfg_attr(not(any(feature = "admin", feature = "hmac-auth")), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "admin", feature = "hmac-auth", feature = "auth_flows")),
+    allow(dead_code)
+)]
 pub(crate) fn note_cache(store: SecurityStore, cache: &dyn Cache) {
     if let Some(w) = Weakness::of(cache) {
         note_weak_store(store, w);

@@ -484,26 +484,10 @@ pub async fn confirm_password_reset(
     new_password: &str,
     secret: &[u8],
 ) -> Result<i64, AuthFlowError> {
-    let LinkTarget {
-        pool,
-        scope,
-        registry,
-    } = target.into();
-    let (user_id, iat) = PasswordReset::verify_issued(&scope, url, secret)?;
-    check_password_strength(new_password)?;
-    sso_allows_password(pool, registry, user_id).await?;
-    // Not a delegation to `_into`: this form owns `rustango_users`, so it
-    // also stamps `password_changed_at` and ends existing sessions.
-    write_password_hash(
-        pool,
-        user_id,
-        new_password,
-        "rustango_users",
-        "id",
-        "password_hash",
-        Some(Rotation::since(iat)),
-    )
-    .await
+    ReadyReset::check(target.into(), url, new_password, secret, None)
+        .await?
+        .write()
+        .await
 }
 
 /// As [`confirm_password_reset`] but writes the new hash into a
@@ -519,7 +503,8 @@ pub async fn confirm_password_reset(
 /// the tenant or bare-admin user table; any other table is not checked.
 ///
 /// # Errors
-/// Same shape as [`confirm_password_reset`].
+/// Same shape as [`confirm_password_reset`]; [`AuthFlowError::Expired`] also
+/// when the table has no row for the user.
 #[cfg(feature = "passwords")]
 #[allow(clippy::too_many_arguments)]
 pub async fn confirm_password_reset_into(
@@ -531,24 +516,15 @@ pub async fn confirm_password_reset_into(
     pk_column: &str,
     password_column: &str,
 ) -> Result<i64, AuthFlowError> {
-    let LinkTarget {
-        pool,
-        scope,
-        registry,
-    } = target.into();
-    let user_id = PasswordReset::verify(&scope, url, secret)?;
-    check_password_strength(new_password)?;
-    sso_allows_password_into(pool, registry, user_id, user_table).await?;
-    write_password_hash(
-        pool,
-        user_id,
-        new_password,
-        user_table,
-        pk_column,
-        password_column,
-        None,
-    )
-    .await
+    let table = ResetTable {
+        name: user_table,
+        pk: pk_column,
+        password: password_column,
+    };
+    ReadyReset::check(target.into(), url, new_password, secret, Some(table))
+        .await?
+        .write()
+        .await
 }
 
 /// As [`confirm_password_reset`] but the link is **single-use**: the
@@ -560,8 +536,8 @@ pub async fn confirm_password_reset_into(
 /// email is a working account takeover for the rest of the TTL, *after*
 /// the legitimate user has completed their reset.
 ///
-/// The password policy is checked before the token is consumed, so a
-/// rejected password does not burn the user's link.
+/// The link is used up only once the new password is ready to store: a
+/// rejected password, a busy server or a failed database keeps it.
 ///
 /// # Errors
 /// As [`confirm_password_reset`], plus [`AuthFlowError::AlreadyUsed`].
@@ -573,27 +549,10 @@ pub async fn confirm_password_reset_single_use(
     secret: &[u8],
     cache: &std::sync::Arc<dyn crate::cache::Cache>,
 ) -> Result<i64, AuthFlowError> {
-    let LinkTarget {
-        pool,
-        scope,
-        registry,
-    } = target.into();
-    let (user_id, iat) = PasswordReset::verify_issued(&scope, url, secret)?;
-    check_password_strength(new_password)?;
-    sso_allows_password(pool, registry, user_id).await?;
-    consume_single_use(url, cache).await?;
-    // As with the non-single-use form: this one owns `rustango_users`,
-    // so it stamps `password_changed_at` too.
-    write_password_hash(
-        pool,
-        user_id,
-        new_password,
-        "rustango_users",
-        "id",
-        "password_hash",
-        Some(Rotation::since(iat)),
-    )
-    .await
+    ReadyReset::check(target.into(), url, new_password, secret, None)
+        .await?
+        .write_once(url, cache)
+        .await
 }
 
 /// As [`confirm_password_reset_single_use`] but writes into a
@@ -614,56 +573,167 @@ pub async fn confirm_password_reset_single_use_into(
     pk_column: &str,
     password_column: &str,
 ) -> Result<i64, AuthFlowError> {
-    let LinkTarget {
-        pool,
-        scope,
-        registry,
-    } = target.into();
-    let user_id = PasswordReset::verify(&scope, url, secret)?;
-    // Policy before consumption: a weak password must not cost the user
-    // their link, but a replay must not reach the write.
-    check_password_strength(new_password)?;
-    sso_allows_password_into(pool, registry, user_id, user_table).await?;
-    consume_single_use(url, cache).await?;
-    write_password_hash(
-        pool,
-        user_id,
-        new_password,
-        user_table,
-        pk_column,
-        password_column,
-        None,
-    )
-    .await
+    let table = ResetTable {
+        name: user_table,
+        pk: pk_column,
+        password: password_column,
+    };
+    ReadyReset::check(target.into(), url, new_password, secret, Some(table))
+        .await?
+        .write_once(url, cache)
+        .await
+}
+
+/// A caller-named table a reset writes into.
+#[cfg(feature = "passwords")]
+struct ResetTable<'a> {
+    name: &'a str,
+    pk: &'a str,
+    password: &'a str,
+}
+
+/// Where [`ReadyReset`] writes.
+#[cfg(feature = "passwords")]
+enum ResetInto<'a> {
+    /// `rustango_users`: also stamps `password_changed_at`, so older sessions
+    /// end, and lands only while the password is unchanged since the link.
+    Users(Rotation),
+    /// Only the password column: the table may have no stamp.
+    Table(ResetTable<'a>),
+}
+
+/// A reset with everything checked and the new password hashed: what can be
+/// refused or busy comes before a single-use link is spent.
+#[cfg(feature = "passwords")]
+struct ReadyReset<'a> {
+    pool: &'a Pool,
+    user_id: i64,
+    hash: String,
+    into: ResetInto<'a>,
+}
+
+#[cfg(feature = "passwords")]
+impl<'a> ReadyReset<'a> {
+    async fn check(
+        target: LinkTarget<'a>,
+        url: &str,
+        new_password: &str,
+        secret: &[u8],
+        table: Option<ResetTable<'a>>,
+    ) -> Result<Self, AuthFlowError> {
+        let LinkTarget {
+            pool,
+            scope,
+            registry,
+        } = target;
+        let (user_id, into) = match table {
+            None => {
+                let (id, iat) = PasswordReset::verify_issued(&scope, url, secret)?;
+                (id, ResetInto::Users(Rotation::since(iat)))
+            }
+            Some(t) => {
+                let id = PasswordReset::verify(&scope, url, secret)?;
+                (id, ResetInto::Table(t))
+            }
+        };
+        check_password_strength(new_password)?;
+        let table = match &into {
+            ResetInto::Users(_) => RESET_USERS.table,
+            ResetInto::Table(t) => t.name,
+        };
+        sso_allows_password_into(pool, registry, user_id, table).await?;
+        let hash = crate::auth::passwords::hash_async(new_password)
+            .await
+            .map_err(|e| {
+                AuthFlowError::Database(DatabaseFault {
+                    message: e.to_string(),
+                    try_later: matches!(e, crate::auth::passwords::PasswordError::Busy),
+                })
+            })?;
+        Ok(Self {
+            pool,
+            user_id,
+            hash,
+            into,
+        })
+    }
+
+    /// [`Self::write`] for a single-use link. A write the database failed
+    /// gives the link back.
+    #[cfg(feature = "cache")]
+    async fn write_once(
+        self,
+        url: &str,
+        cache: &std::sync::Arc<dyn crate::cache::Cache>,
+    ) -> Result<i64, AuthFlowError> {
+        let used = consume_single_use(url, cache).await?;
+        let written = self.write().await;
+        if matches!(written, Err(AuthFlowError::Database(_))) {
+            used.give_back().await;
+        }
+        written
+    }
+
+    /// Store the hash. `Expired` when no row took it: the user is gone, or
+    /// the password changed since the link.
+    async fn write(self) -> Result<i64, AuthFlowError> {
+        let Self {
+            pool,
+            user_id,
+            hash,
+            into,
+        } = self;
+        let written = match into {
+            ResetInto::Users(rotation) => {
+                rotate_user_password(pool, user_id, hash, &rotation).await?
+            }
+            ResetInto::Table(t) => {
+                // Raw: the table and columns are caller-named, so there is no model.
+                let dialect = pool.dialect();
+                let sql = format!(
+                    "UPDATE {} SET {} = {} WHERE {} = {}",
+                    dialect.quote_ident(t.name),
+                    dialect.quote_ident(t.password),
+                    dialect.placeholder(1),
+                    dialect.quote_ident(t.pk),
+                    dialect.placeholder(2),
+                );
+                let args = vec![
+                    crate::core::SqlValue::String(hash),
+                    crate::core::SqlValue::I64(user_id),
+                ];
+                crate::sql::raw_execute_pool(&sql, args, pool).await?
+            }
+        };
+        if written == 0 {
+            return Err(AuthFlowError::Expired);
+        }
+        Ok(user_id)
+    }
 }
 
 /// A tenant user an SSO rule keeps off passwords gets no reset either.
-#[cfg(feature = "passwords")]
+#[cfg(all(feature = "passwords", feature = "sso", feature = "tenancy"))]
 async fn sso_allows_password(
     pool: &Pool,
     registry: Option<&Pool>,
     user_id: i64,
 ) -> Result<(), AuthFlowError> {
-    #[cfg(all(feature = "sso", feature = "tenancy"))]
-    {
-        use crate::sql::FetcherPool as _;
-        let found = crate::auth::User::objects()
-            .filter("id", user_id)
-            .fetch(pool)
-            .await?;
-        if let Some(user) = found.first() {
-            if !crate::auth::sso::lifecycle::password_rules(pool, registry, user).await? {
-                return Err(AuthFlowError::PasswordLoginDisabled);
-            }
+    use crate::sql::FetcherPool as _;
+    let found = crate::auth::User::objects()
+        .filter("id", user_id)
+        .fetch(pool)
+        .await?;
+    if let Some(user) = found.first() {
+        if !crate::auth::sso::lifecycle::password_rules(pool, registry, user).await? {
+            return Err(AuthFlowError::PasswordLoginDisabled);
         }
     }
-    #[cfg(not(all(feature = "sso", feature = "tenancy")))]
-    let _ = (pool, registry, user_id);
     Ok(())
 }
 
-/// [`sso_allows_password`] for a caller-named table: only the tenant and
-/// bare-admin user tables carry SSO rules.
+/// Refuse a reset the SSO rules forbid. Only the tenant and bare-admin user
+/// tables carry such rules.
 #[cfg(feature = "passwords")]
 #[allow(unused_variables)]
 async fn sso_allows_password_into(
@@ -720,58 +790,6 @@ impl Rotation {
     fn issued(&self) -> Result<chrono::DateTime<chrono::Utc>, AuthFlowError> {
         chrono::DateTime::from_timestamp_micros(self.link_issued_at).ok_or(AuthFlowError::Malformed)
     }
-}
-
-/// Hash and store the new password. Shared by the replayable and
-/// single-use confirm helpers.
-///
-/// `rotation`, when given, stamps `password_changed_at` in the same UPDATE
-/// so older sessions end, and the UPDATE lands only if the password
-/// has not changed since the link was issued. `None` for a
-/// caller-named table, which may have no such column.
-#[cfg(feature = "passwords")]
-async fn write_password_hash(
-    pool: &Pool,
-    user_id: i64,
-    new_password: &str,
-    user_table: &str,
-    pk_column: &str,
-    password_column: &str,
-    rotation: Option<Rotation>,
-) -> Result<i64, AuthFlowError> {
-    let hash = crate::auth::passwords::hash_async(new_password)
-        .await
-        .map_err(|e| {
-            AuthFlowError::Database(DatabaseFault {
-                message: e.to_string(),
-                try_later: matches!(e, crate::auth::passwords::PasswordError::Busy),
-            })
-        })?;
-    if let Some(rotation) = rotation {
-        let written = rotate_user_password(pool, user_id, hash, &rotation).await?;
-        // A changed password (or a missing row) ends the link.
-        return if written == 0 {
-            Err(AuthFlowError::Expired)
-        } else {
-            Ok(user_id)
-        };
-    }
-    // Raw: the table and columns are caller-named, so there is no model.
-    let dialect = pool.dialect();
-    let sql = format!(
-        "UPDATE {} SET {} = {} WHERE {} = {}",
-        dialect.quote_ident(user_table),
-        dialect.quote_ident(password_column),
-        dialect.placeholder(1),
-        dialect.quote_ident(pk_column),
-        dialect.placeholder(2),
-    );
-    let args = vec![
-        crate::core::SqlValue::String(hash),
-        crate::core::SqlValue::I64(user_id),
-    ];
-    crate::sql::raw_execute_pool(&sql, args, pool).await?;
-    Ok(user_id)
 }
 
 /// The `rustango_users` columns a reset writes. Built by hand so the
@@ -978,7 +996,7 @@ fn extract_query(url: &str, key: &str) -> Option<String> {
 async fn consume_single_use(
     url: &str,
     cache: &std::sync::Arc<dyn crate::cache::Cache>,
-) -> Result<(), AuthFlowError> {
+) -> Result<UsedLink, AuthFlowError> {
     let sig = extract_query(url, "signature").ok_or(AuthFlowError::Malformed)?;
     let cache = crate::cache::unobserved(cache.clone());
     if cache.stores_nothing() {
@@ -988,9 +1006,10 @@ async fn consume_single_use(
         );
         return Err(AuthFlowError::AlreadyUsed);
     }
+    crate::cache::note_cache(crate::cache::SecurityStore::OneTimeLink, cache.as_ref());
     let key = format!("authflow_used:{sig}");
     match cache.add(&key, "1", Some(single_use_ttl(url))).await {
-        Ok(true) => Ok(()),
+        Ok(true) => Ok(UsedLink { cache, key }),
         Ok(false) => Err(AuthFlowError::AlreadyUsed),
         Err(e) => {
             tracing::error!(target: "rustango::auth_flows", error = %e, "single-use token refused: cache failed");
@@ -999,8 +1018,27 @@ async fn consume_single_use(
     }
 }
 
+/// The marker of a link just used up.
+#[cfg(feature = "cache")]
+struct UsedLink {
+    #[cfg_attr(not(feature = "passwords"), allow(dead_code))]
+    cache: crate::cache::BoxedCache,
+    #[cfg_attr(not(feature = "passwords"), allow(dead_code))]
+    key: String,
+}
+
+#[cfg(all(feature = "passwords", feature = "cache"))]
+impl UsedLink {
+    /// The link did nothing, so it works again.
+    async fn give_back(self) {
+        if let Err(e) = self.cache.delete(&self.key).await {
+            tracing::error!(target: "rustango::auth_flows", error = %e, "a link that changed nothing stays used up");
+        }
+    }
+}
+
 /// Remaining lifetime of the token from its `expires` param (unix secs),
-/// so the used-marker lives exactly as long as the token could be valid.
+/// plus a margin: a replica whose clock runs behind still takes the link.
 /// Falls back to 1h when `expires` is absent/unparseable/in the past.
 #[cfg(feature = "cache")]
 fn single_use_ttl(url: &str) -> Duration {
@@ -1012,6 +1050,9 @@ fn single_use_ttl(url: &str) -> Duration {
         .map(|exp| Duration::from_secs(exp.saturating_sub(now)))
         .filter(|d| !d.is_zero())
         .unwrap_or(Duration::from_secs(3600))
+        .saturating_add(Duration::from_secs(
+            crate::auth::jti_store::SKEW_MARGIN_SECS.unsigned_abs(),
+        ))
 }
 
 // Was byte-identical to `crate::http::url_codec::url_encode`
@@ -1030,6 +1071,16 @@ mod tests {
 
     fn scope() -> LinkScope {
         LinkScope::unbound("acme")
+    }
+
+    /// The used marker outlives the link by the clock margin, so a replica
+    /// whose clock runs behind still sees it.
+    #[cfg(feature = "cache")]
+    #[test]
+    fn the_used_marker_outlives_the_link() {
+        let ttl = Duration::from_secs(600);
+        let url = MagicLink::issue(&scope(), "https://x/in", "a@b.c", SECRET, ttl);
+        assert!(single_use_ttl(&url) >= ttl + Duration::from_secs(290));
     }
 
     /// The hand-built schema must match the `User` model it stands in for.

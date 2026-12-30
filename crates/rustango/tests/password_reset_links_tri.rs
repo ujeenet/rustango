@@ -13,7 +13,8 @@ mod secrets;
 use std::time::Duration;
 
 use rustango::auth::flows::{
-    confirm_password_reset, AuthFlowError, LinkScope, LinkTarget, PasswordReset, SingleDb,
+    confirm_password_reset, confirm_password_reset_into, AuthFlowError, LinkScope, LinkTarget,
+    PasswordReset, SingleDb,
 };
 use rustango::auth::User;
 use rustango::sql::{DialectKind, FetcherPool as _, Pool};
@@ -60,6 +61,32 @@ async fn hash(pool: &Pool, id: i64) -> String {
         .unwrap()
         .remove(0)
         .password_hash
+}
+
+/// A reset for a user who is gone wrote nothing, so it does not say OK.
+async fn a_reset_of_a_deleted_user_is_refused(pool: &Pool) {
+    let id = user(pool, None).await;
+    let (first, second) = (link(pool, id), link(pool, id));
+    let password = secrets::password("brand-new-strong-password-7!");
+    let reset = |url: String| {
+        let password = password.clone();
+        async move {
+            confirm_password_reset_into(
+                LinkTarget::audience(SingleDb::new(pool), "app"),
+                &url,
+                &password,
+                SECRET,
+                "rustango_users",
+                "id",
+                "password_hash",
+            )
+            .await
+        }
+    };
+    assert_eq!(reset(first).await, Ok(id));
+    let gone = User::objects().filter("id", id).fetch(pool).await.unwrap();
+    gone.into_iter().next().unwrap().delete(pool).await.unwrap();
+    assert_eq!(reset(second).await, Err(AuthFlowError::Expired));
 }
 
 async fn using_a_newer_link_ends_an_older_one(pool: &Pool) {
@@ -189,5 +216,6 @@ tri_dialect_test! {
         a_link_asked_for_just_after_a_change_works,
         a_link_without_an_issue_time_is_refused,
         an_outage_keeps_the_link,
+        a_reset_of_a_deleted_user_is_refused,
     ],
 }
