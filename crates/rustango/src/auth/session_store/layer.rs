@@ -20,6 +20,7 @@ use tower::Service;
 use super::{Session, SessionError, SessionStore};
 use crate::cache::keyspace::KeySpace;
 use crate::http::cookies::{Cookie, SameSite};
+use crate::middleware::after::take_ready;
 
 /// Default session cookie name, apart from the tenancy and admin cookies.
 const DEFAULT_COOKIE: &str = "rustango_sid";
@@ -56,12 +57,10 @@ impl CookieSpec {
         c.header_value()
     }
 
+    /// With the attributes it was set with: a browser keeps a `__Host-` or
+    /// `SameSite=None` cookie otherwise.
     fn remove(&self) -> Option<HeaderValue> {
-        let mut c = Cookie::deletion(&self.name, &self.path);
-        if let Some(d) = &self.domain {
-            c = c.domain(d);
-        }
-        c.header_value()
+        self.issue("", std::time::Duration::ZERO)
     }
 }
 
@@ -211,7 +210,7 @@ where
     }
 
     fn call(&mut self, req: Request<Body>) -> Self::Future {
-        let mut inner = self.inner.clone();
+        let mut inner = take_ready(&mut self.inner);
         let store = self.store.clone();
         let cookie = Arc::clone(&self.cookie);
         let allow_global = self.allow_global;
@@ -994,5 +993,25 @@ mod tests {
             csrf_post(&app, Some(&fresh), &[hdr(&token)]).await,
             StatusCode::FORBIDDEN
         );
+    }
+
+    /// A browser ignores the removal of a `__Host-` cookie without `Secure`, and
+    /// of a `SameSite=None` one sent as Lax.
+    #[tokio::test]
+    async fn the_cookie_is_removed_with_the_attributes_it_was_set_with() {
+        let layer = SessionLayer::new(store())
+            .cookie_name("__Host-sid")
+            .same_site(SameSite::None);
+        let gone = layer.cookie.remove().expect("a header");
+        let gone = gone.to_str().unwrap();
+        for part in [
+            "__Host-sid=;",
+            "Max-Age=0",
+            "Path=/",
+            "Secure",
+            "SameSite=None",
+        ] {
+            assert!(gone.contains(part), "{part} missing from {gone}");
+        }
     }
 }

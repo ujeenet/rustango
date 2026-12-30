@@ -1,6 +1,9 @@
 //! Reading a body up to a cap, keeping the rest of it for later.
 
-use axum::body::{Body, Bytes};
+use axum::body::{to_bytes, Body, Bytes};
+use axum::response::{IntoResponse, Response};
+
+use crate::http::api_errors::{ApiError, ErrorCode};
 
 /// Read a body up to `cap`. `Ok(Err(body))` gives back the whole body when it is larger.
 pub(crate) async fn collect_capped(
@@ -56,8 +59,29 @@ impl http_body::Body for Prefixed {
     }
 }
 
+/// Read `body` whole, or the answer to send instead: `413` past `cap`, `400`
+/// when the stream broke.
+#[cfg_attr(not(any(feature = "admin", feature = "hmac-auth")), allow(dead_code))]
+pub(crate) async fn read_or_refuse(body: Body, cap: usize) -> Result<Bytes, Response> {
+    to_bytes(body, cap).await.map_err(|e| {
+        if over_cap(&e) {
+            return too_large();
+        }
+        ApiError::bad_request("request body could not be read").into_response()
+    })
+}
+
+/// The `413` of [`read_or_refuse`], for a body that says its size up front.
+#[cfg_attr(not(any(feature = "admin", feature = "hmac-auth")), allow(dead_code))]
+pub(crate) fn too_large() -> Response {
+    ApiError::from_code(ErrorCode::PayloadTooLarge, "request body too large").into_response()
+}
+
 /// Whether a body read failed on a size cap, not on the stream.
-#[cfg_attr(not(any(feature = "admin", feature = "csrf")), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "admin", feature = "csrf", feature = "hmac-auth")),
+    allow(dead_code)
+)]
 pub(crate) fn over_cap(e: &axum::Error) -> bool {
     let mut err: Option<&(dyn std::error::Error + 'static)> = Some(e);
     while let Some(e) = err {

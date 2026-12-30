@@ -46,6 +46,8 @@ use base64::Engine as _;
 use rand::RngCore;
 use tower::Service;
 
+use crate::middleware::after::take_ready;
+
 /// Default cookie name set by the CSRF middleware. Distinct from
 /// the tenancy session cookies (`rustango_session` /
 /// `rustango_tenant_session`) so the two flows don't collide.
@@ -652,7 +654,7 @@ where
         let cfg = Arc::clone(&self.cfg);
         let secure_from = self.secure_from;
         let reject = self.reject.clone();
-        let mut inner = self.inner.clone();
+        let mut inner = take_ready(&mut self.inner);
         match self.source {
             TokenSource::Cookie => {}
             #[cfg(feature = "sessions")]

@@ -102,6 +102,7 @@ use tower::Service;
 use crate::cache::keyspace::{Area, KeySpace};
 use crate::cache::{BoxedCache, CacheError};
 use crate::http::body::collect_capped;
+use crate::middleware::after::take_ready;
 
 // ---------------------------------------------------------------- Wire format
 
@@ -540,8 +541,7 @@ where
         let credentials = self.credentials.clone();
         let tenant_agnostic = self.tenant_agnostic;
         let query_key = self.query_key.clone();
-        let clone = self.inner.clone();
-        let mut inner = std::mem::replace(&mut self.inner, clone);
+        let mut inner = take_ready(&mut self.inner);
 
         Box::pin(async move {
             // GET is always cacheable; QUERY only when opted in.

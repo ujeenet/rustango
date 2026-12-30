@@ -82,7 +82,6 @@ pub struct RequestRecord {
 }
 
 /// Shared in-memory capture buffer.
-#[derive(Default)]
 struct Buffer {
     records: VecDeque<RequestRecord>,
     capacity: usize,
@@ -105,7 +104,7 @@ impl Buffer {
 }
 
 /// Shared state — wrap in Arc to clone across handlers.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct DebugPanelState {
     buffer: Arc<RwLock<Buffer>>,
     /// Counter — increment from your code via `state.bump_query()`, etc.
@@ -113,6 +112,12 @@ pub struct DebugPanelState {
     pub cache_hits: Arc<AtomicUsize>,
     pub cache_misses: Arc<AtomicUsize>,
     pub signals: Arc<AtomicUsize>,
+}
+
+impl Default for DebugPanelState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl DebugPanelState {
@@ -126,7 +131,10 @@ impl DebugPanelState {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             buffer: Arc::new(RwLock::new(Buffer::new(capacity))),
-            ..Self::default()
+            queries: Arc::default(),
+            cache_hits: Arc::default(),
+            cache_misses: Arc::default(),
+            signals: Arc::default(),
         }
     }
 
@@ -406,6 +414,15 @@ mod tests {
         assert_eq!(records.len(), 3);
         assert_eq!(records[0].request_id, "r2");
         assert_eq!(records[2].request_id, "r4");
+    }
+
+    #[test]
+    fn default_keeps_as_many_records_as_new() {
+        let kept = |s: DebugPanelState| s.buffer.try_read().unwrap().capacity;
+        assert_eq!(
+            kept(DebugPanelState::default()),
+            kept(DebugPanelState::new())
+        );
     }
 
     #[tokio::test]

@@ -101,6 +101,8 @@
 //!   shape rejects them — file a follow-up if you actually need
 //!   IDN forms).
 
+use crate::http::content_negotiation::media_type;
+
 /// One validation failure.
 ///
 /// Carries a stable `code` (machine-readable, used to map to UI
@@ -2078,20 +2080,10 @@ pub fn validate_file_mime_type(
     mimetype: &str,
     allowed_mimetypes: &[&str],
 ) -> Result<(), ValidationError> {
-    let core = mimetype
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
+    let core = media_type(mimetype);
     let (ty, subty) = core.split_once('/').unwrap_or((core.as_str(), ""));
     let matches_any = allowed_mimetypes.iter().any(|a| {
-        let a_core = a
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
+        let a_core = media_type(a);
         let (a_ty, a_subty) = a_core.split_once('/').unwrap_or((a_core.as_str(), ""));
         a_ty == ty && (a_subty == "*" || a_subty == subty)
     });

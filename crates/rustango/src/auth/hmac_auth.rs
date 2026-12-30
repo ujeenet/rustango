@@ -68,12 +68,14 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use axum::body::{to_bytes, Body};
-use axum::http::{Request, Response, StatusCode};
+use axum::body::Body;
+use axum::http::{Request, Response};
 use axum::response::IntoResponse as _;
 use base64::Engine;
 
 use crate::http::api_errors::ApiError;
+use crate::http::body::read_or_refuse;
+use crate::middleware::after::take_ready;
 use subtle::ConstantTimeEq;
 use tower::Service;
 
@@ -290,7 +292,7 @@ where
 
     fn call(&mut self, req: Request<Body>) -> Self::Future {
         let cfg = Arc::clone(&self.cfg);
-        let mut inner = self.inner.clone();
+        let mut inner = take_ready(&mut self.inner);
         Box::pin(async move {
             match verify_request(&cfg, req).await {
                 Ok(req) => inner.call(req).await,
@@ -355,10 +357,7 @@ async fn verify_request(
     let query = signed.query().unwrap_or("").to_owned();
 
     let (mut parts, body) = req.into_parts();
-    let bytes = match to_bytes(body, cfg.body_limit).await {
-        Ok(b) => b,
-        Err(_) => return Err(too_large()),
-    };
+    let bytes = read_or_refuse(body, cfg.body_limit).await?;
     let body_hash = sha256_hex(&bytes);
 
     let canonical = canonical_request(
@@ -429,10 +428,6 @@ async fn verify_request(
 
 fn deny(msg: &str) -> Response<Body> {
     ApiError::unauthorized(msg).into_response()
-}
-
-fn too_large() -> Response<Body> {
-    ApiError::from_status(StatusCode::PAYLOAD_TOO_LARGE, "payload too large").into_response()
 }
 
 // =====================================================================
@@ -747,6 +742,7 @@ pub fn sign_now(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::to_bytes;
     use axum::routing::post;
     use axum::Router;
     use tower::{Layer, ServiceExt};
@@ -1558,5 +1554,19 @@ mod tests {
             h,
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
+    }
+
+    /// A body that breaks off is the client's bad request, not a big one.
+    #[tokio::test]
+    async fn a_broken_body_is_400_not_413() {
+        let layer = HmacAuthLayer::new(resolver_for("k1", b"secret"));
+        let svc = layer.layer(app().into_service::<Body>());
+        let mut req = build_signed("POST", "/r", b"hello", "k1", b"secret");
+        *req.body_mut() = Body::from_stream(futures_util::stream::iter([
+            Ok("he"),
+            Err(std::io::Error::other("connection reset")),
+        ]));
+        let resp = svc.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), 400);
     }
 }
