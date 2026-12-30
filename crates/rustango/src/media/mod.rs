@@ -689,6 +689,13 @@ impl MediaManager {
         Ok(rows.into_iter().next())
     }
 
+    /// [`Self::get`], with a missing or soft-deleted row as `NotFound`.
+    pub(crate) async fn get_live(&self, id: i64) -> Result<Media, MediaError> {
+        self.get(id)
+            .await?
+            .ok_or_else(|| MediaError::not_found("media", id))
+    }
+
     /// Like [`Self::get`] but returns soft-deleted rows too. Use
     /// from admin / restore flows.
     pub async fn get_including_deleted(&self, id: i64) -> Result<Option<Media>, MediaError> {
@@ -1266,12 +1273,14 @@ impl MediaManager {
     /// Move a [`Media`] into a collection (or `None` to set "loose").
     ///
     /// # Errors
+    /// `NotFound` for a missing or deleted media row;
     /// `Other("collection N is missing or deleted")` when the target is.
     pub async fn move_to_collection(
         &self,
         media_id: i64,
         collection_id: Option<i64>,
     ) -> Result<(), MediaError> {
+        self.get_live(media_id).await?;
         // IMMEDIATE on SQLite: the collection check reads before the update.
         let mut tx = crate::sql::write_tx(&self.pool)
             .await
@@ -1470,8 +1479,10 @@ impl MediaManager {
     /// Idempotent — duplicates ignored.
     ///
     /// # Errors
-    /// `Other` for more than 1000 distinct slugs; `Db` otherwise.
+    /// `NotFound` for a missing or deleted media row; `Other` for more than
+    /// 1000 distinct slugs; `Db` otherwise.
     pub async fn tag(&self, media_id: i64, slugs: &[&str]) -> Result<(), MediaError> {
+        self.get_live(media_id).await?;
         let tag_ids = self.ensure_tag_ids(slugs).await?;
         crate::sql::bulk_insert_pool(&tag_links(media_id, &tag_ids), &self.pool)
             .await
@@ -1568,8 +1579,11 @@ impl MediaManager {
     /// a failure part-way leaves the row's tags as they were.
     ///
     /// # Errors
-    /// `Db` for the delete, either insert, or the commit.
+    /// `NotFound` for a missing or deleted media row; `Db` for the delete,
+    /// either insert, or the commit.
     pub async fn set_tags(&self, media_id: i64, slugs: &[&str]) -> Result<(), MediaError> {
+        // No foreign key: links to a missing id would wait for the next upload.
+        self.get_live(media_id).await?;
         // Resolve every tag id **before** opening the transaction.
         // Get-or-create writes and is the most likely step to fail, so
         // a failure leaves the row's old tags intact. A tag row left

@@ -748,6 +748,15 @@ fn the_document_names_each_shape_and_lists_the_enum() {
         props(&paths["/shelves"]["post"]),
         ["called", "cost", "id", "room"]
     );
+    // Each body states the limits its own serializer enforces.
+    let body = |op: &Value| {
+        op["requestBody"]["content"]["application/json"]["schema"]["properties"].clone()
+    };
+    assert_eq!(body(&paths["/shelves"]["post"])["called"]["minLength"], 3);
+    assert_eq!(
+        body(&paths["/shelves/{pk}"]["put"])["title"]["minLength"],
+        5
+    );
     assert_eq!(props(&paths["/shelves/{pk}"]["put"]), ["title"]);
 
     // One serializer, one name; and the enum's names are in the schema.

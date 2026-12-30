@@ -463,10 +463,36 @@ async fn concurrent_writes_stay_consistent(pool: &Pool) {
     );
 }
 
+/// A move or a tag on a row that is not there is `NotFound` and leaves nothing
+/// behind for the upload that gets the id later.
+async fn a_missing_row_takes_no_tags_and_no_move(pool: &Pool) {
+    fresh_table::<rustango::media::MediaTag>(pool).await;
+    fresh_table::<rustango::media::MediaTagLink>(pool).await;
+    let mgr = manager(pool);
+    let opts = rustango::media::SaveOpts::new("default", b"x".to_vec(), "text/plain", "x.txt");
+    let gone = mgr.save_bytes(opts).await.expect("save");
+    mgr.delete(&gone).await.expect("delete");
+    let Auto::Set(deleted) = gone.id else {
+        panic!("no id")
+    };
+    for id in [deleted, 999_999] {
+        let refused = [
+            mgr.set_tags(id, &["a"]).await,
+            mgr.tag(id, &["a"]).await,
+            mgr.move_to_collection(id, None).await,
+        ];
+        for r in refused {
+            assert!(matches!(r, Err(MediaError::NotFound { .. })), "{id}: {r:?}");
+        }
+        assert!(mgr.tags_for(id).await.expect("tags").is_empty(), "{id}");
+    }
+}
+
 tri_dialect_test!(
     setup: setup,
     sqlite: file,
     scenarios: [
+        a_missing_row_takes_no_tags_and_no_move,
         writes_roll_back_with_the_callers_block,
         writers_wait_their_turn,
         wide_subtree_is_chunked,

@@ -557,6 +557,9 @@ impl ViewSet {
             Body::Create => WriteKind::Insert,
             Body::Replace | Body::Patch => WriteKind::Update,
         };
+        let bridge = self.serializers.write(kind);
+        // The serializer's own limits: `validate()` refuses past them.
+        let shape = bridge.and_then(|b| b.shape());
         let mut s = Schema::object();
         let mut required = Vec::new();
         for f in self.body_fields(kind) {
@@ -564,7 +567,13 @@ impl ViewSet {
                 continue;
             }
             let key = self.body_key(f.name, kind);
-            let prop = field_to_schema(f);
+            let mut prop = field_to_schema(f);
+            if let Some(own) = shape.as_ref().and_then(|s| s.properties.get(key)) {
+                prop.min_length = own.min_length.or(prop.min_length);
+                prop.max_length = own.max_length.or(prop.max_length);
+                prop.minimum = own.minimum.or(prop.minimum);
+                prop.maximum = own.maximum.or(prop.maximum);
+            }
             s = s.property(key, if f.nullable { prop.nullable() } else { prop });
             let defaulted = body == Body::Create && absent_takes_default(f, Encoding::Json);
             if body != Body::Patch && absent_is_missing(f) && !defaulted {
@@ -572,7 +581,6 @@ impl ViewSet {
             }
         }
         // Never required: a body without the key changes no link.
-        let bridge = self.serializers.write(kind);
         for link in bridge.map_or(&[][..], |b| b.link_fields()) {
             s = s.property(link.key, Schema::array_of(field_type_to_schema(link.ty)));
         }

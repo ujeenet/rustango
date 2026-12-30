@@ -104,3 +104,44 @@ async fn rate_limit_nonzero_still_limits() {
     let second = app.oneshot(well_known()).await.unwrap();
     assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
 }
+
+/// A browser must be able to read a refusal and its headers, and its
+/// preflights cost none of its requests.
+#[tokio::test]
+async fn cors_covers_the_refusals() {
+    let settings = McpSettings::default()
+        .with_allowed_origins(vec!["https://app.example".into()])
+        .with_rate_limit_per_minute(Some(1));
+    let app = rustango::mcp::secure_tenant_router_from_settings(&settings);
+    let from_browser = |mut req: Request<Body>| {
+        let origin = "https://app.example".parse().unwrap();
+        req.headers_mut().insert("origin", origin);
+        app.clone().oneshot(req)
+    };
+    for _ in 0..3 {
+        let preflight = Request::builder()
+            .method("OPTIONS")
+            .uri("/")
+            .header("access-control-request-method", "POST")
+            .body(Body::empty())
+            .unwrap();
+        let resp = from_browser(preflight).await.unwrap();
+        assert_ne!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+    let first = from_browser(well_known()).await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let refused = from_browser(well_known()).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    let header = |name| refused.headers().get(name).map(|v| v.to_str().unwrap());
+    assert_eq!(
+        header("access-control-allow-origin"),
+        Some("https://app.example")
+    );
+    let exposed = header("access-control-expose-headers")
+        .expect("exposed")
+        .to_lowercase();
+    assert!(
+        exposed.contains("retry-after") && exposed.contains("www-authenticate"),
+        "{exposed}"
+    );
+}

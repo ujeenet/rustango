@@ -362,25 +362,12 @@ fn base_params(base: &str) -> Query {
     query_params(base, &["page", PAGE_SIZE_KEY, "cursor"])
 }
 
-/// `base`'s query, decoded, without the `dropped` keys.
+/// `base`'s query, decoded (`join_url` encodes once), without the `dropped` keys.
 fn query_params(base: &str, dropped: &[&str]) -> Query {
-    let mut out = Query::new();
-    if let Some(qs) = base.split('?').nth(1) {
-        for pair in qs.split('&') {
-            if pair.is_empty() {
-                continue;
-            }
-            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-            // Decode here: `join_url` encodes once, so `a%20b` must not become `a%2520b`.
-            let (k, v) = (
-                crate::http::url_codec::url_decode(k),
-                crate::http::url_codec::url_decode(v),
-            );
-            if !dropped.contains(&k.as_str()) {
-                out.push((k, v));
-            }
-        }
-    }
+    // From the first `?`: a later one is part of a value.
+    let qs = base.split_once('?').map_or("", |(_, q)| q);
+    let mut out = crate::http::urls::parse_query_pairs(qs);
+    out.retain(|(k, _)| !dropped.contains(&k.as_str()));
     out
 }
 
@@ -655,6 +642,16 @@ mod tests {
         assert_eq!(
             c.next.as_deref(),
             Some("/posts?cursor=c1&page_size=20&q=a%20b")
+        );
+    }
+
+    /// Only the first `?` starts the query; a later one is part of a value.
+    #[test]
+    fn a_question_mark_in_a_value_is_kept() {
+        let l = page_number_links("/posts?q=why?&tag=a", 1, 20, 100);
+        assert_eq!(
+            l.next.as_deref(),
+            Some("/posts?page=2&page_size=20&q=why%3F&tag=a")
         );
     }
 
