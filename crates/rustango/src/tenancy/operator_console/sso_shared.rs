@@ -20,6 +20,7 @@ use super::{auth, emit_registry_audit, inject_op_brand, registry_fault, render, 
 use crate::admin::shown;
 use crate::core::tenant::Org;
 use crate::core::{Column as _, Model as _};
+use crate::http::Form;
 use crate::sql::{ExecError, FetcherPool as _};
 use crate::tenancy::server::{tenant_link, LinkApex};
 use crate::tenancy::sso::{callback_path, SharedSsoProvider};
@@ -359,10 +360,7 @@ fn base_ctx(state: &ConsoleState, op: &auth::Operator) -> Context {
         .to_vec();
     ctx.insert("kinds", &kinds);
     ctx.insert("slug_mark", SLUG_MARK);
-    super::insert_field_text(
-        &mut ctx,
-        <crate::tenancy::sso::SharedSsoProvider as crate::core::Model>::SCHEMA,
-    );
+    super::insert_field_text(&mut ctx, <SharedSsoProvider as crate::core::Model>::SCHEMA);
     ctx
 }
 
@@ -499,7 +497,7 @@ pub(super) async fn create(
     Extension(op): Extension<auth::Operator>,
     apex: Option<Extension<LinkApex>>,
     headers: HeaderMap,
-    crate::http::Form(form): crate::http::Form<SharedSsoForm>,
+    Form(form): Form<SharedSsoForm>,
 ) -> Response<Body> {
     let mut row = new_row(form.slug.trim().to_owned());
     let outcome = async {
@@ -653,7 +651,7 @@ pub(super) async fn edit_submit(
     apex: Option<Extension<LinkApex>>,
     headers: HeaderMap,
     Path(id): Path<i64>,
-    crate::http::Form(mut form): crate::http::Form<SharedSsoForm>,
+    Form(mut form): Form<SharedSsoForm>,
 ) -> Response<Body> {
     let can_seal = crate::crypto::aead::env_key().is_some();
     let registry = state.registry.clone();
@@ -745,7 +743,7 @@ pub(super) async fn set_email_link(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     Path(id): Path<i64>,
-    crate::http::Form(form): crate::http::Form<EmailLinkForm>,
+    Form(form): Form<EmailLinkForm>,
 ) -> Response<Body> {
     use crate::sql::UpdaterPool as _;
     let allow = match form.allow_email_link.as_str() {

@@ -30,7 +30,7 @@ pub struct ChunkedIter<T> {
     /// Compiled `SelectQuery` re-issued per chunk with rotating
     /// `OFFSET`. Cloned every chunk so the per-chunk `limit` /
     /// `offset` mutation doesn't mutate the original.
-    pub(super) query: crate::core::SelectQuery,
+    pub(super) query: SelectQuery,
     /// Per-chunk row cap. Picked at construction; doesn't change.
     pub(super) chunk_size: i64,
     /// Next `OFFSET` to issue on the next chunk fetch. Bumped by the

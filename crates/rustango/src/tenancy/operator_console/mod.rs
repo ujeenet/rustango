@@ -78,10 +78,12 @@ mod sso_shared;
 #[cfg(feature = "totp")]
 mod totp;
 
+use crate::core::tenant::Org;
 use crate::core::Column as _;
+use crate::http::Form;
 // `ConsoleState.registry` is `crate::sql::Pool`, the backend-erasing enum,
 // so every query here works on any backend.
-use crate::sql::FetcherPool;
+use crate::sql::{FetcherPool, Pool};
 use crate::storage::BoxedStorage;
 use axum::body::Body;
 use axum::extract::{Multipart, Query, State};
@@ -119,7 +121,7 @@ pub const ACTION_TARGET: &str = "rustango::tenancy::operator_console::action";
 struct ConsoleState {
     /// Backend-erasing registry pool, so one code path serves
     /// PG / MySQL / SQLite.
-    registry: crate::sql::Pool,
+    registry: Pool,
     /// Pool cache. When `Some`, the `/orgs/{slug}/edit` routes are
     /// mounted: rotating `database_url` must drop that org's cached
     /// `TenantPool` so the next request rebuilds against the new URL.
@@ -474,7 +476,7 @@ pub(crate) fn withheld_in(
 /// tenants.
 #[must_use]
 pub struct OperatorConsole {
-    registry: crate::sql::Pool,
+    registry: Pool,
     pools: Arc<dyn crate::tenancy::TenantPoolInvalidator>,
     edit: bool,
     provisioner: Option<Arc<dyn crate::tenancy::provision::TenantProvisioner>>,
@@ -700,7 +702,7 @@ pub(crate) fn operator_tera() -> Tera {
 
 #[allow(clippy::too_many_arguments)]
 fn router_unlogged(
-    registry: crate::sql::Pool,
+    registry: Pool,
     pools: Option<Arc<dyn crate::tenancy::TenantPoolInvalidator>>,
     provisioner: Option<Arc<dyn crate::tenancy::provision::TenantProvisioner>>,
     secret: SessionSecret,
@@ -1080,7 +1082,7 @@ impl Paged {
 
     /// Counting the model's rows first, for the lists with no filter.
     pub(super) async fn of_model(
-        pool: &crate::sql::Pool,
+        pool: &Pool,
         model: &'static crate::core::ModelSchema,
         requested: Option<i64>,
     ) -> Result<Self, crate::sql::ExecError> {
@@ -1128,7 +1130,7 @@ fn nav_section(path: &str) -> &'static str {
 /// still has to know how many operators are active in total, which a
 /// page of rows cannot tell it.
 pub(super) async fn count_where(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     model: &'static crate::core::ModelSchema,
     where_clause: crate::core::WhereExpr,
 ) -> Result<i64, crate::sql::ExecError> {
@@ -1460,7 +1462,7 @@ struct LoginSubmit {
 /// The operator sign-in's door. Operators live in the registry, outside any tenant.
 fn login_door(
     extensions: &axum::http::Extensions,
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
     path: &str,
 ) -> crate::auth::login_throttle::LoginDoor {
     crate::auth::login_throttle::LoginDoor {
@@ -1474,8 +1476,8 @@ async fn login_submit(
     State(state): State<ConsoleState>,
     ip: crate::auth::login_throttle::ClientIp,
     extensions: axum::http::Extensions,
-    headers: axum::http::HeaderMap,
-    crate::http::Form(form): crate::http::Form<LoginSubmit>,
+    headers: HeaderMap,
+    Form(form): Form<LoginSubmit>,
 ) -> Response<Body> {
     use crate::auth::login_throttle::{LoginRefused, LoginScope};
     use crate::orm::signals::auth::AuthFailureReason;
@@ -1575,7 +1577,7 @@ async fn start_session(
 async fn logout(
     State(state): State<ConsoleState>,
     extensions: axum::http::Extensions,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
 ) -> Response<Body> {
     use crate::orm::signals::auth::{meta_from_parts, send_user_logged_out, UserLoggedOutContext};
     // Best-effort: decode the session cookie so the signal carries
@@ -1642,7 +1644,7 @@ fn session_cookie(secret: &SessionSecret, payload: &SessionPayload) -> HeaderVal
 /// each poll of a long-lived stream runs.
 async fn active_session(
     state: &ConsoleState,
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
 ) -> Result<Option<(auth::Operator, SessionPayload)>, crate::sql::ExecError> {
     Ok(live_session(state, headers)
         .await?
@@ -1653,7 +1655,7 @@ async fn active_session(
 /// stale cookie cannot end the newer sessions. `Err` when the lookup fails.
 async fn live_session(
     state: &ConsoleState,
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
 ) -> Result<Option<(auth::Operator, SessionPayload)>, crate::sql::ExecError> {
     let Some(payload) = crate::http::cookies::cookie_from_headers(headers, COOKIE_NAME)
         .and_then(|val| session::decode(&state.session_secret, val).ok())
@@ -1683,7 +1685,7 @@ async fn live_session(
 
 /// Best-effort: decode the operator session cookie to recover the
 /// operator id for audit signals. `None` on any error.
-fn decode_operator_session(headers: &axum::http::HeaderMap, secret: &SessionSecret) -> Option<i64> {
+fn decode_operator_session(headers: &HeaderMap, secret: &SessionSecret) -> Option<i64> {
     let val = crate::http::cookies::cookie_from_headers(headers, COOKIE_NAME)?;
     session::decode(secret, val).ok().map(|p| p.oid)
 }
@@ -1728,7 +1730,7 @@ async fn change_password_submit(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     ip: crate::auth::login_throttle::ClientIp,
-    crate::http::Form(form): crate::http::Form<OpChangePasswordForm>,
+    Form(form): Form<OpChangePasswordForm>,
 ) -> Response<Body> {
     fn redir(msg: flash::Flash<'_>) -> Response<Body> {
         flash::redirect("/change-password", msg)
@@ -1848,17 +1850,16 @@ async fn orgs_list(
     // Ordered so the page boundaries are stable between requests — an
     // unordered `LIMIT` may hand back the same row on two pages.
     use crate::core::Model as _;
-    let paged =
-        match Paged::of_model(&state.registry, crate::core::tenant::Org::SCHEMA, q.page).await {
-            Ok(p) => p,
-            Err(e) => return registry_fault("operator_console", &e),
-        };
-    let page = crate::core::tenant::Org::objects()
+    let paged = match Paged::of_model(&state.registry, Org::SCHEMA, q.page).await {
+        Ok(p) => p,
+        Err(e) => return registry_fault("operator_console", &e),
+    };
+    let page = Org::objects()
         .order_by(&[("slug", false)])
         .limit(paged.limit)
         .offset(paged.offset);
     // A row with a bad stored value is listed apart, raw, so it can be fixed.
-    let (rows, bad) = match crate::core::tenant::Org::fetch_reporting(page, &state.registry).await {
+    let (rows, bad) = match Org::fetch_reporting(page, &state.registry).await {
         Ok(r) => r,
         Err(e) => return registry_fault("operator_console", &e),
     };
@@ -1965,8 +1966,8 @@ async fn org_edit_form(
     use crate::core::Model as _;
 
     // Fetch via the ORM (bi-dialect) instead of `SELECT *` + PgRow.
-    let rows: Vec<crate::core::tenant::Org> = match crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(slug.clone()))
+    let rows: Vec<Org> = match Org::objects()
+        .where_(Org::slug.eq(slug.clone()))
         .fetch(&state.registry)
         .await
     {
@@ -1986,7 +1987,7 @@ async fn org_edit_form(
     // template doesn't need a manual update.
     let mut editable_rows: Vec<serde_json::Value> = Vec::new();
     let mut locked_rows: Vec<serde_json::Value> = Vec::new();
-    for field in crate::core::tenant::Org::SCHEMA.scalar_fields() {
+    for field in Org::SCHEMA.scalar_fields() {
         let prefill = render::render_value_for_input_json(&row_json, field);
         if LOCKED_ORG_FIELDS.contains(&field.name) {
             locked_rows.push(serde_json::json!({
@@ -2006,13 +2007,7 @@ async fn org_edit_form(
                 Some(database_url_hint(&prefill)),
             )
         } else {
-            let mark = crate::admin::shown::hidden_input(
-                crate::core::tenant::Org::SCHEMA,
-                field,
-                &prefill,
-                "",
-                None,
-            );
+            let mark = crate::admin::shown::hidden_input(Org::SCHEMA, field, &prefill, "", None);
             let input = render::render_input(field, &prefill, false);
             (input + &mark, None::<String>)
         };
@@ -2130,7 +2125,7 @@ async fn org_edit_submit(
     State(state): State<ConsoleState>,
     crate::http::Path(slug): crate::http::Path<String>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Form(mut form): crate::http::Form,
+    Form(mut form): Form,
 ) -> Response<Body> {
     use crate::core::Model as _;
 
@@ -2153,18 +2148,17 @@ async fn org_edit_submit(
         skip.push(DATABASE_URL_FIELD);
     }
     // Left as shown: another operator's edit meanwhile stays.
-    let org = crate::core::tenant::Org::SCHEMA;
+    let org = Org::SCHEMA;
     let untouched =
         |f: &&'static crate::core::FieldSchema| crate::admin::shown::untouched(org, f, &form);
     skip.extend(org.scalar_fields().filter(untouched).map(|f| f.name));
     // An unticked checkbox is absent from the form; `collect_values`
     // reads it as `false` for a NOT NULL bool (`active`), NULL if nullable.
 
-    let collected =
-        match crate::forms::collect_values(crate::core::tenant::Org::SCHEMA, &form, &skip) {
-            Ok(v) => v,
-            Err(e) => return redirect_with_error(&slug, &e.to_string()),
-        };
+    let collected = match crate::forms::collect_values(Org::SCHEMA, &form, &skip) {
+        Ok(v) => v,
+        Err(e) => return redirect_with_error(&slug, &e.to_string()),
+    };
     if collected.is_empty() {
         if crate::admin::shown::marked(org, &form) {
             return redirect_with_notice(&slug, "nothing to change");
@@ -2247,7 +2241,7 @@ fn redirect_with_error(slug: &str, msg: &str) -> Response<Body> {
 /// `source` reads `operator:<id>:<verb>`, so a later search can tell
 /// operator activity from tenant-user activity.
 async fn emit_op_audit(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     slug: &str,
     operator: &auth::Operator,
     verb: &str,
@@ -2265,7 +2259,7 @@ async fn emit_op_audit(
 /// entity column names the real table. [`emit_op_audit`] is the
 /// `rustango_orgs` shorthand over this.
 async fn emit_registry_audit(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     entity_table: &'static str,
     entity_pk: &str,
     operator: &auth::Operator,
@@ -2290,7 +2284,7 @@ async fn emit_registry_audit(
 /// [`emit_registry_audit`] that refuses an operator never saved, rather
 /// than record the action under operator `0`.
 async fn record_registry_audit(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     entity_table: &'static str,
     entity_pk: &str,
     operator: &auth::Operator,
@@ -2452,7 +2446,7 @@ async fn org_edit_branding(
         })
         .collect();
     let update_q = crate::core::UpdateQuery {
-        model: crate::core::tenant::Org::SCHEMA,
+        model: Org::SCHEMA,
         set: assignments,
         where_clause: crate::core::WhereExpr::and_predicates(vec![crate::core::Filter {
             column: "slug",
@@ -2612,8 +2606,8 @@ async fn org_impersonate(
     };
     // Look up the org so we can refuse an inactive tenant and give the
     // audit row the right context.
-    let orgs: Vec<crate::core::tenant::Org> = match crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(slug.clone()))
+    let orgs: Vec<Org> = match Org::objects()
+        .where_(Org::slug.eq(slug.clone()))
         .fetch(&state.registry)
         .await
     {

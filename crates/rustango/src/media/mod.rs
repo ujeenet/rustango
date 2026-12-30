@@ -57,7 +57,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::core::Column as _;
-use crate::sql::Auto;
+use crate::sql::{Auto, ExecError};
 use crate::storage::{StorageError, StorageRegistry};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -1445,7 +1445,7 @@ impl MediaManager {
     }
 
     /// Insert tags named by `slugs` (name = slug), skipping any that exist.
-    async fn insert_missing_tags(&self, slugs: &[&str]) -> Result<(), crate::sql::ExecError> {
+    async fn insert_missing_tags(&self, slugs: &[&str]) -> Result<(), ExecError> {
         let rows = slugs
             .iter()
             .map(|s| {
@@ -1865,9 +1865,9 @@ struct InsertRow {
 /// Convert an `ExecError` to a `MediaError`. Pulls the sqlx error out
 /// of `Driver` so callers matching on `MediaError::Db` still work;
 /// everything else becomes `Other`.
-fn media_err_from_exec(e: crate::sql::ExecError) -> MediaError {
+fn media_err_from_exec(e: ExecError) -> MediaError {
     match e {
-        crate::sql::ExecError::Driver(e) => MediaError::Db(e),
+        ExecError::Driver(e) => MediaError::Db(e),
         other => MediaError::Other(other.to_string()),
     }
 }
@@ -1978,9 +1978,9 @@ fn descendant_walk_sql(d: &dyn crate::sql::Dialect, hint: bool, limit: usize) ->
 }
 
 /// MySQL 1176: a `FORCE INDEX` names a key the table does not have.
-fn is_mysql_missing_key(e: &crate::sql::ExecError) -> bool {
+fn is_mysql_missing_key(e: &ExecError) -> bool {
     #[cfg(feature = "mysql")]
-    if let crate::sql::ExecError::Driver(sqlx::Error::Database(d)) = e {
+    if let ExecError::Driver(sqlx::Error::Database(d)) = e {
         return d
             .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
             .is_some_and(|m| m.number() == 1176);
@@ -1991,9 +1991,9 @@ fn is_mysql_missing_key(e: &crate::sql::ExecError) -> bool {
 
 /// MySQL 1869 (a skip-on-conflict insert met a row it inserted itself)
 /// or 1213 (deadlock with a concurrent batch on the same slugs).
-fn is_mysql_batch_retryable(e: &crate::sql::ExecError) -> bool {
+fn is_mysql_batch_retryable(e: &ExecError) -> bool {
     #[cfg(feature = "mysql")]
-    if let crate::sql::ExecError::Driver(sqlx::Error::Database(d)) = e {
+    if let ExecError::Driver(sqlx::Error::Database(d)) = e {
         return d
             .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
             .is_some_and(|m| matches!(m.number(), 1869 | 1213));

@@ -13,7 +13,7 @@
 //! it is the invariant, not a UI courtesy.
 
 use crate::core::Column as _;
-use crate::sql::{CounterPool as _, FetcherPool as _, Pool, UpdaterPool as _};
+use crate::sql::{CounterPool as _, ExecError, FetcherPool as _, Pool, UpdaterPool as _};
 use crate::tenancy::auth::Operator;
 
 /// Why an activation change was refused.
@@ -29,7 +29,7 @@ pub enum OperatorError {
     BadUsername(String),
     /// An operator with this username exists.
     Taken(String),
-    Driver(crate::sql::ExecError),
+    Driver(ExecError),
 }
 crate::sql::retry_error!(OperatorError, [Driver]);
 
@@ -56,8 +56,8 @@ impl std::fmt::Display for OperatorError {
 
 impl std::error::Error for OperatorError {}
 
-impl From<crate::sql::ExecError> for OperatorError {
-    fn from(e: crate::sql::ExecError) -> Self {
+impl From<ExecError> for OperatorError {
+    fn from(e: ExecError) -> Self {
         Self::Driver(e)
     }
 }
@@ -161,7 +161,7 @@ impl AdminOperatorWrite {
         tx: &mut crate::sql::PoolTx<'_>,
         table: &str,
         before: &[serde_json::Value],
-    ) -> Result<Self, crate::sql::ExecError> {
+    ) -> Result<Self, ExecError> {
         use crate::core::Model as _;
         let was_active = |row: &serde_json::Value| {
             row.get("active")
@@ -185,9 +185,7 @@ impl AdminOperatorWrite {
         Ok(())
     }
 
-    async fn locked_active(
-        tx: &mut crate::sql::PoolTx<'_>,
-    ) -> Result<Vec<Operator>, crate::sql::ExecError> {
+    async fn locked_active(tx: &mut crate::sql::PoolTx<'_>) -> Result<Vec<Operator>, ExecError> {
         use crate::sql::FetcherTx as _;
         Operator::objects()
             .where_(Operator::active.eq(true))
@@ -276,9 +274,9 @@ async fn deactivate_unless_last(
         .set_typed(Operator::active.set(false))
         .set_typed(Operator::sessions_revoked_at.set(Some(cutoff)))
         .compile()
-        .map_err(crate::sql::ExecError::from)?;
+        .map_err(ExecError::from)?;
     crate::sql::update_tx(&update, &mut tx).await?;
-    tx.commit().await.map_err(crate::sql::ExecError::from)?;
+    tx.commit().await.map_err(ExecError::from)?;
     target.active = false;
     Ok(Outcome::Changed)
 }

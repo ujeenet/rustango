@@ -4,8 +4,10 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 
+use crate::env::Tier;
 #[cfg(feature = "config")]
 use crate::middleware::gate::GateLayer;
+use crate::migrate::MigrateError;
 use crate::server::shutdown::{App, BuiltRouter, ServeOptions};
 #[cfg(any(feature = "config", feature = "tenancy"))]
 use axum::routing::Route;
@@ -45,10 +47,7 @@ fn is_help_verb(args: &[String]) -> bool {
 
 /// `runserver`'s auto-migrate: the same chains and signals as `manage migrate`.
 /// The only boot route of the single-database `Cli`.
-async fn auto_migrate(
-    pool: &crate::sql::Pool,
-    dir: &std::path::Path,
-) -> Result<(), crate::migrate::MigrateError> {
+async fn auto_migrate(pool: &crate::sql::Pool, dir: &std::path::Path) -> Result<(), MigrateError> {
     let migrated = crate::manage::migrate::migrate_with_framework(
         pool,
         dir,
@@ -70,7 +69,7 @@ async fn boot_migrate_v2(
     dir: &std::path::Path,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     stale_after: std::time::Duration,
-) -> Result<(), crate::migrate::MigrateError> {
+) -> Result<(), MigrateError> {
     let opts = crate::migrate::v2::run::Options {
         stop: Some(stop),
         stale_after: Some(stale_after),
@@ -86,7 +85,7 @@ async fn boot_migrate_v2(
     }
     // A stopped run never opens the gate; the process exits non-zero.
     match report.stopped {
-        Some(why) => Err(crate::migrate::MigrateError::Stopped(why)),
+        Some(why) => Err(MigrateError::Stopped(why)),
         None => Ok(()),
     }
 }
@@ -98,7 +97,7 @@ async fn boot_wait_v2(
     pool: &crate::sql::Pool,
     dir: &std::path::Path,
     stop: &std::sync::atomic::AtomicBool,
-) -> Result<(), crate::migrate::MigrateError> {
+) -> Result<(), MigrateError> {
     use crate::migrate::v2::run;
     let project = crate::migrate::v2::load::load_project(dir)?;
     let opts = run::Options::default();
@@ -114,7 +113,7 @@ async fn project_is_v2(
     pool: &crate::sql::Pool,
     dir: &std::path::Path,
     declared: Option<crate::migrate::DeclaredEngine>,
-) -> Result<bool, crate::migrate::MigrateError> {
+) -> Result<bool, MigrateError> {
     Ok(matches!(
         crate::migrate::ProjectEngine::for_boot(pool, dir, declared).await?,
         crate::migrate::ProjectEngine::V2 { .. }
@@ -122,8 +121,8 @@ async fn project_is_v2(
 }
 
 /// Wait mode reads the v2 ledgers; an engine v1 project has none.
-fn wait_needs_v2() -> crate::migrate::MigrateError {
-    crate::migrate::MigrateError::Validation(
+fn wait_needs_v2() -> MigrateError {
+    MigrateError::Validation(
         "`[migrate] boot = \"wait\"` needs an engine v2 project (`manage dbmigrate adopt`)".into(),
     )
 }
@@ -171,7 +170,7 @@ impl From<bool> for MigrateOnBoot {
 }
 
 impl std::str::FromStr for MigrateOnBoot {
-    type Err = crate::migrate::MigrateError;
+    type Err = MigrateError;
 
     /// `"migrate"`, `"wait"` or `"off"`.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -179,7 +178,7 @@ impl std::str::FromStr for MigrateOnBoot {
             "migrate" => Ok(Self::Migrate),
             "wait" => Ok(Self::Wait),
             "off" => Ok(Self::Off),
-            other => Err(crate::migrate::MigrateError::Validation(format!(
+            other => Err(MigrateError::Validation(format!(
                 "`[migrate] boot = {other:?}`: give \"migrate\", \"wait\" or \"off\""
             ))),
         }
@@ -212,9 +211,9 @@ impl BootMigrate {
     }
 
     /// Run `migrate` under the lock timeout, or log that boot skips it.
-    async fn run<F>(self, migrate: F) -> Result<(), crate::migrate::MigrateError>
+    async fn run<F>(self, migrate: F) -> Result<(), MigrateError>
     where
-        F: Future<Output = Result<(), crate::migrate::MigrateError>>,
+        F: Future<Output = Result<(), MigrateError>>,
     {
         match self {
             Self::Skip | Self::Wait => {
@@ -415,7 +414,7 @@ pub struct Cli {
     /// Migrations dir handed to the operator console so it can
     /// create tenants. `None` = the create routes are not
     /// mounted. See `Cli::with_tenant_provisioning`.
-    provisioning_dir: Option<std::path::PathBuf>,
+    provisioning_dir: Option<PathBuf>,
     /// Per-tenant pool sizing. `None` = `TenantPoolsConfig::default()`.
     /// Set via [`Cli::with_tenant_pools`].
     #[cfg(feature = "tenancy")]
@@ -1247,7 +1246,7 @@ impl Cli {
     #[cfg(feature = "email")]
     fn resolve_mailer(
         &mut self,
-        tier: &crate::env::Tier,
+        tier: &Tier,
     ) -> Result<Option<crate::email::BoxedMailer>, Box<dyn std::error::Error>> {
         let mailer = match self.mailer.take() {
             #[cfg(feature = "config")]
@@ -1285,7 +1284,7 @@ impl Cli {
     #[allow(clippy::unnecessary_wraps, unused_mut)]
     fn app_services(
         &mut self,
-        tier: &crate::env::Tier,
+        tier: &Tier,
     ) -> Result<Option<super::app_services::AppServices>, Box<dyn std::error::Error>> {
         let mut any = false;
         #[cfg(feature = "jobs")]
@@ -1380,10 +1379,7 @@ impl Cli {
     ///
     /// Tenancy mode only; ignored without `.tenancy()`.
     #[must_use]
-    pub fn with_tenant_provisioning(
-        mut self,
-        migrations_dir: impl Into<std::path::PathBuf>,
-    ) -> Self {
+    pub fn with_tenant_provisioning(mut self, migrations_dir: impl Into<PathBuf>) -> Self {
         self.provisioning_dir = Some(migrations_dir.into());
         self
     }
@@ -1990,9 +1986,7 @@ impl Cli {
 
     /// `[migrate] table_lock_timeout_secs`, checked.
     #[allow(clippy::unused_self)]
-    fn table_lock_setting(
-        &self,
-    ) -> Result<Option<crate::migrate::TableLockTimeout>, crate::migrate::MigrateError> {
+    fn table_lock_setting(&self) -> Result<Option<crate::migrate::TableLockTimeout>, MigrateError> {
         #[cfg(feature = "config")]
         if let Some(n) = self
             .settings_for_layers
@@ -2360,12 +2354,12 @@ impl Cli {
     ///
     /// # Errors
     /// An unknown `[migrate] boot`, or both settings set.
-    fn boot_migrate(&self) -> Result<BootMigrate, crate::migrate::MigrateError> {
+    fn boot_migrate(&self) -> Result<BootMigrate, MigrateError> {
         #[cfg(feature = "config")]
         if let Some(s) = &self.settings_for_layers {
             let setting = match (s.migrate.boot.as_deref(), s.server.migrate_on_boot) {
                 (Some(_), Some(_)) => {
-                    return Err(crate::migrate::MigrateError::Validation(
+                    return Err(MigrateError::Validation(
                         "`[migrate] boot` and `[server] migrate_on_boot` are both set: keep \
                          `[migrate] boot`"
                             .into(),
@@ -2388,9 +2382,7 @@ impl Cli {
     /// # Errors
     /// A value other than `"v1"` or `"v2"`.
     #[allow(clippy::unnecessary_wraps)]
-    fn declared_engine(
-        &self,
-    ) -> Result<Option<crate::migrate::DeclaredEngine>, crate::migrate::MigrateError> {
+    fn declared_engine(&self) -> Result<Option<crate::migrate::DeclaredEngine>, MigrateError> {
         #[cfg(feature = "config")]
         if let Some(e) = self
             .settings_for_layers
@@ -2905,7 +2897,7 @@ impl Cli {
             crate::cache::install_shared_from_settings(&s.cache).await;
         }
         // Before migrating, so a refused mailer stops the boot early.
-        let services = self.app_services(&crate::env::Tier::current())?;
+        let services = self.app_services(&Tier::current())?;
         if role == Role::Workers {
             #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
             let tenant = self.tenant_jobs.is_some();
@@ -2982,7 +2974,7 @@ impl Cli {
         // Before migrating: a login route that counts per process stops the boot early.
         let app = self.assemble(pool.clone())?;
         #[cfg(feature = "admin")]
-        crate::auth::account_lockout::require_shared_if_mounted(&crate::env::Tier::current())?;
+        crate::auth::account_lockout::require_shared_if_mounted(&Tier::current())?;
         let boot = self.boot_migrate()?;
         // Migrations, and wait mode's head check, on `[migrate] database_url`.
         let own = if boot == BootMigrate::Skip {
@@ -3181,7 +3173,7 @@ impl Cli {
         // Tenant logins are always mounted; refuse before the fleet migrates.
         #[cfg(feature = "admin")]
         if role == Role::Server {
-            crate::auth::account_lockout::require_shared_on(&crate::env::Tier::current())?;
+            crate::auth::account_lockout::require_shared_on(&Tier::current())?;
         }
         // Taken before `self` is picked apart below, so the hook still
         // runs on this path too: the tenancy server drains via
@@ -3337,7 +3329,7 @@ async fn serve_tenancy<DB: crate::tenancy::TenantDb>(
     mut builder: crate::server::Builder<DB>,
     bind: &str,
     fleet_boot: Option<(
-        std::path::PathBuf,
+        PathBuf,
         crate::tenancy::migrate_v2::FleetOptions,
         crate::server::FleetBoot,
     )>,

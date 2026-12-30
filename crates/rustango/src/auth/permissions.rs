@@ -77,7 +77,8 @@ use crate::core::Model as _;
 use crate::core::{
     Assignment, DeleteQuery, Filter, InsertQuery, Op, SqlValue, UpdateQuery, WhereExpr,
 };
-use crate::sql::Auto;
+use crate::orm::audit::AuditOp;
+use crate::sql::{Auto, ExecError, Pool, PoolTx};
 use crate::Model;
 
 use crate::auth::grants::{replaced, Effective, Holder, RequestPerms};
@@ -381,7 +382,7 @@ pub struct UserPermission {
 ///
 /// # Errors
 /// Driver failures other than "already exists".
-pub async fn ensure_tables(pool: &crate::sql::Pool) -> Result<(), crate::sql::ExecError> {
+pub async fn ensure_tables(pool: &Pool) -> Result<(), ExecError> {
     // Drift-free: emit the permission tables straight from their
     // `Model::SCHEMA` via the migration engine's render path — tables +
     // FK constraints + the composite-unique indexes — instead of the old
@@ -421,11 +422,7 @@ pub async fn ensure_tables(pool: &crate::sql::Pool) -> Result<(), crate::sql::Ex
 ///
 /// # Errors
 /// Driver / SQL failures.
-pub async fn has_perm(
-    uid: UserId,
-    codename: &str,
-    pool: &crate::sql::Pool,
-) -> Result<bool, TenancyError> {
+pub async fn has_perm(uid: UserId, codename: &str, pool: &Pool) -> Result<bool, TenancyError> {
     Ok(Effective::read(Holder::TenantUser(uid), pool)
         .await?
         .has(codename))
@@ -460,13 +457,11 @@ fn fits(
     value: &str,
 ) -> Result<(), TenancyError> {
     let Some(f) = model.field(field) else {
-        return Err(
-            crate::sql::ExecError::from(crate::core::QueryError::UnknownField {
-                model: model.name,
-                field: field.to_owned(),
-            })
-            .into(),
-        );
+        return Err(ExecError::from(crate::core::QueryError::UnknownField {
+            model: model.name,
+            field: field.to_owned(),
+        })
+        .into());
     };
     match crate::core::validate_value(model.name, f, &SqlValue::from(value.to_owned())) {
         Ok(()) => Ok(()),
@@ -479,7 +474,7 @@ fn fits(
             }
             .into())
         }
-        Err(e) => Err(crate::sql::ExecError::from(e).into()),
+        Err(e) => Err(ExecError::from(e).into()),
     }
 }
 
@@ -499,7 +494,7 @@ fn role_fits(name: &str, description: &str) -> Result<(), TenancyError> {
 pub async fn create_role(
     name: &str,
     description: &str,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
 ) -> Result<RoleId, TenancyError> {
     role_fits(name, description)?;
     if replaced(HolderKind::TenantUser) {
@@ -531,7 +526,7 @@ pub async fn create_role(
 pub async fn get_or_create_role(
     name: &str,
     description: &str,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
 ) -> Result<RoleId, TenancyError> {
     role_fits(name, description)?;
     if replaced(HolderKind::TenantUser) {
@@ -567,7 +562,7 @@ pub async fn get_or_create_role(
                 .iter()
                 .filter(|r| r.name == name_s)
                 .map(|r| {
-                    let op = crate::orm::audit::AuditOp::Create;
+                    let op = AuditOp::Create;
                     let changes = crate::orm::audit::snapshot_changes(&role_fields(r));
                     grant_entry(Role::SCHEMA.table, &r.id, op, Grantor::System, changes)
                 })
@@ -588,7 +583,7 @@ pub async fn get_or_create_role(
 ///
 /// # Errors
 /// [`TenancyError::Validation`] when no role has the name, or a database error.
-pub async fn adopt_role(name: &str, pool: &crate::sql::Pool) -> Result<RoleId, TenancyError> {
+pub async fn adopt_role(name: &str, pool: &Pool) -> Result<RoleId, TenancyError> {
     if replaced(HolderKind::TenantUser) {
         return Err(GrantRefusal::ManagedElsewhere.into());
     }
@@ -616,7 +611,7 @@ pub async fn adopt_role(name: &str, pool: &crate::sql::Pool) -> Result<RoleId, T
                 ..role.clone()
             };
             let diff = crate::orm::audit::diff_changes(&role_fields(&role), &role_fields(&now));
-            let op = crate::orm::audit::AuditOp::Update;
+            let op = AuditOp::Update;
             emit_grants(
                 tx,
                 vec![grant_entry(
@@ -668,7 +663,7 @@ impl crate::auth::grants::NamedRole for Role {
 /// managed, or a database error.
 #[cfg(feature = "sso")]
 pub(crate) async fn managed_roles_named_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     names: &[String],
 ) -> Result<Vec<Role>, TenancyError> {
     if names.is_empty() {
@@ -678,10 +673,7 @@ pub(crate) async fn managed_roles_named_tx(
     Ok(crate::auth::grants::only_managed(rows, names)?)
 }
 
-async fn managed_role_by_name(
-    name: &str,
-    pool: &crate::sql::Pool,
-) -> Result<Option<RoleId>, TenancyError> {
+async fn managed_role_by_name(name: &str, pool: &Pool) -> Result<Option<RoleId>, TenancyError> {
     use crate::sql::FetcherPool as _;
     let names = [name.to_owned()];
     let rows = roles_named(&names).fetch(pool).await?;
@@ -699,7 +691,7 @@ async fn managed_role_by_name(
 pub async fn has_any_perm(
     uid: UserId,
     codenames: &[&str],
-    pool: &crate::sql::Pool,
+    pool: &Pool,
 ) -> Result<bool, TenancyError> {
     if codenames.is_empty() {
         return Ok(false);
@@ -717,7 +709,7 @@ pub async fn has_any_perm(
 pub async fn has_all_perms(
     uid: UserId,
     codenames: &[&str],
-    pool: &crate::sql::Pool,
+    pool: &Pool,
 ) -> Result<bool, TenancyError> {
     if codenames.is_empty() {
         return Ok(false);
@@ -734,10 +726,7 @@ pub async fn has_all_perms(
 ///
 /// # Errors
 /// As [`user_roles_qs`].
-pub async fn user_roles(
-    uid: UserId,
-    pool: &crate::sql::Pool,
-) -> Result<Vec<(RoleId, String)>, TenancyError> {
+pub async fn user_roles(uid: UserId, pool: &Pool) -> Result<Vec<(RoleId, String)>, TenancyError> {
     let roles = user_roles_qs(uid, pool).await?;
     Ok(roles
         .into_iter()
@@ -782,7 +771,7 @@ impl From<GrantCheckError> for TenancyError {
 
 /// The rule for a change to the tenant grant tables.
 async fn judge(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     acting: &Acting,
     change: GrantChange,
 ) -> Result<(), GrantCheckError> {
@@ -790,7 +779,7 @@ async fn judge(
 }
 
 /// `by`, with what a source that joins the tables grants it, read before the write's tx.
-async fn acting(by: Grantor, pool: &crate::sql::Pool) -> Result<Acting, TenancyError> {
+async fn acting(by: Grantor, pool: &Pool) -> Result<Acting, TenancyError> {
     Ok(Acting::read(by.into(), pool).await?)
 }
 
@@ -799,7 +788,7 @@ async fn acting(by: Grantor, pool: &crate::sql::Pool) -> Result<Acting, TenancyE
 ///
 /// # Errors
 /// A database error.
-pub(crate) async fn builtin_grants_held(pool: &crate::sql::Pool) -> Result<bool, TenancyError> {
+pub(crate) async fn builtin_grants_held(pool: &Pool) -> Result<bool, TenancyError> {
     for model in HolderKind::TenantUser.tables().grant_models() {
         let any = crate::core::CountQuery::exists(crate::core::SelectQuery::new(model));
         if crate::sql::count_rows_on(pool, &any).await? > 0 {
@@ -811,7 +800,7 @@ pub(crate) async fn builtin_grants_held(pool: &crate::sql::Pool) -> Result<bool,
 
 /// The `check --deploy` error for framework grant rows left on `pool` while
 /// an app source replaces them; `slug` names the tenant, `None` the one database.
-pub(crate) async fn leftover_grants(pool: &crate::sql::Pool, slug: Option<&str>) -> Option<String> {
+pub(crate) async fn leftover_grants(pool: &Pool, slug: Option<&str>) -> Option<String> {
     if !replaced(HolderKind::TenantUser) {
         return None;
     }
@@ -839,7 +828,7 @@ pub(crate) async fn leftover_grants(pool: &crate::sql::Pool, slug: Option<&str>)
 ///
 /// # Errors
 /// [`TenancyError::Validation`] without a replacing source, or a database error.
-pub async fn clear_builtin_grants(pool: &crate::sql::Pool) -> Result<u64, TenancyError> {
+pub async fn clear_builtin_grants(pool: &Pool) -> Result<u64, TenancyError> {
     if !replaced(HolderKind::TenantUser) {
         return Err(TenancyError::Validation(
             "the framework grant tables are in use; clear them only under GrantSource::replace"
@@ -856,7 +845,7 @@ pub async fn clear_builtin_grants(pool: &crate::sql::Pool) -> Result<u64, Tenanc
                 let q = crate::core::SelectQuery::new(model);
                 for row in crate::sql::select_rows_as_json_tx(tx, &q, &id).await? {
                     let pk = Auto::Set(row["id"].as_i64().unwrap_or_default());
-                    let op = crate::orm::audit::AuditOp::Delete;
+                    let op = AuditOp::Delete;
                     let none = serde_json::json!({});
                     entries.push(grant_entry(model.table, &pk, op, Grantor::System, none));
                 }
@@ -872,10 +861,10 @@ pub async fn clear_builtin_grants(pool: &crate::sql::Pool) -> Result<u64, Tenanc
 }
 
 /// Run `write` in a write transaction on `pool`: committed on success.
-async fn in_write_tx<F>(pool: &crate::sql::Pool, write: F) -> Result<(), TenancyError>
+async fn in_write_tx<F>(pool: &Pool, write: F) -> Result<(), TenancyError>
 where
     F: for<'t> FnOnce(
-        &'t mut crate::sql::PoolTx<'static>,
+        &'t mut PoolTx<'static>,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<(), TenancyError>> + Send + 't>,
     >,
@@ -895,7 +884,7 @@ where
 fn grant_entry(
     table: &'static str,
     id: &Auto<i64>,
-    op: crate::orm::audit::AuditOp,
+    op: AuditOp,
     by: Grantor,
     changes: serde_json::Value,
 ) -> crate::orm::audit::PendingEntry {
@@ -909,7 +898,7 @@ fn grant_entry(
 }
 
 async fn emit_grants(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     entries: Vec<crate::orm::audit::PendingEntry>,
 ) -> Result<(), TenancyError> {
     if !entries.is_empty() {
@@ -942,10 +931,10 @@ fn user_perm_fields(r: &UserPermission) -> [(&'static str, serde_json::Value); 3
 
 /// The rows of `role` granting `codename`, by the column's collation.
 async fn role_perm_rows(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     role: RoleId,
     codename: &str,
-) -> Result<Vec<RolePermission>, crate::sql::ExecError> {
+) -> Result<Vec<RolePermission>, ExecError> {
     RolePermission::objects()
         .filter("role_id", role.get())
         .filter("codename", codename.to_owned())
@@ -954,10 +943,10 @@ async fn role_perm_rows(
 }
 
 async fn user_role_rows(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     user: UserId,
     role: RoleId,
-) -> Result<Vec<UserRole>, crate::sql::ExecError> {
+) -> Result<Vec<UserRole>, ExecError> {
     UserRole::objects()
         .filter("user_id", user.get())
         .filter("role_id", role.get())
@@ -966,10 +955,10 @@ async fn user_role_rows(
 }
 
 async fn user_perm_rows(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     user: UserId,
     codename: &str,
-) -> Result<Vec<UserPermission>, crate::sql::ExecError> {
+) -> Result<Vec<UserPermission>, ExecError> {
     UserPermission::objects()
         .filter("user_id", user.get())
         .filter("codename", codename.to_owned())
@@ -987,7 +976,7 @@ pub async fn grant_role_perm(
     by: Grantor,
     role_id: RoleId,
     codename: &str,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
 ) -> Result<(), TenancyError> {
     fits(RolePermission::SCHEMA, "codename", codename)?;
     let codename = codename.to_owned();
@@ -1019,7 +1008,7 @@ pub async fn grant_role_perm(
             let entries = created
                 .iter()
                 .map(|r| {
-                    let op = crate::orm::audit::AuditOp::Create;
+                    let op = AuditOp::Create;
                     grant_entry(
                         RolePermission::SCHEMA.table,
                         &r.id,
@@ -1045,7 +1034,7 @@ pub async fn revoke_role_perm(
     by: Grantor,
     role_id: RoleId,
     codename: &str,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
 ) -> Result<(), TenancyError> {
     fits(RolePermission::SCHEMA, "codename", codename)?;
     let codename = codename.to_owned();
@@ -1077,7 +1066,7 @@ pub async fn revoke_role_perm(
             let entries = gone
                 .iter()
                 .map(|r| {
-                    let op = crate::orm::audit::AuditOp::Delete;
+                    let op = AuditOp::Delete;
                     grant_entry(
                         RolePermission::SCHEMA.table,
                         &r.id,
@@ -1102,7 +1091,7 @@ pub async fn assign_role(
     by: Grantor,
     user_id: UserId,
     role_id: RoleId,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
 ) -> Result<(), TenancyError> {
     let acting = acting(by, pool).await?;
     in_write_tx(pool, move |tx| {
@@ -1117,7 +1106,7 @@ pub async fn assign_role(
 /// # Errors
 /// As [`assign_role`].
 pub async fn assign_role_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     by: Grantor,
     user_id: UserId,
     role_id: RoleId,
@@ -1126,7 +1115,7 @@ pub async fn assign_role_tx(
 }
 
 async fn assign_role_in(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     by: Grantor,
     acting: &Acting,
     user_id: UserId,
@@ -1154,7 +1143,7 @@ async fn assign_role_in(
     let entries = created
         .iter()
         .map(|r| {
-            let op = crate::orm::audit::AuditOp::Create;
+            let op = AuditOp::Create;
             grant_entry(UserRole::SCHEMA.table, &r.id, op, by, user_role_snapshot(r))
         })
         .collect();
@@ -1167,7 +1156,7 @@ async fn assign_role_in(
 /// # Errors
 /// As [`remove_role`].
 pub async fn remove_role_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     by: Grantor,
     user_id: UserId,
     role_id: RoleId,
@@ -1176,7 +1165,7 @@ pub async fn remove_role_tx(
 }
 
 async fn remove_role_in(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     by: Grantor,
     acting: &Acting,
     user_id: UserId,
@@ -1207,7 +1196,7 @@ async fn remove_role_in(
     let entries = gone
         .iter()
         .map(|r| {
-            let op = crate::orm::audit::AuditOp::Delete;
+            let op = AuditOp::Delete;
             grant_entry(UserRole::SCHEMA.table, &r.id, op, by, user_role_snapshot(r))
         })
         .collect();
@@ -1223,7 +1212,7 @@ pub async fn remove_role(
     by: Grantor,
     user_id: UserId,
     role_id: RoleId,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
 ) -> Result<(), TenancyError> {
     let acting = acting(by, pool).await?;
     in_write_tx(pool, move |tx| {
@@ -1243,7 +1232,7 @@ pub async fn set_user_perm(
     user_id: UserId,
     codename: &str,
     granted: bool,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
 ) -> Result<(), TenancyError> {
     fits(UserPermission::SCHEMA, "codename", codename)?;
     let codename = codename.to_owned();
@@ -1278,7 +1267,7 @@ pub async fn set_user_perm(
                     .iter()
                     .map(|r| {
                         let now = crate::orm::audit::snapshot_changes(&user_perm_fields(r));
-                        grant_entry(table, &r.id, crate::orm::audit::AuditOp::Create, by, now)
+                        grant_entry(table, &r.id, AuditOp::Create, by, now)
                     })
                     .collect();
                 return emit_grants(tx, entries).await;
@@ -1305,7 +1294,7 @@ pub async fn set_user_perm(
                 let was = user_perm_fields(&row);
                 let now = UserPermission { granted, ..row };
                 let diff = crate::orm::audit::diff_changes(&was, &user_perm_fields(&now));
-                let op = crate::orm::audit::AuditOp::Update;
+                let op = AuditOp::Update;
                 entries.push(grant_entry(table, &now.id, op, by, diff));
             }
             emit_grants(tx, entries).await
@@ -1324,7 +1313,7 @@ pub async fn clear_user_perm(
     by: Grantor,
     user_id: UserId,
     codename: &str,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
 ) -> Result<(), TenancyError> {
     fits(UserPermission::SCHEMA, "codename", codename)?;
     let codename = codename.to_owned();
@@ -1359,7 +1348,7 @@ pub async fn clear_user_perm(
                     grant_entry(
                         UserPermission::SCHEMA.table,
                         &r.id,
-                        crate::orm::audit::AuditOp::Delete,
+                        AuditOp::Delete,
                         by,
                         crate::orm::audit::snapshot_changes(&user_perm_fields(r)),
                     )
@@ -1376,10 +1365,7 @@ pub async fn clear_user_perm(
 ///
 /// # Errors
 /// Driver / SQL failures from the SELECT.
-pub async fn user_roles_qs(
-    user_id: UserId,
-    pool: &crate::sql::Pool,
-) -> Result<Vec<Role>, crate::sql::ExecError> {
+pub async fn user_roles_qs(user_id: UserId, pool: &Pool) -> Result<Vec<Role>, ExecError> {
     use crate::sql::FetcherPool as _;
     if replaced(HolderKind::TenantUser) {
         return Ok(Vec::new());
@@ -1403,10 +1389,7 @@ pub async fn user_roles_qs(
 ///
 /// # Errors
 /// Driver / SQL failures.
-pub async fn user_permissions(
-    uid: UserId,
-    pool: &crate::sql::Pool,
-) -> Result<Vec<String>, TenancyError> {
+pub async fn user_permissions(uid: UserId, pool: &Pool) -> Result<Vec<String>, TenancyError> {
     Ok(Effective::read(Holder::TenantUser(uid), pool)
         .await?
         .codenames()
@@ -1438,7 +1421,7 @@ impl CallerPerms {
     pub async fn read(
         ext: &mut axum::http::Extensions,
         uid: UserId,
-        pool: &crate::sql::Pool,
+        pool: &Pool,
     ) -> Result<Self, TenancyError> {
         Ok(Self(
             RequestPerms::install(ext)
@@ -1600,7 +1583,7 @@ pub(crate) fn reserved_codenames() -> Vec<(&'static str, String, &'static str)> 
 ///
 /// # Errors
 /// Driver / SQL failures from any of the per-row inserts.
-pub async fn auto_create_permissions(pool: &crate::sql::Pool) -> Result<(), TenancyError> {
+pub async fn auto_create_permissions(pool: &Pool) -> Result<(), TenancyError> {
     use crate::core::{inventory, ModelEntry};
 
     // Not model-bound, so the inventory loop below doesn't cover them.
@@ -1628,7 +1611,7 @@ pub async fn auto_create_permissions(pool: &crate::sql::Pool) -> Result<(), Tena
 /// [`GrantRefusal::TooLong`] for a value over its column, or driver / SQL
 /// failures from the INSERT.
 pub async fn seed_reserved_codename(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     namespace: &str,
     codename: &str,
     display_name: &str,

@@ -82,9 +82,7 @@ impl DeviceTable for OperatorTotp {
         store::sealed::open(&aad(owner), stored)
     }
 
-    fn upgrade(
-        pool: &Pool,
-    ) -> impl std::future::Future<Output = Result<(), crate::sql::ExecError>> + Send {
+    fn upgrade(pool: &Pool) -> impl std::future::Future<Output = Result<(), ExecError>> + Send {
         ensure_table(pool)
     }
 }
@@ -99,7 +97,7 @@ pub(crate) fn reseal(operator_id: i64, stored: &str) -> Result<String, String> {
 ///
 /// # Errors
 /// Driver or SQL failures.
-pub async fn ensure_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
+pub async fn ensure_table(pool: &Pool) -> Result<(), ExecError> {
     Ok(crate::migrate::apply_idempotent(pool, &bootstrap_snapshot()).await?)
 }
 

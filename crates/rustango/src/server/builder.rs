@@ -8,11 +8,13 @@ use axum::{Extension, Router};
 use tower::ServiceExt as _;
 
 use crate::server::shutdown::BuiltRouter;
+use crate::sql::DbPool;
 use crate::tenancy::extractors::TenantContext;
 use crate::tenancy::{
     admin::TenantAdminBuilder, operator_console, ChainResolver, HeaderResolver, ListenerPort,
     TenantDb, TenantPools,
 };
+use std::path::{Path, PathBuf};
 
 /// Stateless API router that the user supplies. The Builder injects
 /// `Extension<Arc<TenantContext>>` at serve time so [`crate::tenancy::extractors::Tenant`]
@@ -29,10 +31,10 @@ pub struct Builder<DB: TenantDb> {
     apex: String,
     registry_url: String,
     pools: Arc<TenantPools<DB>>,
-    registry: crate::sql::DbPool<DB>,
+    registry: DbPool<DB>,
     /// `[migrate] database_url`'s registry and URL: the boot fleet migrates
     /// and waits through it; the app keeps `registry`.
-    migrator: Option<(crate::sql::DbPool<DB>, String)>,
+    migrator: Option<(DbPool<DB>, String)>,
     pub(crate) show_only: Vec<String>,
     pub(crate) read_only: Vec<String>,
     admin_console_access: crate::tenancy::admin::ConsoleAccess,
@@ -58,7 +60,7 @@ pub struct Builder<DB: TenantDb> {
     /// [`Builder::with_tenant_provisioning`]. `None` means the
     /// operator console cannot create tenants — see that method for
     /// why this is opt-in rather than on by default.
-    provisioning_dir: Option<std::path::PathBuf>,
+    provisioning_dir: Option<PathBuf>,
     /// Mails a new tenant's first admin their set-password link.
     #[cfg(feature = "email")]
     first_admin_mail: Option<(crate::email::BoxedMailer, String)>,
@@ -192,7 +194,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// via env-aware `Builder::from_env()` on PG, or wire your own
     /// value here.
     pub fn from_pool(
-        registry: crate::sql::DbPool<DB>,
+        registry: DbPool<DB>,
         registry_url: impl Into<String>,
         apex: impl Into<String>,
     ) -> Self {
@@ -510,10 +512,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// no permission model — so the meaningful boundary today is
     /// whether the deployment turns this on at all.
     #[must_use]
-    pub fn with_tenant_provisioning(
-        mut self,
-        migrations_dir: impl Into<std::path::PathBuf>,
-    ) -> Self {
+    pub fn with_tenant_provisioning(mut self, migrations_dir: impl Into<PathBuf>) -> Self {
         self.provisioning_dir = Some(migrations_dir.into());
         self
     }
@@ -536,11 +535,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// to mount more than one directory. Wired by
     /// [`crate::manage::Cli::with_static`] when tenancy mode is on.
     #[must_use]
-    pub fn with_static(
-        self,
-        prefix: impl Into<String>,
-        root_dir: impl Into<std::path::PathBuf>,
-    ) -> Self {
+    pub fn with_static(self, prefix: impl Into<String>, root_dir: impl Into<PathBuf>) -> Self {
         let prefix = prefix.into();
         crate::http::static_files::warn_if_uploads_prefix(&prefix);
         let files = crate::http::static_files::StaticFiles::new(root_dir);
@@ -551,11 +546,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// download instead of running on the tenant host
     /// ([`crate::http::static_files::StaticFiles::user_content`]).
     #[must_use]
-    pub fn with_uploads(
-        self,
-        prefix: impl Into<String>,
-        root_dir: impl Into<std::path::PathBuf>,
-    ) -> Self {
+    pub fn with_uploads(self, prefix: impl Into<String>, root_dir: impl Into<PathBuf>) -> Self {
         let files = crate::http::static_files::StaticFiles::new(root_dir).user_content();
         self.with_static_files(prefix, files)
     }
@@ -778,7 +769,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// `registry`, on `url`, not the app's pool (`[migrate] database_url`).
     #[cfg(feature = "manage")]
     #[must_use]
-    pub(crate) fn migrate_through(mut self, registry: crate::sql::DbPool<DB>, url: String) -> Self {
+    pub(crate) fn migrate_through(mut self, registry: DbPool<DB>, url: String) -> Self {
         self.migrator = Some((registry, url));
         self
     }
@@ -923,7 +914,7 @@ impl<DB: TenantDb> Builder<DB> {
             table: model_table,
             name: action_name,
             perm,
-            handler: std::sync::Arc::new(handler),
+            handler: Arc::new(handler),
         });
         self
     }
@@ -944,7 +935,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// happens at the `.await?` point.
     pub async fn seed_with<F, Fut>(self, hook: F) -> Result<Self, Box<dyn std::error::Error>>
     where
-        F: FnOnce(Arc<TenantPools<DB>>, crate::sql::DbPool<DB>, String) -> Fut,
+        F: FnOnce(Arc<TenantPools<DB>>, DbPool<DB>, String) -> Fut,
         Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
     {
         crate::tenancy::boot_checks(self.pools.as_ref()).await?;
@@ -987,7 +978,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// I/O failures creating directories or writing bootstrap files;
     /// [`crate::tenancy::TenancyError`] from the registry or tenant
     /// migration runners.
-    pub async fn migrate<P: AsRef<std::path::Path>>(
+    pub async fn migrate<P: AsRef<Path>>(
         self,
         project_root: P,
     ) -> Result<Self, Box<dyn std::error::Error>> {
@@ -1031,10 +1022,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// Engine v2 at boot (8.3): the registry chain, then the fleet. A
     /// registry or system failure (or a blocker) stops the boot; a failed
     /// tenant does not: it is logged and serves 503 maintenance.
-    async fn migrate_fleet_v2(
-        &self,
-        root: &std::path::Path,
-    ) -> Result<(), crate::tenancy::TenancyError> {
+    async fn migrate_fleet_v2(&self, root: &Path) -> Result<(), crate::tenancy::TenancyError> {
         let (pools, url) = self.migrator_pools();
         let report =
             crate::tenancy::migrate_v2::run_fleet(pools.as_ref(), root, &url, &self.fleet).await?;
@@ -1086,7 +1074,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// is ahead of this binary: boot warns and serves without migrating.
     async fn migrate_registry_then_tenants(
         &self,
-        dir: &std::path::Path,
+        dir: &Path,
     ) -> Result<(), crate::tenancy::TenancyError> {
         match crate::tenancy::migrate_registry(self.pools.as_ref(), dir).await {
             Err(crate::tenancy::TenancyError::Migrate(e))
@@ -1711,13 +1699,13 @@ impl<DB: TenantDb> Builder<DB> {
     pub(crate) async fn serve_after_fleet<H, Fut>(
         mut self,
         addr: &str,
-        dir: std::path::PathBuf,
+        dir: PathBuf,
         mode: FleetBoot,
         options: crate::server::shutdown::ServeOptions,
         after: H,
     ) -> Result<(), Box<dyn std::error::Error>>
     where
-        H: FnOnce(crate::sql::DbPool<DB>) -> Fut,
+        H: FnOnce(DbPool<DB>) -> Fut,
         Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
     {
         self.report_small_pools(options);
@@ -1785,7 +1773,7 @@ impl<DB: TenantDb> Builder<DB> {
     #[cfg(feature = "manage")]
     fn wait_for_fleet<'a>(
         &'a self,
-        dir: &'a std::path::Path,
+        dir: &'a Path,
         stop: &'a std::sync::atomic::AtomicBool,
     ) -> BoxFut<'a, Result<(), crate::tenancy::TenancyError>> {
         // Boxed: the boot future sits on a small test-thread stack.
@@ -1812,7 +1800,7 @@ impl<DB: TenantDb> Builder<DB> {
     #[cfg(feature = "manage")]
     pub(crate) fn run_workers(
         self,
-        wait: Option<(std::path::PathBuf, crate::tenancy::migrate_v2::FleetOptions)>,
+        wait: Option<(PathBuf, crate::tenancy::migrate_v2::FleetOptions)>,
         probe_addr: Option<String>,
     ) -> BoxFut<'static, Result<(), Box<dyn std::error::Error>>> {
         Box::pin(self.run_workers_inner(wait, probe_addr))
@@ -1821,7 +1809,7 @@ impl<DB: TenantDb> Builder<DB> {
     #[cfg(feature = "manage")]
     async fn run_workers_inner(
         mut self,
-        wait: Option<(std::path::PathBuf, crate::tenancy::migrate_v2::FleetOptions)>,
+        wait: Option<(PathBuf, crate::tenancy::migrate_v2::FleetOptions)>,
         probe_addr: Option<String>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let on_signal = crate::server::shutdown::StopOnSignal::listen();
@@ -2373,7 +2361,7 @@ fn build_admin_routes(tenant_admin: &Router, routes: &crate::tenancy::RouteConfi
 /// for back-compat — if a user passed the migrations dir itself,
 /// rather than the project root, `discover_migration_dirs` finds
 /// nothing but the dir clearly has migration files.
-fn root_has_json_files(root: &std::path::Path) -> bool {
+fn root_has_json_files(root: &Path) -> bool {
     let Ok(read) = std::fs::read_dir(root) else {
         return false;
     };

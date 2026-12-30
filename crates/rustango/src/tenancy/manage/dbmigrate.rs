@@ -8,10 +8,12 @@ use crate::migrate::v2::cli::{drift_report, Back, Drift, Fleet, Out};
 use crate::migrate::v2::run::{self, Options, RunAs};
 use crate::migrate::v2::state::Backend;
 use crate::migrate::MigrateError;
+use crate::sql::Pool;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::migrate_v2::{self as fleet, FleetOptions, Only, Reached, Tenants};
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::TenantDb;
+use std::collections::BTreeMap;
 
 /// The fleet of one tenancy CLI call.
 pub(super) struct FleetCli<'a, DB: TenantDb> {
@@ -29,7 +31,7 @@ fn back_to_migrate(e: TenancyError) -> MigrateError {
 }
 
 impl<DB: TenantDb> Fleet for FleetCli<'_, DB> {
-    fn registry(&self) -> crate::sql::Pool {
+    fn registry(&self) -> Pool {
         self.pools.registry_pool()
     }
 
@@ -385,7 +387,7 @@ impl DownCmd<'_> {
 struct DownDetail {
     spec: String,
     /// Slug, or [`REGISTRY`], to the newest `app:id` it keeps (`None`: none).
-    heads: std::collections::BTreeMap<String, Option<String>>,
+    heads: BTreeMap<String, Option<String>>,
 }
 
 /// The registry's key in [`DownDetail::heads`]; no slug is empty.
@@ -395,7 +397,7 @@ async fn down_locked<DB: TenantDb>(
     f: &FleetCli<'_, DB>,
     dir: &Path,
     cmd: &DownCmd<'_>,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     w: Out<'_>,
 ) -> Result<(), TenancyError> {
     let spec = cmd.spec();
@@ -429,7 +431,7 @@ async fn down_locked<DB: TenantDb>(
     };
     let heads = match &resumed {
         Some((_, d)) => d.heads.clone(),
-        None if cmd.back.to().is_some() => std::collections::BTreeMap::default(),
+        None if cmd.back.to().is_some() => BTreeMap::default(),
         None => resolve_heads(f, cmd, registry, &reg_opts()).await?,
     };
     if cmd.back.dry_run() {
@@ -481,11 +483,11 @@ async fn down_locked<DB: TenantDb>(
 async fn resolve_heads<DB: TenantDb>(
     f: &FleetCli<'_, DB>,
     cmd: &DownCmd<'_>,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     reg_opts: &Options,
-) -> Result<std::collections::BTreeMap<String, Option<String>>, TenancyError> {
+) -> Result<BTreeMap<String, Option<String>>, TenancyError> {
     let steps = cmd.back.steps();
-    let mut heads = std::collections::BTreeMap::new();
+    let mut heads = BTreeMap::new();
     if let Some(which) = &cmd.tenants {
         for (slug, t) in fleet::targets(f.pools, f.registry_url, *which).await? {
             let t = match t {
@@ -518,14 +520,14 @@ async fn down_each<DB: TenantDb>(
     f: &FleetCli<'_, DB>,
     dir: &Path,
     cmd: &DownCmd<'_>,
-    heads: &std::collections::BTreeMap<String, Option<String>>,
-    registry: &crate::sql::Pool,
+    heads: &BTreeMap<String, Option<String>>,
+    registry: &Pool,
     w: Out<'_>,
 ) -> Result<(), TenancyError> {
     let back = cmd.back;
     let dry = back.dry_run();
     // How many steps reach `key`'s head on `pool`; `None` when it is not in the run.
-    let steps_on = |key: &str, pool: &crate::sql::Pool, opts: &Options| {
+    let steps_on = |key: &str, pool: &Pool, opts: &Options| {
         let head = heads.get(key).cloned();
         let (pool, opts) = (pool.clone(), opts.clone());
         async move {

@@ -3,6 +3,7 @@
 //! for purge, and dropped.
 
 use crate::orm::shortcuts::ModelShortcuts as _;
+use crate::sql::schema_alias::SchemaAliasRule;
 use std::collections::BTreeMap;
 
 use crate::core::tenant::{BackendKind, Org, StorageMode};
@@ -269,10 +270,7 @@ impl Taken {
         Ok(taken)
     }
 
-    fn of(
-        rule: &crate::sql::schema_alias::SchemaAliasRule,
-        registry: impl IntoIterator<Item = String>,
-    ) -> Self {
+    fn of(rule: &SchemaAliasRule, registry: impl IntoIterator<Item = String>) -> Self {
         let mut out = BTreeMap::new();
         for n in rule.not_per_tenant() {
             out.insert(
@@ -327,7 +325,7 @@ impl Taken {
 async fn unreadable_tenants(
     registry: &Pool,
     secrets: &super::TenantSecrets,
-    rule: &crate::sql::schema_alias::SchemaAliasRule,
+    rule: &SchemaAliasRule,
 ) -> Result<Vec<UnreadableTenant>, TenancyError> {
     use crate::core::{SqlValue, TextEnum as _};
     let mut ids: Vec<i64> = Org::check_stored_values(registry)
@@ -396,7 +394,7 @@ async fn unreadable_tenants(
 /// The names the tenant on `own` owns at `place`; `own` itself when it
 /// shares a namespace with its siblings.
 fn owned_names(
-    rule: &crate::sql::schema_alias::SchemaAliasRule,
+    rule: &SchemaAliasRule,
     place: &ServerPlace,
     own: String,
     with_own: bool,
@@ -428,7 +426,7 @@ struct Want {
 /// What `names` needs claimed: the own name when it shares a namespace
 /// with the siblings (`claim_own`), then each per-tenant sibling.
 fn wanted(
-    rule: &crate::sql::schema_alias::SchemaAliasRule,
+    rule: &SchemaAliasRule,
     names: &crate::sql::SchemaNames,
     own: &str,
     claim_own: bool,
@@ -1027,7 +1025,7 @@ fn exists_already(s: &SiblingName) -> TenancyError {
 /// database.
 async fn grant_siblings(
     pool: &Pool,
-    rule: &crate::sql::schema_alias::SchemaAliasRule,
+    rule: &SchemaAliasRule,
     siblings: &[SiblingName],
     grant: &SiblingGrant,
 ) -> Result<(), TenancyError> {
@@ -1076,7 +1074,7 @@ async fn grant_siblings(
 /// every tenant login.
 async fn existing_shared(
     pool: &Pool,
-    rule: &crate::sql::schema_alias::SchemaAliasRule,
+    rule: &SchemaAliasRule,
 ) -> Result<Vec<SiblingName>, TenancyError> {
     let mut out = Vec::new();
     for s in rule.shared() {
@@ -1188,11 +1186,7 @@ pub(crate) async fn backfill<DB: TenantDb>(
 
 /// Whether a database tenant already claims every name `rule` gives it, so
 /// the backfill skips its URL lookup; its own run still checks them.
-fn all_claimed(
-    rule: &crate::sql::schema_alias::SchemaAliasRule,
-    org: &Org,
-    mine: &[TenantSibling],
-) -> bool {
+fn all_claimed(rule: &SchemaAliasRule, org: &Org, mine: &[TenantSibling]) -> bool {
     let has = |logical: Option<&str>| mine.iter().any(|c| c.logical.as_deref() == logical);
     org.storage_mode == StorageMode::Database
         && (org.backend_kind != BackendKind::MySql || has(None))
@@ -1341,7 +1335,7 @@ pub(crate) async fn check_unique(
 /// cannot be read is [`Taken::check_new`]'s.
 async fn refuse_unclaimed_names(
     urls: &super::pools::TenantUrls,
-    rule: &crate::sql::schema_alias::SchemaAliasRule,
+    rule: &SchemaAliasRule,
     claims: &[TenantSibling],
     scope: Scope,
     new: &NewTenant,

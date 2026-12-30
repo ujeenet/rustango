@@ -49,7 +49,7 @@ use crate::core::{
     FieldSchema, Filter, ModelEntry, ModelSchema, NullsOrder, Op, OrderItem, SelectQuery, SqlValue,
     WhereExpr, WriteKind,
 };
-use crate::sql::{select_rows_as_json, ExecError, Pool};
+use crate::sql::{select_rows_as_json, ExecError, Pool, PoolTx};
 use std::collections::{HashMap, HashSet};
 
 use super::account_guard::{AccountRemoval, AccountsLeft};
@@ -1277,7 +1277,7 @@ fn render_prefixed_input(
     cfg: &crate::core::AdminConfig,
     field: &FieldSchema,
     value: &str,
-    (prefix, idx, kind): (&str, usize, crate::core::WriteKind),
+    (prefix, idx, kind): (&str, usize, WriteKind),
     locked: bool,
     fk: Option<FkWidget<'_>>,
 ) -> String {
@@ -1909,7 +1909,7 @@ impl InlineRemove {
     /// delete from or change, as the parent's own delete checks.
     async fn cascade_refusal(
         &self,
-        tx: &mut crate::sql::PoolTx<'_>,
+        tx: &mut PoolTx<'_>,
         parts: &Parts,
     ) -> Result<Option<(&'static str, Cascaded)>, ExecError> {
         let Self::Hard { query, denied } = self else {
@@ -1928,7 +1928,7 @@ impl InlineRemove {
         }
     }
 
-    async fn run(&self, tx: &mut crate::sql::PoolTx<'_>) -> Result<u64, ExecError> {
+    async fn run(&self, tx: &mut PoolTx<'_>) -> Result<u64, ExecError> {
         match self {
             Self::Hard { query, .. } => crate::sql::delete_tx(query, tx).await,
             Self::Soft(q) => crate::sql::update_tx(q, tx).await,
@@ -2423,7 +2423,7 @@ pub(crate) enum InlineApplyError {
 /// Run a checked plan in the parent's `tx`; the caller rolls back on error.
 /// Audit entries go in `tx` for an `audit(...)` child, else to the caller for after the commit.
 pub(crate) async fn apply_plan_tx(
-    tx: &mut crate::sql::PoolTx<'static>,
+    tx: &mut PoolTx<'static>,
     parts: &Parts,
     plan: InlinePlan,
 ) -> Result<InlineApplied, InlineApplyError> {
@@ -2640,7 +2640,7 @@ pub(crate) struct InlineApplied {
 /// An extra host written inline is checked as on its own page.
 #[cfg(feature = "tenancy")]
 async fn claim_written(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     child: &'static ModelSchema,
     claims: &crate::tenancy::org_host::AdminClaims,
     pk: &SqlValue,
@@ -2654,7 +2654,7 @@ async fn claim_written(
 /// The row `select` reads, locked in `tx` and judged for `action` by the
 /// parent's rule: `None` when gone or hidden, a 403 when refused.
 async fn lock_judged_row(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     parts: &Parts,
     select: SelectQuery,
     action: &'static str,
@@ -2676,7 +2676,7 @@ async fn lock_judged_row(
 
 /// The plan only saw the row before the write; re-check what was written.
 async fn admit_written(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     parts: &Parts,
     child: &'static ModelSchema,
     pk_field: &'static FieldSchema,

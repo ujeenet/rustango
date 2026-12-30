@@ -22,6 +22,7 @@
 //! ```
 
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 // `SessionSecret` + `sign` live in the
 // crate-root `crate::auth::signed_cookie` module so the bare `admin` module can
@@ -55,7 +56,7 @@ pub(crate) fn tenant_secret_from_env() -> Result<SessionSecret, super::TenancyEr
         SessionSecret::require_from_env()
             .map_err(|e| super::TenancyError::Validation(e.to_string()))
     } else {
-        Ok(SessionSecret::from_env_or_disk(std::path::Path::new(
+        Ok(SessionSecret::from_env_or_disk(Path::new(
             crate::auth::signed_cookie::TENANT_SESSION_KEY_PATH,
         )))
     }
@@ -71,7 +72,7 @@ pub(crate) struct ServerKeys {
 impl ServerKeys {
     /// The keys for this tier; the prod tier refuses to start without a
     /// valid `RUSTANGO_SESSION_SECRET`.
-    pub(crate) fn load() -> Result<Self, crate::auth::signed_cookie::SessionSecretError> {
+    pub(crate) fn load() -> Result<Self, SessionSecretError> {
         let tier = crate::auth::signed_cookie::tier_from_env();
         let env = std::env::var(crate::auth::signed_cookie::SESSION_SECRET_ENV).ok();
         if let Some(msg) = per_pod_key_warning(&tier, env.as_deref()) {
@@ -81,19 +82,17 @@ impl ServerKeys {
     }
 
     /// Each key from its dev file path, through `load`.
-    fn from_files<E>(
-        load: impl Fn(&std::path::Path) -> Result<SessionSecret, E>,
-    ) -> Result<Self, E> {
+    fn from_files<E>(load: impl Fn(&Path) -> Result<SessionSecret, E>) -> Result<Self, E> {
         use crate::auth::signed_cookie::{OPERATOR_SESSION_KEY_PATH, TENANT_SESSION_KEY_PATH};
         Ok(Self {
-            tenant: load(std::path::Path::new(TENANT_SESSION_KEY_PATH))?,
-            operator: load(std::path::Path::new(OPERATOR_SESSION_KEY_PATH))?,
+            tenant: load(Path::new(TENANT_SESSION_KEY_PATH))?,
+            operator: load(Path::new(OPERATOR_SESSION_KEY_PATH))?,
         })
     }
 
     /// Off prod, under `root`, with the env value passed in.
     #[cfg(test)]
-    fn dev_at(env: Option<&str>, root: &std::path::Path) -> Self {
+    fn dev_at(env: Option<&str>, root: &Path) -> Self {
         let keys = Self::from_files(|p| {
             Ok::<_, std::convert::Infallible>(SessionSecret::from_raw_or_disk(env, &root.join(p)))
         });
@@ -141,7 +140,7 @@ pub(crate) fn existing_tenant_secret(
             .ok()
             .as_deref(),
         is_prod_tier(&tier_from_env()),
-        std::path::Path::new(crate::auth::signed_cookie::TENANT_SESSION_KEY_PATH),
+        Path::new(crate::auth::signed_cookie::TENANT_SESSION_KEY_PATH),
         dev_key,
     )
 }
@@ -149,15 +148,13 @@ pub(crate) fn existing_tenant_secret(
 fn existing_tenant_secret_at(
     env: Option<&str>,
     prod: bool,
-    dev_file: &std::path::Path,
+    dev_file: &Path,
     dev_key: DevKeyFile,
 ) -> Result<(SessionSecret, KeySource), super::TenancyError> {
-    let invalid = |e: crate::auth::signed_cookie::SessionSecretError| {
-        super::TenancyError::Validation(e.to_string())
-    };
+    let invalid = |e: SessionSecretError| super::TenancyError::Validation(e.to_string());
     if prod {
         return env
-            .ok_or(crate::auth::signed_cookie::SessionSecretError::Missing)
+            .ok_or(SessionSecretError::Missing)
             .and_then(SessionSecret::from_b64)
             .map(|s| (s, KeySource::Env))
             .map_err(invalid);

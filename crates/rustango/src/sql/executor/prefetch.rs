@@ -11,6 +11,7 @@ use super::{
     SqlExecutor as _,
 };
 use crate::core::Model;
+use crate::query::QuerySet;
 use crate::sql::Pool;
 // Each statement's future is boxed: an `E::Exec` held across an `.await`
 // makes the caller's future not `Send` (a higher-ranked rustc limit).
@@ -25,7 +26,7 @@ use futures_util::FutureExt as _;
 /// # Errors
 /// [`ExecError`] for schema, SQL-writing, or driver failures.
 pub async fn fetch_with_prefetch<P, C>(
-    parent_qs: crate::query::QuerySet<P>,
+    parent_qs: QuerySet<P>,
     child_fk: impl crate::core::ForeignKeyOf<C, P>,
     pool: &Pool,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
@@ -42,7 +43,7 @@ where
 /// # Errors
 /// As [`fetch_with_prefetch`].
 pub async fn fetch_with_prefetch_on<P, C, E>(
-    parent_qs: crate::query::QuerySet<P>,
+    parent_qs: QuerySet<P>,
     child_fk: impl crate::core::ForeignKeyOf<C, P>,
     exec: E,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
@@ -51,13 +52,7 @@ where
     P: Model + DecodeModel + HasPkValue,
     C: Model + DecodeModel + FkPkAccess,
 {
-    filtered_on(
-        parent_qs,
-        child_fk.fk_field(),
-        crate::query::QuerySet::<C>::new(),
-        exec,
-    )
-    .await
+    filtered_on(parent_qs, child_fk.fk_field(), QuerySet::<C>::new(), exec).await
 }
 
 /// `fetch_with_prefetch` with a user-supplied **filtered** child
@@ -94,9 +89,9 @@ where
 /// As [`fetch_with_prefetch`]; [`ExecError::InListUnsplittable`] when the
 /// parents exceed one `IN` list and `child_qs` has a limit or offset.
 pub async fn fetch_with_prefetch_filtered<P, C>(
-    parent_qs: crate::query::QuerySet<P>,
+    parent_qs: QuerySet<P>,
     child_fk: impl crate::core::ForeignKeyOf<C, P>,
-    child_qs: crate::query::QuerySet<C>,
+    child_qs: QuerySet<C>,
     pool: &Pool,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
 where
@@ -108,9 +103,9 @@ where
 
 /// [`fetch_with_prefetch_filtered`] on any [`ReusableExecutor`].
 async fn filtered_on<P, C, E>(
-    parent_qs: crate::query::QuerySet<P>,
+    parent_qs: QuerySet<P>,
     child_fk_column: &'static str,
-    child_qs: crate::query::QuerySet<C>,
+    child_qs: QuerySet<C>,
     mut exec: E,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
 where
@@ -141,7 +136,7 @@ where
 /// `child_qs` narrowed to rows whose `child_fk_column` is one of `keys`.
 async fn reverse_children<C, E>(
     exec: &mut E,
-    child_qs: &crate::query::QuerySet<C>,
+    child_qs: &QuerySet<C>,
     child_fk_column: &'static str,
     keys: Vec<crate::core::SqlValue>,
 ) -> Result<super::Chunked<C>, ExecError>
@@ -182,7 +177,7 @@ where
 /// an unknown name and [`ExecError::PrefetchTargetMismatch`] when the
 /// relation does not point at `C`.
 pub async fn fetch_with_prefetch_related<P, C>(
-    parent_qs: crate::query::QuerySet<P>,
+    parent_qs: QuerySet<P>,
     relation: &str,
     pool: &Pool,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
@@ -190,7 +185,7 @@ where
     P: Model + DecodeModel + HasPkValue,
     C: Model + DecodeModel + HasPkValue,
 {
-    let child_qs = crate::query::QuerySet::<C>::new();
+    let child_qs = QuerySet::<C>::new();
     fetch_with_prefetch_related_filtered(parent_qs, relation, child_qs, pool).await
 }
 
@@ -200,7 +195,7 @@ where
 /// # Errors
 /// As [`fetch_with_prefetch_related`].
 pub async fn fetch_with_prefetch_related_on<P, C, E>(
-    parent_qs: crate::query::QuerySet<P>,
+    parent_qs: QuerySet<P>,
     relation: &str,
     exec: E,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
@@ -209,7 +204,7 @@ where
     P: Model + DecodeModel + HasPkValue,
     C: Model + DecodeModel + HasPkValue,
 {
-    let child_qs = crate::query::QuerySet::<C>::new();
+    let child_qs = QuerySet::<C>::new();
     related_filtered_on(parent_qs, relation, child_qs, exec).await
 }
 
@@ -219,9 +214,9 @@ where
 /// # Errors
 /// As [`fetch_with_prefetch_related`].
 pub async fn fetch_with_prefetch_related_filtered<P, C>(
-    parent_qs: crate::query::QuerySet<P>,
+    parent_qs: QuerySet<P>,
     relation: &str,
-    child_qs: crate::query::QuerySet<C>,
+    child_qs: QuerySet<C>,
     pool: &Pool,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
 where
@@ -233,9 +228,9 @@ where
 
 /// [`fetch_with_prefetch_related_filtered`] on any [`ReusableExecutor`].
 async fn related_filtered_on<P, C, E>(
-    parent_qs: crate::query::QuerySet<P>,
+    parent_qs: QuerySet<P>,
     relation: &str,
-    child_qs: crate::query::QuerySet<C>,
+    child_qs: QuerySet<C>,
     mut exec: E,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
 where
@@ -259,7 +254,7 @@ where
 pub(crate) async fn prefetch_related_of<P, C, E>(
     parents: &[P],
     relation: &str,
-    child_qs: &crate::query::QuerySet<C>,
+    child_qs: &QuerySet<C>,
     exec: E,
 ) -> Result<Vec<Vec<C>>, ExecError>
 where
@@ -341,7 +336,7 @@ impl Named {
     async fn children_of<P, C, E>(
         self,
         parents: &[P],
-        child_qs: &crate::query::QuerySet<C>,
+        child_qs: &QuerySet<C>,
         mut exec: E,
     ) -> Result<Vec<Vec<C>>, ExecError>
     where
@@ -384,7 +379,7 @@ const M2M_ALIAS: &str = "__rustango_m2m";
 async fn m2m_children<C, E>(
     exec: &mut E,
     rel: &'static crate::core::M2MRelation,
-    child_qs: &crate::query::QuerySet<C>,
+    child_qs: &QuerySet<C>,
     keys: Vec<crate::core::SqlValue>,
 ) -> Result<Vec<(crate::core::SqlValue, C)>, ExecError>
 where

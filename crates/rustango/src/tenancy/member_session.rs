@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::signed_cookie::{secure_cookies, PasswordFingerprint, SessionSecret};
 use crate::auth::User;
+use crate::core::tenant::TenantSlug;
 
 /// Member session cookie name. Distinct from `rustango_tenant_session`
 /// and `rustango_op_session` so a host serving both member and admin
@@ -67,12 +68,7 @@ impl MemberSessionPayload {
     /// is now and `exp` is `iat + ttl_secs`. `pwf` is the
     /// [`PasswordFingerprint`] of the user's current hash.
     #[must_use]
-    pub fn new(
-        uid: i64,
-        tenant: &crate::core::tenant::TenantSlug,
-        ttl_secs: i64,
-        pwf: PasswordFingerprint,
-    ) -> Self {
+    pub fn new(uid: i64, tenant: &TenantSlug, ttl_secs: i64, pwf: PasswordFingerprint) -> Self {
         let iat = chrono::Utc::now().timestamp();
         Self {
             uid,
@@ -145,7 +141,7 @@ pub fn encode(secret: &SessionSecret, payload: &MemberSessionPayload) -> String 
 /// * [`MemberSessionError::WrongTenant`] — another slug or org id.
 pub fn decode(
     secret: &SessionSecret,
-    tenant: &crate::core::tenant::TenantSlug,
+    tenant: &TenantSlug,
     value: &str,
 ) -> Result<MemberSessionPayload, MemberSessionError> {
     let payload: MemberSessionPayload =
@@ -180,7 +176,7 @@ fn secure_suffix() -> &'static str {
 pub fn mint_cookie(
     secret: &SessionSecret,
     user: &User,
-    tenant: &crate::core::tenant::TenantSlug,
+    tenant: &TenantSlug,
     ttl: i64,
 ) -> Result<String, crate::sql::UnsavedRow> {
     mint_cookie_at(secret, user, tenant, ttl, "/")
@@ -200,7 +196,7 @@ pub fn mint_cookie_for(
     request_path: &str,
     ttl: i64,
 ) -> Result<String, crate::sql::UnsavedRow> {
-    let tenant = crate::core::tenant::TenantSlug::new(org.id.require()?, org.slug.as_str());
+    let tenant = TenantSlug::new(org.id.require()?, org.slug.as_str());
     let path = super::routes::cookie_path(org, request_path);
     mint_cookie_at(secret, user, &tenant, ttl, path)
 }
@@ -209,7 +205,7 @@ pub fn mint_cookie_for(
 pub(super) fn mint_cookie_at(
     secret: &SessionSecret,
     user: &User,
-    tenant: &crate::core::tenant::TenantSlug,
+    tenant: &TenantSlug,
     ttl: i64,
     path: &str,
 ) -> Result<String, crate::sql::UnsavedRow> {
@@ -308,7 +304,7 @@ impl<S: Send + Sync> FromRequestParts<S> for CurrentMember {
             None => return Ok(CurrentMember(None)),
         };
 
-        let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) else {
+        let Some(tenant) = TenantSlug::of(&org) else {
             return Ok(CurrentMember(None));
         };
         let payload = match decode(keys.session, &tenant, &cookie_value) {

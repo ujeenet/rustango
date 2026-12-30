@@ -74,6 +74,7 @@
 //!   its own lock. Stay unscoped only for process-wide work.
 
 pub(crate) use crate::server::shutdown::ReleaseRegistry;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -114,7 +115,7 @@ pub(super) async fn keep_trying<T, F>(
     mut attempt: impl FnMut() -> F,
 ) -> Result<Option<T>, CacheError>
 where
-    F: std::future::Future<Output = Result<Option<T>, CacheError>>,
+    F: Future<Output = Result<Option<T>, CacheError>>,
 {
     use tokio::time::Instant;
     if crate::sql::in_any_block() {
@@ -210,7 +211,7 @@ impl DistributedLock {
     pub async fn with_lock<F, Fut, R>(&self, name: &str, ttl: Duration, body: F) -> Option<R>
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = R>,
+        Fut: Future<Output = R>,
     {
         let guard = self.try_acquire(name, ttl).await?;
         let result = body().await;
@@ -241,7 +242,7 @@ impl DistributedLock {
     ) -> Option<Result<T, E>>
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<T, E>>,
+        Fut: Future<Output = Result<T, E>>,
     {
         let period = period.max(Duration::from_millis(1));
         let now = std::time::SystemTime::now()
@@ -261,7 +262,7 @@ impl DistributedLock {
     ) -> Option<Result<T, E>>
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<T, E>>,
+        Fut: Future<Output = Result<T, E>>,
     {
         // Twice the period, so a pod whose clock lags still sees the key.
         let guard = self
@@ -352,10 +353,7 @@ tokio::task_local! {
 impl ReleaseRegistry {
     /// Run `fut` so a `once_per_period` run or a permit dropped inside it registers its release here.
     /// The scope also covers the drop of `fut`, so an abort is seen too.
-    pub(crate) fn scope<F: std::future::Future>(
-        &self,
-        fut: F,
-    ) -> impl std::future::Future<Output = F::Output> {
+    pub(crate) fn scope<F: Future>(&self, fut: F) -> impl Future<Output = F::Output> {
         RELEASES.scope(self.clone(), fut)
     }
 }

@@ -175,7 +175,7 @@ CREATE TABLE IF NOT EXISTS "rustango_translations" (
 /// Driver / SQL failures other than the duplicate-object errors that
 /// [`crate::sql::run_ddl_idempotent`] swallows. A refused collation upgrade
 /// only warns: the table keeps working, case-insensitively.
-pub async fn ensure_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
+pub async fn ensure_table(pool: &Pool) -> Result<(), ExecError> {
     crate::sql::run_ddl_idempotent(&ddl(pool.dialect()), pool).await?;
     if refused(pool) {
         return Ok(());

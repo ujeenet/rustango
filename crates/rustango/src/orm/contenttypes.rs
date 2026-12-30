@@ -41,8 +41,9 @@
 
 use crate::core::{inventory, Model as _, ModelEntry, SqlValue};
 use crate::orm::shortcuts::PkShortcuts as _;
-use crate::sql::{Auto, ExecError, FetcherPool as _};
+use crate::sql::{Auto, ExecError, FetcherPool as _, Pool};
 use crate::Model;
+use std::collections::HashMap;
 
 /// One row per registered model, so audit log front-ends, generic
 /// FKs and permissions can all name a model the same way.
@@ -105,7 +106,7 @@ impl ContentType {
     /// # Errors
     /// As [`Self::for_model`].
     pub async fn by_natural_key(
-        pool: &crate::sql::Pool,
+        pool: &Pool,
         app_label: &str,
         model_name: &str,
     ) -> Result<Option<Self>, ExecError> {
@@ -131,7 +132,7 @@ impl ContentType {
     ///
     /// # Errors
     /// As [`Self::for_model`].
-    pub async fn by_id(pool: &crate::sql::Pool, id: i64) -> Result<Option<Self>, ExecError> {
+    pub async fn by_id(pool: &Pool, id: i64) -> Result<Option<Self>, ExecError> {
         let rows: Vec<Self> = Self::objects()
             .filter_op("id", crate::core::Op::Eq, SqlValue::I64(id))
             .limit(1)
@@ -148,9 +149,7 @@ impl ContentType {
     ///
     /// # Errors
     /// As [`Self::for_model`].
-    pub async fn for_model<T: crate::core::Model>(
-        pool: &crate::sql::Pool,
-    ) -> Result<Option<Self>, ExecError> {
+    pub async fn for_model<T: crate::core::Model>(pool: &Pool) -> Result<Option<Self>, ExecError> {
         let entry =
             ModelEntry::for_schema(T::SCHEMA).ok_or_else(|| ExecError::MissingPrimaryKey {
                 table: T::SCHEMA.table,
@@ -189,9 +188,9 @@ impl ContentType {
     /// # Errors
     /// As [`Self::all_ordered`].
     pub async fn get_for_models<A, B, I>(
-        pool: &crate::sql::Pool,
+        pool: &Pool,
         pairs: I,
-    ) -> Result<std::collections::HashMap<(String, String), Self>, ExecError>
+    ) -> Result<HashMap<(String, String), Self>, ExecError>
     where
         I: IntoIterator<Item = (A, B)>,
         A: Into<String>,
@@ -202,11 +201,10 @@ impl ContentType {
             .map(|(a, b)| (a.into(), b.into()))
             .collect();
         if wanted.is_empty() {
-            return Ok(std::collections::HashMap::new());
+            return Ok(HashMap::new());
         }
         let all = Self::all_ordered(pool).await?;
-        let mut out =
-            std::collections::HashMap::<(String, String), Self>::with_capacity(wanted.len());
+        let mut out = HashMap::<(String, String), Self>::with_capacity(wanted.len());
         for ct in all {
             let key = (ct.app_label.clone(), ct.model_name.clone());
             if wanted.contains(&key) {
@@ -226,7 +224,7 @@ impl ContentType {
     ///
     /// # Errors
     /// As [`Self::for_model`].
-    pub async fn all_ordered(pool: &crate::sql::Pool) -> Result<Vec<Self>, ExecError> {
+    pub async fn all_ordered(pool: &Pool) -> Result<Vec<Self>, ExecError> {
         let rows: Vec<Self> = Self::objects()
             .order_by(&[("app_label", false), ("model_name", false)])
             .fetch(pool)
@@ -267,11 +265,10 @@ impl ContentType {
 /// instrument for "I just migrated".
 type CacheKey = (u64, String, String);
 
-fn cache() -> &'static std::sync::RwLock<std::collections::HashMap<CacheKey, ContentType>> {
-    static CACHE: std::sync::OnceLock<
-        std::sync::RwLock<std::collections::HashMap<CacheKey, ContentType>>,
-    > = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()))
+fn cache() -> &'static std::sync::RwLock<HashMap<CacheKey, ContentType>> {
+    static CACHE: std::sync::OnceLock<std::sync::RwLock<HashMap<CacheKey, ContentType>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::RwLock::new(HashMap::new()))
 }
 
 /// Empty the per-process [`ContentType`] cache. Call after migrations
@@ -297,7 +294,7 @@ pub fn clear_cache() {
 ///
 /// Use [`clear_cache`] after a migration that changes ids everywhere;
 /// use this when the change is one tenant's.
-pub fn clear_cache_for(pool: &crate::sql::Pool) {
+pub fn clear_cache_for(pool: &Pool) {
     let scope = pool.scope_key();
     let mut w = cache().write().unwrap_or_else(|e| e.into_inner());
     w.retain(|(s, _, _), _| *s != scope);
@@ -313,7 +310,7 @@ impl ContentType {
     /// # Errors
     /// As [`Self::by_natural_key`].
     pub async fn get_by_natural_key(
-        pool: &crate::sql::Pool,
+        pool: &Pool,
         app_label: &str,
         model_name: &str,
     ) -> Result<Option<Self>, ExecError> {
@@ -351,7 +348,7 @@ impl ContentType {
     /// # Errors
     /// As [`Self::for_model`].
     pub async fn get_for_model<T: crate::core::Model>(
-        pool: &crate::sql::Pool,
+        pool: &Pool,
     ) -> Result<Option<Self>, ExecError> {
         let entry =
             ModelEntry::for_schema(T::SCHEMA).ok_or_else(|| ExecError::MissingPrimaryKey {
@@ -371,7 +368,7 @@ impl ContentType {
     /// # Errors
     /// As [`Self::get_for_model`].
     pub async fn get_for_schema(
-        pool: &crate::sql::Pool,
+        pool: &Pool,
         schema: &'static crate::core::ModelSchema,
     ) -> Result<Option<Self>, ExecError> {
         let entry = ModelEntry::for_schema(schema).ok_or_else(|| ExecError::MissingPrimaryKey {
@@ -394,7 +391,7 @@ impl ContentType {
 /// # Errors
 /// As [`fetch_row_as_json`].
 pub async fn fetch_row_as_json(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     ct: &ContentType,
     pk: impl Into<SqlValue>,
 ) -> Result<Option<serde_json::Value>, ExecError> {
@@ -431,7 +428,7 @@ pub async fn fetch_row_as_json(
 /// # Errors
 /// As [`for_each_row_of_ct`].
 pub async fn for_each_row_of_ct<F>(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     ct: &ContentType,
     batch_size: u32,
     mut f: F,
@@ -536,7 +533,7 @@ impl GenericForeignKey {
     /// # Errors
     /// As [`Self::for_target`].
     pub async fn for_target<T: crate::core::Model>(
-        pool: &crate::sql::Pool,
+        pool: &Pool,
         object_pk: i64,
     ) -> Result<Self, ExecError> {
         let ct = ContentType::get_for_model::<T>(pool)
@@ -564,10 +561,7 @@ impl GenericForeignKey {
     ///
     /// # Errors
     /// Driver failures from the underlying `SELECT`.
-    pub async fn content_type(
-        &self,
-        pool: &crate::sql::Pool,
-    ) -> Result<Option<ContentType>, ExecError> {
+    pub async fn content_type(&self, pool: &Pool) -> Result<Option<ContentType>, ExecError> {
         ContentType::by_id(pool, self.content_type_id).await
     }
 
@@ -593,10 +587,7 @@ impl GenericForeignKey {
     ///
     /// # Errors
     /// Driver failures from ContentType or target-row SELECT.
-    pub async fn get_object(
-        &self,
-        pool: &crate::sql::Pool,
-    ) -> Result<Option<serde_json::Value>, ExecError> {
+    pub async fn get_object(&self, pool: &Pool) -> Result<Option<serde_json::Value>, ExecError> {
         let Some(ct) = ContentType::by_id(pool, self.content_type_id).await? else {
             return Ok(None);
         };
@@ -613,7 +604,7 @@ impl GenericForeignKey {
 /// # Errors
 /// As [`prefetch_soft`].
 pub async fn prefetch_soft<C, F>(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     parent_pks: &[i64],
     target_fk_column: &'static str,
     extract: F,
@@ -629,11 +620,7 @@ where
     let mut keys: Vec<i64> = parent_pks.to_vec();
     keys.sort_unstable();
     keys.dedup();
-    let pk_values: Vec<crate::core::SqlValue> = keys
-        .iter()
-        .copied()
-        .map(crate::core::SqlValue::I64)
-        .collect();
+    let pk_values: Vec<SqlValue> = keys.iter().copied().map(SqlValue::I64).collect();
     // `filter_op` takes a field name; the caller gives the column.
     let field = C::SCHEMA
         .field_by_column(target_fk_column)
@@ -644,11 +631,7 @@ where
         pk_values,
         |keys| {
             crate::query::QuerySet::<C>::new()
-                .filter_op(
-                    field,
-                    crate::core::Op::In,
-                    crate::core::SqlValue::List(keys),
-                )
+                .filter_op(field, crate::core::Op::In, SqlValue::List(keys))
                 .fetch(pool)
         },
     )
@@ -671,7 +654,7 @@ where
 /// # Errors
 /// As [`prefetch_generic`].
 pub async fn prefetch_generic<C>(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     pairs: &[(i64, i64)],
 ) -> Result<::std::collections::HashMap<(i64, i64), C>, ExecError>
 where
@@ -705,11 +688,7 @@ where
     wanted_pks.sort_unstable();
     wanted_pks.dedup();
 
-    let pk_values: Vec<crate::core::SqlValue> = wanted_pks
-        .iter()
-        .copied()
-        .map(crate::core::SqlValue::I64)
-        .collect();
+    let pk_values: Vec<SqlValue> = wanted_pks.iter().copied().map(SqlValue::I64).collect();
     let pk_field = C::SCHEMA
         .primary_key()
         .ok_or_else(|| ExecError::MissingPrimaryKey {
@@ -721,11 +700,7 @@ where
         pk_values,
         |keys| {
             crate::query::QuerySet::<C>::new()
-                .filter_op(
-                    pk_field.name,
-                    crate::core::Op::In,
-                    crate::core::SqlValue::List(keys),
-                )
+                .filter_op(pk_field.name, crate::core::Op::In, SqlValue::List(keys))
                 .fetch(pool)
         },
     )
@@ -737,9 +712,9 @@ where
     for row in rows {
         // Any integer PK widens to the i64 key; an `Auto<i32>` gives I32.
         let pk = match <C as crate::sql::HasPkValue>::__rustango_pk_value_impl(&row) {
-            crate::core::SqlValue::I16(v) => i64::from(v),
-            crate::core::SqlValue::I32(v) => i64::from(v),
-            crate::core::SqlValue::I64(v) => v,
+            SqlValue::I16(v) => i64::from(v),
+            SqlValue::I32(v) => i64::from(v),
+            SqlValue::I64(v) => v,
             _ => continue,
         };
         out.insert((target_ct_id, pk), row);
@@ -772,7 +747,7 @@ where
 /// # Errors
 /// Driver / SELECT failures from [`crate::sql::select_rows_as_json`].
 pub async fn fetch_reverse_generic(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     child_schema: &'static crate::core::ModelSchema,
     parent_ct_id: i64,
     parent_pk: i64,
@@ -800,12 +775,12 @@ pub async fn fetch_reverse_generic(
             WhereExpr::Predicate(Filter {
                 column: rel.ct_column,
                 op: Op::Eq,
-                value: crate::core::SqlValue::I64(parent_ct_id),
+                value: SqlValue::I64(parent_ct_id),
             }),
             WhereExpr::Predicate(Filter {
                 column: rel.pk_column,
                 op: Op::Eq,
-                value: crate::core::SqlValue::I64(parent_pk),
+                value: SqlValue::I64(parent_pk),
             }),
         ]),
         ..SelectQuery::new(child_schema)
@@ -834,7 +809,7 @@ pub async fn fetch_reverse_generic(
 ///   [`ensure_seeded`] first).
 /// - Driver / SELECT failures from [`fetch_reverse_generic`].
 pub async fn reverse_generic_for<Parent: crate::core::Model>(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     child_schema: &'static crate::core::ModelSchema,
     parent_pk: i64,
     relation_name: Option<&str>,
@@ -863,7 +838,7 @@ pub async fn reverse_generic_for<Parent: crate::core::Model>(
 /// # Errors
 /// As [`fetch_reverse_generic`].
 pub async fn prefetch_reverse_generic_for<Parent: crate::core::Model>(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     child_schema: &'static crate::core::ModelSchema,
     parent_pks: &[i64],
     relation_name: Option<&str>,
@@ -894,17 +869,13 @@ pub async fn prefetch_reverse_generic_for<Parent: crate::core::Model>(
     let mut pks: Vec<i64> = parent_pks.to_vec();
     pks.sort_unstable();
     pks.dedup();
-    let pk_values: Vec<crate::core::SqlValue> = pks
-        .iter()
-        .copied()
-        .map(crate::core::SqlValue::I64)
-        .collect();
+    let pk_values: Vec<SqlValue> = pks.iter().copied().map(SqlValue::I64).collect();
     // Composite AND-IN lookup, one IN list per bind-sized batch.
     let base = SelectQuery {
         where_clause: WhereExpr::Predicate(Filter {
             column: rel.ct_column,
             op: Op::Eq,
-            value: crate::core::SqlValue::I64(ct_id),
+            value: SqlValue::I64(ct_id),
         }),
         ..SelectQuery::new(child_schema)
     }
@@ -917,7 +888,7 @@ pub async fn prefetch_reverse_generic_for<Parent: crate::core::Model>(
                 WhereExpr::Predicate(Filter {
                     column: rel.pk_column,
                     op: Op::In,
-                    value: crate::core::SqlValue::List(keys),
+                    value: SqlValue::List(keys),
                 }),
             ]),
             ..base.clone()
@@ -958,7 +929,7 @@ pub async fn prefetch_reverse_generic_for<Parent: crate::core::Model>(
 ///
 /// # Errors
 /// Driver / SQL failures from `CREATE TABLE IF NOT EXISTS`.
-pub async fn ensure_table(pool: &crate::sql::Pool) -> Result<(), crate::sql::ExecError> {
+pub async fn ensure_table(pool: &Pool) -> Result<(), ExecError> {
     use crate::core::Model as _;
     let dialect = pool.dialect();
     // Route the table DDL through the same emitter the
@@ -999,7 +970,7 @@ pub async fn ensure_table(pool: &crate::sql::Pool) -> Result<(), crate::sql::Exe
 /// # Errors
 /// Driver / query failures from the SELECT-or-INSERT loop or the
 /// table bootstrap.
-pub async fn ensure_seeded(pool: &crate::sql::Pool) -> Result<usize, ExecError> {
+pub async fn ensure_seeded(pool: &Pool) -> Result<usize, ExecError> {
     ensure_table(pool).await?;
     let mut inserted = 0_usize;
     for entry in inventory::iter::<ModelEntry> {
@@ -1030,10 +1001,7 @@ pub async fn ensure_seeded(pool: &crate::sql::Pool) -> Result<usize, ExecError> 
 }
 
 /// Concurrent boots can deadlock on the unique index; a jittered retry sees the winner's row.
-async fn insert_retrying_deadlocks(
-    row: &mut ContentType,
-    pool: &crate::sql::Pool,
-) -> Result<bool, ExecError> {
+async fn insert_retrying_deadlocks(row: &mut ContentType, pool: &Pool) -> Result<bool, ExecError> {
     use std::time::Duration;
     const ATTEMPTS: u32 = 3;
     let mut attempt = 1;

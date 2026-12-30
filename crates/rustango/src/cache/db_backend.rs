@@ -474,7 +474,7 @@ impl DatabaseCache {
             SqlValue::I64(now),
             SqlValue::I64(now),
         ];
-        let err = |e: crate::sql::ExecError| {
+        let err = |e: ExecError| {
             if is_out_of_range(&e) {
                 return super::incr_overflow();
             }
@@ -1003,10 +1003,10 @@ impl Cache for DatabaseCache {
 }
 
 /// SQLSTATE 22003: PG and MySQL refuse a BIGINT sum past the i64 range.
-fn is_out_of_range(e: &crate::sql::ExecError) -> bool {
+fn is_out_of_range(e: &ExecError) -> bool {
     matches!(
         e,
-        crate::sql::ExecError::Driver(sqlx::Error::Database(db))
+        ExecError::Driver(sqlx::Error::Database(db))
             if db.code().as_deref() == Some("22003")
     )
 }

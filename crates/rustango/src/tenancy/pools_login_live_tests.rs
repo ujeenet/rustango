@@ -131,7 +131,7 @@ async fn migrate_and_background_log_in_mid_rotation<DB: TenantDb>(var: &str, bac
     .expect("ensure on the old secret");
     a.close().await;
     let acme = org("acme", &r.raw, &r.url.with_userinfo(r.login.name(), None));
-    let count = |pool: crate::sql::Pool| async move {
+    let count = |pool: Pool| async move {
         let one: Vec<(i64,)> = raw_query_pool("SELECT COUNT(*)", Vec::new(), &pool)
             .await
             .unwrap();

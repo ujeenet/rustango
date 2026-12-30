@@ -513,19 +513,19 @@ impl ServerAdmin {
                 crate::sql::raw_query_pool(sql, Vec::new(), pool).await.ok();
             report.account = rows
                 .and_then(|r| r.into_iter().next())
-                .map(|(a,)| split_account(&a, d.kind() == crate::sql::DialectKind::Mysql));
+                .map(|(a,)| split_account(&a, d.kind() == DialectKind::Mysql));
         }
         if let Some(sql) = d.server_version_sql() {
             let rows: Vec<(String,)> = crate::sql::raw_query_pool(sql, Vec::new(), pool).await?;
             report.server_version = rows.into_iter().next().map(|(v,)| v);
         }
-        if d.kind() == crate::sql::DialectKind::Postgres {
+        if d.kind() == DialectKind::Postgres {
             report.pg_major = report.server_version.as_deref().and_then(pg_major);
         }
         let Some(sql) = d.login_grants_sql().or_else(|| d.login_privileges_sql()) else {
             return Ok(report);
         };
-        if d.kind() == crate::sql::DialectKind::Postgres {
+        if d.kind() == DialectKind::Postgres {
             let rows: Vec<(bool, bool, bool)> =
                 crate::sql::raw_query_pool(sql, Vec::new(), pool).await?;
             if let Some((sup, createdb, createrole)) = rows.into_iter().next() {
@@ -1630,7 +1630,7 @@ async fn remove_closing_file(file: &Path) -> std::io::Result<()> {
             Ok(()) => return Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) if attempt == TRIES => return Err(e),
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
         }
     }
     Ok(())

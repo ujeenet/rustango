@@ -132,7 +132,7 @@ pub trait Mailable {
             let email = self.render(renderer)?;
             crate::email::jobs::dispatch_email(queue, &email)
                 .await
-                .map_err(|e| MailableError::Send(crate::email::MailError::Transport(e.to_string())))
+                .map_err(|e| MailableError::Send(MailError::Transport(e.to_string())))
         })
     }
 }

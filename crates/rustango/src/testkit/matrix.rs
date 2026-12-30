@@ -46,7 +46,7 @@
 
 use std::sync::OnceLock;
 
-use crate::sql::Pool;
+use crate::sql::{DialectKind, Pool};
 
 /// A backend a tri-dialect test can run against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -77,11 +77,11 @@ impl Backend {
     /// This backend's [`crate::sql::DialectKind`], so a test can match a
     /// pool back to its `Backend`.
     #[must_use]
-    pub fn kind(self) -> crate::sql::DialectKind {
+    pub fn kind(self) -> DialectKind {
         match self {
-            Backend::Postgres => crate::sql::DialectKind::Postgres,
-            Backend::MySql => crate::sql::DialectKind::Mysql,
-            Backend::Sqlite => crate::sql::DialectKind::Sqlite,
+            Backend::Postgres => DialectKind::Postgres,
+            Backend::MySql => DialectKind::Mysql,
+            Backend::Sqlite => DialectKind::Sqlite,
         }
     }
 
@@ -375,7 +375,7 @@ impl Needs {
     ///
     /// # Panics
     /// When the server cannot be read: a failed read never skips.
-    pub async fn refused(self, pool: &crate::sql::Pool) -> Option<String> {
+    pub async fn refused(self, pool: &Pool) -> Option<String> {
         match self {
             Needs::EngineV2 => crate::migrate::v2::ledger::refuse_unsupported(pool)
                 .await
@@ -398,7 +398,7 @@ impl Needs {
                 .await
                 .expect("server caps")
             {
-                Some(caps) if pool.dialect().kind() == crate::sql::DialectKind::Mysql => {
+                Some(caps) if pool.dialect().kind() == DialectKind::Mysql => {
                     (!caps.system_user).then(|| format!("{} has no SYSTEM_USER", caps.version))
                 }
                 _ => None,
@@ -410,7 +410,7 @@ impl Needs {
     ///
     /// # Panics
     /// As [`Self::refused`].
-    pub async fn unmet(self, pool: &crate::sql::Pool, test: &str) -> bool {
+    pub async fn unmet(self, pool: &Pool, test: &str) -> bool {
         let Some(why) = self.refused(pool).await else {
             return false;
         };
@@ -1122,7 +1122,7 @@ impl ScratchDb {
 /// waits for an open transaction, and the drop blocks the test's runtime: a
 /// rollback still queued there would never be sent.
 async fn end_mysql_sessions(admin: &Pool, database: &str) {
-    if admin.dialect().kind() != crate::sql::DialectKind::Mysql {
+    if admin.dialect().kind() != DialectKind::Mysql {
         return;
     }
     let sql = "SELECT CAST(ID AS SIGNED) FROM information_schema.PROCESSLIST WHERE DB = ?";
@@ -1159,7 +1159,7 @@ impl Drop for ScratchDb {
                 };
                 let admin = Pool::connect(&admin_url).await.map_err(|e| e.to_string())?;
                 let dialect = admin.dialect();
-                let force = if dialect.kind() == crate::sql::DialectKind::Postgres {
+                let force = if dialect.kind() == DialectKind::Postgres {
                     " WITH (FORCE)"
                 } else {
                     ""

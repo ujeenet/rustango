@@ -59,7 +59,7 @@ pub use error::PasskeyError;
 pub use session::{open_challenge, seal_challenge, CeremonyPurpose, CHALLENGE_TTL};
 pub use verify::Es256Key;
 
-use crate::sql::{Auto, Pool};
+use crate::sql::{Auto, ExecError, Pool};
 use crate::Model;
 
 /// One registered WebAuthn credential (passkey). `public_key` holds the
@@ -123,7 +123,7 @@ pub struct WebauthnCredential {
 /// # Errors
 /// Driver / SQL failures (other than the duplicate-object errors this
 /// swallows to stay idempotent).
-pub async fn ensure_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
+pub async fn ensure_table(pool: &Pool) -> Result<(), ExecError> {
     crate::migrate::apply_idempotent(pool, &bootstrap_snapshot()).await?;
     Ok(())
 }
@@ -149,10 +149,7 @@ inventory::submit! {
 ///
 /// # Errors
 /// As the ORM fetch path ([`crate::sql::ExecError`]).
-pub async fn for_user(
-    pool: &Pool,
-    user_id: i64,
-) -> Result<Vec<WebauthnCredential>, crate::sql::ExecError> {
+pub async fn for_user(pool: &Pool, user_id: i64) -> Result<Vec<WebauthnCredential>, ExecError> {
     use crate::sql::FetcherPool as _;
     WebauthnCredential::objects()
         .filter("user_id", user_id)
@@ -168,7 +165,7 @@ pub async fn for_user(
 pub async fn by_credential_id(
     pool: &Pool,
     credential_id: &str,
-) -> Result<Option<WebauthnCredential>, crate::sql::ExecError> {
+) -> Result<Option<WebauthnCredential>, ExecError> {
     use crate::sql::FetcherPool as _;
     Ok(WebauthnCredential::objects()
         .filter("credential_id", credential_id.to_owned())
@@ -191,7 +188,7 @@ pub async fn register(
     public_key: Vec<u8>,
     sign_count: i64,
     label: &str,
-) -> Result<(), crate::sql::ExecError> {
+) -> Result<(), ExecError> {
     let mut row = WebauthnCredential {
         id: Auto::Unset,
         user_id,
@@ -216,7 +213,7 @@ pub async fn revoke<U: crate::core::Model + Send>(
     pool: &Pool,
     user_id: i64,
     credential_id: &str,
-) -> Result<bool, crate::sql::ExecError> {
+) -> Result<bool, ExecError> {
     let query = WebauthnCredential::objects()
         .filter("user_id", user_id)
         .filter("credential_id", credential_id.to_owned())
@@ -237,7 +234,7 @@ pub async fn revoke<U: crate::core::Model + Send>(
 pub async fn revoke_all<U: crate::core::Model + Send>(
     pool: &Pool,
     user_id: i64,
-) -> Result<u64, crate::sql::ExecError> {
+) -> Result<u64, ExecError> {
     let n = WebauthnCredential::delete_where("user_id", user_id, pool).await?;
     crate::auth::signed_cookie::revoke_sessions::<U>(pool, user_id, None, 0).await?;
     Ok(n)
@@ -278,7 +275,7 @@ pub async fn update_sign_count(
     pool: &Pool,
     credential_id: &str,
     new_count: i64,
-) -> Result<SignCountUpdate, crate::sql::ExecError> {
+) -> Result<SignCountUpdate, ExecError> {
     use crate::sql::UpdaterPool as _;
     if new_count > 0 {
         let moved = WebauthnCredential::objects()

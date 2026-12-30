@@ -30,6 +30,8 @@
 // This module owns the sync calls the lint bans elsewhere.
 #![allow(clippy::disallowed_methods)]
 
+use crate::core::ModelSchema;
+use std::time::Duration;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum PasswordError {
@@ -327,7 +329,7 @@ pub async fn rehash_async(password: &str, stored: &str) -> Option<String> {
 /// `stored` is weak. Returns the hash now in force; a concurrent change wins.
 pub async fn upgrade_stored_hash(
     pool: &crate::sql::Pool,
-    model: &'static crate::core::ModelSchema,
+    model: &'static ModelSchema,
     id: i64,
     password: &str,
     stored: &str,
@@ -378,7 +380,7 @@ impl Upgrade {
 /// Store a login's `upgrade` over `stored` on row `id`; the hash now in force.
 pub(crate) async fn store_upgrade(
     pool: &crate::sql::Pool,
-    model: &'static crate::core::ModelSchema,
+    model: &'static ModelSchema,
     id: i64,
     stored: &str,
     upgrade: Option<Upgrade>,
@@ -394,7 +396,7 @@ pub(crate) async fn store_upgrade(
 /// The password hash row `id` holds now.
 pub(crate) async fn stored_hash<'c, E: crate::sql::SqlExecutor<'c>>(
     exec: E,
-    model: &'static crate::core::ModelSchema,
+    model: &'static ModelSchema,
     id: i64,
 ) -> Result<Option<String>, crate::sql::ExecError> {
     let Some(field) = model.field_by_column("password_hash") else {
@@ -414,7 +416,7 @@ pub(crate) async fn stored_hash<'c, E: crate::sql::SqlExecutor<'c>>(
 #[cfg(feature = "tenancy")]
 pub(crate) async fn store_password_change(
     pool: &crate::sql::Pool,
-    model: &'static crate::core::ModelSchema,
+    model: &'static ModelSchema,
     id: &crate::sql::Auto<i64>,
     old: &str,
     new: &str,
@@ -430,7 +432,7 @@ pub(crate) async fn store_password_change(
 /// `UPDATE model SET password_hash = new WHERE id = ? AND password_hash = old`,
 /// also stamping `password_changed_at` when `changed_at` is given.
 pub(crate) fn rehash_update(
-    model: &'static crate::core::ModelSchema,
+    model: &'static ModelSchema,
     id: i64,
     old: &str,
     new: &str,
@@ -477,7 +479,7 @@ pub(crate) fn rehash_unsaved(e: crate::sql::UnsavedRow) {
 pub(crate) async fn rehash_applied<E: std::fmt::Display>(
     applied: Result<u64, E>,
     now: impl std::future::Future<Output = Result<Option<String>, crate::sql::ExecError>>,
-    model: &'static crate::core::ModelSchema,
+    model: &'static ModelSchema,
     id: i64,
     stored: &str,
     up: Upgrade,
@@ -510,28 +512,27 @@ pub(crate) async fn rehash_applied<E: std::fmt::Display>(
 }
 
 /// Default for how long a hash job waits for a free slot.
-pub const DEFAULT_HASH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+pub const DEFAULT_HASH_WAIT: Duration = Duration::from_secs(5);
 
-static HASH_WAIT: crate::boot_slot::BootSlot<std::time::Duration> =
-    crate::boot_slot::BootSlot::new();
+static HASH_WAIT: crate::boot_slot::BootSlot<Duration> = crate::boot_slot::BootSlot::new();
 
 /// Set how long a hash job waits for a slot before [`PasswordError::Busy`].
 /// Call at boot. It replaces the `[auth] hash_wait_ms` value; `false`
 /// if an earlier call won.
-pub fn configure_hash_wait(wait: std::time::Duration) -> bool {
+pub fn configure_hash_wait(wait: Duration) -> bool {
     HASH_WAIT.set_explicit(wait)
 }
 
 /// The `[auth] hash_wait_ms` value; `false` if app code already set one.
 // Only `manage` applies settings.
 #[cfg(all(feature = "config", feature = "manage"))]
-pub(crate) fn configure_hash_wait_from_settings(wait: std::time::Duration) -> bool {
+pub(crate) fn configure_hash_wait_from_settings(wait: Duration) -> bool {
     HASH_WAIT.set_from_settings(wait)
 }
 
 /// How long a hash job currently waits for a slot.
 #[must_use]
-pub fn hash_wait() -> std::time::Duration {
+pub fn hash_wait() -> Duration {
     *HASH_WAIT.get(|| DEFAULT_HASH_WAIT)
 }
 
@@ -572,7 +573,7 @@ impl HashQueue {
     pub(crate) async fn run<T, F>(
         &self,
         lane: HashLane,
-        wait: std::time::Duration,
+        wait: Duration,
         f: F,
     ) -> Result<T, PasswordError>
     where
@@ -731,7 +732,7 @@ pub(crate) async fn ticks_while<F: std::future::Future>(fut: F) -> (F::Output, u
     let t = Arc::clone(&ticks);
     let ticker = tokio::spawn(async move {
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
             t.fetch_add(1, Ordering::Relaxed);
         }
     });

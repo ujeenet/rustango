@@ -4,8 +4,11 @@
 //! Runs a single database, a tenancy registry or one tenant ([`RunAs`]);
 //! batched ops move in batches, capped per run on the CLI.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::future::Future;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use super::format::{File, Kind, Op, OpEnvelope, Phase};
 use super::history::History;
@@ -19,7 +22,7 @@ use super::state::{Backend, ColumnDef, HashMemo, State, Target};
 use super::{Code, LoadError};
 use crate::migrate::places::Placement;
 use crate::migrate::MigrateError;
-use crate::sql::{raw_execute_pool, raw_execute_tx, raw_query_pool, Pool};
+use crate::sql::{raw_execute_pool, raw_execute_tx, raw_query_pool, DialectKind, Pool, PoolTx};
 
 /// Run options.
 #[derive(Debug, Default, Clone)]
@@ -32,7 +35,7 @@ pub(crate) struct Options {
     pub(crate) dry_run: bool,
     /// Set by a shutdown signal: the run stops after the unit in flight and
     /// the next start resumes (6.11).
-    pub(crate) stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub(crate) stop: Option<Arc<AtomicBool>>,
     /// The engine v1 ledger name whose v2 ledger this app uses; `None` = default.
     pub(crate) ledger: Option<String>,
     /// `--accept-step-change <id> --reason <why>`: resume a partial or
@@ -61,10 +64,10 @@ pub(crate) struct Options {
     pub(crate) lock_scope: crate::migrate::LockScope,
     /// A tenant run: the registry ids applied, which `requires:
     /// "registry:<id>"` checks; `None` refuses such a file (8.4).
-    pub(crate) registry_applied: Option<std::collections::BTreeSet<String>>,
+    pub(crate) registry_applied: Option<BTreeSet<String>>,
     /// A registry run: tenant ids every tenant has applied, which
     /// `requires: "tenants:<id>"` checks; `None` refuses such a file.
-    pub(crate) tenants_applied: Option<std::collections::BTreeSet<String>>,
+    pub(crate) tenants_applied: Option<BTreeSet<String>>,
     /// A registry run: tenants the fleet could not read, so `tenants_applied`
     /// may be wrong for them; a `requires: "tenants:<id>"` refuses, naming them.
     pub(crate) tenants_unknown: Vec<String>,
@@ -87,7 +90,7 @@ pub(crate) struct Options {
     pub(crate) stop_before_contract: bool,
     /// The fleet's planner: the state at this target's applied set comes
     /// from the tip instead of a forward replay (4.2, 8.3).
-    pub(crate) plan: Option<std::sync::Arc<super::plan::TipPlanner>>,
+    pub(crate) plan: Option<Arc<super::plan::TipPlanner>>,
     /// A fresh target installs the tip state in one go and runs the fresh
     /// data steps, when every one comes after the last schema op on its
     /// tables (8.5); otherwise every file runs.
@@ -325,7 +328,7 @@ pub(crate) fn new_run_id() -> String {
 pub(crate) async fn fleet_locked<F, Fut, R>(registry: &Pool, body: F) -> Result<R, MigrateError>
 where
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<R, MigrateError>>,
+    Fut: Future<Output = Result<R, MigrateError>>,
 {
     crate::migrate::with_migrate_lock_held_v2(registry, &crate::migrate::LockScope::Fleet, body)
         .await
@@ -337,16 +340,13 @@ where
 /// # Errors
 /// Driver failures.
 #[cfg(feature = "tenancy")]
-pub(crate) async fn applied_ids(
-    pool: &Pool,
-    opts: &Options,
-) -> Result<std::collections::BTreeSet<String>, RunError> {
+pub(crate) async fn applied_ids(pool: &Pool, opts: &Options) -> Result<BTreeSet<String>, RunError> {
     Ok(ids_of(&Ledger::of(opts).applied(pool).await?))
 }
 
 #[cfg(feature = "tenancy")]
-fn ids_of(rows: &[super::ledger::Brief]) -> std::collections::BTreeSet<String> {
-    let mut out = std::collections::BTreeSet::new();
+fn ids_of(rows: &[super::ledger::Brief]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
     for r in rows.iter().filter(|r| r.state == RowState::Applied) {
         out.insert(format!("{}:{}", r.app, r.id));
         out.insert(r.id.clone());
@@ -365,7 +365,7 @@ pub(crate) async fn registry_after(
     pool: &Pool,
     project: &Project,
     opts: &Options,
-) -> Result<std::collections::BTreeSet<String>, RunError> {
+) -> Result<BTreeSet<String>, RunError> {
     let mut ids = applied_ids(pool, opts).await?;
     for &c in opts.chains() {
         for i in super::load::chain(project, c, None) {
@@ -480,7 +480,7 @@ pub(crate) fn fresh_refusal(project: &Project, opts: &Options, b: Backend) -> Re
 #[cfg(feature = "tenancy")]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Survey {
-    pub(crate) applied: std::collections::BTreeSet<String>,
+    pub(crate) applied: BTreeSet<String>,
     pub(crate) current: bool,
 }
 
@@ -679,11 +679,7 @@ pub(crate) fn declared_extensions(
 
 /// Whether `target`'s chain has a contract file not in `done` (8.3).
 #[cfg(feature = "tenancy")]
-pub(crate) fn contract_pending(
-    project: &Project,
-    target: Target,
-    done: &std::collections::BTreeSet<String>,
-) -> bool {
+pub(crate) fn contract_pending(project: &Project, target: Target, done: &BTreeSet<String>) -> bool {
     project
         .order
         .get(&target)
@@ -748,7 +744,7 @@ async fn locked<F, Fut, R>(
 ) -> Result<R, RunError>
 where
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<R, RunError>>,
+    Fut: Future<Output = Result<R, RunError>>,
 {
     use crate::core::ModelScope;
     let scopes = run_as.scopes();
@@ -799,7 +795,7 @@ async fn run_system(
             ledger.revoke(pool, role).await?;
         }
     }
-    let done = |rows: Vec<Row>| -> std::collections::BTreeSet<String> {
+    let done = |rows: Vec<Row>| -> BTreeSet<String> {
         rows.into_iter()
             .filter(|r| r.state == RowState::Applied)
             .map(|r| format!("{}:{}", r.app, r.id))
@@ -903,7 +899,7 @@ async fn migrate_project(
     // system chain, so a miss runs zero statements (5.2). A crashed row
     // resumes, so its steps count too.
     let rows = ledger.rows(pool).await?;
-    let done: std::collections::HashSet<(String, String)> = rows
+    let done: HashSet<(String, String)> = rows
         .iter()
         .filter(|r| r.state == RowState::Applied)
         .map(|r| (r.app.clone(), r.id.clone()))
@@ -1015,7 +1011,7 @@ async fn migrate_project(
                     }
                     // MySQL: the tenant login can use the tables this run made.
                     #[cfg(feature = "tenancy")]
-                    if let (false, Some(role), crate::sql::DialectKind::Mysql) =
+                    if let (false, Some(role), DialectKind::Mysql) =
                         (opts.dry_run, &opts.revoke_from, pool.dialect().kind())
                     {
                         let mut conn = pool.acquire().await?;
@@ -1143,8 +1139,8 @@ async fn migrate_project(
 fn ran_ids<'r>(
     rows: impl Iterator<Item = &'r Row>,
     app: &str,
-) -> Result<std::collections::HashSet<String>, RunError> {
-    let mut done = std::collections::HashSet::new();
+) -> Result<HashSet<String>, RunError> {
+    let mut done = HashSet::new();
     for r in rows.filter(|r| r.app == app && r.state == RowState::Applied) {
         done.insert(r.id.clone());
         done.extend(super::history::body(r)?.replaces);
@@ -1203,7 +1199,7 @@ fn up_to_files(
     order: &[usize],
     chain: Target,
     target: Option<&str>,
-) -> Option<std::collections::BTreeSet<usize>> {
+) -> Option<BTreeSet<usize>> {
     let t = target?;
     let key = |i: usize| {
         (
@@ -1218,16 +1214,12 @@ fn up_to_files(
     let of = project.files[at].file.target;
     if of != chain {
         let linked = of != Target::Database && chain != Target::Database;
-        return if linked {
-            None
-        } else {
-            Some(std::collections::BTreeSet::new())
-        };
+        return if linked { None } else { Some(BTreeSet::new()) };
     }
     // Across every database of the chain: an ancestor may run on another.
     let whole = project.order.get(&of).map_or(&[][..], Vec::as_slice);
     let by_key: HashMap<(&str, &str), usize> = whole.iter().map(|&i| (key(i), i)).collect();
-    let mut out = std::collections::BTreeSet::new();
+    let mut out = BTreeSet::new();
     let mut todo = vec![at];
     while let Some(i) = todo.pop() {
         if !out.insert(i) {
@@ -1250,7 +1242,7 @@ fn up_to_files(
             }
         }
     }
-    let here: std::collections::HashSet<usize> = order.iter().copied().collect();
+    let here: HashSet<usize> = order.iter().copied().collect();
     out.retain(|i| here.contains(i));
     Some(out)
 }
@@ -1284,10 +1276,7 @@ fn refuse_unknown_target(project: &Project, opts: &Options) -> Result<(), RunErr
 
 /// The v1 ledger an adopt checkpoint reads (9.2): the run's custom one, else
 /// the default; empty when absent.
-async fn legacy_applied(
-    pool: &Pool,
-    opts: &Options,
-) -> Result<std::collections::HashSet<String>, RunError> {
+async fn legacy_applied(pool: &Pool, opts: &Options) -> Result<HashSet<String>, RunError> {
     let v1 = opts
         .ledger
         .as_deref()
@@ -1384,7 +1373,7 @@ async fn refuse_behind(
     pool: &Pool,
     placement: &Placement,
     project: &Project,
-    done: &std::collections::HashSet<(String, String)>,
+    done: &HashSet<(String, String)>,
     rows: &[Row],
     opts: &Options,
 ) -> Result<(), RunError> {
@@ -1444,7 +1433,7 @@ async fn adopt_case(
     pool: &Pool,
     place: Place<'_>,
     f: &Loaded,
-    legacy: &std::collections::HashSet<String>,
+    legacy: &HashSet<String>,
     opts: &Options,
 ) -> Result<AdoptCase, RunError> {
     let base = f.file.base.as_ref().expect("an adopt checkpoint");
@@ -2061,14 +2050,12 @@ fn backoff(tries: u32) -> std::time::Duration {
 /// the connection's cached schema, never re-read: a schema read reloads it.
 /// The write lock comes first: a deferred tx that read cannot upgrade past
 /// another writer's commit, and busy_timeout does not retry that.
-async fn schema_tx(
-    conn: &mut crate::sql::PoolConn,
-) -> Result<crate::sql::PoolTx<'_>, MigrateError> {
+async fn schema_tx(conn: &mut crate::sql::PoolConn) -> Result<PoolTx<'_>, MigrateError> {
     let mut tx = crate::migrate::TableLockTimeout::current()
         .begin(conn)
         .await?;
     let kind = tx.dialect().kind();
-    if kind == crate::sql::DialectKind::Sqlite {
+    if kind == DialectKind::Sqlite {
         raw_execute_tx(crate::sql::SQLITE_SCHEMA_RELOAD, Vec::new(), &mut tx).await?;
     }
     // MySQL's is the session's: `begin` set its connection to close after.
@@ -2102,7 +2089,7 @@ fn retry_or_fatal(e: RunError) -> Attempt {
 /// database, so a string key follows its collation), and whether rows lie
 /// beyond it. No row there: this is the last batch.
 async fn keyset(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     bp: &super::render::BatchPlan,
     lo: Option<&crate::core::SqlValue>,
 ) -> Result<(Option<crate::core::SqlValue>, bool), RunError> {
@@ -2124,7 +2111,7 @@ async fn keyset(
 /// The highest key above `lo`: the cursor a last, open-ended batch leaves,
 /// so a down walk starts above every row it covered.
 async fn top_key(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     bp: &super::render::BatchPlan,
     lo: Option<&crate::core::SqlValue>,
 ) -> Result<Option<crate::core::SqlValue>, RunError> {
@@ -2135,7 +2122,7 @@ async fn top_key(
 /// A down batch below `hi`: its exclusive lower key, `None` when the batch
 /// reaches the bottom (the last one).
 async fn keyset_down(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     bp: &super::render::BatchPlan,
     hi: &crate::core::SqlValue,
 ) -> Result<Option<crate::core::SqlValue>, RunError> {
@@ -2145,7 +2132,7 @@ async fn keyset_down(
 
 /// Keys of the batch table, ordered, filtered by `key <op> value`.
 async fn batch_keys(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     bp: &super::render::BatchPlan,
     filter: Option<(&str, &crate::core::SqlValue)>,
     desc: bool,
@@ -2158,11 +2145,11 @@ async fn batch_keys(
     let t = bp.table.quoted(d);
     let kind = d.kind();
     let as_text = match (kind, bp.key_ty.as_str()) {
-        (crate::sql::DialectKind::Postgres, "i16" | "i32") => format!("CAST({k} AS BIGINT)"),
-        (crate::sql::DialectKind::Mysql, "uuid") => format!("CAST({k} AS CHAR)"),
+        (DialectKind::Postgres, "i16" | "i32") => format!("CAST({k} AS BIGINT)"),
+        (DialectKind::Mysql, "uuid") => format!("CAST({k} AS CHAR)"),
         // PG's uuid type and SQLite's 16-byte blob, as text.
         (_, "uuid") => d.like_operand(&k, Some(crate::core::FieldType::Uuid)),
-        (crate::sql::DialectKind::Mysql, "i16" | "i32") => format!("CAST({k} AS SIGNED)"),
+        (DialectKind::Mysql, "i16" | "i32") => format!("CAST({k} AS SIGNED)"),
         _ => k.clone(),
     };
     let mut binds = Vec::new();
@@ -2216,7 +2203,7 @@ fn cursor_value(json: &str, ty: &str) -> Result<crate::core::SqlValue, String> {
 /// it; with none left (a batch that deletes what it read), the keys
 /// themselves are compared.
 async fn advances(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     bp: &super::render::BatchPlan,
     prev: &crate::core::SqlValue,
     next: &crate::core::SqlValue,
@@ -2336,13 +2323,13 @@ pub(crate) const BOOT_WAIT_EVERY: std::time::Duration = std::time::Duration::fro
 /// [`MigrateError::Stopped`] once `stop` is set.
 #[cfg_attr(not(feature = "manage"), allow(dead_code))]
 pub(crate) async fn wait_for_head<F, Fut, E>(
-    stop: &std::sync::atomic::AtomicBool,
+    stop: &AtomicBool,
     every: std::time::Duration,
     behind: F,
 ) -> Result<(), MigrateError>
 where
     F: Fn() -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<String>, E>>,
+    Fut: Future<Output = Result<Vec<String>, E>>,
     E: std::fmt::Display,
 {
     use std::sync::atomic::Ordering::SeqCst;
@@ -2402,16 +2389,16 @@ fn stopping(opts: &Options) -> bool {
 /// the run starts keeps its meaning: the run stops after its unit in
 /// flight. The single database, the rollback and the fleet wait with it.
 pub(crate) struct LockWait<'a> {
-    got_lock: std::sync::atomic::AtomicBool,
+    got_lock: AtomicBool,
     /// The stop flag, when it was clear at the start.
-    stop: Option<&'a std::sync::atomic::AtomicBool>,
+    stop: Option<&'a AtomicBool>,
 }
 
 impl<'a> LockWait<'a> {
-    pub(crate) fn new(stop: Option<&'a std::sync::atomic::AtomicBool>) -> Self {
+    pub(crate) fn new(stop: Option<&'a AtomicBool>) -> Self {
         use std::sync::atomic::Ordering::SeqCst;
         Self {
-            got_lock: std::sync::atomic::AtomicBool::new(false),
+            got_lock: AtomicBool::new(false),
             stop: stop.filter(|s| !s.load(SeqCst)),
         }
     }
@@ -2425,17 +2412,14 @@ impl<'a> LockWait<'a> {
     }
 
     /// Whether the lock is held, for the stale-holder watch.
-    pub(crate) fn held(&self) -> &std::sync::atomic::AtomicBool {
+    pub(crate) fn held(&self) -> &AtomicBool {
         &self.got_lock
     }
 
     /// `wait`, a lock wait and the run behind it; `None` once a shutdown
     /// comes while the lock is not held yet. Dropping the wait closes its
     /// connection, so nothing is held.
-    pub(crate) async fn unless_stopped<F: std::future::Future>(
-        &self,
-        wait: F,
-    ) -> Option<F::Output> {
+    pub(crate) async fn unless_stopped<F: Future>(&self, wait: F) -> Option<F::Output> {
         use std::sync::atomic::Ordering::SeqCst;
         // Boxed: a run or fleet future is large in debug builds.
         let wait = Box::pin(wait);
@@ -2468,7 +2452,7 @@ pub(crate) async fn beat_every<F, Fut>(
 ) -> std::convert::Infallible
 where
     F: Fn() -> Fut,
-    Fut: std::future::Future<Output = Result<(), MigrateError>>,
+    Fut: Future<Output = Result<(), MigrateError>>,
 {
     loop {
         tokio::time::sleep(every).await;
@@ -2484,7 +2468,7 @@ async fn stale_holder(
     pool: &Pool,
     ledger: &Ledger,
     stale: std::time::Duration,
-    got_lock: &std::sync::atomic::AtomicBool,
+    got_lock: &AtomicBool,
 ) -> RunError {
     let probe = || async {
         // The ledger may not exist yet: keep waiting.
@@ -2527,12 +2511,12 @@ pub(crate) fn stale_watch(
 /// lock. The single database and the fleet both wait with it.
 pub(crate) async fn stale_lock_holder<F, Fut>(
     stale: std::time::Duration,
-    got_lock: &std::sync::atomic::AtomicBool,
+    got_lock: &AtomicBool,
     probe: F,
 ) -> (String, i64)
 where
     F: Fn() -> Fut,
-    Fut: std::future::Future<Output = Option<(String, i64)>>,
+    Fut: Future<Output = Option<(String, i64)>>,
 {
     use std::sync::atomic::Ordering::SeqCst;
     use std::time::{Duration, Instant};
@@ -2704,7 +2688,7 @@ impl Runner<'_> {
                 ));
             }
         }
-        let known: std::collections::HashSet<(&str, &str)> = project
+        let known: HashSet<(&str, &str)> = project
             .files
             .iter()
             .map(|f| (f.file.app.as_str(), f.file.id.as_str()))
@@ -2798,7 +2782,7 @@ impl Runner<'_> {
         // A squash over files this database ran only part of runs the rest
         // from the kept files first, then records its marker (item 30).
         let mut steps: Vec<(Option<usize>, &Loaded)> = Vec::new();
-        let mut partial: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+        let mut partial: BTreeSet<usize> = BTreeSet::new();
         let wanted = up_to_files(project, &order, self.chain, self.opts.up_to.as_deref());
         for &i in &order {
             let f = &project.files[i];
@@ -2817,7 +2801,7 @@ impl Runner<'_> {
         let mut state = State::default();
         let mut memo = HashMemo::default();
         let mut applied = Vec::new();
-        let applied_set: std::collections::BTreeSet<usize> = order
+        let applied_set: BTreeSet<usize> = order
             .iter()
             .copied()
             .filter(|&i| {
@@ -2967,7 +2951,7 @@ impl Runner<'_> {
         steps: &[(Option<usize>, &Loaded)],
         rows: &HashMap<(String, String), Row>,
         fresh: bool,
-    ) -> Result<std::collections::HashSet<(String, String)>, RunError> {
+    ) -> Result<HashSet<(String, String)>, RunError> {
         let file_key = |f: &Loaded| (f.file.app.clone(), f.file.id.clone());
         let selected: Vec<&Loaded> = steps
             .iter()
@@ -2989,7 +2973,7 @@ impl Runner<'_> {
                     && f.file.operations.iter().any(skip_on_fresh)
             })
             .collect();
-        let mut skipped = std::collections::HashSet::new();
+        let mut skipped = HashSet::new();
         if candidates.is_empty() {
             return Ok(skipped);
         }
@@ -3319,7 +3303,7 @@ impl Runner<'_> {
                             .is_some_and(|l| l.columns.iter().any(|x| x.name == c))
                     };
                     if let Some(t) = one.tables.get_mut(table.name.as_str()) {
-                        let t = std::sync::Arc::make_mut(t);
+                        let t = Arc::make_mut(t);
                         let live_index = |n: &str| {
                             live.as_ref()
                                 .is_some_and(|l| l.indexes.iter().any(|x| x.name == n))
@@ -3394,7 +3378,7 @@ impl Runner<'_> {
                 let mut one = after.clone();
                 one.tables.retain(|k, _| **k == **table);
                 if let Some(t) = one.tables.get_mut(table.as_str()) {
-                    let t = std::sync::Arc::make_mut(t);
+                    let t = Arc::make_mut(t);
                     t.indexes
                         .retain(|i| !indexes.iter().any(|x| x.name == i.name) || has_ix(&i.name));
                 }
@@ -3422,7 +3406,7 @@ impl Runner<'_> {
                     let last = last.expect("checked").clone();
                     let mut as_left = one.clone();
                     if let Some(t) = as_left.tables.get_mut(table.as_str()) {
-                        let t = std::sync::Arc::make_mut(t);
+                        let t = Arc::make_mut(t);
                         if let Some(c) = t.columns.iter_mut().find(|c| c.column == *name) {
                             *c = last.clone();
                         }
@@ -4053,10 +4037,7 @@ impl Runner<'_> {
     }
 
     /// A data unit's write transaction, with PG's local timeouts.
-    async fn unit_tx<'c>(
-        &self,
-        conn: &'c mut crate::sql::PoolConn,
-    ) -> Result<crate::sql::PoolTx<'c>, Attempt> {
+    async fn unit_tx<'c>(&self, conn: &'c mut crate::sql::PoolConn) -> Result<PoolTx<'c>, Attempt> {
         let mut tx = conn
             .begin_write()
             .await
@@ -4807,7 +4788,7 @@ impl Runner<'_> {
     #[cfg(feature = "sqlite")]
     #[allow(irrefutable_let_patterns)] // Pool has one variant in SQLite-only builds.
     async fn rebuild_unit(&self, k: (&str, &str), u: &Unit, n: i64) -> Result<(), RunError> {
-        let crate::sql::Pool::Sqlite(sq) = self.pool else {
+        let Pool::Sqlite(sq) = self.pool else {
             return Err(MigrateError::Validation("a rebuild unit is SQLite only".into()).into());
         };
         let mut conn = crate::migrate::rebuild::RebuildConn::acquire(sq, true).await?;

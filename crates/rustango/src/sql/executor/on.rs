@@ -3,12 +3,13 @@
 
 use futures_util::future::BoxFuture;
 use futures_util::stream::{BoxStream, TryStreamExt as _};
+use std::borrow::Cow;
 
 use super::atomic::{self, Gate, Stmt};
 use super::{Dialect, ExecError, InsertReturningPool, PoolTx, TxConn};
 use crate::core::{BulkInsertQuery, InsertQuery};
 use crate::sql::temp::{Held, NO_TEMPS};
-use crate::sql::{DeletePlan, Pool};
+use crate::sql::{BindParams, CompiledStatement, DeletePlan, Pool, PoolId, SchemaNames, TempConn};
 
 // sqlx 0.9 no longer re-exports `TransactionManager`; `sqlx-core` is pinned
 // to sqlx's exact version for it.
@@ -76,7 +77,7 @@ macro_rules! held_tx {
 /// pool, so audit rows in [`Self::begin`] keep a tenant-bound source.
 pub struct PoolConn {
     conn: PooledConn,
-    pool: crate::sql::PoolId,
+    pool: PoolId,
     /// Its temp tables: only a [`TempConn`](crate::sql::TempConn)'s has any.
     pub(crate) temps: Held,
 }
@@ -115,7 +116,7 @@ impl Pool {
         };
         Ok(PoolConn {
             conn,
-            pool: crate::sql::PoolId::of(self),
+            pool: PoolId::of(self),
             temps: Held::default(),
         })
     }
@@ -142,7 +143,7 @@ impl PoolConn {
 
     /// The physical names for `schema = "…"` on this connection: its
     /// pool's.
-    pub(crate) fn schema_names(&self) -> crate::sql::SchemaNames {
+    pub(crate) fn schema_names(&self) -> SchemaNames {
         crate::sql::schema_alias::for_pool(self.pool.pool())
     }
 
@@ -167,7 +168,7 @@ impl PoolConn {
 
     /// `conn`, checked out of the pool `pool` names.
     #[cfg(all(feature = "tenancy", any(feature = "mysql", feature = "sqlite")))]
-    pub(crate) fn from_parts(conn: PooledConn, pool: crate::sql::PoolId) -> Self {
+    pub(crate) fn from_parts(conn: PooledConn, pool: PoolId) -> Self {
         Self {
             conn,
             pool,
@@ -177,12 +178,12 @@ impl PoolConn {
 
     /// The driver connection and its pool.
     #[cfg(all(feature = "tenancy", any(feature = "mysql", feature = "sqlite")))]
-    pub(crate) fn into_parts(self) -> (PooledConn, crate::sql::PoolId) {
+    pub(crate) fn into_parts(self) -> (PooledConn, PoolId) {
         (self.conn, self.pool)
     }
 
     /// The pool this connection was checked out of.
-    pub(crate) fn pool_id(&self) -> &crate::sql::PoolId {
+    pub(crate) fn pool_id(&self) -> &PoolId {
         &self.pool
     }
 
@@ -332,7 +333,7 @@ pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
     /// The physical names for `schema = "…"`, when this executor knows
     /// its database; `None` takes the task's.
     #[doc(hidden)]
-    fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
+    fn schema_names(&self) -> Option<SchemaNames> {
         None
     }
 
@@ -370,7 +371,7 @@ pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
     fn fetch_rows<'e, 'q: 'e, U, F>(
         self,
         sql: &'q str,
-        params: crate::sql::BindParams,
+        params: BindParams,
         decode: F,
     ) -> BoxFuture<'e, Result<Vec<U>, ExecError>>
     where
@@ -383,7 +384,7 @@ pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
     fn execute_rows<'e, 'q: 'e>(
         self,
         sql: &'q str,
-        params: crate::sql::BindParams,
+        params: BindParams,
     ) -> BoxFuture<'e, Result<u64, ExecError>>
     where
         'c: 'e;
@@ -393,8 +394,8 @@ pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
     #[doc(hidden)]
     fn fetch_rows_or_count<'e, U, F>(
         self,
-        page: crate::sql::CompiledStatement,
-        count: Option<crate::sql::CompiledStatement>,
+        page: CompiledStatement,
+        count: Option<CompiledStatement>,
         decode: F,
     ) -> BoxFuture<'e, Result<(Vec<U>, Option<i64>), ExecError>>
     where
@@ -416,7 +417,7 @@ pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
     #[doc(hidden)]
     fn run_batches<'e>(
         self,
-        mut stmts: Vec<crate::sql::CompiledStatement>,
+        mut stmts: Vec<CompiledStatement>,
     ) -> BoxFuture<'e, Result<u64, ExecError>>
     where
         'c: 'e,
@@ -531,7 +532,7 @@ pub trait ReusableExecutor: sealed::Reusable + Send {
     fn raw_rows<'a>(
         &'a mut self,
         sql: &'a str,
-        params: crate::sql::BindParams,
+        params: BindParams,
     ) -> BoxFuture<'a, Result<super::RawRows, ExecError>>
     where
         Self: Sized,
@@ -568,7 +569,7 @@ impl ReusableExecutor for &Pool {
     fn raw_rows<'a>(
         &'a mut self,
         sql: &'a str,
-        params: crate::sql::BindParams,
+        params: BindParams,
     ) -> BoxFuture<'a, Result<super::RawRows, ExecError>> {
         let pool: &Pool = self;
         Box::pin(async move {
@@ -635,7 +636,7 @@ fn pg_rows<'c: 'e, 'e, 'q: 'e, E, U, F>(
     exec: E,
     held: &Held,
     sql: &'q str,
-    params: crate::sql::BindParams,
+    params: BindParams,
     mut decode: F,
 ) -> BoxFuture<'e, Result<Vec<U>, ExecError>>
 where
@@ -655,7 +656,7 @@ fn my_rows<'c: 'e, 'e, 'q: 'e, E, U, F>(
     exec: E,
     held: &Held,
     sql: &'q str,
-    params: crate::sql::BindParams,
+    params: BindParams,
     mut decode: F,
 ) -> BoxFuture<'e, Result<Vec<U>, ExecError>>
 where
@@ -675,7 +676,7 @@ fn sq_rows<'c: 'e, 'e, 'q: 'e, E, U, F>(
     exec: E,
     held: &Held,
     sql: &'q str,
-    params: crate::sql::BindParams,
+    params: BindParams,
     mut decode: F,
 ) -> BoxFuture<'e, Result<Vec<U>, ExecError>>
 where
@@ -705,7 +706,7 @@ fn pg_exec<'c: 'e, 'e, 'q: 'e, E>(
     exec: E,
     held: &Held,
     sql: &'q str,
-    params: crate::sql::BindParams,
+    params: BindParams,
 ) -> BoxFuture<'e, Result<u64, ExecError>>
 where
     E: sqlx::Executor<'c, Database = sqlx::Postgres>,
@@ -724,7 +725,7 @@ fn my_exec<'c: 'e, 'e, 'q: 'e, E>(
     exec: E,
     held: &Held,
     sql: &'q str,
-    params: crate::sql::BindParams,
+    params: BindParams,
 ) -> BoxFuture<'e, Result<u64, ExecError>>
 where
     E: sqlx::Executor<'c, Database = sqlx::MySql>,
@@ -743,7 +744,7 @@ fn sq_exec<'c: 'e, 'e, 'q: 'e, E>(
     exec: E,
     held: &Held,
     sql: &'q str,
-    params: crate::sql::BindParams,
+    params: BindParams,
 ) -> BoxFuture<'e, Result<u64, ExecError>>
 where
     E: sqlx::Executor<'c, Database = sqlx::Sqlite>,
@@ -813,7 +814,7 @@ pub(super) fn pool_rows<'e, U, F>(
     pool: &'e Pool,
     stmt: Stmt,
     sql: &'e str,
-    params: crate::sql::BindParams,
+    params: BindParams,
     decode: F,
 ) -> BoxFuture<'e, Result<Vec<U>, ExecError>>
 where
@@ -866,7 +867,7 @@ pub(super) async fn pool_exec(
     pool: &Pool,
     stmt: Stmt,
     sql: &str,
-    params: crate::sql::BindParams,
+    params: BindParams,
 ) -> Result<u64, ExecError> {
     on_pool!(
         pool,
@@ -882,12 +883,12 @@ impl<'c> SqlExecutor<'c> for &'c Pool {
         Pool::dialect(self)
     }
 
-    fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
+    fn schema_names(&self) -> Option<SchemaNames> {
         Some(crate::sql::schema_alias::for_pool(self))
     }
 
     fn pool_addr(&self) -> Option<usize> {
-        Some(crate::sql::PoolId::addr_of(self))
+        Some(PoolId::addr_of(self))
     }
 
     fn own_name(&self) -> Option<String> {
@@ -899,7 +900,7 @@ impl<'c> SqlExecutor<'c> for &'c Pool {
     fn fetch_rows<'e, 'q: 'e, U, F>(
         self,
         sql: &'q str,
-        params: crate::sql::BindParams,
+        params: BindParams,
         decode: F,
     ) -> BoxFuture<'e, Result<Vec<U>, ExecError>>
     where
@@ -913,7 +914,7 @@ impl<'c> SqlExecutor<'c> for &'c Pool {
     fn execute_rows<'e, 'q: 'e>(
         self,
         sql: &'q str,
-        params: crate::sql::BindParams,
+        params: BindParams,
     ) -> BoxFuture<'e, Result<u64, ExecError>>
     where
         'c: 'e,
@@ -939,10 +940,7 @@ impl<'c> SqlExecutor<'c> for &'c Pool {
         })
     }
 
-    fn run_batches<'e>(
-        self,
-        stmts: Vec<crate::sql::CompiledStatement>,
-    ) -> BoxFuture<'e, Result<u64, ExecError>>
+    fn run_batches<'e>(self, stmts: Vec<CompiledStatement>) -> BoxFuture<'e, Result<u64, ExecError>>
     where
         'c: 'e,
         Self: 'e,
@@ -958,9 +956,7 @@ impl<'c> SqlExecutor<'c> for &'c Pool {
         'c: 'e,
         Self: 'e,
     {
-        Box::pin(
-            async move { super::insert_returning_cow(self, std::borrow::Cow::Owned(query)).await },
-        )
+        Box::pin(async move { super::insert_returning_cow(self, Cow::Owned(query)).await })
     }
 
     fn bulk_insert<'e>(
@@ -973,7 +969,7 @@ impl<'c> SqlExecutor<'c> for &'c Pool {
     {
         Box::pin(async move {
             let mut tx = write_tx(self).await?;
-            let rows = super::bulk_insert_rows_tx(&mut tx, std::borrow::Cow::Owned(query)).await?;
+            let rows = super::bulk_insert_rows_tx(&mut tx, Cow::Owned(query)).await?;
             tx.commit().await?;
             Ok(rows)
         })
@@ -1081,7 +1077,7 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolConn {
         PoolConn::dialect(self)
     }
 
-    fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
+    fn schema_names(&self) -> Option<SchemaNames> {
         Some(PoolConn::schema_names(self))
     }
 
@@ -1098,7 +1094,7 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolConn {
     fn fetch_rows<'e, 'q: 'e, U, F>(
         self,
         sql: &'q str,
-        params: crate::sql::BindParams,
+        params: BindParams,
         decode: F,
     ) -> BoxFuture<'e, Result<Vec<U>, ExecError>>
     where
@@ -1128,7 +1124,7 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolConn {
     fn execute_rows<'e, 'q: 'e>(
         self,
         sql: &'q str,
-        params: crate::sql::BindParams,
+        params: BindParams,
     ) -> BoxFuture<'e, Result<u64, ExecError>>
     where
         'c: 'e,
@@ -1162,10 +1158,7 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolConn {
         })
     }
 
-    fn run_batches<'e>(
-        self,
-        stmts: Vec<crate::sql::CompiledStatement>,
-    ) -> BoxFuture<'e, Result<u64, ExecError>>
+    fn run_batches<'e>(self, stmts: Vec<CompiledStatement>) -> BoxFuture<'e, Result<u64, ExecError>>
     where
         'c: 'e,
         Self: 'e,
@@ -1191,8 +1184,7 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolConn {
     {
         Box::pin(async move {
             let mut tx = self.begin().await?;
-            let row =
-                super::insert_returning_cow_tx(&mut tx, std::borrow::Cow::Owned(query)).await?;
+            let row = super::insert_returning_cow_tx(&mut tx, Cow::Owned(query)).await?;
             tx.commit().await?;
             Ok(row)
         })
@@ -1208,7 +1200,7 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolConn {
     {
         Box::pin(async move {
             let mut tx = self.begin().await?;
-            let rows = super::bulk_insert_rows_tx(&mut tx, std::borrow::Cow::Owned(query)).await?;
+            let rows = super::bulk_insert_rows_tx(&mut tx, Cow::Owned(query)).await?;
             tx.commit().await?;
             Ok(rows)
         })
@@ -1221,7 +1213,7 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolTx<'_> {
         PoolTx::dialect(self)
     }
 
-    fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
+    fn schema_names(&self) -> Option<SchemaNames> {
         Some(PoolTx::schema_names(self))
     }
 
@@ -1242,7 +1234,7 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolTx<'_> {
     fn fetch_rows<'e, 'q: 'e, U, F>(
         self,
         sql: &'q str,
-        params: crate::sql::BindParams,
+        params: BindParams,
         decode: F,
     ) -> BoxFuture<'e, Result<Vec<U>, ExecError>>
     where
@@ -1264,7 +1256,7 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolTx<'_> {
     fn execute_rows<'e, 'q: 'e>(
         self,
         sql: &'q str,
-        params: crate::sql::BindParams,
+        params: BindParams,
     ) -> BoxFuture<'e, Result<u64, ExecError>>
     where
         'c: 'e,
@@ -1293,10 +1285,7 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolTx<'_> {
         work(self)
     }
 
-    fn run_batches<'e>(
-        self,
-        stmts: Vec<crate::sql::CompiledStatement>,
-    ) -> BoxFuture<'e, Result<u64, ExecError>>
+    fn run_batches<'e>(self, stmts: Vec<CompiledStatement>) -> BoxFuture<'e, Result<u64, ExecError>>
     where
         'c: 'e,
         Self: 'e,
@@ -1312,9 +1301,7 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolTx<'_> {
         'c: 'e,
         Self: 'e,
     {
-        Box::pin(async move {
-            super::insert_returning_cow_tx(self, std::borrow::Cow::Owned(query)).await
-        })
+        Box::pin(async move { super::insert_returning_cow_tx(self, Cow::Owned(query)).await })
     }
 
     fn bulk_insert<'e>(
@@ -1325,20 +1312,18 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolTx<'_> {
         'c: 'e,
         Self: 'e,
     {
-        Box::pin(
-            async move { super::bulk_insert_rows_tx(self, std::borrow::Cow::Owned(query)).await },
-        )
+        Box::pin(async move { super::bulk_insert_rows_tx(self, Cow::Owned(query)).await })
     }
 }
 
-impl<C: crate::sql::TempHost> sealed::Reusable for &mut crate::sql::TempConn<C> {}
-impl<C: crate::sql::TempHost> ReusableExecutor for &mut crate::sql::TempConn<C> {
+impl<C: crate::sql::TempHost> sealed::Reusable for &mut TempConn<C> {}
+impl<C: crate::sql::TempHost> ReusableExecutor for &mut TempConn<C> {
     type Exec<'a>
-        = &'a mut crate::sql::TempConn<C>
+        = &'a mut TempConn<C>
     where
         Self: 'a;
 
-    fn again(&mut self) -> &mut crate::sql::TempConn<C> {
+    fn again(&mut self) -> &mut TempConn<C> {
         self
     }
 
@@ -1349,13 +1334,13 @@ impl<C: crate::sql::TempHost> ReusableExecutor for &mut crate::sql::TempConn<C> 
 
 // A `TempConn` runs everything on its own connection, whose temp tables
 // the binder admits.
-impl<'c, C: crate::sql::TempHost> sealed::Sealed<'c> for &'c mut crate::sql::TempConn<C> {}
-impl<'c, C: crate::sql::TempHost> SqlExecutor<'c> for &'c mut crate::sql::TempConn<C> {
+impl<'c, C: crate::sql::TempHost> sealed::Sealed<'c> for &'c mut TempConn<C> {}
+impl<'c, C: crate::sql::TempHost> SqlExecutor<'c> for &'c mut TempConn<C> {
     fn dialect(&self) -> &'static dyn Dialect {
-        crate::sql::TempConn::<C>::dialect(self)
+        TempConn::<C>::dialect(self)
     }
 
-    fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
+    fn schema_names(&self) -> Option<SchemaNames> {
         Some(self.conn_ref().schema_names())
     }
 
@@ -1368,7 +1353,7 @@ impl<'c, C: crate::sql::TempHost> SqlExecutor<'c> for &'c mut crate::sql::TempCo
     fn fetch_rows<'e, 'q: 'e, U, F>(
         self,
         sql: &'q str,
-        params: crate::sql::BindParams,
+        params: BindParams,
         decode: F,
     ) -> BoxFuture<'e, Result<Vec<U>, ExecError>>
     where
@@ -1382,7 +1367,7 @@ impl<'c, C: crate::sql::TempHost> SqlExecutor<'c> for &'c mut crate::sql::TempCo
     fn execute_rows<'e, 'q: 'e>(
         self,
         sql: &'q str,
-        params: crate::sql::BindParams,
+        params: BindParams,
     ) -> BoxFuture<'e, Result<u64, ExecError>>
     where
         'c: 'e,
@@ -1403,10 +1388,7 @@ impl<'c, C: crate::sql::TempHost> SqlExecutor<'c> for &'c mut crate::sql::TempCo
         self.conn_mut().in_tx(work)
     }
 
-    fn run_batches<'e>(
-        self,
-        stmts: Vec<crate::sql::CompiledStatement>,
-    ) -> BoxFuture<'e, Result<u64, ExecError>>
+    fn run_batches<'e>(self, stmts: Vec<CompiledStatement>) -> BoxFuture<'e, Result<u64, ExecError>>
     where
         'c: 'e,
         Self: 'e,

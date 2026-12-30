@@ -1,5 +1,5 @@
 use crate::core::ModelSchema;
-use crate::migrate::{ddl, MigrateError};
+use crate::migrate::{ddl, MigrateError, SchemaChange, SchemaSnapshot};
 use crate::sql::Pool;
 
 /// Create every managed framework table (`rustango_*`) for the pool's
@@ -63,12 +63,12 @@ pub async fn create_junctions(
     pool: &Pool,
     models: &[&'static ModelSchema],
 ) -> Result<(), MigrateError> {
-    let snapshot = crate::migrate::SchemaSnapshot::from_models_forced(models);
-    let junctions: Vec<crate::migrate::SchemaChange> =
-        crate::migrate::detect_changes(&crate::migrate::SchemaSnapshot::default(), &snapshot)
+    let snapshot = SchemaSnapshot::from_models_forced(models);
+    let junctions: Vec<SchemaChange> =
+        crate::migrate::detect_changes(&SchemaSnapshot::default(), &snapshot)
             .into_iter()
             .filter(|c| match c {
-                crate::migrate::SchemaChange::CreateM2MTable {
+                SchemaChange::CreateM2MTable {
                     src_table,
                     dst_table,
                     ..
@@ -119,11 +119,11 @@ async fn emit_indexes(
     models: &[&'static ModelSchema],
     schema: Option<&str>,
 ) -> Result<(), MigrateError> {
-    let snapshot = crate::migrate::SchemaSnapshot::from_models_forced(models);
-    let indexes: Vec<crate::migrate::SchemaChange> =
-        crate::migrate::detect_changes(&crate::migrate::SchemaSnapshot::default(), &snapshot)
+    let snapshot = SchemaSnapshot::from_models_forced(models);
+    let indexes: Vec<SchemaChange> =
+        crate::migrate::detect_changes(&SchemaSnapshot::default(), &snapshot)
             .into_iter()
-            .filter(|c| matches!(c, crate::migrate::SchemaChange::CreateIndex { .. }))
+            .filter(|c| matches!(c, SchemaChange::CreateIndex { .. }))
             .collect();
     match schema {
         Some(s) => {
@@ -185,7 +185,7 @@ pub async fn migrate_framework(pool: &Pool) -> Result<(), MigrateError> {
     // shared audit/content_types tables appear once — materialized in one
     // pass (tables → indexes → FK ALTERs), exactly what the migration
     // engine emits. Fresh-DB use only (tests).
-    let snapshot = crate::migrate::SchemaSnapshot::from_models(&framework_models());
+    let snapshot = SchemaSnapshot::from_models(&framework_models());
     // `apply_idempotent` judges errors by number, not English text, so a
     // failed setup is not reported as `Ok`.
     crate::migrate::apply_idempotent(pool, &snapshot)
@@ -238,13 +238,13 @@ pub async fn migrate_schema(
 pub async fn add_missing_columns<M: crate::core::Model>(pool: &Pool) -> Result<(), MigrateError> {
     let table = M::SCHEMA.table;
     let have = crate::migrate::ensure::live_columns(pool, table).await?;
-    let snapshot = crate::migrate::SchemaSnapshot::from_models(&[M::SCHEMA]);
+    let snapshot = SchemaSnapshot::from_models(&[M::SCHEMA]);
     let changes: Vec<_> = snapshot
         .tables
         .iter()
         .flat_map(|t| &t.fields)
         .filter(|f| !have.contains(&f.column))
-        .map(|f| crate::migrate::SchemaChange::AddColumn {
+        .map(|f| SchemaChange::AddColumn {
             table: table.to_owned(),
             column: f.column.clone(),
         })

@@ -324,7 +324,7 @@ type Discovered = Result<Endpoints, String>;
 /// hook ran: an outcome under one says nothing about another.
 type DiscoveryKey = (String, TargetPolicy, bool);
 
-type Gate = std::sync::Arc<tokio::sync::Mutex<()>>;
+type Gate = Arc<tokio::sync::Mutex<()>>;
 
 static DISCOVERED: LazyLock<Mutex<HashMap<DiscoveryKey, (Instant, Discovered)>>> =
     LazyLock::new(Mutex::default);
@@ -338,10 +338,7 @@ struct InFlight<'a>(&'a DiscoveryKey, &'a Gate);
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
         let mut map = IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner);
-        if map
-            .get(self.0)
-            .is_some_and(|g| std::sync::Arc::ptr_eq(g, self.1))
-        {
+        if map.get(self.0).is_some_and(|g| Arc::ptr_eq(g, self.1)) {
             map.remove(self.0);
         }
     }

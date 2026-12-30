@@ -31,7 +31,7 @@
 //! `remove`, `set`, `clear`, `contains`) that takes a `&Pool` and
 //! dispatches per-backend through [`crate::sql::Pool`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 #[cfg(feature = "signals")]
@@ -43,7 +43,7 @@ use super::error::ExecError;
 use super::{FlatScalar, Pool, PoolTx};
 use crate::core::{
     BulkInsertQuery, ConflictClause, CountQuery, DeleteQuery, FieldSchema, FieldType, Filter,
-    InsertQuery, ModelSchema, Op, QueryError, SelectQuery, SqlValue, WhereExpr,
+    InsertQuery, ModelEntry, ModelSchema, Op, QueryError, SelectQuery, SqlValue, WhereExpr,
 };
 
 /// Manages the rows in a junction table for one source instance.
@@ -288,7 +288,7 @@ impl M2MManager {
     /// The manager does not name its source (a new pub field would break
     /// literals), so lock every registered model declaring this junction end.
     fn source_locks(&self, src: &SqlValue) -> Vec<SelectQuery> {
-        inventory::iter::<crate::core::ModelEntry>
+        inventory::iter::<ModelEntry>
             .into_iter()
             .map(|e| e.schema)
             .filter(|s| {
@@ -313,11 +313,11 @@ impl M2MManager {
 /// Whether `through` has a unique key over a subset of `ends`, the columns
 /// that identify one link.
 fn link_key(through: &'static str, ends: &[&'static str]) -> LinkKey {
-    let auto = inventory::iter::<crate::core::ModelEntry>
+    let auto = inventory::iter::<ModelEntry>
         .into_iter()
         .flat_map(|e| e.schema.m2m.iter())
         .any(|r| r.auto_create && r.through == through);
-    let registered = crate::core::ModelEntry::for_table(through).map(|e| e.schema);
+    let registered = ModelEntry::for_table(through).map(|e| e.schema);
     if auto || registered.is_some_and(|s| s.has_link_key(ends)) {
         LinkKey::Unique
     } else {
@@ -369,7 +369,7 @@ pub(crate) fn junction_column_type(pk: FieldType) -> FieldType {
 /// `column`'s type in an auto-created junction `through`: its end's pk type,
 /// `I64` when that model is not registered. `None` for no such column.
 fn auto_column_type(through: &str, column: &str) -> Option<FieldType> {
-    inventory::iter::<crate::core::ModelEntry>
+    inventory::iter::<ModelEntry>
         .into_iter()
         .flat_map(|e| e.schema.m2m.iter().map(move |r| (e.schema, r)))
         .filter(|(_, r)| r.auto_create && r.through == through)
@@ -381,7 +381,7 @@ fn auto_column_type(through: &str, column: &str) -> Option<FieldType> {
             } else {
                 return None;
             };
-            let target = crate::core::ModelEntry::for_table(end).map(|e| e.schema);
+            let target = ModelEntry::for_table(end).map(|e| e.schema);
             Some(target.and_then(end_type).unwrap_or(FieldType::I64))
         })
 }
@@ -399,7 +399,7 @@ pub(crate) fn typed_junction(
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     cache.entry((through, cols.to_vec())).or_insert_with(|| {
-        if let Some(entry) = crate::core::ModelEntry::for_table(through) {
+        if let Some(entry) = ModelEntry::for_table(through) {
             return entry.schema;
         }
         let fields: Vec<FieldSchema> = cols
@@ -516,10 +516,10 @@ impl SetDiff {
     /// From the keys `old` to the keys `new`, each compared exactly.
     pub(crate) fn between(old: Vec<SqlValue>, new: &[SqlValue]) -> Self {
         let key_of = SqlValue::to_display_string;
-        let keep: std::collections::HashSet<String> = new.iter().map(key_of).collect();
-        let was: std::collections::HashSet<String> = old.iter().map(key_of).collect();
+        let keep: HashSet<String> = new.iter().map(key_of).collect();
+        let was: HashSet<String> = old.iter().map(key_of).collect();
         // A keyless junction can hold one link twice: report it once.
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         Self {
             added: new
                 .iter()
@@ -700,11 +700,11 @@ async fn apply(tx: &mut PoolTx<'_>, owned: &Owned, diff: &SetDiff) -> Result<(),
     super::executor::bulk_insert_tx(&new, tx).await?;
     // The skip also fires on a through model's other unique keys: insert
     // what did not land again, without it, so that refusal is the error.
-    if new.on_conflict.is_none() || crate::core::ModelEntry::for_table(junction.table).is_none() {
+    if new.on_conflict.is_none() || ModelEntry::for_table(junction.table).is_none() {
         return Ok(());
     }
     let ty = dst_column_type(junction.table, dst_col);
-    let mut landed = std::collections::HashSet::new();
+    let mut landed = HashSet::new();
     for these in key_filters(tx, side, &diff.added)? {
         let mut q = SelectQuery::new(junction).where_clause(these);
         q.projection = Some(vec![dst_col]);
@@ -911,7 +911,7 @@ fn dst_keys<K: Clone + Into<SqlValue>>(
     through: &'static str,
     dst_col: &'static str,
 ) -> Result<Vec<SqlValue>, ExecError> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let mut out = Vec::with_capacity(ids.len());
     for k in ids {
         let d = dst_key(k.clone(), through, dst_col)?;
@@ -964,7 +964,7 @@ fn dst_key(
 /// The `dst` column's type: from the registered through model, else as the
 /// migration writer creates the junction. `None` when neither is known.
 fn dst_column_type(through: &str, dst_col: &str) -> Option<FieldType> {
-    if let Some(entry) = crate::core::ModelEntry::for_table(through) {
+    if let Some(entry) = ModelEntry::for_table(through) {
         return entry.schema.field_by_column(dst_col).map(|f| f.ty);
     }
     auto_column_type(through, dst_col)
@@ -992,7 +992,7 @@ pub struct GenericM2MManager {
     src_pk: SqlValue,
     /// Schema of the owning model — used to resolve its `content_type_id`
     /// (the `ct_col` value) at call time.
-    src_schema: &'static crate::core::ModelSchema,
+    src_schema: &'static ModelSchema,
     /// SQL name of the polymorphic junction table (e.g. `"taggables"`).
     through: &'static str,
     /// Junction column holding the owning instance's PK (e.g. `"taggable_id"`).
@@ -1010,7 +1010,7 @@ impl GenericM2MManager {
     #[must_use]
     pub fn __new(
         src_pk: SqlValue,
-        src_schema: &'static crate::core::ModelSchema,
+        src_schema: &'static ModelSchema,
         through: &'static str,
         pk_col: &'static str,
         ct_col: &'static str,
@@ -1034,7 +1034,7 @@ impl GenericM2MManager {
 
     /// Schema of the owning model.
     #[must_use]
-    pub fn src_schema(&self) -> &'static crate::core::ModelSchema {
+    pub fn src_schema(&self) -> &'static ModelSchema {
         self.src_schema
     }
 
@@ -1076,10 +1076,7 @@ pub(crate) fn generic_m2m_links(query: &DeleteQuery) -> Vec<DeleteQuery> {
     if entries.peek().is_none() {
         return Vec::new();
     }
-    let (Some(pk), Some(model)) = (
-        owner.primary_key(),
-        crate::core::ModelEntry::for_schema(owner),
-    ) else {
+    let (Some(pk), Some(model)) = (owner.primary_key(), ModelEntry::for_schema(owner)) else {
         return Vec::new();
     };
     let app = model.resolved_app_label().unwrap_or("project");

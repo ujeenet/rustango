@@ -16,9 +16,9 @@ use crate::sql::{Auto, FetcherPool, UpdaterPool as _};
 
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::manage::args::{ask_required, parse, positional_or_ask, Parsed, Spec};
-use crate::tenancy::manage_interactive;
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::TenantDb;
+use crate::tenancy::{manage_interactive, Operator};
 
 /// Switches every new-password verb takes.
 const PASSWORD_SWITCHES: [&str; 3] = ["--generate", "--password-stdin", "--skip-validation"];
@@ -87,10 +87,10 @@ impl<'a> From<&'a crate::auth::User> for Account<'a> {
     }
 }
 
-impl<'a> From<&'a crate::tenancy::Operator> for Account<'a> {
-    fn from(o: &'a crate::tenancy::Operator) -> Self {
+impl<'a> From<&'a Operator> for Account<'a> {
+    fn from(o: &'a Operator) -> Self {
         Self {
-            model: <crate::tenancy::Operator as crate::core::Model>::SCHEMA,
+            model: <Operator as crate::core::Model>::SCHEMA,
             id: o.id,
             username: &o.username,
             password_hash: &o.password_hash,
@@ -117,9 +117,9 @@ async fn named_operator(
     registry: &crate::sql::Pool,
     verb: &str,
     username: &str,
-) -> Result<crate::tenancy::Operator, TenancyError> {
-    let rows = crate::tenancy::Operator::objects()
-        .where_(crate::tenancy::Operator::username.eq(username.to_owned()))
+) -> Result<Operator, TenancyError> {
+    let rows = Operator::objects()
+        .where_(Operator::username.eq(username.to_owned()))
         .fetch(registry)
         .await?;
     rows.into_iter()
@@ -207,7 +207,7 @@ pub(super) async fn create_operator_cmd<W: Write + Send, DB: TenantDb>(
         .await
         .map_err(super::operators::explain)?;
 
-    let mut op = crate::tenancy::Operator {
+    let mut op = Operator {
         id: Auto::default(),
         username: username.clone(),
         password_hash: crate::tenancy::password::hash_async(&plain).await?,

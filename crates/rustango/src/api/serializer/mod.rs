@@ -152,6 +152,7 @@ pub use guards::FieldGuards;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use validate_in::ValidateCtx;
 
+use crate::forms::FormErrors;
 use serde_json::Value;
 
 /// A relation field read by `#[serializer(nested)]` and `slug`. A nullable
@@ -683,9 +684,9 @@ pub trait ModelSerializer: serde::Serialize + Sized {
     ///
     /// # Errors
     /// A `FormErrors` naming every field that failed to parse.
-    fn from_writable_json(body: &Value) -> Result<Self, crate::forms::FormErrors> {
+    fn from_writable_json(body: &Value) -> Result<Self, FormErrors> {
         let _ = body;
-        let mut errors = crate::forms::FormErrors::default();
+        let mut errors = FormErrors::default();
         errors.add_non_field("from_writable_json not implemented for this serializer");
         Err(errors)
     }
@@ -696,7 +697,7 @@ pub trait ModelSerializer: serde::Serialize + Sized {
     ///
     /// # Errors
     /// A `FormErrors` naming every field that failed to parse or validate.
-    fn validate_patch(stored: &Self::Model, body: &Value) -> Result<(), crate::forms::FormErrors> {
+    fn validate_patch(stored: &Self::Model, body: &Value) -> Result<(), FormErrors> {
         let _ = stored;
         Self::from_writable_json(body)?.validate()
     }
@@ -710,7 +711,7 @@ pub trait ModelSerializer: serde::Serialize + Sized {
     /// # Errors
     /// A `FormErrors` naming every field that failed to parse.
     #[doc(hidden)]
-    fn merged_with(stored: &Self::Model, body: &Value) -> Result<Self, crate::forms::FormErrors> {
+    fn merged_with(stored: &Self::Model, body: &Value) -> Result<Self, FormErrors> {
         let _ = stored;
         Self::from_writable_json(body)
     }
@@ -738,7 +739,7 @@ pub trait ModelSerializer: serde::Serialize + Sized {
     ///
     /// # Errors
     /// A [`crate::forms::FormErrors`] holding every failed rule.
-    fn validate(&self) -> Result<(), crate::forms::FormErrors> {
+    fn validate(&self) -> Result<(), FormErrors> {
         Ok(())
     }
 }
@@ -778,11 +779,11 @@ pub async fn check_unique_together<E: crate::sql::ReusableExecutor>(
     values: &std::collections::HashMap<&'static str, crate::core::SqlValue>,
     exclude_pk: Option<&crate::core::SqlValue>,
     mut executor: E,
-) -> Result<(), crate::forms::FormErrors> {
+) -> Result<(), FormErrors> {
     use crate::core::{Filter, Op, SqlValue};
     use futures_util::FutureExt as _;
 
-    let mut errors = crate::forms::FormErrors::default();
+    let mut errors = FormErrors::default();
 
     for index in schema.indexes {
         // Only multi-column unique indexes. A single-column UNIQUE is
@@ -838,7 +839,7 @@ pub async fn check_unique_together<E: crate::sql::ReusableExecutor>(
                 .boxed()
                 .await
                 .map_err(|e| {
-                    let mut errs = crate::forms::FormErrors::default();
+                    let mut errs = FormErrors::default();
                     errs.add_non_field(format!("unique_together check failed: {e}"));
                     errs
                 })?;
@@ -917,11 +918,11 @@ pub fn hyperlink_url(template: &str, pk: &crate::core::SqlValue) -> String {
 /// always returns one.
 #[must_use]
 pub fn hyperlinked_to_value(
-    mut base: serde_json::Value,
+    mut base: Value,
     self_template: &str,
     pk_field: &str,
     fk_templates: &std::collections::HashMap<&str, &str>,
-) -> serde_json::Value {
+) -> Value {
     let obj = base
         .as_object_mut()
         .expect("hyperlinked_to_value: base must be a JSON object");
@@ -939,10 +940,10 @@ pub fn hyperlinked_to_value(
         match obj.get(*fk_field) {
             Some(v) if !v.is_null() => {
                 let url = crate::http::url_codec::fill_pk_segment(template, &render_pk_json(v));
-                obj.insert(url_key, serde_json::Value::String(url));
+                obj.insert(url_key, Value::String(url));
             }
             _ => {
-                obj.insert(url_key, serde_json::Value::Null);
+                obj.insert(url_key, Value::Null);
             }
         }
     }
@@ -966,11 +967,11 @@ fn render_pk(pk: &crate::core::SqlValue) -> String {
     }
 }
 
-fn render_pk_json(v: &serde_json::Value) -> String {
+fn render_pk_json(v: &Value) -> String {
     match v {
-        serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Number(n) => n.to_string(),
-        serde_json::Value::Bool(b) => b.to_string(),
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
         other => other.to_string(),
     }
 }

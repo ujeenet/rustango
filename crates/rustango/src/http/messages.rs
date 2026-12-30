@@ -48,6 +48,8 @@
 //! There is no middleware: you must attach the returned `Set-Cookie`
 //! to the response yourself.
 
+use axum::http::HeaderMap;
+use axum::response::Response;
 use std::str::FromStr;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -174,7 +176,7 @@ pub const MAX_COOKIE_BYTES: usize = 4000;
 #[must_use]
 pub fn push(
     secret: &[u8],
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
     level: Level,
     body: &str,
     extra_tags: &str,
@@ -203,7 +205,7 @@ redacted_debug!(Outbox<'_> { messages; secret });
 impl<'a> Outbox<'a> {
     /// Start from the messages already in the request's cookie.
     #[must_use]
-    pub fn new(secret: &'a [u8], headers: &axum::http::HeaderMap) -> Self {
+    pub fn new(secret: &'a [u8], headers: &HeaderMap) -> Self {
         Self {
             secret,
             messages: read_cookie(secret, headers).unwrap_or_default(),
@@ -295,7 +297,7 @@ fn truncate_to_fit(secret: &[u8], mut msg: Message) -> String {
 /// The clear-cookie is `None` when no valid cookie was present, since
 /// there is nothing to clear.
 #[must_use]
-pub fn drain(secret: &[u8], headers: &axum::http::HeaderMap) -> (Vec<Message>, Option<String>) {
+pub fn drain(secret: &[u8], headers: &HeaderMap) -> (Vec<Message>, Option<String>) {
     let Some(messages) = read_cookie(secret, headers) else {
         return (Vec::new(), None);
     };
@@ -307,31 +309,31 @@ pub fn drain(secret: &[u8], headers: &axum::http::HeaderMap) -> (Vec<Message>, O
 
 /// Shortcut for `push(Level::Debug, body, "")`.
 #[must_use]
-pub fn debug(secret: &[u8], headers: &axum::http::HeaderMap, body: &str) -> String {
+pub fn debug(secret: &[u8], headers: &HeaderMap, body: &str) -> String {
     push(secret, headers, Level::Debug, body, "")
 }
 
 /// Shortcut for `push(Level::Info, body, "")`.
 #[must_use]
-pub fn info(secret: &[u8], headers: &axum::http::HeaderMap, body: &str) -> String {
+pub fn info(secret: &[u8], headers: &HeaderMap, body: &str) -> String {
     push(secret, headers, Level::Info, body, "")
 }
 
 /// Shortcut for `push(Level::Success, body, "")`.
 #[must_use]
-pub fn success(secret: &[u8], headers: &axum::http::HeaderMap, body: &str) -> String {
+pub fn success(secret: &[u8], headers: &HeaderMap, body: &str) -> String {
     push(secret, headers, Level::Success, body, "")
 }
 
 /// Shortcut for `push(Level::Warning, body, "")`.
 #[must_use]
-pub fn warning(secret: &[u8], headers: &axum::http::HeaderMap, body: &str) -> String {
+pub fn warning(secret: &[u8], headers: &HeaderMap, body: &str) -> String {
     push(secret, headers, Level::Warning, body, "")
 }
 
 /// Shortcut for `push(Level::Error, body, "")`.
 #[must_use]
-pub fn error(secret: &[u8], headers: &axum::http::HeaderMap, body: &str) -> String {
+pub fn error(secret: &[u8], headers: &HeaderMap, body: &str) -> String {
     push(secret, headers, Level::Error, body, "")
 }
 
@@ -359,13 +361,13 @@ pub fn error(secret: &[u8], headers: &axum::http::HeaderMap, body: &str) -> Stri
 #[must_use]
 pub fn redirect_with_message(
     secret: &[u8],
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
     level: Level,
     body: &str,
     url: &str,
-) -> axum::response::Response {
+) -> Response {
     let cookie = push(secret, headers, level, body, "");
-    let mut res = axum::response::Response::builder()
+    let mut res = Response::builder()
         .status(axum::http::StatusCode::FOUND)
         .body(axum::body::Body::empty())
         .expect("302 + empty body is always valid");
@@ -382,21 +384,16 @@ pub fn redirect_with_message(
 #[must_use]
 pub fn redirect_with_success(
     secret: &[u8],
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
     body: &str,
     url: &str,
-) -> axum::response::Response {
+) -> Response {
     redirect_with_message(secret, headers, Level::Success, body, url)
 }
 
 /// Sugar for [`redirect_with_message`] at `Level::Info`.
 #[must_use]
-pub fn redirect_with_info(
-    secret: &[u8],
-    headers: &axum::http::HeaderMap,
-    body: &str,
-    url: &str,
-) -> axum::response::Response {
+pub fn redirect_with_info(secret: &[u8], headers: &HeaderMap, body: &str, url: &str) -> Response {
     redirect_with_message(secret, headers, Level::Info, body, url)
 }
 
@@ -404,21 +401,16 @@ pub fn redirect_with_info(
 #[must_use]
 pub fn redirect_with_warning(
     secret: &[u8],
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
     body: &str,
     url: &str,
-) -> axum::response::Response {
+) -> Response {
     redirect_with_message(secret, headers, Level::Warning, body, url)
 }
 
 /// Sugar for [`redirect_with_message`] at `Level::Error`.
 #[must_use]
-pub fn redirect_with_error(
-    secret: &[u8],
-    headers: &axum::http::HeaderMap,
-    body: &str,
-    url: &str,
-) -> axum::response::Response {
+pub fn redirect_with_error(secret: &[u8], headers: &HeaderMap, body: &str, url: &str) -> Response {
     redirect_with_message(secret, headers, Level::Error, body, url)
 }
 
@@ -437,7 +429,7 @@ pub fn redirect_with_error(
 #[must_use]
 pub fn stamp_into_context(
     secret: &[u8],
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
     ctx: &mut tera::Context,
 ) -> Option<String> {
     let (msgs, clear) = drain(secret, headers);
@@ -447,7 +439,7 @@ pub fn stamp_into_context(
 
 // ------------------------------------------------------------------ cookie internals
 
-fn read_cookie(secret: &[u8], headers: &axum::http::HeaderMap) -> Option<Vec<Message>> {
+fn read_cookie(secret: &[u8], headers: &HeaderMap) -> Option<Vec<Message>> {
     let value = crate::http::cookies::cookie_from_headers(headers, MESSAGES_COOKIE)?;
     let (payload_b64, sig_b64) = value.split_once('.')?;
     let payload = URL_SAFE_NO_PAD.decode(payload_b64).ok()?;

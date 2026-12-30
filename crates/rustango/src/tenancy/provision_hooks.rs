@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::core::tenant::Org;
 use crate::core::Column as _;
@@ -480,9 +480,7 @@ pub(crate) fn set_provision_settings(
         .map(DatabaseNameTemplate::parse)
         .transpose()
         .map_err(|e| format!("[tenancy.provision] database_name: {e}"))?;
-    *RECORDED
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Recorded {
+    *RECORDED.write().unwrap_or_else(PoisonError::into_inner) = Some(Recorded {
         database_name,
         default_server: default_server
             .map(str::trim)
@@ -495,15 +493,13 @@ pub(crate) fn set_provision_settings(
 /// Forget [`set_provision_settings`], for tests.
 #[cfg(test)]
 pub(crate) fn reset_provision_settings() {
-    *RECORDED
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    *RECORDED.write().unwrap_or_else(PoisonError::into_inner) = None;
 }
 
 fn recorded_template() -> Option<DatabaseNameTemplate> {
     RECORDED
         .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
         .and_then(|r| r.database_name.clone())
 }
@@ -512,7 +508,7 @@ fn recorded_template() -> Option<DatabaseNameTemplate> {
 pub(crate) fn default_server_setting() -> Option<String> {
     RECORDED
         .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
         .and_then(|r| r.default_server.clone())
 }
@@ -880,7 +876,7 @@ impl ProvisionContext {
         self.inner
             .undo
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .push(Box::new(move || Box::pin(undo())));
     }
 
@@ -1166,7 +1162,7 @@ impl ProvisionContext {
                 .inner
                 .undo
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+                .unwrap_or_else(PoisonError::into_inner),
         );
         undo.reverse();
         undo

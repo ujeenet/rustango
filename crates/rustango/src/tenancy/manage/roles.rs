@@ -479,7 +479,7 @@ async fn role_id_by_name(
 async fn active_tenants<W: Write, DB: TenantDb>(
     pools: &TenantPools<DB>,
     w: &mut W,
-) -> Result<(Vec<crate::core::tenant::Org>, usize), TenancyError> {
+) -> Result<(Vec<Org>, usize), TenancyError> {
     let (mut orgs, bad) = crate::tenancy::sweep::active_tenants_reporting(pools).await?;
     for row in &bad {
         writeln!(w, "unreadable: {row}")?;

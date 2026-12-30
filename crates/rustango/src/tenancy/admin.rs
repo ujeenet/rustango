@@ -44,8 +44,8 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::Router;
 use tera::{Context, Tera};
 use tower::ServiceExt;
@@ -64,6 +64,8 @@ use crate::admin::access::{AccessRefused, AdminGrant};
 use crate::auth::signed_cookie::{console_cookie, sets_cookie, Idle, IdleLimit};
 use crate::core::tenant::Org;
 use crate::core::tenant::TenantSlug;
+use crate::http::api_errors::ApiError;
+use crate::sql::Pool;
 use crate::storage::BoxedStorage;
 
 /// Builder for the tenant-aware admin router.
@@ -546,7 +548,7 @@ fn forbidden(msg: impl Into<String>) -> Response {
     (
         StatusCode::FORBIDDEN,
         crate::http::error_pages::Message::new(msg.clone()),
-        crate::http::api_errors::ApiError::forbidden(msg),
+        ApiError::forbidden(msg),
     )
         .into_response()
 }
@@ -652,7 +654,7 @@ async fn handle_request<DB: TenantDb>(
         // Impersonation handoff. Redeem the console's signed token,
         // set a host-scoped cookie, and redirect to the admin index.
         // `JtiBlacklist` makes the token single use.
-        if is(TenantPage::ImpersonationHandoff) && method == axum::http::Method::GET {
+        if is(TenantPage::ImpersonationHandoff) && method == Method::GET {
             return redeem_impersonation_handoff(
                 &org,
                 cfg,
@@ -670,7 +672,7 @@ async fn handle_request<DB: TenantDb>(
         // resolves against the tenant's own `SsoProvider` rows first, then
         // the registry-wide `SharedSsoProvider` set.
         #[cfg(feature = "admin-sso")]
-        if method == axum::http::Method::GET {
+        if method == Method::GET {
             if let Some((TenantPage::Sso, rest)) = page {
                 let registry_pool = pools.registry_pool();
                 if let Some(slug) = rest.strip_suffix("/handoff") {
@@ -744,7 +746,7 @@ async fn handle_request<DB: TenantDb>(
         }
         if is(TenantPage::Login) {
             return match method {
-                axum::http::Method::GET => {
+                Method::GET => {
                     #[cfg(feature = "admin-sso")]
                     let resp = {
                         let registry_pool = pools.registry_pool();
@@ -778,7 +780,7 @@ async fn handle_request<DB: TenantDb>(
                     .into_response();
                     resp
                 }
-                axum::http::Method::POST => {
+                Method::POST => {
                     login_submit(
                         &org,
                         cfg,
@@ -810,7 +812,7 @@ async fn handle_request<DB: TenantDb>(
                 Err(resp) => resp,
             };
         }
-        if is(TenantPage::Logout) && method == axum::http::Method::POST {
+        if is(TenantPage::Logout) && method == Method::POST {
             use crate::orm::signals::auth::{
                 meta_from_parts, send_user_logged_out, UserLoggedOutContext,
             };
@@ -869,9 +871,7 @@ async fn handle_request<DB: TenantDb>(
         // (`{{ admin_prefix }}/__end-impersonation`) but a
         // direct API caller might POST to `/__end-impersonation`.
         let end_imp_full = format!("{}/__end-impersonation", routes.admin_url);
-        if (path == end_imp_full || is(TenantPage::EndImpersonation))
-            && method == axum::http::Method::POST
-        {
+        if (path == end_imp_full || is(TenantPage::EndImpersonation)) && method == Method::POST {
             end_impersonation_session(&parts.headers, cfg, &org).await;
             return end_impersonation_response(cookie_path, &cfg.link_apex);
         }
@@ -930,11 +930,11 @@ async fn handle_request<DB: TenantDb>(
                 _ => (0, 0),
             };
             return match parts.method {
-                axum::http::Method::GET => {
+                Method::GET => {
                     change_password_form(&org, cfg, brand_storage, routes, parts.uri.query())
                         .into_response()
                 }
-                axum::http::Method::POST => {
+                Method::POST => {
                     let ip = crate::auth::login_throttle::ClientIp::from_parts(
                         &parts.extensions,
                         &parts.headers,
@@ -1069,12 +1069,10 @@ async fn handle_request<DB: TenantDb>(
     parts.extensions.insert(admin_state);
     parts.extensions.insert(grant);
     // Hooks bind the session, and an impersonation, to this tenant.
-    parts
-        .extensions
-        .insert(crate::core::tenant::TenantSlug::of(&org).map_or(
-            crate::core::tenant::RequestTenant::Unknown,
-            crate::core::tenant::RequestTenant::Tenant,
-        ));
+    parts.extensions.insert(TenantSlug::of(&org).map_or(
+        crate::core::tenant::RequestTenant::Unknown,
+        crate::core::tenant::RequestTenant::Tenant,
+    ));
     let inner_req = Request::from_parts(parts, body);
     // Dispatch inside an `audit::with_source` scope so audited writes
     // pick up the signed-in user. With no session the source stays
@@ -1209,8 +1207,8 @@ async fn validate_session(
     headers: &HeaderMap,
     cfg: &TenantSessionConfig,
     org: &Org,
-    tenant_pool: &crate::sql::Pool,
-    registry_pool: &crate::sql::Pool,
+    tenant_pool: &Pool,
+    registry_pool: &Pool,
 ) -> SessionCheck {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
@@ -1530,7 +1528,7 @@ async fn login_form(
         "csp_nonce",
         &crate::middleware::csp_nonce::current().unwrap_or_default(),
     );
-    let html = axum::response::Html(match cfg.tera.render("tenant_login.html", &ctx) {
+    let html = Html(match cfg.tera.render("tenant_login.html", &ctx) {
         Ok(html) => html,
         Err(e) => {
             tracing::error!(
@@ -1549,7 +1547,7 @@ async fn login_form(
     let mut resp = html.into_response();
     #[cfg(feature = "csrf")]
     if let Some(cookie) = set_cookie {
-        if let Ok(v) = axum::http::HeaderValue::from_str(&cookie) {
+        if let Ok(v) = HeaderValue::from_str(&cookie) {
             resp.headers_mut().append(axum::http::header::SET_COOKIE, v);
         }
     }
@@ -1570,8 +1568,8 @@ struct LoginSubmitForm {
 async fn login_submit(
     org: &Org,
     cfg: &TenantSessionConfig,
-    tenant_pool: &crate::sql::Pool,
-    registry_pool: &crate::sql::Pool,
+    tenant_pool: &Pool,
+    registry_pool: &Pool,
     routes: &super::routes::RouteConfig,
     cookie_path: &str,
     (uri, extensions): (&axum::http::Uri, &axum::http::Extensions),
@@ -1609,7 +1607,7 @@ async fn login_submit(
     }
 
     // Locks bind to the org id: a registry org always has one.
-    let Some(tenant) = crate::core::tenant::TenantSlug::of(org) else {
+    let Some(tenant) = TenantSlug::of(org) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
     };
     // Rate limits and the account lock, before the lookup.
@@ -1687,12 +1685,7 @@ async fn login_submit(
             match super::auth::password_login_allowed(tenant_pool, Some(registry_pool), &user).await
             {
                 Ok(allowed) => allowed,
-                Err(e) => {
-                    return crate::http::api_errors::ApiError::page_outage(
-                        "tenant sign-in rules",
-                        &e,
-                    )
-                }
+                Err(e) => return ApiError::page_outage("tenant sign-in rules", &e),
             }
         }
     };
@@ -1755,8 +1748,8 @@ async fn login_submit(
 fn totp_page<'a>(
     org: &'a Org,
     cfg: &'a TenantSessionConfig,
-    pool: &'a crate::sql::Pool,
-    registry: &'a crate::sql::Pool,
+    pool: &'a Pool,
+    registry: &'a Pool,
     routes: &'a super::routes::RouteConfig,
     cookie_path: &'a str,
     brand_storage: &BoxedStorage,
@@ -1800,12 +1793,12 @@ fn logout_response(routes: &super::routes::RouteConfig, cookie_path: &str) -> Re
 /// Every failure returns a plain 401. Detail here would help an
 /// attacker probe the token format; the mint side logs the specifics.
 async fn redeem_impersonation_handoff(
-    org: &crate::core::tenant::Org,
+    org: &Org,
     cfg: &TenantSessionConfig,
     routes: &super::routes::RouteConfig,
     cookie_path: &str,
     query: Option<&str>,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
 ) -> Response {
     use super::impersonation_handoff::decode;
     use crate::core::Column as _;
@@ -1999,7 +1992,7 @@ fn change_password_form(
     brand_storage: &BoxedStorage,
     routes: &super::routes::RouteConfig,
     query: Option<&str>,
-) -> axum::response::Html<String> {
+) -> Html<String> {
     let messages = query
         .map(|q| flash::read(&cfg.secret, &routes.change_password_url, q))
         .unwrap_or_default();
@@ -2048,9 +2041,9 @@ async fn pending_signups(
     cfg: &TenantSessionConfig,
     brand_storage: &BoxedStorage,
     routes: &super::routes::RouteConfig,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     actor: Option<&SessionActor>,
-    method: &axum::http::Method,
+    method: &Method,
     query: Option<&str>,
     body: Body,
 ) -> Response {
@@ -2071,10 +2064,10 @@ async fn pending_signups(
             return forbidden("You need the `sso.approve_signup` permission to decide sign-ups.")
         }
         Err(e) => {
-            return crate::http::api_errors::ApiError::page_fault("pending sign-ups", &e);
+            return ApiError::page_fault("pending sign-ups", &e);
         }
     }
-    if *method == axum::http::Method::POST {
+    if *method == Method::POST {
         #[derive(serde::Deserialize)]
         struct DecideForm {
             user_id: i64,
@@ -2089,7 +2082,7 @@ async fn pending_signups(
             "reject" => SignupDecision::Reject,
             _ => return StatusCode::BAD_REQUEST.into_response(),
         };
-        let tenant = crate::core::tenant::TenantSlug::of(org);
+        let tenant = TenantSlug::of(org);
         let flash =
             match approval::decide_signup(pool, tenant.as_ref(), decider, form.user_id, decision)
                 .await
@@ -2105,18 +2098,18 @@ async fn pending_signups(
                     return forbidden("No one decides their own sign-up.")
                 }
                 Err(e) => {
-                    return crate::http::api_errors::ApiError::page_fault("decide sign-up", &e);
+                    return ApiError::page_fault("decide sign-up", &e);
                 }
             };
         return flash::signed_redirect(&cfg.secret, &url, flash);
     }
-    if *method != axum::http::Method::GET {
+    if *method != Method::GET {
         return (StatusCode::METHOD_NOT_ALLOWED, "method not allowed").into_response();
     }
     let rows = match approval::pending_signups(pool).await {
         Ok(r) => r,
         Err(e) => {
-            return crate::http::api_errors::ApiError::page_fault("pending sign-ups", &e);
+            return ApiError::page_fault("pending sign-ups", &e);
         }
     };
     let mut listed = Vec::with_capacity(rows.len());
@@ -2146,7 +2139,7 @@ async fn pending_signups(
         ctx.insert("csrf_token", &token);
     }
     match cfg.tera.render("tenant_pending_signups.html", &ctx) {
-        Ok(html) => axum::response::Html(html).into_response(),
+        Ok(html) => Html(html).into_response(),
         Err(e) => {
             tracing::error!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "tenant_pending_signups.html render failed");
             (StatusCode::INTERNAL_SERVER_ERROR, "page unavailable").into_response()
@@ -2201,12 +2194,8 @@ pub(super) fn password_page_ctx(
     ctx
 }
 
-fn render_password_page(
-    org: &Org,
-    cfg: &TenantSessionConfig,
-    ctx: &Context,
-) -> axum::response::Html<String> {
-    axum::response::Html(match cfg.tera.render("tenant_change_password.html", ctx) {
+fn render_password_page(org: &Org, cfg: &TenantSessionConfig, ctx: &Context) -> Html<String> {
+    Html(match cfg.tera.render("tenant_change_password.html", ctx) {
         Ok(html) => html,
         Err(e) => {
             tracing::error!(
@@ -2227,7 +2216,7 @@ fn render_password_page(
 async fn change_password_submit(
     org: &Org,
     cfg: &TenantSessionConfig,
-    tenant_pool: &crate::sql::Pool,
+    tenant_pool: &Pool,
     routes: &super::routes::RouteConfig,
     cookie_path: &str,
     user_id: i64,
@@ -2275,7 +2264,7 @@ async fn change_password_submit(
         return redir_err("Your account no longer exists; please log in again.");
     };
     let verify = super::password::verify_current(&form.current_password, &user.password_hash);
-    let Some(tenant) = crate::core::tenant::TenantSlug::of(org) else {
+    let Some(tenant) = TenantSlug::of(org) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
     };
     let ok = match crate::auth::login_throttle::shared()
@@ -2316,10 +2305,7 @@ async fn change_password_submit(
         Ok(true) => {}
         Ok(false) => return redir_err("Your password changed meanwhile; please try again."),
         Err(e) => {
-            return crate::http::api_errors::ApiError::page_fault(
-                "tenant admin: change-password update",
-                &e,
-            );
+            return ApiError::page_fault("tenant admin: change-password update", &e);
         }
     }
     audit_password(tenant_pool, user_id, "password_change").await;
@@ -2353,7 +2339,7 @@ async fn change_password_submit(
 }
 
 /// The user's own act on their password, once it is stored.
-async fn audit_password(tenant_pool: &crate::sql::Pool, user_id: i64, action: &str) {
+async fn audit_password(tenant_pool: &Pool, user_id: i64, action: &str) {
     crate::auth::account_audit::record_or_log(
         tenant_pool,
         <super::auth::User as crate::core::Model>::SCHEMA.table,
@@ -2380,11 +2366,11 @@ struct SetPasswordForm {
 async fn set_password(
     org: &Org,
     cfg: &TenantSessionConfig,
-    tenant_pool: &crate::sql::Pool,
-    registry_pool: &crate::sql::Pool,
+    tenant_pool: &Pool,
+    registry_pool: &Pool,
     brand_storage: &BoxedStorage,
     routes: &super::routes::RouteConfig,
-    method: &axum::http::Method,
+    method: &Method,
     link: &str,
     form_action: &str,
     headers: &HeaderMap,
@@ -2399,13 +2385,11 @@ async fn set_password(
     ctx.insert("set_password", &true);
     ctx.insert("form_action", form_action);
     let outcome: Result<bool, String> = match *method {
-        axum::http::Method::GET => {
-            match PasswordReset::verify_issued(&LinkScope::from(org), link, &key) {
-                Ok((user_id, iat)) if link_unused(tenant_pool, user_id, iat).await => Ok(false),
-                _ => Err(DEAD.to_owned()),
-            }
-        }
-        axum::http::Method::POST => {
+        Method::GET => match PasswordReset::verify_issued(&LinkScope::from(org), link, &key) {
+            Ok((user_id, iat)) if link_unused(tenant_pool, user_id, iat).await => Ok(false),
+            _ => Err(DEAD.to_owned()),
+        },
+        Method::POST => {
             let form = match read_form::<SetPasswordForm>(body).await {
                 Ok(f) => Some(f),
                 Err(refused) if refused.status() == StatusCode::PAYLOAD_TOO_LARGE => {
@@ -2478,7 +2462,7 @@ async fn set_password(
 
 /// Whether the password is unchanged since the link was issued, so the
 /// form is worth showing. The write checks this again.
-async fn link_unused(tenant_pool: &crate::sql::Pool, user_id: i64, issued_micros: i64) -> bool {
+async fn link_unused(tenant_pool: &Pool, user_id: i64, issued_micros: i64) -> bool {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
     let users: Vec<super::auth::User> = match super::auth::User::objects()
@@ -2558,7 +2542,7 @@ pub(super) fn tenant_landing(
 /// matches. `identity` is the policy-scoped SSO identity; `None` for a password.
 #[cfg(feature = "sso")]
 pub(super) async fn rule_landing(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     org: &Org,
     uid: i64,
     identity: Option<&crate::auth::sso::policy::Identity>,
@@ -2592,7 +2576,7 @@ pub(super) async fn rule_landing(
 
 /// This request's admin state: its pool, user perms and tenant branding.
 fn inner_admin_state(
-    pool: crate::sql::Pool,
+    pool: Pool,
     show_only: &Option<Vec<String>>,
     read_only: &[String],
     actions: &[RegisteredAction],

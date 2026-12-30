@@ -1098,7 +1098,7 @@ pub(crate) fn mysql_default_sql(default: &str, data_type: &str, extra: &str) -> 
 /// MySQL parses. Other charsets change the value, so they stay.
 fn drop_utf8mb4_introducers(sql: &str) -> String {
     use super::v2::norm::{tokenize, Tok};
-    let Ok(toks) = tokenize(crate::sql::DialectKind::Mysql, sql) else {
+    let Ok(toks) = tokenize(DialectKind::Mysql, sql) else {
         return sql.to_owned();
     };
     let mut out = String::with_capacity(sql.len());

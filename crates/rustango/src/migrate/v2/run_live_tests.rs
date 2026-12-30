@@ -75,7 +75,7 @@ async fn fresh(b: B) -> Option<Db> {
         B::Lite => {
             let url = format!("sqlite:{}?mode=rwc", dir.path().join("v2.db").display());
             // A loaded CI runner can miss the default acquire timeout on the first open.
-            let pool = Pool::connect_with_timeout(&url, std::time::Duration::from_secs(60))
+            let pool = Pool::connect_with_timeout(&url, Duration::from_secs(60))
                 .await
                 .unwrap();
             return Some(Db {
@@ -1794,9 +1794,7 @@ async fn a_swallowed_error_rolls_the_unit_back(b: B) {
     .unwrap();
     fn swallow<'t>(
         savepoint: bool,
-    ) -> impl for<'a> FnOnce(
-        &'a mut StepCtx<'t>,
-    ) -> BoxFuture<'a, Result<(), super::super::step::StepError>> {
+    ) -> impl for<'a> FnOnce(&'a mut StepCtx<'t>) -> BoxFuture<'a, Result<(), StepError>> {
         move |ctx| {
             Box::pin(async move {
                 ctx.execute("INSERT INTO sw_t (id) VALUES (1)", Vec::new())
@@ -1853,9 +1851,7 @@ async fn the_escape_guard_refuses_pools(b: B) {
     let pool = db.pool.clone();
     fn escape<'t>(
         pool: Pool,
-    ) -> impl for<'a> FnOnce(
-        &'a mut StepCtx<'t>,
-    ) -> BoxFuture<'a, Result<(), super::super::step::StepError>> {
+    ) -> impl for<'a> FnOnce(&'a mut StepCtx<'t>) -> BoxFuture<'a, Result<(), StepError>> {
         // No panic inside the step: the unit's transaction is still open.
         move |_ctx| {
             Box::pin(async move {
@@ -9231,7 +9227,7 @@ async fn a_replaced_mysql_fk_holds_writes_off() {
             raw_execute_pool(sql, Vec::new(), pool).await.unwrap();
         }
         #[allow(irrefutable_let_patterns)] // One variant in MySQL-only builds.
-        let crate::sql::Pool::Mysql(my) = pool
+        let Pool::Mysql(my) = pool
         else {
             unreachable!("a MySQL database")
         };

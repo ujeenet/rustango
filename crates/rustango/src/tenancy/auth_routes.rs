@@ -37,7 +37,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::{FromRequestParts, State};
+use axum::extract::{FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -45,11 +45,13 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
+use crate::auth::signed_cookie::SessionSecret;
 use crate::core::tenant::TenantSlug;
 use crate::sql::FetcherPool as _;
 use crate::tenancy::extractors::{Tenant, TenantScope};
 use crate::tenancy::jwt_lifecycle::{JwtLifecycle, UserTokenScope};
 use crate::tenancy::TenantDb;
+use std::future::Future;
 
 // ---------------------------------------------------------------- Config
 
@@ -201,7 +203,7 @@ impl Config {
         self.build_jwt_with(self.signing_key())
     }
 
-    fn signing_key(&self) -> crate::auth::signed_cookie::SessionSecret {
+    fn signing_key(&self) -> SessionSecret {
         // `RUSTANGO_SESSION_SECRET` is base64 and must be decoded, as the
         // cookie layer does. Taking the raw string bytes gives a different
         // key and lets a 24-byte secret pass the 32-byte floor below.
@@ -210,7 +212,7 @@ impl Config {
             None => {
                 let raw = std::env::var(crate::auth::signed_cookie::SESSION_SECRET_ENV)
                     .unwrap_or_default();
-                crate::auth::signed_cookie::SessionSecret::from_b64(&raw)
+                SessionSecret::from_b64(&raw)
                     .map(|s| s.key().to_vec())
                     .unwrap_or_default()
             }
@@ -227,10 +229,10 @@ impl Config {
              auth_routes::Config::session_secret. Refusing to start with a \
              guessable key (would allow JWT forgery).",
         );
-        crate::auth::signed_cookie::SessionSecret::from_bytes(secret)
+        SessionSecret::from_bytes(secret)
     }
 
-    fn build_jwt_with(&self, secret: crate::auth::signed_cookie::SessionSecret) -> JwtLifecycle {
+    fn build_jwt_with(&self, secret: SessionSecret) -> JwtLifecycle {
         let jwt = JwtLifecycle::new(secret)
             .with_access_ttl(self.access_ttl_secs)
             .with_refresh_ttl(self.refresh_ttl_secs);
@@ -319,7 +321,7 @@ pub struct JwtAuth(Arc<AuthState>);
 struct AuthState {
     jwt: JwtLifecycle,
     /// Same key as `jwt`; fingerprints the password hash into `pwf`.
-    pwf_secret: crate::auth::signed_cookie::SessionSecret,
+    pwf_secret: SessionSecret,
     session_cap_secs: i64,
     reuse_grace_secs: i64,
     /// Per-user refresh buckets; `None` when the limit is off.
@@ -424,7 +426,7 @@ impl JwtAuth {
         &self,
         bearer: &str,
         tenant: &Tenant<DB>,
-    ) -> impl std::future::Future<Output = Result<i64, &'static str>> + Send + 'static {
+    ) -> impl Future<Output = Result<i64, &'static str>> + Send + 'static {
         self.0.jwt.bind_registry(tenant.registry());
         let (auth, bearer) = (self.clone(), bearer.to_owned());
         let (bound, pool) = (TenantSlug::of(&tenant.org), tenant.pool().clone());
@@ -486,7 +488,7 @@ pub(crate) struct RefreshSession {
 
 /// What a bearer path checks a login session against.
 pub(crate) struct SessionCheck<'a> {
-    pub(crate) pwf_secret: &'a crate::auth::signed_cookie::SessionSecret,
+    pub(crate) pwf_secret: &'a SessionSecret,
     /// Where revoked families are recorded; `None` skips that check.
     pub(crate) families: Option<&'a dyn crate::auth::jti_store::JtiStore>,
     /// The absolute cap; `None` where the backend does not know it.
@@ -512,10 +514,7 @@ impl RefreshSession {
         Self::for_user(&auth.0.pwf_secret, user)
     }
 
-    pub(crate) fn for_user(
-        pwf_secret: &crate::auth::signed_cookie::SessionSecret,
-        user: &crate::auth::User,
-    ) -> Self {
+    pub(crate) fn for_user(pwf_secret: &SessionSecret, user: &crate::auth::User) -> Self {
         Self {
             pwf: crate::auth::signed_cookie::PasswordFingerprint::of(
                 pwf_secret,
@@ -714,7 +713,7 @@ fn login<T: Into<TenantScope>>(
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
     Json(body): Json<LoginInput>,
-) -> impl std::future::Future<Output = Result<Json<LoginOutput>, Response>> + Send {
+) -> impl Future<Output = Result<Json<LoginOutput>, Response>> + Send {
     login_in(auth, t.into(), ip, extensions, headers, body)
 }
 
@@ -1017,19 +1016,14 @@ pub struct RedeemInput {
 fn sso_redeem<T: Into<TenantScope>>(
     State(auth): State<JwtAuth>,
     t: T,
-    parts: axum::http::request::Parts,
+    parts: Parts,
     Json(body): Json<RedeemInput>,
-) -> impl std::future::Future<Output = Response> + Send {
+) -> impl Future<Output = Response> + Send {
     sso_redeem_in(auth, t.into(), parts, body)
 }
 
 #[cfg(feature = "sso")]
-async fn sso_redeem_in(
-    auth: JwtAuth,
-    t: TenantScope,
-    parts: axum::http::request::Parts,
-    body: RedeemInput,
-) -> Response {
+async fn sso_redeem_in(auth: JwtAuth, t: TenantScope, parts: Parts, body: RedeemInput) -> Response {
     use crate::tenancy::sso_handoff::redeem_app_code;
     let tenant = match bound_tenant(&auth, &t) {
         Ok(tenant) => tenant,
@@ -1113,7 +1107,7 @@ fn refresh<T: Into<TenantScope>>(
     State(auth): State<JwtAuth>,
     t: T,
     Json(body): Json<RefreshInput>,
-) -> impl std::future::Future<Output = Result<Json<RefreshOutput>, Response>> + Send {
+) -> impl Future<Output = Result<Json<RefreshOutput>, Response>> + Send {
     refresh_in(auth, t.into(), body)
 }
 
@@ -1234,10 +1228,10 @@ struct LogoutBody(Result<Option<LogoutInput>, Response>);
 impl<S: Send + Sync> axum::extract::FromRequest<S> for LogoutBody {
     type Rejection = std::convert::Infallible;
 
-    async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Self::Rejection> {
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
         let (parts, body) = req.into_parts();
         let head = parts.clone();
-        let whole = axum::extract::Request::from_parts(parts, body);
+        let whole = Request::from_parts(parts, body);
         let bytes = match axum::body::Bytes::from_request(whole, state).await {
             Ok(bytes) => bytes,
             Err(e) => return Ok(Self(Err(err(e.status(), e.body_text())))),
@@ -1246,7 +1240,7 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for LogoutBody {
         if bytes.is_empty() {
             return Ok(Self(Ok(None)));
         }
-        let whole = axum::extract::Request::from_parts(head, bytes.into());
+        let whole = Request::from_parts(head, bytes.into());
         Ok(Self(
             match Option::<Json<LogoutInput>>::from_request(whole, state).await {
                 Ok(input) => Ok(input.map(|Json(input)| input)),
@@ -1263,7 +1257,7 @@ fn logout<T: Into<TenantScope>>(
     headers: axum::http::HeaderMap,
     bearer: Bearer,
     body: LogoutBody,
-) -> impl std::future::Future<Output = Result<StatusCode, Response>> + Send {
+) -> impl Future<Output = Result<StatusCode, Response>> + Send {
     logout_in(auth, t.into(), extensions, headers, bearer, body)
 }
 
@@ -1370,7 +1364,7 @@ fn me<T: Into<TenantScope>>(
     State(auth): State<JwtAuth>,
     t: T,
     bearer: Bearer,
-) -> impl std::future::Future<Output = Result<Json<UserBrief>, Response>> + Send {
+) -> impl Future<Output = Result<Json<UserBrief>, Response>> + Send {
     me_in(auth, t.into(), bearer)
 }
 
@@ -1434,9 +1428,9 @@ async fn me_in(auth: JwtAuth, t: TenantScope, bearer: Bearer) -> Result<Json<Use
 pub fn require_bearer(
     State(auth): State<JwtAuth>,
     t: TenantScope,
-    req: axum::extract::Request,
+    req: Request,
     next: axum::middleware::Next,
-) -> impl std::future::Future<Output = Response> + Send {
+) -> impl Future<Output = Response> + Send {
     bearer_in(auth, t, req, next)
 }
 
@@ -1444,23 +1438,23 @@ pub fn require_bearer(
 pub fn require_bearer_for<DB: TenantDb>(
     State(auth): State<JwtAuth>,
     t: Tenant<DB>,
-    req: axum::extract::Request,
+    req: Request,
     next: axum::middleware::Next,
-) -> impl std::future::Future<Output = Response> + Send {
+) -> impl Future<Output = Response> + Send {
     bearer_in(auth, t.into(), req, next)
 }
 
 async fn bearer_in(
     auth: JwtAuth,
     t: TenantScope,
-    mut req: axum::extract::Request,
+    mut req: Request,
     next: axum::middleware::Next,
 ) -> Response {
     let Some(token) = crate::auth::bearer::token(req.headers()) else {
         return missing_bearer();
     };
     // As `require_auth`: an outer layer bound to another tenant is refused.
-    if let Some(routed) = crate::core::tenant::TenantSlug::of(&t.org) {
+    if let Some(routed) = TenantSlug::of(&t.org) {
         if let Err(resp) =
             crate::tenancy::middleware::refuse_other_binding(req.extensions(), &routed)
         {
@@ -1480,7 +1474,7 @@ async fn bearer_in(
 
     let (Ok(authed), Some(tenant)) = (
         crate::auth::AuthenticatedUser::of(&user),
-        crate::core::tenant::TenantSlug::of(&t.org),
+        TenantSlug::of(&t.org),
     ) else {
         return unauthorized("invalid or expired token");
     };

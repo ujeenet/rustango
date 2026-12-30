@@ -523,7 +523,7 @@ impl PendingSecondFactor {
 #[cfg(all(feature = "totp", feature = "tenancy"))]
 fn upgrade_key(secret: &SessionSecret) -> String {
     let key = sign(secret, b"rustango-op-totp-rehash-v1");
-    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, key)
+    Engine::encode(&base64::engine::general_purpose::STANDARD, key)
 }
 
 #[cfg(all(feature = "totp", any(feature = "admin-sso", feature = "tenancy")))]

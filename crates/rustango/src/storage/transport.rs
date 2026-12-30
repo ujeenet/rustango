@@ -3,6 +3,7 @@
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use super::{ByteStream, StorageError};
 
@@ -10,9 +11,9 @@ use super::{ByteStream, StorageError};
 pub(super) const MAX_PRESIGN_SECS: u64 = 604_800;
 
 /// Default client timeouts; `with_http` on a backend replaces them.
-pub(super) const DEFAULT_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(super) const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Waiting for a reply or the next body chunk; a total cap would fail big objects.
-pub(super) const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+pub(super) const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// The slowest upload rate the default PUT timeout allows, in bytes per second.
 const MIN_UPLOAD_RATE: u64 = 256 * 1024;
 
@@ -23,7 +24,7 @@ pub(super) enum Http {
     Default {
         http: reqwest::Client,
         upload: reqwest::Client,
-        read_timeout: std::time::Duration,
+        read_timeout: Duration,
     },
     /// From a backend's `with_http`: its own timeouts apply to every request.
     Custom(reqwest::Client),
@@ -34,7 +35,7 @@ impl Http {
         Self::with_read_timeout(DEFAULT_READ_TIMEOUT)
     }
 
-    pub(super) fn with_read_timeout(read_timeout: std::time::Duration) -> Self {
+    pub(super) fn with_read_timeout(read_timeout: Duration) -> Self {
         // A redirect could take signed requests to a host the config never named.
         let base = || {
             crate::http::reqwest::client_builder()
@@ -72,8 +73,8 @@ impl Http {
 }
 
 /// The read timeout plus the time to send `len` bytes at [`MIN_UPLOAD_RATE`].
-pub(super) fn upload_timeout(read_timeout: std::time::Duration, len: u64) -> std::time::Duration {
-    read_timeout + std::time::Duration::from_millis(len.saturating_mul(1000) / MIN_UPLOAD_RATE)
+pub(super) fn upload_timeout(read_timeout: Duration, len: u64) -> Duration {
+    read_timeout + Duration::from_millis(len.saturating_mul(1000) / MIN_UPLOAD_RATE)
 }
 
 /// A request body of exactly `len` bytes, sent as they arrive.

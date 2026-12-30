@@ -27,6 +27,7 @@
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 
+use crate::core::ModelSchema;
 use crate::sql::Pool;
 
 /// The usual alias for the primary connection.
@@ -135,12 +136,12 @@ pub fn clear() {
 /// ```
 pub trait DatabaseRouter: Send + Sync + 'static {
     /// Alias to read `model` from, or `None` to defer.
-    fn db_for_read(&self, model: &crate::core::ModelSchema) -> Option<String> {
+    fn db_for_read(&self, model: &ModelSchema) -> Option<String> {
         let _ = model;
         None
     }
     /// Alias to write `model` to, or `None` to defer.
-    fn db_for_write(&self, model: &crate::core::ModelSchema) -> Option<String> {
+    fn db_for_write(&self, model: &ModelSchema) -> Option<String> {
         let _ = model;
         None
     }
@@ -172,7 +173,7 @@ pub fn clear_routers() {
 /// The alias to read `model` from: the first router that answers, or
 /// `None` if they all defer. Callers then use [`DEFAULT_ALIAS`].
 #[must_use]
-pub fn route_read(model: &crate::core::ModelSchema) -> Option<String> {
+pub fn route_read(model: &ModelSchema) -> Option<String> {
     routers()
         .read()
         .expect("routers registry not poisoned")
@@ -182,7 +183,7 @@ pub fn route_read(model: &crate::core::ModelSchema) -> Option<String> {
 
 /// The alias to write `model` to. See [`route_read`].
 #[must_use]
-pub fn route_write(model: &crate::core::ModelSchema) -> Option<String> {
+pub fn route_write(model: &ModelSchema) -> Option<String> {
     routers()
         .read()
         .expect("routers registry not poisoned")
@@ -196,7 +197,7 @@ pub fn route_write(model: &crate::core::ModelSchema) -> Option<String> {
 /// # Panics
 /// If the chosen alias is not registered. See [`pool`].
 #[must_use]
-pub fn read_pool_for(model: &crate::core::ModelSchema) -> Pool {
+pub fn read_pool_for(model: &ModelSchema) -> Pool {
     pool(&route_read(model).unwrap_or_else(|| DEFAULT_ALIAS.to_owned()))
 }
 
@@ -205,7 +206,7 @@ pub fn read_pool_for(model: &crate::core::ModelSchema) -> Pool {
 /// # Panics
 /// If the chosen alias is not registered. See [`pool`].
 #[must_use]
-pub fn write_pool_for(model: &crate::core::ModelSchema) -> Pool {
+pub fn write_pool_for(model: &ModelSchema) -> Pool {
     pool(&route_write(model).unwrap_or_else(|| DEFAULT_ALIAS.to_owned()))
 }
 

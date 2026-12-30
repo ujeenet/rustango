@@ -239,7 +239,7 @@ impl Dialect for MySql {
         false
     }
 
-    fn list_bind(&self, first: &crate::core::SqlValue) -> Option<ListBind> {
+    fn list_bind(&self, first: &SqlValue) -> Option<ListBind> {
         use crate::core::SqlValue as V;
         matches!(
             first,
@@ -1200,8 +1200,8 @@ impl Dialect for MySql {
         _qualified_col: &str,
         _placeholder: &str,
         word: bool,
-    ) -> Result<(), super::SqlError> {
-        Err(super::SqlError::OpNotSupportedInDialect {
+    ) -> Result<(), SqlError> {
+        Err(SqlError::OpNotSupportedInDialect {
             op: if word {
                 "trigram_word_similar (%>) — pg_trgm is Postgres-only"
             } else {
@@ -1219,8 +1219,8 @@ impl Dialect for MySql {
         _sql: &mut String,
         _qualified_col: &str,
         _placeholder: &str,
-    ) -> Result<(), super::SqlError> {
-        Err(super::SqlError::OpNotSupportedInDialect {
+    ) -> Result<(), SqlError> {
+        Err(SqlError::OpNotSupportedInDialect {
             op: "search (__search) — full-text search shape is Postgres-only; \
                  use MySQL `MATCH … AGAINST` via a raw predicate",
             dialect: "mysql",
@@ -1234,8 +1234,8 @@ impl Dialect for MySql {
         _qualified_col: &str,
         _placeholder: &str,
         _op: &'static str,
-    ) -> Result<(), super::SqlError> {
-        Err(super::SqlError::OpNotSupportedInDialect {
+    ) -> Result<(), SqlError> {
+        Err(SqlError::OpNotSupportedInDialect {
             op: "array operators (@>, <@, &&) — PG ArrayField is Postgres-only; \
                  use JSON columns + JSON-shape operators on MySQL",
             dialect: "mysql",
@@ -1249,8 +1249,8 @@ impl Dialect for MySql {
         _qualified_col: &str,
         _placeholder: &str,
         _op: &'static str,
-    ) -> Result<(), super::SqlError> {
-        Err(super::SqlError::OpNotSupportedInDialect {
+    ) -> Result<(), SqlError> {
+        Err(SqlError::OpNotSupportedInDialect {
             op: "range operators (@>, <@, &&, <<, >>, -|-) — PG RangeField is Postgres-only; \
                  store lo/hi as separate columns on MySQL",
             dialect: "mysql",
@@ -1679,7 +1679,7 @@ fn write_my_json_has_keys<P: AsRef<str>>(
 /// here rather than in `writers` because the syntax is MySQL's own.
 fn write_mysql_bulk_update(
     b: &mut crate::sql::writers::Sql<'_>,
-    query: Cow<'_, crate::core::BulkUpdateQuery>,
+    query: Cow<'_, BulkUpdateQuery>,
 ) -> Result<(), SqlError> {
     let (query, pk_field, rows) = crate::sql::writers::split_bulk_update(query)?;
     let columns: Vec<String> = std::iter::once(pk_field.column)

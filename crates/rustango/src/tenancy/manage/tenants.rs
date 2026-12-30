@@ -5,6 +5,7 @@
 use crate::core::TextEnum as _;
 use std::io::Write;
 use std::path::Path;
+use std::sync::Mutex;
 
 use crate::core::Column as _;
 
@@ -47,10 +48,10 @@ pub(super) async fn create_tenant<W: Write + Send, DB: TenantDb>(
     // "created tenant …" has always appeared *before* the migrations,
     // and the summary after them.
     let progress = CreateTenantProgress {
-        out: std::sync::Mutex::new(w),
-        slug: std::sync::Mutex::new(request.slug.clone()),
+        out: Mutex::new(w),
+        slug: Mutex::new(request.slug.clone()),
         mode: request.mode(),
-        database: std::sync::Mutex::new(None),
+        database: Mutex::new(None),
     };
     // Recorded, like the console's provisioning, so the run history and
     // `list-runs` cover shell-created tenants and a CLI provision that
@@ -121,11 +122,11 @@ pub(super) async fn create_tenant<W: Write + Send, DB: TenantDb>(
 /// `CliProgress` in `manage::migrations` for the same reasoning about
 /// why writing here does not violate the must-not-block contract.
 struct CreateTenantProgress<'w, W> {
-    out: std::sync::Mutex<&'w mut W>,
-    slug: std::sync::Mutex<String>,
+    out: Mutex<&'w mut W>,
+    slug: Mutex<String>,
     mode: StorageMode,
     /// The new database's name, once the run picks it.
-    database: std::sync::Mutex<Option<String>>,
+    database: Mutex<Option<String>>,
 }
 
 impl<'w, W: Write + Send> CreateTenantProgress<'w, W> {
@@ -722,13 +723,13 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
 /// Prints each step of a purge or rotation as it ends, as the console's
 /// run page shows it. Never prints a password: events carry none.
 struct OperationProgress<'w, W> {
-    out: std::sync::Mutex<&'w mut W>,
+    out: Mutex<&'w mut W>,
 }
 
 impl<'w, W: Write + Send> OperationProgress<'w, W> {
     fn new(out: &'w mut W) -> Self {
         Self {
-            out: std::sync::Mutex::new(out),
+            out: Mutex::new(out),
         }
     }
 

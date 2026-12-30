@@ -7,6 +7,7 @@
 
 use std::future::Future;
 use std::marker::PhantomData;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -24,7 +25,7 @@ enum Callback {
 }
 
 /// Async work for after a commit; it logs its own failure.
-pub(crate) type AfterCommit = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+pub(crate) type AfterCommit = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// The transaction of one outermost block.
 struct Slot {
@@ -212,7 +213,7 @@ async fn acquire(slot: &Arc<Slot>) -> Result<OwnedMutexGuard<TxState>, ExecError
         match Arc::clone(&slot.state).try_lock_owned() {
             Ok(g) => break g,
             Err(_) if busy(slot) => return Err(ExecError::NestedAtomic),
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(1)).await,
+            Err(_) => tokio::time::sleep(Duration::from_millis(1)).await,
         }
     };
     if !guard.poisoned
@@ -325,7 +326,7 @@ struct Block {
     survivors: Mutex<Vec<Survivor>>,
 }
 
-type Survivor = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+type Survivor = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 impl Block {
     fn new(pool: PoolId, slot: Arc<Slot>, depth: usize, enclosing: Option<Arc<Block>>) -> Self {
@@ -998,11 +999,7 @@ pub(crate) fn in_any_block() -> bool {
 pub async fn atomic<F, T, E>(pool: &Pool, f: F) -> Result<T, E>
 where
     E: From<ExecError>,
-    F: for<'tx> FnOnce(
-        &'tx AtomicTx,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'tx>,
-    >,
+    F: for<'tx> FnOnce(&'tx AtomicTx) -> Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'tx>>,
 {
     atomic_with(pool, AtomicOptions::new(), f).await
 }
@@ -1033,11 +1030,7 @@ where
 pub async fn atomic_with<F, T, E>(pool: &Pool, opts: AtomicOptions, f: F) -> Result<T, E>
 where
     E: From<ExecError>,
-    F: for<'tx> FnOnce(
-        &'tx AtomicTx,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'tx>,
-    >,
+    F: for<'tx> FnOnce(&'tx AtomicTx) -> Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'tx>>,
 {
     run(pool, Begin::Immediate, opts, f, |_| End::Commit)
         .await
@@ -1057,9 +1050,7 @@ pub(crate) async fn atomic_request<F, T>(
 where
     F: for<'tx> FnOnce(
         &'tx AtomicTx,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, ExecError>> + Send + 'tx>,
-    >,
+    ) -> Pin<Box<dyn Future<Output = Result<T, ExecError>> + Send + 'tx>>,
 {
     let decide = move |v: &T| if keep(v) { End::Commit } else { End::Abandon };
     run(pool, Begin::Deferred, opts, f, decide)
@@ -1150,11 +1141,7 @@ impl RetryOptions {
 pub async fn atomic_retry<F, T, E>(pool: &Pool, retry: RetryOptions, mut f: F) -> Result<T, E>
 where
     E: RetryError,
-    F: for<'tx> FnMut(
-        &'tx AtomicTx,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'tx>,
-    >,
+    F: for<'tx> FnMut(&'tx AtomicTx) -> Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'tx>>,
 {
     let attempts = if in_any_block() { 1 } else { retry.attempts };
     let mut tries = 1;
@@ -1502,9 +1489,7 @@ pub(crate) async fn rolled_back<F, T>(pool: &Pool, f: F) -> Result<T, ExecError>
 where
     F: for<'tx> FnOnce(
         &'tx AtomicTx,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, ExecError>> + Send + 'tx>,
-    >,
+    ) -> Pin<Box<dyn Future<Output = Result<T, ExecError>> + Send + 'tx>>,
 {
     run(pool, Begin::Deferred, AtomicOptions::new(), f, |_| {
         End::Rollback
@@ -1523,11 +1508,7 @@ async fn run<F, T, E>(
     end: impl FnOnce(&T) -> End,
 ) -> Result<T, Failed<E>>
 where
-    F: for<'tx> FnOnce(
-        &'tx AtomicTx,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'tx>,
-    >,
+    F: for<'tx> FnOnce(&'tx AtomicTx) -> Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'tx>>,
 {
     let id = PoolId::of(pool);
     let enclosing = current();
@@ -1620,11 +1601,7 @@ async fn outermost<F, T, E>(
     end: impl FnOnce(&T) -> End,
 ) -> Result<T, Failed<E>>
 where
-    F: for<'tx> FnOnce(
-        &'tx AtomicTx,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'tx>,
-    >,
+    F: for<'tx> FnOnce(&'tx AtomicTx) -> Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'tx>>,
 {
     let fatal = Arc::new(AtomicBool::new(false));
     // Only the outermost block on any pool takes SQLite's write lock at `BEGIN`.
@@ -1684,11 +1661,7 @@ async fn outermost_body<F, T, E>(
     end: impl FnOnce(&T) -> End,
 ) -> (Result<T, Failed<E>>, bool)
 where
-    F: for<'tx> FnOnce(
-        &'tx AtomicTx,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'tx>,
-    >,
+    F: for<'tx> FnOnce(&'tx AtomicTx) -> Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'tx>>,
 {
     let handle = AtomicTx {
         block: Arc::clone(block),
@@ -1843,11 +1816,7 @@ async fn nested<F, T, E>(
     end: impl FnOnce(&T) -> End,
 ) -> Result<T, Failed<E>>
 where
-    F: for<'tx> FnOnce(
-        &'tx AtomicTx,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'tx>,
-    >,
+    F: for<'tx> FnOnce(&'tx AtomicTx) -> Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'tx>>,
 {
     let slot = Arc::clone(&parent.slot);
     let guard = acquire(&slot).await?;

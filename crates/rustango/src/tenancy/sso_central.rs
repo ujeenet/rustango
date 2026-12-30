@@ -40,7 +40,7 @@ use super::server::LinkApex;
 use crate::auth::signed_cookie::{secure_cookies, PasswordFingerprint, SealedToken, SessionSecret};
 use crate::auth::sso::link::LinkSource;
 use crate::auth::sso::policy::{Identity, Surface};
-use crate::auth::sso::{build_provider_for, OAuth2Flow};
+use crate::auth::sso::{build_provider_for, FlowCookie, OAuth2Flow};
 use crate::auth::User;
 use crate::core::tenant::{Org, TenantSlug};
 use crate::sql::Pool;
@@ -336,8 +336,8 @@ impl crate::crypto::sealed::Expiring for Finish {
 }
 
 /// The bind cookie: `__Host-` over HTTPS.
-fn bind_cookie() -> crate::auth::sso::FlowCookie<'static> {
-    crate::auth::sso::FlowCookie::new(BIND_COOKIE, "/", secure_cookies())
+fn bind_cookie() -> FlowCookie<'static> {
+    FlowCookie::new(BIND_COOKIE, "/", secure_cookies())
 }
 
 fn sha256(s: &str) -> String {
@@ -627,14 +627,13 @@ async fn central_start(
     // One flow per browser: older starts' cookies go, so repeated starts
     // cannot grow the Cookie header until the host refuses it.
     for old in older_flow_cookies(&parts.headers, &cookie_name) {
-        for c in crate::auth::sso::FlowCookie::new(&old, "/", secure_cookies()).clear() {
+        for c in FlowCookie::new(&old, "/", secure_cookies()).clear() {
             append_cookie(&mut resp, &c);
         }
     }
     append_cookie(
         &mut resp,
-        &crate::auth::sso::FlowCookie::new(&cookie_name, "/", secure_cookies())
-            .set(&sealed, FLOW_TTL_SECS),
+        &FlowCookie::new(&cookie_name, "/", secure_cookies()).set(&sealed, FLOW_TTL_SECS),
     );
     resp
 }
@@ -680,7 +679,7 @@ async fn central_callback(
         return dead_end(StatusCode::BAD_REQUEST);
     };
     let cookie_name = flow_cookie_name(state);
-    let cookie = crate::auth::sso::FlowCookie::new(&cookie_name, "/", secure_cookies());
+    let cookie = FlowCookie::new(&cookie_name, "/", secure_cookies());
     let Some(Ok(cf)) = cookie
         .read(&parts.headers)
         .map(|v| SealedToken::<CentralFlow>::open(session.key(), CENTRAL_FLOW_TAG, v))

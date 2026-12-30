@@ -117,9 +117,11 @@
 //! fenced: a later run has a higher [`JobCtx::attempt`], so key them on
 //! `(id, attempt)` if a stale run must not land.
 
+use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, PoisonError};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -223,7 +225,7 @@ pub(crate) struct LimitedPoll {
     /// The last free claim saw a due limited row.
     seen: std::sync::atomic::AtomicBool,
     /// When a look last found none claimable: the next waits a poll.
-    none_at: std::sync::Mutex<Option<std::time::Instant>>,
+    none_at: std::sync::Mutex<Option<Instant>>,
 }
 
 impl LimitedPoll {
@@ -233,15 +235,12 @@ impl LimitedPoll {
             && self
                 .none_at
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(PoisonError::into_inner)
                 .is_none_or(|at| at.elapsed() >= poll)
     }
 
     fn found_none(&self) {
-        *self
-            .none_at
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
+        *self.none_at.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     }
 }
 
@@ -380,10 +379,7 @@ pub(crate) struct Carried(u8);
 
 impl Carried {
     /// The [`CARRIED`] columns in both `from` and `to`.
-    pub(crate) fn of(
-        from: &std::collections::HashMap<String, String>,
-        to: &std::collections::HashMap<String, String>,
-    ) -> Self {
+    pub(crate) fn of(from: &HashMap<String, String>, to: &HashMap<String, String>) -> Self {
         Self(
             CARRIED
                 .iter()
@@ -466,17 +462,12 @@ struct Seen {
     /// Told that the history cannot be written here.
     warned: std::sync::atomic::AtomicBool,
     /// Until when no history is written: its table was locked.
-    rests: std::sync::Mutex<Option<std::time::Instant>>,
+    rests: std::sync::Mutex<Option<Instant>>,
 }
 
 impl TableShape {
     fn seen(&self) -> Arc<Seen> {
-        Arc::clone(
-            &self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
+        Arc::clone(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// A failed read is an error, not a missing column, and is not cached.
@@ -503,8 +494,8 @@ impl TableShape {
     pub(super) fn history_rests(&self) -> bool {
         let seen = self.seen();
         let until = seen.rests.lock();
-        let until = *until.unwrap_or_else(std::sync::PoisonError::into_inner);
-        until.is_some_and(|until| std::time::Instant::now() < until)
+        let until = *until.unwrap_or_else(PoisonError::into_inner);
+        until.is_some_and(|until| Instant::now() < until)
     }
 
     /// Write no history here for `pause`, so a locked table costs one wait,
@@ -512,16 +503,12 @@ impl TableShape {
     pub(super) fn rest_history(&self, pause: Duration) {
         let seen = self.seen();
         let until = seen.rests.lock();
-        *until.unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(std::time::Instant::now() + pause);
+        *until.unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + pause);
     }
 
     /// Read the columns again at the next use: a migrate changed them.
     pub(super) fn forget(&self) {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::default();
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Arc::default();
     }
 }
 
@@ -553,8 +540,8 @@ const ID_BATCH: usize = 500;
 async fn read_states(
     pool: &Pool,
     ids: &[JobId],
-    found: &mut std::collections::HashMap<JobId, JobState>,
-) -> Result<(), crate::sql::ExecError> {
+    found: &mut HashMap<JobId, JobState>,
+) -> Result<(), ExecError> {
     use crate::core::SqlValue;
     let keys: Vec<i64> = ids.iter().filter_map(|id| Some(id.row_key()?.0)).collect();
     if keys.is_empty() {
@@ -673,7 +660,7 @@ async fn read_columns(pool: &Pool) -> Result<Columns, JobError> {
 pub(crate) async fn own_table(
     pool: &Pool,
     table: &'static str,
-) -> Result<std::collections::HashMap<String, String>, JobError> {
+) -> Result<HashMap<String, String>, JobError> {
     let cols = crate::sql::column_types(pool, table)
         .await
         .map_err(JobError::Store)?;
@@ -946,7 +933,7 @@ impl PgJobQueue {
     pub async fn on_dead_letter<F, Fut>(&self, callback: F)
     where
         F: Fn(JobDeadLetter) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = ()> + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
     {
         let boxed: DeadLetterFn = Arc::new(move |dl| Box::pin(callback(dl)));
         *self.dead_letter.lock().await = Some(boxed);
@@ -962,7 +949,7 @@ impl PgJobQueue {
     ///
     /// # Errors
     /// The driver's DDL error.
-    pub async fn ensure_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
+    pub async fn ensure_table(pool: &Pool) -> Result<(), ExecError> {
         tables::ensure_jobs_table(pool).await?;
         tables::ensure_failed_table(pool).await?;
         tables::ensure_gate_table(pool).await?;
@@ -1003,13 +990,10 @@ impl PgJobQueue {
     /// # Errors
     /// [`JobError::TableMissing`] when the connection's own schema has no job
     /// tables; [`JobError::Store`] when they cannot be read.
-    pub async fn states(
-        pool: &Pool,
-        ids: &[JobId],
-    ) -> Result<std::collections::HashMap<JobId, JobState>, JobError> {
+    pub async fn states(pool: &Pool, ids: &[JobId]) -> Result<HashMap<JobId, JobState>, JobError> {
         own_table(pool, "rustango_jobs").await?;
         own_table(pool, "rustango_jobs_failed").await?;
-        let mut found = std::collections::HashMap::new();
+        let mut found = HashMap::new();
         for batch in ids.chunks(ID_BATCH) {
             read_states(pool, batch, &mut found)
                 .await
@@ -1059,10 +1043,7 @@ impl PgJobQueue {
     ///
     /// # Errors
     /// As [`Self::runs`].
-    pub async fn last_runs(
-        pool: &Pool,
-        ids: &[JobId],
-    ) -> Result<std::collections::HashMap<JobId, JobRun>, JobError> {
+    pub async fn last_runs(pool: &Pool, ids: &[JobId]) -> Result<HashMap<JobId, JobRun>, JobError> {
         own_table(pool, RUNS).await?;
         let ids: Vec<&JobId> = ids.iter().collect();
         run_list::last_of(pool, &ids).await.map_err(JobError::Store)
@@ -1137,7 +1118,7 @@ impl JobRegistry for PgJobQueue {
     where
         T: Job,
         F: Fn(T, JobCtx) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<(), JobError>> + Send + 'static,
+        Fut: Future<Output = Result<(), JobError>> + Send + 'static,
     {
         self.core
             .registry
@@ -1812,9 +1793,7 @@ async fn pick_next(sink: &DbSink, worker: &Worker, poll: Duration) -> Result<Pic
     }
     let plain = Claim::plain(columns);
     let (picked, limited_due) = claim_next(sink.on(), worker, columns, queue, &skip, plain).await?;
-    limited
-        .seen
-        .store(limited_due, std::sync::atomic::Ordering::Relaxed);
+    limited.seen.store(limited_due, Ordering::Relaxed);
     if limited_due && !columns.can_limit() {
         // Limited rows and no gate in the shape: it is older than a migrate.
         worker.shape.forget();
@@ -1898,11 +1877,7 @@ fn unanswered(e: &JobError) -> bool {
 
 /// Give back, unrun, what a claim that began at `began` took without this
 /// worker hearing of it. Only while `worker` runs nothing.
-async fn recover_claim(
-    pool: &Pool,
-    worker: &Worker,
-    began: std::time::Instant,
-) -> Result<(), ExecError> {
+async fn recover_claim(pool: &Pool, worker: &Worker, began: Instant) -> Result<(), ExecError> {
     if within(pool, give_back(pool, worker, began)).await?? == 0 {
         // A server that just came back may still be running the claim.
         tokio::time::sleep(LANDING).await;
@@ -1915,11 +1890,7 @@ async fn recover_claim(
 const LANDING: Duration = Duration::from_secs(1);
 
 /// Unlock the rows `worker` locked since `began`, refunding the attempt.
-async fn give_back(
-    pool: &Pool,
-    worker: &Worker,
-    began: std::time::Instant,
-) -> Result<usize, ExecError> {
+async fn give_back(pool: &Pool, worker: &Worker, began: Instant) -> Result<usize, ExecError> {
     let now = db_now(pool).await?;
     // Not an older row, whose ending could not be written: that job ran.
     let since = chrono::Duration::from_std(began.elapsed())
@@ -1973,7 +1944,7 @@ async fn worker_loop(
             }
             unsure = None;
         }
-        let began = std::time::Instant::now();
+        let began = Instant::now();
         let picked = within(pool, pick_next(&sink, &worker, poll_interval)).await;
         match picked.map_err(JobError::Store).and_then(|picked| picked) {
             // Stop fired during the pick: hand the row back unrun.
@@ -2124,7 +2095,7 @@ pub(crate) async fn run_slice(
     };
     while slice.ran < max_jobs && started.elapsed() < budget && !stop.is_set() {
         let skip = Skip(core.unhandled.skip());
-        let began = std::time::Instant::now();
+        let began = Instant::now();
         let picked = claim_next((pool, core), worker, columns, queue, &skip, claim);
         let picked = within(pool, picked).await.map_err(JobError::Store);
         let (picked, _) = match picked.and_then(|picked| picked) {
@@ -2169,7 +2140,7 @@ async fn reclaim_in(
     limited_only: bool,
     (shape, columns): (&TableShape, LeaseColumns),
     tenant: Option<&str>,
-) -> Result<u64, crate::sql::ExecError> {
+) -> Result<u64, ExecError> {
     // Workers stamp `locked_at` with the database's clock, so the
     // cutoff is taken from it too, then bound: no backend needs its
     // own `NOW() - INTERVAL` SQL.
@@ -2270,7 +2241,7 @@ async fn read_held(
         recorded,
     ]);
     let rows: Vec<(i64, i32, i64)> = crate::sql::select_rows_on(&held, pool).await?;
-    let mut runs = std::collections::HashMap::new();
+    let mut runs = HashMap::new();
     if rows.iter().any(|r| r.2 != 0) {
         match read_recorded(pool, filters, columns, tenant).await {
             Ok(read) => runs = read,
@@ -2295,8 +2266,7 @@ async fn read_recorded(
     mut filters: Vec<WhereExpr>,
     columns: LeaseColumns,
     tenant: Option<&str>,
-) -> Result<std::collections::HashMap<(i64, i32), (OpenRun, DateTime<Utc>)>, crate::sql::ExecError>
-{
+) -> Result<HashMap<(i64, i32), (OpenRun, DateTime<Utc>)>, ExecError> {
     let or_null = |has: bool, column| {
         if has {
             as_text(F(column).into())
@@ -2430,7 +2400,7 @@ pub(crate) struct PickedJob {
     /// When it was due and started; `None` for a run that is not recorded.
     recorded: Option<(Option<DateTime<Utc>>, DateTime<Utc>)>,
     /// When this process had it.
-    claimed: std::time::Instant,
+    claimed: Instant,
 }
 
 /// What a claim reads and writes beyond the row itself.
@@ -2841,7 +2811,7 @@ async fn run_one(
     let handler = job.context.clone().install(handler);
     // Its own clock around the handler, so a database's or host's never counts.
     let run = async {
-        let began = std::time::Instant::now();
+        let began = Instant::now();
         (handler.await, began.elapsed())
     };
     let ((outcome, took), held) = run_with_heartbeat(pool, worker, job.id, loss, run).await;
@@ -2933,7 +2903,7 @@ fn org_id(tenant: Option<&RunTenant>) -> Option<i64> {
 
 /// The innermost scope of a run on `pool`: its tenant's (audit and alias
 /// names), else a tagged pool's alias names, else none.
-pub(crate) async fn run_scope<F: std::future::Future>(
+pub(crate) async fn run_scope<F: Future>(
     pool: &Pool,
     tenant: Option<&RunTenant>,
     fut: F,
@@ -2960,7 +2930,7 @@ async fn run_with_heartbeat<F>(
     run: F,
 ) -> (F::Output, bool)
 where
-    F: std::future::Future,
+    F: Future,
 {
     let worker_id = worker.id.clone();
     let lease = keep_lease(pool, worker, id, move || {
@@ -2987,7 +2957,7 @@ async fn end_leased<T>(
     pool: &Pool,
     worker: &Worker,
     id: i64,
-    write: impl std::future::Future<Output = T>,
+    write: impl Future<Output = T>,
 ) -> Option<T> {
     let _lease = keep_lease(pool, worker, id, || {}).await;
     let ended = tokio::time::timeout(worker.ending_lease, write).await;
@@ -3121,7 +3091,7 @@ async fn release_lost(
     worker: &Worker,
     columns: LeaseColumns,
     tenant: Option<&str>,
-) -> Result<(), crate::sql::ExecError> {
+) -> Result<(), ExecError> {
     let mine = vec![is("locked_by", worker.id.clone())];
     for row in read_held(pool, mine, columns, tenant).await? {
         let start = clear_start(columns.started_at);
@@ -3175,7 +3145,7 @@ async fn finish_write<F, Fut>(
 ) -> Result<bool, JobError>
 where
     F: Fn() -> Fut,
-    Fut: std::future::Future<Output = Result<bool, JobError>>,
+    Fut: Future<Output = Result<bool, JobError>>,
 {
     let ending = finish_tries(pool, worker, id, what, write);
     end_leased(pool, worker, id, ending)
@@ -3193,7 +3163,7 @@ async fn finish_tries<F, Fut>(
 ) -> Result<bool, JobError>
 where
     F: Fn() -> Fut,
-    Fut: std::future::Future<Output = Result<bool, JobError>>,
+    Fut: Future<Output = Result<bool, JobError>>,
 {
     let mut last = match write().await {
         Err(e) => e,

@@ -328,7 +328,7 @@ pub(crate) async fn within<T>(
 impl Pool {
     /// The longest a caller waits for a connection.
     #[cfg(any(feature = "jobs-postgres", feature = "tenancy"))]
-    pub(crate) fn acquire_timeout(&self) -> std::time::Duration {
+    pub(crate) fn acquire_timeout(&self) -> Duration {
         match self {
             #[cfg(feature = "postgres")]
             Self::Postgres(p) => p.options().get_acquire_timeout(),

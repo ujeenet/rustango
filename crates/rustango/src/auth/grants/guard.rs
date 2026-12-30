@@ -4,7 +4,8 @@
 use std::collections::BTreeSet;
 
 use super::{Effective, Holder, HolderKind};
-use crate::core::{Filter, Op, SelectQuery, SqlValue, UserId, WhereExpr};
+use crate::core::{Filter, ModelSchema, Op, SelectQuery, SqlValue, UserId, WhereExpr};
+use crate::sql::{ExecError, PoolTx};
 
 /// A role the framework may look up by name: only a managed one.
 pub(crate) trait NamedRole {
@@ -169,7 +170,7 @@ pub(crate) enum GrantCheckError {
     #[error(transparent)]
     Refused(#[from] GrantRefusal),
     #[error(transparent)]
-    Exec(#[from] crate::sql::ExecError),
+    Exec(#[from] ExecError),
 }
 
 /// The rule, the one check every grant write goes through: the helpers and
@@ -179,7 +180,7 @@ pub(crate) enum GrantCheckError {
 /// # Errors
 /// [`GrantCheckError::Refused`], or a driver error.
 pub(crate) async fn check_grants(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     acting: &Acting,
     kind: HolderKind,
     changes: &[GrantChange],
@@ -231,10 +232,10 @@ pub(crate) async fn check_grants(
 
 /// The rows of `model` matching every `(column, value)`.
 async fn rows_where(
-    tx: &mut crate::sql::PoolTx<'_>,
-    model: &'static crate::core::ModelSchema,
+    tx: &mut PoolTx<'_>,
+    model: &'static ModelSchema,
     filters: Vec<Filter>,
-) -> Result<Vec<serde_json::Value>, crate::sql::ExecError> {
+) -> Result<Vec<serde_json::Value>, ExecError> {
     let fields: Vec<_> = model.scalar_fields().collect();
     let q = SelectQuery {
         where_clause: WhereExpr::and_predicates(filters),
@@ -244,11 +245,11 @@ async fn rows_where(
 }
 
 async fn is_member(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     kind: HolderKind,
     user: UserId,
     role: GrantRole,
-) -> Result<bool, crate::sql::ExecError> {
+) -> Result<bool, ExecError> {
     let rows = rows_where(
         tx,
         kind.tables().user_roles(),
@@ -263,10 +264,10 @@ async fn is_member(
 
 /// `(role_id, codename)` of the given roles.
 async fn role_perm_pairs(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     kind: HolderKind,
     roles: &[GrantRole],
-) -> Result<Vec<(GrantRole, String)>, crate::sql::ExecError> {
+) -> Result<Vec<(GrantRole, String)>, ExecError> {
     let ids = roles.iter().map(|r| SqlValue::I64(r.get())).collect();
     let rows = rows_where(
         tx,
@@ -281,10 +282,10 @@ async fn role_perm_pairs(
 }
 
 async fn role_codenames(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     kind: HolderKind,
     roles: &[GrantRole],
-) -> Result<Vec<String>, crate::sql::ExecError> {
+) -> Result<Vec<String>, ExecError> {
     let pairs = role_perm_pairs(tx, kind, roles).await?;
     Ok(pairs.into_iter().map(|(_, c)| c).collect())
 }
@@ -308,7 +309,7 @@ fn text(row: &serde_json::Value, key: &str) -> Option<String> {
 /// [`Self::check`] judges them with the rows it leaves.
 pub(crate) struct AdminGrantWrite {
     /// `None` when the table holds no grants.
-    target: Option<(HolderKind, &'static crate::core::ModelSchema)>,
+    target: Option<(HolderKind, &'static ModelSchema)>,
     before: Vec<serde_json::Value>,
     /// Of the roles written: `(role, codename)` and `(role, member)`, read
     /// before an FK cascade can take them.
@@ -327,8 +328,8 @@ impl AdminGrantWrite {
     /// [`GrantRefusal::ManagedElsewhere`] under a replacing source, or a driver error.
     #[cfg_attr(not(feature = "admin-staff"), allow(unused_variables))]
     pub(crate) async fn before(
-        tx: &mut crate::sql::PoolTx<'_>,
-        model: &'static crate::core::ModelSchema,
+        tx: &mut PoolTx<'_>,
+        model: &'static ModelSchema,
         pks: &[SqlValue],
         known: &(dyn Fn() -> BTreeSet<String> + Sync),
     ) -> Result<Self, GrantCheckError> {
@@ -376,7 +377,7 @@ impl AdminGrantWrite {
     /// [`GrantCheckError::Refused`], or a driver error.
     pub(crate) async fn check(
         self,
-        tx: &mut crate::sql::PoolTx<'_>,
+        tx: &mut PoolTx<'_>,
         acting: Option<&Acting>,
         after_pks: &[SqlValue],
     ) -> Result<(), GrantCheckError> {
@@ -410,7 +411,7 @@ impl AdminGrantWrite {
     fn changes(
         &self,
         kind: HolderKind,
-        model: &crate::core::ModelSchema,
+        model: &ModelSchema,
         after: &[serde_json::Value],
     ) -> Vec<GrantChange> {
         if model.table != kind.tables().roles().table {
@@ -476,10 +477,10 @@ fn managed(row: &serde_json::Value) -> bool {
 
 /// The rows `pks` of `model`, in one read.
 async fn grant_rows(
-    tx: &mut crate::sql::PoolTx<'_>,
-    model: &'static crate::core::ModelSchema,
+    tx: &mut PoolTx<'_>,
+    model: &'static ModelSchema,
     pks: &[SqlValue],
-) -> Result<Vec<serde_json::Value>, crate::sql::ExecError> {
+) -> Result<Vec<serde_json::Value>, ExecError> {
     if pks.is_empty() {
         return Ok(Vec::new());
     }

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use super::run::RunAs;
 use super::state::{Backend, Target};
 use super::LoadError;
-use crate::cli_args::Parsed;
+use crate::cli_args::{Parsed, Spec};
 use crate::migrate::MigrateError;
 use crate::sql::Pool;
 
@@ -472,7 +472,7 @@ async fn rebase<W: Write>(
 }
 
 /// `apply`'s flags; a typo is refused, never ignored.
-const APPLY: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
+const APPLY: Spec<'static> = Spec {
     verb: "dbmigrate apply",
     usage: "dbmigrate apply [<id>] [--plan | --dry-run] [--allow-rollback] [--database <alias>] \
             [--accept-drift <why>] [--accept-step-change <step> --reason <why>] \
@@ -545,7 +545,7 @@ impl Overrides {
 }
 
 /// `down`'s flags.
-const DOWN: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
+const DOWN: Spec<'static> = Spec {
     verb: "dbmigrate down",
     usage: "dbmigrate down [<n> | --to <id>] [--plan | --dry-run] [--accept-data-loss] \
             [--cascade] [--database <alias>]",
@@ -554,7 +554,7 @@ const DOWN: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
     max_positionals: 1,
 };
 
-const MAKE: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
+const MAKE: Spec<'static> = Spec {
     verb: "dbmigrate make",
     usage: "dbmigrate make [name] [--app <app>] [--backends a,b] [--fill table.column=<sql>] \
             [--rename table.old:new | --rename old_table:new_table | --no-rename] [--no-split] [--tenancy] [--check] | \
@@ -582,7 +582,7 @@ const MAKE: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
     max_positionals: 1,
 };
 
-const STATUS: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
+const STATUS: Spec<'static> = Spec {
     verb: "dbmigrate status",
     usage: "dbmigrate status [--database <alias>]",
     switches: &[],
@@ -590,7 +590,7 @@ const STATUS: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
     max_positionals: 0,
 };
 
-const CHECK: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
+const CHECK: Spec<'static> = Spec {
     verb: "dbmigrate check",
     usage: "dbmigrate check [--offline | --drift [--target registry|tenant]] [--backends a,b]",
     switches: &["--offline", "--drift"],
@@ -598,7 +598,7 @@ const CHECK: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
     max_positionals: 0,
 };
 
-const SQL: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
+const SQL: Spec<'static> = Spec {
     verb: "dbmigrate sql",
     usage: "dbmigrate sql <id> [--dialect postgres|mysql|sqlite|all]",
     switches: &[],
@@ -606,7 +606,7 @@ const SQL: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
     max_positionals: 1,
 };
 
-const ADOPT: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
+const ADOPT: Spec<'static> = Spec {
     verb: "dbmigrate adopt",
     usage: "dbmigrate adopt",
     switches: &[],
@@ -614,7 +614,7 @@ const ADOPT: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
     max_positionals: 0,
 };
 
-const SQUASH: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
+const SQUASH: Spec<'static> = Spec {
     verb: "dbmigrate squash",
     usage: "dbmigrate squash <app> <from>..<to> | --prune <id> [--app <app>] \
             [--assume-all-applied]",
@@ -628,7 +628,7 @@ fn flags_of<F: Fleet>(
     verb: &str,
     route: Route<'_, F>,
     rest: &[String],
-) -> Option<&'static crate::cli_args::Spec<'static>> {
+) -> Option<&'static Spec<'static>> {
     let single = matches!(route, Route::Single(_));
     match verb {
         "make" => Some(&MAKE),

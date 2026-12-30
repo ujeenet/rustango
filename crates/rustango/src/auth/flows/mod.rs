@@ -55,6 +55,7 @@
 use std::time::Duration;
 
 use crate::crypto::signed_url::{sign, verify, SignedUrlError};
+use crate::sql::Pool;
 
 /// Errors from auth-flow helpers.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -238,10 +239,10 @@ impl From<&crate::tenancy::extractors::TenantScope> for LinkScope {
 /// From `&Tenant` both come from one value, so they cannot disagree.
 #[cfg(feature = "passwords")]
 pub struct LinkTarget<'a> {
-    pool: &'a crate::sql::Pool,
+    pool: &'a Pool,
     scope: LinkScope,
     /// The tenancy registry, so SSO rules of shared providers can be read.
-    registry: Option<&'a crate::sql::Pool>,
+    registry: Option<&'a Pool>,
 }
 
 /// The user pool of an app with one user database. Only [`Self::new`] makes
@@ -256,7 +257,7 @@ impl<'a> SingleDb<'a> {
     /// Mark `pool` as the app's only user database. Never call it with a
     /// tenant pool: use `LinkScope::from(&tenant)` and `LinkTarget::from(&tenant)` there.
     #[must_use]
-    pub fn new(pool: &'a crate::sql::Pool) -> Self {
+    pub fn new(pool: &'a Pool) -> Self {
         Self(pool)
     }
 }
@@ -291,7 +292,7 @@ impl<'a> LinkTarget<'a> {
     /// The tenancy registry: a reset then reads shared SSO providers'
     /// rules. Without it a user linked through one is refused a reset.
     #[must_use]
-    pub fn with_registry(mut self, registry: &'a crate::sql::Pool) -> Self {
+    pub fn with_registry(mut self, registry: &'a Pool) -> Self {
         self.registry = Some(registry);
         self
     }
@@ -300,7 +301,7 @@ impl<'a> LinkTarget<'a> {
 #[cfg(all(feature = "passwords", feature = "tenancy", feature = "admin"))]
 impl<'a> LinkTarget<'a> {
     /// `org`'s user pool and scope, for a caller holding the org itself.
-    pub(crate) fn tenant(pool: &'a crate::sql::Pool, org: &crate::core::tenant::Org) -> Self {
+    pub(crate) fn tenant(pool: &'a Pool, org: &crate::core::tenant::Org) -> Self {
         Self {
             pool,
             scope: LinkScope::from(org),
@@ -639,8 +640,8 @@ pub async fn confirm_password_reset_single_use_into(
 /// A tenant user an SSO rule keeps off passwords gets no reset either.
 #[cfg(feature = "passwords")]
 async fn sso_allows_password(
-    pool: &crate::sql::Pool,
-    registry: Option<&crate::sql::Pool>,
+    pool: &Pool,
+    registry: Option<&Pool>,
     user_id: i64,
 ) -> Result<(), AuthFlowError> {
     #[cfg(all(feature = "sso", feature = "tenancy"))]
@@ -666,8 +667,8 @@ async fn sso_allows_password(
 #[cfg(feature = "passwords")]
 #[allow(unused_variables)]
 async fn sso_allows_password_into(
-    pool: &crate::sql::Pool,
-    registry: Option<&crate::sql::Pool>,
+    pool: &Pool,
+    registry: Option<&Pool>,
     user_id: i64,
     user_table: &str,
 ) -> Result<(), AuthFlowError> {
@@ -730,7 +731,7 @@ impl Rotation {
 /// caller-named table, which may have no such column.
 #[cfg(feature = "passwords")]
 async fn write_password_hash(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     user_id: i64,
     new_password: &str,
     user_table: &str,
@@ -800,7 +801,7 @@ static RESET_USERS: crate::core::ModelSchema = {
 /// unchanged since the link. Rows written.
 #[cfg(feature = "passwords")]
 async fn rotate_user_password(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     user_id: i64,
     hash: String,
     rotation: &Rotation,

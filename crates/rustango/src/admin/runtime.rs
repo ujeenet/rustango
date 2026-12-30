@@ -336,16 +336,11 @@ pub(crate) fn buttons(
 
 /// The runtime table a request read, for [`Served::check`].
 #[derive(Clone, Default)]
-pub(crate) struct Served(
-    std::sync::Arc<std::sync::OnceLock<(&'static ModelSchema, crate::sql::Pool)>>,
-);
+pub(crate) struct Served(Arc<std::sync::OnceLock<(&'static ModelSchema, crate::sql::Pool)>>);
 
 impl Served {
     /// `response`, or a 503 when it failed because its table changed under it.
-    pub(crate) async fn check(
-        self,
-        response: axum::response::Response,
-    ) -> axum::response::Response {
+    pub(crate) async fn check(self, response: Response) -> Response {
         use axum::response::IntoResponse as _;
         let failed = response.status().is_server_error();
         let (Some((was, pool)), Some(tables)) = (self.0.get().filter(|_| failed), admin_tables())
@@ -385,10 +380,7 @@ pub(crate) fn names(state: &AppState) -> Vec<String> {
 
 /// The schema a schema-mode tenant's runtime tables are in: every statement
 /// on one names it.
-pub(crate) fn tenant_schema(
-    source: &StateSource,
-    req: &axum::extract::Request,
-) -> Option<Arc<str>> {
+pub(crate) fn tenant_schema(source: &StateSource, req: &Request) -> Option<Arc<str>> {
     let state = match source {
         StateSource::Fixed(state) => state,
         #[cfg(feature = "tenancy")]

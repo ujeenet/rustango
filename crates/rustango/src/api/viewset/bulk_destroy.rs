@@ -119,7 +119,7 @@ pub(super) async fn handle(
 
 async fn destroy(
     state: &Arc<ViewSetState>,
-    parts: axum::http::request::Parts,
+    parts: Parts,
     acq: AcquiredConn,
     keys: &[(SqlValue, Option<SqlValue>)],
 ) -> Response {

@@ -68,6 +68,7 @@ use std::sync::Arc;
 use axum::body::Body;
 #[cfg(feature = "tenancy")]
 use axum::extract::Request;
+use axum::http::request::Parts;
 use axum::http::{header, HeaderValue, StatusCode};
 #[cfg(feature = "tenancy")]
 use axum::middleware::Next;
@@ -491,7 +492,7 @@ async fn handle_permission_required(
 /// Whether the signed-in user meets `rule`; `None` is nobody signed in.
 #[cfg(feature = "tenancy")]
 async fn permitted(
-    parts: &mut axum::http::request::Parts,
+    parts: &mut Parts,
     rule: &crate::auth::permissions::PermRule,
 ) -> Result<Option<bool>, Response> {
     let Some(user) = gate_user(parts, false).await? else {
@@ -514,7 +515,7 @@ async fn permitted(
 /// (never a `401`, which a client takes for "signed out").
 #[cfg(feature = "tenancy")]
 async fn gate_user(
-    parts: &mut axum::http::request::Parts,
+    parts: &mut Parts,
     row: bool,
 ) -> Result<Option<crate::auth::access::SignedIn>, Response> {
     use crate::auth::access::Caller;
@@ -540,7 +541,7 @@ async fn gate_user(
 /// `id`'s row in `org`, if it is active; a failed read is a `503`.
 #[cfg(feature = "tenancy")]
 async fn user_row(
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     org: &crate::core::tenant::Org,
     id: crate::core::UserId,
 ) -> Result<Option<crate::auth::User>, Response> {
@@ -563,7 +564,7 @@ async fn user_row(
 /// tenant cannot be authorised, so it is refused.
 #[cfg(feature = "tenancy")]
 async fn tenant_scope(
-    parts: &mut axum::http::request::Parts,
+    parts: &mut Parts,
 ) -> Result<crate::tenancy::extractors::TenantScope, Response> {
     use axum::extract::FromRequestParts as _;
     crate::tenancy::extractors::TenantScope::from_request_parts(parts, &())
@@ -638,7 +639,7 @@ async fn handle_login_required(
 
 /// The `?next=` target: the path and query as sent, nest prefix included.
 #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-fn next_target(parts: &axum::http::request::Parts) -> String {
+fn next_target(parts: &Parts) -> String {
     crate::http::urls::original_uri(&parts.uri, &parts.extensions)
         .path_and_query()
         .map_or_else(|| "/".to_owned(), |p| p.as_str().to_owned())

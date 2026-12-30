@@ -978,7 +978,7 @@ impl Run<'_> {
         old: Option<&DynModelSpec>,
         new: &DynModelSpec,
     ) -> Result<(), DynModelError> {
-        fn used(s: &DynModelSpec) -> Vec<&crate::DynFormula> {
+        fn used(s: &DynModelSpec) -> Vec<&DynFormula> {
             functions::used(|see| s.each(see))
         }
         let before = old.map(used).unwrap_or_default();
@@ -1687,10 +1687,10 @@ async fn store(row: &mut DynTable, pool: &Pool) -> Result<(), DynModelError> {
 const MARIADB_JSON: usize = 31;
 
 /// How many lists and objects stand inside each other.
-fn depth(v: &serde_json::Value) -> usize {
+fn depth(v: &Value) -> usize {
     match v {
-        serde_json::Value::Array(all) => 1 + all.iter().map(depth).max().unwrap_or(0),
-        serde_json::Value::Object(all) => 1 + all.values().map(depth).max().unwrap_or(0),
+        Value::Array(all) => 1 + all.iter().map(depth).max().unwrap_or(0),
+        Value::Object(all) => 1 + all.values().map(depth).max().unwrap_or(0),
         _ => 0,
     }
 }

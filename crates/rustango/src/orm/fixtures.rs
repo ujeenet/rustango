@@ -31,6 +31,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::core::ModelEntry;
 use crate::sql::{Pool, PoolTx};
 
 #[derive(Debug, thiserror::Error)]
@@ -173,7 +174,7 @@ fn model_for_table(
     rows: &[serde_json::Map<String, Value>],
     fixture: &str,
 ) -> Result<Option<&'static crate::core::ModelSchema>, FixtureError> {
-    let candidates: Vec<&crate::core::ModelEntry> = inventory::iter::<crate::core::ModelEntry>()
+    let candidates: Vec<&ModelEntry> = inventory::iter::<ModelEntry>()
         .filter(|e| e.schema.table == table)
         .collect();
     pick_model(&candidates, rows, fixture)
@@ -182,29 +183,27 @@ fn model_for_table(
 /// Two models can share a table (a custom user model on `rustango_users`):
 /// prefer the one whose fields cover every key, then the project's own.
 fn pick_model(
-    candidates: &[&crate::core::ModelEntry],
+    candidates: &[&ModelEntry],
     rows: &[serde_json::Map<String, Value>],
     fixture: &str,
 ) -> Result<Option<&'static crate::core::ModelSchema>, FixtureError> {
     if candidates.len() <= 1 {
         return Ok(candidates.first().map(|e| e.schema));
     }
-    let covers = |e: &&&crate::core::ModelEntry| {
+    let covers = |e: &&&ModelEntry| {
         rows.iter().flat_map(|r| r.keys()).all(|key| {
             e.schema
                 .scalar_fields()
                 .any(|f| f.name == key || f.column == key)
         })
     };
-    let covering: Vec<&crate::core::ModelEntry> =
-        candidates.iter().filter(covers).copied().collect();
+    let covering: Vec<&ModelEntry> = candidates.iter().filter(covers).copied().collect();
     let fits = if covering.is_empty() {
         candidates
     } else {
         &covering[..]
     };
-    let project: Vec<&crate::core::ModelEntry> =
-        fits.iter().filter(|e| !e.is_framework()).copied().collect();
+    let project: Vec<&ModelEntry> = fits.iter().filter(|e| !e.is_framework()).copied().collect();
     match (fits, &project[..]) {
         ([only], _) | (_, [only]) => Ok(Some(only.schema)),
         _ => Err(FixtureError::Format {

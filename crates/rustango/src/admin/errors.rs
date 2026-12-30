@@ -4,7 +4,7 @@
 //! `IntoResponse` impl maps each variant to an HTTP status and a small
 //! JSON payload.
 
-use crate::sql::sqlx;
+use crate::sql::{sqlx, ExecError};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use serde_json::json;
@@ -80,7 +80,7 @@ pub enum AdminError {
         table: String,
     },
     /// The database is busy or away. Renders as a 503 with `Retry-After`.
-    Unavailable(crate::sql::ExecError),
+    Unavailable(ExecError),
 }
 
 /// Postgres SQLSTATE for "undefined table". Used to spot the "model
@@ -163,14 +163,14 @@ fn undefined_table_error(e: &sqlx::Error) -> Option<String> {
 
 impl From<sqlx::Error> for AdminError {
     fn from(e: sqlx::Error) -> Self {
-        crate::sql::ExecError::Driver(e).into()
+        ExecError::Driver(e).into()
     }
 }
 
 /// The table `e` says is missing, on any dialect.
-pub(crate) fn missing_table(e: &crate::sql::ExecError) -> Option<String> {
+pub(crate) fn missing_table(e: &ExecError) -> Option<String> {
     match e {
-        crate::sql::ExecError::Driver(sqlx_err) => undefined_table_error(sqlx_err),
+        ExecError::Driver(sqlx_err) => undefined_table_error(sqlx_err),
         _ => None,
     }
 }
@@ -188,8 +188,8 @@ pub(crate) fn log_with_id(context: &str, raw: &dyn std::fmt::Display, client: bo
     id
 }
 
-impl From<crate::sql::ExecError> for AdminError {
-    fn from(e: crate::sql::ExecError) -> Self {
+impl From<ExecError> for AdminError {
+    fn from(e: ExecError) -> Self {
         // Unwrap the sqlx error so the per-dialect undefined-table
         // check still runs and hosts get `TableMissing`, not a 500.
         if let Some(table) = missing_table(&e) {

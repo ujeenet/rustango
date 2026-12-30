@@ -28,7 +28,7 @@ use serde::Serialize;
 #[non_exhaustive]
 pub struct OrgHost {
     #[rustango(primary_key)]
-    pub id: crate::sql::Auto<i64>,
+    pub id: Auto<i64>,
 
     #[rustango(fk = "rustango_orgs", on = "id", index)]
     #[rustango(help_text = "The tenant this hostname routes to.")]
@@ -58,7 +58,7 @@ pub struct OrgHost {
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the row was created. Set by the database.")]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: crate::sql::Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
 }
 
 impl OrgHost {
@@ -66,11 +66,11 @@ impl OrgHost {
     #[must_use]
     pub fn new(org_id: i64, hostname: impl Into<String>) -> Self {
         Self {
-            id: crate::sql::Auto::Unset,
+            id: Auto::Unset,
             org_id,
             hostname: hostname.into(),
             enabled: true,
-            created_at: crate::sql::Auto::Unset,
+            created_at: Auto::Unset,
         }
     }
 }
@@ -107,7 +107,7 @@ pub enum HostError {
     NoSuchOrg(String),
     /// No such hostname on a tenant that does exist.
     NotFound,
-    Driver(crate::sql::ExecError),
+    Driver(ExecError),
 }
 crate::sql::retry_error!(HostError, [Driver]);
 
@@ -135,8 +135,8 @@ impl std::fmt::Display for HostError {
 
 impl std::error::Error for HostError {}
 
-impl From<crate::sql::ExecError> for HostError {
-    fn from(e: crate::sql::ExecError) -> Self {
+impl From<ExecError> for HostError {
+    fn from(e: ExecError) -> Self {
         Self::Driver(e)
     }
 }
@@ -170,15 +170,16 @@ pub fn normalize_hostname(raw: &str) -> Result<String, HostError> {
     Ok(h)
 }
 
+use crate::core::tenant::Org;
 use crate::core::Column as _;
-use crate::sql::{FetcherPool as _, Pool};
+use crate::sql::{Auto, ExecError, FetcherPool as _, Pool, PoolTx};
 
 /// Every hostname `org_slug` answers on — base first, then extras.
 ///
 /// # Errors
 /// Driver / query failures.
 pub async fn list_for_org(registry: &Pool, org_slug: &str) -> Result<Vec<TenantHost>, HostError> {
-    let Some(org) = crate::core::tenant::Org::by_slug(registry, org_slug).await? else {
+    let Some(org) = Org::by_slug(registry, org_slug).await? else {
         return Err(HostError::NoSuchOrg(org_slug.to_owned()));
     };
     let org_id = org.id.require()?;
@@ -227,12 +228,12 @@ pub async fn add_host(
     }
     super::provision::validate_host_pattern(&host)
         .map_err(|_| HostError::Invalid(hostname.to_owned()))?;
-    let Some(org) = crate::core::tenant::Org::by_slug(registry, org_slug).await? else {
+    let Some(org) = Org::by_slug(registry, org_slug).await? else {
         return Err(HostError::NoSuchOrg(org_slug.to_owned()));
     };
     let org_id = org.id.require()?;
     let Claimed { tx, row } = claim_extra_host(registry, &host, org_id).await?;
-    tx.commit().await.map_err(crate::sql::ExecError::from)?;
+    tx.commit().await.map_err(ExecError::from)?;
     super::invalidate_host_cache();
     Ok(row)
 }
@@ -247,13 +248,13 @@ pub(crate) async fn host_claimed(
     registry: &Pool,
     host: &str,
     except_org: Option<i64>,
-) -> Result<bool, crate::sql::ExecError> {
+) -> Result<bool, ExecError> {
     // The unique index on `rustango_org_hosts` cannot see
     // `rustango_orgs.host_pattern`, so both tables are checked.
     // `iexact`: a row stored before hosts were lowercased still clashes,
     // and only MySQL's collation would catch it with `=`.
-    let base: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::host_pattern.iexact(host))
+    let base: Vec<Org> = Org::objects()
+        .where_(Org::host_pattern.iexact(host))
         .fetch(registry)
         .await?;
     if other_org(&base, except_org) {
@@ -274,12 +275,12 @@ pub(crate) enum Claimant<'a> {
     /// An existing tenant.
     Base(i64),
     /// A tenant inserted in the claim's transaction.
-    NewOrg(&'a mut crate::core::tenant::Org),
+    NewOrg(&'a mut Org),
 }
 
 /// A held extra-host claim: commit `tx`; `row` is the new host.
 struct Claimed {
-    tx: crate::sql::PoolTx<'static>,
+    tx: PoolTx<'static>,
     row: OrgHost,
 }
 
@@ -361,11 +362,11 @@ pub(crate) enum ClaimError {
     /// The write activates a tenant whose create did not finish.
     #[cfg(feature = "admin")]
     HalfMade(String),
-    Driver(crate::sql::ExecError),
+    Driver(ExecError),
 }
 
-impl From<crate::sql::ExecError> for ClaimError {
-    fn from(e: crate::sql::ExecError) -> Self {
+impl From<ExecError> for ClaimError {
+    fn from(e: ExecError) -> Self {
         Self::Driver(e)
     }
 }
@@ -404,15 +405,12 @@ impl ClaimError {
 
 impl Claimant<'_> {
     /// The tenant's id, inserting a new tenant first.
-    async fn begin(
-        &mut self,
-        tx: &mut crate::sql::PoolTx<'_>,
-    ) -> Result<i64, crate::sql::ExecError> {
+    async fn begin(&mut self, tx: &mut PoolTx<'_>) -> Result<i64, ExecError> {
         Ok(match self {
             Self::Base(id) => *id,
             Self::NewOrg(org) => {
                 // A retry re-inserts: the deadlock rolled the first INSERT back.
-                org.id = crate::sql::Auto::Unset;
+                org.id = Auto::Unset;
                 org.insert_tx(tx).await?;
                 org.id.require()?
             }
@@ -430,7 +428,7 @@ pub(crate) async fn claim_routing(
     registry: &Pool,
     keys: &[ClaimKey],
     mut claimant: Claimant<'_>,
-) -> Result<crate::sql::PoolTx<'static>, ClaimError> {
+) -> Result<PoolTx<'static>, ClaimError> {
     match claim_routing_once(registry, keys, &mut claimant).await {
         Err(ClaimError::Driver(e)) if e.is_deadlock() => {
             claim_routing_once(registry, keys, &mut claimant).await
@@ -443,7 +441,7 @@ async fn claim_routing_once(
     registry: &Pool,
     keys: &[ClaimKey],
     claimant: &mut Claimant<'_>,
-) -> Result<crate::sql::PoolTx<'static>, ClaimError> {
+) -> Result<PoolTx<'static>, ClaimError> {
     claim_routing_holding_once(registry, keys, &[], claimant).await
 }
 
@@ -455,7 +453,7 @@ async fn claim_routing_holding(
     keys: &[ClaimKey],
     held: &[ClaimKey],
     mut claimant: Claimant<'_>,
-) -> Result<crate::sql::PoolTx<'static>, ClaimError> {
+) -> Result<PoolTx<'static>, ClaimError> {
     match claim_routing_holding_once(registry, keys, held, &mut claimant).await {
         Err(ClaimError::Driver(e)) if e.is_deadlock() => {
             claim_routing_holding_once(registry, keys, held, &mut claimant).await
@@ -469,7 +467,7 @@ async fn claim_routing_holding_once(
     keys: &[ClaimKey],
     held: &[ClaimKey],
     claimant: &mut Claimant<'_>,
-) -> Result<crate::sql::PoolTx<'static>, ClaimError> {
+) -> Result<PoolTx<'static>, ClaimError> {
     // A routing claim commits on its own, never with a caller's block.
     let mut tx = crate::sql::own_claim_transaction(registry).await?;
     let org_id = claimant.begin(&mut tx).await?;
@@ -483,7 +481,7 @@ async fn claim_routing_holding_once(
 /// # Errors
 /// As [`claim_routing`]; not retried.
 pub(crate) async fn claim_routing_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     keys: &[ClaimKey],
     org_id: i64,
 ) -> Result<(), ClaimError> {
@@ -493,7 +491,7 @@ pub(crate) async fn claim_routing_tx(
 /// Lock `keys` and `held`, then check `keys` only. The lock rows go first:
 /// MySQL's snapshot must start after a racing claimer commits, not before.
 async fn lock_and_claim(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     keys: &[ClaimKey],
     held: &[ClaimKey],
     org_id: i64,
@@ -528,7 +526,7 @@ async fn lock_and_claim(
 /// Take `key`'s lock row without judging it: an existing row is only
 /// locked, and the write that follows checks it. `(row, inserted)`.
 async fn hold_key(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     key: &ClaimKey,
     org_id: i64,
 ) -> Result<(OrgHost, bool), ClaimError> {
@@ -541,7 +539,7 @@ async fn hold_key(
 /// Take `key`'s lock row in `tx`: a waiting writer of the same row
 /// blocks here until it commits. `(row, inserted)`.
 async fn lock_key(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     key: &ClaimKey,
     org_id: i64,
     base: bool,
@@ -565,10 +563,7 @@ async fn lock_key(
 
 /// `key`'s row, by a locking read: waits for a writer holding the row,
 /// takes no snapshot.
-async fn locked_row(
-    tx: &mut crate::sql::PoolTx<'_>,
-    key: &ClaimKey,
-) -> Result<Option<OrgHost>, crate::sql::ExecError> {
+async fn locked_row(tx: &mut PoolTx<'_>, key: &ClaimKey) -> Result<Option<OrgHost>, ExecError> {
     use crate::sql::FetcherTx as _;
     let held: Vec<OrgHost> = OrgHost::objects()
         .where_(OrgHost::hostname.eq(key.lock_name()))
@@ -581,16 +576,16 @@ async fn locked_row(
 
 /// Insert `key`'s lock row; a racing insert's commit means it is taken.
 async fn insert_lock_row(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     key: &ClaimKey,
     org_id: i64,
 ) -> Result<OrgHost, ClaimError> {
     let mut row = OrgHost {
-        id: crate::sql::Auto::Unset,
+        id: Auto::Unset,
         org_id,
         hostname: key.lock_name(),
         enabled: true,
-        created_at: crate::sql::Auto::Unset,
+        created_at: Auto::Unset,
     };
     match row.insert_tx(tx).await {
         Err(e) if e.is_unique_violation() => Err(ClaimError::Taken(key.clone())),
@@ -602,21 +597,18 @@ async fn insert_lock_row(
 /// snapshot starts after the lock. `iexact`, as [`host_claimed`]: a row
 /// stored before lowercasing clashes too. `own_row` is the claim's lock row.
 async fn held_elsewhere(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     key: &ClaimKey,
     own_row: Option<i64>,
     except: Option<i64>,
-) -> Result<bool, crate::sql::ExecError> {
+) -> Result<bool, ExecError> {
     use crate::sql::FetcherTx as _;
     let filter = match key {
-        ClaimKey::Host(h) => crate::core::tenant::Org::host_pattern.iexact(h.clone()),
-        ClaimKey::PathPrefix(p) => crate::core::tenant::Org::path_prefix.iexact(p.clone()),
-        ClaimKey::Port(n) => crate::core::tenant::Org::port.eq(Some(*n)),
+        ClaimKey::Host(h) => Org::host_pattern.iexact(h.clone()),
+        ClaimKey::PathPrefix(p) => Org::path_prefix.iexact(p.clone()),
+        ClaimKey::Port(n) => Org::port.eq(Some(*n)),
     };
-    let orgs: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
-        .where_(filter)
-        .fetch_tx(tx)
-        .await?;
+    let orgs: Vec<Org> = Org::objects().where_(filter).fetch_tx(tx).await?;
     if other_org(&orgs, except) {
         return Ok(true);
     }
@@ -640,7 +632,7 @@ async fn held_elsewhere(
 /// Returns the new row's id.
 pub(crate) async fn insert_org(
     registry: &Pool,
-    org: &mut crate::core::tenant::Org,
+    org: &mut Org,
     run_id: Option<i64>,
 ) -> Result<i64, super::TenancyError> {
     let keys = routing_keys(org);
@@ -663,7 +655,7 @@ pub(crate) async fn insert_org(
 }
 
 /// The routing values `org` holds alone.
-pub(crate) fn routing_keys(org: &crate::core::tenant::Org) -> Vec<ClaimKey> {
+pub(crate) fn routing_keys(org: &Org) -> Vec<ClaimKey> {
     let host = org.host_pattern.clone().map(ClaimKey::Host);
     let prefix = org.path_prefix.clone().map(ClaimKey::PathPrefix);
     let port = org.port.map(ClaimKey::Port);
@@ -678,9 +670,9 @@ pub(crate) async fn prefix_claimed(
     registry: &Pool,
     prefix: &str,
     except_org: Option<i64>,
-) -> Result<bool, crate::sql::ExecError> {
-    let rows: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::path_prefix.iexact(prefix))
+) -> Result<bool, ExecError> {
+    let rows: Vec<Org> = Org::objects()
+        .where_(Org::path_prefix.iexact(prefix))
         .fetch(registry)
         .await?;
     Ok(other_org(&rows, except_org))
@@ -694,9 +686,9 @@ pub(crate) async fn port_claimed(
     registry: &Pool,
     port: i32,
     except_org: Option<i64>,
-) -> Result<bool, crate::sql::ExecError> {
-    let rows: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::port.eq(Some(port)))
+) -> Result<bool, ExecError> {
+    let rows: Vec<Org> = Org::objects()
+        .where_(Org::port.eq(Some(port)))
         .fetch(registry)
         .await?;
     Ok(other_org(&rows, except_org))
@@ -711,13 +703,13 @@ pub(crate) async fn schema_claimed(
     registry: &Pool,
     schema: &str,
     except_org: Option<i64>,
-) -> Result<bool, crate::sql::ExecError> {
-    let matching = crate::core::tenant::Org::objects().where_(
-        crate::core::tenant::Org::schema_name
+) -> Result<bool, ExecError> {
+    let matching = Org::objects().where_(
+        Org::schema_name
             .eq(Some(schema.to_owned()))
-            .or(crate::core::tenant::Org::slug.eq(schema.to_owned())),
+            .or(Org::slug.eq(schema.to_owned())),
     );
-    let (mut rows, bad) = crate::core::tenant::Org::fetch_reporting(matching, registry).await?;
+    let (mut rows, bad) = Org::fetch_reporting(matching, registry).await?;
     // Its mode is unknown, so it may own the schema: refuse rather than share.
     if bad.iter().any(|b| except_org != Some(b.id)) {
         return Ok(true);
@@ -729,7 +721,7 @@ pub(crate) async fn schema_claimed(
     Ok(other_org(&rows, except_org))
 }
 
-fn other_org(rows: &[crate::core::tenant::Org], except_org: Option<i64>) -> bool {
+fn other_org(rows: &[Org], except_org: Option<i64>) -> bool {
     rows.iter()
         .any(|o| except_org.is_none() || o.id.get().copied() != except_org)
 }
@@ -744,7 +736,7 @@ fn other_org(rows: &[crate::core::tenant::Org], except_org: Option<i64>) -> bool
 /// when no extra row matches.
 pub async fn remove_host(registry: &Pool, org_slug: &str, hostname: &str) -> Result<(), HostError> {
     let host = normalize_hostname(hostname)?;
-    let Some(org) = crate::core::tenant::Org::by_slug(registry, org_slug).await? else {
+    let Some(org) = Org::by_slug(registry, org_slug).await? else {
         return Err(HostError::NoSuchOrg(org_slug.to_owned()));
     };
     if org.host_pattern.as_deref() == Some(host.as_str()) {
@@ -777,7 +769,7 @@ pub async fn set_host_enabled(
     enabled: bool,
 ) -> Result<(), HostError> {
     let host = normalize_hostname(hostname)?;
-    let Some(org) = crate::core::tenant::Org::by_slug(registry, org_slug).await? else {
+    let Some(org) = Org::by_slug(registry, org_slug).await? else {
         return Err(HostError::NoSuchOrg(org_slug.to_owned()));
     };
     if org.host_pattern.as_deref() == Some(host.as_str()) {

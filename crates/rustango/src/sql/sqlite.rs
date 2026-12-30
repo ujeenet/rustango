@@ -370,7 +370,7 @@ impl Dialect for Sqlite {
     }
 
     // A `Uuid` binds as a 16-byte BLOB here, which a JSON string never equals.
-    fn list_bind(&self, first: &crate::core::SqlValue) -> Option<ListBind> {
+    fn list_bind(&self, first: &SqlValue) -> Option<ListBind> {
         use crate::core::SqlValue as V;
         matches!(
             first,
@@ -652,8 +652,8 @@ impl Dialect for Sqlite {
         _qualified_col: &str,
         _placeholder: &str,
         word: bool,
-    ) -> Result<(), super::SqlError> {
-        Err(super::SqlError::OpNotSupportedInDialect {
+    ) -> Result<(), SqlError> {
+        Err(SqlError::OpNotSupportedInDialect {
             op: if word {
                 "trigram_word_similar (%>) — pg_trgm is Postgres-only"
             } else {
@@ -672,8 +672,8 @@ impl Dialect for Sqlite {
         _sql: &mut String,
         _qualified_col: &str,
         _placeholder: &str,
-    ) -> Result<(), super::SqlError> {
-        Err(super::SqlError::OpNotSupportedInDialect {
+    ) -> Result<(), SqlError> {
+        Err(SqlError::OpNotSupportedInDialect {
             op: "search (__search) — full-text search shape is Postgres-only; \
                  use SQLite FTS5 `<fts5_table> MATCH ?` via a raw predicate",
             dialect: "sqlite",
@@ -687,8 +687,8 @@ impl Dialect for Sqlite {
         _qualified_col: &str,
         _placeholder: &str,
         _op: &'static str,
-    ) -> Result<(), super::SqlError> {
-        Err(super::SqlError::OpNotSupportedInDialect {
+    ) -> Result<(), SqlError> {
+        Err(SqlError::OpNotSupportedInDialect {
             op: "array operators (@>, <@, &&) — PG ArrayField is Postgres-only; \
                  use JSON-stored arrays + JSON1 functions on SQLite",
             dialect: "sqlite",
@@ -702,8 +702,8 @@ impl Dialect for Sqlite {
         _qualified_col: &str,
         _placeholder: &str,
         _op: &'static str,
-    ) -> Result<(), super::SqlError> {
-        Err(super::SqlError::OpNotSupportedInDialect {
+    ) -> Result<(), SqlError> {
+        Err(SqlError::OpNotSupportedInDialect {
             op: "range operators (@>, <@, &&, <<, >>, -|-) — PG RangeField is Postgres-only; \
                  store lo/hi as separate columns on SQLite",
             dialect: "sqlite",

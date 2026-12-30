@@ -20,8 +20,9 @@ use crate::auth::sso::policy::{
 };
 use crate::auth::sso::provider::{load_rows, lookup_row, resolve_row, Lookup, ResolvedProvider};
 use crate::auth::sso::{ProviderButton, SsoError, SsoProvider};
+use crate::core::tenant::TenantSlug;
 use crate::query::QuerySet;
-use crate::sql::Pool;
+use crate::sql::{Auto, Pool};
 
 use crate::auth::sso::policy::{
     admit, refuse, AdmitRequest, Admitted, Denied, Identity, Refusal, RefusalContext, Surface,
@@ -109,7 +110,7 @@ use crate::core::tenant::Org;
 #[non_exhaustive]
 pub struct SharedSsoProvider {
     #[rustango(primary_key)]
-    pub id: crate::sql::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 64, unique)]
     #[rustango(
         help_text = "Short id in this provider's URLs, e.g. `google`: the IdP sends users back to `<login>/sso/<slug>/callback`. Unique; a new slug means a new callback URL at the IdP."
@@ -304,11 +305,11 @@ pub struct SharedSsoProvider {
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the row was created. Set by the database.")]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: crate::sql::Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
     #[rustango(auto_now)]
     #[rustango(help_text = "When the row last changed. Set on every save.")]
     #[rustango(verbose_name = "Updated at")]
-    pub updated_at: crate::sql::Auto<chrono::DateTime<chrono::Utc>>,
+    pub updated_at: Auto<chrono::DateTime<chrono::Utc>>,
 }
 
 impl SharedSsoProvider {
@@ -323,7 +324,7 @@ impl SharedSsoProvider {
     ) -> Self {
         let slug = slug.into();
         Self {
-            id: crate::sql::Auto::Unset,
+            id: Auto::Unset,
             label: slug.clone(),
             slug,
             kind: kind.into(),
@@ -355,8 +356,8 @@ impl SharedSsoProvider {
             session_ttl_secs: None,
             superuser_session_ttl_secs: None,
             pages: None,
-            created_at: crate::sql::Auto::Unset,
-            updated_at: crate::sql::Auto::Unset,
+            created_at: Auto::Unset,
+            updated_at: Auto::Unset,
         }
     }
 }
@@ -448,7 +449,7 @@ pub(crate) enum NotAdmitted {
 /// and signalled here.
 pub(crate) async fn admit_on(a: AdmitOn<'_>) -> Result<Admitted, NotAdmitted> {
     // The sign-up hooks see the tenant.
-    let tenant = crate::core::tenant::TenantSlug::of(a.org);
+    let tenant = TenantSlug::of(a.org);
     let mut request =
         AdmitRequest::new(a.pool, a.surface, a.key, a.policy, a.identity).provider(a.slug);
     if let Some(t) = &tenant {
@@ -888,7 +889,7 @@ pub(super) async fn tenant_sso_begin(
             return login_error(routes, "config");
         }
     };
-    let Some(tenant) = crate::core::tenant::TenantSlug::of(org) else {
+    let Some(tenant) = TenantSlug::of(org) else {
         return login_error(routes, "config");
     };
     let (url, mut flow) = provider.begin();
@@ -928,7 +929,7 @@ pub(super) async fn tenant_sso_callback(
     let Some(sealed) = flow_cookie(cookie_path).read(&parts.headers) else {
         return login_error(routes, "expired");
     };
-    let Some(tenant) = crate::core::tenant::TenantSlug::of(org) else {
+    let Some(tenant) = TenantSlug::of(org) else {
         return login_error(routes, "config");
     };
     let flow = match open_flow(
@@ -1163,7 +1164,7 @@ async fn handoff_session(
     token: &str,
 ) -> Response {
     use super::sso_central::{self as central, Purpose};
-    let Some(tenant) = crate::core::tenant::TenantSlug::of(org) else {
+    let Some(tenant) = TenantSlug::of(org) else {
         return login_error(routes, "config");
     };
     let expect = central::Expect {
@@ -1294,7 +1295,7 @@ pub(super) async fn tenant_landing(
 /// A tenant admin SSO sign-in the IdP and the sign-in rules admitted.
 struct AdminFinish<'a> {
     org: &'a Org,
-    tenant: &'a crate::core::tenant::TenantSlug,
+    tenant: &'a TenantSlug,
     secret: &'a SessionSecret,
     rule: ConsoleAccess,
     pool: &'a Pool,

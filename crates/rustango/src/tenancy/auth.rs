@@ -41,6 +41,7 @@ use crate::auth::passwords::Upgrade;
 use crate::core::Column as _;
 #[cfg(feature = "postgres")]
 use crate::sql::sqlx::PgConnection;
+use crate::sql::Pool;
 use crate::Model;
 
 use super::error::TenancyError;
@@ -198,10 +199,7 @@ pub(crate) struct NewUser<'a> {
 }
 
 impl NewUser<'_> {
-    pub(crate) async fn insert(
-        self,
-        pool: &crate::sql::Pool,
-    ) -> Result<User, crate::sql::ExecError> {
+    pub(crate) async fn insert(self, pool: &Pool) -> Result<User, crate::sql::ExecError> {
         let mut user = User::new(self.username, self.password_hash);
         user.email = self.email.map(str::to_owned);
         user.is_superuser = self.is_superuser;
@@ -256,7 +254,7 @@ impl<T> PasswordVerified<T> {
 impl PasswordVerified<User> {
     /// The user, its weak hash upgraded. Call after the second factor.
     #[must_use]
-    pub async fn complete(self, pool: &crate::sql::Pool) -> User {
+    pub async fn complete(self, pool: &Pool) -> User {
         let Self { mut row, upgrade } = self;
         if upgrade.is_some() {
             match row.id.require() {
@@ -302,7 +300,7 @@ impl PasswordVerified<User> {
 impl PasswordVerified<Operator> {
     /// The operator, its weak hash upgraded. Call after the second factor.
     #[must_use]
-    pub async fn complete(self, registry: &crate::sql::Pool) -> Operator {
+    pub async fn complete(self, registry: &Pool) -> Operator {
         let Self { mut row, upgrade } = self;
         if upgrade.is_some() {
             match row.id.require() {
@@ -332,7 +330,7 @@ impl PasswordVerified<Operator> {
 /// # Errors
 /// A database error.
 pub async fn authenticate_operator(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     username: &str,
     password: &str,
 ) -> Result<Option<PasswordVerified<Operator>>, TenancyError> {
@@ -342,7 +340,7 @@ pub async fn authenticate_operator(
 
 /// The operator row for `username`, active or not.
 pub(crate) async fn find_operator(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     username: &str,
 ) -> Result<Option<Operator>, TenancyError> {
     use crate::sql::FetcherPool as _;
@@ -403,7 +401,7 @@ pub(crate) async fn check_operator_password(
 /// # Errors
 /// As [`authenticate_operator`].
 pub async fn authenticate_user(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     tenant: &crate::core::tenant::TenantSlug,
     identifier: &str,
     password: &str,
@@ -479,7 +477,7 @@ impl CodeOwed {
     /// [`CodeError::Tenancy`] on a database error.
     pub async fn verify(
         self,
-        pool: &crate::sql::Pool,
+        pool: &Pool,
         ip: &crate::auth::login_throttle::ClientIp,
         code: &str,
     ) -> Result<Option<PasswordVerified<User>>, CodeError> {
@@ -530,8 +528,8 @@ impl std::error::Error for CodeError {}
 /// Whether the tenant's SSO rules let `user` use a password (always without
 /// `sso`). An error is no answer: say "try again" and count no failure.
 pub(crate) async fn password_login_allowed(
-    pool: &crate::sql::Pool,
-    registry: Option<&crate::sql::Pool>,
+    pool: &Pool,
+    registry: Option<&Pool>,
     user: &User,
 ) -> Result<bool, crate::sql::ExecError> {
     #[cfg(feature = "sso")]
@@ -548,7 +546,7 @@ pub(crate) async fn password_login_allowed(
 /// [`check_operator_password`] for a tenant user. With `pool`, the
 /// tenant's SSO rules may refuse the password too.
 async fn check_user_password(
-    pool: Option<&crate::sql::Pool>,
+    pool: Option<&Pool>,
     user: Option<User>,
     password: &str,
 ) -> Result<Option<PasswordVerified<User>>, TenancyError> {

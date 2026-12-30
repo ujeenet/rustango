@@ -54,7 +54,7 @@ pub mod registry;
 pub use observed::observed;
 pub use registry::StorageRegistry;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -356,10 +356,7 @@ pub trait Storage: Send + Sync + 'static {
     /// The headers a client must send with a [`Self::presigned_put_url`]
     /// upload. The default is [`PutConditions::headers`]; Azure adds
     /// `x-ms-blob-type`.
-    fn presigned_put_headers(
-        &self,
-        put: &PutConditions,
-    ) -> std::collections::BTreeMap<String, String> {
+    fn presigned_put_headers(&self, put: &PutConditions) -> BTreeMap<String, String> {
         put.headers()
     }
 
@@ -443,7 +440,7 @@ pub struct ObjectMeta {
     pub last_modified: Option<chrono::DateTime<chrono::Utc>>,
     /// The object's own metadata (`x-amz-meta-*`, `x-ms-meta-*`), names
     /// lowercased. A listing on S3 leaves it empty.
-    pub metadata: std::collections::BTreeMap<String, String>,
+    pub metadata: BTreeMap<String, String>,
 }
 
 impl ObjectMeta {
@@ -454,7 +451,7 @@ impl ObjectMeta {
             content_type,
             etag: None,
             last_modified: None,
-            metadata: std::collections::BTreeMap::new(),
+            metadata: BTreeMap::new(),
         }
     }
 
@@ -471,7 +468,7 @@ impl ObjectMeta {
     }
 
     #[must_use]
-    pub fn metadata(mut self, metadata: std::collections::BTreeMap<String, String>) -> Self {
+    pub fn metadata(mut self, metadata: BTreeMap<String, String>) -> Self {
         self.metadata = metadata;
         self
     }
@@ -580,8 +577,8 @@ impl PutConditions {
     /// The headers the client must send. `Content-Length` is left out:
     /// the client sets it from the body.
     #[must_use]
-    pub fn headers(&self) -> std::collections::BTreeMap<String, String> {
-        let mut h = std::collections::BTreeMap::new();
+    pub fn headers(&self) -> BTreeMap<String, String> {
+        let mut h = BTreeMap::new();
         if let Some(ct) = &self.content_type {
             h.insert("content-type".to_owned(), ct.clone());
         }

@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, Extensions, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,9 @@ use serde_json::json;
 
 use crate::auth::login_throttle::{ClientIp, LoginRefused, LoginScope};
 use crate::core::tenant::TenantSlug;
+use crate::core::UserId;
 use crate::http::api_errors::ApiError;
+use crate::sql::Pool;
 use crate::tenancy::extractors::TenantScope;
 use crate::tenancy::jwt_lifecycle::{CustomClaims, JwtIssueError, JwtLifecycle};
 use crate::tenancy::{AgentError, TenancyError};
@@ -66,7 +68,7 @@ pub struct McpAgent {
     pub tools: Vec<String>,
     /// The user who owns the key, or `None` for a machine agent. A
     /// tool handler scopes its work to this user.
-    pub user_id: Option<crate::core::UserId>,
+    pub user_id: Option<UserId>,
     /// The token id, which is what revocation acts on.
     pub jti: String,
     /// The public prefix of the credential this agent signed in with.
@@ -92,7 +94,7 @@ pub fn issue_agent_token(
     tenant: &TenantSlug,
     skills: &[String],
     tools: &[String],
-    user_id: Option<crate::core::UserId>,
+    user_id: Option<UserId>,
     secret_prefix: &str,
 ) -> Result<String, JwtIssueError> {
     let mut custom = serde_json::Map::new();
@@ -162,9 +164,7 @@ fn agent_of(
         tools: claims
             .get_custom::<Vec<String>>(CLAIM_TOOLS)
             .unwrap_or_default(),
-        user_id: claims
-            .get_custom::<i64>(CLAIM_UID)
-            .map(crate::core::UserId::new),
+        user_id: claims.get_custom::<i64>(CLAIM_UID).map(UserId::new),
         jti: claims.jti,
         secret_prefix,
     };
@@ -243,7 +243,7 @@ async fn gated<T>(
 /// `/oauth/token` go through here.
 pub(crate) async fn mint_agent_jwt(
     jwt: &JwtLifecycle,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     tenant: &TenantSlug,
     name: &str,
     secret: &str,
@@ -277,7 +277,7 @@ pub(crate) async fn mint_agent_jwt(
         tenant,
         &skills,
         &tools,
-        agent.user_id.map(crate::core::UserId::new),
+        agent.user_id.map(UserId::new),
         &agent.secret_prefix,
     )
     .map_err(|e| {
@@ -383,7 +383,7 @@ impl BearerRejection {
     pub(crate) fn into_response(
         self,
         headers: &HeaderMap,
-        extensions: &axum::http::Extensions,
+        extensions: &Extensions,
         uri: &axum::http::Uri,
     ) -> Response {
         match self {
@@ -423,7 +423,7 @@ impl BearerRejection {
 /// log points at the wrong thing.
 pub(crate) async fn authenticate_bearer(
     jwt: &JwtLifecycle,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     tenant: &TenantSlug,
     token: &str,
     ip: &ClientIp,
@@ -436,7 +436,7 @@ pub(crate) async fn authenticate_bearer(
 /// [`authenticate_bearer`] plus the JWT's `exp` (unix seconds); a raw key has none.
 pub(crate) async fn authenticate_bearer_until(
     jwt: &JwtLifecycle,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     tenant: &TenantSlug,
     token: &str,
     ip: &ClientIp,
@@ -458,7 +458,7 @@ pub(crate) async fn authenticate_bearer_until(
             let live =
                 match crate::tenancy::agents::LiveAgent::load(pool, agent.agent_id.get()).await {
                     Ok(Some(live))
-                        if live.agent.user_id == agent.user_id.map(crate::core::UserId::get)
+                        if live.agent.user_id == agent.user_id.map(UserId::get)
                             && live.agent.secret_prefix == agent.secret_prefix =>
                     {
                         live
@@ -500,7 +500,7 @@ pub(crate) fn post_authed<T: Into<TenantScope>>(
     State(state): State<AuthedMcpState>,
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
-    extensions: axum::http::Extensions,
+    extensions: Extensions,
     body: Bytes,
 ) -> impl std::future::Future<Output = Response> + Send {
     post_authed_in(t.into(), state, uri, headers, extensions, body)
@@ -511,7 +511,7 @@ async fn post_authed_in(
     state: AuthedMcpState,
     uri: axum::http::Uri,
     headers: HeaderMap,
-    extensions: axum::http::Extensions,
+    extensions: Extensions,
     body: Bytes,
 ) -> Response {
     let Some(token) = bearer(&headers) else {
@@ -568,7 +568,7 @@ async fn post_authed_in(
 /// # Errors
 /// [`crate::tenancy::AgentError`] when a lookup or the hash check fails.
 pub async fn verify_raw_agent_credential(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     tenant: &TenantSlug,
     token: &str,
 ) -> Result<Option<McpAgent>, AgentError> {
@@ -591,7 +591,7 @@ fn split_raw_credential(token: &str) -> Option<(&str, &str)> {
 /// [`verify_raw_agent_credential`] with the Argon2 check passed in; it
 /// is awaited only on a cache miss.
 async fn verify_raw_with<E: From<AgentError> + From<crate::sql::UnsavedRow>>(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     tenant: &TenantSlug,
     token: &str,
     prefix: &str,
@@ -652,7 +652,7 @@ async fn verify_raw_with<E: From<AgentError> + From<crate::sql::UnsavedRow>>(
         org_id: tenant.org_id,
         skills,
         tools,
-        user_id: live.agent.user_id.map(crate::core::UserId::new),
+        user_id: live.agent.user_id.map(UserId::new),
         jti: format!("raw:{agent_id}"),
         secret_prefix: live.agent.secret_prefix,
     }))
@@ -746,7 +746,7 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// `scheme://host`; `http://localhost` without a plain host.
 pub(crate) fn origin(
     headers: &HeaderMap,
-    extensions: &axum::http::Extensions,
+    extensions: &Extensions,
     uri: &axum::http::Uri,
 ) -> String {
     crate::middleware::real_ip::external_origin(headers, extensions, uri).map_or_else(
@@ -768,7 +768,7 @@ pub(crate) fn origin(
 /// an empty `strip_suffix`.
 pub(crate) fn mount_base(
     headers: &HeaderMap,
-    extensions: &axum::http::Extensions,
+    extensions: &Extensions,
     original: &axum::http::Uri,
     strip_suffix: &str,
 ) -> String {
@@ -787,7 +787,7 @@ pub(crate) fn mount_base(
 /// clients parse and show.
 pub(crate) fn unauthorized(
     headers: &HeaderMap,
-    extensions: &axum::http::Extensions,
+    extensions: &Extensions,
     original: &axum::http::Uri,
 ) -> Response {
     let base = mount_base(headers, extensions, original, "");

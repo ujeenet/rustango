@@ -27,6 +27,7 @@
 //! console can do is decided when it is assembled, not per request.
 
 use crate::core::TextEnum as _;
+use crate::http::Form;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -38,7 +39,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use tera::Context;
 
 use super::{inject_op_brand, withheld, withheld_in, ConsoleState};
-use crate::core::tenant::{BackendKind, StorageMode};
+use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::sql::connect_diagnosis::redact;
 use crate::tenancy::auth;
 use crate::tenancy::first_admin::{FirstAdmin, Handover};
@@ -150,10 +151,7 @@ async fn render_form(
             .map(|u| redact(&u)),
     );
     ctx.insert("slug_folds", &crate::text::latin_folds());
-    super::insert_field_text(
-        &mut ctx,
-        <crate::core::tenant::Org as crate::core::Model>::SCHEMA,
-    );
+    super::insert_field_text(&mut ctx, <Org as crate::core::Model>::SCHEMA);
     super::insert_field_text_as(
         &mut ctx,
         "tdb",
@@ -350,7 +348,7 @@ pub(super) async fn org_new_submit(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     headers: HeaderMap,
-    crate::http::Form(form): crate::http::Form,
+    Form(form): Form,
 ) -> Response<Body> {
     let provisioner = state
         .provisioner
@@ -500,8 +498,8 @@ async fn show_outcome(
 pub(super) async fn resumable(registry: &crate::sql::Pool, slug: &str) -> Option<i64> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
-    let org = crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(slug.to_owned()))
+    let org = Org::objects()
+        .where_(Org::slug.eq(slug.to_owned()))
         .fetch(registry)
         .await
         .ok()?
@@ -549,7 +547,7 @@ pub(super) async fn provision_resume(
     Extension(op): Extension<auth::Operator>,
     Path(run_id): Path<i64>,
     headers: HeaderMap,
-    crate::http::Form(form): crate::http::Form,
+    Form(form): Form,
 ) -> Response<Body> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
@@ -573,8 +571,8 @@ pub(super) async fn provision_resume(
     if resumable(&state.registry, &run.slug).await != Some(run_id) {
         return back("This run's tenant cannot be resumed any more.").await;
     }
-    let org = match crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(run.slug.clone()))
+    let org = match Org::objects()
+        .where_(Org::slug.eq(run.slug.clone()))
         .fetch(&state.registry)
         .await
     {
@@ -662,7 +660,7 @@ pub(super) async fn provision_resume(
 pub(super) async fn test_connection(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Form(form): crate::http::Form,
+    Form(form): Form,
 ) -> Response<Body> {
     let field = |k: &str| form.get(k).map(|s| s.trim()).filter(|s| !s.is_empty());
 
@@ -802,8 +800,8 @@ pub(super) async fn test_tenant_connection(
     let Some(pools) = state.pools.clone() else {
         return probe_bad("This console is read-only.");
     };
-    let rows: Vec<crate::core::tenant::Org> = match crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(slug.clone()))
+    let rows: Vec<Org> = match Org::objects()
+        .where_(Org::slug.eq(slug.clone()))
         .fetch(&state.registry)
         .await
     {

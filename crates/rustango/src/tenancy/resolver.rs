@@ -40,6 +40,7 @@ use super::unresolved::TenantRegistry;
 use crate::core::tenant::Org;
 use crate::sql::PoolId;
 use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 /// Resolve an HTTP request to an [`Org`] from the registry.
 ///
@@ -344,13 +345,13 @@ fn each_state(f: impl Fn(&RegistryState)) {
 
 /// How long a failed host-table lookup suppresses further attempts.
 /// Shares the fingerprint poll's interval, so one env var tunes both.
-fn host_table_retry_after() -> std::time::Duration {
+fn host_table_retry_after() -> Duration {
     gen_check_every().unwrap_or(GEN_CHECK_EVERY_DEFAULT)
 }
 
 /// One TTL and one cap for both caches, so they cannot drift apart the
 /// way the two hand-written copies did.
-pub(crate) const CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const CACHE_TTL: Duration = Duration::from_secs(30);
 const CACHE_MAX: usize = 1024;
 
 /// Drop every cached resolution that carries `Org` data — **both**
@@ -447,7 +448,7 @@ pub(crate) fn reset_org_cache() {
 
 /// Default interval between fingerprint reads — the bound on how long
 /// another pod can serve a stale answer.
-const GEN_CHECK_EVERY_DEFAULT: std::time::Duration = std::time::Duration::from_secs(5);
+const GEN_CHECK_EVERY_DEFAULT: Duration = Duration::from_secs(5);
 
 /// Env override for [`GEN_CHECK_EVERY_DEFAULT`], in seconds. `0` disables
 /// cross-process polling entirely.
@@ -462,28 +463,28 @@ const GEN_CHECK_ENV: &str = "RUSTANGO_HOST_GEN_CHECK_SECS";
 /// How long another pod may keep serving an `Org` row this pod switched off
 /// or re-keyed: two fingerprint polls, capped by the cache TTL. An in-place
 /// edit does not move the fingerprint: [`org_edit_settles_within`].
-pub(crate) fn org_change_settles_within() -> std::time::Duration {
+pub(crate) fn org_change_settles_within() -> Duration {
     gen_check_every().map_or(CACHE_TTL, |every| (every * 2).min(CACHE_TTL))
 }
 
 /// How long another pod may keep serving an `Org` row edited in place, as
 /// after a new `database_url`: only the cache TTL ends it.
-pub(crate) fn org_edit_settles_within() -> std::time::Duration {
+pub(crate) fn org_edit_settles_within() -> Duration {
     #[cfg(feature = "testkit")]
     if super::decommission::SKIP_SETTLE.load(std::sync::atomic::Ordering::Relaxed) {
-        return std::time::Duration::ZERO;
+        return Duration::ZERO;
     }
     CACHE_TTL
 }
 
 /// Resolved once — reading and parsing an env var on every resolve would
 /// cost more than the check it is gating.
-pub(crate) fn gen_check_every() -> Option<std::time::Duration> {
-    static CACHED: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();
+pub(crate) fn gen_check_every() -> Option<Duration> {
+    static CACHED: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| match std::env::var(GEN_CHECK_ENV) {
         Ok(raw) => match raw.trim().parse::<u64>() {
             Ok(0) => None,
-            Ok(secs) => Some(std::time::Duration::from_secs(secs)),
+            Ok(secs) => Some(Duration::from_secs(secs)),
             Err(_) => {
                 tracing::warn!(
                     target: "rustango::tenancy::resolver",
@@ -1127,7 +1128,7 @@ fn host_of(headers: &http::HeaderMap, uri: &http::Uri) -> Option<String> {
 /// delaying recovery: at most one probe per second reaches a registry
 /// that is still down, and a registry that has come back is picked up
 /// within a second of the next request.
-pub(crate) const REGISTRY_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+pub(crate) const REGISTRY_RETRY_AFTER: Duration = Duration::from_secs(1);
 
 /// True when a recent registry lookup failed and the retry window has
 /// not elapsed.

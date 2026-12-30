@@ -5,6 +5,8 @@
 //! breaking older config files.
 
 use serde::Deserialize;
+use std::num::{NonZeroU32, NonZeroUsize};
+use std::path::PathBuf;
 
 /// The whole config. Every section is optional and falls back to its
 /// `Default`. The loader fills it from `config/default.toml`, then
@@ -244,9 +246,8 @@ impl McpSettings {
     }
     /// Per-IP cap per minute; `None` when unset or `0`, both unlimited.
     #[must_use]
-    pub fn rate_limit(&self) -> Option<std::num::NonZeroU32> {
-        self.rate_limit_per_minute
-            .and_then(std::num::NonZeroU32::new)
+    pub fn rate_limit(&self) -> Option<NonZeroU32> {
+        self.rate_limit_per_minute.and_then(NonZeroU32::new)
     }
 }
 
@@ -485,14 +486,14 @@ pub struct TenancySettings {
     /// This and the three caps below fill in
     /// [`TenantPoolsConfig`](crate::tenancy::TenantPoolsConfig): a cap the
     /// app changed in code wins over the setting. `0` fails to load.
-    pub max_cached_database_pools: Option<std::num::NonZeroUsize>,
+    pub max_cached_database_pools: Option<NonZeroUsize>,
     /// Most connections of one such pool. On Postgres a tenant has two
     /// pools, so budget twice this. `None` means 16.
-    pub database_pool_max_connections: Option<std::num::NonZeroU32>,
+    pub database_pool_max_connections: Option<NonZeroU32>,
     /// Most schema-mode tenants whose pools stay open at once. `None` means 16.
-    pub max_cached_scoped_pools: Option<std::num::NonZeroUsize>,
+    pub max_cached_scoped_pools: Option<NonZeroUsize>,
     /// Most connections of one schema-mode tenant's queries pool. `None` means 3.
-    pub scoped_pool_max_connections: Option<std::num::NonZeroU32>,
+    pub scoped_pool_max_connections: Option<NonZeroU32>,
     /// How new tenants are named and placed. Applied by `Cli::with_settings`;
     /// see [`ProvisionSettings`].
     pub provision: Option<ProvisionSettings>,
@@ -585,10 +586,10 @@ with_setters!(TenancySettings {
     with_apex_domain => apex_domain: Option<String>,
     with_schema_aliases => schema_aliases: Option<SchemaAliasSettings>,
     with_sso_central_host => sso_central_host: Option<String>,
-    with_max_cached_database_pools => max_cached_database_pools: Option<std::num::NonZeroUsize>,
-    with_database_pool_max_connections => database_pool_max_connections: Option<std::num::NonZeroU32>,
-    with_max_cached_scoped_pools => max_cached_scoped_pools: Option<std::num::NonZeroUsize>,
-    with_scoped_pool_max_connections => scoped_pool_max_connections: Option<std::num::NonZeroU32>,
+    with_max_cached_database_pools => max_cached_database_pools: Option<NonZeroUsize>,
+    with_database_pool_max_connections => database_pool_max_connections: Option<NonZeroU32>,
+    with_max_cached_scoped_pools => max_cached_scoped_pools: Option<NonZeroUsize>,
+    with_scoped_pool_max_connections => scoped_pool_max_connections: Option<NonZeroU32>,
     with_provision => provision: Option<ProvisionSettings>,
 });
 
@@ -613,7 +614,7 @@ pub struct CacheSettings {
     /// Directory the `"file"` backend stores entries in, one file per
     /// key. Required when `backend = "file"`; without it the resolvers
     /// treat the backend as unknown.
-    pub file_cache_dir: Option<std::path::PathBuf>,
+    pub file_cache_dir: Option<PathBuf>,
     /// Most entries the `"file"` backend keeps; the oldest go first.
     /// `None` means 100 000, `0` no cap.
     pub file_cache_max_entries: Option<usize>,
@@ -716,7 +717,7 @@ pub struct MailSettings {
     /// Directory the `"file"` mail backend writes `.eml` files to
     /// instead of sending. Required with `backend = "file"`: unset, the
     /// resolver returns an error.
-    pub file_email_dir: Option<std::path::PathBuf>,
+    pub file_email_dir: Option<PathBuf>,
 }
 
 with_setters!(MailSettings {
@@ -733,7 +734,7 @@ with_setters!(MailSettings {
     with_admins => admins: Vec<String>,
     with_managers => managers: Vec<String>,
     with_allow_recipients => allow_recipients: Option<Vec<String>>,
-    with_file_email_dir => file_email_dir: Option<std::path::PathBuf>,
+    with_file_email_dir => file_email_dir: Option<PathBuf>,
 });
 
 /// Named storage disks, built into a registry by
@@ -852,7 +853,7 @@ pub struct ServerSettings {
     pub runtime: Option<super::ServeRuntime>,
     /// Connections open at once, WebSockets included; the next client waits.
     /// `None` means 10 000. `RUSTANGO_MAX_CONNECTIONS` wins over it.
-    pub max_connections: Option<std::num::NonZeroUsize>,
+    pub max_connections: Option<NonZeroUsize>,
     /// Seconds a new connection gets to send its first request head. `None`
     /// means 30. `RUSTANGO_HEADER_READ_TIMEOUT_SECS` wins over it.
     pub header_read_timeout_secs: Option<std::num::NonZeroU64>,
@@ -998,7 +999,7 @@ pub struct BrandSettings {
     /// Local logo file for the operator console, relative to the
     /// working directory. Read once at boot with the tenant upload
     /// checks (PNG, JPEG, WebP or ICO; size cap) and served by the console.
-    pub logo_path: Option<std::path::PathBuf>,
+    pub logo_path: Option<PathBuf>,
     /// Accent color in hex, such as `"#2c6fb0"`. Tints primary buttons,
     /// links and the active nav item in the admin, the operator console
     /// and the built-in error pages; the tenant admin uses `Org.primary_color`.
@@ -1018,18 +1019,18 @@ pub struct BrandSettings {
 pub struct ThemeSettings {
     /// CSS file, relative to the working directory, such as
     /// `"static/theme.css"`. Read once at boot.
-    pub css: Option<std::path::PathBuf>,
+    pub css: Option<PathBuf>,
 }
 
 with_setters!(ThemeSettings {
-    with_css => css: Option<std::path::PathBuf>,
+    with_css => css: Option<PathBuf>,
 });
 
 with_setters!(BrandSettings {
     with_name => name: Option<String>,
     with_tagline => tagline: Option<String>,
     with_logo_url => logo_url: Option<String>,
-    with_logo_path => logo_path: Option<std::path::PathBuf>,
+    with_logo_path => logo_path: Option<PathBuf>,
     with_primary_color => primary_color: Option<String>,
     with_theme_mode => theme_mode: Option<String>,
 });

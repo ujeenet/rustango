@@ -61,6 +61,7 @@ pub use fields::{AdminSuperuserFields, AdminWrite};
 pub use scope::{for_table as queryset_scopes_for, QuerySetScope, QuerySetScopeFn};
 pub(crate) use scope::{row_pk, view_hook_rows, warn_scan_cap, ViewHookRows};
 
+use crate::core::WhereExpr;
 use axum::http::request::Parts;
 use serde_json::Value;
 
@@ -173,12 +174,9 @@ impl Hooks {
     }
 
     /// [`Self::scope_filters`] as `WHERE` terms.
-    pub(crate) fn scope_where(self, table: &str, parts: &Parts) -> Vec<crate::core::WhereExpr> {
+    pub(crate) fn scope_where(self, table: &str, parts: &Parts) -> Vec<WhereExpr> {
         let filters = self.scope_filters(table, parts);
-        filters
-            .into_iter()
-            .map(crate::core::WhereExpr::Predicate)
-            .collect()
+        filters.into_iter().map(WhereExpr::Predicate).collect()
     }
 
     /// The rows of `model` this request reaches: its global scopes, live
@@ -187,10 +185,10 @@ impl Hooks {
         self,
         model: &'static crate::core::ModelSchema,
         parts: &Parts,
-    ) -> Vec<crate::core::WhereExpr> {
+    ) -> Vec<WhereExpr> {
         let mut all = model.global_scope_exprs(&[]);
         let scopes = self.scope_filters(model.table, parts);
-        all.extend(scopes.into_iter().map(crate::core::WhereExpr::Predicate));
+        all.extend(scopes.into_iter().map(WhereExpr::Predicate));
         all
     }
 
@@ -294,7 +292,7 @@ impl Hooks {
     pub(crate) fn checks_written(
         self,
         table: &str,
-        scope: &[crate::core::WhereExpr],
+        scope: &[WhereExpr],
         action: Option<&str>,
     ) -> bool {
         !scope.is_empty() || self.judges(table, action)
@@ -311,7 +309,7 @@ impl Hooks {
             &'static crate::core::FieldSchema,
             crate::core::SqlValue,
         ),
-        scope: &[crate::core::WhereExpr],
+        scope: &[WhereExpr],
         action: Option<&str>,
     ) -> Result<bool, crate::sql::ExecError> {
         if !self.checks_written(model.table, scope, action) {

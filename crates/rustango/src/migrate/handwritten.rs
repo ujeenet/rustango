@@ -1,6 +1,7 @@
 //! Hand-written migration files: an empty scaffold, a data migration, or a
 //! data op appended to an existing file.
 
+use crate::migrate::MigrationScope;
 use std::path::Path;
 
 use super::error::MigrateError;
@@ -18,7 +19,7 @@ use super::snapshot::SchemaSnapshot;
 /// # Errors
 /// As [`crate::migrate::file::list_dir`] / [`crate::migrate::file::write`].
 pub fn make_empty(dir: &Path, name: &str) -> Result<Migration, MigrateError> {
-    make_empty_in_scope(dir, name, crate::migrate::MigrationScope::default())
+    make_empty_in_scope(dir, name, MigrationScope::default())
 }
 
 /// [`make_empty`] for `scope`: chains onto that scope's last file and copies
@@ -29,7 +30,7 @@ pub fn make_empty(dir: &Path, name: &str) -> Result<Migration, MigrateError> {
 pub fn make_empty_in_scope(
     dir: &Path,
     name: &str,
-    scope: crate::migrate::MigrationScope,
+    scope: MigrationScope,
 ) -> Result<Migration, MigrateError> {
     write_scaffold(dir, name, scope, Vec::new())
 }
@@ -39,7 +40,7 @@ pub fn make_empty_in_scope(
 pub(crate) fn write_scaffold(
     dir: &Path,
     name: &str,
-    scope: crate::migrate::MigrationScope,
+    scope: MigrationScope,
     forward: Vec<Operation>,
 ) -> Result<Migration, MigrateError> {
     crate::migrate::require_v1_project(dir)?;
@@ -98,13 +99,7 @@ pub fn make_data_migration(
     sql: &str,
     reverse_sql: Option<&str>,
 ) -> Result<Migration, MigrateError> {
-    make_data_migration_in_scope(
-        dir,
-        name,
-        sql,
-        reverse_sql,
-        crate::migrate::MigrationScope::default(),
-    )
+    make_data_migration_in_scope(dir, name, sql, reverse_sql, MigrationScope::default())
 }
 
 /// [`make_data_migration`] for `scope`: chains onto that scope's last file,
@@ -117,7 +112,7 @@ pub fn make_data_migration_in_scope(
     name: &str,
     sql: &str,
     reverse_sql: Option<&str>,
-    scope: crate::migrate::MigrationScope,
+    scope: MigrationScope,
 ) -> Result<Migration, MigrateError> {
     let op = Operation::Data(DataOp {
         sql: sql.to_owned(),

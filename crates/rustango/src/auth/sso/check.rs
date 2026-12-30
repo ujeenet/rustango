@@ -8,6 +8,7 @@ use crate::core::Model;
 use crate::migrate::try_table_exists_here;
 use crate::query::QuerySet;
 use crate::sql::{ExecError, ExistsPool as _, Pool};
+use std::collections::HashMap;
 
 use super::link::{any_link, LinkSource, ProviderKey};
 use super::provider::load_rows;
@@ -59,7 +60,7 @@ struct Candidate {
 #[cfg(feature = "tenancy")]
 async fn signup_modes<P: Model + Send>(
     pool: &Pool,
-) -> std::collections::HashMap<i64, (super::policy::SignupMode, bool)> {
+) -> HashMap<i64, (super::policy::SignupMode, bool)> {
     use crate::core::SqlValue;
     let cols = [
         "id",
@@ -72,10 +73,10 @@ async fn signup_modes<P: Model + Send>(
         Ok(rows) => rows,
         Err(e) => {
             tracing::warn!(target: "rustango::sso", "signup_mode unreadable, treated as closed: {e}");
-            return std::collections::HashMap::new();
+            return HashMap::new();
         }
     };
-    let set = |r: &std::collections::HashMap<String, SqlValue>, c: &str| matches!(r.get(c), Some(SqlValue::String(s)) if !s.trim().is_empty());
+    let set = |r: &HashMap<String, SqlValue>, c: &str| matches!(r.get(c), Some(SqlValue::String(s)) if !s.trim().is_empty());
     rows.iter()
         .filter_map(|r| {
             let id = match r.get("id") {
@@ -122,7 +123,7 @@ async fn candidates<P: Model + Send>(
     // The admin never links by email, whatever the row says.
     #[cfg(feature = "tenancy")]
     let (linking, modes) = if source == LinkSource::Admin {
-        (Vec::new(), std::collections::HashMap::new())
+        (Vec::new(), HashMap::new())
     } else {
         (
             email_linking::<P>(pool).await,
@@ -553,7 +554,7 @@ async fn stale_links<U: Model + crate::sql::DecodeModel + Send>(
         .await?;
     let ids: std::collections::BTreeSet<i64> = links.iter().map(|l| l.user_id).collect();
     let ids: Vec<i64> = ids.into_iter().collect();
-    let mut since = std::collections::HashMap::new();
+    let mut since = HashMap::new();
     for chunk in ids.chunks(crate::query::list_params::MAX_IN_VALUES) {
         let list = chunk.iter().copied().map(SqlValue::I64).collect();
         let users = QuerySet::<U>::new()

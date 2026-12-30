@@ -4,9 +4,11 @@
 //! HTTP path to a handler in [`super::views`]. Mounted via
 //! `Router::new().nest("/admin", admin::router(pool))`.
 
+use crate::core::ModelSchema;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use crate::sql::Pool;
@@ -60,13 +62,13 @@ static UNGATED_ADMIN_BUILT: std::sync::atomic::AtomicBool =
 
 /// `true` when this process built an admin anyone can read and write.
 pub(crate) fn ungated_admin_built() -> bool {
-    UNGATED_ADMIN_BUILT.load(std::sync::atomic::Ordering::Relaxed)
+    UNGATED_ADMIN_BUILT.load(Ordering::Relaxed)
 }
 
 /// Clear the flag. Callers hold [`ungated_flag_lock`].
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) fn reset_ungated_admin_built() {
-    UNGATED_ADMIN_BUILT.store(false, std::sync::atomic::Ordering::Relaxed);
+    UNGATED_ADMIN_BUILT.store(false, Ordering::Relaxed);
 }
 
 /// Serialises the tests that read or write the process-wide flag.
@@ -130,7 +132,7 @@ pub(crate) enum AdminDatabase {
 
 impl AdminDatabase {
     /// Whether this database holds `schema`'s table.
-    pub(crate) fn holds(self, schema: &crate::core::ModelSchema) -> bool {
+    pub(crate) fn holds(self, schema: &ModelSchema) -> bool {
         use crate::core::ModelScope;
         use crate::migrate::snapshot::in_system_chain;
         match self {
@@ -928,7 +930,7 @@ impl Builder {
         self.config
             .refuse_open_staff_access(&crate::env::tier_from_env());
         if self.config.ungated() {
-            UNGATED_ADMIN_BUILT.store(true, std::sync::atomic::Ordering::Relaxed);
+            UNGATED_ADMIN_BUILT.store(true, Ordering::Relaxed);
         }
         // A path `static_url` is served by this router, so its links carry the mount.
         let mut assets = Router::new();
@@ -1079,7 +1081,7 @@ static ROUTER_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atomic
 #[doc(hidden)]
 #[must_use]
 pub fn __router_builds() -> usize {
-    ROUTER_BUILDS.load(std::sync::atomic::Ordering::Relaxed)
+    ROUTER_BUILDS.load(Ordering::Relaxed)
 }
 
 /// The admin routes for a caller that builds them once and puts a
@@ -1098,7 +1100,7 @@ fn protected_routes(
     source: StateSource,
     mount_view: &dyn Fn(&str) -> bool,
 ) -> Router {
-    ROUTER_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    ROUTER_BUILDS.fetch_add(1, Ordering::Relaxed);
     super::helpers::refuse_omitted_required_columns(&|t| {
         mount_view(t)
             && match &source {
@@ -1269,7 +1271,7 @@ fn admin_login_table(table: &str) -> bool {
 
 /// Whether codenames decide who sees `schema`: it has permissions, and is
 /// not admin-only unless it is a grant table.
-fn follows_codenames(schema: &crate::core::ModelSchema) -> bool {
+fn follows_codenames(schema: &ModelSchema) -> bool {
     let admin_only = crate::core::table_policy::table_access(schema.table)
         == Some(crate::core::TableAccess::AdminOnly);
     #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
@@ -1334,7 +1336,7 @@ impl AppState {
     }
 
     /// What people call `model`: one row, and all of them.
-    pub(crate) fn labels(&self, model: &'static crate::core::ModelSchema) -> (String, String) {
+    pub(crate) fn labels(&self, model: &'static ModelSchema) -> (String, String) {
         #[cfg(feature = "_dynmodels")]
         if let Some(label) = self.runtime.label(model.table) {
             return (label.to_owned(), label.to_owned());
@@ -1344,7 +1346,7 @@ impl AppState {
     }
 
     /// The name of `model` in an error.
-    pub(crate) fn name<'a>(&'a self, model: &'static crate::core::ModelSchema) -> &'a str {
+    pub(crate) fn name<'a>(&'a self, model: &'static ModelSchema) -> &'a str {
         #[cfg(feature = "_dynmodels")]
         if let Some(label) = self.runtime.label(model.table) {
             return label;
@@ -1354,7 +1356,7 @@ impl AppState {
 
     /// `model` for a template: `label` and `label_plural` are for headings and
     /// breadcrumbs, `table` for routing.
-    pub(crate) fn named(&self, model: &'static crate::core::ModelSchema) -> serde_json::Value {
+    pub(crate) fn named(&self, model: &'static ModelSchema) -> serde_json::Value {
         let (label, label_plural) = self.labels(model);
         serde_json::json!({
             "name": self.name(model), "table": model.table, "label": label,
@@ -1365,7 +1367,7 @@ impl AppState {
     /// Fields this user may not write on `action`.
     pub(crate) fn locked_fields(
         &self,
-        model: &'static crate::core::ModelSchema,
+        model: &'static ModelSchema,
         action: crate::auth::object_permissions::AdminWrite,
     ) -> crate::auth::object_permissions::LockedFields {
         let superuser_only = if super::session::acting_superuser(&self.grant) {
@@ -1402,7 +1404,7 @@ impl AppState {
 
     /// Whether codenames decide if this request sees `schema`: for staff,
     /// a table it may reach; else [`follows_codenames`].
-    fn codename_gated(&self, schema: &crate::core::ModelSchema) -> bool {
+    fn codename_gated(&self, schema: &ModelSchema) -> bool {
         #[cfg(feature = "admin-staff")]
         if self.grant.is_staff() {
             return schema.permissions && self.config.staff_reach(schema.table);

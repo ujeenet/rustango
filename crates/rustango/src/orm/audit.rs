@@ -26,14 +26,20 @@
 //! Audited rows an FK `ON DELETE CASCADE` removes get a `delete` entry
 //! too, rows `SET NULL` / `SET DEFAULT` changes an `update` entry.
 
+use crate::core::{
+    DeleteQuery, FieldSchema, InsertQuery, LockMode, ModelSchema, SelectQuery, UpdateQuery,
+    WhereExpr,
+};
 use serde_json::{Map, Value};
+use std::future::Future;
+use std::pin::Pin;
 
 pub(crate) mod cascade;
 #[cfg(feature = "_dynmodels")]
 pub(crate) mod runtime;
 
-use crate::sql::sqlx;
 use crate::sql::ExecError;
+use crate::sql::{sqlx, DecodeModel, Dialect, HasPkValue, InsertReturningPool, PoolTx};
 
 /// Source of the change recorded in the audit log.
 ///
@@ -89,7 +95,7 @@ tokio::task_local! {
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub(crate) async fn with_link_changes<T>(
     links: Map<String, Value>,
-    fut: impl std::future::Future<Output = T>,
+    fut: impl Future<Output = T>,
 ) -> T {
     if links.is_empty() {
         return fut.await;
@@ -165,7 +171,7 @@ fn source_token(source: &AuditSource, via: Via<'_>) -> String {
 /// scope, writes record `AuditSource::System`.
 pub async fn with_source<F, T>(source: AuditSource, fut: F) -> T
 where
-    F: std::future::Future<Output = T>,
+    F: Future<Output = T>,
 {
     AUDIT_SOURCE
         .scope(source, SOURCE_TENANT.scope(None, fut))
@@ -178,7 +184,7 @@ where
 #[cfg(feature = "tenancy")]
 pub async fn with_tenant_source<F, T>(source: AuditSource, tenant: String, fut: F) -> T
 where
-    F: std::future::Future<Output = T>,
+    F: Future<Output = T>,
 {
     let scope = WriteScope {
         tenant: tenant.clone(),
@@ -199,7 +205,7 @@ pub(crate) async fn writing_to_tenant<F, T>(
     fut: F,
 ) -> T
 where
-    F: std::future::Future<Output = T>,
+    F: Future<Output = T>,
 {
     let pool = pool.map(crate::sql::PoolId::of);
     WRITE_TENANT.scope(WriteScope { tenant, pool }, fut).await
@@ -239,7 +245,7 @@ impl CapturedSource {
 
     pub(crate) async fn scope<F, T>(self, fut: F) -> T
     where
-        F: std::future::Future<Output = T>,
+        F: Future<Output = T>,
     {
         AUDIT_SOURCE
             .scope(self.source, SOURCE_TENANT.scope(self.tenant, fut))
@@ -414,13 +420,13 @@ const AUDIT_COLUMNS: [&str; 6] = [
 const AUDIT_ROWS_PER_INSERT_MAX: usize = 100;
 
 /// Entries per audit INSERT, so their binds fit the dialect's cap.
-fn audit_rows_per_insert(dialect: &dyn crate::sql::Dialect) -> usize {
+fn audit_rows_per_insert(dialect: &dyn Dialect) -> usize {
     crate::sql::rows_per_batch(dialect, AUDIT_COLUMNS.len(), AUDIT_ROWS_PER_INSERT_MAX)
 }
 
 /// One multi-row audit INSERT, rendered by the bulk-insert writer.
 fn audit_insert_stmt(
-    dialect: &dyn crate::sql::Dialect,
+    dialect: &dyn Dialect,
     entries: &[PendingEntry],
     via: Via<'_>,
 ) -> Result<crate::sql::CompiledStatement, sqlx::Error> {
@@ -537,7 +543,7 @@ pub fn snapshot_changes(after: &[(&str, Value)]) -> Value {
 /// missed `2026-09-20 08:00:00.123456` — the dump spelling, and what
 /// sqlx writes for a bound `NaiveDateTime` — and deleted rows hours
 /// after the cutoff.
-fn audit_cleanup_older_than_sql(dialect: &dyn crate::sql::Dialect) -> String {
+fn audit_cleanup_older_than_sql(dialect: &dyn Dialect) -> String {
     let t = dialect.quote_ident("rustango_audit_log");
     let oa = dialect.quote_ident("occurred_at");
     let p1 = dialect.placeholder(1);
@@ -557,7 +563,7 @@ fn audit_cleanup_older_than_sql(dialect: &dyn crate::sql::Dialect) -> String {
 /// cannot notice the statement changing.
 #[doc(hidden)]
 #[must_use]
-pub fn __test_cleanup_older_than_sql(dialect: &dyn crate::sql::Dialect) -> String {
+pub fn __test_cleanup_older_than_sql(dialect: &dyn Dialect) -> String {
     audit_cleanup_older_than_sql(dialect)
 }
 
@@ -565,7 +571,7 @@ pub fn __test_cleanup_older_than_sql(dialect: &dyn crate::sql::Dialect) -> Strin
 /// [`cleanup_keep_last_n`]. `ROW_NUMBER() OVER (PARTITION BY)` works
 /// on PG, MySQL 8+ and SQLite 3.25+, so only quoting and placeholders
 /// differ.
-fn audit_cleanup_keep_last_n_sql(dialect: &dyn crate::sql::Dialect) -> String {
+fn audit_cleanup_keep_last_n_sql(dialect: &dyn Dialect) -> String {
     let t = dialect.quote_ident("rustango_audit_log");
     let id = dialect.quote_ident("id");
     let et = dialect.quote_ident("entity_table");
@@ -625,7 +631,7 @@ pub struct AuditLog {
     pub source: String,
     #[rustango(help_text = "The changed fields as JSON, with before and after values.")]
     #[rustango(verbose_name = "Changes")]
-    pub changes: serde_json::Value,
+    pub changes: Value,
     #[rustango(index, default = "now()")]
     #[rustango(help_text = "When the change happened.")]
     #[rustango(verbose_name = "Occurred at")]
@@ -1175,9 +1181,9 @@ impl Retention {
 /// `sqlx::Error` from the audit emit (wrapped as `ExecError::Driver`).
 pub async fn delete_one_with_audit(
     pool: &crate::sql::Pool,
-    query: &crate::core::DeleteQuery,
+    query: &DeleteQuery,
     entry: &PendingEntry,
-) -> Result<u64, crate::sql::ExecError> {
+) -> Result<u64, ExecError> {
     // SQLite: the cascade reads before it deletes, so lock at BEGIN.
     let mut tx = crate::sql::write_tx(pool).await?;
     let affected = crate::sql::delete_tx(query, &mut tx).await?;
@@ -1190,10 +1196,7 @@ pub async fn delete_one_with_audit(
 
 /// Emit an audit entry inside an open `PoolTx`, so callers stay on the
 /// `PoolTx` API instead of unwrapping the backend variant themselves.
-async fn emit_one_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
-    entry: &PendingEntry,
-) -> Result<(), sqlx::Error> {
+async fn emit_one_tx(tx: &mut PoolTx<'_>, entry: &PendingEntry) -> Result<(), sqlx::Error> {
     let pool = tx.pool_id().clone();
     let via = Via::Tx(&pool);
     match &mut tx.conn {
@@ -1218,9 +1221,9 @@ async fn emit_one_tx(
 /// `sqlx::Error` from the audit emit.
 pub async fn save_one_with_audit(
     pool: &crate::sql::Pool,
-    query: &crate::core::UpdateQuery,
+    query: &UpdateQuery,
     entry: &PendingEntry,
-) -> Result<u64, crate::sql::ExecError> {
+) -> Result<u64, ExecError> {
     query.validate()?;
     let stmt = pool.render(|d| d.compile_update(query))?;
     let mut tx = crate::sql::write_tx(pool).await?;
@@ -1246,7 +1249,7 @@ pub(crate) enum DiffEmit {
 #[cfg(feature = "admin")]
 impl DiffEmit {
     /// An `audit(...)` model audits in the write's tx; others best-effort.
-    pub(crate) fn for_model(model: &crate::core::ModelSchema) -> Self {
+    pub(crate) fn for_model(model: &ModelSchema) -> Self {
         if model.audit_track.is_some() {
             Self::InTx
         } else {
@@ -1258,9 +1261,9 @@ impl DiffEmit {
 /// Write `entries` in the caller's `tx`: a failed emit fails the write.
 #[cfg(feature = "admin")]
 pub(crate) async fn emit_in_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     entries: &[PendingEntry],
-) -> Result<(), crate::sql::ExecError> {
+) -> Result<(), ExecError> {
     emit_many_tx(tx, entries).await
 }
 
@@ -1279,13 +1282,13 @@ pub(crate) enum RowDiffWrite {
 /// the write. The caller commits, so later writes can share the tx.
 #[cfg(feature = "admin")]
 pub(crate) async fn update_one_with_row_diff_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
-    query: &crate::core::UpdateQuery,
-    mut before: crate::core::SelectQuery,
-    fields: &[&'static crate::core::FieldSchema],
-    entry_of: impl FnOnce(&serde_json::Value) -> Option<PendingEntry>,
+    tx: &mut PoolTx<'_>,
+    query: &UpdateQuery,
+    mut before: SelectQuery,
+    fields: &[&'static FieldSchema],
+    entry_of: impl FnOnce(&Value) -> Option<PendingEntry>,
     emit: DiffEmit,
-) -> Result<RowDiffWrite, crate::sql::ExecError> {
+) -> Result<RowDiffWrite, ExecError> {
     query.validate()?;
     // Nothing to SET (an untouched edit): only the locked read runs.
     let stmt = if query.set.is_empty() {
@@ -1293,9 +1296,9 @@ pub(crate) async fn update_one_with_row_diff_tx(
     } else {
         Some(tx.render(|d| d.compile_update(query))?)
     };
-    before.lock_mode = Some(crate::core::LockMode {
+    before.lock_mode = Some(LockMode {
         silent_on_sqlite: true,
-        ..crate::core::LockMode::default()
+        ..LockMode::default()
     });
     let Some(row) = crate::sql::select_one_row_as_json_tx(tx, &before, fields).await? else {
         return Ok(RowDiffWrite::Gone);
@@ -1319,12 +1322,12 @@ pub(crate) async fn update_one_with_row_diff_tx(
 /// otherwise it comes back for the caller's best-effort emit.
 #[cfg(feature = "admin")]
 pub(crate) async fn insert_one_with_entry_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
-    query: &crate::core::InsertQuery,
-    pk_field: &crate::core::FieldSchema,
+    tx: &mut PoolTx<'_>,
+    query: &InsertQuery,
+    pk_field: &FieldSchema,
     entry_of: impl FnOnce(&crate::core::SqlValue) -> PendingEntry,
     emit: DiffEmit,
-) -> Result<(crate::core::SqlValue, Option<PendingEntry>), crate::sql::ExecError> {
+) -> Result<(crate::core::SqlValue, Option<PendingEntry>), ExecError> {
     let returning = crate::sql::insert_returning_tx(query, tx).await?;
     let pk = crate::sql::inserted_pk(query, &returning, pk_field)?;
     let entry = entry_of(&pk);
@@ -1347,10 +1350,10 @@ pub(crate) async fn insert_one_with_entry_tx(
 /// decode, plus `sqlx::Error` from the audit emit.
 pub async fn insert_one_with_audit<M>(
     pool: &crate::sql::Pool,
-    query: &crate::core::InsertQuery,
+    query: &InsertQuery,
     model: &mut M,
     entry: impl FnOnce(&M, AuditOp) -> PendingEntry,
-) -> Result<(), crate::sql::ExecError>
+) -> Result<(), ExecError>
 where
     M: crate::sql::AssignAutoPkPool,
 {
@@ -1366,9 +1369,9 @@ where
 /// (`Update`): a `DoUpdate` upsert runs a `DoNothing` pass first and
 /// upserts only when that skipped.
 async fn insert_or_upsert_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
-    query: &crate::core::InsertQuery,
-) -> Result<(crate::sql::InsertReturningPool, AuditOp), crate::sql::ExecError> {
+    tx: &mut PoolTx<'_>,
+    query: &InsertQuery,
+) -> Result<(InsertReturningPool, AuditOp), ExecError> {
     if !matches!(
         query.on_conflict,
         Some(crate::core::ConflictClause::DoUpdate { .. })
@@ -1379,7 +1382,7 @@ async fn insert_or_upsert_tx(
         ));
     }
     if !tx.dialect().supports_returning() {
-        return Err(crate::sql::ExecError::AuditUnsupported {
+        return Err(ExecError::AuditUnsupported {
             table: query.model.table,
             reason: "without RETURNING an audited upsert cannot tell an insert from an update",
         });
@@ -1388,7 +1391,7 @@ async fn insert_or_upsert_tx(
     probe.on_conflict = Some(crate::core::ConflictClause::DoNothing);
     match crate::sql::insert_returning_tx(&probe, tx).await {
         Ok(row) => Ok((row, AuditOp::Create)),
-        Err(crate::sql::ExecError::Driver(sqlx::Error::RowNotFound)) => Ok((
+        Err(ExecError::Driver(sqlx::Error::RowNotFound)) => Ok((
             crate::sql::insert_returning_tx(query, tx).await?,
             AuditOp::Update,
         )),
@@ -1399,18 +1402,15 @@ async fn insert_or_upsert_tx(
 /// Write `entries` in the caller's `tx`, for the derive's audited bulk insert.
 #[doc(hidden)]
 pub async fn __emit_many_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     entries: &[PendingEntry],
-) -> Result<(), crate::sql::ExecError> {
+) -> Result<(), ExecError> {
     emit_many_tx(tx, entries).await
 }
 
 /// Emit a batch of entries inside an open `PoolTx`, in bind-limit-sized
 /// multi-row INSERTs.
-async fn emit_many_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
-    entries: &[PendingEntry],
-) -> Result<(), crate::sql::ExecError> {
+async fn emit_many_tx(tx: &mut PoolTx<'_>, entries: &[PendingEntry]) -> Result<(), ExecError> {
     let via = Via::Tx(tx.pool_id());
     let stmts = entries
         .chunks(audit_rows_per_insert(tx.dialect()))
@@ -1424,13 +1424,13 @@ const BULK_AUDIT_CHUNK: usize = 500;
 
 /// `pk IN (pks)` on `model`.
 fn pk_in(
-    model: &'static crate::core::ModelSchema,
+    model: &'static ModelSchema,
     pks: Vec<crate::core::SqlValue>,
-) -> Result<crate::core::WhereExpr, crate::sql::ExecError> {
+) -> Result<WhereExpr, ExecError> {
     let pk = model
         .primary_key()
-        .ok_or(crate::sql::ExecError::MissingPrimaryKey { table: model.table })?;
-    Ok(crate::core::WhereExpr::Predicate(crate::core::Filter::new(
+        .ok_or(ExecError::MissingPrimaryKey { table: model.table })?;
+    Ok(WhereExpr::Predicate(crate::core::Filter::new(
         pk.column,
         crate::core::Op::In,
         crate::core::SqlValue::List(pks),
@@ -1439,19 +1439,19 @@ fn pk_in(
 
 /// Rows matching `where_clause`, read in `tx` (`FOR UPDATE` on PG/MySQL).
 async fn rows_in_tx<M>(
-    tx: &mut crate::sql::PoolTx<'_>,
-    model: &'static crate::core::ModelSchema,
-    where_clause: crate::core::WhereExpr,
+    tx: &mut PoolTx<'_>,
+    model: &'static ModelSchema,
+    where_clause: WhereExpr,
     lock: bool,
-) -> Result<Vec<M>, crate::sql::ExecError>
+) -> Result<Vec<M>, ExecError>
 where
-    M: crate::sql::DecodeModel,
+    M: DecodeModel,
 {
-    let mut select = crate::core::SelectQuery::new(model).where_clause(where_clause);
+    let mut select = SelectQuery::new(model).where_clause(where_clause);
     if lock {
-        select.lock_mode = Some(crate::core::LockMode {
+        select.lock_mode = Some(LockMode {
             silent_on_sqlite: true,
-            ..crate::core::LockMode::default()
+            ..LockMode::default()
         });
     }
     crate::sql::select_rows_tx_with_related::<M>(&select, tx).await
@@ -1459,7 +1459,7 @@ where
 
 /// `true` when only the row's own columns decide whether it matches, so
 /// writing other rows cannot move it in or out of the set.
-fn is_row_local(where_clause: &crate::core::WhereExpr) -> bool {
+fn is_row_local(where_clause: &WhereExpr) -> bool {
     use crate::core::WhereExpr as W;
     match where_clause {
         W::Predicate(_) => true,
@@ -1474,7 +1474,7 @@ fn is_row_local(where_clause: &crate::core::WhereExpr) -> bool {
 enum Pages<M> {
     /// Row-local WHERE: `… AND pk > last ORDER BY pk LIMIT n FOR UPDATE`.
     Keyset {
-        where_clause: crate::core::WhereExpr,
+        where_clause: WhereExpr,
         last: Option<crate::core::SqlValue>,
         done: bool,
     },
@@ -1485,13 +1485,13 @@ enum Pages<M> {
 
 impl<M> Pages<M>
 where
-    M: crate::sql::HasPkValue + crate::sql::DecodeModel,
+    M: HasPkValue + DecodeModel,
 {
     async fn start(
-        tx: &mut crate::sql::PoolTx<'_>,
-        model: &'static crate::core::ModelSchema,
-        where_clause: &crate::core::WhereExpr,
-    ) -> Result<Self, crate::sql::ExecError> {
+        tx: &mut PoolTx<'_>,
+        model: &'static ModelSchema,
+        where_clause: &WhereExpr,
+    ) -> Result<Self, ExecError> {
         if is_row_local(where_clause) {
             return Ok(Self::Keyset {
                 where_clause: where_clause.clone(),
@@ -1506,9 +1506,9 @@ where
     /// The next page; empty when the set is exhausted.
     async fn next(
         &mut self,
-        tx: &mut crate::sql::PoolTx<'_>,
-        model: &'static crate::core::ModelSchema,
-    ) -> Result<Vec<M>, crate::sql::ExecError> {
+        tx: &mut PoolTx<'_>,
+        model: &'static ModelSchema,
+    ) -> Result<Vec<M>, ExecError> {
         match self {
             Self::Pinned(rows) => Ok(rows.by_ref().take(BULK_AUDIT_CHUNK).collect()),
             Self::Keyset {
@@ -1521,19 +1521,21 @@ where
                 }
                 let pk = model
                     .primary_key()
-                    .ok_or(crate::sql::ExecError::MissingPrimaryKey { table: model.table })?;
+                    .ok_or(ExecError::MissingPrimaryKey { table: model.table })?;
                 let mut page_where = where_clause.clone();
                 if let Some(last) = last.take() {
-                    page_where.push_and(crate::core::WhereExpr::Predicate(
-                        crate::core::Filter::new(pk.column, crate::core::Op::Gt, last),
-                    ));
+                    page_where.push_and(WhereExpr::Predicate(crate::core::Filter::new(
+                        pk.column,
+                        crate::core::Op::Gt,
+                        last,
+                    )));
                 }
-                let mut select = crate::core::SelectQuery::new(model).where_clause(page_where);
+                let mut select = SelectQuery::new(model).where_clause(page_where);
                 select.order_by = vec![crate::core::OrderItem::column(pk.column, false)];
                 select.limit = Some(BULK_AUDIT_CHUNK as i64);
-                select.lock_mode = Some(crate::core::LockMode {
+                select.lock_mode = Some(LockMode {
                     silent_on_sqlite: true,
-                    ..crate::core::LockMode::default()
+                    ..LockMode::default()
                 });
                 let rows: Vec<M> =
                     crate::sql::select_rows_tx_with_related::<M>(&select, tx).await?;
@@ -1553,11 +1555,11 @@ where
 /// As [`delete_one_with_audit`], plus the pre-delete SELECT.
 pub async fn delete_many_with_audit<M>(
     pool: &crate::sql::Pool,
-    query: &crate::core::DeleteQuery,
+    query: &DeleteQuery,
     entry: impl Fn(&M) -> PendingEntry,
-) -> Result<u64, crate::sql::ExecError>
+) -> Result<u64, ExecError>
 where
-    M: crate::sql::HasPkValue + crate::sql::DecodeModel,
+    M: HasPkValue + DecodeModel,
 {
     delete_each_with_audit(pool, std::slice::from_ref(query), entry).await
 }
@@ -1570,11 +1572,11 @@ where
 #[doc(hidden)]
 pub async fn delete_each_with_audit<M>(
     pool: &crate::sql::Pool,
-    queries: &[crate::core::DeleteQuery],
+    queries: &[DeleteQuery],
     entry: impl Fn(&M) -> PendingEntry,
-) -> Result<u64, crate::sql::ExecError>
+) -> Result<u64, ExecError>
 where
-    M: crate::sql::HasPkValue + crate::sql::DecodeModel,
+    M: HasPkValue + DecodeModel,
 {
     let mut tx = crate::sql::write_tx(pool).await?;
     let mut affected = 0;
@@ -1586,7 +1588,7 @@ where
                 break;
             }
             let pks = chunk.iter().map(M::__rustango_pk_value_impl).collect();
-            let delete = crate::core::DeleteQuery {
+            let delete = DeleteQuery {
                 model: query.model,
                 where_clause: pk_in(query.model, pks)?,
             };
@@ -1607,21 +1609,21 @@ where
 /// As [`save_one_with_audit`], plus the SELECTs around the update.
 pub async fn update_many_with_audit<M>(
     pool: &crate::sql::Pool,
-    query: &crate::core::UpdateQuery,
+    query: &UpdateQuery,
     entry: impl Fn(&M) -> PendingEntry,
-) -> Result<u64, crate::sql::ExecError>
+) -> Result<u64, ExecError>
 where
-    M: crate::sql::HasPkValue + crate::sql::DecodeModel,
+    M: HasPkValue + DecodeModel,
 {
     let pk = query
         .model
         .primary_key()
-        .ok_or(crate::sql::ExecError::MissingPrimaryKey {
+        .ok_or(ExecError::MissingPrimaryKey {
             table: query.model.table,
         })?;
     // The after-write re-read is by PK, so a PK change would go unaudited.
     if query.set.iter().any(|a| a.column == pk.column) {
-        return Err(crate::sql::ExecError::AuditUnsupported {
+        return Err(ExecError::AuditUnsupported {
             table: query.model.table,
             reason: "a bulk update cannot change the primary key",
         });
@@ -1636,7 +1638,7 @@ where
         }
         let pks: Vec<crate::core::SqlValue> =
             chunk.iter().map(M::__rustango_pk_value_impl).collect();
-        let update = crate::core::UpdateQuery::new(
+        let update = UpdateQuery::new(
             query.model,
             query.set.clone(),
             pk_in(query.model, pks.clone())?,
@@ -1653,33 +1655,30 @@ where
 
 /// Audited `UPDATE` runner a model hands to generic code, through
 /// `Model::__rustango_audited_update`.
-pub type AuditedUpdate = for<'a> fn(
-    &'a crate::sql::Pool,
-    &'a crate::core::UpdateQuery,
-    AuditOp,
-) -> std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<u64, crate::sql::ExecError>> + Send + 'a>,
->;
+pub type AuditedUpdate =
+    for<'a> fn(
+        &'a crate::sql::Pool,
+        &'a UpdateQuery,
+        AuditOp,
+    ) -> Pin<Box<dyn Future<Output = Result<u64, ExecError>> + Send + 'a>>;
 
 /// Audited `DELETE` runner, through `Model::__rustango_audited_delete`.
-pub type AuditedDelete = for<'a> fn(
-    &'a crate::sql::Pool,
-    &'a crate::core::DeleteQuery,
-) -> std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<u64, crate::sql::ExecError>> + Send + 'a>,
->;
+pub type AuditedDelete =
+    for<'a> fn(
+        &'a crate::sql::Pool,
+        &'a DeleteQuery,
+    ) -> Pin<Box<dyn Future<Output = Result<u64, ExecError>> + Send + 'a>>;
 
 /// Audited cascade reader, through `Model::__rustango_audited_cascade`:
 /// the rows matching the WHERE, locked in the transaction, as
 /// `(pk, delete entry)` pairs.
 pub type AuditedCascade = for<'a, 't> fn(
-    &'a mut crate::sql::PoolTx<'t>,
-    crate::core::WhereExpr,
-) -> std::pin::Pin<
+    &'a mut PoolTx<'t>,
+    WhereExpr,
+) -> Pin<
     Box<
-        dyn std::future::Future<
-                Output = Result<Vec<(crate::core::SqlValue, PendingEntry)>, crate::sql::ExecError>,
-            > + Send
+        dyn Future<Output = Result<Vec<(crate::core::SqlValue, PendingEntry)>, ExecError>>
+            + Send
             + 'a,
     >,
 >;
@@ -1691,13 +1690,13 @@ pub type AuditedCascade = for<'a, 't> fn(
 /// As the SELECT.
 #[doc(hidden)]
 pub async fn cascade_rows<M>(
-    tx: &mut crate::sql::PoolTx<'_>,
-    model: &'static crate::core::ModelSchema,
-    rows: crate::core::WhereExpr,
+    tx: &mut PoolTx<'_>,
+    model: &'static ModelSchema,
+    rows: WhereExpr,
     entry: impl Fn(&M) -> PendingEntry,
-) -> Result<Vec<(crate::core::SqlValue, PendingEntry)>, crate::sql::ExecError>
+) -> Result<Vec<(crate::core::SqlValue, PendingEntry)>, ExecError>
 where
-    M: crate::sql::HasPkValue + crate::sql::DecodeModel,
+    M: HasPkValue + DecodeModel,
 {
     let found: Vec<M> = rows_in_tx(tx, model, rows, true).await?;
     Ok(found
@@ -1708,48 +1707,41 @@ where
 
 /// Audited `create` recorder, through `Model::__rustango_audited_create`:
 /// re-reads the new row by PK in the insert's transaction and emits its entry.
-pub type AuditedCreate = for<'a, 't> fn(
-    &'a mut crate::sql::PoolTx<'t>,
-    crate::core::SqlValue,
-) -> std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<(), crate::sql::ExecError>> + Send + 'a>,
->;
+pub type AuditedCreate =
+    for<'a, 't> fn(
+        &'a mut PoolTx<'t>,
+        crate::core::SqlValue,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ExecError>> + Send + 'a>>;
 
 /// Audited `update` recorder, through `Model::__rustango_audited_update_record`:
 /// re-reads the updated row by PK in the update's transaction.
-pub type AuditedUpdateRecord = for<'a, 't> fn(
-    &'a mut crate::sql::PoolTx<'t>,
-    crate::core::SqlValue,
-) -> std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<(), crate::sql::ExecError>> + Send + 'a>,
->;
+pub type AuditedUpdateRecord =
+    for<'a, 't> fn(
+        &'a mut PoolTx<'t>,
+        crate::core::SqlValue,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ExecError>> + Send + 'a>>;
 
 /// Builds the entry of a row a write returned whole, through
 /// `Model::__rustango_audited_row`; `None` when no row came back (MySQL).
-pub type AuditedRow = fn(
-    &crate::sql::InsertReturningPool,
-    AuditOp,
-) -> Option<Result<PendingEntry, crate::sql::ExecError>>;
+pub type AuditedRow = fn(&InsertReturningPool, AuditOp) -> Option<Result<PendingEntry, ExecError>>;
 
 /// The `M` in `row`, as `entry` records it.
 #[doc(hidden)]
-pub fn entry_of_row<M: crate::sql::DecodeModel>(
-    row: &crate::sql::InsertReturningPool,
+pub fn entry_of_row<M: DecodeModel>(
+    row: &InsertReturningPool,
     entry: impl Fn(&M) -> PendingEntry,
-) -> Option<Result<PendingEntry, crate::sql::ExecError>> {
+) -> Option<Result<PendingEntry, ExecError>> {
     row.model::<M>().map(|m| m.map(|m| entry(&m)))
 }
 
 /// Every column of `model`: what an [`AuditedRow`] needs returned.
-fn whole_row(model: &crate::core::ModelSchema) -> Vec<&'static str> {
+fn whole_row(model: &ModelSchema) -> Vec<&'static str> {
     model.scalar_fields().map(|f| f.column).collect()
 }
 
 /// A failed audit entry of a write on `table`.
-fn audit_failed(
-    table: &'static str,
-) -> impl FnOnce(crate::sql::ExecError) -> crate::sql::ExecError {
-    move |e| crate::sql::ExecError::AuditWrite {
+fn audit_failed(table: &'static str) -> impl FnOnce(ExecError) -> ExecError {
+    move |e| ExecError::AuditWrite {
         table,
         source: Box::new(e),
     }
@@ -1767,7 +1759,7 @@ pub(crate) struct TxUpdate(Option<UpdateRecorder>);
 enum UpdateRecorder {
     Derived(AuditedUpdateRecord, Option<AuditedRow>),
     #[cfg(feature = "_dynmodels")]
-    Runtime(&'static crate::core::ModelSchema),
+    Runtime(&'static ModelSchema),
 }
 
 #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
@@ -1777,9 +1769,9 @@ impl TxUpdate {
     /// [`update`], or its audit entry would be lost. That unlocked write is
     /// refused when the row needs a locked re-check (`rechecks`).
     pub(crate) fn for_model(
-        model: &'static crate::core::ModelSchema,
+        model: &'static ModelSchema,
         rechecks: bool,
-    ) -> Result<Option<Self>, crate::sql::ExecError> {
+    ) -> Result<Option<Self>, ExecError> {
         #[cfg(feature = "_dynmodels")]
         if runtime::audits(model) {
             return Ok(Some(Self(Some(UpdateRecorder::Runtime(model)))));
@@ -1792,7 +1784,7 @@ impl TxUpdate {
         entry: Option<&crate::core::ModelEntry>,
         table: &'static str,
         rechecks: bool,
-    ) -> Result<Option<Self>, crate::sql::ExecError> {
+    ) -> Result<Option<Self>, ExecError> {
         let Some(entry) = entry else {
             return Ok(Some(Self(None)));
         };
@@ -1801,7 +1793,7 @@ impl TxUpdate {
                 record,
                 entry.audited_row(),
             ))))),
-            (None, Some(_)) if rechecks => Err(crate::sql::ExecError::AuditUnsupported {
+            (None, Some(_)) if rechecks => Err(ExecError::AuditUnsupported {
                 table,
                 reason: "a scoped or hooked update needs an in-transaction audit",
             }),
@@ -1817,10 +1809,10 @@ impl TxUpdate {
     #[cfg(feature = "template_views")]
     pub(crate) async fn run(
         self,
-        tx: &mut crate::sql::PoolTx<'_>,
-        query: &crate::core::UpdateQuery,
+        tx: &mut PoolTx<'_>,
+        query: &UpdateQuery,
         pk: crate::core::SqlValue,
-    ) -> Result<u64, crate::sql::ExecError> {
+    ) -> Result<u64, ExecError> {
         Ok(self.run_returning(tx, query, pk, &[]).await?.0)
     }
 
@@ -1831,11 +1823,11 @@ impl TxUpdate {
     /// As [`Self::run`]; MySQL has no RETURNING.
     pub(crate) async fn run_returning(
         self,
-        tx: &mut crate::sql::PoolTx<'_>,
-        query: &crate::core::UpdateQuery,
+        tx: &mut PoolTx<'_>,
+        query: &UpdateQuery,
         pk: crate::core::SqlValue,
         returning: &[&'static str],
-    ) -> Result<(u64, Option<crate::sql::InsertReturningPool>), crate::sql::ExecError> {
+    ) -> Result<(u64, Option<InsertReturningPool>), ExecError> {
         #[cfg(feature = "_dynmodels")]
         if let Some(UpdateRecorder::Runtime(_)) = self.0 {
             return Ok((runtime::update(tx, query, AuditOp::Update).await?, None));
@@ -1879,10 +1871,10 @@ impl TxUpdate {
     /// A failed audit write.
     pub(crate) async fn record(
         self,
-        tx: &mut crate::sql::PoolTx<'_>,
+        tx: &mut PoolTx<'_>,
         table: &'static str,
         pk: crate::core::SqlValue,
-    ) -> Result<(), crate::sql::ExecError> {
+    ) -> Result<(), ExecError> {
         let Some(record) = self.0 else {
             return Ok(());
         };
@@ -1901,7 +1893,7 @@ impl TxUpdate {
 /// hand-written entry may have only a recorder that runs on a pool.
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub(crate) fn outside_tx(
-    model: &'static crate::core::ModelSchema,
+    model: &'static ModelSchema,
     updates: bool,
     deletes: bool,
 ) -> Option<&'static str> {
@@ -1935,13 +1927,13 @@ fn entry_outside_tx(
 fn cascade_reader(
     entry: Option<&crate::core::ModelEntry>,
     table: &'static str,
-) -> Result<Option<AuditedCascade>, crate::sql::ExecError> {
+) -> Result<Option<AuditedCascade>, ExecError> {
     if !entry.is_some_and(|e| e.audited_delete().is_some() || e.audited_update().is_some()) {
         return Ok(None);
     }
     match entry.and_then(|e| e.audited_cascade()) {
         Some(reader) => Ok(Some(reader)),
-        None => Err(crate::sql::ExecError::AuditUnsupported {
+        None => Err(ExecError::AuditUnsupported {
             table,
             reason: "an audited delete in a transaction needs the derived reader",
         }),
@@ -1953,13 +1945,13 @@ fn cascade_reader(
 pub(crate) enum CascadeReader {
     Derived(AuditedCascade),
     #[cfg(feature = "_dynmodels")]
-    Runtime(&'static crate::core::ModelSchema),
+    Runtime(&'static ModelSchema),
 }
 
 impl CascadeReader {
     /// `None` when deletes of `model` are not audited.
     #[cfg(any(feature = "admin", feature = "template_views", feature = "_dynmodels"))]
-    fn of(model: &'static crate::core::ModelSchema) -> Result<Option<Self>, crate::sql::ExecError> {
+    fn of(model: &'static ModelSchema) -> Result<Option<Self>, ExecError> {
         #[cfg(feature = "_dynmodels")]
         if runtime::audits(model) {
             return Ok(Some(Self::Runtime(model)));
@@ -1970,9 +1962,9 @@ impl CascadeReader {
 
     async fn read(
         self,
-        tx: &mut crate::sql::PoolTx<'_>,
-        rows: crate::core::WhereExpr,
-    ) -> Result<Vec<(crate::core::SqlValue, PendingEntry)>, crate::sql::ExecError> {
+        tx: &mut PoolTx<'_>,
+        rows: WhereExpr,
+    ) -> Result<Vec<(crate::core::SqlValue, PendingEntry)>, ExecError> {
         match self {
             Self::Derived(read) => read(tx, rows).await,
             #[cfg(feature = "_dynmodels")]
@@ -1991,11 +1983,11 @@ impl CascadeReader {
 /// reader is [`crate::sql::ExecError::AuditUnsupported`].
 #[cfg(any(feature = "admin", feature = "template_views", feature = "_dynmodels"))]
 pub(crate) async fn remove_rows_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
-    model: &'static crate::core::ModelSchema,
-    (row, by_pk): (crate::core::WhereExpr, crate::core::WhereExpr),
-    stamp: Option<&crate::core::UpdateQuery>,
-) -> Result<u64, crate::sql::ExecError> {
+    tx: &mut PoolTx<'_>,
+    model: &'static ModelSchema,
+    (row, by_pk): (WhereExpr, WhereExpr),
+    stamp: Option<&UpdateQuery>,
+) -> Result<u64, ExecError> {
     let reader = CascadeReader::of(model)?;
     let (n, entries) = match stamp {
         None => {
@@ -2003,7 +1995,7 @@ pub(crate) async fn remove_rows_tx(
                 Some(r) => r.read(tx, row.clone()).await?,
                 None => Vec::new(),
             };
-            let q = crate::core::DeleteQuery {
+            let q = DeleteQuery {
                 model,
                 where_clause: row,
             };
@@ -2045,13 +2037,13 @@ pub(crate) async fn remove_rows_tx(
 /// # Errors
 /// As the re-read SELECT and the emit.
 pub async fn record_create<M>(
-    tx: &mut crate::sql::PoolTx<'_>,
-    model: &'static crate::core::ModelSchema,
+    tx: &mut PoolTx<'_>,
+    model: &'static ModelSchema,
     pk: crate::core::SqlValue,
     entry: impl Fn(&M) -> PendingEntry,
-) -> Result<(), crate::sql::ExecError>
+) -> Result<(), ExecError>
 where
-    M: crate::sql::DecodeModel,
+    M: DecodeModel,
 {
     record_by_pk(
         tx,
@@ -2070,13 +2062,13 @@ where
 /// As the re-read SELECT and the emit.
 #[doc(hidden)]
 pub async fn record_update<M>(
-    tx: &mut crate::sql::PoolTx<'_>,
-    model: &'static crate::core::ModelSchema,
+    tx: &mut PoolTx<'_>,
+    model: &'static ModelSchema,
     pk: crate::core::SqlValue,
     entry: impl Fn(&M) -> PendingEntry,
-) -> Result<(), crate::sql::ExecError>
+) -> Result<(), ExecError>
 where
-    M: crate::sql::DecodeModel,
+    M: DecodeModel,
 {
     record_by_pk(
         tx,
@@ -2089,18 +2081,18 @@ where
 }
 
 async fn record_by_pk<M>(
-    tx: &mut crate::sql::PoolTx<'_>,
-    model: &'static crate::core::ModelSchema,
+    tx: &mut PoolTx<'_>,
+    model: &'static ModelSchema,
     pk: crate::core::SqlValue,
     entry: impl Fn(&M) -> PendingEntry,
     missing: &'static str,
-) -> Result<(), crate::sql::ExecError>
+) -> Result<(), ExecError>
 where
-    M: crate::sql::DecodeModel,
+    M: DecodeModel,
 {
     let rows: Vec<M> = rows_in_tx(tx, model, pk_in(model, vec![pk])?, false).await?;
     if rows.len() != 1 {
-        return Err(crate::sql::ExecError::AuditUnsupported {
+        return Err(ExecError::AuditUnsupported {
             table: model.table,
             reason: missing,
         });
@@ -2113,7 +2105,7 @@ where
     not(any(feature = "admin", feature = "tenancy", feature = "forms")),
     allow(dead_code)
 )]
-fn audited_create(model: &crate::core::ModelSchema) -> Option<AuditedCreate> {
+fn audited_create(model: &ModelSchema) -> Option<AuditedCreate> {
     crate::core::ModelEntry::for_schema(model).and_then(|e| e.audited_create())
 }
 
@@ -2122,7 +2114,7 @@ fn audited_create(model: &crate::core::ModelSchema) -> Option<AuditedCreate> {
     not(any(feature = "admin", feature = "tenancy", feature = "forms")),
     allow(dead_code)
 )]
-pub(crate) fn audits_creates(model: &crate::core::ModelSchema) -> bool {
+pub(crate) fn audits_creates(model: &ModelSchema) -> bool {
     #[cfg(feature = "_dynmodels")]
     if runtime::audits(model) {
         return true;
@@ -2144,9 +2136,9 @@ pub(crate) fn audits_creates(model: &crate::core::ModelSchema) -> bool {
 )]
 pub(crate) async fn insert(
     pool: &crate::sql::Pool,
-    query: &crate::core::InsertQuery,
-    pk_field: &crate::core::FieldSchema,
-) -> Result<crate::core::SqlValue, crate::sql::ExecError> {
+    query: &InsertQuery,
+    pk_field: &FieldSchema,
+) -> Result<crate::core::SqlValue, ExecError> {
     Ok(insert_returning(pool, query, pk_field).await?.0)
 }
 
@@ -2160,9 +2152,9 @@ pub(crate) async fn insert(
 )]
 pub(crate) async fn insert_returning(
     pool: &crate::sql::Pool,
-    query: &crate::core::InsertQuery,
-    pk_field: &crate::core::FieldSchema,
-) -> Result<(crate::core::SqlValue, crate::sql::InsertReturningPool), crate::sql::ExecError> {
+    query: &InsertQuery,
+    pk_field: &FieldSchema,
+) -> Result<(crate::core::SqlValue, InsertReturningPool), ExecError> {
     if !audits_creates(query.model) {
         let returning = crate::sql::insert_returning_pool(query, pool).await?;
         let pk = crate::sql::inserted_pk(query, &returning, pk_field)?;
@@ -2181,10 +2173,10 @@ pub(crate) async fn insert_returning(
 /// As [`crate::sql::insert_returning_tx`], plus the audit write.
 #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
 pub(crate) async fn insert_tx_on(
-    tx: &mut crate::sql::PoolTx<'_>,
-    query: &crate::core::InsertQuery,
-    pk_field: &crate::core::FieldSchema,
-) -> Result<crate::core::SqlValue, crate::sql::ExecError> {
+    tx: &mut PoolTx<'_>,
+    query: &InsertQuery,
+    pk_field: &FieldSchema,
+) -> Result<crate::core::SqlValue, ExecError> {
     Ok(insert_returning_tx(tx, query, pk_field).await?.0)
 }
 
@@ -2193,10 +2185,10 @@ pub(crate) async fn insert_tx_on(
     allow(dead_code)
 )]
 pub(crate) async fn insert_returning_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
-    query: &crate::core::InsertQuery,
-    pk_field: &crate::core::FieldSchema,
-) -> Result<(crate::core::SqlValue, crate::sql::InsertReturningPool), crate::sql::ExecError> {
+    tx: &mut PoolTx<'_>,
+    query: &InsertQuery,
+    pk_field: &FieldSchema,
+) -> Result<(crate::core::SqlValue, InsertReturningPool), ExecError> {
     let entry = crate::core::ModelEntry::for_schema(query.model);
     // The entry comes from the row the INSERT returns, not from a re-read.
     let by_row = entry
@@ -2232,10 +2224,7 @@ pub(crate) async fn insert_returning_tx(
 ///
 /// # Errors
 /// As [`update_many_with_audit`] or [`crate::sql::update_pool`].
-pub async fn update(
-    pool: &crate::sql::Pool,
-    query: &crate::core::UpdateQuery,
-) -> Result<u64, crate::sql::ExecError> {
+pub async fn update(pool: &crate::sql::Pool, query: &UpdateQuery) -> Result<u64, ExecError> {
     update_as(pool, query, AuditOp::Update).await
 }
 
@@ -2245,9 +2234,9 @@ pub async fn update(
 /// As [`update`].
 pub async fn update_as(
     pool: &crate::sql::Pool,
-    query: &crate::core::UpdateQuery,
+    query: &UpdateQuery,
     op: AuditOp,
-) -> Result<u64, crate::sql::ExecError> {
+) -> Result<u64, ExecError> {
     #[cfg(feature = "_dynmodels")]
     if runtime::audits(query.model) {
         let mut tx = crate::sql::write_tx(pool).await?;
@@ -2265,10 +2254,7 @@ pub async fn update_as(
 ///
 /// # Errors
 /// As [`delete_many_with_audit`] or [`crate::sql::delete_pool`].
-pub async fn delete(
-    pool: &crate::sql::Pool,
-    query: &crate::core::DeleteQuery,
-) -> Result<u64, crate::sql::ExecError> {
+pub async fn delete(pool: &crate::sql::Pool, query: &DeleteQuery) -> Result<u64, ExecError> {
     #[cfg(feature = "_dynmodels")]
     if runtime::audits(query.model) {
         let mut tx = crate::sql::write_tx(pool).await?;
@@ -2291,9 +2277,9 @@ pub async fn bulk_update_with_audit<M>(
     pool: &crate::sql::Pool,
     query: &crate::core::BulkUpdateQuery,
     entry: impl Fn(&M) -> PendingEntry,
-) -> Result<u64, crate::sql::ExecError>
+) -> Result<u64, ExecError>
 where
-    M: crate::sql::DecodeModel,
+    M: DecodeModel,
 {
     if query.rows.is_empty() {
         return Ok(0);
@@ -2345,12 +2331,12 @@ pub async fn bulk_insert_with_audit<M>(
     pool: &crate::sql::Pool,
     query: &crate::core::BulkInsertQuery,
     entry: impl Fn(&M, AuditOp) -> PendingEntry,
-) -> Result<(), crate::sql::ExecError>
+) -> Result<(), ExecError>
 where
-    M: crate::sql::DecodeModel,
+    M: DecodeModel,
 {
     if !pool.dialect().supports_returning() {
-        return Err(crate::sql::ExecError::AuditUnsupported {
+        return Err(ExecError::AuditUnsupported {
             table: query.model.table,
             reason:
                 "without RETURNING a conflict-handling bulk insert cannot tell which rows it wrote",
@@ -2362,21 +2348,21 @@ where
     let pk_field = query
         .model
         .primary_key()
-        .ok_or(crate::sql::ExecError::MissingPrimaryKey {
+        .ok_or(ExecError::MissingPrimaryKey {
             table: query.model.table,
         })?;
     let mut tx = crate::sql::write_tx(pool).await?;
     let mut created = Vec::new();
     let mut skipped = Vec::new();
     for row in &query.rows {
-        let probe = crate::core::InsertQuery::new(query.model, query.columns.clone(), row.clone())
+        let probe = InsertQuery::new(query.model, query.columns.clone(), row.clone())
             .returning(vec![pk_field.column])
             .on_conflict(crate::core::ConflictClause::DoNothing);
         match crate::sql::insert_returning_tx(&probe, &mut tx).await {
             Ok(returning) => {
                 created.push(crate::sql::inserted_pk(&probe, &returning, pk_field)?);
             }
-            Err(crate::sql::ExecError::Driver(sqlx::Error::RowNotFound)) => {
+            Err(ExecError::Driver(sqlx::Error::RowNotFound)) => {
                 skipped.push(row.clone());
             }
             Err(e) => return Err(e),
@@ -2416,9 +2402,9 @@ where
 /// As [`crate::sql::truncate`], plus the audit emit.
 pub async fn truncate_with_audit(
     pool: &crate::sql::Pool,
-    model: &'static crate::core::ModelSchema,
+    model: &'static ModelSchema,
     mode: crate::sql::TruncateMode,
-) -> Result<u64, crate::sql::ExecError> {
+) -> Result<u64, ExecError> {
     let entity_table = model.table;
     crate::sql::truncate_refused(model, mode)?;
     let mut tx = crate::sql::write_tx(pool).await?;
@@ -2441,17 +2427,17 @@ pub async fn truncate_with_audit(
 #[doc(hidden)]
 #[must_use]
 pub fn before_image_query(
-    schema: &'static crate::core::ModelSchema,
+    schema: &'static ModelSchema,
     pk_column: &'static str,
     pk_value: crate::core::SqlValue,
     columns: &[&'static str],
-) -> crate::core::SelectQuery {
-    let mut q = crate::core::SelectQuery::by_pk(schema, pk_column, pk_value);
+) -> SelectQuery {
+    let mut q = SelectQuery::by_pk(schema, pk_column, pk_value);
     q.projection = Some(columns.to_vec());
     // Locked, so a concurrent save can't diff against the same stale row.
-    q.lock_mode = Some(crate::core::LockMode {
+    q.lock_mode = Some(LockMode {
         silent_on_sqlite: true,
-        ..crate::core::LockMode::default()
+        ..LockMode::default()
     });
     q
 }
@@ -2474,19 +2460,19 @@ pub fn before_image_query(
 #[allow(clippy::too_many_arguments)]
 pub async fn save_one_with_diff<F1, F2, F3>(
     pool: &crate::sql::Pool,
-    update_query: &crate::core::UpdateQuery,
-    before_query: &crate::core::SelectQuery,
+    update_query: &UpdateQuery,
+    before_query: &SelectQuery,
     entity_table: &'static str,
     entity_pk: String,
-    after_pairs: Vec<(&'static str, serde_json::Value)>,
+    after_pairs: Vec<(&'static str, Value)>,
     decode_before_pg: F1,
     decode_before_my: F2,
     decode_before_sqlite: F3,
-) -> Result<u64, crate::sql::ExecError>
+) -> Result<u64, ExecError>
 where
-    F1: FnOnce(&crate::sql::PgReturningRow) -> Vec<(&'static str, serde_json::Value)>,
-    F2: FnOnce(&crate::sql::MyReturningRow) -> Vec<(&'static str, serde_json::Value)>,
-    F3: FnOnce(&crate::sql::SqliteReturningRow) -> Vec<(&'static str, serde_json::Value)>,
+    F1: FnOnce(&crate::sql::PgReturningRow) -> Vec<(&'static str, Value)>,
+    F2: FnOnce(&crate::sql::MyReturningRow) -> Vec<(&'static str, Value)>,
+    F3: FnOnce(&crate::sql::SqliteReturningRow) -> Vec<(&'static str, Value)>,
 {
     let _ = (&decode_before_pg, &decode_before_my, &decode_before_sqlite);
     update_query.validate()?;
@@ -2500,7 +2486,7 @@ where
     // Only the pre-update SELECT differs per backend: each row type is a
     // different concrete type, so each arm calls its own `decode_before_*`.
     // A failed pre-read must not let the UPDATE commit unaudited.
-    let before_pairs: Option<Vec<(&'static str, serde_json::Value)>> = match &mut tx.conn {
+    let before_pairs: Option<Vec<(&'static str, Value)>> = match &mut tx.conn {
         #[cfg(feature = "postgres")]
         crate::sql::TxConn::Postgres(t) => crate::sql::bind_pg(
             crate::sql::audited::query(before_sql),
@@ -2545,13 +2531,13 @@ where
 /// Shared tail of every [`save_one_with_diff`] arm: run the compiled
 /// UPDATE, then emit the audit row if a BEFORE snapshot was captured.
 async fn finish_update_with_audit_diff(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     stmt: crate::sql::CompiledStatement,
-    before_pairs: Option<Vec<(&'static str, serde_json::Value)>>,
-    after_pairs: &[(&'static str, serde_json::Value)],
+    before_pairs: Option<Vec<(&'static str, Value)>>,
+    after_pairs: &[(&'static str, Value)],
     entity_table: &'static str,
     entity_pk: &str,
-) -> Result<u64, crate::sql::ExecError> {
+) -> Result<u64, ExecError> {
     // Return rows-affected: 0 means the PK no longer exists.
     let _affected = crate::sql::raw_execute_stmt_tx(tx, stmt).await?;
     let entry = before_pairs.and_then(|before| {

@@ -31,7 +31,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::request::Parts;
-use axum::http::Request;
+use axum::http::{Extensions, Request};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Router;
@@ -45,7 +45,7 @@ pub use crate::auth::principal::{AuthenticatedUser, CurrentUser};
 use super::auth_backends::{AuthError, BoxedBackend};
 use super::TenancyError;
 use crate::auth::permissions;
-use crate::core::tenant::Org;
+use crate::core::tenant::{Org, TenantSlug};
 
 // ------------------------------------------------------------------ Tenant pool resolution
 
@@ -53,7 +53,7 @@ use crate::core::tenant::Org;
 /// `None` when no context is mounted; `Some(Ok(None))` for an unknown tenant.
 pub(crate) async fn request_org(
     parts: &Parts,
-    ext: &axum::http::Extensions,
+    ext: &Extensions,
 ) -> Option<Result<Option<Arc<Org>>, TenancyError>> {
     Some(MountedTenantContext::of(ext)?.resolve(parts).await)
 }
@@ -70,7 +70,7 @@ impl crate::core::tenant::MountedLookup for crate::core::tenant::Mounted {
         }))
     }
 
-    fn mounted(ext: &axum::http::Extensions) -> bool {
+    fn mounted(ext: &Extensions) -> bool {
         MountedTenantContext::of(ext).is_some()
     }
 
@@ -93,14 +93,14 @@ pub(crate) struct SessionKeys<'a> {
 }
 
 /// The mounted context's [`SessionKeys`]. `None` when no context is mounted.
-pub(crate) fn session_keys(ext: &axum::http::Extensions) -> Option<SessionKeys<'_>> {
+pub(crate) fn session_keys(ext: &Extensions) -> Option<SessionKeys<'_>> {
     Some(MountedTenantContext::of(ext)?.session_keys())
 }
 
 /// `org`'s data pool, from the same context as `request_org`.
 /// `None` when no context is mounted.
 pub(crate) async fn request_pool(
-    ext: &axum::http::Extensions,
+    ext: &Extensions,
     org: &Org,
 ) -> Option<Result<Pool, TenancyError>> {
     Some(MountedTenantContext::of(ext)?.pool_for(ext, org).await)
@@ -113,10 +113,7 @@ pub(crate) async fn request_pool(
 /// **Fails closed.** No context, no tenant, or a resolver error all
 /// reject — an unresolvable tenant is exactly the case where guessing
 /// is what the vulnerability was.
-async fn tenant_pool(
-    parts: &Parts,
-    ext: &axum::http::Extensions,
-) -> Result<(Arc<Org>, Pool), Response> {
+async fn tenant_pool(parts: &Parts, ext: &Extensions) -> Result<(Arc<Org>, Pool), Response> {
     use crate::tenancy::extractors::TenantRejection;
     let resolved = async {
         let org = request_org(parts, ext)
@@ -141,14 +138,8 @@ pub(crate) async fn mounted_tenant_pool(parts: &Parts) -> Option<Result<Pool, Re
 
 /// `403` when an outer layer already bound another tenant than `tenant`:
 /// an auth layer never mixes the two.
-pub(crate) fn refuse_other_binding(
-    ext: &axum::http::Extensions,
-    tenant: &crate::core::tenant::TenantSlug,
-) -> Result<(), Response> {
-    if ext
-        .get::<crate::core::tenant::TenantSlug>()
-        .is_some_and(|t| t != tenant)
-    {
+pub(crate) fn refuse_other_binding(ext: &Extensions, tenant: &TenantSlug) -> Result<(), Response> {
+    if ext.get::<TenantSlug>().is_some_and(|t| t != tenant) {
         return Err(ApiError::forbidden("tenant mismatch").into_response());
     }
     Ok(())
@@ -183,7 +174,7 @@ async fn auth_middleware(
         Err(resp) => return resp,
     };
     // Tokens bind to the org id, so an org without one cannot authenticate.
-    let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) else {
+    let Some(tenant) = TenantSlug::of(&org) else {
         tracing::error!(target: "rustango::tenancy::middleware", slug = %org.slug, "require_auth: resolved org has no id");
         return ApiError::internal("tenant has no id").into_response();
     };
@@ -255,7 +246,7 @@ async fn auth_middleware(
 }
 
 /// Put back what `ext` held of `T` before a temporary insert.
-fn restore<T: Clone + Send + Sync + 'static>(ext: &mut axum::http::Extensions, prev: Option<T>) {
+fn restore<T: Clone + Send + Sync + 'static>(ext: &mut Extensions, prev: Option<T>) {
     match prev {
         Some(v) => ext.insert(v),
         None => ext.remove::<T>(),
@@ -288,7 +279,7 @@ async fn caller_perms(parts: &mut Parts) -> Result<permissions::CallerPerms, Res
     // a permission read against the wrong database is how tenant A's
     // admin became tenant B's admin.
     let (org, pool) = tenant_pool(parts, &parts.extensions).await?;
-    if let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) {
+    if let Some(tenant) = TenantSlug::of(&org) {
         refuse_other_binding(&parts.extensions, &tenant)?;
     }
     read_perms(parts, user.id(), &pool).await
@@ -319,7 +310,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for permissions::CallerP
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
         let (org, pool) = tenant_pool(parts, &parts.extensions).await?;
-        if let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) {
+        if let Some(tenant) = TenantSlug::of(&org) {
             refuse_other_binding(&parts.extensions, &tenant)?;
         }
         let uid = match crate::auth::access::Caller::signed_in(parts, &org).await {

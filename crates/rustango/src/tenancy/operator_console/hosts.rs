@@ -37,6 +37,7 @@ use super::super::auth;
 use super::super::org_host::{self, HostError};
 use super::{inject_op_brand, render, urlencoding_lite, ConsoleState};
 use crate::core::Column as _;
+use crate::http::{Form, Path};
 use crate::sql::FetcherPool as _;
 
 #[derive(Deserialize)]
@@ -67,7 +68,7 @@ pub(super) struct HostActionForm {
 /// The page: base host first, then every extra, with its controls.
 pub(super) async fn org_hosts_view(
     State(state): State<ConsoleState>,
-    crate::http::Path(slug): crate::http::Path<String>,
+    Path(slug): Path<String>,
     Extension(op): Extension<auth::Operator>,
     Query(q): Query<HostsQuery>,
 ) -> Response<Body> {
@@ -101,10 +102,10 @@ pub(super) async fn org_hosts_view(
 /// Bind one more hostname to this tenant.
 pub(super) async fn org_hosts_add(
     State(state): State<ConsoleState>,
-    crate::http::Path(slug): crate::http::Path<String>,
+    Path(slug): Path<String>,
     Extension(op): Extension<auth::Operator>,
     apex: Option<Extension<crate::tenancy::server::LinkApex>>,
-    crate::http::Form(form): crate::http::Form<AddForm>,
+    Form(form): Form<AddForm>,
 ) -> Response<Body> {
     let apex = apex.map(|Extension(a)| a).unwrap_or_default().get();
     match org_host::add_host(&state.registry, &slug, &form.hostname, &apex).await {
@@ -119,9 +120,9 @@ pub(super) async fn org_hosts_add(
 /// Unbind a hostname. Refused for the base host.
 pub(super) async fn org_hosts_remove(
     State(state): State<ConsoleState>,
-    crate::http::Path(slug): crate::http::Path<String>,
+    Path(slug): Path<String>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Form(form): crate::http::Form<HostActionForm>,
+    Form(form): Form<HostActionForm>,
 ) -> Response<Body> {
     match org_host::remove_host(&state.registry, &slug, &form.hostname).await {
         Ok(()) => {
@@ -135,9 +136,9 @@ pub(super) async fn org_hosts_remove(
 /// Park or un-park a hostname without losing the record.
 pub(super) async fn org_hosts_toggle(
     State(state): State<ConsoleState>,
-    crate::http::Path(slug): crate::http::Path<String>,
+    Path(slug): Path<String>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Form(form): crate::http::Form<HostActionForm>,
+    Form(form): Form<HostActionForm>,
 ) -> Response<Body> {
     let enable = form.enabled.is_some();
     match org_host::set_host_enabled(&state.registry, &slug, &form.hostname, enable).await {

@@ -56,11 +56,12 @@
 //! [`tenant_migrate::migrate_one_tenant`]: crate::tenancy::migrate::migrate_one_tenant
 
 use crate::core::TextEnum as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use crate::core::Column as _;
 use crate::migrate::file::Migration;
-use crate::sql::{Auto, FetcherPool};
+use crate::sql::{Auto, DatabaseName, FetcherPool, Pool};
 
 use super::error::{TakenName, TenancyError};
 use super::migrate as tenant_migrate;
@@ -219,11 +220,7 @@ impl ProvisionRequest {
 
     /// This request under its next slug, when `e` says another create took
     /// the one it made. `Err` gives `e` back.
-    async fn after_taken(
-        &self,
-        registry: &crate::sql::Pool,
-        e: TenancyError,
-    ) -> Result<Self, TenancyError> {
+    async fn after_taken(&self, registry: &Pool, e: TenancyError) -> Result<Self, TenancyError> {
         match (&e, &self.picked) {
             (TenancyError::Taken(taken), Some(picked)) if self.repick_helps(taken) => {
                 picked.clone().again(registry, self).await
@@ -291,7 +288,7 @@ impl ProvisionRequest {
 
     /// [`Self::backend`], or `registry`'s when unset.
     #[must_use]
-    pub fn backend_on(&self, registry: &crate::sql::Pool) -> BackendKind {
+    pub fn backend_on(&self, registry: &Pool) -> BackendKind {
         self.backend.unwrap_or_else(|| BackendKind::of(registry))
     }
 }
@@ -448,17 +445,17 @@ pub(super) struct Reporter<'a> {
 }
 
 struct RunStore<'a> {
-    registry: &'a crate::sql::Pool,
+    registry: &'a Pool,
     run_id: i64,
     /// Names the run in the log line of a withheld failure.
     slug: String,
     log: super::provision_store::RunLog,
     /// The operator-safe text of the last failure, for the run's `error`.
-    failure: std::sync::Mutex<Option<RunText>>,
+    failure: Mutex<Option<RunText>>,
     /// Next `seq`. Dense and per-run, because `Last-Event-ID` counts
     /// from it.
     seq: std::sync::atomic::AtomicI64,
-    buffered: std::sync::Mutex<Vec<(&'static str, &'static str, RunText)>>,
+    buffered: Mutex<Vec<(&'static str, &'static str, RunText)>>,
 }
 
 /// A step transition the store may record. No `Failed`: a failure goes
@@ -508,20 +505,15 @@ impl<'a> Reporter<'a> {
     }
 
     /// Also persist to `run_id` in the registry.
-    pub(super) fn persisting(
-        mut self,
-        registry: &'a crate::sql::Pool,
-        run_id: i64,
-        slug: &str,
-    ) -> Self {
+    pub(super) fn persisting(mut self, registry: &'a Pool, run_id: i64, slug: &str) -> Self {
         self.store = Some(RunStore {
             registry,
             run_id,
             slug: slug.to_owned(),
             log: super::provision_store::RunLog::new(run_id),
-            failure: std::sync::Mutex::new(None),
+            failure: Mutex::new(None),
             seq: std::sync::atomic::AtomicI64::new(1),
-            buffered: std::sync::Mutex::new(Vec::new()),
+            buffered: Mutex::new(Vec::new()),
         });
         self
     }
@@ -871,7 +863,7 @@ pub(crate) async fn provision_tenant_recorded_or_resume<DB: TenantDb>(
 /// No slug and no display name; or no default server to use on a
 /// registry without schemas.
 pub async fn complete_request(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     request: &ProvisionRequest,
 ) -> Result<ProvisionRequest, TenancyError> {
     let mut out = request.clone();
@@ -931,7 +923,7 @@ impl DefaultServer {
 ///
 /// # Errors
 /// The setting names a server that is not saved, or the registry failed.
-pub async fn default_server(registry: &crate::sql::Pool) -> Result<DefaultServer, TenancyError> {
+pub async fn default_server(registry: &Pool) -> Result<DefaultServer, TenancyError> {
     if let Some(name) = super::provision_hooks::default_server_setting() {
         super::db_server::get(registry, &name).await?;
         return Ok(DefaultServer::One(name));
@@ -1094,7 +1086,7 @@ async fn in_run<DB: TenantDb>(
 /// `org` already has the requested slug: refused unless this is a resume of
 /// a tenant its failed create left inactive, in the same storage mode.
 async fn refuse_unless_resumable(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     org: &Org,
     request: &ProvisionRequest,
     resume: bool,
@@ -1115,11 +1107,7 @@ async fn refuse_unless_resumable(
 }
 
 /// The slug as [`TakenName::Slug`] when a tenant has it by now, else `e`.
-pub(crate) async fn slug_or(
-    registry: &crate::sql::Pool,
-    slug: &str,
-    e: TenancyError,
-) -> TenancyError {
+pub(crate) async fn slug_or(registry: &Pool, slug: &str, e: TenancyError) -> TenancyError {
     let org = Org::objects()
         .where_(Org::slug.eq(slug.to_owned()))
         .first(registry)
@@ -1570,10 +1558,7 @@ async fn app_first_admin<DB: TenantDb>(
 
 /// The saved server `org`'s database was made on, with its login, for a
 /// setup hook; `None` when there is none or it cannot be read.
-async fn server_access(
-    registry: &crate::sql::Pool,
-    org: &Org,
-) -> Option<super::provision_hooks::ServerAccess> {
+async fn server_access(registry: &Pool, org: &Org) -> Option<super::provision_hooks::ServerAccess> {
     let record = match super::TenantDatabase::of_org(registry, org).await {
         Ok(Some(r)) => r,
         Ok(None) => return None,
@@ -1689,7 +1674,7 @@ async fn undo_setup(
 /// tenant lives in the registry's, which is already connected.
 async fn check_connection(
     checked: &CheckedRequest,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     rep: &Reporter<'_>,
 ) -> Result<(), TenancyError> {
     if checked.probe_target().is_none() {
@@ -1723,10 +1708,7 @@ async fn check_connection(
 /// Refuse the registry's own database under another host name, link or
 /// mount, which the endpoint check cannot see: compared by server
 /// identity. Passes when it differs or cannot be read.
-pub(crate) async fn registry_alias(
-    url: &str,
-    registry: &crate::sql::Pool,
-) -> Result<(), TenancyError> {
+pub(crate) async fn registry_alias(url: &str, registry: &Pool) -> Result<(), TenancyError> {
     use super::db_identity::DbIdentity;
     let theirs = DbIdentity::of_pool(registry).await.ok().flatten();
     let ours = DbIdentity::of_url(url).await.ok().flatten();
@@ -1780,7 +1762,7 @@ async fn resumed_on_registry<DB: TenantDb>(
 
 /// Why the registry's login may not create a tenant schema; `None` when
 /// it may, or when the server would not say.
-pub(crate) async fn schema_rights_refusal(registry: &crate::sql::Pool) -> Option<TenancyError> {
+pub(crate) async fn schema_rights_refusal(registry: &Pool) -> Option<TenancyError> {
     let rights = super::rights::RightsReport::for_new_schema(registry).await;
     (!rights.is_ready())
         .then(|| TenancyError::Validation(rights.refusal("schema-mode tenants cannot be created")))
@@ -1859,7 +1841,7 @@ pub(crate) fn validate_slug(slug: &str) -> Result<(), String> {
 pub(crate) fn validate_slug_for_new(slug: &str) -> Result<(), String> {
     validate_slug(slug)?;
     validate_schema_name(slug)?;
-    crate::sql::DatabaseName::new(slug).map_err(|e| e.to_string())?;
+    DatabaseName::new(slug).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -2234,7 +2216,7 @@ impl CheckedRequest {
 
     /// Where the new tenant's own and sibling names go, for the collision
     /// check; `None` on SQLite or for a URL naming no database.
-    fn names(&self, registry: &crate::sql::Pool) -> Option<super::siblings::NewTenant> {
+    fn names(&self, registry: &Pool) -> Option<super::siblings::NewTenant> {
         use super::siblings::{NewTenant, ServerPlace};
         let slug = self.request.slug.clone();
         let mysql = self.backend == BackendKind::MySql;
@@ -2349,7 +2331,7 @@ pub(crate) async fn checked_request(
 /// The saved server `name`, refused unless it is active, on `backend`,
 /// and a URL with a password could be stored for a tenant on it.
 async fn checked_server(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     secrets: &TenantSecrets,
     name: &str,
     database: &str,
@@ -2399,7 +2381,7 @@ pub(crate) struct VettedUrl {
 pub(crate) async fn vet_database_url(
     reference: &str,
     secrets: &TenantSecrets,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     registry_url: Option<&str>,
 ) -> Result<VettedUrl, TenancyError> {
     let resolved = check_database_url(reference, secrets, registry, registry_url).await?;
@@ -2416,7 +2398,7 @@ pub(crate) async fn vet_database_url(
 pub(crate) async fn check_database_url(
     reference: &str,
     secrets: &dyn SecretsResolver,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     registry_url: Option<&str>,
 ) -> Result<String, TenancyError> {
     let resolved = secrets
@@ -2434,11 +2416,7 @@ pub(crate) async fn check_database_url(
 /// `TenantPools<DB>` opens every tenant with the registry's driver, which
 /// reads any URL as its own: a MySQL URL on a Postgres registry passes the
 /// probe and then fails at pool build. Names `reference`, never `url`.
-fn refuse_other_backend(
-    url: &str,
-    reference: &str,
-    registry: &crate::sql::Pool,
-) -> Result<(), String> {
+fn refuse_other_backend(url: &str, reference: &str, registry: &Pool) -> Result<(), String> {
     let want = BackendKind::of(registry);
     let shown = crate::sql::connect_diagnosis::redact(reference);
     match Endpoint::scheme_kind(url) {
@@ -2455,7 +2433,7 @@ fn refuse_other_backend(
 
 /// The schema, host, path prefix or port of `request` another tenant uses.
 async fn routing_clash(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     request: &ProvisionRequest,
 ) -> Result<Option<String>, crate::sql::ExecError> {
     use super::org_host::{host_claimed, port_claimed, prefix_claimed, schema_claimed};
@@ -2515,14 +2493,14 @@ fn refuse_registry_url_as(
 /// [`refuse_registry_url`] against the database the registry pool is
 /// connected to.
 #[cfg(test)]
-fn refuse_registry_pool(tenant_url: &str, registry: &crate::sql::Pool) -> Result<(), String> {
+fn refuse_registry_pool(tenant_url: &str, registry: &Pool) -> Result<(), String> {
     refuse_registry_pool_as(tenant_url, tenant_url, registry)
 }
 
 fn refuse_registry_pool_as(
     tenant_url: &str,
     reference: &str,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
 ) -> Result<(), String> {
     let (kind, endpoint) = Endpoint::of_pool(registry);
     refuse_endpoint(tenant_url, reference, kind, &endpoint)
@@ -2567,7 +2545,7 @@ enum Endpoint {
         database: Option<String>,
     },
     #[cfg(feature = "sqlite")]
-    Sqlite(std::path::PathBuf),
+    Sqlite(PathBuf),
 }
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -2575,7 +2553,7 @@ enum Endpoint {
 enum Place {
     /// Lowercased.
     Host(String),
-    Socket(std::path::PathBuf),
+    Socket(PathBuf),
 }
 
 impl Endpoint {
@@ -2615,18 +2593,14 @@ impl Endpoint {
         }
     }
 
-    fn of_pool(pool: &crate::sql::Pool) -> (BackendKind, Self) {
+    fn of_pool(pool: &Pool) -> (BackendKind, Self) {
         match pool {
             #[cfg(feature = "postgres")]
-            crate::sql::Pool::Postgres(p) => {
-                (BackendKind::Postgres, Self::of_pg(&p.connect_options()))
-            }
+            Pool::Postgres(p) => (BackendKind::Postgres, Self::of_pg(&p.connect_options())),
             #[cfg(feature = "mysql")]
-            crate::sql::Pool::Mysql(p) => {
-                (BackendKind::MySql, Self::of_mysql(&p.connect_options()))
-            }
+            Pool::Mysql(p) => (BackendKind::MySql, Self::of_mysql(&p.connect_options())),
             #[cfg(feature = "sqlite")]
-            crate::sql::Pool::Sqlite(p) => (
+            Pool::Sqlite(p) => (
                 BackendKind::Sqlite,
                 Self::Sqlite(sqlite_file(p.connect_options().get_filename())),
             ),
@@ -2661,7 +2635,7 @@ impl Endpoint {
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 impl Place {
     /// sqlx keeps a default or `PGHOST` socket dir in `host`, a `?host=/dir` one in `socket`.
-    fn of(socket: Option<&std::path::PathBuf>, host: &str) -> Self {
+    fn of(socket: Option<&PathBuf>, host: &str) -> Self {
         match socket {
             Some(s) => Self::Socket(file_identity(s)),
             None if host.starts_with('/') => Self::Socket(file_identity(Path::new(host))),
@@ -2672,7 +2646,7 @@ impl Place {
 
 /// The file SQLite opens: a `file:` URI names its path, percent-encoded, before `?`.
 #[cfg(feature = "sqlite")]
-pub(crate) fn sqlite_file(name: &Path) -> std::path::PathBuf {
+pub(crate) fn sqlite_file(name: &Path) -> PathBuf {
     let name = name.to_string_lossy();
     let Some(uri) = name.strip_prefix("file:") else {
         return file_identity(Path::new(&*name));
@@ -2691,8 +2665,8 @@ pub(crate) fn sqlite_file(name: &Path) -> std::path::PathBuf {
 /// The file `path` opens, walked as SQLite's unix VFS does: `..` pops by
 /// text, and each symlink is spliced in where it stands, up to 200 hops.
 #[cfg(unix)]
-fn file_identity(path: &Path) -> std::path::PathBuf {
-    let mut out = std::path::PathBuf::from("/");
+fn file_identity(path: &Path) -> PathBuf {
+    let mut out = PathBuf::from("/");
     let mut hops = 0;
     if path.is_relative() {
         if let Ok(cwd) = std::env::current_dir() {
@@ -2705,12 +2679,12 @@ fn file_identity(path: &Path) -> std::path::PathBuf {
 
 /// `appendAllPathElements` of `os_unix.c`.
 #[cfg(unix)]
-fn walk_sqlite_path(out: &mut std::path::PathBuf, path: &Path, hops: &mut u32) {
+fn walk_sqlite_path(out: &mut PathBuf, path: &Path, hops: &mut u32) {
     use std::path::Component;
     const SQLITE_MAX_SYMLINK: u32 = 200;
     for part in path.components() {
         match part {
-            Component::RootDir => *out = std::path::PathBuf::from("/"),
+            Component::RootDir => *out = PathBuf::from("/"),
             Component::ParentDir => {
                 out.pop();
             }
@@ -2739,10 +2713,10 @@ fn walk_sqlite_path(out: &mut std::path::PathBuf, path: &Path, hops: &mut u32) {
 /// `GetFullPathNameW`, as SQLite's Windows VFS: absolute, `..` popped by
 /// text, links left alone.
 #[cfg(not(unix))]
-fn file_identity(path: &Path) -> std::path::PathBuf {
+fn file_identity(path: &Path) -> PathBuf {
     use std::path::Component;
     let abs = std::env::current_dir().map_or_else(|_| path.to_owned(), |d| d.join(path));
-    let mut out = std::path::PathBuf::new();
+    let mut out = PathBuf::new();
     for part in abs.components() {
         match part {
             Component::ParentDir => {
@@ -2788,7 +2762,7 @@ pub fn tenant_url_on_registry_server(registry_url: &str, database: &str) -> Opti
         // A sqlite database is a file, so `acme` becomes `acme.db` and
         // `acme.db` is left as-is. The check ignores case: `acme.DB` is
         // the same file on a case-insensitive filesystem.
-        let file = if std::path::Path::new(database)
+        let file = if Path::new(database)
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("db"))
         {
@@ -2947,7 +2921,7 @@ pub(crate) async fn drop_empty_schema(
 }
 
 /// Flip the tenant live.
-pub(crate) async fn activate(registry: &crate::sql::Pool, org_id: i64) -> Result<(), TenancyError> {
+pub(crate) async fn activate(registry: &Pool, org_id: i64) -> Result<(), TenancyError> {
     use crate::sql::UpdaterPool as _;
     let updated = Org::objects()
         .where_(Org::id.eq(org_id))
@@ -2997,7 +2971,7 @@ fn injected_failure(_: ProvisionStep) -> Result<(), TenancyError> {
 
 /// What [`ServerDatabase::roll_back`] managed.
 pub(super) struct RolledBack {
-    database: crate::sql::DatabaseName,
+    database: DatabaseName,
     login: Option<crate::sql::LoginName>,
     /// The sibling databases the run created and dropped again.
     siblings_dropped: Vec<String>,
@@ -3131,7 +3105,7 @@ pub(crate) async fn dry_run(
         return Ok(checked.probe_target().map(ToOwned::to_owned));
     };
     let (admin, _) = ServerDatabase::open(server, registry).await?;
-    let name = match crate::sql::DatabaseName::new(checked.database_name()) {
+    let name = match DatabaseName::new(checked.database_name()) {
         Ok(n) => n,
         Err(e) => {
             admin.close().await;
@@ -3156,7 +3130,7 @@ pub(crate) async fn dry_run(
 /// `deriver`; `None` for a SQLite directory, whose tenants have no login.
 fn derived_login(
     admin: &super::server_admin::ServerAdmin,
-    name: &crate::sql::DatabaseName,
+    name: &DatabaseName,
     deriver: &super::logins::fleet::Deriver<'_>,
 ) -> Result<
     Option<(
@@ -3175,7 +3149,7 @@ fn derived_login(
 /// The registry database's utf8mb4 collation, which tenant databases copy:
 /// the app was built against it. `Err` when it cannot be read.
 async fn registry_collation(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
 ) -> Result<Option<crate::sql::Collation>, crate::sql::ExecError> {
     let Some(sql) = registry.dialect().default_collation_sql() else {
         return Ok(None);
@@ -3191,7 +3165,7 @@ async fn registry_collation(
 /// it falls back to the server's own utf8mb4 default.
 pub(super) async fn collation_for(
     admin: &super::server_admin::ServerAdmin,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     server: &str,
 ) -> (Option<crate::sql::Collation>, Option<&'static str>) {
     match registry_collation(registry).await {
@@ -3235,10 +3209,7 @@ pub(super) fn with_undone(e: TenancyError, undone: &RolledBack) -> TenancyError 
 
 /// Empty `org`'s database URL and keep it inactive. An `org` never saved
 /// is an error, not an update of id 0.
-async fn forget_database(
-    registry: &crate::sql::Pool,
-    org: &Org,
-) -> Result<(), crate::sql::ExecError> {
+async fn forget_database(registry: &Pool, org: &Org) -> Result<(), crate::sql::ExecError> {
     use crate::sql::UpdaterPool as _;
     Org::objects()
         .where_(Org::id.eq(org.id.require()?))
@@ -3252,7 +3223,7 @@ async fn forget_database(
 
 /// [`forget_database`] for a rollback: never leave a row pointing at a
 /// dropped database.
-async fn forget_dropped(registry: &crate::sql::Pool, org: &Org) {
+async fn forget_dropped(registry: &Pool, org: &Org) {
     if let Err(e) = forget_database(registry, org).await {
         tracing::error!(target: "rustango::tenancy::provision", org = %org.slug, error = %e, "could not empty the database URL of a rolled-back tenant");
     }
@@ -3260,7 +3231,7 @@ async fn forget_dropped(registry: &crate::sql::Pool, org: &Org) {
 
 /// Note that the database now exists. A failure leaves `created = false`,
 /// which a retry treats with care.
-async fn mark_created(record: &mut super::TenantDatabase, registry: &crate::sql::Pool) {
+async fn mark_created(record: &mut super::TenantDatabase, registry: &Pool) {
     use crate::sql::UpdaterPool as _;
     let id = match record.id.require() {
         Ok(id) => id,
@@ -3296,7 +3267,7 @@ pub(super) enum Reclaimed {
 
 impl Reclaimed {
     /// Refuse to go on with `name` when what is there may not be ours.
-    pub(super) fn or_refuse(self, name: &crate::sql::DatabaseName) -> Result<Self, TenancyError> {
+    pub(super) fn or_refuse(self, name: &DatabaseName) -> Result<Self, TenancyError> {
         match self {
             Self::Unsure => Err(TenancyError::Validation(format!(
                 "a run was interrupted while creating database `{name}`, and a database of that \
@@ -3315,7 +3286,7 @@ async fn reclaim(
     admin: &super::server_admin::ServerAdmin,
     server: &super::DbServer,
     slug: &str,
-    name: &crate::sql::DatabaseName,
+    name: &DatabaseName,
     urls: &super::pools::TenantUrls,
     rep: &Reporter<'_>,
 ) -> Result<(), TenancyError> {
@@ -3339,7 +3310,7 @@ async fn reclaim(
     );
     for record in left {
         let bad = |e: crate::sql::InvalidName| TenancyError::Validation(e.to_string());
-        let old = crate::sql::DatabaseName::new(record.database_name.clone()).map_err(bad)?;
+        let old = DatabaseName::new(record.database_name.clone()).map_err(bad)?;
         let same = record.server_name == server.name;
         let own_name = same && old == *name;
         let done = if same {
@@ -3402,7 +3373,7 @@ pub(super) async fn reclaim_record(
     urls: &super::pools::TenantUrls,
 ) -> Result<Reclaimed, TenancyError> {
     let registry = urls.registry();
-    let name = crate::sql::DatabaseName::new(record.database_name.clone())
+    let name = DatabaseName::new(record.database_name.clone())
         .map_err(|e| TenancyError::Validation(e.to_string()))?;
     let server = &record.server_name;
     if let Some(org) = record.live_org(registry).await? {
@@ -3465,7 +3436,7 @@ pub(super) async fn reclaim_record(
 /// Why the new login could not sign in, and where to look.
 fn login_refused(
     login: &crate::sql::LoginName,
-    db: &crate::sql::DatabaseName,
+    db: &DatabaseName,
     d: &crate::sql::connect_diagnosis::ConnectDiagnosis,
 ) -> String {
     use crate::sql::connect_diagnosis::ConnectFault;
@@ -3488,7 +3459,7 @@ impl ServerDatabase {
     /// Nothing is created yet. Also returns a collation warning, if any.
     pub(super) async fn open(
         server: &super::DbServer,
-        registry: &crate::sql::Pool,
+        registry: &Pool,
     ) -> Result<(super::server_admin::ServerAdmin, Option<&'static str>), TenancyError> {
         let admin = server
             .connect(super::db_server::ADMIN_CONNECT_TIMEOUT)
@@ -3557,7 +3528,7 @@ impl ServerDatabase {
             CreateStage::Grant => ProvisionStep::Grant,
             _ => ProvisionStep::CreateDatabase,
         };
-        let name = match crate::sql::DatabaseName::new(database) {
+        let name = match DatabaseName::new(database) {
             Ok(n) => n,
             Err(e) => {
                 return rep
@@ -3620,7 +3591,7 @@ impl ServerDatabase {
             return Ok((created, record));
         }
         let password = crate::sql::LoginPassword::generate();
-        let current = std::sync::Mutex::new(None::<ProvisionStep>);
+        let current = Mutex::new(None::<ProvisionStep>);
         let result = admin
             .create_tenant_database_with(&name, &login, &password, |stage| {
                 let step = stage_step(stage);
@@ -3679,12 +3650,12 @@ impl ServerDatabase {
         admin: &super::server_admin::ServerAdmin,
         server: &super::DbServer,
         slug: &str,
-        name: &crate::sql::DatabaseName,
+        name: &DatabaseName,
         tenant: &super::logins::TenantLogin,
         scope: &crate::sql::server::LoginScope,
         url: &super::logins::TenantUrl,
         record: &mut super::TenantDatabase,
-        registry: &crate::sql::Pool,
+        registry: &Pool,
         rep: &Reporter<'_>,
     ) -> Result<super::server_admin::Created, TenancyError> {
         let forget = |record: super::TenantDatabase| async move {
@@ -3728,7 +3699,7 @@ impl ServerDatabase {
                     super::logins::LoginError::SecretMismatch { .. }
                     | super::logins::LoginError::LoginRefused { .. }
                     | super::logins::LoginError::ProbeFailed { .. },
-                ) => match crate::sql::Pool::connect_diagnosed(
+                ) => match Pool::connect_diagnosed(
                     url.with_login(tenant).expose(),
                     super::db_server::ADMIN_CONNECT_TIMEOUT,
                 )
@@ -3784,11 +3755,8 @@ impl ServerDatabase {
         if let Err(e) = injected_failure(ProvisionStep::CheckLogin) {
             return rep.fail(ProvisionStep::CheckLogin, e).await;
         }
-        match crate::sql::Pool::connect_diagnosed(
-            self.created.url(),
-            super::db_server::ADMIN_CONNECT_TIMEOUT,
-        )
-        .await
+        match Pool::connect_diagnosed(self.created.url(), super::db_server::ADMIN_CONNECT_TIMEOUT)
+            .await
         {
             Ok(pool) => {
                 pool.close().await;
@@ -3811,7 +3779,7 @@ impl ServerDatabase {
     /// login rustango minted is never stored in plain text.
     pub(super) async fn stored_url(
         &self,
-        registry: &crate::sql::Pool,
+        registry: &Pool,
         secrets: &TenantSecrets,
         registry_url: &str,
     ) -> Result<String, TenancyError> {
@@ -3830,7 +3798,7 @@ impl ServerDatabase {
 
     /// Link the record to the new tenant row. A failure only loses the
     /// link; the slug still names it.
-    pub(super) async fn attach(&mut self, registry: &crate::sql::Pool, org_id: i64) {
+    pub(super) async fn attach(&mut self, registry: &Pool, org_id: i64) {
         use crate::sql::UpdaterPool as _;
         let Some(id) = self.record.id.get().copied() else {
             return;
@@ -3852,7 +3820,7 @@ impl ServerDatabase {
     /// migrates them. The tenant login could not create them itself.
     pub(super) async fn prepare_siblings(
         &mut self,
-        registry: &crate::sql::Pool,
+        registry: &Pool,
         secrets: &TenantSecrets,
         org: &Org,
     ) -> Result<(), TenancyError> {
@@ -4131,7 +4099,7 @@ pub trait TenantProvisioner: Send + Sync + super::__sealed::Sealed {
     fn registry_url(&self) -> String;
 
     /// The registry pool, so a caller can read runs and events back.
-    fn registry(&self) -> crate::sql::Pool;
+    fn registry(&self) -> Pool;
 
     /// How a first admin is handed over; `None` refuses first admins.
     fn first_admin_handover(&self) -> Option<&super::first_admin::FirstAdminHandover> {
@@ -4186,21 +4154,21 @@ pub trait TenantProvisioner: Send + Sync + super::__sealed::Sealed {
 }
 
 /// The provisioner the admin's tenant pages use.
-static ADMIN_PROVISIONER: std::sync::RwLock<Option<std::sync::Arc<dyn TenantProvisioner>>> =
+static ADMIN_PROVISIONER: std::sync::RwLock<Option<Arc<dyn TenantProvisioner>>> =
     std::sync::RwLock::new(None);
 
 /// Let the admin's tenant pages (New tenant, Rerun setup, Purge) use
 /// `provisioner`. The server does this when tenant provisioning is on; an
 /// app that mounts its own registry admin calls it once at boot. A later
 /// call replaces the earlier one.
-pub fn set_admin_provisioner(provisioner: std::sync::Arc<dyn TenantProvisioner>) {
+pub fn set_admin_provisioner(provisioner: Arc<dyn TenantProvisioner>) {
     *ADMIN_PROVISIONER
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(provisioner);
 }
 
 /// The provisioner [`set_admin_provisioner`] installed.
-pub(crate) fn admin_provisioner() -> Option<std::sync::Arc<dyn TenantProvisioner>> {
+pub(crate) fn admin_provisioner() -> Option<Arc<dyn TenantProvisioner>> {
     ADMIN_PROVISIONER
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -4304,7 +4272,7 @@ pub async fn tenant_status<DB: TenantDb>(
 }
 
 /// Close `run_id` as failed: this provisioner cannot do that work.
-async fn unsupported_run(registry: &crate::sql::Pool, run_id: i64) -> TenancyError {
+async fn unsupported_run(registry: &Pool, run_id: i64) -> TenancyError {
     const WHY: &str = "this provisioner cannot run that operation";
     let text = RunText::fixed(WHY);
     let state = super::provision_store::RunState::Failed;
@@ -4325,18 +4293,18 @@ pub type BoxFuture<'a, T> =
 
 /// A [`TenantProvisioner`] over concrete pools.
 pub struct Provisioner<DB: TenantDb> {
-    pools: std::sync::Arc<TenantPools<DB>>,
+    pools: Arc<TenantPools<DB>>,
     registry_url: String,
-    migrations_dir: std::path::PathBuf,
+    migrations_dir: PathBuf,
     first_admin: Option<super::first_admin::FirstAdminHandover>,
     brand_storage: Option<crate::storage::BoxedStorage>,
 }
 
 impl<DB: TenantDb> Provisioner<DB> {
     pub fn new(
-        pools: std::sync::Arc<TenantPools<DB>>,
+        pools: Arc<TenantPools<DB>>,
         registry_url: impl Into<String>,
-        migrations_dir: impl Into<std::path::PathBuf>,
+        migrations_dir: impl Into<PathBuf>,
     ) -> Self {
         Self {
             pools,
@@ -4371,8 +4339,8 @@ impl<DB: TenantDb> Provisioner<DB> {
     /// Type-erase for the console and anything else that does not want
     /// `<DB>` in its state.
     #[must_use]
-    pub fn erased(self) -> std::sync::Arc<dyn TenantProvisioner> {
-        std::sync::Arc::new(self)
+    pub fn erased(self) -> Arc<dyn TenantProvisioner> {
+        Arc::new(self)
     }
 }
 
@@ -4514,7 +4482,7 @@ impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
         self.registry_url.clone()
     }
 
-    fn registry(&self) -> crate::sql::Pool {
+    fn registry(&self) -> Pool {
         self.pools.registry_pool()
     }
 

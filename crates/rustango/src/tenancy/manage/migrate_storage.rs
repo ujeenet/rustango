@@ -71,8 +71,8 @@ use std::process::Stdio;
 
 use crate::core::tenant::{Org, StorageMode};
 use crate::core::Column as _;
-use crate::sql::Dialect as _;
 use crate::sql::UpdaterPool as _;
+use crate::sql::{Dialect as _, PgPool};
 use crate::tenancy::db_server::TenantDatabase;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::manage::args::{flag_error, number, parse, Spec};
@@ -1055,7 +1055,7 @@ const EXTENSIONS: &str = "SELECT DISTINCT e.extname, n.nspname, e.extrelocatable
      FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace";
 
 async fn fetch_extensions(
-    pool: &crate::sql::PgPool,
+    pool: &PgPool,
     sql: &str,
     bind: &str,
 ) -> Result<Vec<Extension>, TenancyError> {
@@ -1112,10 +1112,7 @@ const USED_BY: &str = "WITH RECURSIVE own(classid, objid) AS ( \
      WHERE e.extname <> 'plpgsql' ORDER BY 1";
 
 /// The extensions `schema`'s objects use, and the ones those require.
-async fn extensions_used_by(
-    pool: &crate::sql::PgPool,
-    schema: &str,
-) -> Result<Vec<Extension>, TenancyError> {
+async fn extensions_used_by(pool: &PgPool, schema: &str) -> Result<Vec<Extension>, TenancyError> {
     let mut used = fetch_extensions(pool, USED_BY, schema).await?;
     let one = format!("{EXTENSIONS} WHERE e.extname = $1");
     let mut i = 0;
@@ -1142,7 +1139,7 @@ async fn extensions_used_by(
 /// sit where the dump names it, or the restore fails after the drain;
 /// one in the tenant's schema the dump creates itself.
 async fn missing_on<'e>(
-    pool: &crate::sql::PgPool,
+    pool: &PgPool,
     used: &'e [Extension],
     tenant_schema: &str,
 ) -> Result<Vec<&'e Extension>, TenancyError> {
@@ -1175,7 +1172,7 @@ async fn missing_on<'e>(
 /// unless the operator allowed it: one untrusted extension in a tenant
 /// must not install itself in a shared database.
 async fn refuse_untrusted(
-    pool: &crate::sql::PgPool,
+    pool: &PgPool,
     creating: &[&Extension],
     allowed: &[String],
     place: &str,
@@ -1207,7 +1204,7 @@ async fn refuse_untrusted(
 /// Refuse an extension the target has but this user does not own: the
 /// restore moves it with `ALTER EXTENSION`, which only its owner may run.
 async fn refuse_foreign_owned<'e>(
-    pool: &crate::sql::PgPool,
+    pool: &PgPool,
     present: impl Iterator<Item = &'e Extension>,
 ) -> Result<(), TenancyError> {
     let mut foreign = Vec::new();
@@ -1256,7 +1253,7 @@ struct SchemaPlan {
 }
 
 /// The schemas besides `public` that hold something no extension owns.
-async fn schemas_beside_public(pool: &crate::sql::PgPool) -> Result<Vec<String>, TenancyError> {
+async fn schemas_beside_public(pool: &PgPool) -> Result<Vec<String>, TenancyError> {
     Ok(crate::sql::sqlx::query_scalar(
         "SELECT n.nspname::text FROM pg_namespace n \
          WHERE n.nspname NOT IN ('public', 'information_schema') AND n.nspname !~ '^pg_' \
@@ -1275,7 +1272,7 @@ async fn schemas_beside_public(pool: &crate::sql::PgPool) -> Result<Vec<String>,
 /// The extensions it uses go back where the registry has them, or to
 /// `public`, and the registry gets any it lacks.
 async fn plan_into_schema(
-    registry: &crate::sql::PgPool,
+    registry: &PgPool,
     source_url: &str,
     schema: &SchemaName,
     allowed: &[String],
@@ -1336,7 +1333,7 @@ async fn plan_into_schema(
 }
 
 async fn run_into_schema(
-    registry: &crate::sql::PgPool,
+    registry: &PgPool,
     source: &Conn,
     target: &Conn,
     plan: SchemaPlan,

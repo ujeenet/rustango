@@ -72,7 +72,7 @@ impl Home {
     /// Where `queue` puts its jobs, kept after the app gave `queue` away or
     /// wrapped it in a type of its own. It takes every job, as a server that
     /// only serves does, and the workers find one at their next poll.
-    pub(crate) async fn beside(queue: &DatabaseJobQueue) -> Result<Self, crate::Error> {
+    pub(crate) async fn beside(queue: &DatabaseJobQueue) -> Result<Self, Error> {
         let mut own =
             DatabaseJobQueue::with_workers(queue.pool().clone(), 0).allow_unregistered_dispatch();
         if let Some(name) = crate::clock::queue_name(queue).await? {

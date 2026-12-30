@@ -1,6 +1,8 @@
 //! Async executor — binds a `CompiledStatement` to sqlx and runs it.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::future::Future;
 
 use crate::core::{
     AggregateQuery, BulkInsertQuery, BulkUpdateQuery, CountQuery, DeleteQuery, InsertQuery, Model,
@@ -35,7 +37,7 @@ pub trait FkPkAccess {
     /// Read the PK in a `ForeignKey<T, K>` field by name as a
     /// [`crate::core::SqlValue`]. Works for any PK type.
     /// `None` for unknown or non-FK fields.
-    fn __rustango_fk_pk_value(&self, field_name: &str) -> Option<crate::core::SqlValue>;
+    fn __rustango_fk_pk_value(&self, field_name: &str) -> Option<SqlValue>;
 }
 
 /// Lets generic `fetch_on` code call a model's per-FK
@@ -136,7 +138,7 @@ pub(crate) async fn fetch_in_chunks<T, C, F, Fut>(
 where
     T: Model,
     F: FnMut(Vec<SqlValue>) -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<C>, ExecError>>,
+    Fut: Future<Output = Result<Vec<C>, ExecError>>,
 {
     let batches = key_batches(pool.dialect(), base, keys)?;
     let split = batches.len() > 1;
@@ -191,7 +193,7 @@ pub(crate) async fn fetch_select_in_chunks<C, F, Fut>(
 ) -> Result<Vec<C>, ExecError>
 where
     F: FnMut(Vec<SqlValue>) -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<C>, ExecError>>,
+    Fut: Future<Output = Result<Vec<C>, ExecError>>,
 {
     fetch_batches(
         select_key_batches(pool.dialect(), base, sliced, keys)?,
@@ -217,7 +219,7 @@ async fn fetch_batches<C, F, Fut>(
 ) -> Result<Vec<C>, ExecError>
 where
     F: FnMut(Vec<SqlValue>) -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<C>, ExecError>>,
+    Fut: Future<Output = Result<Vec<C>, ExecError>>,
 {
     let mut out = Vec::new();
     for batch in batches {
@@ -440,19 +442,19 @@ where
         ids: I,
         extract: F,
         executor: E,
-    ) -> Result<std::collections::HashMap<K, T>, ExecError>
+    ) -> Result<HashMap<K, T>, ExecError>
     where
         E: SqlExecutor<'c>,
         T: LoadRelated + MaybeMyLoadRelated + MaybeSqliteLoadRelated,
         C: crate::core::Column<Model = T>,
-        K: Eq + std::hash::Hash + Into<crate::core::SqlValue>,
+        K: Eq + std::hash::Hash + Into<SqlValue>,
         I: IntoIterator<Item = K>,
         F: Fn(&T) -> K,
     {
         let _ = column;
-        let id_values: Vec<crate::core::SqlValue> = ids.into_iter().map(|v| v.into()).collect();
+        let id_values: Vec<SqlValue> = ids.into_iter().map(|v| v.into()).collect();
         if id_values.is_empty() {
-            return Ok(std::collections::HashMap::new());
+            return Ok(HashMap::new());
         }
         let room = bind_room(executor.dialect(), &self.clone().compile()?)?;
         let id_values = one_in_list(executor.dialect(), room, id_values).map_err(|keys| {
@@ -463,14 +465,10 @@ where
             }
         })?;
         let rows = self
-            .filter_op(
-                C::NAME,
-                crate::core::Op::In,
-                crate::core::SqlValue::List(id_values),
-            )
+            .filter_op(C::NAME, crate::core::Op::In, SqlValue::List(id_values))
             .fetch_on(executor)
             .await?;
-        let mut out = std::collections::HashMap::with_capacity(rows.len());
+        let mut out = HashMap::with_capacity(rows.len());
         for row in rows {
             let key = extract(&row);
             out.insert(key, row);
@@ -524,7 +522,7 @@ pub(crate) use row_to_json::{select_rows_as_json_with, CellDecode, OnBadCell};
 /// # Errors
 /// [`ExecError`] when the statement fails to build or run.
 pub async fn annotate_count_children_on<'c, P, E>(
-    parent_qs: crate::query::QuerySet<P>,
+    parent_qs: QuerySet<P>,
     child_table: &'static str,
     child_fk_column: &'static str,
     executor: E,
@@ -560,10 +558,10 @@ where
 /// The `annotate_count_children` statement for dialect `d`.
 fn annotate_count_statement<P: Model>(
     d: &dyn Dialect,
-    parent_qs: crate::query::QuerySet<P>,
+    parent_qs: QuerySet<P>,
     child_table: &'static str,
     child_fk_column: &'static str,
-) -> Result<super::CompiledStatement, ExecError> {
+) -> Result<CompiledStatement, ExecError> {
     let select = parent_qs.compile()?;
     let pk_field = select
         .model
@@ -583,7 +581,7 @@ fn annotate_count_statement<P: Model>(
 
 /// Read a model's PK as a [`crate::core::SqlValue`] through
 /// [`HasPkValue`].
-pub(super) fn extract_pk_value<P: HasPkValue>(parent: &P) -> crate::core::SqlValue {
+pub(super) fn extract_pk_value<P: HasPkValue>(parent: &P) -> SqlValue {
     parent.__rustango_pk_value_impl()
 }
 
@@ -591,11 +589,11 @@ pub(super) fn extract_pk_value<P: HasPkValue>(parent: &P) -> crate::core::SqlVal
 /// `fetch_with_prefetch` can read parent PKs without a caller closure.
 #[doc(hidden)]
 pub trait HasPkValue {
-    fn __rustango_pk_value_impl(&self) -> crate::core::SqlValue;
+    fn __rustango_pk_value_impl(&self) -> SqlValue;
 
     /// The value in SQL column `column`, for a child FK `on` a non-pk
     /// column. `None` for an unknown column.
-    fn __rustango_column_value(&self, column: &str) -> Option<crate::core::SqlValue> {
+    fn __rustango_column_value(&self, column: &str) -> Option<SqlValue> {
         let _ = column;
         None
     }
@@ -685,10 +683,7 @@ pub trait UpdaterPool<T: Model + Send> {
     ///
     /// # Errors
     /// [`ExecError`] for schema, SQL-writing, or driver failures.
-    fn execute(
-        self,
-        pool: &Pool,
-    ) -> impl std::future::Future<Output = Result<u64, ExecError>> + Send;
+    fn execute(self, pool: &Pool) -> impl Future<Output = Result<u64, ExecError>> + Send;
 }
 
 impl<T: Model + Send> UpdaterPool<T> for UpdateBuilder<T> {
@@ -721,7 +716,7 @@ pub fn refuse_audited<T: Model>(reason: &'static str) -> Result<(), ExecError> {
 pub async fn fetch_aggregate_on<'c, E>(
     query: &AggregateQuery,
     executor: E,
-) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError>
+) -> Result<Vec<HashMap<String, SqlValue>>, ExecError>
 where
     E: SqlExecutor<'c>,
 {
@@ -1158,13 +1153,13 @@ async fn insert_mysql_auto_id(
     let Some(pk) = model.primary_key().filter(|_| !extra.is_empty()) else {
         return Ok(InsertReturningPool::MySqlAutoId(id));
     };
-    let mut select = crate::core::SelectQuery::new(model).where_clause(
-        crate::core::WhereExpr::Predicate(crate::core::Filter::new(
+    let mut select = SelectQuery::new(model).where_clause(crate::core::WhereExpr::Predicate(
+        crate::core::Filter::new(
             pk.column,
             crate::core::Op::Eq,
             submitted_pk.unwrap_or(SqlValue::I64(id)),
-        )),
-    );
+        ),
+    ));
     select.projection = Some(extra);
     // The read-back names the row the INSERT wrote, in the same database.
     let stmt = crate::sql::schema_alias::render_in(names, || {
@@ -1346,8 +1341,7 @@ pub(crate) async fn stored_keys(
             SqlValue::String(s) => uuid::Uuid::parse_str(s).ok(),
             _ => None,
         };
-        let mut stored: std::collections::HashMap<uuid::Uuid, Vec<SqlValue>> =
-            std::collections::HashMap::new();
+        let mut stored: HashMap<uuid::Uuid, Vec<SqlValue>> = HashMap::new();
         // Four binds per key, well under SQLite's 32766.
         for chunk in keys.chunks(4096) {
             // The raw spelling, plus the canonical text forms a default may write.
@@ -1516,7 +1510,7 @@ pub(crate) fn rows_per_batch(dialect: &dyn Dialect, binds_per_row: usize, max: u
 /// joins it as a savepoint.
 pub(crate) async fn execute_all_or_none(
     pool: &Pool,
-    mut stmts: Vec<super::CompiledStatement>,
+    mut stmts: Vec<CompiledStatement>,
 ) -> Result<u64, ExecError> {
     if stmts.len() == 1 {
         let stmt = stmts.remove(0);
@@ -1534,7 +1528,7 @@ pub(crate) async fn execute_all_or_none(
 /// Run `stmts` in order in `tx`; returns the rows they affected.
 pub(crate) async fn execute_batches_tx(
     tx: &mut PoolTx<'_>,
-    stmts: Vec<super::CompiledStatement>,
+    stmts: Vec<CompiledStatement>,
 ) -> Result<u64, ExecError> {
     let mut affected = 0;
     for stmt in stmts {
@@ -1554,7 +1548,7 @@ pub(crate) async fn execute_batches_tx(
 pub(crate) fn compile_bulk_insert_batches(
     dialect: &dyn Dialect,
     query: Cow<'_, BulkInsertQuery>,
-) -> Result<Vec<super::CompiledStatement>, ExecError> {
+) -> Result<Vec<CompiledStatement>, ExecError> {
     query.validate()?;
     if query.rows.is_empty() {
         return Ok(Vec::new());
@@ -1630,7 +1624,7 @@ pub(crate) fn compile_bulk_update_batches(
     dialect: &dyn Dialect,
     query: Cow<'_, BulkUpdateQuery>,
     max: usize,
-) -> Result<Vec<super::CompiledStatement>, ExecError> {
+) -> Result<Vec<CompiledStatement>, ExecError> {
     query.validate()?;
     // Each row binds its PK plus one value per column.
     let max_rows = rows_per_batch(dialect, query.update_columns.len() + 1, max);
@@ -1920,7 +1914,7 @@ async fn ensure_indexes_locked(
 pub(crate) async fn column_types(
     pool: &Pool,
     table: &str,
-) -> Result<std::collections::HashMap<String, String>, ExecError> {
+) -> Result<HashMap<String, String>, ExecError> {
     let rows: Vec<(String, String)> = raw_query_pool(
         pool.dialect().column_types_sql(),
         vec![SqlValue::String(table.to_owned())],
@@ -2923,7 +2917,7 @@ where
 ///   [`raw_query_pool`] call.
 /// - Driver / SQL errors on decode (e.g. NULL date columns surface as
 ///   sqlx decode errors when the column type isn't `Option<NaiveDate>`).
-pub async fn fetch_dates_pool<T: crate::core::Model + Send>(
+pub async fn fetch_dates_pool<T: Model + Send>(
     qs: crate::query::DatesQuerySet<T>,
     pool: &Pool,
 ) -> Result<Vec<chrono::NaiveDate>, ExecError> {
@@ -2934,7 +2928,7 @@ pub async fn fetch_dates_pool<T: crate::core::Model + Send>(
 ///
 /// # Errors
 /// As [`fetch_dates_pool`].
-pub async fn fetch_dates_on<'c, T: crate::core::Model + Send, E: SqlExecutor<'c>>(
+pub async fn fetch_dates_on<'c, T: Model + Send, E: SqlExecutor<'c>>(
     qs: crate::query::DatesQuerySet<T>,
     exec: E,
 ) -> Result<Vec<chrono::NaiveDate>, ExecError> {
@@ -2951,7 +2945,7 @@ pub async fn fetch_dates_on<'c, T: crate::core::Model + Send, E: SqlExecutor<'c>
 ///
 /// # Errors
 /// Same shape as [`fetch_dates_pool`].
-pub async fn fetch_datetimes_pool<T: crate::core::Model + Send>(
+pub async fn fetch_datetimes_pool<T: Model + Send>(
     qs: crate::query::DateTimesQuerySet<T>,
     pool: &Pool,
 ) -> Result<Vec<chrono::DateTime<chrono::Utc>>, ExecError> {
@@ -2962,7 +2956,7 @@ pub async fn fetch_datetimes_pool<T: crate::core::Model + Send>(
 ///
 /// # Errors
 /// As [`fetch_datetimes_pool`].
-pub async fn fetch_datetimes_on<'c, T: crate::core::Model + Send, E: SqlExecutor<'c>>(
+pub async fn fetch_datetimes_on<'c, T: Model + Send, E: SqlExecutor<'c>>(
     qs: crate::query::DateTimesQuerySet<T>,
     exec: E,
 ) -> Result<Vec<chrono::DateTime<chrono::Utc>>, ExecError> {
@@ -2998,8 +2992,7 @@ pub trait CounterPool<T: Model + Send> {
     ///
     /// # Errors
     /// [`ExecError`] for schema, SQL-writing, or driver failures.
-    fn count(self, pool: &Pool)
-        -> impl std::future::Future<Output = Result<i64, ExecError>> + Send;
+    fn count(self, pool: &Pool) -> impl Future<Output = Result<i64, ExecError>> + Send;
 }
 
 impl<T: Model + Send> CounterPool<T> for QuerySet<T> {
@@ -3024,29 +3017,20 @@ pub trait ExistsPool<T: Model + Send> {
     ///
     /// # Errors
     /// As [`CounterPool::count`].
-    fn exists(
-        self,
-        pool: &Pool,
-    ) -> impl std::future::Future<Output = Result<bool, ExecError>> + Send;
+    fn exists(self, pool: &Pool) -> impl Future<Output = Result<bool, ExecError>> + Send;
 
     /// `Ok(true)` when the queryset matches no rows. The inverse of
     /// [`Self::exists`], easier to read than `!qs.exists(..).await?`.
     ///
     /// # Errors
     /// As [`Self::exists`].
-    fn is_empty(
-        self,
-        pool: &Pool,
-    ) -> impl std::future::Future<Output = Result<bool, ExecError>> + Send;
+    fn is_empty(self, pool: &Pool) -> impl Future<Output = Result<bool, ExecError>> + Send;
 
     /// Alias for [`Self::is_empty`].
     ///
     /// # Errors
     /// As [`Self::is_empty`].
-    fn doesnt_exist(
-        self,
-        pool: &Pool,
-    ) -> impl std::future::Future<Output = Result<bool, ExecError>> + Send;
+    fn doesnt_exist(self, pool: &Pool) -> impl Future<Output = Result<bool, ExecError>> + Send;
 
     /// `Ok(true)` when the queryset contains the row with this PK.
     /// The PK column comes from `T::SCHEMA`.
@@ -3057,8 +3041,8 @@ pub trait ExistsPool<T: Model + Send> {
     fn contains_pk(
         self,
         pool: &Pool,
-        pk_value: impl Into<crate::core::SqlValue> + Send,
-    ) -> impl std::future::Future<Output = Result<bool, ExecError>> + Send;
+        pk_value: impl Into<SqlValue> + Send,
+    ) -> impl Future<Output = Result<bool, ExecError>> + Send;
 }
 
 impl<T: Model + Send> ExistsPool<T> for QuerySet<T> {
@@ -3080,7 +3064,7 @@ impl<T: Model + Send> ExistsPool<T> for QuerySet<T> {
     async fn contains_pk(
         self,
         pool: &Pool,
-        pk_value: impl Into<crate::core::SqlValue> + Send,
+        pk_value: impl Into<SqlValue> + Send,
     ) -> Result<bool, ExecError> {
         let Some(pk_field) = T::SCHEMA.primary_key() else {
             return Err(ExecError::Query(crate::core::QueryError::UnknownField {
@@ -3103,10 +3087,7 @@ impl<T: Model + Send> ExistsPool<T> for QuerySet<T> {
 ///
 /// # Errors
 /// As [`QuerySet::fetch_paginated_on`].
-pub async fn fetch_paginated_pool<T>(
-    qs: crate::query::QuerySet<T>,
-    pool: &Pool,
-) -> Result<Page<T>, ExecError>
+pub async fn fetch_paginated_pool<T>(qs: QuerySet<T>, pool: &Pool) -> Result<Page<T>, ExecError>
 where
     T: Model + MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
 {
@@ -3336,10 +3317,7 @@ where
     ///
     /// # Errors
     /// [`ExecError`] for schema, SQL-writing, or driver failures.
-    fn fetch(
-        self,
-        pool: &Pool,
-    ) -> impl std::future::Future<Output = Result<Vec<T>, ExecError>> + Send;
+    fn fetch(self, pool: &Pool) -> impl Future<Output = Result<Vec<T>, ExecError>> + Send;
 }
 
 impl<T> FetcherPool<T> for QuerySet<T>
@@ -3405,7 +3383,7 @@ impl<T: Model + Send> QuerySet<T> {
 
 // Single-row sugar over `FetcherPool`. Each method sets an
 // `order_by`, adds `limit(1)` and forwards to `fetch`.
-impl<T> crate::query::QuerySet<T>
+impl<T> QuerySet<T>
 where
     T: Model + DecodeModel,
 {
@@ -3725,33 +3703,29 @@ where
         ids: I,
         extract: F,
         pool: &Pool,
-    ) -> Result<std::collections::HashMap<K, T>, ExecError>
+    ) -> Result<HashMap<K, T>, ExecError>
     where
         C: crate::core::Column<Model = T>,
-        K: Eq + std::hash::Hash + Into<crate::core::SqlValue>,
+        K: Eq + std::hash::Hash + Into<SqlValue>,
         I: IntoIterator<Item = K>,
         F: Fn(&T) -> K,
     {
         // `column` only carries the `Column<Model = T>` bound; the
         // filter below uses its field `NAME`.
         let _ = column;
-        let id_values: Vec<crate::core::SqlValue> = ids.into_iter().map(|v| v.into()).collect();
+        let id_values: Vec<SqlValue> = ids.into_iter().map(|v| v.into()).collect();
         if id_values.is_empty() {
-            return Ok(std::collections::HashMap::new());
+            return Ok(HashMap::new());
         }
         let rows = fetch_in_chunks(pool, &self, id_values, |keys| {
             self.clone()
-                .filter_op(
-                    C::NAME,
-                    crate::core::Op::In,
-                    crate::core::SqlValue::List(keys),
-                )
+                .filter_op(C::NAME, crate::core::Op::In, SqlValue::List(keys))
                 .fetch(pool)
         })
         .await?
         // Keyed into a map, so a row two lists return lands once.
         .rows();
-        let mut out = std::collections::HashMap::with_capacity(rows.len());
+        let mut out = HashMap::with_capacity(rows.len());
         for row in rows {
             let key = extract(&row);
             out.insert(key, row);
@@ -3770,10 +3744,7 @@ pub use get_or_create::{
 /// Give the queryset a deterministic order before taking one row.
 /// An existing `order_by` is kept, or flipped when `reverse`;
 /// otherwise the model's primary key is used.
-fn ensure_pk_ordering<T: Model>(
-    qs: crate::query::QuerySet<T>,
-    reverse: bool,
-) -> crate::query::QuerySet<T> {
+fn ensure_pk_ordering<T: Model>(qs: QuerySet<T>, reverse: bool) -> QuerySet<T> {
     if !qs.has_order_by() {
         let pk = T::SCHEMA.primary_key().map(|f| f.name);
         if let Some(pk_name) = pk {
@@ -3803,7 +3774,7 @@ where
     fn fetch_tx(
         self,
         tx: &mut PoolTx<'_>,
-    ) -> impl std::future::Future<Output = Result<Vec<T>, ExecError>> + Send;
+    ) -> impl Future<Output = Result<Vec<T>, ExecError>> + Send;
 }
 
 impl<T> FetcherTx<T> for QuerySet<T>

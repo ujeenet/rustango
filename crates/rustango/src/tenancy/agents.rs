@@ -14,6 +14,7 @@
 //! the rest of the framework's own tables.
 
 use super::password::HashLane;
+use crate::auth::User;
 use crate::orm::shortcuts::PkShortcuts as _;
 use crate::sql::{Auto, ExecError, Pool};
 
@@ -942,7 +943,7 @@ async fn skill_named(pool: &Pool, codename: &str) -> Result<Option<AgentSkill>, 
 /// Propagates DB / permission-lookup errors.
 async fn user_entitled_skill_ids(
     pool: &Pool,
-    owner: &crate::auth::User,
+    owner: &User,
 ) -> Result<Option<Vec<i64>>, AgentError> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
@@ -1007,7 +1008,7 @@ pub async fn resolve_user_agent_grants(
 async fn user_key_grants(
     pool: &Pool,
     agent: &Agent,
-    owner: &crate::auth::User,
+    owner: &User,
 ) -> Result<(Vec<String>, Vec<String>), AgentError> {
     if !owner.active {
         return Ok((Vec::new(), Vec::new()));
@@ -1045,9 +1046,9 @@ async fn fetch_agent(pool: &Pool, agent_id: i64) -> Result<Option<Agent>, AgentE
         .next())
 }
 
-async fn fetch_user(pool: &Pool, user_id: i64) -> Result<Option<crate::auth::User>, AgentError> {
+async fn fetch_user(pool: &Pool, user_id: i64) -> Result<Option<User>, AgentError> {
     use crate::sql::FetcherPool as _;
-    Ok(crate::auth::User::objects()
+    Ok(User::objects()
         .filter("id", user_id)
         .limit(1)
         .fetch(pool)
@@ -1313,7 +1314,7 @@ pub async fn agent_auth_state(
 pub async fn agent_owner_is_active(pool: &Pool, user_id: i64) -> Result<bool, AgentError> {
     use crate::sql::FetcherPool as _;
 
-    Ok(crate::auth::User::objects()
+    Ok(User::objects()
         .filter("id", user_id)
         .limit(1)
         .fetch(pool)
@@ -1354,7 +1355,7 @@ pub async fn agent_token_still_valid(
 /// these rows, so a request reads each of them once. Never cache one.
 pub(crate) struct LiveAgent {
     pub(crate) agent: Agent,
-    owner: Option<crate::auth::User>,
+    owner: Option<User>,
 }
 
 impl LiveAgent {

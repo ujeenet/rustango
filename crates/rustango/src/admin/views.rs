@@ -10,7 +10,11 @@ use crate::core::{
     Assignment, DeleteQuery, FieldSchema, Filter, InsertQuery, Op, SearchClause, SelectQuery,
     SqlValue, UpdateQuery, WhereExpr,
 };
+use crate::orm::audit::{AuditOp, DiffEmit};
+use crate::orm::contenttypes::ContentType;
+use crate::sql::{ExecError, PoolTx};
 use axum::extract::{Path, Query};
+use axum::http::request::Parts;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 
 use super::account_guard::AccountRemoval;
@@ -38,7 +42,7 @@ use crate::auth::object_permissions::AdminWrite;
 /// (`items.0`). Returns the empty-cell marker when the path does not resolve.
 fn render_json_path_cell(
     row: &serde_json::Value,
-    field: &'static crate::core::FieldSchema,
+    field: &'static FieldSchema,
     key: &str,
 ) -> String {
     let mut node = match row.get(field.column).or_else(|| row.get(field.name)) {
@@ -78,7 +82,7 @@ fn render_json_path_cell(
 fn render_gfk_cell(
     row: &serde_json::Value,
     gr: &crate::core::GenericRelation,
-    ct_map: &HashMap<i64, crate::orm::contenttypes::ContentType>,
+    ct_map: &HashMap<i64, ContentType>,
     admin_prefix: &str,
 ) -> String {
     let ct_id = row
@@ -114,7 +118,7 @@ async fn gfk_ct_map(
     state: &AppState,
     rows: &[serde_json::Value],
     relations: impl Iterator<Item = &'static crate::core::GenericRelation>,
-) -> HashMap<i64, crate::orm::contenttypes::ContentType> {
+) -> HashMap<i64, ContentType> {
     use crate::sql::FetcherPool as _;
     let mut needed: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
     for gr in relations {
@@ -128,12 +132,11 @@ async fn gfk_ct_map(
     }
     // One round trip; ids are bounded by the page size.
     let ids = needed.into_iter().map(SqlValue::I64).collect();
-    let cts: Vec<crate::orm::contenttypes::ContentType> =
-        crate::orm::contenttypes::ContentType::objects()
-            .filter_op("id", Op::In, SqlValue::List(ids))
-            .fetch(&state.pool)
-            .await
-            .unwrap_or_default();
+    let cts: Vec<ContentType> = ContentType::objects()
+        .filter_op("id", Op::In, SqlValue::List(ids))
+        .fetch(&state.pool)
+        .await
+        .unwrap_or_default();
     cts.into_iter()
         .filter(|ct| lookup_model(state, &ct.table).is_some())
         .filter_map(|ct| Some((*ct.id.get()?, ct)))
@@ -144,13 +147,13 @@ async fn gfk_ct_map(
 
 /// Whether the Add link shows: the add permission and the `add` hook.
 /// The home tiles and the list page share it.
-fn may_add(state: &AppState, parts: &axum::http::request::Parts, table: &str) -> bool {
+fn may_add(state: &AppState, parts: &Parts, table: &str) -> bool {
     state.can_add(table)
         && state.has_page(table, CREATE_SEGMENT)
         && crate::auth::object_permissions::is_allowed(table, "add", parts, None)
 }
 
-pub(crate) async fn index(parts: axum::http::request::Parts, state: AppState) -> Html<String> {
+pub(crate) async fn index(parts: Parts, state: AppState) -> Html<String> {
     // Project apps first; the framework's own tables come after, folded.
     #[cfg_attr(not(feature = "_dynmodels"), allow(unused_mut))]
     let mut groups_ctx: Vec<serde_json::Value> = super::helpers::app_groups(&state)
@@ -271,7 +274,7 @@ const RESERVED_PARAMS: &[&str] = &[
     // The clicked column header.
     ListSort::PARAM,
     // The toast code a write's redirect carries.
-    super::notice::Notice::PARAM,
+    Notice::PARAM,
 ];
 
 /// Most keys one `IN` list binds: under every dialect's bind cap.
@@ -389,7 +392,7 @@ impl ListSelection {
 
     pub(crate) async fn read(
         state: &AppState,
-        parts: &axum::http::request::Parts,
+        parts: &Parts,
         model: &'static crate::core::ModelSchema,
         params: &HashMap<String, String>,
     ) -> Result<Self, AdminError> {
@@ -533,7 +536,7 @@ impl ListSelection {
 
 #[allow(clippy::too_many_lines)] // mostly linear HTML emission; splitting hurts readability
 pub(crate) async fn table_view(
-    parts: axum::http::request::Parts,
+    parts: Parts,
     Path(table): Path<String>,
     Query(params): Query<HashMap<String, String>>,
     state: AppState,
@@ -1182,7 +1185,7 @@ pub(crate) async fn table_view(
 #[allow(clippy::too_many_arguments)]
 async fn compute_facets(
     state: &AppState,
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     model: &'static crate::core::ModelSchema,
     field_filters: &[(&'static str, Filter)],
     other_filters: &[Filter],
@@ -1398,7 +1401,7 @@ fn fk_facet_target(
 /// listed table is never read. `None` when the values can't be listed.
 async fn uncounted_facet_rows(
     state: &AppState,
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     field: &'static FieldSchema,
     fk_target: Option<(
         &'static crate::core::ModelSchema,
@@ -1466,7 +1469,7 @@ use crate::auth::object_permissions::ViewHookRows;
 /// as one PK filter; see [`crate::auth::object_permissions::view_hook_rows`].
 async fn view_hook_rows(
     state: &AppState,
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     model: &'static crate::core::ModelSchema,
     filters: &[Filter],
     search: Option<&SearchClause>,
@@ -1611,7 +1614,7 @@ pub(crate) async fn fetch_facet_counts(
 /// and the pks of targets an FK on another column links to.
 async fn fk_map_for_rows(
     state: &AppState,
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     model: &'static crate::core::ModelSchema,
     rows: &[serde_json::Value],
 ) -> Result<super::helpers::FkMap, AdminError> {
@@ -1652,7 +1655,7 @@ async fn fk_map_for_rows(
 /// target's queryset hooks and in bind-capped chunks.
 async fn fk_display_names(
     state: &AppState,
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     target: &'static crate::core::ModelSchema,
     on_field: &'static FieldSchema,
     display_field: &'static FieldSchema,
@@ -1683,7 +1686,7 @@ async fn fk_display_names(
 /// Reads the target table only, inside its queryset and "view" hooks.
 async fn fk_first_names(
     state: &AppState,
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     target: &'static crate::core::ModelSchema,
     on_field: &'static FieldSchema,
     display_field: &'static FieldSchema,
@@ -1699,12 +1702,12 @@ async fn fk_first_names(
 /// `keys` columns, inside the queryset hooks. The "view" hook is the caller's.
 pub(super) async fn fk_first_rows(
     state: &AppState,
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     target: &'static crate::core::ModelSchema,
     (keys, display_field): (&[&'static FieldSchema], &'static FieldSchema),
     order: Vec<crate::core::OrderItem>,
     limit: i64,
-) -> Result<Vec<serde_json::Value>, crate::sql::ExecError> {
+) -> Result<Vec<serde_json::Value>, ExecError> {
     let scope = RowScope::of(target, parts);
     crate::sql::select_rows_as_json(
         &SelectQuery {
@@ -1747,7 +1750,7 @@ fn fk_name_columns(
 /// a denied target row keeps its raw key.
 fn fk_name_entries<'r>(
     rows: &'r [serde_json::Value],
-    parts: &'r axum::http::request::Parts,
+    parts: &'r Parts,
     target: &'static crate::core::ModelSchema,
     on_field: &'static FieldSchema,
     display_field: &'static FieldSchema,
@@ -2360,7 +2363,7 @@ fn autocomplete_key(
 }
 
 pub(crate) async fn autocomplete_view(
-    parts: axum::http::request::Parts,
+    parts: Parts,
     Path(table): Path<String>,
     Query(params): Query<HashMap<String, String>>,
     state: AppState,
@@ -2470,7 +2473,7 @@ pub(crate) async fn autocomplete_view(
 // ============================================================== DETAIL
 
 pub(crate) async fn detail_view(
-    parts: axum::http::request::Parts,
+    parts: Parts,
     Path((table, pk_raw)): Path<(String, String)>,
     state: AppState,
 ) -> Result<Html<String>, AdminError> {
@@ -2673,7 +2676,7 @@ async fn user_roles_panel_ctx(state: &AppState, pk_raw: &str) -> Option<serde_js
 // ============================================================== CREATE
 
 pub(crate) async fn create_form(
-    parts: axum::http::request::Parts,
+    parts: Parts,
     Path(table): Path<String>,
     state: AppState,
 ) -> Result<Html<String>, AdminError> {
@@ -2714,11 +2717,11 @@ pub(crate) async fn create_form(
 async fn preload_gfk_cts(
     state: &AppState,
     model: &'static crate::core::ModelSchema,
-) -> Vec<crate::orm::contenttypes::ContentType> {
+) -> Vec<ContentType> {
     if model.generic_relations.is_empty() {
         return Vec::new();
     }
-    crate::orm::contenttypes::ContentType::all_ordered(&state.pool)
+    ContentType::all_ordered(&state.pool)
         .await
         .unwrap_or_default()
 }
@@ -2726,7 +2729,7 @@ async fn preload_gfk_cts(
 /// The create form again after a refused save, with the ContentType picker.
 async fn create_form_again(
     state: &AppState,
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     model: &'static crate::core::ModelSchema,
     form: &HashMap<String, String>,
     refusal: &FormRefusal,
@@ -2747,7 +2750,7 @@ async fn create_form_again(
 }
 
 pub(crate) async fn create_submit(
-    parts: axum::http::request::Parts,
+    parts: Parts,
     Path(table): Path<String>,
     state: AppState,
     crate::http::Form(mut form): crate::http::Form,
@@ -2859,16 +2862,13 @@ pub(crate) async fn create_submit(
     })
     .await;
     // An `audit(...)` model's entry commits with the INSERT, as on edit.
-    let emit = crate::orm::audit::DiffEmit::for_model(model);
+    let emit = DiffEmit::for_model(model);
     // MySQL breaks two claims of one free value with a deadlock: retry once.
     #[cfg(feature = "tenancy")]
     let mut retry = claims.retries();
     let (mut tx, pk, deferred) = loop {
         #[cfg(feature = "tenancy")]
-        let mut tx = match claims
-            .begin(&state.pool, &crate::core::SqlValue::Null)
-            .await
-        {
+        let mut tx = match claims.begin(&state.pool, &SqlValue::Null).await {
             Ok(tx) => tx,
             Err(e) => return Ok(refused(claim_refusal(&state, model, e)).await),
         };
@@ -2883,12 +2883,7 @@ pub(crate) async fn create_submit(
             pk_field,
             |pk| {
                 let pk = pk.to_display_string();
-                super::audit::admin_audit_entry(
-                    model,
-                    &pk,
-                    crate::orm::audit::AuditOp::Create,
-                    &audit_form,
-                )
+                super::audit::admin_audit_entry(model, &pk, AuditOp::Create, &audit_form)
             },
             emit,
         )
@@ -3008,7 +3003,7 @@ fn claim_refusal(
 fn write_error(
     state: &AppState,
     model: &'static crate::core::ModelSchema,
-    e: &crate::sql::ExecError,
+    e: &ExecError,
 ) -> FormRefusal {
     use crate::sql::Refusal;
     if super::errors::missing_table(e).is_some_and(|t| t == crate::orm::audit::AUDIT_TABLE) {
@@ -3017,7 +3012,7 @@ fn write_error(
             .into();
     }
     // Checked before any SQL ran (max_length, min/max, validators): no driver text.
-    if let crate::sql::ExecError::Query(q) = e {
+    if let ExecError::Query(q) = e {
         return FormRefusal::of_limits(model, q);
     }
     let refusal = e.refusal();
@@ -3051,7 +3046,7 @@ fn write_error(
 /// where the database names none (SQLite).
 fn dangling_field(
     model: &'static crate::core::ModelSchema,
-    e: &crate::sql::ExecError,
+    e: &ExecError,
 ) -> Option<&'static FieldSchema> {
     use crate::sql::ViolatedKey;
     let mut fks = model.scalar_fields().filter(|f| f.relation.is_some());
@@ -3091,7 +3086,7 @@ pub(super) fn stamp_readonly_timestamps(
 /// Whether this edit sets the signed-in user's own account inactive; the
 /// next request would then be refused, as the operator console warns.
 fn deactivates_self(
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     model: &'static crate::core::ModelSchema,
     before: Option<&serde_json::Value>,
     values: &[(&'static str, SqlValue)],
@@ -3125,7 +3120,7 @@ fn deactivates_self(
 /// check an SSO link's source. `Err` is shown on the form.
 pub(super) async fn derive_and_check(
     #[cfg_attr(not(feature = "sso"), allow(unused_variables))] state: &AppState,
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     model: &'static crate::core::ModelSchema,
     before: Option<&serde_json::Value>,
     values: &mut Vec<(&'static str, SqlValue)>,
@@ -3207,7 +3202,7 @@ async fn delete_question(
 // ============================================================== EDIT
 
 pub(crate) async fn edit_form(
-    parts: axum::http::request::Parts,
+    parts: Parts,
     Path((table, pk_raw)): Path<(String, String)>,
     state: AppState,
 ) -> Result<Response, AdminError> {
@@ -3275,7 +3270,7 @@ pub(crate) async fn edit_form(
 /// fetch failure drops the inlines instead of breaking the edit page.
 async fn edit_inline_panels(
     state: &AppState,
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     model: &'static crate::core::ModelSchema,
     pk_value: SqlValue,
     submitted: Option<super::inlines::Submitted<'_>>,
@@ -3311,7 +3306,7 @@ async fn edit_inline_panels(
 /// rows included, with the error and the ContentType picker.
 async fn edit_form_again(
     state: &AppState,
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     model: &'static crate::core::ModelSchema,
     (pk_value, pk_raw): (&SqlValue, &str),
     form: &HashMap<String, String>,
@@ -3355,7 +3350,7 @@ async fn edit_form_again(
 }
 
 pub(crate) async fn update_submit(
-    parts: axum::http::request::Parts,
+    parts: Parts,
     Path((table, pk_raw)): Path<(String, String)>,
     state: AppState,
     crate::http::Form(mut form): crate::http::Form,
@@ -3552,7 +3547,7 @@ pub(crate) async fn update_submit(
     // `with_source(User { id })` gives a "who changed what" trail. An
     // `audit(...)` model's entry commits with the UPDATE; others
     // keep the best-effort emit after it.
-    let emit = crate::orm::audit::DiffEmit::for_model(model);
+    let emit = DiffEmit::for_model(model);
     // Parent and inline writes share one transaction: a refused inline
     // row rolls the parent back too.
     // An extra host is checked after its UPDATE: retried once, as on create.
@@ -3788,13 +3783,13 @@ impl Written {
 /// Whether the row just written in `tx` is still in the request's scope and
 /// passes the "view" hook (and, for a create, `add`), as a ViewSet checks it.
 pub(super) async fn admits_written(
-    tx: &mut crate::sql::PoolTx<'_>,
-    parts: &axum::http::request::Parts,
+    tx: &mut PoolTx<'_>,
+    parts: &Parts,
     model: &'static crate::core::ModelSchema,
     pk_field: &'static FieldSchema,
     pk: SqlValue,
     written: Written,
-) -> Result<bool, crate::sql::ExecError> {
+) -> Result<bool, ExecError> {
     let scope: Vec<WhereExpr> = RowScope::of(model, parts)
         .filters()
         .iter()
@@ -3810,10 +3805,10 @@ pub(super) async fn admits_written(
 /// see, with that write's index.
 pub(super) async fn hidden_fk_refusal(
     state: &AppState,
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     model: &'static crate::core::ModelSchema,
-    writes: &[super::queryset_hooks::LinkedWrite<'_>],
-) -> Result<Option<(usize, FormRefusal)>, crate::sql::ExecError> {
+    writes: &[LinkedWrite<'_>],
+) -> Result<Option<(usize, FormRefusal)>, ExecError> {
     let hidden = super::queryset_hooks::hidden_fk_target(&state.pool, parts, model, writes).await?;
     Ok(hidden.map(|(i, f)| (i, FormRefusal::about(f, ": no such object."))))
 }
@@ -3829,7 +3824,7 @@ async fn rollback_quietly(tx: crate::sql::WriteTx, table: &str) {
 // ============================================================== DELETE
 
 pub(crate) async fn delete_submit(
-    parts: axum::http::request::Parts,
+    parts: Parts,
     Path((table, pk_raw)): Path<(String, String)>,
     state: AppState,
 ) -> Result<Response, AdminError> {
@@ -3845,7 +3840,7 @@ pub(crate) async fn delete_submit(
 }
 
 async fn delete_row(
-    parts: axum::http::request::Parts,
+    parts: Parts,
     (table, pk_raw): (String, String),
     state: AppState,
 ) -> Result<Response, AdminError> {
@@ -3891,9 +3886,9 @@ async fn delete_row(
     }
 
     let audit_op = if model.soft_delete_column.is_some() {
-        crate::orm::audit::AuditOp::SoftDelete
+        AuditOp::SoftDelete
     } else {
-        crate::orm::audit::AuditOp::Delete
+        AuditOp::Delete
     };
 
     crate::orm::signals::admin::send_admin_pre_delete(
@@ -3906,7 +3901,7 @@ async fn delete_row(
     .await;
     let list_url = format!("{}/{}", state.config.admin_prefix, model.table);
     // An `audit(...)` model's entry commits with the write, as on edit.
-    let emit = crate::orm::audit::DiffEmit::for_model(model);
+    let emit = DiffEmit::for_model(model);
     let accounts = AccountRemoval::of(&state.pool, model).await?;
     let mut tx = crate::sql::write_tx(&state.pool).await?;
     // Judged again on the row locked here: the read above may be stale.
@@ -4000,14 +3995,14 @@ async fn delete_row(
         rollback_quietly(tx, model.table).await;
         return Err(grant_refusal(model, e));
     }
-    if emit == crate::orm::audit::DiffEmit::InTx {
+    if emit == DiffEmit::InTx {
         if let Err(e) = crate::orm::audit::emit_in_tx(&mut tx, std::slice::from_ref(&entry)).await {
             rollback_quietly(tx, model.table).await;
             return Err(e.into());
         }
     }
-    tx.commit().await.map_err(crate::sql::ExecError::from)?;
-    if emit == crate::orm::audit::DiffEmit::Deferred {
+    tx.commit().await.map_err(ExecError::from)?;
+    if emit == DiffEmit::Deferred {
         super::audit::emit_best_effort(&state, &entry).await;
     }
     // The `delete_model` hook fires after the delete and the audit
@@ -4028,8 +4023,8 @@ async fn delete_row(
 /// or a child row its scopes or hooks keep from them.
 async fn refuse_cascade(
     state: &AppState,
-    parts: &axum::http::request::Parts,
-    tx: &mut crate::sql::PoolTx<'_>,
+    parts: &Parts,
+    tx: &mut PoolTx<'_>,
     query: &DeleteQuery,
 ) -> Result<(), AdminError> {
     use crate::auth::object_permissions::{cascade, Hooks};
@@ -4064,9 +4059,9 @@ pub(super) fn cascade_denied(
 /// gets it as an admin page, other clients as JSON.
 fn refused_delete(
     state: &AppState,
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     model: &'static crate::core::ModelSchema,
-    e: crate::sql::ExecError,
+    e: ExecError,
 ) -> Result<Response, AdminError> {
     if e.refusal() != Some(crate::sql::Refusal::ForeignKey) {
         return Err(e.into());
@@ -4247,7 +4242,7 @@ fn confirm_delete(
 /// ([`row_perms`]) to allow each selected row. With no action or no selected
 /// rows, redirect back to the list.
 pub(crate) async fn action_submit(
-    parts: axum::http::request::Parts,
+    parts: Parts,
     Path(table): Path<String>,
     state: AppState,
     body: axum::body::Bytes,
@@ -4264,7 +4259,7 @@ pub(crate) async fn action_submit(
 }
 
 async fn run_action(
-    parts: axum::http::request::Parts,
+    parts: Parts,
     table: String,
     state: AppState,
     body: axum::body::Bytes,
@@ -4373,9 +4368,9 @@ async fn run_action(
         return Ok(Html(html).into_response());
     }
     let audit_op = match (is_delete, model.soft_delete_column) {
-        (true, Some(_)) => crate::orm::audit::AuditOp::SoftDelete,
-        (true, None) => crate::orm::audit::AuditOp::Delete,
-        (false, _) => crate::orm::audit::AuditOp::Update,
+        (true, Some(_)) => AuditOp::SoftDelete,
+        (true, None) => AuditOp::Delete,
+        (false, _) => AuditOp::Update,
     };
 
     // Per-row admin signals: delete for `delete_selected`, an edit for every other action.
@@ -4407,7 +4402,7 @@ async fn run_action(
         BulkWrite::Restore(col) => Some(BuiltinWrite::Mark(*col, None)),
     };
     // An `audit(...)` model's entries commit with the write.
-    let emit = crate::orm::audit::DiffEmit::for_model(model);
+    let emit = DiffEmit::for_model(model);
     let accounts = AccountRemoval::of(&state.pool, model).await?;
     let mut tx = crate::sql::write_tx(&state.pool).await?;
     // Judged again on the rows locked here: the read above may be stale. A
@@ -4473,14 +4468,14 @@ async fn run_action(
             rollback_quietly(tx, model.table).await;
             return Err(grant_refusal(model, e));
         }
-        if emit == crate::orm::audit::DiffEmit::InTx {
+        if emit == DiffEmit::InTx {
             if let Err(e) = crate::orm::audit::emit_in_tx(&mut tx, &entries).await {
                 rollback_quietly(tx, model.table).await;
                 return Err(e.into());
             }
         }
-        tx.commit().await.map_err(crate::sql::ExecError::from)?;
-        if emit == crate::orm::audit::DiffEmit::Deferred {
+        tx.commit().await.map_err(ExecError::from)?;
+        if emit == DiffEmit::Deferred {
             super::audit::emit_many_best_effort(&state, &entries, &action).await;
         }
         send_row_signals(&state, model.table, &row_pks, is_delete, false).await;
@@ -4523,14 +4518,14 @@ async fn run_action(
         rollback_quietly(tx, model.table).await;
         return Err(grant_refusal(model, e));
     }
-    if emit == crate::orm::audit::DiffEmit::InTx {
+    if emit == DiffEmit::InTx {
         if let Err(e) = crate::orm::audit::emit_in_tx(&mut tx, &entries).await {
             rollback_quietly(tx, model.table).await;
             return Err(e.into());
         }
     }
-    tx.commit().await.map_err(crate::sql::ExecError::from)?;
-    if emit == crate::orm::audit::DiffEmit::Deferred {
+    tx.commit().await.map_err(ExecError::from)?;
+    if emit == DiffEmit::Deferred {
         super::audit::emit_many_best_effort(&state, &entries, &action).await;
     }
     send_row_signals(&state, model.table, &row_pks, is_delete, false).await;
@@ -4542,8 +4537,8 @@ async fn run_action(
 /// "view" hook (hidden ones drop out) and by `perm` and `named` (one refused
 /// row refuses the write, a 403). A write in `tx` then changes the rows judged.
 async fn lock_judged(
-    tx: &mut crate::sql::PoolTx<'_>,
-    parts: &axum::http::request::Parts,
+    tx: &mut PoolTx<'_>,
+    parts: &Parts,
     (model, pk_field): (&'static crate::core::ModelSchema, &'static FieldSchema),
     scope: &RowScope,
     pks: &[SqlValue],
@@ -4563,7 +4558,7 @@ async fn lock_judged(
 /// The judged rows a write may change: hidden ones drop out, and one that
 /// `perm`'s hook or the action's own (`named`) refuses refuses all, a 403.
 pub(super) fn admitted_rows(
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     model: &'static crate::core::ModelSchema,
     judged: impl IntoIterator<Item = (serde_json::Value, crate::auth::object_permissions::Verdict)>,
     (perm, named): (&'static str, Option<&str>),
@@ -4581,7 +4576,7 @@ pub(super) fn admitted_rows(
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 async fn acting(
     state: &AppState,
-    parts: &axum::http::request::Parts,
+    parts: &Parts,
     model: &crate::core::ModelSchema,
 ) -> Result<Option<crate::auth::grants::Acting>, AdminError> {
     use crate::auth::grants::{Acting, ReadError};
@@ -4604,10 +4599,7 @@ async fn acting(
 /// trusted, a signed-in user is held to the anti-escalation rule against
 /// their own table's grants, anyone else (`None`) may not change them.
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
-fn grantor(
-    state: &AppState,
-    parts: &axum::http::request::Parts,
-) -> Option<crate::auth::grants::By> {
+fn grantor(state: &AppState, parts: &Parts) -> Option<crate::auth::grants::By> {
     use crate::auth::grants::{By, Holder};
     use crate::core::UserId;
     if super::session::acting_superuser(&state.grant) {
@@ -4648,7 +4640,7 @@ fn grant_refusal(
 /// A refused last-active-operator write: a 400; a driver error stays one.
 async fn accounts_left(
     left: super::account_guard::AccountsLeft,
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     pk: &str,
 ) -> Result<(), AdminError> {
     match left.check(tx).await? {
@@ -4770,11 +4762,11 @@ impl BuiltinWrite {
     /// inside `scope`.
     async fn run(
         self,
-        tx: &mut crate::sql::PoolTx<'_>,
+        tx: &mut PoolTx<'_>,
         (model, pk_field): (&'static crate::core::ModelSchema, &'static FieldSchema),
         scope: &RowScope,
         pks: &[SqlValue],
-    ) -> Result<(), crate::sql::ExecError> {
+    ) -> Result<(), ExecError> {
         for chunk in pks.chunks(BULK_WRITE_CHUNK) {
             let keys = Filter::new(pk_field.column, Op::In, SqlValue::List(chunk.to_vec()));
             let target = scope.constrain(WhereExpr::Predicate(keys));

@@ -49,6 +49,8 @@ use std::sync::Arc;
 use base64::Engine;
 
 use crate::auth::jti_store::{or_closed, JtiFuture, JtiStore, JtiStoreError};
+use crate::core::tenant::TenantSlug;
+use crate::core::UserId;
 
 /// One issued access+refresh pair. `Debug` hides both.
 #[derive(Clone)]
@@ -161,23 +163,15 @@ impl JwtClaims {
     ///
     /// # Errors
     /// The reason it may not; see [`UserTokenScope`].
-    pub fn user_id_in(
-        &self,
-        scope: UserTokenScope<'_>,
-    ) -> Result<crate::core::UserId, ClaimsError> {
-        scope
-            .admits(&self.custom)
-            .map(|()| crate::core::UserId::new(self.sub))
+    pub fn user_id_in(&self, scope: UserTokenScope<'_>) -> Result<UserId, ClaimsError> {
+        scope.admits(&self.custom).map(|()| UserId::new(self.sub))
     }
 
     /// The agent id, if this is an agent token pinned to `tenant`.
     ///
     /// # Errors
     /// The reason it is not: a user token, or one bound to another tenant.
-    pub fn agent_id_in(
-        &self,
-        tenant: &crate::core::tenant::TenantSlug,
-    ) -> Result<crate::core::AgentId, ClaimsError> {
+    pub fn agent_id_in(&self, tenant: &TenantSlug) -> Result<crate::core::AgentId, ClaimsError> {
         if self
             .custom
             .get(CLAIM_KIND)
@@ -229,7 +223,7 @@ pub const CLAIM_ORG_ID: &str = "org_id";
 /// Write the `tenant` and `org_id` claims that bind a user token to `tenant`.
 pub(crate) fn write_tenant_claims(
     claims: &mut serde_json::Map<String, serde_json::Value>,
-    tenant: &crate::core::tenant::TenantSlug,
+    tenant: &TenantSlug,
 ) {
     claims.insert(CLAIM_TENANT.to_owned(), tenant.slug.clone().into());
     claims.insert(CLAIM_ORG_ID.to_owned(), tenant.org_id.into());
@@ -241,7 +235,7 @@ pub(crate) fn write_tenant_claims(
 #[non_exhaustive]
 pub enum UserTokenScope<'a> {
     /// A resolved tenant: the `tenant` and `org_id` claims must equal its own.
-    Tenant(&'a crate::core::tenant::TenantSlug),
+    Tenant(&'a TenantSlug),
     /// No tenant resolved: only a token with no `tenant` claim.
     Unscoped,
 }
@@ -268,7 +262,7 @@ impl UserTokenScope<'_> {
 /// `tenant`: the one tenant-binding check for user and agent tokens alike.
 pub(crate) fn check_tenant_claims(
     claims: &serde_json::Map<String, serde_json::Value>,
-    tenant: &crate::core::tenant::TenantSlug,
+    tenant: &TenantSlug,
 ) -> Result<(), ClaimsError> {
     match claims.get(CLAIM_TENANT).map(serde_json::Value::as_str) {
         Some(Some(slug)) if slug == tenant.slug => {
@@ -332,7 +326,7 @@ impl CustomClaims {
     }
 
     /// Bind to `tenant`: its slug and org id.
-    fn for_tenant(mut self, tenant: &crate::core::tenant::TenantSlug) -> Self {
+    fn for_tenant(mut self, tenant: &TenantSlug) -> Self {
         write_tenant_claims(&mut self.0, tenant);
         self
     }
@@ -626,7 +620,7 @@ impl JwtLifecycle {
     }
 
     /// Issue an access+refresh pair for `user_id` with no custom claims.
-    pub fn issue_pair(&self, user_id: crate::core::UserId) -> JwtTokenPair {
+    pub fn issue_pair(&self, user_id: UserId) -> JwtTokenPair {
         // Safe to unwrap — empty custom payload can't trigger ReservedClaim.
         self.issue_pair_with(user_id, serde_json::Map::new())
             .expect("empty custom map cannot trigger ReservedClaim")
@@ -651,7 +645,7 @@ impl JwtLifecycle {
     /// ```
     pub fn issue_pair_with(
         &self,
-        user_id: crate::core::UserId,
+        user_id: UserId,
         custom: serde_json::Map<String, serde_json::Value>,
     ) -> Result<JwtTokenPair, JwtIssueError> {
         Ok(self.issue_pair_claims(user_id.get(), &CustomClaims::checked(custom)?))
@@ -664,8 +658,8 @@ impl JwtLifecycle {
     /// [`JwtIssueError::ReservedClaim`] as [`Self::issue_pair_with`].
     pub fn issue_pair_for_tenant(
         &self,
-        user_id: crate::core::UserId,
-        tenant: &crate::core::tenant::TenantSlug,
+        user_id: UserId,
+        tenant: &TenantSlug,
         custom: serde_json::Map<String, serde_json::Value>,
     ) -> Result<JwtTokenPair, JwtIssueError> {
         let claims = CustomClaims::checked(custom)?.for_tenant(tenant);
@@ -693,7 +687,7 @@ impl JwtLifecycle {
     pub fn issue_pair_for_tenant_user(
         &self,
         user: &crate::auth::User,
-        tenant: &crate::core::tenant::TenantSlug,
+        tenant: &TenantSlug,
         custom: serde_json::Map<String, serde_json::Value>,
     ) -> Result<JwtTokenPair, JwtIssueError> {
         self.issue_pair_user(user, &CustomClaims::checked(custom)?.for_tenant(tenant))
@@ -745,7 +739,7 @@ impl JwtLifecycle {
     /// [`JwtIssueError::ReservedClaim`] if `custom` overlaps reserved names.
     pub fn issue_access_with(
         &self,
-        user_id: crate::core::UserId,
+        user_id: UserId,
         custom: serde_json::Map<String, serde_json::Value>,
     ) -> Result<String, JwtIssueError> {
         Ok(self.issue_access_claims(user_id.get(), &CustomClaims::checked(custom)?))
@@ -757,8 +751,8 @@ impl JwtLifecycle {
     /// [`JwtIssueError::ReservedClaim`] if `custom` overlaps reserved names.
     pub fn issue_access_for_tenant(
         &self,
-        user_id: crate::core::UserId,
-        tenant: &crate::core::tenant::TenantSlug,
+        user_id: UserId,
+        tenant: &TenantSlug,
         custom: serde_json::Map<String, serde_json::Value>,
     ) -> Result<String, JwtIssueError> {
         let claims = CustomClaims::checked(custom)?.for_tenant(tenant);

@@ -300,7 +300,7 @@ pub(crate) struct StepRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) undo_of: Option<usize>,
     pub(crate) footprint: super::format::Footprint,
-    pub(crate) tables: std::collections::BTreeMap<String, TableState>,
+    pub(crate) tables: BTreeMap<String, TableState>,
 }
 
 /// Column types only PostgreSQL has.
@@ -848,7 +848,7 @@ pub(crate) fn render_project(
             out.push((i, units));
             *state = after;
         }
-        if target == super::state::Target::Registry {
+        if target == Target::Registry {
             registry = by_db.pop_last().map(|(_, s)| s);
         }
     }
@@ -2207,7 +2207,7 @@ impl Render<'_> {
                 undo,
                 ..
             } => {
-                let mut scope = std::collections::BTreeMap::new();
+                let mut scope = BTreeMap::new();
                 for t in tables.tables() {
                     let Some(ts) = self.before.tables.get(t) else {
                         continue;

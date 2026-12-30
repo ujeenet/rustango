@@ -378,7 +378,7 @@ fn required_checkpoint(
 
 /// The squash checkpoint that replaces every file `c` replaces, when `c`
 /// is an older squash checkpoint of the same app.
-pub(crate) fn superseded_by(files: &[Loaded], c: &super::format::File) -> Option<String> {
+pub(crate) fn superseded_by(files: &[Loaded], c: &File) -> Option<String> {
     if c.replaces.is_empty() {
         return None;
     }

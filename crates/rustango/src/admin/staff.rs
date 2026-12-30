@@ -7,7 +7,7 @@
 //! [`Builder::staff_tables`](crate::admin::Builder::staff_tables).
 
 use crate::core::Model as _;
-use crate::sql::{Auto, FetcherPool as _};
+use crate::sql::{Auto, FetcherPool as _, Pool};
 use crate::Model;
 
 pub use crate::admin::access::{ConsoleAccess, ACCESS_ADMIN_CODENAME};
@@ -213,7 +213,7 @@ crate::sql::retry_error!(StaffError, [Exec]);
 /// # Errors
 /// [`StaffError::NoRole`], [`StaffError::Refused`] for an unmanaged role,
 /// or a database error.
-pub async fn managed_role(name: &str, pool: &crate::sql::Pool) -> Result<AdminRole, StaffError> {
+pub async fn managed_role(name: &str, pool: &Pool) -> Result<AdminRole, StaffError> {
     use crate::core::Column as _;
     let rows = AdminRole::objects()
         .where_(AdminRole::name.eq(name.to_owned()))
@@ -229,7 +229,7 @@ pub async fn managed_role(name: &str, pool: &crate::sql::Pool) -> Result<AdminRo
 ///
 /// # Errors
 /// [`StaffError::NoRole`] or a database error.
-pub async fn role_named(name: &str, pool: &crate::sql::Pool) -> Result<AdminRole, StaffError> {
+pub async fn role_named(name: &str, pool: &Pool) -> Result<AdminRole, StaffError> {
     use crate::core::Column as _;
     AdminRole::objects()
         .where_(AdminRole::name.eq(name.to_owned()))
@@ -253,10 +253,7 @@ impl crate::auth::grants::NamedRole for AdminRole {
 ///
 /// # Errors
 /// A database error.
-pub async fn roles_of(
-    user_id: i64,
-    pool: &crate::sql::Pool,
-) -> Result<Vec<AdminRole>, crate::sql::ExecError> {
+pub async fn roles_of(user_id: i64, pool: &Pool) -> Result<Vec<AdminRole>, crate::sql::ExecError> {
     let ids: Vec<crate::core::SqlValue> = AdminUserRole::objects()
         .filter("user_id", user_id)
         .fetch(pool)
@@ -280,7 +277,7 @@ pub async fn roles_of(
 /// A database error.
 pub async fn role_codenames(
     role_id: i64,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
 ) -> Result<Vec<String>, crate::sql::ExecError> {
     let mut out: Vec<String> = AdminRolePermission::objects()
         .filter("role_id", role_id)
@@ -316,7 +313,7 @@ pub fn admin_codenames(serves: impl Fn(&str) -> bool) -> std::collections::BTree
 }
 
 /// The four staff tables, created if missing, for the CLI on a fresh project.
-pub(crate) async fn ensure_tables(pool: &crate::sql::Pool) -> Result<(), crate::sql::ExecError> {
+pub(crate) async fn ensure_tables(pool: &Pool) -> Result<(), crate::sql::ExecError> {
     let snapshot = crate::migrate::SchemaSnapshot::from_models_forced(&[
         super::AdminUser::SCHEMA,
         AdminRole::SCHEMA,

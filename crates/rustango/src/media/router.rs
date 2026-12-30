@@ -102,7 +102,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::sql::Auto;
 use axum::extract::{Path, Query, State};
+use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -387,22 +389,14 @@ pub trait MediaAuthorizer: Send + Sync + 'static {
     ///
     /// A policy that already computes a boolean can return
     /// `allowed.into()`; `false` is `Forbidden`.
-    async fn authorize(
-        &self,
-        parts: &axum::http::request::Parts,
-        action: MediaAction,
-    ) -> MediaDecision;
+    async fn authorize(&self, parts: &Parts, action: MediaAction) -> MediaDecision;
 }
 
 /// So a host that picks its policy at runtime can pass
 /// `Arc<dyn MediaAuthorizer>`, which the bare generic bound rejects.
 #[async_trait::async_trait]
 impl<T: MediaAuthorizer + ?Sized> MediaAuthorizer for Arc<T> {
-    async fn authorize(
-        &self,
-        parts: &axum::http::request::Parts,
-        action: MediaAction,
-    ) -> MediaDecision {
+    async fn authorize(&self, parts: &Parts, action: MediaAction) -> MediaDecision {
         (**self).authorize(parts, action).await
     }
 }
@@ -602,11 +596,7 @@ impl MediaPerms {
 #[cfg(feature = "tenancy")]
 #[async_trait::async_trait]
 impl MediaAuthorizer for MediaPerms {
-    async fn authorize(
-        &self,
-        parts: &axum::http::request::Parts,
-        action: MediaAction,
-    ) -> MediaDecision {
+    async fn authorize(&self, parts: &Parts, action: MediaAction) -> MediaDecision {
         let Some(auth) = parts.extensions.get::<crate::auth::AuthenticatedUser>() else {
             // No principal at all — 401, so a token client refreshes
             // instead of treating the refusal as final. It also names
@@ -1174,7 +1164,7 @@ impl MediaResponse {
     /// step in `from_row` was that per-row tag query.
     async fn from_row_with_tags(manager: &MediaManager, m: Media, tags: Vec<String>) -> Self {
         let id = match m.id {
-            crate::sql::Auto::Set(v) => v,
+            Auto::Set(v) => v,
             _ => 0,
         };
         let url = manager.url(&m);
@@ -1234,7 +1224,7 @@ struct CollectionResponse {
 impl From<MediaCollection> for CollectionResponse {
     fn from(c: MediaCollection) -> Self {
         let id = match c.id {
-            crate::sql::Auto::Set(v) => v,
+            Auto::Set(v) => v,
             _ => 0,
         };
         Self {
@@ -1263,7 +1253,7 @@ struct TagResponse {
 impl From<MediaTag> for TagResponse {
     fn from(t: MediaTag) -> Self {
         let id = match t.id {
-            crate::sql::Auto::Set(v) => v,
+            Auto::Set(v) => v,
             _ => 0,
         };
         Self {
@@ -1343,7 +1333,7 @@ impl IntoResponse for MediaError {
 
 /// The upload's owner: as requested, or the signed-in caller when none is
 /// named. Only a superuser of the routed tenant may leave an upload ownerless.
-fn upload_owner(requested: Option<i64>, parts: &axum::http::request::Parts) -> Option<i64> {
+fn upload_owner(requested: Option<i64>, parts: &Parts) -> Option<i64> {
     #[cfg(feature = "tenancy")]
     if requested.is_none() {
         if let Some(auth) = parts.extensions.get::<crate::auth::AuthenticatedUser>() {
@@ -1359,7 +1349,7 @@ fn upload_owner(requested: Option<i64>, parts: &axum::http::request::Parts) -> O
 
 async fn begin_upload_handler(
     State(manager): State<Arc<MediaManager>>,
-    parts: axum::http::request::Parts,
+    parts: Parts,
     crate::http::Json(body): crate::http::Json<BeginUploadBody>,
 ) -> Result<Json<UploadTicketBody>, MediaError> {
     let uploaded_by_id = upload_owner(body.uploaded_by_id, &parts);
@@ -1508,7 +1498,7 @@ async fn collection_contents_handler(
     let ids: Vec<i64> = media
         .iter()
         .filter_map(|m| match m.id {
-            crate::sql::Auto::Set(v) => Some(v),
+            Auto::Set(v) => Some(v),
             _ => None,
         })
         .collect();
@@ -1570,7 +1560,7 @@ async fn media_with_tag_handler(
     let ids: Vec<i64> = rows
         .iter()
         .filter_map(|m| match m.id {
-            crate::sql::Auto::Set(v) => Some(v),
+            Auto::Set(v) => Some(v),
             _ => None,
         })
         .collect();

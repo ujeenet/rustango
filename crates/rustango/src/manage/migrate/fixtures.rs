@@ -1,6 +1,8 @@
 //! `dumpdata` and `loaddata`.
 
 use super::*;
+use crate::core::ModelEntry;
+use std::collections::HashMap;
 
 /// `manage dumpdata [--model app.Name] [--indent N]` — fixture
 /// export. Iterates every model registered in `inventory` and
@@ -132,7 +134,7 @@ pub(crate) async fn dumpdata_cmd<W: Write>(
     let indent = parsed.indent;
     // A typo would otherwise dump `[]` and exit 0.
     for name in model_filters.iter().chain(&parsed.excludes) {
-        let mut named = inventory::iter::<crate::core::ModelEntry>()
+        let mut named = inventory::iter::<ModelEntry>()
             .filter(|e| model_matches(name, &dotted_model_name(e), e.schema))
             .peekable();
         let Some(owner) = named.peek().map(|e| e.schema.scope) else {
@@ -150,7 +152,7 @@ pub(crate) async fn dumpdata_cmd<W: Write>(
 
     // Filter: if the user specified --model, only emit models
     // whose `app.Model` or bare `Model` matches.
-    let selected: Vec<&crate::core::ModelEntry> = inventory::iter::<crate::core::ModelEntry>()
+    let selected: Vec<&ModelEntry> = inventory::iter::<ModelEntry>()
         .filter(|e| in_scope(e.schema, scope) && !super::flush::registers_tables(e.schema))
         .filter(|e| {
             let dotted = dotted_model_name(e);
@@ -528,7 +530,7 @@ impl<'w, W: Write> FixtureWriter<'w, W> {
 }
 
 /// `app.Model`, or the bare name for a model with no app.
-pub(super) fn dotted_model_name(entry: &crate::core::ModelEntry) -> String {
+pub(super) fn dotted_model_name(entry: &ModelEntry) -> String {
     match entry.resolved_app_label() {
         Some(app) if !app.is_empty() => format!("{app}.{}", entry.schema.name),
         _ => entry.schema.name.to_owned(),
@@ -541,7 +543,7 @@ pub(super) fn model_matches(filter: &str, dotted: &str, schema: &crate::core::Mo
 }
 
 /// Target pks keyed by source pk (its JSON text).
-pub(super) type LinksBySource = std::collections::HashMap<String, Vec<serde_json::Value>>;
+pub(super) type LinksBySource = HashMap<String, Vec<serde_json::Value>>;
 
 /// `rel`'s auto-created junction as the emitters see it, and its two ends.
 pub(super) type Junction = (
@@ -562,7 +564,7 @@ pub(super) fn junction_of(
             ))
         })
     };
-    let dst = crate::core::ModelEntry::for_table(rel.to).map(|e| e.schema);
+    let dst = ModelEntry::for_table(rel.to).map(|e| e.schema);
     let junction = crate::sql::m2m::typed_junction(
         rel.through,
         &[
@@ -780,11 +782,10 @@ pub(crate) async fn loaddata_cmd<W: Write>(
     })?;
 
     // Build a lookup map: "app.Model" + bare "Model" → &'static ModelSchema.
-    let mut schemas: std::collections::HashMap<String, &'static crate::core::ModelSchema> =
-        std::collections::HashMap::new();
+    let mut schemas: HashMap<String, &'static crate::core::ModelSchema> = HashMap::new();
     // Models of the other scope, refused rather than written to this pool.
-    let mut elsewhere = std::collections::HashMap::new();
-    for entry in inventory::iter::<crate::core::ModelEntry>() {
+    let mut elsewhere = HashMap::new();
+    for entry in inventory::iter::<ModelEntry>() {
         let schema = entry.schema;
         if super::flush::registers_tables(schema) {
             continue;
@@ -1105,7 +1106,7 @@ pub(super) type UsedLinks = std::collections::HashSet<(&'static str, &'static st
 /// The fixture's tables in first-seen order, and the FK columns its rows fill.
 pub(super) fn fixture_tables(
     entries: &[serde_json::Value],
-    schemas: &std::collections::HashMap<String, &'static crate::core::ModelSchema>,
+    schemas: &HashMap<String, &'static crate::core::ModelSchema>,
 ) -> (Vec<&'static crate::core::ModelSchema>, UsedLinks) {
     let mut nodes: Vec<&'static crate::core::ModelSchema> = Vec::new();
     let mut used = UsedLinks::new();
@@ -1210,7 +1211,7 @@ pub(super) fn self_link_columns(
 /// other through self-FKs (a ring such as `prev` / `next`).
 pub(super) fn in_fk_order(
     entries: Vec<serde_json::Value>,
-    schemas: &std::collections::HashMap<String, &'static crate::core::ModelSchema>,
+    schemas: &HashMap<String, &'static crate::core::ModelSchema>,
     order: &[&'static crate::core::ModelSchema],
 ) -> (
     Vec<serde_json::Value>,
@@ -1255,7 +1256,7 @@ pub(super) fn in_fk_order(
 /// tables come back too.
 pub(super) fn self_parents_first(
     entries: Vec<serde_json::Value>,
-    schemas: &std::collections::HashMap<String, &'static crate::core::ModelSchema>,
+    schemas: &HashMap<String, &'static crate::core::ModelSchema>,
 ) -> (
     Vec<serde_json::Value>,
     Vec<&'static crate::core::ModelSchema>,

@@ -30,7 +30,7 @@ pub(crate) enum ConsoleRefused {
 
 impl ConsoleRefused {
     /// The answer when the sign-in could not be decided.
-    pub(crate) fn unreadable_response(self) -> axum::response::Response {
+    pub(crate) fn unreadable_response(self) -> Response {
         let e = match self {
             Self::NoAccess => super::TenancyError::Validation("no console access".into()),
             Self::Storage(e) => e,

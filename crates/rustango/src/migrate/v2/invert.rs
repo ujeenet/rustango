@@ -211,12 +211,12 @@ pub(crate) fn invert(
                 ops.push(Op::AlterColumn {
                     table: table.clone(),
                     column: c.column.clone(),
-                    changes: super::format::ColumnChanges {
-                        nullable: Some(super::format::Change {
+                    changes: ColumnChanges {
+                        nullable: Some(Change {
                             from: true,
                             to: false,
                         }),
-                        ..super::format::ColumnChanges::default()
+                        ..ColumnChanges::default()
                     },
                     using: None,
                     using_down: None,

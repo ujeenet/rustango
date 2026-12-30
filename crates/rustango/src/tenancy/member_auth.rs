@@ -64,10 +64,12 @@ use crate::auth::sso::link::{Account, AccountLookup, EmailLookup, LinkSource, Pr
 use crate::auth::sso::policy::{Identity, LoginPage, SignupMode, Surface};
 use crate::auth::sso::{build_provider_for, open_flow, seal_flow, FlowPurpose, FlowScope};
 use crate::auth::User;
+use crate::core::tenant::TenantSlug;
 use crate::sql::Pool;
 use crate::tenancy::extractors::{Tenant, TenantScope};
 use crate::tenancy::sso::{resolve_provider, TenantProvider};
 use crate::tenancy::TenantDb;
+use std::future::Future;
 
 use super::member_session::mint_cookie_at;
 pub use super::member_session::{
@@ -183,7 +185,7 @@ pub struct SsoSignIn {
     /// Sign-up made the account in this sign-in.
     pub created: bool,
     pub org: crate::core::tenant::Org,
-    pub tenant: crate::core::tenant::TenantSlug,
+    pub tenant: TenantSlug,
     /// The tenant's pool.
     pub pool: Pool,
     /// The provider's slug.
@@ -208,7 +210,7 @@ pub struct SsoSignIn {
 }
 
 /// The future [`OnSignIn`] returns.
-pub type SignInFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Response> + Send>>;
+pub type SignInFuture = std::pin::Pin<Box<dyn Future<Output = Response> + Send>>;
 
 /// The last step of a member SSO sign-in, chosen by the app: e.g. redirect
 /// to its frontend with a one-time code ([`SsoSignIn::redirect_with_code`]).
@@ -220,7 +222,7 @@ impl OnSignIn {
     pub fn new<F, Fut>(f: F) -> Self
     where
         F: Fn(SsoSignIn) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Response> + Send + 'static,
+        Fut: Future<Output = Response> + Send + 'static,
     {
         Self(std::sync::Arc::new(move |s| Box::pin(f(s))))
     }
@@ -362,7 +364,7 @@ impl Mount {
         &self,
         secret: &SessionSecret,
         user: &User,
-        tenant: &crate::core::tenant::TenantSlug,
+        tenant: &TenantSlug,
         ttl: i64,
     ) -> Result<String, crate::sql::UnsavedRow> {
         mint_cookie_at(secret, user, tenant, ttl, &self.path)
@@ -435,7 +437,7 @@ fn sso_providers<T: Into<TenantScope>>(
     crate::http::Path(path): crate::http::Path<ListPath>,
     Extension(config): Extension<MemberAuthConfig>,
     req: Request,
-) -> impl std::future::Future<Output = Response> + Send {
+) -> impl Future<Output = Response> + Send {
     sso_providers_in(t.into(), path, config, req)
 }
 
@@ -480,7 +482,7 @@ fn sso_begin<T: Into<TenantScope>>(
     crate::http::Path(sso): crate::http::Path<SsoPath>,
     Extension(config): Extension<MemberAuthConfig>,
     req: Request,
-) -> impl std::future::Future<Output = Response> + Send {
+) -> impl Future<Output = Response> + Send {
     sso_begin_in(t.into(), sso, config, req)
 }
 
@@ -545,7 +547,7 @@ async fn sso_begin_in(
     // Sealed with the flow, so the unauthenticated callback cannot choose them.
     flow.next = begin.next.as_deref().and_then(|n| mount.next(n));
     flow.page = Some(config.page.as_str().to_owned());
-    let Some(tenant) = crate::core::tenant::TenantSlug::of(&t.org) else {
+    let Some(tenant) = TenantSlug::of(&t.org) else {
         return sso_error(SsoFailure::Incomplete, &mount);
     };
     let sealed = seal_flow(
@@ -589,7 +591,7 @@ fn sso_callback<T: Into<TenantScope>>(
     Extension(config): Extension<MemberAuthConfig>,
     Query(params): Query<CallbackParams>,
     req: Request,
-) -> impl std::future::Future<Output = Response> + Send {
+) -> impl Future<Output = Response> + Send {
     sso_callback_in(t.into(), sso, config, params, req)
 }
 
@@ -619,7 +621,7 @@ async fn sso_callback_in(
     let Some(sealed) = flow_cookie(&mount.path).read(&parts.headers) else {
         return sso_error(SsoFailure::Expired, &mount);
     };
-    let Some(tenant) = crate::core::tenant::TenantSlug::of(&t.org) else {
+    let Some(tenant) = TenantSlug::of(&t.org) else {
         return sso_error(SsoFailure::Incomplete, &mount);
     };
     let flow = match open_flow(
@@ -752,7 +754,7 @@ async fn sso_callback_in(
 struct Signed {
     user: User,
     created: bool,
-    tenant: crate::core::tenant::TenantSlug,
+    tenant: TenantSlug,
     key: ProviderKey,
     next: Option<String>,
     ttl: i64,
@@ -820,7 +822,7 @@ fn sso_handoff<T: Into<TenantScope>>(
     crate::http::Path(sso): crate::http::Path<SsoPath>,
     Extension(config): Extension<MemberAuthConfig>,
     req: Request,
-) -> impl std::future::Future<Output = Response> + Send {
+) -> impl Future<Output = Response> + Send {
     sso_handoff_in(t.into(), sso, config, req)
 }
 
@@ -864,7 +866,7 @@ async fn handoff_member(
     parts: &Parts,
 ) -> Response {
     use super::sso_central::{self as central, Purpose};
-    let Some(tenant) = crate::core::tenant::TenantSlug::of(&t.org) else {
+    let Some(tenant) = TenantSlug::of(&t.org) else {
         return sso_error(SsoFailure::Incomplete, mount);
     };
     let secret = t.session_secret().clone();

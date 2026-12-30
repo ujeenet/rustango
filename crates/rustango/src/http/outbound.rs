@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use crate::cidr::CidrRange;
 
@@ -236,7 +237,7 @@ fn build_client(
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .pool_max_idle_per_host(4)
-        .pool_idle_timeout(std::time::Duration::from_secs(30));
+        .pool_idle_timeout(Duration::from_secs(30));
     let builder = match (proxy, policy) {
         (Some(url), _) => {
             warn_proxied_once();
@@ -285,11 +286,11 @@ pub struct Egress {
     client: reqwest::Client,
     proxy: Option<String>,
     /// Bounds the DNS lookup in [`Self::check`].
-    lookup: std::time::Duration,
+    lookup: Duration,
 }
 
 /// Lookup bound for the shared clients (the default connect timeout).
-const DEFAULT_LOOKUP: std::time::Duration = std::time::Duration::from_secs(10);
+const DEFAULT_LOOKUP: Duration = Duration::from_secs(10);
 
 impl Egress {
     /// The shared client for public addresses only.
@@ -337,7 +338,7 @@ impl Egress {
     pub(crate) fn rebuild(
         &self,
         builder: reqwest::ClientBuilder,
-        lookup: std::time::Duration,
+        lookup: Duration,
     ) -> Result<Self, TargetError> {
         let client = build_client(&self.policy, self.proxy.as_deref(), builder)
             .map_err(|e| TargetError::Client(crate::http::reqwest::chain(&e)))?;

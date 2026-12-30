@@ -5,12 +5,13 @@
 //! `rustango-core`. `UpdateBuilder<T>` does the same for `UPDATE`, and
 //! `QuerySet<T>` is also the input to bulk delete.
 
+use std::borrow::Cow;
 use std::marker::PhantomData;
 
 use crate::core::{
-    AggFunc, AggregateExpr, AggregateQuery, Assignment, DeleteQuery, Expr, Filter, Model,
-    ModelSchema, Op, QueryError, ScalarFn, SelectQuery, SqlValue, TypedAssignment, TypedExpr,
-    UpdateQuery, WhereExpr,
+    AggFunc, AggregateExpr, AggregateQuery, Assignment, DeleteQuery, DerivedSource, DistinctMode,
+    Expr, FieldType, Filter, Model, ModelSchema, NullsOrder, Op, OrderKey, QueryError, ScalarFn,
+    SelectQuery, SetOp, SqlValue, TypedAssignment, TypedExpr, UpdateQuery, WhereExpr,
 };
 
 mod q;
@@ -36,7 +37,7 @@ pub struct QuerySet<T: Model> {
     offset: Option<i64>,
     /// DISTINCT mode. `None` emits no DISTINCT clause.
     /// See [`crate::core::DistinctMode`] for what each mode means.
-    distinct: Option<crate::core::DistinctMode>,
+    distinct: Option<DistinctMode>,
     /// FK field names registered by [`Self::select_related`]. Each one
     /// becomes a `Join` against the FK target at `compile()` time, so
     /// parents and children come back in one round trip.
@@ -111,7 +112,7 @@ struct HeadShape {
     select_related: usize,
     joins: usize,
     subquery_joins: usize,
-    distinct: Option<crate::core::DistinctMode>,
+    distinct: Option<DistinctMode>,
     /// The scope opt-outs: names, all, and trashed rows.
     scopes: (usize, bool, Trashed),
 }
@@ -140,27 +141,27 @@ enum PendingOrderItem {
     Field {
         name: String,
         desc: bool,
-        nulls: crate::core::NullsOrder,
+        nulls: NullsOrder,
     },
     Expr {
-        expr: crate::core::Expr,
+        expr: Expr,
         desc: bool,
-        nulls: crate::core::NullsOrder,
+        nulls: NullsOrder,
     },
     /// `ORDER BY RANDOM()` / `RAND()`. The writer picks the dialect
     /// token at emit time.
     Random,
 }
 
-impl From<crate::core::OrderKey<'_>> for PendingOrderItem {
-    fn from(key: crate::core::OrderKey<'_>) -> Self {
+impl From<OrderKey<'_>> for PendingOrderItem {
+    fn from(key: OrderKey<'_>) -> Self {
         match key {
-            crate::core::OrderKey::Name { name, desc } => Self::Field {
+            OrderKey::Name { name, desc } => Self::Field {
                 name: name.to_owned(),
                 desc,
-                nulls: crate::core::NullsOrder::Default,
+                nulls: NullsOrder::Default,
             },
-            crate::core::OrderKey::Typed { field, desc, nulls } => Self::Field {
+            OrderKey::Typed { field, desc, nulls } => Self::Field {
                 name: field.to_owned(),
                 desc,
                 nulls,
@@ -236,7 +237,7 @@ struct RawAssignment {
 #[derive(Debug, Clone)]
 struct RawExprAssignment {
     field: String,
-    value: crate::core::Expr,
+    value: Expr,
 }
 
 impl<T: Model> Default for QuerySet<T> {
@@ -268,7 +269,7 @@ impl<T: Model> Clone for QuerySet<T> {
             disable_all_global_scopes: self.disable_all_global_scopes,
             trashed: self.trashed,
             model: self.model,
-            _model: std::marker::PhantomData,
+            _model: PhantomData,
         }
     }
 }
@@ -477,9 +478,9 @@ impl<T: Model> QuerySet<T> {
             return Err(QueryError::JoinDml { model });
         }
         match distinct {
-            Some(crate::core::DistinctMode::On(_)) => Err(QueryError::DistinctOnDml { model }),
+            Some(DistinctMode::On(_)) => Err(QueryError::DistinctOnDml { model }),
             // Whole rows with their key: no two are equal.
-            Some(crate::core::DistinctMode::All) | None => Ok(()),
+            Some(DistinctMode::All) | None => Ok(()),
         }
     }
 
@@ -502,7 +503,7 @@ impl<T: Model> QuerySet<T> {
     /// For "first row per group", use [`Self::distinct_on`].
     #[must_use]
     pub fn distinct(mut self) -> Self {
-        self.distinct = Some(crate::core::DistinctMode::All);
+        self.distinct = Some(DistinctMode::All);
         self
     }
 
@@ -519,7 +520,7 @@ impl<T: Model> QuerySet<T> {
     /// [`Self::distinct`] for that instead.
     #[must_use]
     pub fn distinct_on(mut self, fields: &[&'static str]) -> Self {
-        self.distinct = Some(crate::core::DistinctMode::On(fields.to_vec()));
+        self.distinct = Some(DistinctMode::On(fields.to_vec()));
         self
     }
 
@@ -665,7 +666,7 @@ impl<T: Model> QuerySet<T> {
     /// column or a negative limit, fails this queryset's `compile()`.
     #[must_use]
     pub fn union(self, other: QuerySet<T>) -> Self {
-        self.add_compound(crate::core::SetOp::Union, other)
+        self.add_compound(SetOp::Union, other)
     }
 
     /// `UNION ALL` — combine without removing duplicates. Cheaper than
@@ -673,21 +674,21 @@ impl<T: Model> QuerySet<T> {
     /// Use it when you know the branches do not overlap.
     #[must_use]
     pub fn union_all(self, other: QuerySet<T>) -> Self {
-        self.add_compound(crate::core::SetOp::UnionAll, other)
+        self.add_compound(SetOp::UnionAll, other)
     }
 
     /// Rows present in BOTH
     /// querysets. Postgres, SQLite and MySQL 8.0.31+.
     #[must_use]
     pub fn intersection(self, other: QuerySet<T>) -> Self {
-        self.add_compound(crate::core::SetOp::Intersection, other)
+        self.add_compound(SetOp::Intersection, other)
     }
 
     /// Emits `EXCEPT`: rows in this
     /// queryset but not in `other`. Postgres, SQLite and MySQL 8.0.31+.
     #[must_use]
     pub fn difference(self, other: QuerySet<T>) -> Self {
-        self.add_compound(crate::core::SetOp::Difference, other)
+        self.add_compound(SetOp::Difference, other)
     }
 
     /// Set-algebra entry point that takes an already-compiled
@@ -705,14 +706,14 @@ impl<T: Model> QuerySet<T> {
     ///     .with_compound(SetOp::Union, branch);
     /// ```
     #[must_use]
-    pub fn with_compound(self, op: crate::core::SetOp, branch: crate::core::SelectQuery) -> Self {
+    pub fn with_compound(self, op: SetOp, branch: SelectQuery) -> Self {
         self.add_compound_compiled(op, branch)
     }
 
     /// Shared lowering for [`Self::union`], [`Self::union_all`],
     /// [`Self::intersection`] and [`Self::difference`]. A branch that
     /// fails to compile leaves its error for `compile()`; the first wins.
-    fn add_compound(mut self, op: crate::core::SetOp, other: QuerySet<T>) -> Self {
+    fn add_compound(mut self, op: SetOp, other: QuerySet<T>) -> Self {
         match other.compile() {
             Ok(branch) => self.add_compound_compiled(op, branch),
             Err(e) => {
@@ -724,11 +725,7 @@ impl<T: Model> QuerySet<T> {
         }
     }
 
-    fn add_compound_compiled(
-        mut self,
-        op: crate::core::SetOp,
-        branch: crate::core::SelectQuery,
-    ) -> Self {
+    fn add_compound_compiled(mut self, op: SetOp, branch: SelectQuery) -> Self {
         // The first set-op call freezes the pre-union ORDER BY / LIMIT /
         // OFFSET into the head slots: those clauses belong to the first
         // queryset. Clearing the live slots means anything chained after
@@ -864,7 +861,7 @@ impl<T: Model> QuerySet<T> {
             .map(|(name, desc)| PendingOrderItem::Field {
                 name: (*name).to_owned(),
                 desc: *desc,
-                nulls: crate::core::NullsOrder::Default,
+                nulls: NullsOrder::Default,
             })
             .collect();
         if new_entries.is_empty() {
@@ -934,10 +931,7 @@ impl<T: Model> QuerySet<T> {
     /// in the `ORDER BY` clause in **registration order**. The strict
     /// form is `.order_by(Post::published_at.desc().nulls_last())`.
     #[must_use]
-    pub fn order_by_with_nulls(
-        mut self,
-        items: &[(&'static str, bool, crate::core::NullsOrder)],
-    ) -> Self {
+    pub fn order_by_with_nulls(mut self, items: &[(&'static str, bool, NullsOrder)]) -> Self {
         for (field, desc, nulls) in items {
             self.order_by.push(PendingOrderItem::Field {
                 name: (*field).to_owned(),
@@ -960,7 +954,7 @@ impl<T: Model> QuerySet<T> {
         self.order_by.push(PendingOrderItem::Expr {
             expr: expr.into_model_expr(),
             desc,
-            nulls: crate::core::NullsOrder::Default,
+            nulls: NullsOrder::Default,
         });
         self
     }
@@ -990,10 +984,10 @@ impl<T: Model> QuerySet<T> {
         query: Vec<f32>,
         metric: crate::core::VectorMetric,
     ) -> Self {
-        let expr = crate::core::Expr::BinOp {
-            left: Box::new(crate::core::Expr::Column(column)),
+        let expr = Expr::BinOp {
+            left: Box::new(Expr::Column(column)),
             op: metric.to_binop(),
-            right: Box::new(crate::core::Expr::Literal(SqlValue::Vector(query))),
+            right: Box::new(Expr::Literal(SqlValue::Vector(query))),
         };
         self.order_by_expr(expr, /*desc=*/ false)
     }
@@ -1034,7 +1028,7 @@ impl<T: Model> QuerySet<T> {
     /// ```
     #[must_use]
     pub fn order_by_distance_to(self, column: &'static str, point: crate::sql::Point) -> Self {
-        let expr = crate::core::funcs::st_distance(crate::core::Expr::Column(column), point);
+        let expr = crate::core::funcs::st_distance(Expr::Column(column), point);
         self.order_by_expr(expr, /*desc=*/ false)
     }
 
@@ -1058,12 +1052,12 @@ impl<T: Model> QuerySet<T> {
     ) -> Self {
         let pred = WhereExpr::ExprCompare {
             lhs: crate::core::funcs::st_dwithin(
-                crate::core::Expr::Column(column),
+                Expr::Column(column),
                 point,
-                crate::core::Expr::Literal(SqlValue::F64(distance)),
+                Expr::Literal(SqlValue::F64(distance)),
             ),
             op: Op::Eq,
-            rhs: crate::core::Expr::Literal(SqlValue::Bool(true)),
+            rhs: Expr::Literal(SqlValue::Bool(true)),
         };
         self.where_raw(pred)
     }
@@ -1075,7 +1069,7 @@ impl<T: Model> QuerySet<T> {
         mut self,
         expr: impl crate::core::IntoModelExpr<T>,
         desc: bool,
-        nulls: crate::core::NullsOrder,
+        nulls: NullsOrder,
     ) -> Self {
         self.order_by.push(PendingOrderItem::Expr {
             expr: expr.into_model_expr(),
@@ -1146,7 +1140,7 @@ impl<T: Model> QuerySet<T> {
     #[must_use]
     pub fn flip_order_by(mut self) -> Self {
         let keys = match &self.distinct {
-            Some(crate::core::DistinctMode::On(cols)) => cols.len(),
+            Some(DistinctMode::On(cols)) => cols.len(),
             _ => self.order_by.len(),
         };
         for entry in self.order_by.iter_mut().take(keys) {
@@ -1155,9 +1149,9 @@ impl<T: Model> QuerySet<T> {
                 | PendingOrderItem::Expr { desc, nulls, .. } => {
                     *desc = !*desc;
                     *nulls = match *nulls {
-                        crate::core::NullsOrder::First => crate::core::NullsOrder::Last,
-                        crate::core::NullsOrder::Last => crate::core::NullsOrder::First,
-                        crate::core::NullsOrder::Default => crate::core::NullsOrder::Default,
+                        NullsOrder::First => NullsOrder::Last,
+                        NullsOrder::Last => NullsOrder::First,
+                        NullsOrder::Default => NullsOrder::Default,
                     };
                 }
                 // Random has no direction or NULLS clause to flip.
@@ -1294,7 +1288,7 @@ impl<T: Model> QuerySet<T> {
     #[must_use]
     pub fn join_sub(
         self,
-        sub: impl Into<crate::core::DerivedSource>,
+        sub: impl Into<DerivedSource>,
         alias: &'static str,
         on: WhereExpr,
     ) -> Self {
@@ -1312,7 +1306,7 @@ impl<T: Model> QuerySet<T> {
     #[must_use]
     pub fn left_join_sub(
         self,
-        sub: impl Into<crate::core::DerivedSource>,
+        sub: impl Into<DerivedSource>,
         alias: &'static str,
         on: WhereExpr,
     ) -> Self {
@@ -1338,7 +1332,7 @@ impl<T: Model> QuerySet<T> {
     #[must_use]
     pub fn join_lateral(
         self,
-        sub: impl Into<crate::core::DerivedSource>,
+        sub: impl Into<DerivedSource>,
         alias: &'static str,
         on: WhereExpr,
     ) -> Self {
@@ -1359,7 +1353,7 @@ impl<T: Model> QuerySet<T> {
     #[must_use]
     pub fn left_join_lateral(
         self,
-        sub: impl Into<crate::core::DerivedSource>,
+        sub: impl Into<DerivedSource>,
         alias: &'static str,
         on: WhereExpr,
     ) -> Self {
@@ -1376,7 +1370,7 @@ impl<T: Model> QuerySet<T> {
     #[must_use]
     fn push_subquery_join(
         mut self,
-        sub: impl Into<crate::core::DerivedSource>,
+        sub: impl Into<DerivedSource>,
         alias: &'static str,
         kind: crate::core::JoinKind,
         on: WhereExpr,
@@ -1815,9 +1809,9 @@ impl<T: Model> QuerySet<T> {
             });
         }
         let correlated = WhereExpr::ExprCompare {
-            lhs: crate::core::Expr::Column(rel.child_fk_column),
+            lhs: Expr::Column(rel.child_fk_column),
             op: Op::Eq,
-            rhs: crate::core::Expr::OuterRef(rel.self_pk_column),
+            rhs: Expr::OuterRef(rel.self_pk_column),
         };
         and_every_branch(&mut inner, &correlated);
         let wrapped = if negated {
@@ -2246,7 +2240,7 @@ impl<T: Model> QuerySet<T> {
         // `.distinct_on(&[...])` needs its columns at the head of the
         // ORDER BY, so catch a mismatch at compile time.
         // An empty list is rejected: it would just mean `.distinct()`.
-        if let Some(crate::core::DistinctMode::On(names)) = &mut self.distinct {
+        if let Some(DistinctMode::On(names)) = &mut self.distinct {
             if names.is_empty() {
                 return Err(QueryError::DistinctOnEmpty);
             }
@@ -2588,11 +2582,7 @@ impl<T: Model> QuerySet<T> {
     /// one column and at most one row. Correlate it with
     /// [`crate::core::subquery::outer_ref`].
     #[must_use]
-    pub fn annotate_subquery(
-        self,
-        alias: &'static str,
-        inner: crate::core::SelectQuery,
-    ) -> AggregateBuilder<T> {
+    pub fn annotate_subquery(self, alias: &'static str, inner: SelectQuery) -> AggregateBuilder<T> {
         self.aggregate_by(Grouping::PerRow)
             .annotate(alias, crate::core::subquery::scalar_subquery(inner))
     }
@@ -2823,7 +2813,7 @@ fn lower_order_items(
                         }
                     }
                     out.push(crate::core::OrderItem::expr_with_nulls(
-                        crate::core::Expr::AliasedColumn {
+                        Expr::AliasedColumn {
                             alias: prev_alias,
                             column: term_field.column,
                         },
@@ -3389,7 +3379,7 @@ fn never_match_clause(
             model: model.name,
             field: "<primary_key>".to_owned(),
         })?;
-    let never = WhereExpr::Predicate(crate::core::Filter {
+    let never = WhereExpr::Predicate(Filter {
         column: pk.column,
         op: Op::IsNull,
         value: SqlValue::Bool(true),
@@ -3600,11 +3590,9 @@ fn resolve_filter(model: &'static ModelSchema, raw: RawFilter) -> Result<Filter,
 /// Whether `raw_key` starts with a JSON field of `model`, so its other
 /// segments are key-path steps rather than a relation span.
 fn json_key_field(model: &'static ModelSchema, raw_key: &str) -> bool {
-    raw_key.split_once("__").is_some_and(|(first, _)| {
-        model
-            .field(first)
-            .is_some_and(|f| f.ty == crate::core::FieldType::Json)
-    })
+    raw_key
+        .split_once("__")
+        .is_some_and(|(first, _)| model.field(first).is_some_and(|f| f.ty == FieldType::Json))
 }
 
 /// `data__a__b[__op]` on a JSON field. The middle segments are keys, the
@@ -4109,14 +4097,14 @@ pub struct AggregateBuilder<T: Model> {
     qs: QuerySet<T>,
     group_by: Vec<&'static str>,
     group_by_exprs: Vec<crate::core::GroupExpr>,
-    aggregates: Vec<(std::borrow::Cow<'static, str>, AggregateExpr)>,
+    aggregates: Vec<(Cow<'static, str>, AggregateExpr)>,
     /// Aliases: annotations you can use in
     /// `.filter(name, …)` and `.order_by([(name, …)])`, but that never
     /// appear in the SELECT list. `compile()` lifts the expression
     /// into the predicate or ORDER item.
-    aliases: Vec<(std::borrow::Cow<'static, str>, AggregateExpr)>,
+    aliases: Vec<(Cow<'static, str>, AggregateExpr)>,
     having: Option<WhereExpr>,
-    order_by: Vec<crate::core::OrderKey<'static>>,
+    order_by: Vec<OrderKey<'static>>,
     limit: Option<i64>,
     offset: Option<i64>,
     /// First builder-time validation error, surfaced from `compile()`.
@@ -4124,7 +4112,7 @@ pub struct AggregateBuilder<T: Model> {
     /// annotation alias: the JSON ops need dialect-specific writers
     /// that do not work against an aggregate on the left. Only the
     /// first error is kept, so later calls cannot mask the cause.
-    deferred_error: Option<crate::core::QueryError>,
+    deferred_error: Option<QueryError>,
     /// The GROUP BY `compile()` infers when `.group_by(...)` is not called.
     grouping: Grouping,
 }
@@ -4202,8 +4190,7 @@ impl<T: Model> AggregateBuilder<T> {
     /// Add an aggregate expression under `alias` (e.g. `"post_count"`).
     #[must_use]
     pub fn annotate(mut self, alias: &'static str, expr: AggregateExpr) -> Self {
-        self.aggregates
-            .push((std::borrow::Cow::Borrowed(alias), expr));
+        self.aggregates.push((Cow::Borrowed(alias), expr));
         self
     }
 
@@ -4212,7 +4199,7 @@ impl<T: Model> AggregateBuilder<T> {
     /// with [`crate::core::subquery::scalar_subquery`]. `inner` must
     /// return one column and at most one row.
     #[must_use]
-    pub fn annotate_subquery(self, alias: &'static str, inner: crate::core::SelectQuery) -> Self {
+    pub fn annotate_subquery(self, alias: &'static str, inner: SelectQuery) -> Self {
         self.annotate(alias, crate::core::subquery::scalar_subquery(inner))
     }
 
@@ -4240,8 +4227,8 @@ impl<T: Model> AggregateBuilder<T> {
         self.keep_rows();
         // `<name>_count` (no column) or `<name>_<suffix>_<column>`.
         let alias = || match column {
-            Some(col) => std::borrow::Cow::Owned(format!("{name}_{suffix}_{col}")),
-            None => std::borrow::Cow::Owned(format!("{name}_{suffix}")),
+            Some(col) => Cow::Owned(format!("{name}_{suffix}_{col}")),
+            None => Cow::Owned(format!("{name}_{suffix}")),
         };
         let rel_kind = |a: &AggregateExpr| match a {
             AggregateExpr::Agg { func, .. } => match func {
@@ -4342,7 +4329,7 @@ impl<T: Model> AggregateBuilder<T> {
                     crate::core::subquery::exists_as_int(exists),
                 ));
                 self.aggregates
-                    .push((std::borrow::Cow::Owned(format!("{name}_exists")), expr));
+                    .push((Cow::Owned(format!("{name}_exists")), expr));
             }
             None => {
                 self.deferred_error.get_or_insert(QueryError::UnknownField {
@@ -4430,13 +4417,13 @@ impl<T: Model> AggregateBuilder<T> {
     /// If `name` clashes with an annotate alias, the annotate wins.
     #[must_use]
     pub fn alias(mut self, name: &'static str, expr: AggregateExpr) -> Self {
-        self.aliases.push((std::borrow::Cow::Borrowed(name), expr));
+        self.aliases.push((Cow::Borrowed(name), expr));
         self
     }
 
     /// Add a `HAVING` predicate. Multiple calls AND-join.
     #[must_use]
-    pub fn having<E: Into<crate::core::TypedExpr<T>>>(mut self, predicate: E) -> Self {
+    pub fn having<E: Into<TypedExpr<T>>>(mut self, predicate: E) -> Self {
         let expr = predicate.into().into_expr();
         match self.having {
             None => self.having = Some(expr),
@@ -4468,12 +4455,7 @@ impl<T: Model> AggregateBuilder<T> {
     ///
     /// A misspelled column fails `compile()` on both routes.
     #[must_use]
-    pub fn filter(
-        mut self,
-        field: &'static str,
-        op: crate::core::Op,
-        value: impl Into<crate::core::SqlValue>,
-    ) -> Self {
+    pub fn filter(mut self, field: &'static str, op: Op, value: impl Into<SqlValue>) -> Self {
         // Once an error is recorded, ignore later builder calls so the
         // original cause is not masked.
         if self.deferred_error.is_some() {
@@ -4499,24 +4481,24 @@ impl<T: Model> AggregateBuilder<T> {
             // left side, so they are rejected here.
             if matches!(
                 op,
-                crate::core::Op::JsonContains
-                    | crate::core::Op::JsonContainedBy
-                    | crate::core::Op::JsonHasKey
-                    | crate::core::Op::JsonHasAnyKey
-                    | crate::core::Op::JsonHasAllKeys
-                    | crate::core::Op::IsDistinctFrom
-                    | crate::core::Op::IsNotDistinctFrom
+                Op::JsonContains
+                    | Op::JsonContainedBy
+                    | Op::JsonHasKey
+                    | Op::JsonHasAnyKey
+                    | Op::JsonHasAllKeys
+                    | Op::IsDistinctFrom
+                    | Op::IsNotDistinctFrom
             ) {
-                self.deferred_error = Some(crate::core::QueryError::HavingOpNotSupported {
+                self.deferred_error = Some(QueryError::HavingOpNotSupported {
                     alias: field.to_owned(),
                     op,
                 });
                 return self;
             }
             let pred = WhereExpr::ExprCompare {
-                lhs: crate::core::Expr::Aggregate(Box::new(agg)),
+                lhs: Expr::Aggregate(Box::new(agg)),
                 op,
-                rhs: crate::core::Expr::Literal(value.into()),
+                rhs: Expr::Literal(value.into()),
             };
             match self.having {
                 None => self.having = Some(pred),
@@ -4642,7 +4624,7 @@ impl<T: Model> AggregateBuilder<T> {
         // expression into the `ORDER BY`. That is required for an
         // `.alias()` name, which is not in the SELECT, and harmless
         // for an `.annotate()` one.
-        let alias_for = |name: &str| -> Option<crate::core::AggregateExpr> {
+        let alias_for = |name: &str| -> Option<AggregateExpr> {
             self.aggregates
                 .iter()
                 .chain(self.aliases.iter())
@@ -4654,7 +4636,7 @@ impl<T: Model> AggregateBuilder<T> {
             .order_by
             .iter()
             .filter_map(|k| match k {
-                crate::core::OrderKey::Name { name, .. } if name.contains('.') => Some(*name),
+                OrderKey::Name { name, .. } if name.contains('.') => Some(*name),
                 _ => None,
             })
             .collect();
@@ -4663,9 +4645,9 @@ impl<T: Model> AggregateBuilder<T> {
             .into_iter()
             .map(|key| {
                 let (col, desc) = match key {
-                    crate::core::OrderKey::Name { name, desc } => (name, desc),
+                    OrderKey::Name { name, desc } => (name, desc),
                     // A typed column is never an alias or a joined name.
-                    crate::core::OrderKey::Typed { field, desc, nulls } => {
+                    OrderKey::Typed { field, desc, nulls } => {
                         return Ok(crate::core::OrderItem::column_with_nulls(
                             model.resolve_column(field)?,
                             desc,
@@ -4681,15 +4663,13 @@ impl<T: Model> AggregateBuilder<T> {
                     return Ok(crate::core::OrderItem::expr(key.expr.clone(), desc));
                 }
                 Ok(match (alias_for(col), col.split_once('.')) {
-                    (Some(agg), _) => crate::core::OrderItem::expr(
-                        crate::core::Expr::Aggregate(Box::new(agg)),
-                        desc,
-                    ),
+                    (Some(agg), _) => {
+                        crate::core::OrderItem::expr(Expr::Aggregate(Box::new(agg)), desc)
+                    }
                     // A dotted `alias.col` names a joined column.
-                    (None, Some((alias, column))) => crate::core::OrderItem::expr(
-                        crate::core::Expr::AliasedColumn { alias, column },
-                        desc,
-                    ),
+                    (None, Some((alias, column))) => {
+                        crate::core::OrderItem::expr(Expr::AliasedColumn { alias, column }, desc)
+                    }
                     // Unchecked, SQLite reads an unknown quoted name as a string.
                     (None, None) => {
                         crate::core::OrderItem::column(model.resolve_column(col)?, desc)
@@ -4812,7 +4792,7 @@ struct RowsOrder {
 impl RowsOrder {
     fn of<T: Model>(qs: &mut QuerySet<T>) -> Self {
         qs.apply_reverse();
-        let picks = matches!(qs.distinct, Some(crate::core::DistinctMode::On(_)));
+        let picks = matches!(qs.distinct, Some(DistinctMode::On(_)));
         Self {
             items: qs.order_by.clone(),
             spent: picks || qs.limit.is_some() || qs.offset.is_some(),
@@ -4838,8 +4818,8 @@ struct ResultRow<'a> {
     model: &'static ModelSchema,
     group_by: &'a [&'static str],
     group_by_exprs: &'a [crate::core::GroupExpr],
-    aggregates: &'a [(std::borrow::Cow<'static, str>, AggregateExpr)],
-    aliases: &'a [(std::borrow::Cow<'static, str>, AggregateExpr)],
+    aggregates: &'a [(Cow<'static, str>, AggregateExpr)],
+    aliases: &'a [(Cow<'static, str>, AggregateExpr)],
 }
 
 impl ResultRow<'_> {
@@ -4879,7 +4859,7 @@ impl ResultRow<'_> {
     }
 
     /// The first thing `expr` reads that a result row does not hold.
-    fn missing(&self, expr: &crate::core::Expr) -> Option<String> {
+    fn missing(&self, expr: &Expr) -> Option<String> {
         use crate::core::Expr;
         // With no total and no key, each row is still a row of the model.
         let totals = self.aggregates.iter().chain(self.aliases);
@@ -4950,7 +4930,7 @@ struct AggregateColumns<'a> {
     source: Option<&'a SelectQuery>,
     /// The projected aggregates, whose aliases HAVING may name on MySQL and
     /// SQLite. Empty while the aggregates themselves are checked.
-    annotated: &'a [(std::borrow::Cow<'static, str>, AggregateExpr)],
+    annotated: &'a [(Cow<'static, str>, AggregateExpr)],
 }
 
 impl AggregateColumns<'_> {
@@ -5265,17 +5245,14 @@ impl<T: Model> DatesQuerySet<T> {
         // The field must be a Date or DateTime, or the truncation
         // means nothing. Other types would quietly produce garbage on
         // some backends.
-        if !matches!(
-            field.ty,
-            crate::core::FieldType::Date | crate::core::FieldType::DateTime
-        ) {
+        if !matches!(field.ty, FieldType::Date | FieldType::DateTime) {
             return Err(QueryError::TypeMismatch {
                 model: model.name,
                 field: self.field.to_owned(),
                 // Either Date or DateTime is fine; report DateTime as
                 // the representative, since truncation always yields
                 // a Date whatever the input.
-                expected: crate::core::FieldType::DateTime,
+                expected: FieldType::DateTime,
                 actual: field.ty,
             });
         }
@@ -5355,14 +5332,11 @@ impl<T: Model> DateTimesQuerySet<T> {
                 model: model.name,
                 field: self.field.to_owned(),
             })?;
-        if !matches!(
-            field.ty,
-            crate::core::FieldType::Date | crate::core::FieldType::DateTime
-        ) {
+        if !matches!(field.ty, FieldType::Date | FieldType::DateTime) {
             return Err(QueryError::TypeMismatch {
                 model: model.name,
                 field: self.field.to_owned(),
-                expected: crate::core::FieldType::DateTime,
+                expected: FieldType::DateTime,
                 actual: field.ty,
             });
         }

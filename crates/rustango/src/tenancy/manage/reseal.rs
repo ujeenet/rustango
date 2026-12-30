@@ -9,6 +9,7 @@ use std::io::Write;
 use crate::core::tenant::{Org, StorageMode};
 use crate::core::SqlValue;
 use crate::sql::connect_diagnosis::{redact, SEALED_SCHEME};
+use crate::sql::Pool;
 use crate::tenancy::db_server::{self, Resealed};
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::org_edit::apply_values_if;
@@ -18,7 +19,7 @@ use crate::tenancy::TenantDb;
 
 /// The tenants whose rows read, by slug, and the rows that do not.
 async fn tenants_by_slug(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
 ) -> Result<(Vec<Org>, Vec<crate::core::tenant::BadOrgRow>), TenancyError> {
     let by_slug = Org::objects().order_by(&[("slug", false)]);
     Ok(Org::fetch_reporting(by_slug, registry).await?)
@@ -396,7 +397,7 @@ const CAST_PAGE: i64 = 500;
 #[cfg(feature = "casts")]
 async fn reseal_columns<W: Write + Send>(
     owner: &str,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     columns: &[SealedColumn],
     apply: bool,
     w: &mut W,
@@ -475,7 +476,7 @@ async fn reseal_columns<W: Write + Send>(
 async fn reseal_sso<W: Write + Send>(
     owner: &str,
     rows: Result<Vec<SsoSecret>, String>,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     apply: bool,
     w: &mut W,
     tally: &mut Tally,
@@ -557,7 +558,7 @@ fn unless_missing_table<T>(read: Result<T, crate::sql::ExecError>) -> Result<Opt
 #[cfg(feature = "totp")]
 async fn reseal_totp<W: Write + Send, M: crate::admin::totp_store::DeviceTable>(
     label: &str,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     reseal: &(dyn Fn(i64, &str) -> Result<String, String> + Sync),
     apply: bool,
     w: &mut W,
@@ -655,7 +656,7 @@ impl SealedCell {
         pk: &'static crate::core::FieldSchema,
         column: &'static str,
         after: Option<SqlValue>,
-        pool: &crate::sql::Pool,
+        pool: &Pool,
     ) -> Result<Option<CastPage>, String> {
         let query = Self::page_query(model, pk, column, after);
         let rows = crate::sql::fetch_values_list_on(pool, &query).await;
@@ -723,7 +724,7 @@ impl SealedCell {
 
     /// Open with either key, seal under the current one, and write it only
     /// while the stored value is the one read. `Ok(false)`: it changed meanwhile.
-    async fn reseal(&self, pool: &crate::sql::Pool) -> Result<bool, String> {
+    async fn reseal(&self, pool: &Pool) -> Result<bool, String> {
         let plain = crate::crypto::aead::decrypt(&self.stored, b"")
             .map_err(|e| format!("cannot open: {e:?}"))?;
         let sealed =
@@ -736,7 +737,7 @@ impl SealedCell {
 impl SealedCell {
     /// Write `sealed` only while the cell still holds what was read.
     /// `Ok(false)`: it changed meanwhile.
-    async fn write(&self, pool: &crate::sql::Pool, sealed: String) -> Result<bool, String> {
+    async fn write(&self, pool: &Pool, sealed: String) -> Result<bool, String> {
         use crate::core::{Assignment, Filter, Op, UpdateQuery, WhereExpr};
         let query = UpdateQuery {
             model: self.model,
@@ -782,7 +783,7 @@ impl SsoSecret {
     async fn list<T: crate::core::Model>(
         rows: crate::query::ValuesListQuerySet<T>,
         model: &'static crate::core::ModelSchema,
-        pool: &crate::sql::Pool,
+        pool: &Pool,
     ) -> Result<Vec<Self>, String> {
         let rows = unless_missing_table(rows.fetch(pool).await)?.unwrap_or_default();
         Ok(rows
@@ -803,7 +804,7 @@ impl SsoSecret {
 
     /// Write it sealed under the current key, only while the stored value
     /// is the one read. `Ok(false)`: it changed meanwhile.
-    async fn reseal(&self, pool: &crate::sql::Pool) -> Result<bool, String> {
+    async fn reseal(&self, pool: &Pool) -> Result<bool, String> {
         let plain = crate::crypto::aead::decrypt(&self.stored, b"")
             .map_err(|e| format!("cannot open: {e:?}"))?;
         let sealed =

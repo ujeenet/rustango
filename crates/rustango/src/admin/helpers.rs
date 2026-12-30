@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 
-use crate::core::{inventory, FieldSchema, Join, ModelEntry, ModelSchema, Relation};
+use crate::admin::errors::AdminError;
+use crate::core::{inventory, AdminConfig, FieldSchema, Join, ModelEntry, ModelSchema, Relation};
 pub(crate) use crate::core::{is_secret_field, label_field, SECRET_SET};
 #[allow(unused_imports)]
 use crate::sql::sqlx;
@@ -345,13 +346,13 @@ pub(crate) fn app_groups(state: &AppState) -> Vec<AppGroup> {
 pub(crate) fn resolve_model(
     state: &AppState,
     table: &str,
-) -> Result<&'static ModelSchema, crate::admin::errors::AdminError> {
+) -> Result<&'static ModelSchema, AdminError> {
     lookup_model(state, table).ok_or_else(|| {
         if crate::core::table_policy::admin_generic(table) {
             state.hidden(table)
         } else {
             // Closed to everyone: no codename would open it.
-            crate::admin::errors::AdminError::TableNotFound {
+            AdminError::TableNotFound {
                 table: table.to_owned(),
             }
         }
@@ -377,10 +378,10 @@ pub(crate) async fn resolve_model_and_pk(
 ) -> Result<
     (
         &'static ModelSchema,
-        &'static crate::core::FieldSchema,
+        &'static FieldSchema,
         crate::core::SqlValue,
     ),
-    crate::admin::errors::AdminError,
+    AdminError,
 > {
     let model = resolve_model(state, table)?;
     let pk_field = primary_key_or_internal(model)?;
@@ -393,14 +394,13 @@ pub(crate) async fn resolve_model_and_pk(
 pub(crate) async fn parse_pk(
     state: &AppState,
     model: &'static ModelSchema,
-    pk_field: &'static crate::core::FieldSchema,
+    pk_field: &'static FieldSchema,
     pk_raw: &str,
-) -> Result<crate::core::SqlValue, crate::admin::errors::AdminError> {
-    let key = crate::forms::parse_pk_string(pk_field, pk_raw)
-        .map_err(crate::admin::errors::AdminError::Form)?;
+) -> Result<crate::core::SqlValue, AdminError> {
+    let key = crate::forms::parse_pk_string(pk_field, pk_raw).map_err(AdminError::Form)?;
     crate::sql::stored_key(&state.pool, model, pk_field, key, pk_raw)
         .await?
-        .ok_or_else(|| crate::admin::errors::AdminError::RowNotFound {
+        .ok_or_else(|| AdminError::RowNotFound {
             table: model.table.to_owned(),
             pk: pk_raw.to_owned(),
         })
@@ -411,7 +411,7 @@ pub(crate) async fn parse_pk(
 pub(crate) async fn parse_keys<'r>(
     state: &AppState,
     model: &'static ModelSchema,
-    field: &'static crate::core::FieldSchema,
+    field: &'static FieldSchema,
     raws: impl IntoIterator<Item = &'r str>,
 ) -> Result<Vec<(&'r str, crate::core::SqlValue)>, crate::sql::ExecError> {
     let parsed: Vec<_> = raws
@@ -439,11 +439,8 @@ pub(crate) async fn parse_keys<'r>(
 ///     .unwrap_or(crate::core::AdminConfig::DEFAULT);
 /// ```
 #[must_use]
-pub(crate) fn admin_config_or_default(model: &'static ModelSchema) -> crate::core::AdminConfig {
-    model
-        .admin
-        .copied()
-        .unwrap_or(crate::core::AdminConfig::DEFAULT)
+pub(crate) fn admin_config_or_default(model: &'static ModelSchema) -> AdminConfig {
+    model.admin.copied().unwrap_or(AdminConfig::DEFAULT)
 }
 
 /// Columns `?q=` searches, for the list and autocomplete alike:
@@ -452,7 +449,7 @@ pub(crate) fn admin_config_or_default(model: &'static ModelSchema) -> crate::cor
 #[must_use]
 pub(crate) fn search_columns(
     model: &'static ModelSchema,
-    admin_cfg: &crate::core::AdminConfig,
+    admin_cfg: &AdminConfig,
 ) -> Vec<&'static str> {
     let fields: Vec<&'static FieldSchema> = if admin_cfg.search_fields.is_empty() {
         model.searchable_fields().collect()
@@ -477,7 +474,7 @@ pub(crate) fn search_columns(
 #[must_use]
 pub(crate) fn url_filterable(
     model: &'static ModelSchema,
-    admin_cfg: &crate::core::AdminConfig,
+    admin_cfg: &AdminConfig,
     field: &FieldSchema,
 ) -> bool {
     if is_secret_field(admin_cfg, field) {
@@ -530,13 +527,10 @@ pub(crate) fn stores_secret_key(field: &FieldSchema) -> bool {
 /// ```
 pub(crate) fn primary_key_or_internal(
     model: &'static ModelSchema,
-) -> Result<&'static crate::core::FieldSchema, crate::admin::errors::AdminError> {
-    model.primary_key().ok_or_else(|| {
-        crate::admin::errors::AdminError::Internal(format!(
-            "model `{}` has no primary key",
-            model.name
-        ))
-    })
+) -> Result<&'static FieldSchema, AdminError> {
+    model
+        .primary_key()
+        .ok_or_else(|| AdminError::Internal(format!("model `{}` has no primary key", model.name)))
 }
 
 /// Resolve `table` to a `ModelSchema`, but only if the admin is configured
@@ -855,7 +849,7 @@ pub(crate) fn form_write(pk_locked: bool) -> crate::auth::object_permissions::Ad
 
 /// A `range` or `color` input has no empty state, so an untouched empty one
 /// posts a value nobody chose.
-pub(crate) fn always_posts(cfg: &crate::core::AdminConfig, field: &FieldSchema) -> bool {
+pub(crate) fn always_posts(cfg: &AdminConfig, field: &FieldSchema) -> bool {
     cfg.formfield_overrides
         .iter()
         .any(|(name, widget)| *name == field.name && matches!(*widget, "range" | "color"))
@@ -864,7 +858,7 @@ pub(crate) fn always_posts(cfg: &crate::core::AdminConfig, field: &FieldSchema) 
 /// Whether `form` ticks the "No value" box of such a nullable `field`.
 /// `prefix` is what its key starts with, an inline row's.
 pub(crate) fn says_no_value(
-    cfg: &crate::core::AdminConfig,
+    cfg: &AdminConfig,
     field: &FieldSchema,
     form: &HashMap<String, String>,
     prefix: &str,
@@ -877,7 +871,7 @@ pub(crate) fn says_no_value(
 /// Whether `form` ticks the "Keep" box of such a `field`: its input could not
 /// show the stored value, which stays. "No value" wins over it.
 pub(crate) fn keeps_stored(
-    cfg: &crate::core::AdminConfig,
+    cfg: &AdminConfig,
     field: &FieldSchema,
     form: &HashMap<String, String>,
     prefix: &str,
@@ -888,10 +882,7 @@ pub(crate) fn keeps_stored(
 }
 
 /// The widget `formfield_overrides` names for `field`.
-pub(crate) fn widget_override(
-    cfg: &crate::core::AdminConfig,
-    field: &FieldSchema,
-) -> Option<&'static str> {
+pub(crate) fn widget_override(cfg: &AdminConfig, field: &FieldSchema) -> Option<&'static str> {
     cfg.formfield_overrides
         .iter()
         .find(|(name, _)| *name == field.name)
@@ -945,10 +936,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
         format!("New {}", state.labels(model).0)
     };
 
-    let admin_cfg = model
-        .admin
-        .copied()
-        .unwrap_or(crate::core::AdminConfig::DEFAULT);
+    let admin_cfg = model.admin.copied().unwrap_or(AdminConfig::DEFAULT);
     let locked = state.locked_fields(model, form_write(pk_locked));
 
     // Collect every `generic_fk(...)` `ct_column` so the row
@@ -986,7 +974,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
         };
         // A blank create value takes the column default, so it may be left empty.
         let takes_default = !pk_locked && crate::forms::blank_takes_default(f, Some(""));
-        let shown = crate::core::FieldSchema {
+        let shown = FieldSchema {
             blank: f.blank || takes_default,
             ..*f
         };
@@ -1060,8 +1048,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
         if admin_cfg.raw_id_fields.iter().any(|n| *n == f.name) {
             if let Some(rel) = f.relation {
                 let target_table = match rel {
-                    crate::core::Relation::Fk { to, .. }
-                    | crate::core::Relation::O2O { to, .. } => to,
+                    Relation::Fk { to, .. } | Relation::O2O { to, .. } => to,
                 };
                 let lookup_url = format!("{}/{}", admin_prefix, render::escape(target_table));
                 use std::fmt::Write as _;
@@ -1179,7 +1166,7 @@ impl FormLayout {
     /// `pk_locked` is the edit form, which shows auto fields read-only.
     pub(crate) fn of(
         model: &'static ModelSchema,
-        admin_cfg: &crate::core::AdminConfig,
+        admin_cfg: &AdminConfig,
         pk_locked: bool,
     ) -> Self {
         // `editable = false` fields never render; auto fields only on edit.

@@ -44,6 +44,7 @@ use super::super::auth;
 use super::super::password;
 use super::{inject_op_brand, render, ConsoleState};
 use crate::core::Column as _;
+use crate::http::Form;
 use crate::sql::{Auto, FetcherPool as _};
 use crate::tenancy::operators as ops;
 
@@ -220,7 +221,7 @@ async fn page(
 pub(super) async fn operator_create(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Form(form): crate::http::Form<CreateForm>,
+    Form(form): Form<CreateForm>,
 ) -> Response<Body> {
     // Up front, so a duplicate reads as one, not as what the unique index says.
     let username = match ops::free_username(&state.registry, &form.username).await {
@@ -281,7 +282,7 @@ pub(super) async fn operator_set_active(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     Path(id): Path<i64>,
-    crate::http::Form(form): crate::http::Form<ActiveForm>,
+    Form(form): Form<ActiveForm>,
 ) -> Response<Body> {
     let activate = form.active.is_some();
     let mut target = match one_operator(&state, &op, id).await {
@@ -331,7 +332,7 @@ pub(super) async fn operator_reset_password(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     Path(id): Path<i64>,
-    crate::http::Form(form): crate::http::Form<ResetForm>,
+    Form(form): Form<ResetForm>,
 ) -> Response<Body> {
     // Your own password needs the current one, and the login throttle.
     let me = match super::operator_id(&op) {

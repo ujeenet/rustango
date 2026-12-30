@@ -23,6 +23,7 @@ use crate::auth::login_throttle::CodeStep;
 use crate::auth::signed_cookie::PendingSecondFactor as Pending;
 use crate::auth::totp::TotpSecret;
 use crate::http::api_errors::ApiError;
+use crate::http::Form;
 use crate::tenancy::{auth, operator_totp};
 
 const PENDING_COOKIE: &str = "rustango_op_totp";
@@ -306,7 +307,7 @@ pub(super) async fn code_submit(
     ip: crate::auth::login_throttle::ClientIp,
     extensions: axum::http::Extensions,
     headers: HeaderMap,
-    crate::http::Form(form): crate::http::Form<CodeInput>,
+    Form(form): Form<CodeInput>,
 ) -> Response<Body> {
     use crate::auth::login_throttle::LoginScope;
     use crate::orm::signals::auth::AuthFailureReason;
@@ -454,7 +455,7 @@ pub(super) async fn account_confirm(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     ip: crate::auth::login_throttle::ClientIp,
-    crate::http::Form(form): crate::http::Form<AccountInput>,
+    Form(form): Form<AccountInput>,
 ) -> Response<Body> {
     let attempt = match begin(&op, &ip).await {
         Ok(a) => a,
@@ -511,7 +512,7 @@ pub(super) async fn account_disable(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     ip: crate::auth::login_throttle::ClientIp,
-    crate::http::Form(form): crate::http::Form<AccountInput>,
+    Form(form): Form<AccountInput>,
 ) -> Response<Body> {
     let attempt = match begin(&op, &ip).await {
         Ok(a) => a,

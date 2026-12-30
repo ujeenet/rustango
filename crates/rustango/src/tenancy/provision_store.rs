@@ -26,9 +26,10 @@
 
 use crate::core::TextEnum as _;
 use serde::Serialize;
+use std::time::Duration;
 
 use crate::core::Column as _;
-use crate::sql::{Auto, FetcherPool, Pool, UpdaterPool};
+use crate::sql::{Auto, ExecError, FetcherPool, Pool, UpdaterPool};
 
 use super::error::TenancyError;
 
@@ -175,7 +176,7 @@ impl RunKind {
 #[non_exhaustive]
 pub struct ProvisioningRun {
     #[rustango(primary_key)]
-    pub id: crate::sql::Auto<i64>,
+    pub id: Auto<i64>,
 
     /// What the run was: standing a tenant up, or migrating one.
     ///
@@ -251,7 +252,7 @@ pub struct ProvisioningRun {
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the run started.")]
     #[rustango(verbose_name = "Started at")]
-    pub started_at: crate::sql::Auto<chrono::DateTime<chrono::Utc>>,
+    pub started_at: Auto<chrono::DateTime<chrono::Utc>>,
 
     #[rustango(help_text = "When the run ended.")]
     #[rustango(verbose_name = "Finished at")]
@@ -275,7 +276,7 @@ pub struct ProvisioningRun {
 #[non_exhaustive]
 pub struct ProvisioningEvent {
     #[rustango(primary_key)]
-    pub id: crate::sql::Auto<i64>,
+    pub id: Auto<i64>,
 
     #[rustango(fk = "rustango_provisioning_runs", on = "id", index)]
     #[rustango(help_text = "The run this step belongs to.")]
@@ -311,7 +312,7 @@ pub struct ProvisioningEvent {
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the step was recorded.")]
     #[rustango(verbose_name = "At")]
-    pub at: crate::sql::Auto<chrono::DateTime<chrono::Utc>>,
+    pub at: Auto<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Open a run, before any work starts.
@@ -767,7 +768,7 @@ pub(crate) async fn forget_media_lists(registry: &Pool, ids: Vec<i64>) -> Result
         let gone = ProvisioningEvent::objects()
             .where_(ProvisioningEvent::id.is_in(ids.to_vec()))
             .compile_delete()
-            .map_err(crate::sql::ExecError::from)?;
+            .map_err(ExecError::from)?;
         crate::sql::delete_pool(&gone, registry).await?;
     }
     Ok(())
@@ -808,21 +809,18 @@ pub(crate) async fn attach_org_tx(
     tx: &mut crate::sql::PoolTx<'_>,
     run_id: i64,
     org_id: i64,
-) -> Result<(), crate::sql::ExecError> {
+) -> Result<(), ExecError> {
     crate::sql::update_tx(&attach_query(run_id, org_id)?, tx).await?;
     Ok(())
 }
 
-fn attach_query(
-    run_id: i64,
-    org_id: i64,
-) -> Result<crate::core::UpdateQuery, crate::sql::ExecError> {
+fn attach_query(run_id: i64, org_id: i64) -> Result<crate::core::UpdateQuery, ExecError> {
     ProvisioningRun::objects()
         .where_(ProvisioningRun::id.eq(run_id))
         .update()
         .set("org_id", org_id)
         .compile()
-        .map_err(crate::sql::ExecError::from)
+        .map_err(ExecError::from)
 }
 
 impl ProvisioningEvent {
@@ -1079,13 +1077,13 @@ pub async fn recent_runs_filtered(
 
 /// A `running` run with no event for this long is taken to be dead:
 /// runs are detached tasks, so a deploy kills them mid-way.
-pub const STALE_RUN_AFTER: std::time::Duration = std::time::Duration::from_secs(3600);
+pub const STALE_RUN_AFTER: Duration = Duration::from_secs(3600);
 
 /// The run is `running` and nothing has happened to it for `after`.
 async fn is_stale(
     registry: &Pool,
     run: &ProvisioningRun,
-    after: std::time::Duration,
+    after: Duration,
 ) -> Result<bool, TenancyError> {
     if RunState::parse(&run.state) != RunState::Running {
         return Ok(false);
@@ -1096,7 +1094,7 @@ async fn is_stale(
     Ok(chrono::Utc::now() - last > stale_after(after))
 }
 
-fn stale_after(after: std::time::Duration) -> chrono::Duration {
+fn stale_after(after: Duration) -> chrono::Duration {
     chrono::Duration::from_std(after).unwrap_or(chrono::Duration::MAX)
 }
 
@@ -1173,10 +1171,7 @@ pub(crate) async fn close_if_stale(
 ///
 /// # Errors
 /// A registry read or write failure.
-pub async fn reap_stale_runs(
-    registry: &Pool,
-    after: std::time::Duration,
-) -> Result<usize, TenancyError> {
+pub async fn reap_stale_runs(registry: &Pool, after: Duration) -> Result<usize, TenancyError> {
     let running: Vec<ProvisioningRun> = ProvisioningRun::objects()
         .where_(ProvisioningRun::state.eq(RunState::Running.as_str().to_owned()))
         .fetch(registry)
@@ -1216,7 +1211,7 @@ pub(crate) async fn slug_has_open_run(registry: &Pool, slug: &str) -> Result<boo
 pub async fn release_for_retry(
     registry: &Pool,
     run: &ProvisioningRun,
-    stale_after: std::time::Duration,
+    stale_after: Duration,
 ) -> Result<bool, TenancyError> {
     let Some(id) = run.id.get().copied() else {
         return Ok(false);
@@ -1322,7 +1317,7 @@ pub(crate) fn left_inactive(run: &ProvisioningRun) -> String {
 pub(crate) async fn activation_refused_tx(
     tx: &mut crate::sql::PoolTx<'_>,
     org_id: i64,
-) -> Result<Option<String>, crate::sql::ExecError> {
+) -> Result<Option<String>, ExecError> {
     use crate::sql::FetcherTx as _;
     let run = creator_run(org_id).fetch_tx(tx).await?.into_iter().next();
     Ok(run.and_then(|run| match RunState::parse(&run.state) {
@@ -1340,9 +1335,7 @@ pub(crate) async fn activation_refused_tx(
 /// Unlink `org_id` from every provision run that did not succeed: a running
 /// one can still end failed. Called once the org is activated, so a retry
 /// never resumes it.
-pub(crate) fn forget_unsucceeded_runs(
-    org_id: i64,
-) -> Result<crate::core::UpdateQuery, crate::sql::ExecError> {
+pub(crate) fn forget_unsucceeded_runs(org_id: i64) -> Result<crate::core::UpdateQuery, ExecError> {
     ProvisioningRun::objects()
         .where_(ProvisioningRun::org_id.eq(Some(org_id)))
         .where_(ProvisioningRun::kind.eq(RunKind::Provision.as_str().to_owned()))
@@ -1350,7 +1343,7 @@ pub(crate) fn forget_unsucceeded_runs(
         .update()
         .set("org_id", None::<i64>)
         .compile()
-        .map_err(crate::sql::ExecError::from)
+        .map_err(ExecError::from)
 }
 
 /// Delete finished runs older than `cutoff`, and their events. A failed

@@ -8,6 +8,7 @@ use super::{run_on, ExecError, RowRef, SqlExecutor};
 use crate::core::{AggregateQuery, SelectQuery, SqlValue};
 use crate::sql::Pool;
 use crate::sql::{DecodeModel, UpdaterPool as _};
+use std::collections::HashMap;
 
 use super::decode::{Declared, RowReader, TypedCol};
 use crate::core::joins::joined_key;
@@ -118,14 +119,14 @@ fn aggregate_cols(query: &AggregateQuery) -> Vec<TypedCol> {
 pub async fn fetch_values_dict(
     query: &SelectQuery,
     pool: &Pool,
-) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
+) -> Result<Vec<HashMap<String, SqlValue>>, ExecError> {
     fetch_values_dict_on(pool, query).await
 }
 
 async fn fetch_values_dict_on<'c, E: SqlExecutor<'c>>(
     exec: E,
     query: &SelectQuery,
-) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
+) -> Result<Vec<HashMap<String, SqlValue>>, ExecError> {
     let stmt = exec.render(|d| d.compile_select(query))?;
     let mut reader = RowReader::new(|| select_model_cols(query), values_width(query));
     run_on(
@@ -150,14 +151,14 @@ async fn fetch_values_dict_on<'c, E: SqlExecutor<'c>>(
 pub async fn fetch_aggregate_dict(
     query: &AggregateQuery,
     pool: &Pool,
-) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
+) -> Result<Vec<HashMap<String, SqlValue>>, ExecError> {
     fetch_aggregate_dict_on(pool, query).await
 }
 
 pub(super) async fn fetch_aggregate_dict_on<'c, E: SqlExecutor<'c>>(
     exec: E,
     query: &AggregateQuery,
-) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
+) -> Result<Vec<HashMap<String, SqlValue>>, ExecError> {
     let stmt = exec.render(|d| d.compile_aggregate(query))?;
     let mut reader = RowReader::new(|| aggregate_cols(query), usize::MAX);
     run_on(
@@ -174,7 +175,7 @@ pub(super) async fn fetch_aggregate_dict_on<'c, E: SqlExecutor<'c>>(
 pub(crate) async fn fetch_aggregate_strict_on<'c, E: SqlExecutor<'c>>(
     exec: E,
     query: &AggregateQuery,
-) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
+) -> Result<Vec<HashMap<String, SqlValue>>, ExecError> {
     let stmt = exec.render(|d| d.compile_aggregate(query))?;
     let mut reader = RowReader::new(|| aggregate_cols(query), usize::MAX);
     run_on(exec, &stmt.sql, stmt.params, move |row| {

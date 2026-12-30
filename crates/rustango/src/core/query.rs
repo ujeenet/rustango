@@ -8,6 +8,7 @@
 #![deny(clippy::exhaustive_structs)]
 
 use std::borrow::Cow;
+use std::time::Duration;
 
 use super::expr::Expr;
 use super::{validate::validate_value, ModelSchema, QueryError, SqlValue};
@@ -730,7 +731,7 @@ pub struct SelectQuery {
     /// Stop the whole statement after this long, on MySQL and MariaDB. SQLite
     /// has no such limit; on Postgres the caller's transaction sets
     /// `statement_timeout`.
-    pub(crate) run_time_limit: Option<std::time::Duration>,
+    pub(crate) run_time_limit: Option<Duration>,
     /// Values selected after the columns, read by position; aggregates too.
     /// With an empty [`Self::projection`] these are the whole select list, and
     /// with neither each row is a bare `1`.
@@ -1455,7 +1456,7 @@ pub struct InsertQuery {
     pub generated: Vec<&'static str>,
     /// How long the statement waits for the table; see
     /// [`Self::table_lock_wait`](fn@Self::table_lock_wait).
-    pub table_lock_wait: Option<std::time::Duration>,
+    pub table_lock_wait: Option<Duration>,
 }
 
 /// `INSERT INTO model (columns) <source>`: rows copied by one statement,
@@ -1514,7 +1515,7 @@ impl InsertQuery {
     /// [`ExecError::is_transient`]: crate::sql::ExecError::is_transient
     /// [`SqlError::FeatureNotSupportedInDialect`]: crate::sql::SqlError::FeatureNotSupportedInDialect
     #[must_use]
-    pub fn table_lock_wait(mut self, limit: std::time::Duration) -> Self {
+    pub fn table_lock_wait(mut self, limit: Duration) -> Self {
         self.table_lock_wait = Some(limit);
         self
     }
@@ -1819,7 +1820,7 @@ pub struct UpdateQuery {
     pub where_clause: WhereExpr,
     /// How long the statement waits for the table; see
     /// [`Self::table_lock_wait`](fn@Self::table_lock_wait).
-    pub table_lock_wait: Option<std::time::Duration>,
+    pub table_lock_wait: Option<Duration>,
 }
 
 impl UpdateQuery {
@@ -1844,7 +1845,7 @@ impl UpdateQuery {
     /// Wait at most `limit` while another session keeps the table busy, as
     /// [`InsertQuery::table_lock_wait`](fn@InsertQuery::table_lock_wait).
     #[must_use]
-    pub fn table_lock_wait(mut self, limit: std::time::Duration) -> Self {
+    pub fn table_lock_wait(mut self, limit: Duration) -> Self {
         self.table_lock_wait = Some(limit);
         self
     }

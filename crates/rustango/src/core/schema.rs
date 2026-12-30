@@ -5,6 +5,7 @@
 #![deny(clippy::exhaustive_structs)]
 
 use super::{FieldType, SqlValue};
+use crate::core::WhereExpr;
 
 /// Static description of a single column on a model.
 ///
@@ -1696,7 +1697,7 @@ pub struct GlobalScope {
     /// Called at query-compile time. Returns the `WhereExpr` that is
     /// ANDed into the WHERE clause. It is a plain `fn`, not a
     /// closure, so the declaration fits in a `const` slice.
-    pub apply: fn() -> crate::core::WhereExpr,
+    pub apply: fn() -> WhereExpr,
 }
 
 impl GlobalScope {
@@ -1706,7 +1707,7 @@ impl GlobalScope {
 
     /// A scope named `name` whose filter `apply` builds.
     #[must_use]
-    pub const fn new(name: &'static str, apply: fn() -> crate::core::WhereExpr) -> Self {
+    pub const fn new(name: &'static str, apply: fn() -> WhereExpr) -> Self {
         Self { name, apply }
     }
 }
@@ -1714,7 +1715,7 @@ impl GlobalScope {
 impl ModelSchema {
     /// Every global scope's filter, the implicit soft-delete one last,
     /// minus the scopes named in `skip`.
-    pub(crate) fn global_scope_exprs(&self, skip: &[&str]) -> Vec<crate::core::WhereExpr> {
+    pub(crate) fn global_scope_exprs(&self, skip: &[&str]) -> Vec<WhereExpr> {
         let mut all: Vec<_> = self
             .global_scopes
             .iter()
@@ -1722,7 +1723,7 @@ impl ModelSchema {
             .map(|s| (s.apply)())
             .collect();
         if !skip.contains(&GlobalScope::SOFT_DELETE) {
-            all.extend(self.liveness(false).map(crate::core::WhereExpr::Predicate));
+            all.extend(self.liveness(false).map(WhereExpr::Predicate));
         }
         all
     }
@@ -1740,18 +1741,15 @@ impl ModelSchema {
     /// `where_clause` ANDed with every global scope, soft delete included.
     /// For queries built straight from the schema rather than through a `QuerySet`.
     #[must_use]
-    pub fn with_global_scopes(
-        &self,
-        where_clause: crate::core::WhereExpr,
-    ) -> crate::core::WhereExpr {
+    pub fn with_global_scopes(&self, where_clause: WhereExpr) -> WhereExpr {
         let mut all = self.global_scope_exprs(&[]);
         if all.is_empty() {
             return where_clause;
         }
-        if !matches!(&where_clause, crate::core::WhereExpr::And(v) if v.is_empty()) {
+        if !matches!(&where_clause, WhereExpr::And(v) if v.is_empty()) {
             all.push(where_clause);
         }
-        crate::core::WhereExpr::And(all)
+        WhereExpr::And(all)
     }
 }
 

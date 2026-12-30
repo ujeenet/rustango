@@ -117,7 +117,7 @@ pub(crate) async fn handle_message(
 /// within a minute of a revoke.
 pub(crate) fn sse_handler<T: Into<crate::tenancy::extractors::TenantScope>>(
     t: T,
-    axum::extract::State(state): axum::extract::State<AuthedMcpState>,
+    State(state): State<AuthedMcpState>,
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: axum::http::HeaderMap,
     extensions: axum::http::Extensions,

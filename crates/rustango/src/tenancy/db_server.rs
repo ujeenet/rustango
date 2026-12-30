@@ -7,11 +7,12 @@
 //! The admin URL is built in memory when a connection is made.
 
 use crate::core::TextEnum as _;
+use crate::sql::server::ServerHost;
 use std::time::Duration;
 
 use crate::core::Column as _;
 use crate::sql::connect_diagnosis::ConnectDiagnosis;
-use crate::sql::{FetcherPool as _, LoginPassword, Pool};
+use crate::sql::{Auto, ExecError, FetcherPool as _, LoginPassword, Pool};
 
 use super::server_admin::{PrivilegeReport, ServerAdmin, TenantDbError};
 use super::{SecretsResolver as _, TenantSecrets};
@@ -35,7 +36,7 @@ pub(crate) const ADMIN_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 #[non_exhaustive]
 pub struct DbServer {
     #[rustango(primary_key)]
-    pub id: crate::sql::Auto<i64>,
+    pub id: Auto<i64>,
     /// `[a-z0-9-]`, unique.
     #[rustango(max_length = 64, unique)]
     #[rustango(
@@ -101,11 +102,11 @@ pub struct DbServer {
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the row was created. Set by the database.")]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: crate::sql::Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
     #[rustango(auto_now)]
     #[rustango(help_text = "When the row last changed. Set on every save.")]
     #[rustango(verbose_name = "Updated at")]
-    pub updated_at: crate::sql::Auto<chrono::DateTime<chrono::Utc>>,
+    pub updated_at: Auto<chrono::DateTime<chrono::Utc>>,
 }
 
 /// A tenant database rustango created on a saved server, so a purge
@@ -122,7 +123,7 @@ pub struct DbServer {
 #[non_exhaustive]
 pub struct TenantDatabase {
     #[rustango(primary_key)]
-    pub id: crate::sql::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 63)]
     #[rustango(
         help_text = "Slug of the tenant this database was created for. Written before the tenant row exists."
@@ -167,7 +168,7 @@ pub struct TenantDatabase {
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the row was created. Set by the database.")]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: crate::sql::Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
 }
 
 impl std::fmt::Debug for DbServer {
@@ -322,7 +323,7 @@ pub enum DbServerError {
     )]
     SamePlace { place: String, names: Vec<String> },
     #[error(transparent)]
-    Exec(#[from] crate::sql::ExecError),
+    Exec(#[from] ExecError),
     #[error(transparent)]
     Admin(#[from] TenantDbError),
 }
@@ -368,16 +369,12 @@ impl std::fmt::Display for AdminUrl {
 
 /// Where tenants on a server connect: host (default `localhost`) and port
 /// (the backend's default); `None` for SQLite.
-fn place_of(
-    backend: BackendKind,
-    host: Option<&str>,
-    port: Option<i32>,
-) -> Option<crate::sql::server::ServerHost> {
+fn place_of(backend: BackendKind, host: Option<&str>, port: Option<i32>) -> Option<ServerHost> {
     if backend == BackendKind::Sqlite {
         return None;
     }
     let port = port.map_or(Some(default_port(backend)), |p| u16::try_from(p).ok())?;
-    crate::sql::server::ServerHost::new(host.unwrap_or("localhost"), port).ok()
+    ServerHost::new(host.unwrap_or("localhost"), port).ok()
 }
 
 fn default_port(backend: BackendKind) -> u16 {
@@ -389,7 +386,7 @@ fn default_port(backend: BackendKind) -> u16 {
 
 impl DbServer {
     /// Where tenants on this server connect; `None` for SQLite.
-    pub(crate) fn server_host(&self) -> Option<crate::sql::server::ServerHost> {
+    pub(crate) fn server_host(&self) -> Option<ServerHost> {
         place_of(self.backend, self.host.as_deref(), self.port)
     }
 
@@ -799,7 +796,7 @@ impl TenantDatabase {
         database_name: impl Into<String>,
     ) -> Self {
         Self {
-            id: crate::sql::Auto::Unset,
+            id: Auto::Unset,
             org_slug: org_slug.into(),
             org_id: None,
             server_name: server_name.into(),
@@ -807,7 +804,7 @@ impl TenantDatabase {
             login_name: None,
             created: false,
             made_by_app: false,
-            created_at: crate::sql::Auto::Unset,
+            created_at: Auto::Unset,
         }
     }
 
@@ -829,10 +826,7 @@ impl TenantDatabase {
     ///
     /// # Errors
     /// A registry read failure.
-    pub(crate) async fn app_databases(
-        registry: &Pool,
-        org: &Org,
-    ) -> Result<Vec<Self>, crate::sql::ExecError> {
+    pub(crate) async fn app_databases(registry: &Pool, org: &Org) -> Result<Vec<Self>, ExecError> {
         let Some(id) = org.id.get().copied() else {
             return Ok(Vec::new());
         };
@@ -850,7 +844,7 @@ impl TenantDatabase {
     ///
     /// # Errors
     /// A registry read failure.
-    pub async fn of_org(registry: &Pool, org: &Org) -> Result<Option<Self>, crate::sql::ExecError> {
+    pub async fn of_org(registry: &Pool, org: &Org) -> Result<Option<Self>, ExecError> {
         match Self::own_of(registry, org).await {
             // A migrate opens the tenants before it adds the column.
             Err(e) if e.is_missing_column() => {
@@ -860,7 +854,7 @@ impl TenantDatabase {
         }
     }
 
-    async fn own_of(registry: &Pool, org: &Org) -> Result<Option<Self>, crate::sql::ExecError> {
+    async fn own_of(registry: &Pool, org: &Org) -> Result<Option<Self>, ExecError> {
         let own = || Self::objects().where_(Self::made_by_app.eq(false));
         if let Some(id) = org.id.get().copied() {
             let linked = own()
@@ -883,10 +877,7 @@ impl TenantDatabase {
     ///
     /// # Errors
     /// A registry read failure.
-    pub(crate) async fn live_org(
-        &self,
-        registry: &Pool,
-    ) -> Result<Option<Org>, crate::sql::ExecError> {
+    pub(crate) async fn live_org(&self, registry: &Pool) -> Result<Option<Org>, ExecError> {
         let row = match self.org_id {
             Some(id) => Org::objects().where_(Org::id.eq(id)),
             None => Org::objects().where_(Org::slug.eq(self.org_slug.clone())),
@@ -914,16 +905,13 @@ pub async fn list(registry: &Pool) -> Result<Vec<DbServer>, DbServerError> {
 #[allow(dead_code)] // reached through `LoginAdmin::for_tenant`, which the pools call next
 pub(crate) async fn for_place(
     registry: &Pool,
-    place: &crate::sql::server::ServerHost,
+    place: &ServerHost,
 ) -> Result<Option<DbServer>, DbServerError> {
     only_at(list(registry).await?, place)
 }
 
 /// The one active server at `place`; two would give a login two admins.
-fn only_at(
-    servers: Vec<DbServer>,
-    place: &crate::sql::server::ServerHost,
-) -> Result<Option<DbServer>, DbServerError> {
+fn only_at(servers: Vec<DbServer>, place: &ServerHost) -> Result<Option<DbServer>, DbServerError> {
     let mut at: Vec<DbServer> = servers
         .into_iter()
         .filter(|s| s.active && s.server_host().is_some_and(|h| h.same_server(place)))
@@ -967,7 +955,7 @@ pub async fn add(
     }
     check_password(&spec, password.is_some())?;
     let mut row = DbServer {
-        id: crate::sql::Auto::Unset,
+        id: Auto::Unset,
         name: spec.name.clone(),
         backend: spec.backend,
         host: None,
@@ -978,8 +966,8 @@ pub async fn add(
         maintenance_db: None,
         sqlite_dir: None,
         active: spec.active,
-        created_at: crate::sql::Auto::Unset,
-        updated_at: crate::sql::Auto::Unset,
+        created_at: Auto::Unset,
+        updated_at: Auto::Unset,
     };
     row.apply(&spec);
     if DbServer::objects()
@@ -1118,7 +1106,7 @@ async fn write_if_unchanged(
     if crate::sql::update_pool(&query, registry).await? == 0 {
         return Err(DbServerError::Stale(row.name.clone()));
     }
-    row.updated_at = crate::sql::Auto::Set(now);
+    row.updated_at = Auto::Set(now);
     Ok(())
 }
 

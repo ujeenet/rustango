@@ -52,6 +52,7 @@
 //!
 //! [`EventBus`]: crate::http::sse::EventBus
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{close_code, CloseFrame, Message, WebSocket};
@@ -69,9 +70,9 @@ pub struct WsHub<T: Clone + Send + 'static> {
     bus: EventBus<T>,
     config: WsConfig,
     /// Open-socket slots; `None` means no cap. See [`Self::max_connections`].
-    slots: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+    slots: Option<Arc<tokio::sync::Semaphore>>,
     /// Origins besides the request's own host that may open a socket.
-    trusted_origins: std::sync::Arc<[String]>,
+    trusted_origins: Arc<[String]>,
 }
 
 /// Per-connection tuning knobs.
@@ -120,7 +121,7 @@ impl<T: Clone + Send + Serialize + 'static> WsHub<T> {
             bus,
             config,
             slots: None,
-            trusted_origins: std::sync::Arc::default(),
+            trusted_origins: Arc::default(),
         }
     }
 
@@ -142,7 +143,7 @@ impl<T: Clone + Send + Serialize + 'static> WsHub<T> {
     #[must_use]
     pub fn max_connections(mut self, n: usize) -> Self {
         let n = n.min(tokio::sync::Semaphore::MAX_PERMITS);
-        self.slots = Some(std::sync::Arc::new(tokio::sync::Semaphore::new(n)));
+        self.slots = Some(Arc::new(tokio::sync::Semaphore::new(n)));
         self
     }
 
@@ -188,7 +189,7 @@ impl<T: Clone + Send + Serialize + 'static> WsHub<T> {
                 .into_response();
         }
         let slot = match &self.slots {
-            Some(slots) => match std::sync::Arc::clone(slots).try_acquire_owned() {
+            Some(slots) => match Arc::clone(slots).try_acquire_owned() {
                 Ok(slot) => Some(slot),
                 Err(_) => {
                     return crate::http::api_errors::ApiError::unavailable(

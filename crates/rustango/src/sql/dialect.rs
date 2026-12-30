@@ -17,7 +17,7 @@ use std::borrow::Cow;
 
 use crate::core::{
     AggregateQuery, BulkInsertQuery, BulkUpdateQuery, ConflictClause, CountQuery, DeleteQuery,
-    FieldType, InsertQuery, ModelSchema, Op, SelectQuery, SqlValue, UpdateQuery,
+    FieldType, InsertQuery, ModelSchema, Op, RangeElem, SelectQuery, SqlValue, UpdateQuery,
 };
 use crate::core::{DateKind, WeekStart};
 use crate::query::DateTimeKind;
@@ -79,11 +79,7 @@ pub(crate) fn push_quoted_with(out: &mut String, name: &str, q: char) {
 
 /// The `ON CONFLICT` clause Postgres and SQLite share; `excluded` is the
 /// word for the row that lost, in the dialect's usual case.
-pub(crate) fn write_on_conflict(
-    out: &mut String,
-    conflict: &crate::core::ConflictClause,
-    excluded: &str,
-) {
+pub(crate) fn write_on_conflict(out: &mut String, conflict: &ConflictClause, excluded: &str) {
     use crate::core::ConflictClause;
     let ConflictClause::DoUpdate {
         target,
@@ -594,7 +590,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// one value, so every length shares one statement and no bind cap
     /// applies; `None` binds each element.
     #[doc(hidden)]
-    fn list_bind(&self, first: &crate::core::SqlValue) -> Option<ListBind> {
+    fn list_bind(&self, first: &SqlValue) -> Option<ListBind> {
         use crate::core::SqlValue as V;
         matches!(
             first,
@@ -1007,11 +1003,11 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
             FieldType::Array(crate::core::ArrayElem::Text) => "text[]",
             FieldType::Array(crate::core::ArrayElem::Int) => "integer[]",
             FieldType::Array(crate::core::ArrayElem::BigInt) => "bigint[]",
-            FieldType::Range(crate::core::RangeElem::Int) => "int4range",
-            FieldType::Range(crate::core::RangeElem::BigInt) => "int8range",
-            FieldType::Range(crate::core::RangeElem::Numeric) => "numrange",
-            FieldType::Range(crate::core::RangeElem::Date) => "daterange",
-            FieldType::Range(crate::core::RangeElem::DateTime) => "tstzrange",
+            FieldType::Range(RangeElem::Int) => "int4range",
+            FieldType::Range(RangeElem::BigInt) => "int8range",
+            FieldType::Range(RangeElem::Numeric) => "numrange",
+            FieldType::Range(RangeElem::Date) => "daterange",
+            FieldType::Range(RangeElem::DateTime) => "tstzrange",
             FieldType::HStore => "hstore",
             // `vector(N)` carries a runtime value in the type, so it has
             // no fixed CAST spelling; bulk_update casts its NULLs itself.
@@ -1311,7 +1307,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         qualified_col: &str,
         placeholder: &str,
         word: bool,
-    ) -> Result<(), super::SqlError> {
+    ) -> Result<(), SqlError> {
         sql.push_str(qualified_col);
         sql.push_str(if word { " %> " } else { " % " });
         sql.push_str(placeholder);
@@ -1332,7 +1328,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         sql: &mut String,
         qualified_col: &str,
         placeholder: &str,
-    ) -> Result<(), super::SqlError> {
+    ) -> Result<(), SqlError> {
         sql.push_str("to_tsvector(");
         sql.push_str(qualified_col);
         sql.push_str(") @@ plainto_tsquery(");
@@ -1355,7 +1351,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         qualified_col: &str,
         placeholder: &str,
         op: &'static str,
-    ) -> Result<(), super::SqlError> {
+    ) -> Result<(), SqlError> {
         sql.push_str(qualified_col);
         sql.push(' ');
         sql.push_str(op);
@@ -1378,7 +1374,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         qualified_col: &str,
         placeholder: &str,
         op: &'static str,
-    ) -> Result<(), super::SqlError> {
+    ) -> Result<(), SqlError> {
         sql.push_str(qualified_col);
         sql.push(' ');
         sql.push_str(op);

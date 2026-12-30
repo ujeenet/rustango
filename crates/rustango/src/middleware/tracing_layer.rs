@@ -64,6 +64,7 @@
 //! sends the spans to a collector.
 
 use std::convert::Infallible;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Instant;
 
@@ -81,10 +82,10 @@ pub struct TracingLayer {
     /// the list through `[audit] redact_query_params`. The span must
     /// use the same set: the span renders on the same line as the
     /// event, so a key hidden in one and shown in the other leaks.
-    redact_query_params: std::sync::Arc<crate::secret_keys::SecretNames>,
+    redact_query_params: Arc<crate::secret_keys::SecretNames>,
     /// Path templates hidden in `url.path`, as the access log's
     /// `redact_paths`. Empty by default.
-    redact_paths: std::sync::Arc<crate::middleware::access_log::RedactPaths>,
+    redact_paths: Arc<crate::middleware::access_log::RedactPaths>,
 }
 
 impl Default for TracingLayer {
@@ -97,10 +98,10 @@ impl TracingLayer {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            redact_query_params: std::sync::Arc::new(crate::middleware::access_log::query_names(
+            redact_query_params: Arc::new(crate::middleware::access_log::query_names(
                 &crate::middleware::access_log::default_redact_params(),
             )),
-            redact_paths: std::sync::Arc::default(),
+            redact_paths: Arc::default(),
         }
     }
 
@@ -110,8 +111,7 @@ impl TracingLayer {
     /// agree. The framework's serving paths already do that.
     #[must_use]
     pub fn redact(mut self, params: Vec<String>) -> Self {
-        self.redact_query_params =
-            std::sync::Arc::new(crate::middleware::access_log::query_names(&params));
+        self.redact_query_params = Arc::new(crate::middleware::access_log::query_names(&params));
         self
     }
 
@@ -119,8 +119,7 @@ impl TracingLayer {
     /// `/t/{token}`. Pass `AccessLogLayer::redact_paths` so both agree.
     #[must_use]
     pub fn redact_paths(mut self, templates: Vec<String>) -> Self {
-        self.redact_paths =
-            std::sync::Arc::new(crate::middleware::access_log::RedactPaths::new(&templates));
+        self.redact_paths = Arc::new(crate::middleware::access_log::RedactPaths::new(&templates));
         self
     }
 }
@@ -130,8 +129,8 @@ impl<S> tower::Layer<S> for TracingLayer {
     fn layer(&self, inner: S) -> Self::Service {
         TracingService {
             inner,
-            redact_query_params: std::sync::Arc::clone(&self.redact_query_params),
-            redact_paths: std::sync::Arc::clone(&self.redact_paths),
+            redact_query_params: Arc::clone(&self.redact_query_params),
+            redact_paths: Arc::clone(&self.redact_paths),
         }
     }
 }
@@ -144,8 +143,8 @@ impl<S> tower::Layer<S> for TracingLayer {
 #[derive(Clone, Debug)]
 pub struct TracingService<S> {
     inner: S,
-    redact_query_params: std::sync::Arc<crate::secret_keys::SecretNames>,
-    redact_paths: std::sync::Arc<crate::middleware::access_log::RedactPaths>,
+    redact_query_params: Arc<crate::secret_keys::SecretNames>,
+    redact_paths: Arc<crate::middleware::access_log::RedactPaths>,
 }
 
 impl<S> Service<Request<Body>> for TracingService<S>

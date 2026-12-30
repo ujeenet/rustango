@@ -91,9 +91,11 @@ use serde_json::Value;
 use tera::{Context, Tera};
 
 use crate::auth::access::Gate;
-use crate::core::{FieldSchema, Filter, ModelSchema, Op, SelectQuery, SqlValue, WhereExpr};
-use crate::sql::Pool;
+use crate::core::{
+    CountQuery, FieldSchema, Filter, ModelSchema, Op, OrderItem, SelectQuery, SqlValue, WhereExpr,
+};
 use crate::sql::{count_rows_pool, select_one_row_as_json, select_rows_as_json};
+use crate::sql::{ExecError, Pool, PoolTx};
 use crate::text::tera_adapter::json_to_tera;
 
 /// [`stored_pk`], returning `404` from the handler when the value does not parse.
@@ -152,7 +154,7 @@ macro_rules! impl_visible {
 }
 impl_visible!(
     SelectQuery,
-    crate::core::CountQuery,
+    CountQuery,
     crate::core::UpdateQuery,
     crate::core::DeleteQuery
 );
@@ -233,10 +235,10 @@ impl WrittenCheck {
     /// Whether the row `pk` as written in `tx` passes this check.
     async fn admits(
         &self,
-        tx: &mut crate::sql::PoolTx<'_>,
+        tx: &mut PoolTx<'_>,
         parts: &Parts,
         row: (&'static ModelSchema, &'static FieldSchema, SqlValue),
-    ) -> Result<bool, crate::sql::ExecError> {
+    ) -> Result<bool, ExecError> {
         #[cfg(feature = "admin")]
         return crate::auth::object_permissions::Hooks::All
             .admits_written(tx, parts, row, &self.scope, self.action)
@@ -374,9 +376,7 @@ pub type BulkActionFn =
 /// via [`ListView::action_tx`]: it gets the selected rows locked and judged
 /// in `tx`. An `Err` rolls the transaction back.
 pub type BulkActionTxFn = Arc<
-    dyn for<'a> Fn(&'a mut crate::sql::PoolTx<'static>, &'a [SqlValue]) -> BulkActionFuture<'a>
-        + Send
-        + Sync,
+    dyn for<'a> Fn(&'a mut PoolTx<'static>, &'a [SqlValue]) -> BulkActionFuture<'a> + Send + Sync,
 >;
 
 /// Tenant-mode counterpart — runs against the per-request tenant
@@ -1327,7 +1327,7 @@ fn mount_path(prefix: &str, suffix: &str) -> String {
 ///
 /// `{"number": n}` or `{"ellipsis": true}` per entry — Tera has no enum
 /// matching, so the shape carries the discriminant as a key.
-fn page_marks(total: i64, page_size: i64, page: i64) -> Vec<serde_json::Value> {
+fn page_marks(total: i64, page_size: i64, page: i64) -> Vec<Value> {
     let count = usize::try_from(total).unwrap_or(0);
     let per_page = usize::try_from(page_size).unwrap_or(1).max(1);
     let paginator = crate::api::pagination::Paginator::new(count, per_page);
@@ -1447,9 +1447,9 @@ async fn list_queries(
     pool: &Pool,
     parts: &Parts,
     params: &HashMap<String, String>,
-    order_by: Vec<crate::core::OrderItem>,
+    order_by: Vec<OrderItem>,
     (page_size, offset): (i64, i64),
-) -> Result<(SelectQuery, crate::core::CountQuery), Response> {
+) -> Result<(SelectQuery, CountQuery), Response> {
     // Search predicates are folded into where_clause by build_list_where.
     let mut where_clause = build_list_where(
         vs.schema,
@@ -1470,10 +1470,7 @@ async fn list_queries(
         offset: Some(offset),
         ..SelectQuery::new(vs.schema)
     };
-    Ok((
-        select_q,
-        crate::core::CountQuery::new(vs.schema, where_clause),
-    ))
+    Ok((select_q, CountQuery::new(vs.schema, where_clause)))
 }
 
 /// The page's rows and the list's total, for the static and tenant handlers.
@@ -1481,7 +1478,7 @@ async fn list_queries(
 async fn read_page(
     vs: &ListView,
     pool: &Pool,
-    (select_q, count_q): (&SelectQuery, &crate::core::CountQuery),
+    (select_q, count_q): (&SelectQuery, &CountQuery),
     (page_size, offset): (i64, i64),
 ) -> Result<(Vec<Value>, i64), Response> {
     let fields = resolved_fields(vs.schema, vs.fields.as_deref());
@@ -2575,7 +2572,7 @@ fn substitute_pk(template: &str, pk: &str) -> String {
 /// field read back by PK, so each type decodes as its backend stores it.
 async fn saved_values<'t>(
     pool: &Pool,
-    fields: &[(&'t str, &'static crate::core::FieldSchema)],
+    fields: &[(&'t str, &'static FieldSchema)],
     query: &crate::core::InsertQuery,
     row: &crate::sql::InsertReturningPool,
 ) -> Result<Vec<(&'t str, String)>, String> {
@@ -2584,13 +2581,13 @@ async fn saved_values<'t>(
         .primary_key()
         .ok_or("success_url placeholders need a primary key")?;
     let pk = crate::sql::inserted_pk(query, row, pk_field).map_err(|e| e.to_string())?;
-    let others: Vec<&'static crate::core::FieldSchema> = fields
+    let others: Vec<&'static FieldSchema> = fields
         .iter()
         .map(|(_, f)| *f)
         .filter(|f| !f.primary_key)
         .collect();
     let saved = if others.is_empty() {
-        serde_json::Value::Null
+        Value::Null
     } else {
         let q = SelectQuery::by_pk(schema, pk_field.column, pk.clone());
         select_one_row_as_json(&q, &others, pool)
@@ -2604,8 +2601,8 @@ async fn saved_values<'t>(
             pk.to_display_string()
         } else {
             match saved.get(field.name) {
-                Some(serde_json::Value::String(s)) => s.clone(),
-                Some(serde_json::Value::Null) | None => {
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Null) | None => {
                     return Err(format!("`{{{name}}}` is empty on the saved row"));
                 }
                 Some(other) => other.to_string(),
@@ -2784,8 +2781,8 @@ fn parse_success_url_placeholders(template: &str) -> Vec<&str> {
 /// committed write.
 fn success_url_fields<'t>(
     template: &'t str,
-    schema: &'static crate::core::ModelSchema,
-) -> Result<Vec<(&'t str, &'static crate::core::FieldSchema)>, String> {
+    schema: &'static ModelSchema,
+) -> Result<Vec<(&'t str, &'static FieldSchema)>, String> {
     let mut out = Vec::new();
     for name in parse_success_url_placeholders(template) {
         let field = placeholder_field(schema, name).ok_or_else(|| match name {
@@ -2809,7 +2806,7 @@ fn success_url_fields<'t>(
 
 /// A URL-path PK (or lookup) value bound as the field's type, or `None`
 /// when it does not parse, so the caller 404s instead of a PG cast 500.
-fn coerce_pk(field: &crate::core::FieldSchema, raw: &str) -> Option<SqlValue> {
+fn coerce_pk(field: &FieldSchema, raw: &str) -> Option<SqlValue> {
     match crate::forms::parse_pk_string(field, raw) {
         // Only a type no key can have falls back; a refused key stays refused.
         Err(crate::forms::FormError::UnsupportedPk { .. }) => {
@@ -2823,9 +2820,9 @@ fn coerce_pk(field: &crate::core::FieldSchema, raw: &str) -> Option<SqlValue> {
 async fn stored_pk(
     pool: &Pool,
     schema: &'static ModelSchema,
-    field: &'static crate::core::FieldSchema,
+    field: &'static FieldSchema,
     raw: &str,
-) -> Result<Option<SqlValue>, crate::sql::ExecError> {
+) -> Result<Option<SqlValue>, ExecError> {
     let Some(key) = coerce_pk(field, raw) else {
         return Ok(None);
     };
@@ -2895,7 +2892,7 @@ enum WriteFailed {
 }
 
 /// Form errors for a refusal other than a taken unique.
-fn refused_errors(r: crate::sql::Refusal, e: &crate::sql::ExecError) -> WriteFailed {
+fn refused_errors(r: crate::sql::Refusal, e: &ExecError) -> WriteFailed {
     tracing::warn!(target: "rustango::template_views", error = %e, "write refused");
     WriteFailed::Refused(HashMap::from([(
         "__all__".to_owned(),
@@ -2905,7 +2902,7 @@ fn refused_errors(r: crate::sql::Refusal, e: &crate::sql::ExecError) -> WriteFai
 
 /// A DELETE the database refused: rows still pointing at it are a 409,
 /// anything else a logged 500.
-fn delete_failed(e: &crate::sql::ExecError) -> Response {
+fn delete_failed(e: &ExecError) -> Response {
     if e.is_still_referenced() {
         return (StatusCode::CONFLICT, crate::sql::STILL_REFERENCED).into_response();
     }
@@ -3016,7 +3013,7 @@ async fn insert_checked(
     query: &crate::core::InsertQuery,
     pk_field: &'static FieldSchema,
     check: &WrittenCheck,
-) -> Result<Option<crate::sql::InsertReturningPool>, crate::sql::ExecError> {
+) -> Result<Option<crate::sql::InsertReturningPool>, ExecError> {
     let mut tx = crate::sql::write_tx(pool).await?;
     let written = match crate::orm::audit::insert_returning_tx(&mut tx, query, pk_field).await {
         Ok((pk, row)) => check
@@ -3038,7 +3035,7 @@ async fn insert_checked(
 /// cannot see (its scopes or "view" hook), as a ViewSet refuses it. On
 /// update, `stored` is the row's pk: a value it already holds is kept.
 async fn hidden_fk(
-    (pool, tx, parts): (&Pool, Option<&mut crate::sql::PoolTx<'_>>, &Parts),
+    (pool, tx, parts): (&Pool, Option<&mut PoolTx<'_>>, &Parts),
     schema: &'static ModelSchema,
     (columns, values): (&[&'static str], &[SqlValue]),
     stored: Option<(&'static FieldSchema, &SqlValue)>,
@@ -3162,7 +3159,7 @@ async fn update_row(
 /// An UpdateView write's result as the view answers it: `Ok(None)` is a row
 /// the re-check refused.
 async fn update_outcome(
-    written: Result<Option<u64>, crate::sql::ExecError>,
+    written: Result<Option<u64>, ExecError>,
     (pool, schema): (&Pool, &'static ModelSchema),
     (columns, values): (Vec<&'static str>, &[SqlValue]),
     this_row: &WhereExpr,
@@ -3203,7 +3200,7 @@ async fn duplicate_errors<'a>(
     for (field, value) in unique {
         let same = WhereExpr::Predicate(Filter::new(field.column, Op::Eq, value.clone()));
         let other = this_row.map(|w| WhereExpr::Not(Box::new(w.clone())));
-        let taken = crate::core::CountQuery::new(
+        let taken = CountQuery::new(
             schema,
             WhereExpr::And(std::iter::once(same).chain(other).collect()),
         );
@@ -3626,14 +3623,14 @@ fn input_values(schema: &'static ModelSchema, row: &Value) -> HashMap<String, St
 fn resolve_order_by(
     schema: &'static ModelSchema,
     spec: &[(String, bool)],
-) -> Result<Vec<crate::core::OrderItem>, String> {
+) -> Result<Vec<OrderItem>, String> {
     let mut out = Vec::with_capacity(spec.len());
     // No builder order: the model's `default_order`, as the admin list does.
     if spec.is_empty() {
         out.extend(schema.default_order.iter().filter_map(|(name, desc)| {
             schema
                 .field_by_name_or_column(name)
-                .map(|f| crate::core::OrderItem::column(f.column, *desc))
+                .map(|f| OrderItem::column(f.column, *desc))
         }));
     }
     for (name, desc) in spec {
@@ -3643,7 +3640,7 @@ fn resolve_order_by(
                 name, schema.table
             )
         })?;
-        out.push(crate::core::OrderItem::column(field.column, *desc));
+        out.push(OrderItem::column(field.column, *desc));
     }
     Ok(schema.with_pk_tiebreak(out))
 }
@@ -3685,7 +3682,7 @@ fn resolve_active_order(
     builder_spec: &[(String, bool)],
     ordering_fields: &[String],
     params: &HashMap<String, String>,
-) -> Result<(Vec<crate::core::OrderItem>, String), String> {
+) -> Result<(Vec<OrderItem>, String), String> {
     // URL override path.
     if let Some(raw) = params.get("ordering").filter(|s| !s.is_empty()) {
         let (name, desc) = if let Some(rest) = raw.strip_prefix('-') {
@@ -3695,7 +3692,7 @@ fn resolve_active_order(
         };
         if ordering_fields.iter().any(|f| f == name) {
             if let Some(field) = schema.field_by_name_or_column(name) {
-                let order = vec![crate::core::OrderItem::column(field.column, desc)];
+                let order = vec![OrderItem::column(field.column, desc)];
                 return Ok((schema.with_pk_tiebreak(order), raw.clone()));
             }
         }
@@ -3837,7 +3834,7 @@ fn build_list_where(
 
 /// A `?field=value` filter typed as its field. `None` ignores the
 /// filter: an empty value, an unknown bool word, or anything unparsable.
-fn filter_value(field: &crate::core::FieldSchema, raw: &str) -> Option<SqlValue> {
+fn filter_value(field: &FieldSchema, raw: &str) -> Option<SqlValue> {
     if raw.is_empty() {
         return None;
     }
@@ -3852,7 +3849,7 @@ struct CsrfCookie {
 }
 
 impl CsrfCookie {
-    fn of(parts: &axum::http::request::Parts) -> Self {
+    fn of(parts: &Parts) -> Self {
         Self {
             headers: parts.headers.clone(),
             spec: crate::forms::csrf::CsrfCookieSpec::active(&parts.extensions),
@@ -3863,10 +3860,7 @@ impl CsrfCookie {
 impl<S: Send + Sync> axum::extract::FromRequestParts<S> for CsrfCookie {
     type Rejection = std::convert::Infallible;
 
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        _state: &S,
-    ) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         Ok(Self::of(parts))
     }
 }
@@ -4097,7 +4091,7 @@ fn parse_bulk_action_form(
 async fn coerce_selected_pks(
     pool: &Pool,
     schema: &'static ModelSchema,
-    pk_field: &'static crate::core::FieldSchema,
+    pk_field: &'static FieldSchema,
     raws: &[String],
 ) -> Result<Vec<SqlValue>, Response> {
     let keys = raws
@@ -4175,9 +4169,9 @@ fn fk_targets(
     schema: &'static ModelSchema,
 ) -> impl Iterator<
     Item = (
-        &'static crate::core::FieldSchema,
+        &'static FieldSchema,
         &'static ModelSchema,
-        &'static crate::core::FieldSchema,
+        &'static FieldSchema,
     ),
 > {
     use crate::core::Relation;
@@ -4257,13 +4251,13 @@ async fn fetch_fk_display_map_pool(
     fk: &FkLookup,
     pool: &Pool,
     parts: &Parts,
-) -> Result<HashMap<String, Value>, crate::sql::ExecError> {
+) -> Result<HashMap<String, Value>, ExecError> {
     let q = build_fk_display_query(fk, parts);
     let target = match lookup_target_schema(fk.target_table) {
         Some(s) => s,
         None => return Ok(HashMap::new()),
     };
-    let fields: Vec<&'static crate::core::FieldSchema> = target.scalar_fields().collect();
+    let fields: Vec<&'static FieldSchema> = target.scalar_fields().collect();
     #[cfg_attr(not(feature = "admin"), allow(unused_mut))]
     let mut rows = select_rows_as_json(&q, &fields, pool).await?;
     // A target row its "view" hook hides gets no `_display`.
@@ -4403,7 +4397,7 @@ fn render_bulk_delete_confirm(
 /// not a bad request.
 async fn fetch_pks_as_objects_pool(
     schema: &'static ModelSchema,
-    pk_field: &'static crate::core::FieldSchema,
+    pk_field: &'static FieldSchema,
     (pool, parts): (&Pool, &Parts),
     pks: &[SqlValue],
     listed: Option<&[String]>,
@@ -4429,12 +4423,12 @@ const CUSTOM_ACTION_PERM: &str = "change";
 /// action with a 403.
 async fn visible_pks_pool(
     schema: &'static ModelSchema,
-    pk_field: &'static crate::core::FieldSchema,
+    pk_field: &'static FieldSchema,
     (pool, parts): (&Pool, &Parts),
     pks: &[SqlValue],
     (perm, named): (&'static str, Option<&str>),
 ) -> Result<Vec<SqlValue>, Response> {
-    let failed = |e: crate::sql::ExecError| read_failed("scope selected rows", &e);
+    let failed = |e: ExecError| read_failed("scope selected rows", &e);
     let parsed = |v: &Value| {
         let raw = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
         crate::forms::parse_pk_string(pk_field, &raw).ok()
@@ -4489,7 +4483,7 @@ async fn visible_pks_pool(
 /// `named` hook, refuses the whole action, a 403.
 #[cfg(feature = "admin")]
 fn admitted_pks(
-    (schema, pk_field): (&'static ModelSchema, &'static crate::core::FieldSchema),
+    (schema, pk_field): (&'static ModelSchema, &'static FieldSchema),
     parts: &Parts,
     pks: &[SqlValue],
     judged: impl IntoIterator<Item = (Value, crate::auth::object_permissions::Verdict)>,
@@ -4502,11 +4496,7 @@ fn admitted_pks(
 }
 
 /// `pks`, in submitted order, whose row is among `rows`.
-fn kept_pks(
-    pk_field: &'static crate::core::FieldSchema,
-    pks: &[SqlValue],
-    rows: &[Value],
-) -> Vec<SqlValue> {
+fn kept_pks(pk_field: &'static FieldSchema, pks: &[SqlValue], rows: &[Value]) -> Vec<SqlValue> {
     let parsed = |v: &Value| {
         let raw = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
         crate::forms::parse_pk_string(pk_field, &raw).ok()
@@ -4527,13 +4517,13 @@ fn kept_pks(
 /// [`visible_pks_pool`], judged on the rows locked in `tx`: a write in
 /// `tx` then changes the rows the hooks admitted.
 async fn locked_pks(
-    tx: &mut crate::sql::PoolTx<'_>,
-    (schema, pk_field): (&'static ModelSchema, &'static crate::core::FieldSchema),
+    tx: &mut PoolTx<'_>,
+    (schema, pk_field): (&'static ModelSchema, &'static FieldSchema),
     parts: &Parts,
     pks: &[SqlValue],
     (perm, named): (&'static str, Option<&str>),
 ) -> Result<Vec<SqlValue>, Response> {
-    let failed = |e: crate::sql::ExecError| read_failed("scope selected rows", &e);
+    let failed = |e: ExecError| read_failed("scope selected rows", &e);
     if pks.is_empty() {
         return Ok(Vec::new());
     }
@@ -4565,7 +4555,7 @@ async fn locked_pks(
 /// and judged by `rule` there, then the handler. `Ok(Err)` is the handler's 400.
 async fn run_tx_action(
     f: &BulkActionTxFn,
-    model: (&'static ModelSchema, &'static crate::core::FieldSchema),
+    model: (&'static ModelSchema, &'static FieldSchema),
     (pool, parts): (&Pool, &Parts),
     pks: &[SqlValue],
     rule: (&'static str, Option<&str>),
@@ -4599,7 +4589,7 @@ async fn run_tx_action(
 /// `MAX_IN_VALUES`, far under every bind limit.
 async fn run_delete_selected_pool(
     schema: &'static ModelSchema,
-    pk_field: &'static crate::core::FieldSchema,
+    pk_field: &'static FieldSchema,
     (pool, parts): (&Pool, &Parts),
     pks: &[SqlValue],
 ) -> Result<(), Response> {
@@ -4647,7 +4637,7 @@ async fn run_delete_selected_pool(
 /// A 403 naming the table when a hard delete of `rows` would cascade into
 /// rows this request may not delete.
 async fn refuse_cascade(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     parts: &Parts,
     schema: &'static ModelSchema,
     rows: WhereExpr,
@@ -4676,9 +4666,9 @@ async fn refuse_cascade(
 /// The selected keys `delete_selected` may delete, judged on the rows locked
 /// in `tx` when a hook is registered; the DELETE's own scope narrows the rest.
 async fn locked_delete_pks(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     schema: &'static ModelSchema,
-    pk_field: &'static crate::core::FieldSchema,
+    pk_field: &'static FieldSchema,
     parts: &Parts,
     pks: &[SqlValue],
 ) -> Result<Vec<SqlValue>, Response> {
@@ -4702,7 +4692,7 @@ async fn locked_delete_pks(
 fn resolved_fields(
     schema: &'static ModelSchema,
     explicit: Option<&[String]>,
-) -> Vec<&'static crate::core::FieldSchema> {
+) -> Vec<&'static FieldSchema> {
     match explicit {
         Some(names) => schema
             .scalar_fields()
@@ -4717,10 +4707,7 @@ fn resolved_fields(
 
 /// The primary key plus the scalar fields named in any of `lists` — a row a
 /// view hands its template, with nothing outside the view's field lists.
-fn listed_scalars(
-    schema: &'static ModelSchema,
-    lists: &[&[String]],
-) -> Vec<&'static crate::core::FieldSchema> {
+fn listed_scalars(schema: &'static ModelSchema, lists: &[&[String]]) -> Vec<&'static FieldSchema> {
     schema
         .scalar_fields()
         .filter(|f| f.primary_key || lists.iter().any(|l| is_listed(l, f)))
@@ -4777,7 +4764,7 @@ fn render(tera: &Tera, name: &str, mut ctx: Context, parts: &Parts) -> Response 
 }
 
 /// A failed `what`: a `503` when the database is busy or away, else a logged `500`.
-fn read_failed(what: &str, e: &crate::sql::ExecError) -> Response {
+fn read_failed(what: &str, e: &ExecError) -> Response {
     crate::http::api_errors::ApiError::page_fault(&format!("rustango::template_views: {what}"), e)
 }
 

@@ -35,8 +35,8 @@ use super::SchemaName;
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::core::Column as _;
 use crate::sql::server::SiblingName;
-use crate::sql::DialectKind;
 use crate::sql::FetcherPool as _;
+use crate::sql::{DatabaseName, DialectKind, Pool};
 use crate::tenancy::TenantDb;
 
 /// Caches whose tenant keys a purge deletes.
@@ -359,7 +359,7 @@ async fn purge_org_in_run<DB: TenantDb>(
 }
 
 /// The tenant named `slug`, or the error every verb shows for none.
-pub(crate) async fn tenant(registry: &crate::sql::Pool, slug: &str) -> Result<Org, TenancyError> {
+pub(crate) async fn tenant(registry: &Pool, slug: &str) -> Result<Org, TenancyError> {
     Org::by_slug(registry, slug)
         .await?
         .ok_or_else(|| TenancyError::Validation(format!("no tenant with slug `{slug}`")))
@@ -367,7 +367,7 @@ pub(crate) async fn tenant(registry: &crate::sql::Pool, slug: &str) -> Result<Or
 
 /// `active = false` and unlink its unsucceeded runs, in one transaction:
 /// it was activated, so no provisioning retry may revive it.
-async fn deactivate(registry: &crate::sql::Pool, id: i64) -> Result<u64, TenancyError> {
+async fn deactivate(registry: &Pool, id: i64) -> Result<u64, TenancyError> {
     let update = Org::objects()
         .where_(Org::id.eq(id))
         .update()
@@ -389,7 +389,7 @@ async fn deactivate(registry: &crate::sql::Pool, id: i64) -> Result<u64, Tenancy
 /// `lenient` only logs what cannot be read.
 pub(super) async fn refuse_twins<DB: TenantDb>(
     pools: &TenantPools<DB>,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     org: &Org,
     me: &DbIdentity,
     lenient: bool,
@@ -477,7 +477,7 @@ enum BroughtDrop {
     /// Dropped through a connection on the tenant's own URL.
     #[cfg(feature = "mysql")]
     Server {
-        pool: crate::sql::Pool,
+        pool: Pool,
         database: crate::sql::server::BroughtDatabase,
     },
     /// The file, with its `-wal`, `-shm` and `-journal` files.
@@ -489,7 +489,7 @@ enum BroughtDrop {
 /// rustango made (its record), or one a derived login uses but does not own.
 pub(super) struct ServerDrop {
     pub(super) admin: DropAdmin,
-    database: crate::sql::DatabaseName,
+    database: DatabaseName,
     /// The saved server, as messages name it.
     server: String,
     /// The tenant's own login, dropped after its database.
@@ -530,7 +530,7 @@ pub(super) struct Doomed<'a> {
     pub(super) admin: &'a ServerAdmin,
     /// The saved server, as messages name it.
     pub(super) server: &'a str,
-    pub(super) database: &'a crate::sql::DatabaseName,
+    pub(super) database: &'a DatabaseName,
     pub(super) login: Option<crate::sql::Login>,
     pub(super) tag: &'a str,
 }
@@ -561,7 +561,7 @@ impl DropAdmin {
     /// name next would inherit them. Rerunnable.
     pub(super) async fn drop_app_database(
         &self,
-        name: &crate::sql::DatabaseName,
+        name: &DatabaseName,
         tag: &str,
     ) -> Result<(), TenancyError> {
         use crate::sql::logins::GrantTarget;
@@ -573,7 +573,7 @@ impl DropAdmin {
         let Self::Logins(admin) = self else {
             return Ok(());
         };
-        let mysql = |p: &crate::sql::Pool| p.dialect().kind() == DialectKind::Mysql;
+        let mysql = |p: &Pool| p.dialect().kind() == DialectKind::Mysql;
         let host = admin.server().admin_url().and_then(ServerHost::of_url);
         if let (true, Some(host)) = (admin.server().server_pool().is_some_and(mysql), host) {
             let target = GrantTarget::Own(LoginScope::database(host, name.into()));
@@ -592,7 +592,7 @@ impl DropAdmin {
 
 async fn purge<DB: TenantDb>(
     pools: &TenantPools<DB>,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     org: &Org,
     purge_database: bool,
     report: &mut Report,
@@ -658,7 +658,7 @@ async fn close_plan(plan: DropPlan) {
 /// schema, before anything is claimed.
 async fn check_siblings<DB: TenantDb>(
     pools: &TenantPools<DB>,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     org: &Org,
     id: i64,
 ) -> Result<Vec<SiblingName>, TenancyError> {
@@ -673,7 +673,7 @@ async fn check_siblings<DB: TenantDb>(
 
 async fn check_purge<DB: TenantDb>(
     pools: &TenantPools<DB>,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     org: &Org,
     purge_database: bool,
 ) -> Result<(i64, DropPlan), TenancyError> {
@@ -772,7 +772,7 @@ async fn check_purge<DB: TenantDb>(
 /// another tenant may use it, as identified by the live server or file.
 async fn check_brought<DB: TenantDb>(
     pools: &TenantPools<DB>,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     org: &Org,
     login: &super::logins::PoolLogin,
 ) -> Result<DropPlan, TenancyError> {
@@ -808,7 +808,7 @@ async fn check_brought<DB: TenantDb>(
 #[cfg(feature = "mysql")]
 async fn check_brought_mysql<DB: TenantDb>(
     pools: &TenantPools<DB>,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     org: &Org,
     login: &super::logins::PoolLogin,
 ) -> Result<DropPlan, TenancyError> {
@@ -816,7 +816,7 @@ async fn check_brought_mysql<DB: TenantDb>(
         .ok_or_else(|| refused("its URL names no database".to_owned()))?;
     let database = crate::sql::server::BroughtDatabase::new(&name, DialectKind::Mysql)
         .map_err(|e| refused(e.to_string()))?;
-    let pool = crate::sql::Pool::connect_admin(login.url(), None, BROUGHT_CONNECT_TIMEOUT)
+    let pool = Pool::connect_admin(login.url(), None, BROUGHT_CONNECT_TIMEOUT)
         .await
         .map_err(|d| refused(d.summary()))?;
     match refuse_server_twins(pools, registry, org, &pool, &name).await {
@@ -840,9 +840,9 @@ fn refused(why: String) -> TenancyError {
 /// already dropped; refused when the registry or another tenant uses it.
 async fn refuse_server_twins<DB: TenantDb>(
     pools: &TenantPools<DB>,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     org: &Org,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     name: &str,
 ) -> Result<DbIdentity, TenancyError> {
     let me = DbIdentity::on_server(pool, name)
@@ -888,7 +888,7 @@ pub(super) async fn refuse_named_elsewhere(
     urls: &super::pools::TenantUrls,
     id: Option<i64>,
     server: &super::DbServer,
-    database: &crate::sql::DatabaseName,
+    database: &DatabaseName,
     what: &str,
 ) -> Result<(), TenancyError> {
     let others: Vec<Org> = Org::objects()
@@ -922,7 +922,7 @@ pub(super) async fn refuse_named_elsewhere(
 /// the admin may drop it and its login, and no foreign session is open.
 async fn check_server_drop<DB: TenantDb>(
     pools: &TenantPools<DB>,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     org: &Org,
     tenant: ServerTenant,
 ) -> Result<ServerDrop, TenancyError> {
@@ -961,7 +961,7 @@ async fn check_server_drop<DB: TenantDb>(
 /// and the login.
 async fn check_derived_drop<DB: TenantDb>(
     pools: &TenantPools<DB>,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     org: &Org,
     login: &super::logins::PoolLogin,
 ) -> Result<ServerDrop, TenancyError> {
@@ -999,7 +999,7 @@ async fn check_derived_drop<DB: TenantDb>(
         admin.close().await;
         return Err(refused("its URL names no server database".to_owned()));
     };
-    let database = crate::sql::DatabaseName::new(database.as_str())
+    let database = DatabaseName::new(database.as_str())
         .map_err(|e| TenancyError::Validation(e.to_string()))?;
     let plan = ServerDrop {
         database,
@@ -1023,7 +1023,7 @@ async fn check_derived_drop<DB: TenantDb>(
 /// database and login; `twins` compares identities where names cannot tell.
 pub(super) async fn check_admin<DB: TenantDb>(
     pools: &TenantPools<DB>,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     org: &Org,
     plan: &Doomed<'_>,
     twins: bool,
@@ -1095,7 +1095,7 @@ pub(super) async fn check_admin<DB: TenantDb>(
 /// `None` once a SQLite file is gone, or on Postgres.
 async fn server_identity(
     admin: &ServerAdmin,
-    database: &crate::sql::DatabaseName,
+    database: &DatabaseName,
 ) -> Result<Option<DbIdentity>, String> {
     #[cfg(feature = "sqlite")]
     if let Some(path) = admin.sqlite_path(database) {
@@ -1114,7 +1114,7 @@ async fn server_identity(
 #[allow(clippy::too_many_arguments)]
 async fn destroy<DB: TenantDb>(
     pools: &TenantPools<DB>,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     org: &Org,
     id: i64,
     plan: &mut DropPlan,
@@ -1288,7 +1288,7 @@ async fn destroy<DB: TenantDb>(
 /// later step failed.
 async fn app_cleanup<DB: TenantDb>(
     pools: &TenantPools<DB>,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     org: &Org,
     plan: &DropPlan,
 ) -> Result<(), TenancyError> {
@@ -1323,11 +1323,11 @@ async fn app_cleanup<DB: TenantDb>(
 
 /// `false` when an earlier purge already dropped the tenant's schema. A gone
 /// database shows itself: its pool does not open.
-async fn storage_there(registry: &crate::sql::Pool, plan: &DropPlan) -> Result<bool, TenancyError> {
+async fn storage_there(registry: &Pool, plan: &DropPlan) -> Result<bool, TenancyError> {
     #[allow(unreachable_patterns)]
     match (plan, registry) {
         #[cfg(feature = "postgres")]
-        (DropPlan::None(schema), crate::sql::Pool::Postgres(pg)) => {
+        (DropPlan::None(schema), Pool::Postgres(pg)) => {
             super::migrate::schema_exists(pg, schema.as_str()).await
         }
         _ => Ok(true),
@@ -1358,7 +1358,7 @@ fn fk_checks(siblings: &[SiblingName], apps: &[super::TenantDatabase]) -> Foreig
 /// then the tenant's login: sessions tagged as this tenant's pools, on any pod, are ended first. A
 /// record goes last.
 async fn drop_server_database(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     org: &Org,
     s: &ServerDrop,
     siblings: &[SiblingName],
@@ -1441,10 +1441,7 @@ async fn revoke_on_siblings(
 
 /// Delete `org`'s row with its sibling claims and extra hosts, and unlink
 /// its runs, in one transaction: a claim never outlives its tenant.
-pub(crate) async fn remove_org_row(
-    registry: &crate::sql::Pool,
-    org: &Org,
-) -> Result<(), TenancyError> {
+pub(crate) async fn remove_org_row(registry: &Pool, org: &Org) -> Result<(), TenancyError> {
     let id = org
         .id
         .get()
@@ -1489,7 +1486,7 @@ pub(crate) async fn remove_org_row(
 /// still uses: older rows may share one. The checked name is
 /// what the drop takes.
 async fn refuse_shared_schema(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     schema: &str,
     org_id: i64,
 ) -> Result<SchemaName, TenancyError> {
@@ -1572,13 +1569,13 @@ const OUTSIDE_DEPENDENTS: &str = "WITH RECURSIVE target AS ( \
 
 /// Catalog query: schema mode is Postgres-only.
 async fn outside_dependents(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     schema: &str,
 ) -> Result<Vec<(String, String, Option<String>, Option<bool>)>, TenancyError> {
     #[allow(unreachable_patterns)]
     match registry {
         #[cfg(feature = "postgres")]
-        crate::sql::Pool::Postgres(pg) => Ok(crate::sql::sqlx::query_as(OUTSIDE_DEPENDENTS)
+        Pool::Postgres(pg) => Ok(crate::sql::sqlx::query_as(OUTSIDE_DEPENDENTS)
             .bind(schema)
             .fetch_all(pg)
             .await?),
@@ -1634,7 +1631,7 @@ fn refuse_registry_database<DB: TenantDb>(
 #[cfg(feature = "postgres")]
 async fn database_claimed<DB: TenantDb>(
     pools: &TenantPools<DB>,
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     org_id: i64,
     tenant: &crate::sql::sqlx::postgres::PgConnectOptions,
 ) -> Result<Option<String>, TenancyError> {
@@ -1663,7 +1660,7 @@ async fn database_claimed<DB: TenantDb>(
 /// dropped. Built and checked before the org is touched.
 #[cfg(feature = "postgres")]
 struct PgDropTarget {
-    admin: crate::sql::Pool,
+    admin: Pool,
     database: crate::sql::server::BroughtDatabase,
     /// The `application_name` this tenant's pools connect with.
     tag: String,
@@ -1681,16 +1678,13 @@ impl PgDropTarget {
                 "the tenant's database URL names no database — nothing to drop".into(),
             )
         })?;
-        let database =
-            crate::sql::server::BroughtDatabase::new(dbname, crate::sql::DialectKind::Postgres)
-                .map_err(|e| {
-                    TenancyError::Validation(format!(
-                        "refusing to drop this tenant's database — {e}"
-                    ))
-                })?;
+        let database = crate::sql::server::BroughtDatabase::new(dbname, DialectKind::Postgres)
+            .map_err(|e| {
+                TenancyError::Validation(format!("refusing to drop this tenant's database — {e}"))
+            })?;
         // `DROP DATABASE` cannot run from inside the database being
         // dropped, so this connects to `postgres` on the same server.
-        let admin = crate::sql::Pool::connect_admin(url, None, BROUGHT_CONNECT_TIMEOUT)
+        let admin = Pool::connect_admin(url, None, BROUGHT_CONNECT_TIMEOUT)
             .await
             .map_err(|d| {
                 TenancyError::Validation(format!(

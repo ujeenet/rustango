@@ -1,6 +1,7 @@
 //! `check`: database and pending-migration audits.
 
 use super::*;
+use crate::migrate::{Migration, MigrationScope};
 
 /// Warn when the database's default collation ignores case.
 pub(super) async fn collation_audit(pool: &Pool, audit: &mut DeployAuditFindings) {
@@ -147,9 +148,9 @@ pub(super) fn check_dirs(dir: &Path, apps: bool) -> Vec<(String, std::path::Path
 
 /// `files`' names in `scope` (any when `None`) that `applied` lacks.
 pub(super) fn pending_names(
-    files: &[(String, Vec<crate::migrate::Migration>)],
+    files: &[(String, Vec<Migration>)],
     applied: &std::collections::HashSet<String>,
-    scope: Option<crate::migrate::MigrationScope>,
+    scope: Option<MigrationScope>,
 ) -> Vec<String> {
     files
         .iter()
@@ -179,11 +180,8 @@ pub(super) enum Ledgers<L> {
 pub(super) async fn pending_migration_audit<L>(
     pool: &Pool,
     dir: &Path,
-    files: &[(String, Vec<crate::migrate::Migration>)],
-    (system, system_scope): (
-        &[(String, Vec<crate::migrate::Migration>)],
-        crate::migrate::MigrationScope,
-    ),
+    files: &[(String, Vec<Migration>)],
+    (system, system_scope): (&[(String, Vec<Migration>)], MigrationScope),
     ledgers: Ledgers<L>,
     findings: (&mut Vec<String>, &mut Vec<String>, &mut Vec<String>),
 ) where
@@ -207,10 +205,7 @@ pub(super) async fn pending_migration_audit<L>(
     // In tenancy the registry ledger records registry-scoped files only.
     let (scope, tenants) = match ledgers {
         Ledgers::Single => (None, None),
-        Ledgers::Tenancy { tenants } => (
-            Some(crate::migrate::MigrationScope::Registry),
-            Some(tenants),
-        ),
+        Ledgers::Tenancy { tenants } => (Some(MigrationScope::Registry), Some(tenants)),
     };
     match runner::applied_or_empty(pool, runner::LEDGER_TABLE).await {
         Ok(applied) => {
@@ -244,7 +239,7 @@ pub(super) async fn pending_migration_audit<L>(
         .iter()
         .chain(system)
         .flat_map(|(_, m)| m)
-        .any(|m| m.scope == crate::migrate::MigrationScope::Tenant);
+        .any(|m| m.scope == MigrationScope::Tenant);
     let Some(tenants) = tenants.filter(|_| tenant_files) else {
         return;
     };
@@ -261,12 +256,12 @@ pub(super) async fn pending_migration_audit<L>(
 /// One warning naming the tenants behind on tenant-scoped files, the
 /// framework's `system` ones included, one for those whose ledgers could not be read.
 pub(super) fn tenant_pending_audit(
-    files: &[(String, Vec<crate::migrate::Migration>)],
-    system: &[(String, Vec<crate::migrate::Migration>)],
+    files: &[(String, Vec<Migration>)],
+    system: &[(String, Vec<Migration>)],
     tenants: &TenantApplied,
     warnings: &mut Vec<String>,
 ) {
-    let tenant = Some(crate::migrate::MigrationScope::Tenant);
+    let tenant = Some(MigrationScope::Tenant);
     let mut behind = Vec::new();
     let mut unreadable = Vec::new();
     for (slug, applied) in tenants {

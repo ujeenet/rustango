@@ -36,12 +36,13 @@
 //! ```
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use axum::http::request::Parts;
 
-use crate::sql::sqlx;
 use crate::sql::Pool;
+use crate::sql::{sqlx, UnsavedRow};
 
 use super::auth::parse_basic_auth;
 use super::password;
@@ -76,8 +77,8 @@ pub enum AuthError {
 crate::sql::from_driver!(AuthError, Database);
 crate::sql::retry_error!(AuthError, [Exec], driver Database);
 
-impl From<crate::sql::UnsavedRow> for AuthError {
-    fn from(e: crate::sql::UnsavedRow) -> Self {
+impl From<UnsavedRow> for AuthError {
+    fn from(e: UnsavedRow) -> Self {
         Self::Exec(e.into())
     }
 }
@@ -129,10 +130,7 @@ type CacheKey = [u8; 32];
 struct BasicCache {
     ttl: std::time::Duration,
     cap: usize,
-    tenants: std::collections::HashMap<
-        String,
-        std::collections::HashMap<CacheKey, (i64, std::time::Instant)>,
-    >,
+    tenants: std::collections::HashMap<String, std::collections::HashMap<CacheKey, (i64, Instant)>>,
 }
 
 impl BasicCache {
@@ -144,14 +142,14 @@ impl BasicCache {
         }
     }
 
-    fn hit(&self, slug: &str, key: &CacheKey, user_id: i64, now: std::time::Instant) -> bool {
+    fn hit(&self, slug: &str, key: &CacheKey, user_id: i64, now: Instant) -> bool {
         self.tenants
             .get(slug)
             .and_then(|m| m.get(key))
             .is_some_and(|(id, at)| *id == user_id && now.saturating_duration_since(*at) < self.ttl)
     }
 
-    fn put(&mut self, slug: &str, key: CacheKey, user_id: i64, now: std::time::Instant) {
+    fn put(&mut self, slug: &str, key: CacheKey, user_id: i64, now: Instant) {
         let ttl = self.ttl;
         // Expired buckets of other tenants go too, so idle slugs don't pile up.
         self.tenants.retain(|s, m| {
@@ -193,12 +191,12 @@ fn basic_cache_key(slug: &str, username: &str, password: &str, stored_hash: &str
 fn basic_cache_hit(slug: &str, key: &CacheKey, user_id: i64) -> bool {
     basic_cache()
         .lock()
-        .is_ok_and(|c| c.hit(slug, key, user_id, std::time::Instant::now()))
+        .is_ok_and(|c| c.hit(slug, key, user_id, Instant::now()))
 }
 
 fn basic_cache_put(slug: &str, key: CacheKey, user_id: i64) {
     if let Ok(mut cache) = basic_cache().lock() {
-        cache.put(slug, key, user_id, std::time::Instant::now());
+        cache.put(slug, key, user_id, Instant::now());
     }
 }
 
@@ -814,10 +812,7 @@ impl JwtBackend {
     /// store the issuing lifecycle holds: two stores mean logout writes to
     /// one and verification reads the other.
     #[must_use]
-    pub fn with_jti_store(
-        mut self,
-        store: std::sync::Arc<dyn crate::auth::jti_store::JtiStore>,
-    ) -> Self {
+    pub fn with_jti_store(mut self, store: Arc<dyn crate::auth::jti_store::JtiStore>) -> Self {
         self.revocations =
             super::jwt_lifecycle::Revocations::given(store, super::jwt_lifecycle::Holder::Backend);
         self
@@ -858,10 +853,7 @@ impl JwtBackend {
     ///
     /// # Errors
     /// [`UnsavedRow`](crate::sql::UnsavedRow) for a user never saved.
-    pub fn issue_for_user(
-        &self,
-        user: &super::auth::User,
-    ) -> Result<String, crate::sql::UnsavedRow> {
+    pub fn issue_for_user(&self, user: &super::auth::User) -> Result<String, UnsavedRow> {
         Ok(self.sign_payload(&self.user_claims(user, None)?))
     }
 
@@ -870,7 +862,7 @@ impl JwtBackend {
         &self,
         user: &super::auth::User,
         tenant: &crate::core::tenant::TenantSlug,
-    ) -> Result<String, crate::sql::UnsavedRow> {
+    ) -> Result<String, UnsavedRow> {
         Ok(self.sign_payload(&self.user_claims(user, Some(tenant))?))
     }
 
@@ -892,7 +884,7 @@ impl JwtBackend {
         &self,
         user: &super::auth::User,
         tenant: Option<&crate::core::tenant::TenantSlug>,
-    ) -> Result<serde_json::Value, crate::sql::UnsavedRow> {
+    ) -> Result<serde_json::Value, UnsavedRow> {
         let mut payload = self.claims(user.user_id()?, tenant);
         // Past the logout stamp, like the session claims below.
         payload["iat"] = crate::auth::signed_cookie::issued_at(user.sessions_revoked_at).into();

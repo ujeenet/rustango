@@ -5653,7 +5653,7 @@ async fn a_concurrent_public_revoke_is_not_an_error() {
     .await
     .unwrap();
     let other = tokio::spawn(async move {
-        let pool = crate::sql::Pool::from(b);
+        let pool = Pool::from(b);
         let admin = crate::tenancy::logins::LoginAdmin::over("race", &pool)
             .await
             .unwrap();

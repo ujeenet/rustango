@@ -31,6 +31,7 @@
 
 /// Defaults for `manage run-server`. All fields are env-overridable;
 /// the struct is exposed so programmatic callers can tweak them.
+use std::sync::{PoisonError, RwLock};
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ServerConfig {
@@ -69,17 +70,17 @@ impl ServerConfig {
 }
 
 /// `[tenancy] apex_domain`, recorded at boot by `Cli::with_settings`.
-static APEX_FROM_SETTINGS: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+static APEX_FROM_SETTINGS: RwLock<Option<String>> = RwLock::new(None);
 
 /// `run-server --apex`, recorded at boot; it beats the env var and the setting.
-static APEX_FROM_FLAG: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+static APEX_FROM_FLAG: RwLock<Option<String>> = RwLock::new(None);
 
 /// Record `run-server --apex`, for every reader of [`configured_apex_domain`].
 #[cfg(any(test, feature = "manage"))]
 pub(crate) fn set_apex_domain_flag(apex: String) {
     *APEX_FROM_FLAG
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(apex);
+        .unwrap_or_else(PoisonError::into_inner) = Some(apex);
 }
 
 /// Serializes tests that touch [`APEX_FROM_FLAG`] or [`APEX_FROM_SETTINGS`].
@@ -95,7 +96,7 @@ pub(crate) fn set_apex_domain_setting(apex: &str) {
     }
     let mut slot = APEX_FROM_SETTINGS
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .unwrap_or_else(PoisonError::into_inner);
     match slot.as_deref() {
         None => *slot = Some(apex.to_owned()),
         Some(kept) if kept != apex => tracing::warn!(
@@ -112,9 +113,7 @@ pub(crate) fn set_apex_domain_setting(apex: &str) {
 #[cfg(test)]
 pub(crate) fn reset_apex_domain_setting() {
     for slot in [&APEX_FROM_FLAG, &APEX_FROM_SETTINGS] {
-        *slot
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *slot.write().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
@@ -122,7 +121,7 @@ pub(crate) fn reset_apex_domain_setting() {
 pub(crate) fn apex_domain_setting() -> Option<String> {
     APEX_FROM_SETTINGS
         .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .clone()
 }
 
@@ -130,7 +129,7 @@ pub(crate) fn apex_domain_setting() -> Option<String> {
 pub(crate) fn configured_apex_domain() -> Option<String> {
     let flag = APEX_FROM_FLAG
         .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .clone();
     flag.or_else(|| {
         pick_apex(
@@ -147,14 +146,14 @@ fn pick_apex(env: Option<String>, setting: Option<String>) -> Option<String> {
 
 /// `[tenancy] sso_central_host`, as `Cli::with_settings` recorded it.
 #[cfg(feature = "sso")]
-static SSO_CENTRAL_FROM_SETTINGS: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+static SSO_CENTRAL_FROM_SETTINGS: RwLock<Option<String>> = RwLock::new(None);
 
 /// Record `[tenancy] sso_central_host`; the first value wins.
 #[cfg(all(feature = "sso", feature = "config", feature = "manage"))]
 pub(crate) fn set_sso_central_host_setting(host: &str) {
     let mut slot = SSO_CENTRAL_FROM_SETTINGS
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .unwrap_or_else(PoisonError::into_inner);
     if slot.is_none() && !host.trim().is_empty() {
         *slot = Some(host.trim().to_owned());
     }
@@ -169,7 +168,7 @@ pub(crate) fn configured_sso_central_host() -> Option<String> {
         .or_else(|| {
             SSO_CENTRAL_FROM_SETTINGS
                 .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(PoisonError::into_inner)
                 .clone()
         })
 }

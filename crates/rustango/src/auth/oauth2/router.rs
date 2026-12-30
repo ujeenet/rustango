@@ -47,7 +47,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, Extensions, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
@@ -183,7 +183,7 @@ type Attempt = ();
 #[cfg(feature = "admin")]
 fn throttle_scope(
     tenant: &str,
-    extensions: &axum::http::Extensions,
+    extensions: &Extensions,
 ) -> crate::auth::login_throttle::LoginScope {
     #[cfg(feature = "tenancy")]
     if let Some(t) = crate::core::tenant::RequestTenant::get(extensions).and_then(|t| t.tenant()) {
@@ -198,7 +198,7 @@ fn throttle_scope(
 async fn throttle_check(
     tenant: &str,
     headers: &HeaderMap,
-    extensions: &axum::http::Extensions,
+    extensions: &Extensions,
 ) -> Result<(), Response> {
     #[cfg(feature = "admin")]
     {
@@ -220,7 +220,7 @@ async fn throttle_check(
 async fn throttle_begin(
     tenant: &str,
     headers: &HeaderMap,
-    extensions: &axum::http::Extensions,
+    extensions: &Extensions,
 ) -> Result<Attempt, Response> {
     #[cfg(feature = "admin")]
     {
@@ -254,7 +254,7 @@ async fn login_handler(
     State(state): State<RouterState>,
     Path((tenant, provider_name)): Path<(String, String)>,
     headers: HeaderMap,
-    extensions: axum::http::Extensions,
+    extensions: Extensions,
 ) -> Response {
     if let Err(refused) = throttle_check(&tenant, &headers, &extensions).await {
         return refused;
@@ -287,7 +287,7 @@ async fn callback_handler(
     Path((tenant, provider_name)): Path<(String, String)>,
     Query(params): Query<CallbackParams>,
     headers: HeaderMap,
-    extensions: axum::http::Extensions,
+    extensions: Extensions,
 ) -> Response {
     let attempt = match throttle_begin(&tenant, &headers, &extensions).await {
         Ok(a) => a,

@@ -22,6 +22,7 @@
 //!
 //! Behind the `template_views` feature, which brings in axum and Tera.
 
+use axum::body::Body;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 
@@ -348,7 +349,7 @@ fn build_redirect(status: StatusCode, url: String) -> Response {
     // the bare status still helps debugging.
     let mut res = Response::builder()
         .status(status)
-        .body(axum::body::Body::empty())
+        .body(Body::empty())
         .expect("status + empty body is always valid");
     if let Ok(v) = HeaderValue::from_str(&url) {
         res.headers_mut().insert(header::LOCATION, v);
@@ -378,14 +379,14 @@ pub fn json_response<T: serde::Serialize>(data: &T, status: u16) -> Response {
         Err(_) => {
             return Response::builder()
                 .status(StatusCode::INTERNAL_SERVER_ERROR)
-                .body(axum::body::Body::empty())
+                .body(Body::empty())
                 .expect("500 + empty body is always valid");
         }
     };
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
     let mut res = Response::builder()
         .status(status)
-        .body(axum::body::Body::from(body))
+        .body(Body::from(body))
         .expect("status + non-empty body is always valid");
     res.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -460,7 +461,7 @@ pub fn html_response(content: impl Into<String>, status: u16) -> Response {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
     let mut res = Response::builder()
         .status(status)
-        .body(axum::body::Body::from(body))
+        .body(Body::from(body))
         .expect("status + body is always valid");
     res.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -486,7 +487,7 @@ pub fn text_response(content: impl Into<String>, status: u16) -> Response {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
     let mut res = Response::builder()
         .status(status)
-        .body(axum::body::Body::from(body))
+        .body(Body::from(body))
         .expect("status + body is always valid");
     res.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -513,7 +514,7 @@ pub fn text_response(content: impl Into<String>, status: u16) -> Response {
 pub fn not_modified() -> Response {
     Response::builder()
         .status(StatusCode::NOT_MODIFIED)
-        .body(axum::body::Body::empty())
+        .body(Body::empty())
         .expect("304 + empty body is always valid")
 }
 
@@ -533,7 +534,7 @@ pub fn gone(message: impl Into<String>) -> Response {
     let body = message.into();
     let mut res = Response::builder()
         .status(StatusCode::GONE)
-        .body(axum::body::Body::from(body))
+        .body(Body::from(body))
         .expect("410 + text body is always valid");
     res.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -557,7 +558,7 @@ pub fn gone(message: impl Into<String>) -> Response {
 pub fn no_content() -> Response {
     Response::builder()
         .status(StatusCode::NO_CONTENT)
-        .body(axum::body::Body::empty())
+        .body(Body::empty())
         .expect("204 + empty body is always valid")
 }
 
@@ -578,7 +579,7 @@ pub fn accepted(message: impl Into<String>) -> Response {
     let body = message.into();
     let mut res = Response::builder()
         .status(StatusCode::ACCEPTED)
-        .body(axum::body::Body::from(body))
+        .body(Body::from(body))
         .expect("202 + text body is always valid");
     res.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -595,7 +596,7 @@ pub fn unsupported_media_type(message: impl Into<String>) -> Response {
     let body = message.into();
     let mut res = Response::builder()
         .status(StatusCode::UNSUPPORTED_MEDIA_TYPE)
-        .body(axum::body::Body::from(body))
+        .body(Body::from(body))
         .expect("415 + text body is always valid");
     res.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -612,7 +613,7 @@ pub fn conflict(message: impl Into<String>) -> Response {
     let body = message.into();
     let mut res = Response::builder()
         .status(StatusCode::CONFLICT)
-        .body(axum::body::Body::from(body))
+        .body(Body::from(body))
         .expect("409 + text body is always valid");
     res.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -629,7 +630,7 @@ pub fn unprocessable_entity(message: impl Into<String>) -> Response {
     let body = message.into();
     let mut res = Response::builder()
         .status(StatusCode::UNPROCESSABLE_ENTITY)
-        .body(axum::body::Body::from(body))
+        .body(Body::from(body))
         .expect("422 + text body is always valid");
     res.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -667,7 +668,7 @@ pub fn file_response(
     let safe_filename = sanitize_attachment_filename(filename);
     let mut res = Response::builder()
         .status(StatusCode::OK)
-        .body(axum::body::Body::from(bytes))
+        .body(Body::from(bytes))
         .expect("200 + body is always valid");
     let ct = HeaderValue::from_str(content_type)
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));

@@ -48,6 +48,7 @@
 //! [`BoxedCache`]: crate::cache::BoxedCache
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -483,7 +484,7 @@ pub type BoxedCache = Arc<dyn Cache>;
 enum SettingsBackend<'a> {
     Memory,
     Null,
-    File(&'a std::path::Path),
+    File(&'a Path),
     Redis,
     Db,
 }
@@ -580,7 +581,7 @@ pub fn from_settings(s: &crate::config::CacheSettings) -> BoxedCache {
 
 /// A [`FileCache`] at `dir` with the `[cache]` caps.
 #[cfg(feature = "config")]
-fn file_cache(s: &crate::config::CacheSettings, dir: &std::path::Path) -> FileCache {
+fn file_cache(s: &crate::config::CacheSettings, dir: &Path) -> FileCache {
     let mut cache = FileCache::new(dir);
     if let Some(n) = s.file_cache_max_entries {
         cache = cache.max_entries(n);
@@ -1349,7 +1350,7 @@ impl Cache for InMemoryCache {
 /// those the newest count as ordinary ones. The directory is per host.
 /// File I/O runs on tokio's blocking pool, or inline outside a tokio runtime.
 pub struct FileCache {
-    dir: std::path::PathBuf,
+    dir: PathBuf,
     sweep: Arc<Sweep>,
     limits: FileLimits,
 }
@@ -1370,13 +1371,13 @@ struct FileLimits {
 #[derive(Default)]
 struct Sweep {
     writes: std::sync::atomic::AtomicU32,
-    busy: std::sync::atomic::AtomicBool,
+    busy: AtomicBool,
 }
 
 impl Sweep {
     /// Claim the sweep; `None` when one is already running.
     fn try_begin(&self) -> Option<SweepTurn<'_>> {
-        (!self.busy.swap(true, std::sync::atomic::Ordering::Acquire)).then_some(SweepTurn(self))
+        (!self.busy.swap(true, Ordering::Acquire)).then_some(SweepTurn(self))
     }
 }
 
@@ -1385,9 +1386,7 @@ struct SweepTurn<'a>(&'a Sweep);
 
 impl Drop for SweepTurn<'_> {
     fn drop(&mut self) {
-        self.0
-            .busy
-            .store(false, std::sync::atomic::Ordering::Release);
+        self.0.busy.store(false, Ordering::Release);
     }
 }
 
@@ -1406,7 +1405,7 @@ impl FileCache {
 
     /// Store entries under `dir`, which is created on the first `set`.
     #[must_use]
-    pub fn new(dir: impl Into<std::path::PathBuf>) -> Self {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
             sweep: Arc::default(),
@@ -1445,7 +1444,7 @@ impl FileCache {
 
     /// The directory entries are stored under.
     #[must_use]
-    pub fn dir(&self) -> &std::path::Path {
+    pub fn dir(&self) -> &Path {
         &self.dir
     }
 
@@ -1461,7 +1460,7 @@ impl FileCache {
 
     /// Hash the key into a stable, filesystem-safe filename: SHA-256
     /// in hex, so no separators and no length surprises.
-    fn key_path(&self, key: &str) -> std::path::PathBuf {
+    fn key_path(&self, key: &str) -> PathBuf {
         use sha2::{Digest, Sha256};
         let hash = Sha256::digest(key.as_bytes());
         let mut name = String::with_capacity(64 + 6);
@@ -1543,7 +1542,7 @@ impl FileCache {
 
     /// Write an entry to a fresh temp file in the cache dir, ready to be
     /// renamed into place. The name has no `.cache` extension.
-    fn write_tmp(&self, bytes: &[u8]) -> Result<std::path::PathBuf, CacheError> {
+    fn write_tmp(&self, bytes: &[u8]) -> Result<PathBuf, CacheError> {
         use std::io::Write as _;
         self.make_dir()?;
         let tmp = self
@@ -1560,7 +1559,7 @@ impl FileCache {
 
     /// The state of the entry file at `path`, from its header alone. One that
     /// cannot be opened is live. Non-regular files are skipped by the callers.
-    fn header_state(path: &std::path::Path) -> Header {
+    fn header_state(path: &Path) -> Header {
         use std::io::Read as _;
         let mut head = [0u8; 12];
         let Ok(mut f) = std::fs::File::open(path) else {
@@ -1593,10 +1592,7 @@ impl FileCache {
             let name = entry.file_name();
             let name = name.to_str().unwrap_or("");
             if !stripe.is_none_or(|c| name.starts_with(c))
-                || std::path::Path::new(name)
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    != Some("cache")
+                || Path::new(name).extension().and_then(|s| s.to_str()) != Some("cache")
             {
                 continue;
             }
@@ -1719,16 +1715,16 @@ impl FileCache {
     /// Lock the stripe that owns `path`. POSIX has no conditional
     /// unlink, so every replace or removal of an existing entry happens
     /// under this lock. Called only inside [`Self::blocking`].
-    fn lock_entry(&self, path: &std::path::Path) -> Result<EntryLock, CacheError> {
+    fn lock_entry(&self, path: &Path) -> Result<EntryLock, CacheError> {
         use fs4::TryLockError;
         let file = self.open_lock(path)?;
-        let deadline = std::time::Instant::now() + Self::LOCK_WAIT;
+        let deadline = Instant::now() + Self::LOCK_WAIT;
         let mut pause = Duration::from_millis(1);
         loop {
             match fs4::FileExt::try_lock(&file) {
                 Ok(()) => return Ok(EntryLock(Some(file))),
                 Err(TryLockError::Error(e)) => return Self::lock_failed(&e),
-                Err(TryLockError::WouldBlock) if std::time::Instant::now() >= deadline => {
+                Err(TryLockError::WouldBlock) if Instant::now() >= deadline => {
                     return Err(CacheError::Connection("lock: timed out".into()));
                 }
                 Err(TryLockError::WouldBlock) => {
@@ -1740,7 +1736,7 @@ impl FileCache {
     }
 
     /// Open the stripe's lock file: owner-only, never through a symlink.
-    fn open_lock(&self, path: &std::path::Path) -> Result<std::fs::File, CacheError> {
+    fn open_lock(&self, path: &Path) -> Result<std::fs::File, CacheError> {
         let stripe = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -1784,7 +1780,7 @@ impl FileCache {
         EntryLock(None)
     }
 
-    fn read_entry(path: &std::path::Path) -> Result<Entry, CacheError> {
+    fn read_entry(path: &Path) -> Result<Entry, CacheError> {
         let mut retries = 0;
         loop {
             match std::fs::read(path) {
@@ -1807,7 +1803,7 @@ impl FileCache {
 
     /// Remove `path` if it is still expired or undecodable once locked,
     /// and return its value if a racer replaced it with a live one.
-    fn clear_dead(&self, path: &std::path::Path) -> Result<Option<Vec<u8>>, CacheError> {
+    fn clear_dead(&self, path: &Path) -> Result<Option<Vec<u8>>, CacheError> {
         let _lock = self.lock_entry(path)?;
         match Self::read_entry(path)? {
             Entry::Live(v, _) => Ok(Some(v)),
@@ -1821,18 +1817,14 @@ impl FileCache {
 
     /// Lock `path`'s stripe for a write already staged in `tmp`,
     /// removing `tmp` if the lock can't be had.
-    fn lock_for(
-        &self,
-        tmp: &std::path::Path,
-        path: &std::path::Path,
-    ) -> Result<EntryLock, CacheError> {
+    fn lock_for(&self, tmp: &Path, path: &Path) -> Result<EntryLock, CacheError> {
         self.lock_entry(path).inspect_err(|_| {
             let _ = std::fs::remove_file(tmp);
         })
     }
 
     /// Rename `tmp` onto `path`, removing `tmp` if that fails.
-    fn put(tmp: &std::path::Path, path: &std::path::Path) -> Result<(), CacheError> {
+    fn put(tmp: &Path, path: &Path) -> Result<(), CacheError> {
         std::fs::rename(tmp, path).map_err(|e| {
             let _ = std::fs::remove_file(tmp);
             CacheError::Connection(format!("rename: {e}"))
@@ -2036,7 +2028,7 @@ enum Header {
 }
 
 /// An entry file the sweep keeps: last write, size, path.
-type LiveFile = (std::time::SystemTime, u64, std::path::PathBuf);
+type LiveFile = (std::time::SystemTime, u64, PathBuf);
 
 /// Windows refuses to open a file while a rename replaces it: access
 /// denied (5) for the pending-delete old file, or a sharing violation (32).

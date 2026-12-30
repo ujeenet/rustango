@@ -129,8 +129,8 @@ impl RequestPin {
     #[allow(clippy::unused_async)] // one signature on every build
     pub async fn tenant(_: &Parts) -> Result<Self, RequestRefused> {
         use axum::response::IntoResponse as _;
-        let e = crate::http::api_errors::ApiError::logged(
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        let e = ApiError::logged(
+            StatusCode::INTERNAL_SERVER_ERROR,
             "tenant route",
             "a tenant route needs the `tenancy` feature",
         );

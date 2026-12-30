@@ -9,6 +9,7 @@ use crate::migrate::MigrateError;
 #[cfg(feature = "tenancy")]
 use crate::sql::{raw_execute_on, raw_query_on, PoolConn};
 use crate::sql::{raw_execute_pool, raw_query_pool, DialectKind, Pool};
+use std::time::Duration;
 
 /// Where a migration stands in the ledger. Pending = no row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -588,7 +589,7 @@ pub(crate) async fn fleet_open(
     run: FleetRun,
     plan_hash: &str,
     abandon: bool,
-    take_over: std::time::Duration,
+    take_over: Duration,
     detail: Option<&str>,
 ) -> Result<(), MigrateError> {
     let d = registry.dialect();
@@ -737,7 +738,7 @@ pub(crate) async fn fleet_abandon(registry: &Pool, run_id: &str) -> Result<(), M
 #[cfg(feature = "tenancy")]
 pub(crate) async fn fleet_stale(
     registry: &Pool,
-    stale: std::time::Duration,
+    stale: Duration,
 ) -> Result<Option<(String, i64)>, MigrateError> {
     if !crate::migrate::try_table_exists_here(registry, FLEET_RUNS).await? {
         return Ok(None);
@@ -766,7 +767,7 @@ pub(crate) async fn fleet_stale(
 async fn fleet_dead(
     registry: &Pool,
     run_id: &str,
-    stale: std::time::Duration,
+    stale: Duration,
 ) -> Result<Result<(), String>, MigrateError> {
     let limit = i64::try_from(stale.as_secs()).unwrap_or(i64::MAX);
     let age = || async {
@@ -804,10 +805,10 @@ fn heartbeat_age_sql(pool: &Pool) -> String {
 fn age_sql(pool: &Pool, column: &str) -> String {
     let now = pool.dialect().utc_now_sql();
     match pool.dialect().kind() {
-        crate::sql::DialectKind::Postgres => {
+        DialectKind::Postgres => {
             format!("CAST(EXTRACT(EPOCH FROM ({now} - {column})) AS BIGINT)")
         }
-        crate::sql::DialectKind::Mysql => format!("TIMESTAMPDIFF(SECOND, {column}, {now})"),
+        DialectKind::Mysql => format!("TIMESTAMPDIFF(SECOND, {column}, {now})"),
         _ => format!("CAST((julianday('now') - julianday({column})) * 86400 AS INTEGER)"),
     }
 }
@@ -942,7 +943,7 @@ fn grantee_is(d: &dyn crate::sql::Dialect, n: usize) -> String {
 #[cfg(feature = "tenancy")]
 pub(crate) async fn wide_grants(pool: &Pool, login: &str) -> Result<Option<String>, MigrateError> {
     const WRITES: &str = "('INSERT', 'UPDATE', 'DELETE', 'DROP', 'ALTER', 'CREATE')";
-    if pool.dialect().kind() != crate::sql::DialectKind::Mysql {
+    if pool.dialect().kind() != DialectKind::Mysql {
         return Ok(None);
     }
     // MariaDB has no `mysql.role_edges`: its clear refusal comes first.
@@ -1038,7 +1039,7 @@ pub(crate) async fn refuse_unsupported(pool: &Pool) -> Result<(), MigrateError> 
 /// [`refuse_unsupported`] for a command that works without the server: its
 /// refusal, or `None` when it runs engine v2 or does not answer in 3 seconds.
 pub(crate) async fn refusal(pool: &Pool) -> Option<MigrateError> {
-    let probe = std::time::Duration::from_secs(3);
+    let probe = Duration::from_secs(3);
     match tokio::time::timeout(probe, refuse_unsupported(pool)).await {
         Ok(Err(e @ MigrateError::UnsupportedServer { .. })) => Some(e),
         _ => None,
@@ -1176,10 +1177,8 @@ impl Ledger {
     #[cfg(feature = "tenancy")]
     pub(crate) async fn revoke(&self, pool: &Pool, role: &str) -> Result<(), MigrateError> {
         match pool.dialect().kind() {
-            crate::sql::DialectKind::Postgres => self.revoke_pg(pool, role).await,
-            crate::sql::DialectKind::Mysql => {
-                self.revoke_mysql(&mut pool.acquire().await?, role).await
-            }
+            DialectKind::Postgres => self.revoke_pg(pool, role).await,
+            DialectKind::Mysql => self.revoke_mysql(&mut pool.acquire().await?, role).await,
             _ => Ok(()),
         }
     }
@@ -1199,13 +1198,13 @@ impl Ledger {
     ) -> Result<(), MigrateError> {
         let (project, system) = (Self::default_names(), Self::system());
         match conn.dialect().kind() {
-            crate::sql::DialectKind::Mysql => {
+            DialectKind::Mysql => {
                 project.revoke_mysql(conn, login).await?;
                 system.revoke_mysql(conn, login).await?;
                 Self::grant_rows(conn, login, &[&project, &system]).await
             }
             #[cfg(feature = "postgres")]
-            crate::sql::DialectKind::Postgres => {
+            DialectKind::Postgres => {
                 #[allow(irrefutable_let_patterns)] // Postgres-only builds
                 let crate::sql::PooledConn::Postgres(pg) = conn.conn() else {
                     return Ok(());
@@ -1358,7 +1357,7 @@ impl Ledger {
     ) -> Result<(), MigrateError> {
         const ROWS: [&str; 4] = ["SELECT", "INSERT", "UPDATE", "DELETE"];
         let d = conn.dialect();
-        if d.kind() != crate::sql::DialectKind::Mysql {
+        if d.kind() != DialectKind::Mysql {
             return Ok(());
         }
         let readable: Vec<&str> = ledgers.iter().map(|l| l.table.as_str()).collect();
@@ -1706,7 +1705,7 @@ impl Ledger {
     pub(crate) async fn stale_running(
         &self,
         pool: &Pool,
-        stale: std::time::Duration,
+        stale: Duration,
     ) -> Result<Option<(String, String, i64)>, MigrateError> {
         let age = heartbeat_age_sql(pool);
         // A rollback holds the lock too, and beats its rolling-back row.

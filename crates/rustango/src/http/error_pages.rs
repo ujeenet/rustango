@@ -34,6 +34,7 @@
 //! `brand_*` keys. A template that fails to render falls back to the
 //! built-in page.
 
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, IntoResponseParts, Response, ResponseParts};
 
 /// A message for the user on an error response, for the error page to
@@ -213,7 +214,7 @@ pub(crate) fn is_page_load(headers: &axum::http::HeaderMap) -> bool {
 /// 5xx logs its cause and keeps it out of the body (unless disclosed).
 #[derive(Debug)]
 pub struct PageError {
-    status: axum::http::StatusCode,
+    status: StatusCode,
     message: String,
 }
 
@@ -221,7 +222,7 @@ impl PageError {
     /// `status` with a user-facing `message`. A 5xx goes through
     /// [`Self::server`], so its text is logged and withheld.
     #[must_use]
-    pub fn new(status: axum::http::StatusCode, message: impl Into<String>) -> Self {
+    pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
         let message = message.into();
         if status.is_server_error() {
             let mut e = Self::server(message);
@@ -235,7 +236,7 @@ impl PageError {
     #[must_use]
     pub fn server(cause: impl std::fmt::Display) -> Self {
         Self {
-            status: axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            status: StatusCode::INTERNAL_SERVER_ERROR,
             message: crate::error::body::server_error_body("errors::PageError", &cause),
         }
     }
@@ -243,18 +244,18 @@ impl PageError {
     /// `404` with a message.
     #[must_use]
     pub fn not_found(message: impl Into<String>) -> Self {
-        Self::new(axum::http::StatusCode::NOT_FOUND, message)
+        Self::new(StatusCode::NOT_FOUND, message)
     }
 
     /// `403` with a message.
     #[must_use]
     pub fn forbidden(message: impl Into<String>) -> Self {
-        Self::new(axum::http::StatusCode::FORBIDDEN, message)
+        Self::new(StatusCode::FORBIDDEN, message)
     }
 
     /// The status this error renders with.
     #[must_use]
-    pub fn status(&self) -> axum::http::StatusCode {
+    pub fn status(&self) -> StatusCode {
         self.status
     }
 }
@@ -275,13 +276,13 @@ impl IntoResponse for PageError {
 
 /// Unknown paths, as a 404 for the layer to dress:
 /// `.fallback(rustango::http::error_pages::not_found)`.
-pub async fn not_found() -> axum::http::StatusCode {
-    axum::http::StatusCode::NOT_FOUND
+pub async fn not_found() -> StatusCode {
+    StatusCode::NOT_FOUND
 }
 
 /// Title, and the message when there is no better one, for a status.
 #[must_use]
-pub fn error_words(status: axum::http::StatusCode) -> (&'static str, &'static str) {
+pub fn error_words(status: StatusCode) -> (&'static str, &'static str) {
     match status.as_u16() {
         401 => (
             "Please sign in",

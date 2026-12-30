@@ -6,6 +6,7 @@
 //! fields that changed, never their values.
 
 use crate::core::TextEnum as _;
+use crate::http::Path;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -272,7 +273,7 @@ pub(super) async fn create(
 pub(super) async fn edit_form(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Path(name): crate::http::Path<String>,
+    Path(name): Path<String>,
     Query(q): Query<MessagesQuery>,
 ) -> Response<Body> {
     match db_server::get(&state.registry, &name).await {
@@ -315,7 +316,7 @@ fn render_edit(
 pub(super) async fn edit_submit(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Path(name): crate::http::Path<String>,
+    Path(name): Path<String>,
     crate::http::Form(form): crate::http::Form,
 ) -> Response<Body> {
     let row = match db_server::get(&state.registry, &name).await {
@@ -371,7 +372,7 @@ pub(super) async fn edit_submit(
 pub(super) async fn delete(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Path(name): crate::http::Path<String>,
+    Path(name): Path<String>,
 ) -> Response<Body> {
     // The deployment's resolver decides which tenants use the server; a
     // stand-in could miss one.
@@ -487,7 +488,7 @@ impl ServerProbe {
 pub(super) async fn test(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Path(name): crate::http::Path<String>,
+    Path(name): Path<String>,
 ) -> Response<Body> {
     axum::Json(server_probe(&state, &op, &name).await).into_response()
 }

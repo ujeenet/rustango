@@ -417,7 +417,7 @@ fn login_door(
 
 /// `user_login_failed` for a signed-in account the access rule refused.
 async fn signal_refused_user(username: &str, request: AuthRequestMeta, state: &AppState) {
-    let reason = crate::orm::signals::auth::AuthFailureReason::NoAccess;
+    let reason = AuthFailureReason::NoAccess;
     login_door(state, request).failed(username, reason).await;
 }
 

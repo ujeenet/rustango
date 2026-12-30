@@ -9,6 +9,9 @@
 //! therefore drains on a laptop and dies mid-request in
 //! production, with exit code 0 and nothing in the log.
 
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 #[cfg(feature = "_axum")]
 mod conn_service;
 #[cfg(feature = "_axum")]
@@ -99,23 +102,23 @@ pub(crate) fn stop_requested() -> impl std::future::Future<Output = ()> + Send +
 /// A flag [`shutdown_signal`] sets: a migrate run reading it stops after
 /// the unit in flight (6.11). Dropping it stops listening.
 pub(crate) struct StopOnSignal {
-    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    flag: std::sync::Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl StopOnSignal {
     pub(crate) fn listen() -> Self {
-        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::new(AtomicBool::new(false));
         let set = flag.clone();
         let stopped = stop_requested();
         let task = tokio::spawn(async move {
             stopped.await;
-            set.store(true, std::sync::atomic::Ordering::SeqCst);
+            set.store(true, Ordering::SeqCst);
         });
         Self { flag, task }
     }
 
-    pub(crate) fn flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    pub(crate) fn flag(&self) -> std::sync::Arc<AtomicBool> {
         self.flag.clone()
     }
 }
@@ -161,10 +164,10 @@ impl WindowsStop {
 
 /// How long open connections get after the stop signal, when
 /// `server.shutdown_timeout_secs` is unset.
-pub const DEFAULT_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+pub const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The signal a graceful server stops accepting on.
-pub type StopSignal = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+pub type StopSignal = Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
 /// The serve loop's stop signal, as a handler extractor. A WebSocket or
 /// SSE stream never ends on its own, so it watches this to end at shutdown.
@@ -415,7 +418,7 @@ where
 pub async fn serve_until_drained(
     listener: tokio::net::TcpListener,
     app: axum::Router,
-    drain: std::time::Duration,
+    drain: Duration,
 ) -> std::io::Result<()> {
     let options = ServeOptions::from_env()?;
     serve_app(options, listener, BuiltRouter::new(app), drain).await
@@ -459,7 +462,7 @@ pub(crate) async fn serve_app(
     options: ServeOptions,
     listener: tokio::net::TcpListener,
     app: impl App,
-    drain: std::time::Duration,
+    drain: Duration,
 ) -> std::io::Result<()> {
     tracing::info!(
         target: "rustango::server",
@@ -482,7 +485,7 @@ pub(crate) async fn serve_probes(
         ServeOptions::probes(),
         listener,
         app,
-        std::time::Duration::ZERO,
+        Duration::ZERO,
     )
     .await
 }
@@ -506,8 +509,8 @@ fn conn_builder(
         .http2()
         .enable_connect_protocol()
         .timer(hyper_util::rt::TokioTimer::new())
-        .keep_alive_interval(Some(std::time::Duration::from_secs(20)))
-        .keep_alive_timeout(std::time::Duration::from_secs(20));
+        .keep_alive_interval(Some(Duration::from_secs(20)))
+        .keep_alive_timeout(Duration::from_secs(20));
     builder
 }
 
@@ -523,9 +526,9 @@ struct ConnClock {
     /// no head is awaited.
     head_due: std::sync::atomic::AtomicU64,
     /// `head_due` passed, seen by the connection's timer.
-    overdue: std::sync::atomic::AtomicBool,
+    overdue: AtomicBool,
     /// The first request head arrived.
-    served: std::sync::atomic::AtomicBool,
+    served: AtomicBool,
 }
 
 #[cfg(feature = "_axum")]
@@ -536,8 +539,8 @@ impl ConnClock {
         Self {
             opened: tokio::time::Instant::now(),
             head_due: std::sync::atomic::AtomicU64::new(Self::NONE),
-            overdue: std::sync::atomic::AtomicBool::new(false),
-            served: std::sync::atomic::AtomicBool::new(false),
+            overdue: AtomicBool::new(false),
+            served: AtomicBool::new(false),
         }
     }
 
@@ -569,13 +572,13 @@ impl ConnClock {
         let now = tokio::time::Instant::now();
         let mut next = match self.head_due.load(Relaxed) {
             Self::NONE => now + limits.keep_alive,
-            due => match self.opened + std::time::Duration::from_micros(due) {
+            due => match self.opened + Duration::from_micros(due) {
                 due if due > now => due,
                 // The poll that follows ends the connection. A blocked write
                 // can put that off, so do not spin.
                 _ => {
                     self.overdue.store(true, Relaxed);
-                    now + std::time::Duration::from_secs(1)
+                    now + Duration::from_secs(1)
                 }
             },
         };
@@ -597,25 +600,18 @@ struct ConnTimer(std::sync::Arc<ConnClock>);
 
 #[cfg(feature = "_axum")]
 impl hyper::rt::Timer for ConnTimer {
-    fn sleep(&self, duration: std::time::Duration) -> std::pin::Pin<Box<dyn hyper::rt::Sleep>> {
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn hyper::rt::Sleep>> {
         self.sleep_until(self.now() + duration)
     }
 
-    fn sleep_until(
-        &self,
-        deadline: std::time::Instant,
-    ) -> std::pin::Pin<Box<dyn hyper::rt::Sleep>> {
+    fn sleep_until(&self, deadline: std::time::Instant) -> Pin<Box<dyn hyper::rt::Sleep>> {
         self.0.await_head(deadline.into());
         Box::pin(HeadDue(self.0.clone()))
     }
 
     /// In place: the default builds the new sleep first, and dropping the old
     /// one would then clear the new deadline.
-    fn reset(
-        &self,
-        _sleep: &mut std::pin::Pin<Box<dyn hyper::rt::Sleep>>,
-        deadline: std::time::Instant,
-    ) {
+    fn reset(&self, _sleep: &mut Pin<Box<dyn hyper::rt::Sleep>>, deadline: std::time::Instant) {
         self.0.await_head(deadline.into());
     }
 
@@ -634,11 +630,8 @@ struct HeadDue(std::sync::Arc<ConnClock>);
 impl std::future::Future for HeadDue {
     type Output = ();
 
-    fn poll(
-        self: std::pin::Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<()> {
-        if self.0.overdue.load(std::sync::atomic::Ordering::Relaxed) {
+    fn poll(self: Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        if self.0.overdue.load(Ordering::Relaxed) {
             std::task::Poll::Ready(())
         } else {
             std::task::Poll::Pending
@@ -652,9 +645,7 @@ impl hyper::rt::Sleep for HeadDue {}
 #[cfg(feature = "_axum")]
 impl Drop for HeadDue {
     fn drop(&mut self) {
-        self.0
-            .head_due
-            .store(ConnClock::NONE, std::sync::atomic::Ordering::Relaxed);
+        self.0.head_due.store(ConnClock::NONE, Ordering::Relaxed);
     }
 }
 
@@ -680,7 +671,7 @@ async fn serve_with(
     ServeOptions { runtime, limits }: ServeOptions,
     listener: tokio::net::TcpListener,
     app: impl App,
-    drain: std::time::Duration,
+    drain: Duration,
 ) -> std::io::Result<()> {
     let own_core = runtime == ServeRuntime::PerCore;
     let cores = if own_core {
@@ -744,7 +735,7 @@ async fn serve_with(
     let stopped = tokio::time::Instant::now();
     // The listener closes with its last acceptor. A core stuck in a handler
     // cannot end its own, so this wait has a limit too.
-    let loops_end = drain.max(std::time::Duration::from_secs(1));
+    let loops_end = drain.max(Duration::from_secs(1));
     let _ = tokio::time::timeout(loops_end, async {
         while accepting.join_next().await.is_some() {}
     })
@@ -831,7 +822,7 @@ impl<A: App> Acceptor<A> {
                     ) => {}
                 Some((_, Err(e))) => {
                     tracing::error!(target: "rustango::shutdown", error = %e, "accept failed");
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                 }
                 None => {}
             }
@@ -914,7 +905,7 @@ async fn serve_conn(
 /// How long a stopping process waits for its last releases.
 #[cfg(feature = "cache")]
 #[cfg_attr(not(feature = "_axum"), allow(dead_code))]
-pub(crate) const RELEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const RELEASE_WAIT: Duration = Duration::from_secs(5);
 
 /// Lock and permit releases still running in the background. Cut off by the
 /// exit, a permit stays taken until its TTL. One per scheduler, so two never
@@ -941,7 +932,7 @@ impl ReleaseRegistry {
 
     /// Wait, up to `timeout`, for the registered releases to finish.
     #[cfg_attr(not(feature = "_axum"), allow(dead_code))]
-    pub(crate) async fn drain(&self, timeout: std::time::Duration) {
+    pub(crate) async fn drain(&self, timeout: Duration) {
         let tasks = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
         let _ = tokio::time::timeout(timeout, async {
             for t in tasks {
@@ -961,7 +952,7 @@ pub(crate) struct CountBuilds(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 #[cfg(all(test, feature = "_axum"))]
 impl CountBuilds {
     pub(crate) fn count(&self) -> usize {
-        self.0.load(std::sync::atomic::Ordering::SeqCst)
+        self.0.load(Ordering::SeqCst)
     }
 }
 
@@ -969,7 +960,7 @@ impl CountBuilds {
 impl<S> tower::Layer<S> for CountBuilds {
     type Service = S;
     fn layer(&self, inner: S) -> S {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.fetch_add(1, Ordering::SeqCst);
         inner
     }
 }

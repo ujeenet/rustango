@@ -6,6 +6,7 @@
 use crate::auth::jti_store::{JtiFuture, JtiStore, JtiStoreError};
 use crate::core::{Column, DeleteQuery, InsertQuery, Model as _};
 use crate::sql::{ExistsPool as _, Pool};
+use std::sync::Arc;
 
 /// One spent id; the row can go once `exp` has passed.
 #[derive(crate::Model, Debug, Clone)]
@@ -39,8 +40,8 @@ impl UsedJti {
 }
 
 /// The framework's default spent-token store: [`DbJtiStore`] on `registry`.
-pub(crate) fn default_store(registry: Pool) -> std::sync::Arc<dyn JtiStore> {
-    std::sync::Arc::new(DbJtiStore::new(registry))
+pub(crate) fn default_store(registry: Pool) -> Arc<dyn JtiStore> {
+    Arc::new(DbJtiStore::new(registry))
 }
 
 /// Longest id the column holds; a longer one is refused, not truncated.
@@ -56,8 +57,8 @@ fn column<C: Column>(_: C) -> &'static str {
 pub struct DbJtiStore {
     pool: Pool,
     /// Unix second of this store's last prune.
-    last_prune: std::sync::Arc<std::sync::atomic::AtomicI64>,
-    spent: Option<std::sync::Arc<SpentCache>>,
+    last_prune: Arc<std::sync::atomic::AtomicI64>,
+    spent: Option<Arc<SpentCache>>,
 }
 
 /// Spent ids this store has read, each until its row may be pruned. Only
@@ -109,7 +110,7 @@ impl DbJtiStore {
     pub fn new(pool: Pool) -> Self {
         Self {
             pool,
-            last_prune: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(i64::MIN)),
+            last_prune: Arc::new(std::sync::atomic::AtomicI64::new(i64::MIN)),
             spent: None,
         }
     }
@@ -118,7 +119,7 @@ impl DbJtiStore {
     /// presented again costs no query. A live answer is never cached.
     #[must_use]
     pub fn with_spent_cache(mut self, capacity: usize) -> Self {
-        self.spent = Some(std::sync::Arc::new(SpentCache {
+        self.spent = Some(Arc::new(SpentCache {
             capacity,
             until: std::sync::Mutex::default(),
         }));

@@ -295,6 +295,7 @@ jobs:
             --test every_serving_path_is_observable \
             --test every_migrate_path_normalises_datetimes \
             --test every_module_respects_layers \
+            --test imported_names_are_written_short \
             --test every_router_builder_declares_access \
             --test every_structural_guard_runs_in_ci \
             --test observed_forward \

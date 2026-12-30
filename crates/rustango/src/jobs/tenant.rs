@@ -1,11 +1,11 @@
 //! Job workers for every active tenant, under one budget per process.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, VecDeque};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, watch, Mutex, OwnedSemaphorePermit, Semaphore};
@@ -325,7 +325,7 @@ impl Shared {
     fn shape(&self, org_id: i64, pool: &Pool) -> TableShape {
         self.shapes
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .entry((org_id, pool.scope_key()))
             .or_default()
             .clone()
@@ -335,21 +335,21 @@ impl Shared {
     fn forget_shapes(&self, org_id: i64) {
         self.shapes
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .retain(|(id, _), _| *id != org_id);
     }
 
     fn clean_ups(&self) -> std::sync::MutexGuard<'_, HashMap<i64, (Instant, Turns)>> {
         self.clean_ups
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether a supervisor of these jobs runs now.
     fn is_running(&self) -> bool {
         self.wake
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .is_some_and(|w| !w.is_closed())
     }
@@ -358,7 +358,7 @@ impl Shared {
         if let Some(tx) = self
             .wake
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
         {
             let _ = tx.send(org_id);
@@ -536,7 +536,7 @@ impl TenantJobs {
             .shared
             .queues
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(PoisonError::into_inner);
         if !known.0.contains(&limits.name) {
             known.0.push(limits.name.clone());
         }
@@ -634,7 +634,7 @@ impl TenantJobs {
     pub async fn on_dead_letter<F, Fut>(&self, callback: F)
     where
         F: Fn(JobDeadLetter) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = ()> + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
     {
         let boxed: DeadLetterFn = Arc::new(move |dl| Box::pin(callback(dl)));
         *self.shared.dead_letter.lock().await = Some(boxed);
@@ -684,7 +684,7 @@ impl TenantJobs {
         self.shared
             .ready_hooks
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .push(Arc::new(move |ready| Box::pin(hook(ready))));
     }
 
@@ -754,7 +754,7 @@ impl TenantJobs {
                 .shared
                 .wake
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                .unwrap_or_else(PoisonError::into_inner);
             if wake.as_ref().is_some_and(|w| !w.is_closed()) {
                 return Err(JobError::Queue(
                     "these tenant job workers already run; shut them down first".into(),
@@ -787,7 +787,7 @@ impl TenantJobs {
             .stats
             .phases
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(PoisonError::into_inner);
         phases.get(&org_id).copied()
     }
 
@@ -815,7 +815,7 @@ impl JobRegistry for TenantJobs {
     where
         T: Job,
         F: Fn(T, JobCtx) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<(), JobError>> + Send + 'static,
+        Fut: Future<Output = Result<(), JobError>> + Send + 'static,
     {
         self.shared
             .core
@@ -864,7 +864,7 @@ impl TenantQueue {
             .shared
             .queues
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(PoisonError::into_inner);
         if !known.0.contains(&name) && !known.1.contains(&name) {
             known.1.push(name.clone());
             tracing::warn!(
@@ -1004,7 +1004,7 @@ impl TenantWorkers {
             .shared
             .wake
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
@@ -1349,12 +1349,12 @@ struct Supervisor<DB: TenantDb> {
     /// Per lane, the cap of [`QueueLimits::workers`] over all tenants.
     lane_slots: Arc<[Option<Arc<Semaphore>>]>,
     /// Tenants waiting for a queue's place in this process.
-    waiting: std::collections::HashSet<i64>,
+    waiting: HashSet<i64>,
     probe_freed: mpsc::UnboundedSender<ProbeFreed>,
     probe_freed_rx: Option<mpsc::UnboundedReceiver<ProbeFreed>>,
     tenants: HashMap<i64, TenantState>,
     /// Woken before the org list named them: probed at once when it does.
-    early: std::collections::HashSet<i64>,
+    early: HashSet<i64>,
     /// Slots of tenants that left while their turns still run: a tenant
     /// back before they end takes them again, so it never runs more.
     retired: HashMap<i64, Arc<Seats>>,
@@ -1386,7 +1386,7 @@ impl<DB: TenantDb> Supervisor<DB> {
         let ready_hooks = shared
             .ready_hooks
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let lanes: Arc<[Lane]> = config.lanes().into();
         let lane_slots = lanes
@@ -1401,7 +1401,7 @@ impl<DB: TenantDb> Supervisor<DB> {
             ready_hooks,
             lanes,
             lane_slots,
-            waiting: std::collections::HashSet::new(),
+            waiting: HashSet::new(),
             global: Arc::new(Semaphore::new(config.workers.get())),
             probes: Arc::new(Semaphore::new(PROBES)),
             slow: SlowLine::new(),
@@ -1411,7 +1411,7 @@ impl<DB: TenantDb> Supervisor<DB> {
             probe_freed_rx: Some(probe_freed_rx),
             config,
             tenants: HashMap::new(),
-            early: std::collections::HashSet::new(),
+            early: HashSet::new(),
             retired: HashMap::new(),
             stopping: tokio::task::JoinSet::new(),
             heap: BinaryHeap::new(),
@@ -1828,7 +1828,7 @@ impl<DB: TenantDb> Supervisor<DB> {
                 .stats
                 .phases
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(PoisonError::into_inner)
                 .insert(org_id, phase.name());
             t.phase = phase;
             t.since = now;
@@ -1932,9 +1932,8 @@ impl<DB: TenantDb> Supervisor<DB> {
     fn apply_list(&mut self) {
         while self.stopping.try_join_next().is_some() {}
         self.retired.retain(|_, seats| !seats.idle());
-        let parked: std::collections::HashSet<String> =
-            self.pools.tenants_in_maintenance().into_iter().collect();
-        let mut keep = std::collections::HashSet::new();
+        let parked: HashSet<String> = self.pools.tenants_in_maintenance().into_iter().collect();
+        let mut keep = HashSet::new();
         let first = self.listed_at.is_some() && self.tenants.is_empty();
         let spread = START_SPREAD.min(self.config.idle_poll_max);
         let listed = std::mem::take(&mut self.listed);
@@ -2048,7 +2047,7 @@ async fn stop_tenant(running: Running<Lease>, deadline: Instant) {
         let held = lease
             .held
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .clone();
         if let Some((pool, worker)) = held {
             releases.spawn(async move {
@@ -2311,7 +2310,7 @@ impl<DB: TenantDb> Turn<DB> {
     /// A step of the probe, for [`STEP_TIMEOUT`] at most. Over
     /// [`PROBE_QUICK`] it goes on in a slow slot, or ends when none is free;
     /// over [`PROBE_SLOW`] it ends there too, and is tried again as silent.
-    async fn probe_step<F: std::future::Future>(
+    async fn probe_step<F: Future>(
         &self,
         slots: &mut Slots,
         step: &str,
@@ -2521,8 +2520,7 @@ impl<DB: TenantDb> Turn<DB> {
             .lease
             .held
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some((pool.clone(), worker.clone()));
+            .unwrap_or_else(PoisonError::into_inner) = Some((pool.clone(), worker.clone()));
         let queue = self.lanes[lane].name.clone();
         #[cfg(feature = "_failpoints")]
         if matches!(claim, Claim::Gated { .. }) {

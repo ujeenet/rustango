@@ -309,7 +309,7 @@ pub(crate) type Deriver<'a> = dyn Fn() -> Result<super::LoginDeriver, LoginError
 /// A URL with no host, a name no database may have, or no secret.
 pub(crate) fn new_tenant_login(
     admin_url: &str,
-    db: &crate::sql::DatabaseName,
+    db: &DatabaseName,
     backend: crate::sql::DialectKind,
     deriver: &Deriver<'_>,
 ) -> Result<(TenantLogin, LoginScope, TenantUrl), LoginError> {

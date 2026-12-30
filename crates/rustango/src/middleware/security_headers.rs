@@ -441,10 +441,10 @@ fn add_missing(own: HeaderList, response: &mut Response<Body>) {
 /// `application/reports+json` and plain JSON, up to 64 KiB. The CSRF layer
 /// lets the two report types through without a token only at a path in
 /// [`crate::forms::csrf::CsrfConfig::report_paths`] (default `/__csp-report`).
-pub fn csp_report_router(path: &str) -> axum::Router {
+pub fn csp_report_router(path: &str) -> Router {
     use axum::routing::post;
     let path = path.to_owned();
-    axum::Router::new().route(
+    Router::new().route(
         &path,
         post(handle_csp_report).layer(axum::extract::DefaultBodyLimit::max(CSP_REPORT_MAX_BYTES)),
     )

@@ -1353,13 +1353,13 @@ pub(crate) fn names_matter() -> bool {
 #[cfg(feature = "_dynmodels")]
 tokio::task_local! {
     /// The tenant schema a runtime model's statements run in.
-    static TENANT_SCHEMA: std::sync::Arc<str>;
+    static TENANT_SCHEMA: Arc<str>;
 }
 
 /// Run `fut` with `schema` for every [`TENANT_SCHEMA_MARK`] table it writes.
 #[cfg(feature = "_dynmodels")]
 pub(crate) async fn in_tenant_schema<F: std::future::Future>(
-    schema: Option<std::sync::Arc<str>>,
+    schema: Option<Arc<str>>,
     fut: F,
 ) -> F::Output {
     match schema {
@@ -1371,7 +1371,7 @@ pub(crate) async fn in_tenant_schema<F: std::future::Future>(
 /// The schema of the runtime tables of the statement written now: its
 /// executor's, else the one [`in_tenant_schema`] set for this task.
 #[cfg(feature = "_dynmodels")]
-pub(crate) fn running_tenant_schema() -> Option<std::sync::Arc<str>> {
+pub(crate) fn running_tenant_schema() -> Option<Arc<str>> {
     let own = RENDER.with(|r| r.borrow().as_ref().and_then(|n| n.1.clone()));
     own.or_else(|| TENANT_SCHEMA.try_with(Clone::clone).ok())
 }

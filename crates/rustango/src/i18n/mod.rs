@@ -782,7 +782,7 @@ impl Translator {
         };
 
         for raw_path in &settings.locale_paths {
-            let path = std::path::Path::new(raw_path);
+            let path = Path::new(raw_path);
             for (locale, p) in catalog_files(path)? {
                 if let Some(allow) = &allowlist {
                     if !allow.contains(&locale) {

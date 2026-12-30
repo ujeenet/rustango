@@ -152,7 +152,7 @@ pub fn all_routes() -> Vec<&'static NamedRoute> {
 /// ```
 #[must_use]
 pub fn duplicates() -> Vec<&'static str> {
-    let mut seen: std::collections::HashMap<&'static str, usize> = std::collections::HashMap::new();
+    let mut seen: HashMap<&'static str, usize> = HashMap::new();
     for r in inventory::iter::<NamedRoute> {
         *seen.entry(r.name).or_insert(0) += 1;
     }

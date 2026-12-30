@@ -2,7 +2,7 @@
 //! re-exports it; it sits here so `SqlExecutor` and `TempHost` stay sealed in `sql`.
 
 use crate::sql::sqlx::Database;
-use crate::sql::PoolId;
+use crate::sql::{DbConn, PoolId};
 
 /// A connection scoped to a tenant. Generic over the backend, named
 /// at every use (`TenantConn<sqlx::Postgres>`). For schema mode the connection comes from a per-tenant
@@ -16,7 +16,7 @@ use crate::sql::PoolId;
 pub struct TenantConn<DB: Database> {
     /// `Option` only so [`Drop`] can move the connection into the
     /// reset task. It is `Some` for the whole observable lifetime.
-    pub(crate) inner: Option<crate::sql::DbConn<DB>>,
+    pub(crate) inner: Option<DbConn<DB>>,
     pub(crate) schema: Option<String>,
     /// Session-state teardown, installed only by the schema-mode
     /// branch of `TenantPools::acquire`. `None` means "this
@@ -30,12 +30,12 @@ pub struct TenantConn<DB: Database> {
 /// Undo whatever session state the acquire path installed. `true` once the
 /// connection may go back to its pool, `false` to have it closed.
 pub(crate) type ResetFn<DB> =
-    for<'c> fn(&'c mut crate::sql::DbConn<DB>) -> futures_util::future::BoxFuture<'c, bool>;
+    for<'c> fn(&'c mut DbConn<DB>) -> futures_util::future::BoxFuture<'c, bool>;
 
 impl<DB: Database> TenantConn<DB> {
     /// A database-mode connection. Per-tenant pools carry no session
     /// state, so there is nothing to reset on drop.
-    pub(crate) fn database(conn: crate::sql::DbConn<DB>, pool: PoolId) -> Self {
+    pub(crate) fn database(conn: DbConn<DB>, pool: PoolId) -> Self {
         Self {
             inner: Some(conn),
             schema: None,
@@ -72,7 +72,7 @@ impl<DB: Database> TenantConn<DB> {
     /// The driver connection and its pool, for a [`crate::sql::TempConn`].
     /// Only a connection with no session state to reset may leave.
     #[cfg(any(feature = "mysql", feature = "sqlite"))]
-    pub(crate) fn into_parts(mut self) -> (crate::sql::DbConn<DB>, PoolId) {
+    pub(crate) fn into_parts(mut self) -> (DbConn<DB>, PoolId) {
         debug_assert!(self.reset.is_none(), "a scoped connection keeps its reset");
         let inner = self.inner.take().expect("connection taken only on drop");
         (inner, self.pool.clone())
@@ -101,7 +101,7 @@ impl<DB: Database> crate::sql::SchemaSource for TenantConn<DB> {
 }
 
 impl<DB: Database> std::ops::Deref for TenantConn<DB> {
-    type Target = crate::sql::DbConn<DB>;
+    type Target = DbConn<DB>;
     fn deref(&self) -> &Self::Target {
         self.inner.as_ref().expect("connection taken only on drop")
     }

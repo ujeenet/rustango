@@ -10,13 +10,15 @@
 //! that says `false` gets a clear
 //! [`SqlError::OpNotSupportedInDialect`] instead of wrong SQL.
 
+use crate::query::DateTimeKind;
 use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::time::Duration;
 
 use crate::core::{
     AggFunc, AggregateExpr, AggregateQuery, BulkInsertQuery, BulkUpdateQuery, CountQuery,
-    DeleteQuery, Filter, InsertQuery, ModelSchema, Op, SearchClause, SelectQuery, SqlValue,
-    UpdateQuery, WhereExpr, LIKE_ESCAPE_CLAUSE,
+    DeleteQuery, DerivedSource, Filter, InsertQuery, ModelSchema, Op, SearchClause, SelectQuery,
+    SqlValue, UpdateQuery, WhereExpr, WindowExpr, LIKE_ESCAPE_CLAUSE,
 };
 
 use super::{CompiledStatement, Dialect, DialectKind, ListBind, SqlError};
@@ -151,7 +153,7 @@ struct JoinedAlias {
     /// `None` for a derived table.
     target: Option<&'static ModelSchema>,
     /// The alias as written.
-    name: std::borrow::Cow<'static, str>,
+    name: Cow<'static, str>,
 }
 
 /// How a bare column of the current scope is written.
@@ -302,7 +304,7 @@ impl<'d> Sql<'d> {
 
     /// The table or alias `column` is written under. `Base` only names
     /// the base model's own columns, so a joined-only one stays bare.
-    fn qualify_alias(&self, column: &str) -> Option<std::borrow::Cow<'static, str>> {
+    fn qualify_alias(&self, column: &str) -> Option<Cow<'static, str>> {
         match self.qualifier()? {
             Qualifier::Join(a) => Some(self.alias_ref(a)),
             Qualifier::Base(t) => self
@@ -356,7 +358,7 @@ impl<'d> Sql<'d> {
 
     /// `alias` in an `<alias>.<col>` reference, as its FROM names it. The
     /// innermost query wins, as in SQL.
-    fn alias_ref<'a>(&self, alias: &'a str) -> std::borrow::Cow<'a, str> {
+    fn alias_ref<'a>(&self, alias: &'a str) -> Cow<'a, str> {
         let current = self.scope_stack.len();
         for (i, scope) in self.scope_stack.iter().enumerate().rev() {
             let depth = i + 1;
@@ -635,10 +637,7 @@ impl<'d> Sql<'d> {
     }
 
     /// Bound how long this statement waits for a table another session keeps.
-    fn limit_table_lock_wait(
-        &mut self,
-        limit: Option<std::time::Duration>,
-    ) -> Result<(), SqlError> {
+    fn limit_table_lock_wait(&mut self, limit: Option<Duration>) -> Result<(), SqlError> {
         let Some(limit) = limit else {
             return Ok(());
         };
@@ -664,7 +663,7 @@ impl<'d> Sql<'d> {
     }
 
     /// Bound how long this statement runs; see `SelectQuery::run_time_limit`.
-    fn limit_run_time(&mut self, limit: Option<std::time::Duration>) {
+    fn limit_run_time(&mut self, limit: Option<Duration>) {
         if let Some(limit) = limit.filter(|_| self.d.kind() == DialectKind::Mysql) {
             self.set_statement_var(StatementVar::run_time(limit));
         }
@@ -754,7 +753,7 @@ impl StatementVar {
 
     /// Stops a SELECT after `limit`: whole milliseconds on MySQL, rounded up,
     /// as 0 means no limit on both servers.
-    fn run_time(limit: std::time::Duration) -> Self {
+    fn run_time(limit: Duration) -> Self {
         let us = limit.as_micros().clamp(1, RUN_TIME_MAX.as_micros());
         Self {
             mysql: Some(format!("MAX_EXECUTION_TIME({})", us.div_ceil(1_000))),
@@ -768,7 +767,7 @@ impl StatementVar {
 }
 
 /// The longest run-time limit both servers take: MySQL counts milliseconds in 32 bits.
-const RUN_TIME_MAX: std::time::Duration = std::time::Duration::from_secs(4_000_000);
+const RUN_TIME_MAX: Duration = Duration::from_secs(4_000_000);
 
 /// The most MySQL takes for `lock_wait_timeout`: a year.
 const LOCK_WAIT_MAX_SECS: u64 = 31_536_000;
@@ -1780,10 +1779,10 @@ fn write_subquery_joins(
         // enclosing query.
         // Only a LATERAL subquery can see the query it joins.
         match (&sj.subquery, sj.lateral) {
-            (crate::core::DerivedSource::Select(s), true) => write_select(b, s)?,
-            (crate::core::DerivedSource::Select(s), false) => write_derived_select(b, s)?,
-            (crate::core::DerivedSource::Aggregate(a), true) => write_aggregate(b, a)?,
-            (crate::core::DerivedSource::Aggregate(a), false) => {
+            (DerivedSource::Select(s), true) => write_select(b, s)?,
+            (DerivedSource::Select(s), false) => write_derived_select(b, s)?,
+            (DerivedSource::Aggregate(a), true) => write_aggregate(b, a)?,
+            (DerivedSource::Aggregate(a), false) => {
                 write_aggregate_as(b, a, Scope::plain(a.model))?;
             }
         }
@@ -2913,7 +2912,7 @@ fn write_aggregate_expr(
                         b.sql.push_str("group_concat(");
                         b.write_scope_col(column);
                         b.sql.push_str(", ");
-                        b.push_param(crate::core::SqlValue::String(delimiter.clone()));
+                        b.push_param(SqlValue::String(delimiter.clone()));
                         b.sql.push_str(&order_sql);
                         b.sql.push(')');
                     }
@@ -2927,7 +2926,7 @@ fn write_aggregate_expr(
                     }
                     b.write_scope_col(column);
                     b.sql.push_str(", ");
-                    b.push_param(crate::core::SqlValue::String(delimiter.clone()));
+                    b.push_param(SqlValue::String(delimiter.clone()));
                     b.sql.push_str(&order_sql);
                     b.sql.push(')');
                 }
@@ -3454,7 +3453,7 @@ impl TargetReads {
         }
     }
 
-    fn window(&mut self, w: &crate::core::WindowExpr) {
+    fn window(&mut self, w: &WindowExpr) {
         w.args.iter().for_each(|a| self.expr(a));
         self.bares(&w.partition_by);
         w.order_by.iter().for_each(|o| self.bare(o.column));
@@ -3546,8 +3545,8 @@ impl TargetReads {
         joins.iter().for_each(|j| self.filter(&j.on));
         for j in subquery_joins {
             match &j.subquery {
-                crate::core::DerivedSource::Select(q) => self.select(q),
-                crate::core::DerivedSource::Aggregate(q) => self.aggregate_query(q),
+                DerivedSource::Select(q) => self.select(q),
+                DerivedSource::Aggregate(q) => self.aggregate_query(q),
             }
             self.filter(&j.on);
         }
@@ -4522,7 +4521,7 @@ fn write_sqlite_json_value_eq(
 /// Emit `<fn>(args) OVER (PARTITION BY … ORDER BY … [frame])`. This
 /// is standard SQL, accepted as-is by PG 9.0+, MySQL 8.0+ and
 /// SQLite 3.25+.
-fn write_window_expr(b: &mut Sql<'_>, w: &crate::core::WindowExpr) -> Result<(), SqlError> {
+fn write_window_expr(b: &mut Sql<'_>, w: &WindowExpr) -> Result<(), SqlError> {
     let start = b.sql.len();
     let p0 = b.params.len();
     write_window_call(b, w)?;
@@ -4537,7 +4536,7 @@ fn write_window_expr(b: &mut Sql<'_>, w: &crate::core::WindowExpr) -> Result<(),
 /// arms must bind the same values in the same order.
 fn write_mariadb_lag_default(
     b: &mut Sql<'_>,
-    w: &crate::core::WindowExpr,
+    w: &WindowExpr,
     start: usize,
     p0: usize,
 ) -> Result<(), SqlError> {
@@ -4600,7 +4599,7 @@ fn write_mariadb_lag_default(
     Ok(())
 }
 
-fn write_window_call(b: &mut Sql<'_>, w: &crate::core::WindowExpr) -> Result<(), SqlError> {
+fn write_window_call(b: &mut Sql<'_>, w: &WindowExpr) -> Result<(), SqlError> {
     use crate::core::{Expr, WindowFn};
     let fn_name = match w.kind {
         WindowFn::RowNumber => "ROW_NUMBER",
@@ -4653,7 +4652,7 @@ fn write_window_call(b: &mut Sql<'_>, w: &crate::core::WindowExpr) -> Result<(),
 }
 
 /// `PARTITION BY … [ORDER BY …] [frame]`, the inside of `OVER (…)`.
-fn write_window_spec(b: &mut Sql<'_>, w: &crate::core::WindowExpr, order: bool, frame: bool) {
+fn write_window_spec(b: &mut Sql<'_>, w: &WindowExpr, order: bool, frame: bool) {
     let mut first_clause = true;
     if !w.partition_by.is_empty() {
         b.sql.push_str("PARTITION BY ");
@@ -5788,12 +5787,12 @@ fn write_trunc_with_tz(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<()
     };
     let unit_lc = unit.to_ascii_lowercase();
     let kind = match unit_lc.as_str() {
-        "year" => crate::query::DateTimeKind::Year,
-        "month" => crate::query::DateTimeKind::Month,
-        "day" => crate::query::DateTimeKind::Day,
-        "hour" => crate::query::DateTimeKind::Hour,
-        "minute" => crate::query::DateTimeKind::Minute,
-        "second" => crate::query::DateTimeKind::Second,
+        "year" => DateTimeKind::Year,
+        "month" => DateTimeKind::Month,
+        "day" => DateTimeKind::Day,
+        "hour" => DateTimeKind::Hour,
+        "minute" => DateTimeKind::Minute,
+        "second" => DateTimeKind::Second,
         _ => {
             return Err(SqlError::OpNotSupportedInDialect {
                 op: "TRUNC_WITH_TZ unit (allowed: year, month, day, hour, minute, second)",
@@ -6612,7 +6611,7 @@ pub(crate) fn compile_fill(
     target: &'static ModelSchema,
     columns: &[&str],
     query: &AggregateQuery,
-    limit: std::time::Duration,
+    limit: Duration,
 ) -> Result<CompiledStatement, SqlError> {
     let mut b = Sql::new(d);
     b.limit_run_time(Some(limit));
@@ -6629,7 +6628,7 @@ pub(crate) fn compile_fill(
 pub(crate) fn compile_answer(
     d: &dyn Dialect,
     query: &AggregateQuery,
-    limit: std::time::Duration,
+    limit: Duration,
 ) -> Result<CompiledStatement, SqlError> {
     let mut b = Sql::new(d);
     b.limit_run_time(Some(limit));
@@ -6843,11 +6842,11 @@ fn write_rel_correlation(
                 b.sql.push_str(" WHERE ");
                 b.write_ident(ct.ct_app_col);
                 b.sql.push_str(" = ");
-                b.push_param(crate::core::SqlValue::String(ct.app_label.to_owned()));
+                b.push_param(SqlValue::String(ct.app_label.to_owned()));
                 b.sql.push_str(" AND ");
                 b.write_ident(ct.ct_name_col);
                 b.sql.push_str(" = ");
-                b.push_param(crate::core::SqlValue::String(ct.model_name.clone()));
+                b.push_param(SqlValue::String(ct.model_name.clone()));
                 b.sql.push(')');
             }
             Ok(())
@@ -6943,7 +6942,7 @@ fn null_test(op: Op, value: &SqlValue) -> Option<&'static str> {
 fn write_expr_compare(
     b: &mut Sql<'_>,
     lhs: &crate::core::Expr,
-    op: crate::core::Op,
+    op: Op,
     rhs: &crate::core::Expr,
 ) -> Result<(), SqlError> {
     use crate::core::{Expr, Op};
@@ -7182,12 +7181,12 @@ fn write_column_compare(
         }
     }
     let op_str = match cf.op {
-        crate::core::Op::Eq => " = ",
-        crate::core::Op::Ne => " <> ",
-        crate::core::Op::Lt => " < ",
-        crate::core::Op::Lte => " <= ",
-        crate::core::Op::Gt => " > ",
-        crate::core::Op::Gte => " >= ",
+        Op::Eq => " = ",
+        Op::Ne => " <> ",
+        Op::Lt => " < ",
+        Op::Lte => " <= ",
+        Op::Gt => " > ",
+        Op::Gte => " >= ",
         _ => {
             return Err(SqlError::OpNotSupportedInDialect {
                 op: "non-binary comparison in ColumnCompare",
@@ -7903,7 +7902,7 @@ fn write_child_count(b: &mut Sql<'_>, parent: &str, child: ChildCount) -> Result
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum DateBucket {
     Date(crate::query::DateKind),
-    DateTime(crate::query::DateTimeKind),
+    DateTime(DateTimeKind),
 }
 
 /// `SELECT DISTINCT <bucket(column)> FROM (<select>) WHERE column IS NOT

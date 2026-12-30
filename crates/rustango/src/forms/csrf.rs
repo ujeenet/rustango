@@ -40,7 +40,7 @@ use std::task::{Context, Poll};
 
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{HeaderValue, Method, Response, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, Response, StatusCode};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use rand::RngCore;
@@ -292,7 +292,7 @@ fn split_origin(origin: &str) -> Option<(&str, &str)> {
 /// *reject* a plain-http Origin, so a proxy that forwards neither
 /// header leaves behaviour exactly as it was rather than locking
 /// anyone out.
-fn request_is_https(h: &axum::http::HeaderMap, uri_is_https: bool) -> bool {
+fn request_is_https(h: &HeaderMap, uri_is_https: bool) -> bool {
     if uri_is_https {
         return true;
     }
@@ -352,18 +352,11 @@ fn uri_is_https(uri: &axum::http::Uri) -> bool {
 /// [`origin_allowed_in`] for a GET handshake (WebSocket): browsers always send
 /// `Origin` there, so none means a non-browser client, which no cookie rides on.
 #[cfg(feature = "websocket")]
-pub(crate) fn handshake_origin_allowed(
-    headers: &axum::http::HeaderMap,
-    trusted: &[String],
-) -> bool {
+pub(crate) fn handshake_origin_allowed(headers: &HeaderMap, trusted: &[String]) -> bool {
     !headers.contains_key(axum::http::header::ORIGIN) || origin_allowed_in(headers, false, trusted)
 }
 
-fn origin_allowed_in(
-    headers: &axum::http::HeaderMap,
-    uri_is_https: bool,
-    trusted: &[String],
-) -> bool {
+fn origin_allowed_in(headers: &HeaderMap, uri_is_https: bool, trusted: &[String]) -> bool {
     let Some(origin) = headers
         .get(axum::http::header::ORIGIN)
         .and_then(|h| h.to_str().ok())
@@ -802,7 +795,7 @@ fn is_token_api_call(req: &Request<Body>, cfg: &CsrfConfig) -> bool {
 
 /// Whether any cookie other than `name` rides on the request; an
 /// unreadable `Cookie` header counts as one.
-fn has_cookie_besides(headers: &axum::http::HeaderMap, name: &str) -> bool {
+fn has_cookie_besides(headers: &HeaderMap, name: &str) -> bool {
     headers
         .get_all(axum::http::header::COOKIE)
         .iter()
@@ -990,7 +983,7 @@ fn method_is_csrf_exempt(m: &Method, cfg: &CsrfConfig) -> bool {
 /// token into its template keeps the value it rendered.
 /// `true` when a shared cache may store the response (`Cache-Control:
 /// public`). A `Set-Cookie` on it would hand one token to every visitor.
-pub(crate) fn is_publicly_cacheable(headers: &axum::http::HeaderMap) -> bool {
+pub(crate) fn is_publicly_cacheable(headers: &HeaderMap) -> bool {
     crate::http::vary::has_directive(headers, "public")
 }
 
@@ -1012,7 +1005,7 @@ fn read_csrf_cookie(req: &Request<Body>, name: &str) -> Option<String> {
     read_csrf_cookie_from_headers(req.headers(), name)
 }
 
-fn read_csrf_cookie_from_headers(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
+fn read_csrf_cookie_from_headers(headers: &HeaderMap, name: &str) -> Option<String> {
     crate::http::cookies::cookie_from_headers(headers, name).map(str::to_owned)
 }
 
@@ -1108,10 +1101,7 @@ fn is_minted_token(t: &str) -> bool {
 /// CSRF validation, and only the second attempt would succeed.
 /// `ensure_token` makes the first GET idempotent.
 #[must_use]
-pub fn ensure_token(
-    headers: &axum::http::HeaderMap,
-    cookie_name: &str,
-) -> (String, Option<String>) {
+pub fn ensure_token(headers: &HeaderMap, cookie_name: &str) -> (String, Option<String>) {
     // No layer config here, so `Secure` follows the session cookie policy:
     // the boot override, else the prod tier.
     ensure_token_for(headers, &CsrfCookieSpec::session_policy(cookie_name))
@@ -1121,16 +1111,13 @@ pub fn ensure_token(
 /// on this request.
 #[cfg(feature = "admin")]
 pub(crate) fn ensure_token_under_layer(
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
     extensions: &axum::http::Extensions,
 ) -> (String, Option<String>) {
     ensure_token_for(headers, &CsrfCookieSpec::active(extensions))
 }
 
-fn ensure_token_for(
-    headers: &axum::http::HeaderMap,
-    spec: &CsrfCookieSpec,
-) -> (String, Option<String>) {
+fn ensure_token_for(headers: &HeaderMap, spec: &CsrfCookieSpec) -> (String, Option<String>) {
     // Reuse only a token this module could have minted. A sibling
     // subdomain can plant any cookie value, and the token is rendered
     // into pages.
@@ -1156,7 +1143,7 @@ fn ensure_token_for(
 /// on the [`CsrfLayer`] middleware. Using the layer *and* seeding the
 /// token in the handler would set two conflicting cookies.
 #[must_use]
-pub fn verify_form_token(headers: &axum::http::HeaderMap, submitted: Option<&str>) -> bool {
+pub fn verify_form_token(headers: &HeaderMap, submitted: Option<&str>) -> bool {
     verify_form_token_named((None, headers), (CSRF_COOKIE, &[]), submitted)
 }
 
@@ -1165,7 +1152,7 @@ pub fn verify_form_token(headers: &axum::http::HeaderMap, submitted: Option<&str
 /// An Origin-less POST is refused over TLS only.
 #[cfg(feature = "admin")]
 pub(crate) fn verify_form_token_under_layer(
-    (uri, headers): (&axum::http::Uri, &axum::http::HeaderMap),
+    (uri, headers): (&axum::http::Uri, &HeaderMap),
     extensions: &axum::http::Extensions,
     submitted: Option<&str>,
 ) -> bool {
@@ -1178,7 +1165,7 @@ pub(crate) fn verify_form_token_under_layer(
 
 /// `uri` is `None` when the scheme is unknown: then an Origin is required.
 fn verify_form_token_named(
-    (uri, headers): (Option<&axum::http::Uri>, &axum::http::HeaderMap),
+    (uri, headers): (Option<&axum::http::Uri>, &HeaderMap),
     (cookie_name, trusted): (&str, &[String]),
     submitted: Option<&str>,
 ) -> bool {
@@ -1283,10 +1270,7 @@ use crate::text::html_escape as html_escape_attr;
 /// ```
 #[cfg(feature = "template_views")]
 #[must_use]
-pub fn stamp_into_context(
-    headers: &axum::http::HeaderMap,
-    ctx: &mut tera::Context,
-) -> Option<String> {
+pub fn stamp_into_context(headers: &HeaderMap, ctx: &mut tera::Context) -> Option<String> {
     stamp_named_into_context(headers, CSRF_COOKIE, ctx)
 }
 
@@ -1295,7 +1279,7 @@ pub fn stamp_into_context(
 #[cfg(feature = "template_views")]
 #[must_use]
 pub fn stamp_named_into_context(
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
     cookie_name: &str,
     ctx: &mut tera::Context,
 ) -> Option<String> {
@@ -1306,8 +1290,8 @@ pub fn stamp_named_into_context(
 /// already sets for `spec` is reused, so no second, conflicting cookie.
 #[cfg(feature = "template_views")]
 pub(crate) fn stamp_onto_response(
-    request: &axum::http::HeaderMap,
-    response: &axum::http::HeaderMap,
+    request: &HeaderMap,
+    response: &HeaderMap,
     spec: &CsrfCookieSpec,
     ctx: &mut tera::Context,
 ) -> Option<String> {
@@ -1333,7 +1317,7 @@ pub(crate) fn stamp_onto_response(
 /// [`stamp_named_into_context`] for a known cookie spec, e.g. the active layer's.
 #[cfg(feature = "template_views")]
 pub(crate) fn stamp_cookie_into_context(
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
     spec: &CsrfCookieSpec,
     ctx: &mut tera::Context,
 ) -> Option<String> {

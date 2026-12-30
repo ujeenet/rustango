@@ -17,7 +17,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
 use crate::core::tenant::Org;
-use crate::sql::sqlx;
+use crate::sql::{sqlx, Pool};
 use crate::tenancy::secrets::SecretsError;
 use crate::tenancy::TenantDb;
 use crate::tenancy::{
@@ -125,7 +125,7 @@ pub struct Tenant<DB: TenantDb> {
     /// scoped with no per-query `SET`. Everywhere else it is the
     /// tenant's own pool. Either way a handler can run
     /// `Model::objects().fetch(&t.pool)`.
-    pool: crate::sql::Pool,
+    pool: Pool,
     origin: Origin,
     /// The `atomic` block's transaction [`Tenant::conn`] lent, held until
     /// the next call, [`Tenant::pool`] or the drop.
@@ -135,7 +135,7 @@ pub struct Tenant<DB: TenantDb> {
 /// The registry a tenant was resolved from and its context's session key.
 #[derive(Clone)]
 struct Origin {
-    registry: crate::sql::Pool,
+    registry: Pool,
     session_secret: SessionSecret,
 }
 
@@ -149,7 +149,7 @@ impl Origin {
 
     /// A test tenant's: no context, so a key of its own.
     #[cfg(any(test, feature = "test_utils"))]
-    fn for_test(registry: crate::sql::Pool) -> Self {
+    fn for_test(registry: Pool) -> Self {
         Self {
             registry,
             session_secret: SessionSecret::random(),
@@ -159,7 +159,7 @@ impl Origin {
 
 impl<DB: TenantDb> Tenant<DB> {
     /// The registry the tenant was resolved from.
-    pub(crate) fn registry(&self) -> &crate::sql::Pool {
+    pub(crate) fn registry(&self) -> &Pool {
         &self.origin.registry
     }
 
@@ -222,7 +222,7 @@ impl<DB: TenantDb> Tenant<DB> {
     /// It gives back a block connection `Tenant::conn` lent, so ORM calls
     /// on the pool can run on the block again.
     #[must_use]
-    pub fn pool(&self) -> &crate::sql::Pool {
+    pub fn pool(&self) -> &Pool {
         *self
             .lent
             .lock()
@@ -322,12 +322,7 @@ impl<DB: TenantDb> Tenant<DB> {
         not(any(feature = "postgres", test, feature = "test_utils")),
         allow(dead_code)
     )]
-    fn with_pool(
-        org: Org,
-        pool: crate::sql::Pool,
-        pools: &Arc<TenantPools<DB>>,
-        origin: Origin,
-    ) -> Self {
+    fn with_pool(org: Org, pool: Pool, pools: &Arc<TenantPools<DB>>, origin: Origin) -> Self {
         // Taken on first use from the tenant's own held pool, in both
         // modes, never the registry's or the one `t.pool()` uses: a busy
         // tenant would block the others, or deadlock at max size.
@@ -364,7 +359,7 @@ pub struct TenantScope {
     pub org: Org,
     /// The tenant as resolved, apart from the caller-mutable `org`.
     bound: Option<crate::core::tenant::TenantSlug>,
-    pool: crate::sql::Pool,
+    pool: Pool,
     origin: Origin,
 }
 
@@ -385,13 +380,13 @@ impl TenantScope {
 
     /// The tenant's pool, as [`Tenant::pool`].
     #[must_use]
-    pub fn pool(&self) -> &crate::sql::Pool {
+    pub fn pool(&self) -> &Pool {
         &self.pool
     }
 
     /// The registry pool the tenant was resolved from, on any backend.
     #[must_use]
-    pub fn registry(&self) -> &crate::sql::Pool {
+    pub fn registry(&self) -> &Pool {
         &self.origin.registry
     }
 
@@ -403,7 +398,7 @@ impl TenantScope {
     }
 
     #[cfg(all(test, feature = "sqlite"))]
-    pub(crate) fn for_test(org: Org, pool: crate::sql::Pool) -> Self {
+    pub(crate) fn for_test(org: Org, pool: Pool) -> Self {
         let origin = Origin::for_test(pool.clone());
         let bound = crate::core::tenant::TenantSlug::of(&org);
         Self {

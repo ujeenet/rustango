@@ -383,7 +383,7 @@ pub(crate) async fn renames(
         d: pool.dialect().kind(),
         names: Names::Shape,
     };
-    let b = super::state::Backend::of(c.d);
+    let b = Backend::of(c.d);
     let mut out = Vec::new();
     for t in state.tables.values() {
         let (at, _) = placed(place, state, t)?;
@@ -509,7 +509,7 @@ impl Cmp<'_> {
         let wanted: Vec<&IndexDef> = t
             .indexes
             .iter()
-            .filter(|i| !i.skipped_on.contains(&super::state::Backend::of(self.d)))
+            .filter(|i| !i.skipped_on.contains(&Backend::of(self.d)))
             .collect();
         for ix in &wanted {
             match self.find_index(live, ix) {

@@ -6,7 +6,8 @@
 /// # Errors
 /// The open's I/O error; [`std::io::ErrorKind::AlreadyExists`] when
 /// anything, a dangling link included, is at `path`.
-pub(crate) fn create(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+use std::path::Path;
+pub(crate) fn create(path: &Path) -> std::io::Result<std::fs::File> {
     owner_only().create_new(true).open(path)
 }
 
@@ -16,7 +17,7 @@ pub(crate) fn create(path: &std::path::Path) -> std::io::Result<std::fs::File> {
 /// # Errors
 /// The open's I/O error.
 #[cfg(feature = "cache")]
-pub(crate) fn open_or_create(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_or_create(path: &Path) -> std::io::Result<std::fs::File> {
     let mut opts = owner_only();
     opts.create(true).truncate(false);
     #[cfg(unix)]
@@ -42,7 +43,7 @@ fn owner_only() -> std::fs::OpenOptions {
 /// The 32+ byte key saved at `path`, else a new random one saved there
 /// owner-only. `what` and `var` name it in the one INFO line each logs.
 pub(crate) fn load_or_create_key_file(
-    path: &std::path::Path,
+    path: &Path,
     what: &str,
     var: &str,
 ) -> std::io::Result<Vec<u8>> {
@@ -82,7 +83,7 @@ pub(crate) fn load_or_create_key_file(
 /// Publish `bytes` at `path` unless another boot got there first, and
 /// return the key that is on disk. The temp file has a unique name, is
 /// owner-only from creation, and is never opened through a link.
-fn persist_secret(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+fn persist_secret(path: &Path, bytes: &[u8]) -> std::io::Result<Vec<u8>> {
     use std::io::Write as _;
     let mut nonce = [0u8; 8];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut nonce);
@@ -117,7 +118,7 @@ fn persist_secret(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<Vec<u
 /// Link `tmp` at `path` only if nothing is there: `false` when another
 /// writer already published. A filesystem without hard links falls back
 /// to a check-then-rename.
-fn publish_first(tmp: &std::path::Path, path: &std::path::Path) -> std::io::Result<bool> {
+fn publish_first(tmp: &Path, path: &Path) -> std::io::Result<bool> {
     match std::fs::hard_link(tmp, path) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -139,7 +140,7 @@ fn publish_first(tmp: &std::path::Path, path: &std::path::Path) -> std::io::Resu
     feature = "sse"
 ))]
 /// Create `dir` (and missing parents) owner-only on Unix.
-fn create_private_dir(dir: &std::path::Path) {
+fn create_private_dir(dir: &Path) {
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true);
     #[cfg(unix)]
@@ -154,7 +155,7 @@ fn create_private_dir(dir: &std::path::Path) {
     feature = "sse"
 ))]
 /// Flush the directory entry so a crash cannot lose the published name.
-fn sync_parent(path: &std::path::Path) {
+fn sync_parent(path: &Path) {
     #[cfg(unix)]
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
@@ -173,7 +174,7 @@ fn sync_parent(path: &std::path::Path) {
 /// link is left alone: its target may be shared on purpose. Windows needs
 /// its own ACL work.
 #[cfg(unix)]
-fn restrict_session_secret_perms(path: &std::path::Path) {
+fn restrict_session_secret_perms(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return;
@@ -210,7 +211,7 @@ fn restrict_session_secret_perms(path: &std::path::Path) {
     feature = "sse"
 ))]
 #[cfg(not(unix))]
-fn restrict_session_secret_perms(_path: &std::path::Path) {
+fn restrict_session_secret_perms(_path: &Path) {
     // No portable equivalent.
 }
 

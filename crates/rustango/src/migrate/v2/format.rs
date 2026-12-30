@@ -592,11 +592,11 @@ pub(crate) enum Op {
     /// A multi-column FK (3.3), as state holds it.
     AddCompositeFk {
         table: String,
-        fk: super::state::FkDef,
+        fk: FkDef,
     },
     DropCompositeFk {
         table: String,
-        was: super::state::FkDef,
+        was: FkDef,
     },
     /// Flat in the file (`table`, `concurrently` and the index keys);
     /// decoded by hand in `decode_op`.

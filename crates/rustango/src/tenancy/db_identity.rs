@@ -2,6 +2,7 @@
 //! file itself, so a host alias, a link or a mount cannot hide a twin.
 
 use crate::core::tenant::BackendKind;
+use crate::sql::Pool;
 
 /// An existing file: `(dev, ino)` on unix; elsewhere its canonical path,
 /// case-folded (see [`folded_canonical`]).
@@ -37,10 +38,7 @@ pub(crate) struct TablePlace {
 impl TablePlace {
     /// The place of a table `pool` creates, `schema`-qualified (a database on
     /// MySQL) or not. `Ok(None)` for an in-memory SQLite database.
-    pub(crate) async fn of(
-        pool: &crate::sql::Pool,
-        schema: Option<&str>,
-    ) -> Result<Option<Self>, String> {
+    pub(crate) async fn of(pool: &Pool, schema: Option<&str>) -> Result<Option<Self>, String> {
         let backend = BackendKind::of(pool);
         let db = match schema {
             Some(name) if backend == BackendKind::MySql => DbIdentity::on_server(pool, name).await,
@@ -60,10 +58,7 @@ impl DbIdentity {
     /// Database `name` on the server behind an admin `pool`: known
     /// without the tenant's login, which a retried purge may have dropped.
     #[cfg_attr(not(feature = "mysql"), allow(dead_code))]
-    pub(crate) async fn on_server(
-        pool: &crate::sql::Pool,
-        name: &str,
-    ) -> Result<Option<Self>, String> {
+    pub(crate) async fn on_server(pool: &Pool, name: &str) -> Result<Option<Self>, String> {
         Self::server(pool, Some(name)).await
     }
 
@@ -79,7 +74,7 @@ impl DbIdentity {
             #[allow(unreachable_patterns)]
             Some(BackendKind::Sqlite) | None => Ok(None),
             Some(_) => {
-                let pool = crate::sql::Pool::connect_with_timeout(url, PROBE_TIMEOUT)
+                let pool = Pool::connect_with_timeout(url, PROBE_TIMEOUT)
                     .await
                     .map_err(|e| e.to_string())?;
                 let id = Self::of_pool(&pool).await;
@@ -107,11 +102,11 @@ impl DbIdentity {
         id
     }
 
-    pub(crate) async fn of_pool(pool: &crate::sql::Pool) -> Result<Option<Self>, String> {
+    pub(crate) async fn of_pool(pool: &Pool) -> Result<Option<Self>, String> {
         #[allow(unreachable_patterns)]
         match pool {
             #[cfg(feature = "sqlite")]
-            crate::sql::Pool::Sqlite(p) => Ok(Self::file(p.connect_options().get_filename())),
+            Pool::Sqlite(p) => Ok(Self::file(p.connect_options().get_filename())),
             _ => Self::server(pool, None).await,
         }
     }
@@ -153,7 +148,7 @@ impl DbIdentity {
 
     /// The server's key and database through the dialect's emitter;
     /// `Ok(None)` where it has none.
-    async fn server(pool: &crate::sql::Pool, db: Option<&str>) -> Result<Option<Self>, String> {
+    async fn server(pool: &Pool, db: Option<&str>) -> Result<Option<Self>, String> {
         let d = pool.dialect();
         let Some(version_sql) = d.server_version_sql() else {
             return Ok(None);
@@ -185,10 +180,10 @@ impl DbIdentity {
 pub(crate) async fn probe_login(
     slug: &str,
     login: &super::logins::PoolLogin,
-) -> Result<crate::sql::Pool, String> {
+) -> Result<Pool, String> {
     login
         .connect(slug, |url| async move {
-            crate::sql::Pool::connect_with_timeout(&url, PROBE_TIMEOUT).await
+            Pool::connect_with_timeout(&url, PROBE_TIMEOUT).await
         })
         .await
         .map_err(|e| e.to_string())
@@ -197,10 +192,7 @@ pub(crate) async fn probe_login(
 /// Whether both pools are proven to be on one server database. Two MySQL
 /// servers can share a [`DbIdentity`] (a copied data directory, twin host
 /// names), so there one pool must also see a lock the other holds.
-pub(crate) async fn same_database(
-    a: &crate::sql::Pool,
-    b: &crate::sql::Pool,
-) -> Result<bool, String> {
+pub(crate) async fn same_database(a: &Pool, b: &Pool) -> Result<bool, String> {
     let (one, two) = (DbIdentity::of_pool(a).await?, DbIdentity::of_pool(b).await?);
     if one.is_none() || one != two {
         return Ok(false);
@@ -213,10 +205,7 @@ pub(crate) async fn same_database(
 
 /// Whether a lock held through `a` is refused through `b`. Both connections
 /// close as they drop, which frees the lock.
-async fn sees_lock(
-    a: &crate::sql::Pool,
-    b: &crate::sql::Pool,
-) -> Result<bool, crate::sql::ExecError> {
+async fn sees_lock(a: &Pool, b: &Pool) -> Result<bool, crate::sql::ExecError> {
     use crate::sql::{raw_query_on, Login, LoginName};
     let Some(emitter) = a.dialect().logins() else {
         return Ok(false);

@@ -29,6 +29,7 @@
 //!   [`BackendKind`], stored as text. An unknown stored value fails the
 //!   read of that row; [`Org::fetch_reporting`] skips and reports it.
 
+use crate::sql::ExecError;
 use crate::Model;
 
 /// Registry record describing one tenant.
@@ -354,7 +355,7 @@ impl Org {
     pub(crate) async fn by_slug(
         registry: &crate::sql::Pool,
         slug: &str,
-    ) -> Result<Option<Org>, crate::sql::ExecError> {
+    ) -> Result<Option<Org>, ExecError> {
         use crate::core::Column as _;
         Org::objects()
             .where_(Org::slug.eq(slug.to_owned()))
@@ -370,7 +371,7 @@ impl Org {
     pub async fn fetch_reporting(
         qs: crate::query::QuerySet<Org>,
         pool: &crate::sql::Pool,
-    ) -> Result<(Vec<Org>, Vec<BadOrgRow>), crate::sql::ExecError> {
+    ) -> Result<(Vec<Org>, Vec<BadOrgRow>), ExecError> {
         use crate::core::Column as _;
         use crate::sql::FetcherPool as _;
         match qs.clone().fetch(pool).await {
@@ -394,7 +395,7 @@ impl Org {
     /// Driver failures.
     pub async fn check_stored_values(
         pool: &crate::sql::Pool,
-    ) -> Result<StoredValueCheck, crate::sql::ExecError> {
+    ) -> Result<StoredValueCheck, ExecError> {
         scan_stored_values(Org::objects(), pool).await
     }
 }
@@ -403,7 +404,7 @@ impl Org {
 async fn scan_stored_values(
     qs: crate::query::QuerySet<Org>,
     pool: &crate::sql::Pool,
-) -> Result<StoredValueCheck, crate::sql::ExecError> {
+) -> Result<StoredValueCheck, ExecError> {
     use crate::core::SqlValue;
     let rows = qs
         .order_by(&[("id", false)])
@@ -652,9 +653,7 @@ pub(crate) struct OrgGeneration {
 ///
 /// # Errors
 /// Driver / query failures.
-pub(crate) async fn generation(
-    registry: &crate::sql::Pool,
-) -> Result<OrgGeneration, crate::sql::ExecError> {
+pub(crate) async fn generation(registry: &crate::sql::Pool) -> Result<OrgGeneration, ExecError> {
     use crate::core::aggregates::{count_all, max, sum};
     use crate::core::{AggregateQuery, Column as _, Model as _, WhereExpr};
     use crate::sql::fetch_aggregate_pool;

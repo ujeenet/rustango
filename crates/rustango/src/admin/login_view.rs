@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{header, HeaderValue, Request, StatusCode};
+use axum::http::{header, Extensions, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -25,6 +25,8 @@ use super::urls::AppState;
 use super::user::AdminUser;
 use crate::auth::signed_cookie::{sets_cookie, Idle, IdleLimit};
 use crate::core::{Model, SelectQuery, SqlValue};
+use crate::http::api_errors::ApiError;
+use crate::http::Form;
 
 /// Unauthenticated routes: `/login` and `/logout`. Merged into the
 /// admin router before the auth middleware, so the login form itself
@@ -74,7 +76,7 @@ pub(crate) fn protected_router(state: AppState) -> Router {
 async fn no_store(mut resp: Response) -> Response {
     resp.headers_mut().insert(
         axum::http::header::CACHE_CONTROL,
-        axum::http::HeaderValue::from_static("no-store, max-age=0"),
+        HeaderValue::from_static("no-store, max-age=0"),
     );
     resp
 }
@@ -83,8 +85,8 @@ async fn no_store(mut resp: Response) -> Response {
 
 async fn login_form(
     State(state): State<AppState>,
-    extensions: axum::http::Extensions,
-    headers: axum::http::HeaderMap,
+    extensions: Extensions,
+    headers: HeaderMap,
     uri: axum::http::Uri,
 ) -> Response {
     let query: std::collections::HashMap<String, String> =
@@ -132,8 +134,8 @@ fn sso_error_message(code: &str) -> Option<&'static str> {
 /// outer middleware.
 async fn login_response(
     state: &AppState,
-    extensions: &axum::http::Extensions,
-    headers: &axum::http::HeaderMap,
+    extensions: &Extensions,
+    headers: &HeaderMap,
     error: Option<&str>,
     form: &LoginInput,
 ) -> Response {
@@ -178,8 +180,8 @@ pub(super) async fn admin_rule_landing(
 #[cfg(all(feature = "admin-sso", feature = "totp"))]
 pub(super) async fn sso_totp_response(
     state: &AppState,
-    extensions: &axum::http::Extensions,
-    headers: &axum::http::HeaderMap,
+    extensions: &Extensions,
+    headers: &HeaderMap,
     error: Option<&str>,
 ) -> Response {
     login_page(state, extensions, headers, error, true, (None, None)).await
@@ -189,8 +191,8 @@ pub(super) async fn sso_totp_response(
 /// refused sign-in shows the `username` typed again, never the password.
 async fn login_page(
     state: &AppState,
-    extensions: &axum::http::Extensions,
-    headers: &axum::http::HeaderMap,
+    extensions: &Extensions,
+    headers: &HeaderMap,
     error: Option<&str>,
     totp_step: bool,
     (next, username): (Option<&str>, Option<&str>),
@@ -312,9 +314,9 @@ async fn login_submit(
     State(state): State<AppState>,
     ip: crate::auth::login_throttle::ClientIp,
     uri: axum::http::Uri,
-    extensions: axum::http::Extensions,
-    headers: axum::http::HeaderMap,
-    crate::http::Form(form): crate::http::Form<LoginInput>,
+    extensions: Extensions,
+    headers: HeaderMap,
+    Form(form): Form<LoginInput>,
 ) -> Response {
     use crate::auth::login_throttle::{LoginDoor, LoginRefused, LoginScope};
     use crate::orm::signals::auth::{
@@ -445,12 +447,7 @@ async fn login_submit(
             use crate::auth::sso::lifecycle::admin_password_rules;
             match admin_password_rules(&state.pool, id, is_superuser).await {
                 Ok(allowed) => allowed,
-                Err(e) => {
-                    return crate::http::api_errors::ApiError::page_outage(
-                        "admin sign-in rules",
-                        &e,
-                    )
-                }
+                Err(e) => return ApiError::page_outage("admin sign-in rules", &e),
             }
         }
     };
@@ -499,10 +496,7 @@ async fn login_submit(
             Ok(secret) => secret,
             Err(e) => {
                 attempt.prompted().await;
-                return crate::http::api_errors::ApiError::page_outage(
-                    "reading the TOTP device",
-                    &e,
-                );
+                return ApiError::page_outage("reading the TOTP device", &e);
             }
         };
         if let Some(totp_secret) = enrolled {
@@ -512,12 +506,7 @@ async fn login_submit(
             let accepted;
             (attempt, accepted) = match attempt.check_code(code, redeem).await {
                 Ok(checked) => checked,
-                Err(e) => {
-                    return crate::http::api_errors::ApiError::page_outage(
-                        "redeeming a sign-in code",
-                        &e,
-                    )
-                }
+                Err(e) => return ApiError::page_outage("redeeming a sign-in code", &e),
             };
             if !accepted {
                 // A wrong code counts; a missing one is just the prompt
@@ -616,8 +605,8 @@ struct ChangePasswordInput {
 async fn change_password_submit(
     state: AppState,
     ip: crate::auth::login_throttle::ClientIp,
-    headers: axum::http::HeaderMap,
-    crate::http::Form(form): crate::http::Form<ChangePasswordInput>,
+    headers: HeaderMap,
+    Form(form): Form<ChangePasswordInput>,
 ) -> Response {
     // The middleware guarantees a session here. Reaching this handler
     // without one is a bug, so bail loudly.
@@ -657,7 +646,7 @@ async fn change_password_submit(
     let row = match crate::sql::select_one_row_as_json(&select, &fields, &state.pool).await {
         Ok(Some(row)) => row,
         Ok(None) => return (StatusCode::UNAUTHORIZED, "user not found").into_response(),
-        Err(e) => return crate::http::api_errors::ApiError::page_fault("change password", &e),
+        Err(e) => return ApiError::page_fault("change password", &e),
     };
     let stored_hash = row
         .get("password_hash")
@@ -863,9 +852,7 @@ async fn totp_enroll_form(state: AppState) -> Response {
     let _ = super::totp_store::ensure_table(&state.pool).await;
     let device = match super::totp_store::device_checked(&state.pool, user_id).await {
         Ok(device) => device,
-        Err(e) => {
-            return crate::http::api_errors::ApiError::page_outage("reading the TOTP device", &e)
-        }
+        Err(e) => return ApiError::page_outage("reading the TOTP device", &e),
     };
     // A re-enroll's pending key is shown only in the reset response, so
     // a session alone cannot read it back.
@@ -882,7 +869,7 @@ async fn totp_enroll_form(state: AppState) -> Response {
         None => {
             let s = crate::auth::totp::TotpSecret::generate();
             if let Err(e) = super::totp_store::start_enrollment(&state.pool, user_id, &s).await {
-                return crate::http::api_errors::ApiError::page_fault("TOTP enrolment", &e);
+                return ApiError::page_fault("TOTP enrolment", &e);
             }
             s
         }
@@ -914,7 +901,7 @@ async fn settle_code(
 #[cfg(feature = "totp")]
 async fn totp_reenroll(
     state: &AppState,
-    session: &super::session::AdminSession,
+    session: &AdminSession,
     user_id: i64,
     attempt: crate::auth::login_throttle::LoginAttempt,
     code: &str,
@@ -934,7 +921,7 @@ async fn totp_reenroll(
             return Html(render_totp_enroll(state, true, "", "", Some(msg), None)).into_response();
         }
         Ok(_) => {}
-        Err(e) => return crate::http::api_errors::ApiError::page_outage("TOTP re-enrolment", &e),
+        Err(e) => return ApiError::page_outage("TOTP re-enrolment", &e),
     }
     let otpauth = enroll_otpauth(state, &session.username, &s);
     Html(render_totp_enroll(
@@ -952,7 +939,7 @@ async fn totp_reenroll(
 async fn totp_enroll_submit(
     state: AppState,
     ip: crate::auth::login_throttle::ClientIp,
-    crate::http::Form(form): crate::http::Form<TotpEnrollInput>,
+    Form(form): Form<TotpEnrollInput>,
 ) -> Response {
     // An impersonation has no user row to act on.
     let Some((session, user_id)) =
@@ -985,7 +972,7 @@ async fn totp_enroll_submit(
         Ok(device) => device,
         Err(e) => {
             attempt.prompted().await;
-            return crate::http::api_errors::ApiError::page_outage("reading the TOTP device", &e);
+            return ApiError::page_outage("reading the TOTP device", &e);
         }
     };
     let reenroll = device.as_ref().is_some_and(|d| d.confirmed);
@@ -1009,12 +996,7 @@ async fn totp_enroll_submit(
     let confirm = super::totp_store::confirm_with_code(&state.pool, user_id, &secret, code);
     let (attempt, confirmed) = match attempt.check_code(code, confirm).await {
         Ok(checked) => checked,
-        Err(e) => {
-            return crate::http::api_errors::ApiError::page_outage(
-                "confirming a TOTP enrolment",
-                &e,
-            )
-        }
+        Err(e) => return ApiError::page_outage("confirming a TOTP enrolment", &e),
     };
     settle_code(attempt, Some(confirmed), code).await;
     if !confirmed && !code.is_empty() {
@@ -1072,7 +1054,7 @@ pub(super) async fn account_audit_as(
 async fn totp_disable_submit(
     state: AppState,
     ip: crate::auth::login_throttle::ClientIp,
-    crate::http::Form(form): crate::http::Form<TotpEnrollInput>,
+    Form(form): Form<TotpEnrollInput>,
 ) -> Response {
     use super::totp_store::{confirmed_in, redeem_in, remove_in, AdminTotp};
     // An impersonation has no user row to act on.
@@ -1104,15 +1086,13 @@ async fn totp_disable_submit(
         }
         Err(e) => {
             settle_code(attempt, None, code).await;
-            return crate::http::api_errors::ApiError::page_outage("reading the TOTP device", &e);
+            return ApiError::page_outage("reading the TOTP device", &e);
         }
     };
     let redeem = redeem_in::<AdminTotp>(&state.pool, user_id, &device, code, false);
     let (attempt, ok) = match attempt.check_code(code, redeem).await {
         Ok(checked) => checked,
-        Err(e) => {
-            return crate::http::api_errors::ApiError::page_outage("redeeming a TOTP code", &e)
-        }
+        Err(e) => return ApiError::page_outage("redeeming a TOTP code", &e),
     };
     settle_code(attempt, Some(ok), code).await;
     if !ok {
@@ -1134,9 +1114,7 @@ async fn totp_disable_submit(
                 true,
             )
         }
-        Err(e) => {
-            return crate::http::api_errors::ApiError::page_outage("removing a TOTP device", &e)
-        }
+        Err(e) => return ApiError::page_outage("removing a TOTP device", &e),
     }
     totp_audit(&state, &session, user_id, "totp_disable").await;
     page(None, Some("Two-factor authentication is off."), false)
@@ -1146,8 +1124,8 @@ async fn totp_disable_submit(
 
 async fn logout_submit(
     State(state): State<AppState>,
-    extensions: axum::http::Extensions,
-    headers: axum::http::HeaderMap,
+    extensions: Extensions,
+    headers: HeaderMap,
 ) -> Response {
     use crate::orm::signals::auth::{meta_from_parts, send_user_logged_out, UserLoggedOutContext};
     let meta = meta_from_parts(&extensions, &headers, Some("/logout"));
@@ -1181,7 +1159,7 @@ async fn logout_submit(
             GateCheck::DbError(e) => Err(e),
         };
         if let Err(e) = revoked {
-            return crate::http::api_errors::ApiError::page_fault("logout", &e);
+            return ApiError::page_fault("logout", &e);
         }
     }
 
@@ -1315,7 +1293,7 @@ async fn live_session(gate: &SessionGate, cookie: Option<&str>) -> Result<Visito
         GateCheck::Live { is_superuser, .. } => session.is_superuser = is_superuser,
         GateCheck::DbError(e) => {
             return Err(crate::http::error_pages::with_page_words(
-                crate::http::api_errors::ApiError::outage("admin session check", e).into_response(),
+                ApiError::outage("admin session check", e).into_response(),
             ))
         }
     }
@@ -1369,7 +1347,7 @@ pub(crate) async fn require_superuser(
             run_as(&gate, session, renewal, request, next).await
         }
         Ok(Visitor::SignedIn(..)) => crate::http::error_pages::with_page_words(
-            crate::http::api_errors::ApiError::forbidden("permission denied").into_response(),
+            ApiError::forbidden("permission denied").into_response(),
         ),
         Ok(Visitor::SignedOut(why)) => {
             let uri = crate::http::urls::original_uri(request.uri(), request.extensions());
@@ -1386,7 +1364,7 @@ pub(crate) async fn admin_access(
     rule: super::access::ConsoleAccess,
     is_superuser: bool,
     user_id: Option<i64>,
-    ext: &mut axum::http::Extensions,
+    ext: &mut Extensions,
     pool: &crate::sql::Pool,
 ) -> Result<super::access::AdminGrant, super::access::AccessRefused> {
     use super::access::{resolve, AccessRefused, SignedIn};
@@ -1409,7 +1387,7 @@ pub(crate) async fn sign_in_access(
     is_superuser: bool,
 ) -> Result<(), super::access::AccessRefused> {
     let rule = state.config.access.rule();
-    let mut ext = axum::http::Extensions::new();
+    let mut ext = Extensions::new();
     let refused = match admin_access(rule, is_superuser, Some(id), &mut ext, &state.pool).await {
         Ok(_) => return Ok(()),
         Err(refused) => refused,

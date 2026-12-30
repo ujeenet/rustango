@@ -35,7 +35,7 @@
 //! trusted proxies. Without it every client shares the proxy's per-IP
 //! bucket (a warning is logged once when forwarding headers arrive).
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::extract::FromRequestParts;
@@ -335,7 +335,7 @@ struct Buckets {
     limits: LoginLimits,
     /// Unset until first use for the default gate: then on the app's
     /// shared cache, else in process.
-    store: std::sync::OnceLock<Store>,
+    store: OnceLock<Store>,
     /// [`OnStoreError::Deny`]: a cache error refuses instead of counting in process.
     deny_on_store_error: std::sync::atomic::AtomicBool,
     in_flight: InFlight,
@@ -475,7 +475,7 @@ enum Blocked {
 }
 
 impl Buckets {
-    fn new(limits: LoginLimits, store: std::sync::OnceLock<Store>) -> Self {
+    fn new(limits: LoginLimits, store: OnceLock<Store>) -> Self {
         Self {
             limits,
             store,
@@ -688,7 +688,7 @@ impl LoginThrottle {
     pub fn new(limits: LoginLimits) -> Self {
         Self(Arc::new(Buckets::new(
             limits,
-            std::sync::OnceLock::from(Store::memory(limits)),
+            OnceLock::from(Store::memory(limits)),
         )))
     }
 
@@ -703,14 +703,14 @@ impl LoginThrottle {
     pub fn with_cache(limits: LoginLimits, cache: BoxedCache) -> Self {
         Self(Arc::new(Buckets::new(
             limits,
-            std::sync::OnceLock::from(Store::on_cache(limits, cache)),
+            OnceLock::from(Store::on_cache(limits, cache)),
         )))
     }
 
     /// [`Self::with_cache`] on the app's shared cache when one is installed
     /// by first use, else [`Self::new`].
     pub(crate) fn on_shared_cache(limits: LoginLimits) -> Self {
-        Self(Arc::new(Buckets::new(limits, std::sync::OnceLock::new())))
+        Self(Arc::new(Buckets::new(limits, OnceLock::new())))
     }
 
     /// What a cache error does: [`OnStoreError::Allow`] (the default) counts

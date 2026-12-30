@@ -883,7 +883,7 @@ fn vary_value(headers: &HeaderMap, name: &HeaderName) -> Option<String> {
 }
 
 /// How long a generation counter lives: ten years, so it outlives any page.
-const GENERATION_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 365 * 24 * 3600);
+const GENERATION_TTL: Duration = Duration::from_secs(10 * 365 * 24 * 3600);
 
 /// The key of a path's generation counter, which every page key of the
 /// path carries. `#` never starts a page key's method part.
