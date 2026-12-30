@@ -61,7 +61,7 @@ pub(crate) mod script {
     }
 
     /// Answer the next prompts with `answers`, then with empty lines.
-    #[cfg(feature = "tenancy")]
+    #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     pub(crate) fn answer(answers: &[&str]) {
         let answers: Vec<String> = answers.iter().map(|a| (*a).to_owned()).collect();
         ANSWERS.with_borrow_mut(|a| *a = Some(answers.into_iter()));
@@ -69,7 +69,7 @@ pub(crate) mod script {
     }
 
     /// Every prompt shown since `answer`.
-    #[cfg(feature = "tenancy")]
+    #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     pub(crate) fn asked() -> Vec<String> {
         ASKED.with_borrow(Clone::clone)
     }

@@ -76,7 +76,7 @@ static APEX_FROM_SETTINGS: RwLock<Option<String>> = RwLock::new(None);
 static APEX_FROM_FLAG: RwLock<Option<String>> = RwLock::new(None);
 
 /// Record `run-server --apex`, for every reader of [`configured_apex_domain`].
-#[cfg(any(test, feature = "manage"))]
+#[cfg(any(feature = "manage", all(test, feature = "sqlite")))]
 pub(crate) fn set_apex_domain_flag(apex: String) {
     *APEX_FROM_FLAG
         .write()
