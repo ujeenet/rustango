@@ -5,10 +5,9 @@
 
 use std::io::Write;
 
-use crate::cli_args::ArgError;
 use crate::sql::Pool;
 use crate::tenancy::error::TenancyError;
-use crate::tenancy::manage::args::{next_value, positionals, reject_leading_flag};
+use crate::tenancy::manage::args::{parse, positionals, Spec};
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::TenantDb;
 
@@ -41,9 +40,7 @@ pub(super) async fn create_agent_cmd<W: Write + Send, DB: TenantDb>(
     let [slug, name] = positionals(args, "create-agent", CREATE_HELP)?;
 
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
-    let issued = crate::tenancy::create_agent(&scoped, &name)
-        .await
-        .map_err(|e| TenancyError::Validation(e.to_string()))?;
+    let issued = crate::tenancy::create_agent(&scoped, &name).await?;
     let id = issued.agent.id.require()?;
     writeln!(w, "created agent `{name}` (id {id}) in tenant `{slug}`")?;
     crate::manage_interactive::print_secret_once(w, "secret", &issued.token)?;
@@ -61,9 +58,7 @@ pub(super) async fn rotate_agent_secret_cmd<W: Write + Send, DB: TenantDb>(
     let [slug, name] = positionals(args, "rotate-agent-secret", ROTATE_HELP)?;
 
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
-    let issued = crate::tenancy::rotate_agent_secret(&scoped, &name)
-        .await
-        .map_err(|e| TenancyError::Validation(e.to_string()))?;
+    let issued = crate::tenancy::rotate_agent_secret(&scoped, &name).await?;
     writeln!(w, "rotated secret for agent `{name}` in tenant `{slug}`")?;
     writeln!(w, "  new secret: {}", issued.token)?;
     writeln!(w, "  the previous secret no longer authenticates")?;
@@ -80,9 +75,7 @@ pub(super) async fn list_agents_cmd<W: Write + Send, DB: TenantDb>(
     let [slug] = positionals(args, "list-agents", LIST_HELP)?;
 
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
-    let agents = crate::tenancy::list_agents(&scoped)
-        .await
-        .map_err(|e| TenancyError::Validation(e.to_string()))?;
+    let agents = crate::tenancy::list_agents(&scoped).await?;
     if agents.is_empty() {
         writeln!(w, "no agents in tenant `{slug}`")?;
         return Ok(());
@@ -107,49 +100,35 @@ pub(super) async fn create_skill_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    reject_leading_flag(args, "create-skill", "slug", CREATE_SKILL_HELP)?;
-    let mut iter = args.iter();
-    let slug = iter
-        .next()
-        .cloned()
-        .ok_or_else(|| super::args::usage_error(CREATE_SKILL_HELP.into()))?;
-    let codename = iter
-        .next()
-        .cloned()
-        .ok_or_else(|| super::args::usage_error(CREATE_SKILL_HELP.into()))?;
-    let mut name = String::new();
-    let mut description = String::new();
-    let mut instructions = String::new();
-    let mut tools: Vec<String> = Vec::new();
-    while let Some(flag) = iter.next() {
-        match flag.as_str() {
-            "--name" => name = next_value(&mut iter, "--name")?,
-            "--description" => description = next_value(&mut iter, "--description")?,
-            "--instructions" => instructions = next_value(&mut iter, "--instructions")?,
-            "--tools" => {
-                tools = next_value(&mut iter, "--tools")?
-                    .split(',')
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-            }
-            other => {
-                return Err(ArgError::unexpected("create-skill", other, CREATE_SKILL_HELP).into());
-            }
-        }
-    }
+    let parsed = parse(
+        args,
+        &Spec {
+            verb: "create-skill",
+            usage: CREATE_SKILL_HELP,
+            switches: &[],
+            valued: &["--name", "--description", "--tools", "--instructions"],
+            max_positionals: 2,
+        },
+    )?;
+    let slug = parsed.required(0, CREATE_SKILL_HELP)?;
+    let codename = parsed.required(1, CREATE_SKILL_HELP)?;
+    let text = |flag| Ok::<_, TenancyError>(parsed.value(flag)?.unwrap_or_default());
+    let tools: Vec<String> = text("--tools")?
+        .split(',')
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
 
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
     let skill = crate::tenancy::create_skill(
         &scoped,
         &codename,
-        &name,
-        &description,
-        &instructions,
+        text("--name")?,
+        text("--description")?,
+        text("--instructions")?,
         &tools,
     )
-    .await
-    .map_err(|e| TenancyError::Validation(e.to_string()))?;
+    .await?;
     let id = skill.id.require()?;
     writeln!(
         w,
@@ -180,9 +159,7 @@ pub(super) async fn grant_skill_cmd<W: Write + Send, DB: TenantDb>(
 ) -> Result<(), TenancyError> {
     let [slug, agent, skill] = positionals(args, "grant-skill", GRANT_HELP)?;
     let (scoped, tenant) = scoped_with_binding(pools, registry_url, &slug).await?;
-    crate::tenancy::grant_skill(&scoped, &tenant, &agent, &skill)
-        .await
-        .map_err(|e| TenancyError::Validation(e.to_string()))?;
+    crate::tenancy::grant_skill(&scoped, &tenant, &agent, &skill).await?;
     writeln!(
         w,
         "granted skill `{skill}` to agent `{agent}` in tenant `{slug}`"
@@ -199,9 +176,7 @@ pub(super) async fn revoke_skill_cmd<W: Write + Send, DB: TenantDb>(
 ) -> Result<(), TenancyError> {
     let [slug, agent, skill] = positionals(args, "revoke-skill", REVOKE_HELP)?;
     let (scoped, tenant) = scoped_with_binding(pools, registry_url, &slug).await?;
-    crate::tenancy::revoke_skill(&scoped, &tenant, &agent, &skill)
-        .await
-        .map_err(|e| TenancyError::Validation(e.to_string()))?;
+    crate::tenancy::revoke_skill(&scoped, &tenant, &agent, &skill).await?;
     writeln!(
         w,
         "revoked skill `{skill}` from agent `{agent}` in tenant `{slug}`"
@@ -218,9 +193,7 @@ pub(super) async fn list_skills_cmd<W: Write + Send, DB: TenantDb>(
 ) -> Result<(), TenancyError> {
     let [slug] = positionals(args, "list-skills", LIST_SKILLS_HELP)?;
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
-    let skills = crate::tenancy::list_skills(&scoped)
-        .await
-        .map_err(|e| TenancyError::Validation(e.to_string()))?;
+    let skills = crate::tenancy::list_skills(&scoped).await?;
     if skills.is_empty() {
         writeln!(w, "no skills in tenant `{slug}`")?;
         return Ok(());
@@ -241,50 +214,29 @@ pub(super) async fn create_user_key_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    reject_leading_flag(args, "create-user-key", "slug", CREATE_USER_KEY_HELP)?;
-    let slug = args
-        .first()
-        .cloned()
-        .ok_or_else(|| super::args::usage_error(CREATE_USER_KEY_HELP.into()))?;
-    let username = args
-        .get(1)
-        .cloned()
-        .ok_or_else(|| super::args::usage_error(CREATE_USER_KEY_HELP.into()))?;
-
-    // Flags after the two positionals: --label <l>, --skill <codename> (repeat
-    // --skill for a skillset; none = a full-permission key).
-    let mut label: Option<String> = None;
-    let mut skills: Vec<String> = Vec::new();
-    let mut i = 2;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--label" => {
-                i += 1;
-                label = Some(args.get(i).cloned().ok_or_else(|| {
-                    super::args::usage_error("create-user-key: --label needs a value".into())
-                })?);
-            }
-            "--skill" => {
-                i += 1;
-                skills.push(args.get(i).cloned().ok_or_else(|| {
-                    super::args::usage_error("create-user-key: --skill needs a codename".into())
-                })?);
-            }
-            other => {
-                return Err(
-                    ArgError::unexpected("create-user-key", other, CREATE_USER_KEY_HELP).into(),
-                );
-            }
-        }
-        i += 1;
-    }
-    let label = label.unwrap_or_else(|| username.clone());
+    // Repeat --skill for a skillset; none = a full-permission key.
+    let parsed = parse(
+        args,
+        &Spec {
+            verb: "create-user-key",
+            usage: CREATE_USER_KEY_HELP,
+            switches: &[],
+            valued: &["--label", "--skill"],
+            max_positionals: 2,
+        },
+    )?;
+    let slug = parsed.required(0, CREATE_USER_KEY_HELP)?;
+    let username = parsed.required(1, CREATE_USER_KEY_HELP)?;
+    let label = parsed.value("--label")?.unwrap_or(&username).to_owned();
+    let skills: Vec<String> = parsed
+        .values("--skill")
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
 
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
     let uid = resolve_user_id(&scoped, &username).await?;
-    let issued = crate::tenancy::create_user_key(&scoped, uid, &label, &skills)
-        .await
-        .map_err(|e| TenancyError::Validation(e.to_string()))?;
+    let issued = crate::tenancy::create_user_key(&scoped, uid, &label, &skills).await?;
     let id = issued.agent.id.require()?;
     let scope = if skills.is_empty() {
         "full (owner's permissions)".to_owned()
@@ -311,9 +263,7 @@ pub(super) async fn list_user_keys_cmd<W: Write + Send, DB: TenantDb>(
 
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
     let uid = resolve_user_id(&scoped, &username).await?;
-    let keys = crate::tenancy::list_user_keys(&scoped, uid)
-        .await
-        .map_err(|e| TenancyError::Validation(e.to_string()))?;
+    let keys = crate::tenancy::list_user_keys(&scoped, uid).await?;
     if keys.is_empty() {
         writeln!(w, "no keys for user `{username}`")?;
         return Ok(());
@@ -351,9 +301,7 @@ pub(super) async fn revoke_user_key_cmd<W: Write + Send, DB: TenantDb>(
 
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
     let uid = resolve_user_id(&scoped, &username).await?;
-    crate::tenancy::revoke_user_key(&scoped, uid, key_id)
-        .await
-        .map_err(|e| TenancyError::Validation(e.to_string()))?;
+    crate::tenancy::revoke_user_key(&scoped, uid, key_id).await?;
     writeln!(w, "revoked key #{key_id} for user `{username}`")?;
     Ok(())
 }
@@ -369,9 +317,7 @@ pub(super) async fn map_skill_permission_cmd<W: Write + Send, DB: TenantDb>(
 ) -> Result<(), TenancyError> {
     let [slug, skill, permission] = positionals(args, "map-skill-permission", MAP_SKILL_PERM_HELP)?;
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
-    crate::tenancy::map_skill_to_permission(&scoped, &skill, &permission)
-        .await
-        .map_err(|e| TenancyError::Validation(e.to_string()))?;
+    crate::tenancy::map_skill_to_permission(&scoped, &skill, &permission).await?;
     writeln!(
         w,
         "mapped skill `{skill}` → permission `{permission}` in tenant `{slug}`"
@@ -390,9 +336,7 @@ pub(super) async fn unmap_skill_permission_cmd<W: Write + Send, DB: TenantDb>(
     let [slug, skill, permission] =
         positionals(args, "unmap-skill-permission", UNMAP_SKILL_PERM_HELP)?;
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
-    crate::tenancy::unmap_skill_from_permission(&scoped, &skill, &permission)
-        .await
-        .map_err(|e| TenancyError::Validation(e.to_string()))?;
+    crate::tenancy::unmap_skill_from_permission(&scoped, &skill, &permission).await?;
     writeln!(w, "unmapped skill `{skill}` ✗ permission `{permission}`")?;
     Ok(())
 }
@@ -405,8 +349,7 @@ async fn resolve_user_id(pool: &Pool, username: &str) -> Result<i64, TenancyErro
         .filter("username", username.to_owned())
         .limit(1)
         .fetch(pool)
-        .await
-        .map_err(|e| TenancyError::Validation(e.to_string()))?
+        .await?
         .into_iter()
         .next()
         .ok_or_else(|| TenancyError::Validation(format!("unknown user `{username}`")))?;

@@ -149,6 +149,17 @@ pub enum AgentError {
     Tenancy(#[from] super::error::TenancyError),
 }
 crate::sql::from_driver!(AgentError, Driver);
+/// Keeps the class: only a refusal becomes a validation error.
+impl From<AgentError> for super::error::TenancyError {
+    fn from(e: AgentError) -> Self {
+        match e {
+            AgentError::Db(e) => Self::Exec(e),
+            AgentError::Driver(e) => Self::Driver(e),
+            AgentError::Tenancy(e) => e,
+            e => Self::Validation(e.to_string()),
+        }
+    }
+}
 crate::sql::retry_error!(AgentError, [Db, Tenancy], driver Driver);
 
 /// Generate a fresh `prefix.secret` credential: returns

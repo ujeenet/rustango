@@ -41,6 +41,51 @@ impl LineSource for SharedStdin {
     }
 }
 
+/// Whether a person is there to answer.
+pub(crate) fn on_terminal() -> bool {
+    #[cfg(test)]
+    if script::is_on() {
+        return true;
+    }
+    io::stdin().is_terminal()
+}
+
+/// A stand-in terminal for tests, per thread.
+#[cfg(test)]
+pub(crate) mod script {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static ANSWERS: RefCell<Option<std::vec::IntoIter<String>>> = const { RefCell::new(None) };
+        static ASKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Answer the next prompts with `answers`, then with empty lines.
+    pub(crate) fn answer(answers: &[&str]) {
+        let answers: Vec<String> = answers.iter().map(|a| (*a).to_owned()).collect();
+        ANSWERS.with_borrow_mut(|a| *a = Some(answers.into_iter()));
+        ASKED.with_borrow_mut(Vec::clear);
+    }
+
+    /// Every prompt shown since [`answer`].
+    pub(crate) fn asked() -> Vec<String> {
+        ASKED.with_borrow(Clone::clone)
+    }
+
+    pub(super) fn is_on() -> bool {
+        ANSWERS.with_borrow(Option::is_some)
+    }
+
+    /// The scripted answer to `prompt`; `None` with no script.
+    pub(super) fn next(prompt: &str) -> Option<String> {
+        ANSWERS.with_borrow_mut(|a| {
+            let line = a.as_mut()?.next().unwrap_or_default();
+            ASKED.with_borrow_mut(|asked| asked.push(prompt.to_owned()));
+            Some(line)
+        })
+    }
+}
+
 /// Read one trimmed, non-empty line from stdin. `Ok(None)` means
 /// stdin is not a terminal, the user typed nothing, or we hit EOF;
 /// the caller decides if that is an error.
@@ -51,8 +96,13 @@ impl LineSource for SharedStdin {
 /// # Errors
 /// [`io::Error`] if the terminal read or write fails.
 pub fn ask(prompt: &str) -> io::Result<Option<String>> {
-    if !io::stdin().is_terminal() {
+    if !on_terminal() {
         return Ok(None);
+    }
+    #[cfg(test)]
+    if let Some(line) = script::next(prompt) {
+        let line = line.trim();
+        return Ok((!line.is_empty()).then(|| line.to_owned()));
     }
     let mut stderr = io::stderr().lock();
     write!(stderr, "{prompt}")?;
@@ -81,8 +131,12 @@ pub fn ask(prompt: &str) -> io::Result<Option<String>> {
 /// # Errors
 /// [`io::Error`] if switching terminal mode or reading fails.
 pub fn ask_password(prompt: &str) -> io::Result<Option<String>> {
-    if !io::stdin().is_terminal() {
+    if !on_terminal() {
         return Ok(None);
+    }
+    #[cfg(test)]
+    if let Some(line) = script::next(prompt) {
+        return Ok(password_answer(line));
     }
     Ok(password_answer(rpassword::prompt_password(prompt)?))
 }
@@ -206,17 +260,22 @@ trait PasswordConsole {
     fn warn(&mut self, msg: &str);
 }
 
+/// `arg` is `value` or `--flag=value`.
+fn argv_holds(arg: &str, value: &str) -> bool {
+    arg == value || arg.split_once('=').is_some_and(|(_, v)| v == value)
+}
+
 struct Terminal;
 
 impl PasswordConsole for Terminal {
     fn is_tty(&self) -> bool {
-        io::stdin().is_terminal()
+        on_terminal()
     }
     fn env(&self, name: &str) -> Option<String> {
         std::env::var(name).ok()
     }
     fn in_argv(&self, value: &str) -> bool {
-        std::env::args().any(|a| a == value)
+        std::env::args().any(|a| argv_holds(&a, value))
     }
     fn stdin_line(&mut self) -> io::Result<String> {
         let mut buf = String::new();
@@ -320,6 +379,14 @@ pub(crate) use crate::cli_args::{parse, Parsed, Spec};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `=` form is as visible in `ps` as the plain one.
+    #[test]
+    fn a_password_after_an_equals_sign_counts_as_on_the_command_line() {
+        assert!(argv_holds("hunter22", "hunter22"));
+        assert!(argv_holds("--password=--hunter=22", "--hunter=22"));
+        assert!(!argv_holds("--password=other", "hunter22"));
+    }
 
     #[derive(Default)]
     struct Script {

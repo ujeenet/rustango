@@ -32,7 +32,9 @@ impl ArgError {
     pub(crate) fn unexpected(verb: &str, arg: &str, usage: &str) -> Self {
         match arg {
             "--help" | "-h" => Self::help_text(usage),
+            // Cut at `=`: the value of a mistyped `--password=x` is not printed.
             a if a.starts_with('-') => {
+                let a = a.split_once('=').map_or(a, |(flag, _)| flag);
                 Self::new(format!("{verb}: unknown flag `{a}` — usage: {usage}"))
             }
             a => Self::new(format!("{verb} does not take `{a}` — usage: {usage}")),
@@ -141,6 +143,44 @@ pub(crate) fn no_args(args: &[String], verb: &str) -> Result<(), ArgError> {
     }
 }
 
+/// A flag given where `flag`'s value belongs is a missing value.
+fn refuse_flag(flag: &str, value: &str) -> Result<(), ArgError> {
+    if value.starts_with("--") {
+        return Err(ArgError::new(format!(
+            "`{flag}` needs a value; write one that starts with `--` as `{flag}=<value>`"
+        )));
+    }
+    Ok(())
+}
+
+/// Take `flag`'s value out of `args`, for a verb that hands the rest to
+/// another parser.
+#[cfg(feature = "tenancy")]
+pub(crate) fn take_valued_flag(
+    args: &[String],
+    flag: &str,
+) -> Result<(Option<String>, Vec<String>), ArgError> {
+    let (mut found, mut rest) = (Vec::new(), Vec::new());
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == flag {
+            let v = iter
+                .next()
+                .ok_or_else(|| ArgError::new(format!("{flag} requires a value")))?;
+            refuse_flag(flag, v)?;
+            found.push(v.clone());
+        } else if let Some(v) = arg.strip_prefix(flag).and_then(|a| a.strip_prefix('=')) {
+            found.push(v.to_owned());
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    if found.len() > 1 {
+        return Err(ArgError::new(format!("{flag} given twice")));
+    }
+    Ok((found.pop(), rest))
+}
+
 /// Split `args` per `spec`, refusing unknown flags and extra positionals.
 /// `--help` / `-h` return the usage as a validation error, never run the verb.
 pub(crate) fn parse(args: &[String], spec: &Spec<'_>) -> Result<Parsed, ArgError> {
@@ -173,9 +213,7 @@ pub(crate) fn parse(args: &[String], spec: &Spec<'_>) -> Result<Parsed, ArgError
                 .next()
                 .cloned()
                 .ok_or_else(|| ArgError::new(format!("{a} requires a value")))?;
-            if v.starts_with("--") {
-                return Err(ArgError::new(format!("`{a}` needs a value")));
-            }
+            refuse_flag(a, &v)?;
             out.values.push((a.to_owned(), v));
         } else if a.starts_with('-') || out.positionals.len() == spec.max_positionals {
             return Err(ArgError::unexpected(spec.verb, a, spec.usage));

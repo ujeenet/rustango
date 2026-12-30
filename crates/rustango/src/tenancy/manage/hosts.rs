@@ -13,37 +13,18 @@
 
 use std::io::Write;
 
-use crate::manage_interactive;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::org_host::{self, HostError};
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::TenantDb;
 
-use super::args::{parse, Parsed, Spec};
+use super::args::{parse, positional_or_ask, Parsed, Spec};
 
 /// Host errors carry the operator-facing wording already; keep it.
 fn explain(e: HostError) -> TenancyError {
     match e {
         HostError::Driver(d) => TenancyError::from(d),
         other => TenancyError::Validation(other.to_string()),
-    }
-}
-
-/// A positional argument, or the answer to a prompt on a terminal.
-///
-/// Same shape as `create-tenant` and `create-operator`: scripted callers see
-/// the validation error they always did, and a person gets asked. It is also
-/// what lets the menu offer these verbs without re-listing their positionals.
-fn positional_or_ask(
-    given: Option<&String>,
-    prompt: &str,
-    missing: &str,
-) -> Result<String, TenancyError> {
-    match given {
-        Some(v) => Ok(v.clone()),
-        None => manage_interactive::ask(prompt)
-            .map_err(TenancyError::Io)?
-            .ok_or_else(|| super::args::usage_error(missing.to_owned())),
     }
 }
 
@@ -81,10 +62,10 @@ fn parse_bool(raw: &str) -> Result<bool, TenancyError> {
 }
 
 /// `<slug> <hostname>` plus no flags — the shape of add- and remove-host.
-fn slug_host_spec(verb: &str) -> Spec<'_> {
+fn slug_host_spec<'a>(verb: &'a str, usage: &'a str) -> Spec<'a> {
     Spec {
         verb,
-        usage: "<verb> <slug> <hostname>",
+        usage,
         switches: &[],
         valued: &[],
         max_positionals: 2,
@@ -157,7 +138,10 @@ pub(super) async fn add_host<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let parsed = parse(args, &slug_host_spec("add-host"))?;
+    let parsed = parse(
+        args,
+        &slug_host_spec("add-host", "add-host <slug> <hostname>"),
+    )?;
     let (slug, host) = slug_and_host(&parsed, "add-host")?;
     let apex = crate::tenancy::server::apex_domain();
     let row = org_host::add_host(&pools.registry_pool(), &slug, &host, &apex)
@@ -176,7 +160,10 @@ pub(super) async fn remove_host<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let parsed = parse(args, &slug_host_spec("remove-host"))?;
+    let parsed = parse(
+        args,
+        &slug_host_spec("remove-host", "remove-host <slug> <hostname>"),
+    )?;
     let (slug, host) = slug_and_host(&parsed, "remove-host")?;
     org_host::remove_host(&pools.registry_pool(), &slug, &host)
         .await
@@ -235,7 +222,13 @@ mod tests {
 
     fn add(args: &[&str]) -> Result<(String, String), TenancyError> {
         let argv: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-        slug_and_host(&parse(&argv, &slug_host_spec("add-host"))?, "add-host")
+        slug_and_host(
+            &parse(
+                &argv,
+                &slug_host_spec("add-host", "add-host <slug> <hostname>"),
+            )?,
+            "add-host",
+        )
     }
 
     #[test]

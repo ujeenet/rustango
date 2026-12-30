@@ -276,27 +276,25 @@ pub async fn create_operator_if_missing<DB: TenantDb>(
     password: &str,
 ) -> Result<Operator, TenancyError> {
     let registry = pools.registry_pool();
-    let mut existing: Vec<Operator> = Operator::objects()
-        .where_(Operator::username.eq(username.to_owned()))
-        .fetch(&registry)
-        .await?;
-    if let Some(op) = existing.pop() {
+    // Trimmed before the lookup too, or a padded name is found taken.
+    let username =
+        crate::tenancy::operators::clean_username(username).map_err(super::operators::explain)?;
+    let named = Operator::objects().where_(Operator::username.eq(username.to_owned()));
+    if let Some(op) = named.clone().fetch(&registry).await?.pop() {
         return Ok(op);
     }
-    let username = crate::tenancy::operators::free_username(&registry, username)
-        .await
-        .map_err(super::operators::explain)?;
     let mut op = Operator {
         id: Auto::default(),
-        username,
+        username: username.to_owned(),
         password_hash: crate::tenancy::password::hash_async(password).await?,
         active: true,
         created_at: chrono::Utc::now(),
         password_changed_at: None,
         sessions_revoked_at: None,
     };
-    op.insert(&registry).await?;
-    Ok(op)
+    // Two servers that boot together both get the one row.
+    let create = |on: crate::sql::Pool| async move { op.insert(&on).await.map(|()| op) };
+    Ok(named.get_or_create(create, &registry).await?.0)
 }
 
 /// Idempotent variant of `create-user`: creates a tenant-scoped user
@@ -323,19 +321,17 @@ pub async fn create_user_if_missing<DB: TenantDb>(
     // dialect.
     let scoped = pools.operator_pool_dyn(&org).await?.0;
 
-    let mut existing: Vec<User> = User::objects()
-        .where_(User::username.eq(username.to_owned()))
-        .fetch(&scoped)
-        .await?;
-    if let Some(u) = existing.pop() {
-        return Ok(u);
+    let username = username.trim();
+    let named = User::objects().where_(User::username.eq(username.to_owned()));
+    if let Some(user) = named.clone().fetch(&scoped).await?.pop() {
+        return Ok(user);
     }
-    crate::tenancy::auth::NewUser {
+    let user = crate::tenancy::auth::NewUser {
         username,
         password_hash: crate::tenancy::password::hash_async(password).await?,
         is_superuser: superuser,
         email: None,
-    }
-    .insert(&scoped)
-    .await
+    };
+    let create = |on: crate::sql::Pool| async move { user.insert(&on).await };
+    Ok(named.get_or_create(create, &scoped).await?.0)
 }

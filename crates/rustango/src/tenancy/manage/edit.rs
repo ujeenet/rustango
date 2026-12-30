@@ -11,14 +11,12 @@
 
 use std::io::Write;
 
-use crate::cli_args::ArgError;
-use crate::manage_interactive;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::org_edit::{apply_with_secrets, OrgPatch};
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::TenantDb;
 
-use super::args::next_value;
+use super::args::{parse, positional_or_ask, usage_error, Spec};
 
 const USAGE: &str = "edit-tenant <slug> [--display-name <s>] [--host-pattern <s>] \
      [--path-prefix <s>] [--port <n>] [--database-url <url>] \
@@ -26,63 +24,63 @@ const USAGE: &str = "edit-tenant <slug> [--display-name <s>] [--host-pattern <s>
 
 /// The slug and the patch, from argv.
 fn parse_args(args: &[String]) -> Result<(Option<String>, OrgPatch), TenancyError> {
+    let parsed = parse(
+        args,
+        &Spec {
+            verb: "edit-tenant",
+            usage: USAGE,
+            switches: &["--activate", "--deactivate"],
+            valued: &[
+                "--display-name",
+                "--host-pattern",
+                "--path-prefix",
+                "--port",
+                "--database-url",
+                "--clear",
+            ],
+            max_positionals: 1,
+        },
+    )?;
+    let given = |flag| Ok::<_, TenancyError>(parsed.value(flag)?.map(str::to_owned));
     let mut patch = OrgPatch::default();
-    let mut slug: Option<String> = None;
-
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--display-name" => patch.display_name = Some(next_value(&mut iter, arg)?),
-            "--host-pattern" => patch.host_pattern = Some(next_value(&mut iter, arg)?),
-            "--path-prefix" => patch.path_prefix = Some(next_value(&mut iter, arg)?),
-            "--port" => patch.port = Some(next_value(&mut iter, arg)?),
-            "--database-url" => patch.database_url = Some(next_value(&mut iter, arg)?),
-            // Refused rather than last-wins: `--activate --deactivate` would
-            // take the tenant offline and report success.
-            "--activate" => super::hosts::set_direction(
-                &mut patch.active,
-                true,
-                ("--activate", "--deactivate"),
-            )?,
-            "--deactivate" => {
-                super::hosts::set_direction(
-                    &mut patch.active,
-                    false,
-                    ("--activate", "--deactivate"),
-                )?;
-            }
-            // An explicit empty value is how you clear an optional column;
-            // `--clear <field>` says so without relying on `--x ""`, which
-            // some shells and CI runners eat.
-            "--clear" => {
-                let field = next_value(&mut iter, "--clear")?;
-                match field.as_str() {
-                    "host-pattern" => patch.host_pattern = Some(String::new()),
-                    "path-prefix" => patch.path_prefix = Some(String::new()),
-                    "port" => patch.port = Some(String::new()),
-                    // `display_name` is NOT NULL, so there is no "cleared"
-                    // state to ask for — `--display-name ""` is the whole
-                    // of what clearing it could mean.
-                    other => {
-                        return Err(super::args::usage_error(format!(
-                            "cannot clear `{other}` — the clearable fields are host-pattern, \
-                             path-prefix, port"
-                        )))
-                    }
-                }
-            }
-            other if other.starts_with('-') => {
-                return Err(ArgError::unexpected("edit-tenant", other, USAGE).into())
-            }
-            positional => {
-                if slug.is_some() {
-                    return Err(ArgError::unexpected("edit-tenant", positional, USAGE).into());
-                }
-                slug = Some(positional.to_owned());
-            }
+    patch.display_name = given("--display-name")?;
+    patch.host_pattern = given("--host-pattern")?;
+    patch.path_prefix = given("--path-prefix")?;
+    patch.port = given("--port")?;
+    patch.database_url = given("--database-url")?;
+    // Refused rather than last-wins: `--activate --deactivate` would
+    // take the tenant offline and report success.
+    let pair = ("--activate", "--deactivate");
+    for (flag, on) in [(pair.0, true), (pair.1, false)] {
+        if parsed.has(flag) {
+            super::hosts::set_direction(&mut patch.active, on, pair)?;
         }
     }
-    Ok((slug, patch))
+    // `--clear <field>` says it without relying on `--x ""`, which some
+    // shells and CI runners eat.
+    for field in parsed.values("--clear") {
+        let slot = match field {
+            "host-pattern" => &mut patch.host_pattern,
+            "path-prefix" => &mut patch.path_prefix,
+            "port" => &mut patch.port,
+            // `display_name` is NOT NULL, so it has no "cleared" state.
+            other => {
+                return Err(usage_error(format!(
+                    "cannot clear `{other}` — the clearable fields are host-pattern, \
+                     path-prefix, port"
+                )))
+            }
+        };
+        if slot
+            .replace(String::new())
+            .is_some_and(|value| !value.is_empty())
+        {
+            return Err(usage_error(format!(
+                "`--clear {field}` and another value for it contradict each other — pass one"
+            )));
+        }
+    }
+    Ok((parsed.positional(0).cloned(), patch))
 }
 
 pub(super) async fn edit_tenant<W: Write + Send, DB: TenantDb>(
@@ -92,12 +90,11 @@ pub(super) async fn edit_tenant<W: Write + Send, DB: TenantDb>(
 ) -> Result<(), TenancyError> {
     let (slug, patch) = parse_args(args)?;
 
-    let slug = match slug {
-        Some(s) => s,
-        None => manage_interactive::ask("Tenant slug: ")
-            .map_err(TenancyError::Io)?
-            .ok_or_else(|| super::args::usage_error("edit-tenant requires a slug".into()))?,
-    };
+    let slug = positional_or_ask(
+        slug.as_ref(),
+        "Tenant slug: ",
+        "edit-tenant requires a slug",
+    )?;
 
     let registry = pools.registry_pool();
     let applied = apply_with_secrets(&registry, pools.secrets(), &slug, &patch).await?;
@@ -164,6 +161,16 @@ mod tests {
 
         let err = parse(&["acme", "globex"]).expect_err("two slugs");
         assert!(err.to_string().contains("globex"), "{err}");
+    }
+
+    /// `--display-name --deactivate` once renamed the tenant to the flag.
+    #[test]
+    fn a_flag_is_not_a_value() {
+        parse(&["acme", "--display-name", "--deactivate"]).expect_err("no name given");
+        let named = patch(&["acme", "--display-name=--deactivate"]);
+        assert_eq!(named.display_name.as_deref(), Some("--deactivate"));
+        assert_eq!(named.active, None);
+        parse(&["acme", "--port", "1", "--clear", "port"]).expect_err("both ways");
     }
 
     #[test]

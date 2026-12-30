@@ -44,8 +44,7 @@
 
 use std::io::Write;
 
-use crate::auth::password_validators::check_builtin_form_password;
-use crate::manage_interactive::LineSource;
+use crate::manage_interactive::{on_terminal, LineSource};
 use std::path::Path;
 
 use crate::tenancy::TenantDb;
@@ -61,9 +60,9 @@ use super::InitTenancyFn;
 ///
 /// # Errors
 /// Any underlying verb's error (DB failures, validation issues)
-/// surfaces here. The wizard does NOT swallow errors silently —
-/// a failed step aborts the wizard so the user can retry from
-/// where they were.
+/// surfaces here: a failed step aborts the wizard so the user can
+/// retry from where they were. Only a failed account is printed and
+/// asked again.
 pub(super) async fn wizard_cmd<R: LineSource + ?Sized, W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
@@ -106,18 +105,14 @@ pub(super) async fn wizard_cmd<R: LineSource + ?Sized, W: Write + Send, DB: Tena
     // Step 4 — operator (logs into the operator console)
     if prompt_yes_no(reader, writer, "Create an operator account?", true)? {
         let username = prompt_value(reader, writer, "  Operator username", Some("admin"))?;
-        let password = prompt_value(reader, writer, "  Operator password", None)?;
-        if username.is_empty() || password.is_empty() {
-            writeln!(writer, "  (skipped — username and password required)")?;
-        } else if let Err(e) = check_builtin_form_password(&password) {
-            writeln!(writer, "  (skipped — {})", e.message)?;
-        } else {
-            create_operator_cmd(
-                pools,
-                &[username.clone(), "--password".into(), password.clone()],
-                writer,
-            )
-            .await?;
+        // No password on the command line: the verb asks for it, hidden and
+        // twice, and keeps it as typed.
+        loop {
+            let args = [username.clone()];
+            let made = create_operator_cmd(pools, &args, writer).await;
+            if !try_again(reader, writer, made, on_terminal())? {
+                break;
+            }
         }
     }
 
@@ -133,7 +128,7 @@ pub(super) async fn wizard_cmd<R: LineSource + ?Sized, W: Write + Send, DB: Tena
                 pools,
                 registry_url,
                 dir,
-                &[slug.clone(), "--display-name".into(), display.clone()],
+                &[slug.clone(), format!("--display-name={display}")],
                 writer,
             )
             .await?;
@@ -146,24 +141,12 @@ pub(super) async fn wizard_cmd<R: LineSource + ?Sized, W: Write + Send, DB: Tena
             )? {
                 let username =
                     prompt_value(reader, writer, "    Superuser username", Some("admin"))?;
-                let password = prompt_value(reader, writer, "    Superuser password", None)?;
-                if username.is_empty() || password.is_empty() {
-                    writeln!(writer, "    (skipped — username and password required)")?;
-                } else if let Err(e) = check_builtin_form_password(&password) {
-                    writeln!(writer, "    (skipped — {})", e.message)?;
-                } else {
-                    create_superuser_cmd(
-                        pools,
-                        registry_url,
-                        &[
-                            slug.clone(),
-                            username.clone(),
-                            "--password".into(),
-                            password.clone(),
-                        ],
-                        writer,
-                    )
-                    .await?;
+                loop {
+                    let args = [slug.clone(), username.clone()];
+                    let made = create_superuser_cmd(pools, registry_url, &args, writer).await;
+                    if !try_again(reader, writer, made, on_terminal())? {
+                        break;
+                    }
                 }
             }
         }
@@ -171,6 +154,24 @@ pub(super) async fn wizard_cmd<R: LineSource + ?Sized, W: Write + Send, DB: Tena
 
     write_outro(writer)?;
     Ok(())
+}
+
+/// A failed account step (two different passwords, a taken name) is printed
+/// and offered again; off a terminal the wizard goes on without it.
+fn try_again<R: LineSource + ?Sized, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    made: Result<(), super::TenancyError>,
+    on_terminal: bool,
+) -> std::io::Result<bool> {
+    let Err(e) = made else {
+        return Ok(false);
+    };
+    writeln!(writer, "  not created: {e}")?;
+    if !on_terminal {
+        return Ok(false);
+    }
+    prompt_yes_no(reader, writer, "  Try again?", true)
 }
 
 fn write_intro<W: Write>(w: &mut W) -> std::io::Result<()> {
@@ -342,6 +343,84 @@ mod tests {
         prompt_value(&mut r, &mut w, "Password", None).unwrap();
         let out = String::from_utf8(w).unwrap();
         assert!(!out.contains("default:"), "got: {out}");
+    }
+
+    /// The registry of a fresh project on SQLite, migrated.
+    #[cfg(feature = "sqlite")]
+    async fn registry(
+        tmp: &Path,
+    ) -> (
+        TenantPools<crate::sql::sqlx::Sqlite>,
+        String,
+        std::path::PathBuf,
+    ) {
+        let url = format!("sqlite://{}?mode=rwc", tmp.join("reg.db").display());
+        let pool = crate::sql::SqlitePool::connect(&url)
+            .await
+            .expect("connect");
+        let pools = TenantPools::<crate::sql::sqlx::Sqlite>::new(pool);
+        let dir = tmp.join("migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = vec!["migrate-registry".to_owned()];
+        super::super::run_with_writer(&pools, &url, &dir, args, &mut Vec::new())
+            .await
+            .expect("migrate-registry");
+        (pools, url, dir)
+    }
+
+    /// Runs the wizard's operator step only, for `admin`.
+    #[cfg(feature = "sqlite")]
+    async fn operator_step(tmp: &Path, retries: &str) -> (Option<String>, String) {
+        use crate::sql::FetcherPool as _;
+        let (pools, url, dir) = registry(tmp).await;
+        let mut out = Vec::new();
+        wizard_cmd(
+            &pools,
+            &url,
+            &dir,
+            crate::tenancy::bootstrap::init_tenancy,
+            // No app, no init, no migrate; an operator `admin`; no tenant.
+            &mut Cursor::new(format!("n\nn\nn\ny\nadmin\n{retries}n\n")),
+            &mut out,
+        )
+        .await
+        .expect("wizard");
+        let found = crate::tenancy::Operator::objects()
+            .fetch(&pools.registry_pool())
+            .await
+            .expect("operators");
+        let hash = found.into_iter().next().map(|o| o.password_hash);
+        (hash, String::from_utf8(out).unwrap())
+    }
+
+    /// The verb asks: hidden, twice, again after a mismatch, kept as typed.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn an_account_password_is_kept_as_typed_and_a_mismatch_asked_again() {
+        use crate::manage_interactive::script;
+        const TYPED: &str = " --a long secret 91 ";
+        let tmp = tempfile::tempdir().unwrap();
+        script::answer(&[TYPED, "another one 91", TYPED, TYPED]);
+        let (hash, out) = operator_step(tmp.path(), "y\n").await;
+        let hash = hash.unwrap_or_else(|| panic!("no operator: {out}"));
+        assert!(crate::tenancy::password::verify(TYPED, &hash).unwrap());
+        assert!(out.contains("passwords didn't match"), "{out}");
+        assert!(!out.contains("long secret"), "{out}");
+        assert_eq!(script::asked().len(), 4, "{:?}", script::asked());
+    }
+
+    /// Nobody to ask: the step says how to pass one, and the wizard goes on.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn off_a_terminal_an_account_is_left_out_and_the_wizard_ends_well() {
+        if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let (hash, out) = operator_step(tmp.path(), "").await;
+        assert!(hash.is_none(), "{out}");
+        assert!(out.contains("--password-stdin"), "{out}");
+        assert!(out.contains("Wizard complete"), "{out}");
     }
 
     /// The outro sends people to the login the console really serves.

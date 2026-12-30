@@ -271,6 +271,18 @@ impl FirstAdminHandover {
         self.ttl.as_secs() / 3600
     }
 
+    /// How long a link stays valid, for the text around it: "72 hours",
+    /// "30 minutes".
+    pub(crate) fn valid_for(&self) -> String {
+        let minutes = self.ttl.as_secs() / 60;
+        let (n, unit) = if minutes >= 60 && minutes % 60 == 0 {
+            (minutes / 60, "hour")
+        } else {
+            (minutes, "minute")
+        };
+        format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+    }
+
     /// Issue `admin`'s link and mail it, or hand it back. `request_host`
     /// is the caller's `Host`, the last fallback for the tenant's port.
     ///
@@ -380,10 +392,10 @@ impl FirstAdminHandover {
             .body(format!(
                 "An administrator account was created for you on {name}.\n\n\
                  {}: {sign_in_as}\n\n\
-                 Set your password here. The link works once and expires in {} hours:\n\
+                 Set your password here. The link works once and expires in {}:\n\
                  {}\n",
                 field.label(),
-                self.ttl_hours(),
+                self.valid_for(),
                 link.expose(),
             ))
     }
@@ -569,6 +581,21 @@ mod tests {
             o.slug = "acme".into();
             o.host_pattern = Some("acme.localhost".into());
         })
+    }
+
+    /// Half an hour is not "0 hours".
+    #[test]
+    fn the_validity_text_names_minutes_too() {
+        for (secs, text) in [
+            (1800, "30 minutes"),
+            (3600, "1 hour"),
+            (5400, "90 minutes"),
+            (72 * 3600, "72 hours"),
+        ] {
+            let ttl = std::time::Duration::from_secs(secs);
+            let handover = FirstAdminHandover::new(&secret()).ttl(ttl);
+            assert_eq!(handover.valid_for(), text);
+        }
     }
 
     #[test]

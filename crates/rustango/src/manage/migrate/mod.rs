@@ -96,7 +96,7 @@ use startapp::*;
 pub(crate) use startapp::{write_startapp_files, write_startapp_report};
 use template_check::*;
 
-use crate::cli_args::{no_args, ArgError};
+use crate::cli_args::{no_args, parse, ArgError, Spec};
 
 pub(crate) use crate::migrate::ensure::{ensure_bootstrap_tables, ensure_tenant_bootstrap_tables};
 pub(crate) use crate::migrate::fixture_values::*;
@@ -376,7 +376,7 @@ async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
         "createeventstable" => {
             crate::http::sse::ensure_events_table(pool)
                 .await
-                .map_err(|e| MigrateError::Validation(format!("createeventstable: {e}")))?;
+                .map_err(|e| MigrateError::during("createeventstable", std::io::Error::other(e)))?;
             writeln!(
                 writer,
                 "createeventstable: ensured table rustango_events exists"
@@ -407,6 +407,194 @@ async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
     }
 }
 
+/// The `make:*` verbs, the same in a tenancy project's help.
+pub(crate) fn print_make_help<W: Write>(w: &mut W) -> std::io::Result<()> {
+    writeln!(
+        w,
+        "  make:viewset <Name> [--model <Model>] [--tenant | --no-tenant]"
+    )?;
+    writeln!(
+        w,
+        "    --tenant emits a `ViewSet::for_model(...).tenant_router(...)`"
+    )?;
+    writeln!(
+        w,
+        "    shape that resolves a per-request connection via `Tenant`"
+    )?;
+    writeln!(
+        w,
+        "    instead of baking a pool at mount time (required for tenancy)."
+    )?;
+    writeln!(
+        w,
+        "    Auto-detected from Cargo.toml when the rustango dep enables"
+    )?;
+    writeln!(
+        w,
+        "    `tenancy` — pass `--no-tenant` to override the auto-detection."
+    )?;
+    writeln!(w, "  make:views <Model> [--tenant | --no-tenant]")?;
+    writeln!(
+        w,
+        "    The five HTML pages of a model (list, detail, create, update,"
+    )?;
+    writeln!(
+        w,
+        "    delete) with their templates. Writes need a login. Mounts them."
+    )?;
+    writeln!(w, "  make:api_routes <app> [--tenant]")?;
+    writeln!(
+        w,
+        "    Scaffold src/<app>/api_routes.rs — the per-app composer that"
+    )?;
+    writeln!(
+        w,
+        "    merges every viewset's router into a single Router<()>."
+    )?;
+    writeln!(w, "  make:serializer <Name> [--model <Model>]")?;
+    writeln!(w, "  make:form <Name>")?;
+    writeln!(w, "  make:job <Name>")?;
+    writeln!(w, "  make:scheduled <Name>")?;
+    writeln!(w, "  make:worker <Name>")?;
+    writeln!(w, "  make:notification <Name>")?;
+    writeln!(w, "  make:middleware <Name>")?;
+    writeln!(w, "  make:test <Name>")?;
+    writeln!(
+        w,
+        "      Scaffold a single source file with the chosen shape."
+    )?;
+    writeln!(
+        w,
+        "      Writes to src/<snake_name>.rs (skips if exists).\n"
+    )?;
+    Ok(())
+}
+
+/// The verbs that act on the one database, or a tenancy project's registry;
+/// both helps print them.
+pub(crate) fn print_shared_help<W: Write>(w: &mut W) -> std::io::Result<()> {
+    writeln!(w, "  about")?;
+    writeln!(w, "      Print framework version, registered models/apps,")?;
+    writeln!(w, "      and detected backend configuration.\n")?;
+    #[cfg(feature = "cache")]
+    {
+        writeln!(w, "  clear-cache [--table <name>]")?;
+        writeln!(w, "      (alias: clearsessions)")?;
+        writeln!(
+            w,
+            "      Purge expired rows from a DatabaseCache-backed table."
+        )?;
+        writeln!(w, "      Default table: rustango_cache.\n")?;
+        writeln!(w, "  createcachetable [--table <name>]")?;
+        writeln!(w, "      (alias: create-cache-table)")?;
+        writeln!(
+            w,
+            "      Idempotent CREATE TABLE IF NOT EXISTS for DatabaseCache."
+        )?;
+        writeln!(w, "      Default table: rustango_cache. Safe to re-run.\n")?;
+    }
+    #[cfg(feature = "sse")]
+    {
+        writeln!(w, "  createeventstable")?;
+        writeln!(
+            w,
+            "      Create rustango_events for ClusterEventBus::table. Safe to re-run.\n"
+        )?;
+    }
+    writeln!(
+        w,
+        "  sendtestemail --to <addr> [--from <addr>] [--subject <text>]"
+    )?;
+    writeln!(
+        w,
+        "      Send a test message through the [mail] backend (console / memory /"
+    )?;
+    writeln!(
+        w,
+        "      null / smtp). Use to verify SMTP credentials before deploy.\n"
+    )?;
+    writeln!(w, "  showmodels [--format plain|json] [--app <label>]")?;
+    writeln!(
+        w,
+        "      Print every model registered via #[derive(Model)] + inventory."
+    )?;
+    writeln!(
+        w,
+        "      Confirms registration / debugs missing-model surprises.\n"
+    )?;
+    writeln!(w, "  showurls [--format plain|json]")?;
+    writeln!(
+        w,
+        "      Print every named URL pattern registered via `register_url!`."
+    )?;
+    writeln!(
+        w,
+        "      Useful for debugging routing + auditing `{{% url %}}` references.\n"
+    )?;
+    writeln!(
+        w,
+        "  db:dump [--out <file>] [--data-only|--schema-only] [--no-owner]"
+    )?;
+    writeln!(
+        w,
+        "      Run pg_dump against the app's database. Default: prints SQL to"
+    )?;
+    writeln!(
+        w,
+        "      stdout (omit --out to pipe). --data-only / --schema-only"
+    )?;
+    writeln!(
+        w,
+        "      mirror pg_dump's flags. --no-owner skips OWNER lines.\n"
+    )?;
+    writeln!(w, "  db:restore <file> [--clean --yes]")?;
+    writeln!(
+        w,
+        "      Run psql against the app's database with `\\i <file>`, in one transaction. With"
+    )?;
+    writeln!(
+        w,
+        "      --clean, prepend a `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`"
+    )?;
+    writeln!(
+        w,
+        "      so the restore lands on a clean database; --yes confirms the drop.\n"
+    )?;
+    writeln!(w, "  db:info")?;
+    writeln!(
+        w,
+        "      Print the resolved DB URL (password redacted), detected"
+    )?;
+    writeln!(w, "      backend, and which backend Cargo features are")?;
+    writeln!(w, "      compiled in. Read-only — does not connect.\n")?;
+    writeln!(w, "  inspectdb [--schema <name>] [--table <name>]")?;
+    writeln!(
+        w,
+        "      Connect to the app's database and emit `#[derive(Model)]`"
+    )?;
+    writeln!(
+        w,
+        "      source for every base table in `--schema` (default `public`)."
+    )?;
+    writeln!(w, "      Pipe to a file the user reviews + edits. Adopts")?;
+    writeln!(w, "      rustango against an existing database")?;
+    writeln!(w, "      without rewriting it.\n")?;
+    writeln!(w, "  dbshell")?;
+    writeln!(
+        w,
+        "      Open the database's own client on the app's database.\n"
+    )?;
+    writeln!(w, "  docs")?;
+    writeln!(
+        w,
+        "      Open docs.rs/rustango in the default browser. Set \
+         RUSTANGO_NO_BROWSER to just print the URL.\n"
+    )?;
+    writeln!(w, "  version | --version")?;
+    writeln!(w, "      Print the rustango framework version.\n")?;
+    Ok(())
+}
+
 /// The help; the migration verbs follow the engine of the project around `dir`.
 fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
     writeln!(w, "rustango::manage — migration and admin command runner\n")?;
@@ -418,9 +606,6 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
     } else {
         print_v1_migration_help(w)?;
     }
-    writeln!(w, "  about")?;
-    writeln!(w, "      Print framework version, registered models/apps,")?;
-    writeln!(w, "      and detected backend configuration.\n")?;
     writeln!(
         w,
         "  check [--deploy | --settings | --templates [--dir <path>]...]"
@@ -527,31 +712,6 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
         w,
         "      N newest per row. N <= 0 deletes everything and needs --yes.\n"
     )?;
-    #[cfg(feature = "cache")]
-    {
-        writeln!(w, "  clear-cache [--table <name>]")?;
-        writeln!(w, "      (alias: clearsessions)")?;
-        writeln!(
-            w,
-            "      Purge expired rows from a DatabaseCache-backed table."
-        )?;
-        writeln!(w, "      Default table: rustango_cache.\n")?;
-        writeln!(w, "  createcachetable [--table <name>]")?;
-        writeln!(w, "      (alias: create-cache-table)")?;
-        writeln!(
-            w,
-            "      Idempotent CREATE TABLE IF NOT EXISTS for DatabaseCache."
-        )?;
-        writeln!(w, "      Default table: rustango_cache. Safe to re-run.\n")?;
-    }
-    #[cfg(feature = "sse")]
-    {
-        writeln!(w, "  createeventstable")?;
-        writeln!(
-            w,
-            "      Create rustango_events for ClusterEventBus::table. Safe to re-run.\n"
-        )?;
-    }
     #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
     {
         writeln!(w, "  reseal-jobs [--apply]")?;
@@ -560,36 +720,6 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
             "      Re-seal sealed job payloads with the current key (dry run without --apply).\n"
         )?;
     }
-    writeln!(
-        w,
-        "  sendtestemail --to <addr> [--from <addr>] [--subject <text>]"
-    )?;
-    writeln!(
-        w,
-        "      Send a test message through the [mail] backend (console / memory /"
-    )?;
-    writeln!(
-        w,
-        "      null / smtp). Use to verify SMTP credentials before deploy.\n"
-    )?;
-    writeln!(w, "  showmodels [--format plain|json] [--app <label>]")?;
-    writeln!(
-        w,
-        "      Print every model registered via #[derive(Model)] + inventory."
-    )?;
-    writeln!(
-        w,
-        "      Confirms registration / debugs missing-model surprises.\n"
-    )?;
-    writeln!(w, "  showurls [--format plain|json]")?;
-    writeln!(
-        w,
-        "      Print every named URL pattern registered via `register_url!`."
-    )?;
-    writeln!(
-        w,
-        "      Useful for debugging routing + auditing `{{% url %}}` references.\n"
-    )?;
     writeln!(w, "  loaddata <fixture.json> [--fail-fast]")?;
     writeln!(
         w,
@@ -612,14 +742,6 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
         w,
         "      --model limits to a single model; pass multiple times for a set.\n"
     )?;
-    writeln!(w, "  docs")?;
-    writeln!(
-        w,
-        "      Open docs.rs/rustango in the default browser. Set \
-         RUSTANGO_NO_BROWSER to just print the URL.\n"
-    )?;
-    writeln!(w, "  version | --version")?;
-    writeln!(w, "      Print the rustango framework version.\n")?;
     writeln!(
         w,
         "  (To bootstrap a new project from scratch, install + run"
@@ -628,112 +750,8 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
         w,
         "  `cargo install cargo-rustango` then `cargo rustango new <name>`.)\n"
     )?;
-    writeln!(
-        w,
-        "  make:viewset <Name> [--model <Model>] [--tenant | --no-tenant]"
-    )?;
-    writeln!(
-        w,
-        "    --tenant emits a `ViewSet::for_model(...).tenant_router(...)`"
-    )?;
-    writeln!(
-        w,
-        "    shape that resolves a per-request connection via `Tenant`"
-    )?;
-    writeln!(
-        w,
-        "    instead of baking a pool at mount time (required for tenancy)."
-    )?;
-    writeln!(
-        w,
-        "    Auto-detected from Cargo.toml when the rustango dep enables"
-    )?;
-    writeln!(
-        w,
-        "    `tenancy` — pass `--no-tenant` to override the auto-detection."
-    )?;
-    writeln!(w, "  make:views <Model> [--tenant | --no-tenant]")?;
-    writeln!(
-        w,
-        "    The five HTML pages of a model (list, detail, create, update,"
-    )?;
-    writeln!(
-        w,
-        "    delete) with their templates. Writes need a login. Mounts them."
-    )?;
-    writeln!(w, "  make:api_routes <app> [--tenant]")?;
-    writeln!(
-        w,
-        "    Scaffold src/<app>/api_routes.rs — the per-app composer that"
-    )?;
-    writeln!(
-        w,
-        "    merges every viewset's router into a single Router<()>."
-    )?;
-    writeln!(w, "  make:serializer <Name> [--model <Model>]")?;
-    writeln!(w, "  make:form <Name>")?;
-    writeln!(w, "  make:job <Name>")?;
-    writeln!(w, "  make:scheduled <Name>")?;
-    writeln!(w, "  make:worker <Name>")?;
-    writeln!(w, "  make:notification <Name>")?;
-    writeln!(w, "  make:middleware <Name>")?;
-    writeln!(w, "  make:test <Name>")?;
-    writeln!(
-        w,
-        "      Scaffold a single source file with the chosen shape."
-    )?;
-    writeln!(
-        w,
-        "      Writes to src/<snake_name>.rs (skips if exists).\n"
-    )?;
-    writeln!(
-        w,
-        "  db:dump [--out <file>] [--data-only|--schema-only] [--no-owner]"
-    )?;
-    writeln!(
-        w,
-        "      Run pg_dump against the app's database. Default: prints SQL to"
-    )?;
-    writeln!(
-        w,
-        "      stdout (omit --out to pipe). --data-only / --schema-only"
-    )?;
-    writeln!(
-        w,
-        "      mirror pg_dump's flags. --no-owner skips OWNER lines.\n"
-    )?;
-    writeln!(w, "  db:restore <file> [--clean --yes]")?;
-    writeln!(
-        w,
-        "      Run psql against the app's database with `\\i <file>`, in one transaction. With"
-    )?;
-    writeln!(
-        w,
-        "      --clean, prepend a `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`"
-    )?;
-    writeln!(
-        w,
-        "      so the restore lands on a clean database; --yes confirms the drop.\n"
-    )?;
-    writeln!(w, "  db:info")?;
-    writeln!(
-        w,
-        "      Print the resolved DB URL (password redacted), detected"
-    )?;
-    writeln!(w, "      backend, and which backend Cargo features are")?;
-    writeln!(w, "      compiled in. Read-only — does not connect.\n")?;
-    writeln!(w, "  inspectdb [--schema <name>] [--table <name>]")?;
-    writeln!(
-        w,
-        "      Connect to the app's database and emit `#[derive(Model)]`"
-    )?;
-    writeln!(
-        w,
-        "      source for every base table in `--schema` (default `public`)."
-    )?;
-    writeln!(w, "      Pipe to a file the user reviews + edits. Adopts")?;
-    writeln!(w, "      rustango against an existing database")?;
-    writeln!(w, "      without rewriting it.\n")?;
+    print_make_help(w)?;
+    print_shared_help(w)?;
     writeln!(w, "  startapp <name> [--with-manage-bin]")?;
     writeln!(w, "      Scaffold an app module under src/<name>/")?;
     writeln!(
@@ -939,7 +957,11 @@ async fn clear_builtin_grants_cmd<W: Write>(
     no_args(args, "clear-builtin-grants")?;
     let n = crate::auth::permissions::clear_builtin_grants(pool)
         .await
-        .map_err(|e| MigrateError::Validation(e.to_string()))?;
+        .map_err(|e| match e {
+            crate::tenancy::TenancyError::Exec(e) => MigrateError::Exec(e),
+            crate::tenancy::TenancyError::Driver(e) => MigrateError::Driver(e),
+            e => MigrateError::Validation(e.to_string()),
+        })?;
     writeln!(w, "removed {n} framework grant row(s)")?;
     Ok(())
 }
