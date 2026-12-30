@@ -205,6 +205,29 @@ async fn change_password_refuses_the_same_password(pool: &Pool) {
     );
 }
 
+/// The bare change-password form leaves an audit row by the user.
+async fn a_web_password_change_is_audited(pool: &Pool) {
+    let me = seed(pool, "webpw").await;
+    let app = app(pool);
+    let cookie = login(&app, &me).await;
+    let form = format!(
+        "_csrf=t&current_password={old}&new_password={new}&new_password_confirm={new}",
+        old = secrets::password("single-db-admin-pw-1"),
+        new = secrets::password("single-db-admin-pw-2"),
+    );
+    let (status, body, _) = send(&app, "/account/password", form, &cookie).await;
+    assert!(status.is_success() || status.is_redirection(), "{body}");
+    assert_ne!(
+        reload(pool, &me.username).await.password_hash,
+        me.password_hash
+    );
+    let pk = admin_id(&me).to_string();
+    assert_eq!(
+        audit_sources(pool, "rustango_admin_users", &pk).await,
+        [format!("user:{pk}")]
+    );
+}
+
 /// `reset-password` and `change-password` replace the hash and audit as `cli`.
 async fn password_verbs_replace_the_hash(pool: &Pool) {
     let me = seed(pool, "pw").await;
@@ -426,6 +449,7 @@ tri_dialect_test!(
     scenarios: [
         admin_edit_records_the_signed_in_user,
         change_password_refuses_the_same_password,
+        a_web_password_change_is_audited,
         password_verbs_replace_the_hash,
         set_admin_active_off_ends_sessions,
         audit_cleanup_trims_old_entries,

@@ -24,6 +24,17 @@ pub(super) fn explain(e: ops::OperatorError) -> TenancyError {
     }
 }
 
+/// A shell's act on operator `id`, under the action name the console writes.
+pub(super) async fn audit_operator(
+    registry: &crate::sql::Pool,
+    id: i64,
+    action: &str,
+) -> Result<(), TenancyError> {
+    let table = <crate::tenancy::Operator as crate::core::Model>::SCHEMA.table;
+    crate::auth::account_audit::record_cli(registry, table, id, action).await?;
+    Ok(())
+}
+
 pub(super) async fn list_operators<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
@@ -99,11 +110,15 @@ pub(super) async fn set_operator_active<W: Write + Send, DB: TenantDb>(
             "`{username}` was already {}",
             if active { "active" } else { "inactive" }
         )?,
-        Outcome::Changed => writeln!(
-            w,
-            "{} `{username}`",
-            if active { "activated" } else { "deactivated" }
-        )?,
+        Outcome::Changed => {
+            let (action, done) = if active {
+                ("operator_activate", "activated")
+            } else {
+                ("operator_deactivate", "deactivated")
+            };
+            writeln!(w, "{done} `{username}`")?;
+            audit_operator(&registry, target.id.require()?, action).await?;
+        }
     }
     Ok(())
 }
@@ -116,7 +131,6 @@ pub(super) async fn reset_operator_totp<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    use crate::orm::audit::{AuditOp, AuditSource, PendingEntry};
     use crate::tenancy::operator_totp;
     const USAGE: &str = "reset-operator-totp <username>";
     let parsed = super::args::parse(
@@ -143,15 +157,7 @@ pub(super) async fn reset_operator_totp<W: Write + Send, DB: TenantDb>(
         )?;
         return Ok(());
     }
-    crate::orm::audit::ensure_table(&registry).await?;
-    let entry = PendingEntry::new(
-        "rustango_operators",
-        id.to_string(),
-        AuditOp::Action,
-        AuditSource::Custom("cli".into()),
-        serde_json::json!({ "action": "totp_reset" }),
-    );
-    crate::orm::audit::emit_one(&registry, &entry).await?;
+    audit_operator(&registry, id, "totp_reset").await?;
     writeln!(
         w,
         "two-factor device removed for operator `{username}`; their sessions are ended"

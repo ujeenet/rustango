@@ -743,6 +743,8 @@ async fn change_password_submit(
         }
     }
 
+    account_audit_as(&state, user_id, session.actor(), "password_change").await;
+
     // This request's cookie holds the OLD password fingerprint, so the
     // gate would sign it out on the next request. Re-issue the cookie
     // with the new fingerprint: this device stays signed in, and every
@@ -1061,16 +1063,8 @@ pub(super) async fn account_audit_as(
     source: crate::orm::audit::AuditSource,
     action: &str,
 ) {
-    let entry = crate::orm::audit::PendingEntry::new(
-        AdminUser::SCHEMA.table,
-        user_id.to_string(),
-        crate::orm::audit::AuditOp::Action,
-        source,
-        serde_json::json!({ "action": action }),
-    );
-    if let Err(e) = crate::orm::audit::emit_security(&state.pool, &entry).await {
-        tracing::warn!(target: "rustango::admin", error = %e, action, "account audit entry");
-    }
+    let table = AdminUser::SCHEMA.table;
+    crate::auth::account_audit::record_or_log(&state.pool, table, user_id, source, action).await;
 }
 
 /// `POST /account/totp/disable`: a current code turns the device off.
