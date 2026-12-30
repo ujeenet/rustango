@@ -2657,10 +2657,7 @@ impl Place {
         match socket {
             Some(s) => Self::Socket(file_identity(s)),
             None if host.starts_with('/') => Self::Socket(file_identity(Path::new(host))),
-            None => {
-                let host = host.trim_start_matches('[').trim_end_matches(']');
-                Self::Host(host.trim_end_matches('.').to_ascii_lowercase())
-            }
+            None => Self::Host(crate::sql::server::normalized_host(host)),
         }
     }
 }

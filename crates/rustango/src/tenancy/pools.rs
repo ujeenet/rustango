@@ -3840,7 +3840,7 @@ pub(crate) fn tag_org_url<'a>(org: &Org, url: &'a str) -> std::borrow::Cow<'a, s
 /// Add `application_name=<tag>` to a Postgres URL: a startup parameter, not
 /// a session `SET`, so it never leaks. Last in the query, so it wins.
 fn tag_postgres_url<'a>(url: &'a str, tag: Option<&str>) -> std::borrow::Cow<'a, str> {
-    let pg = url.starts_with("postgres:") || url.starts_with("postgresql:");
+    let pg = BackendKind::of_url(url) == Some(BackendKind::Postgres);
     match tag {
         Some(tag) if pg => {
             let sep = if url.contains('?') { '&' } else { '?' };
@@ -3897,6 +3897,10 @@ mod tag_postgres_url_tests {
         assert_eq!(
             tag_postgres_url("postgresql://h/db", Some("t")),
             "postgresql://h/db?application_name=t"
+        );
+        assert_eq!(
+            tag_postgres_url("PostgreSQL://h/db", Some("t")),
+            "PostgreSQL://h/db?application_name=t"
         );
         assert_eq!(tag_postgres_url("mysql://h/db", Some("t")), "mysql://h/db");
         assert_eq!(tag_postgres_url("postgres://h/db", None), "postgres://h/db");

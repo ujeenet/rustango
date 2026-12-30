@@ -66,6 +66,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Tenant webhook: an empty `host_pattern` or `display_name` counts as not sent.
 - `ensure-tenant-roles --adopt` waits 30 seconds before it drops the old login, also when it goes on after a stopped run. Before, other servers could lose their login.
 - Content type ids are read again after another server created or purged a tenant.
+- A saved server is found as a tenant's admin when the URL writes its host as `[::1]` or with a dot at the end.
+- `POSTGRES://`, `PostgreSQL://` and `MySQL://` are read like the lowercase schemes in every place.
 - `migrate-tenant-storage` is recorded as a run. A purge, password change or setup can no longer start in the middle of a move, nor a move in the middle of them.
 - Purge reads the tenant again after it opens its run, so a tenant moved meanwhile is not purged at its old place.
 - Operator console: a purge started there is written to the audit log when it fails too.

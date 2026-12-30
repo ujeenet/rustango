@@ -301,7 +301,7 @@ impl Database {
 
     fn at(url: &str) -> Self {
         let scheme = url.split(':').next().unwrap_or_default();
-        let (system, usual) = match scheme {
+        let (system, usual) = match scheme.to_ascii_lowercase().as_str() {
             "postgres" | "postgresql" => ("postgresql", 5432),
             "mysql" => ("mysql", 3306),
             "sqlite" => ("sqlite", 0),
@@ -553,6 +553,10 @@ mod tests {
             (
                 "postgres://zz:leak@db.internal:6432/shop?sslmode=require",
                 "postgresql server.address=db.internal server.port=6432 db.namespace=shop",
+            ),
+            (
+                "Postgres://zz:leak@db.internal/shop",
+                "postgresql server.address=db.internal db.namespace=shop",
             ),
             (
                 "mysql://zz:leak@10.0.0.7:3306/shop",

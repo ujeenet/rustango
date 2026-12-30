@@ -679,6 +679,7 @@ impl DbServer {
 
     /// Whether tenant `url` lives on this server.
     fn holds(&self, backend: BackendKind, url: &str) -> Uses {
+        use crate::sql::server::normalized_host;
         let same_host = |host: &str, port: u16| {
             let ours = self.host.as_deref().map(normalized_host);
             let ours_port = self
@@ -889,16 +890,6 @@ impl TenantDatabase {
     }
 }
 
-/// `[::1]` → `::1`, `DB.Example.` → `db.example`.
-fn normalized_host(h: &str) -> String {
-    let h = h.trim();
-    let h = h
-        .strip_prefix('[')
-        .and_then(|x| x.strip_suffix(']'))
-        .unwrap_or(h);
-    h.strip_suffix('.').unwrap_or(h).to_ascii_lowercase()
-}
-
 /// Every saved server, by name.
 ///
 /// # Errors
@@ -930,7 +921,7 @@ fn only_at(
 ) -> Result<Option<DbServer>, DbServerError> {
     let mut at: Vec<DbServer> = servers
         .into_iter()
-        .filter(|s| s.active && s.server_host().as_ref() == Some(place))
+        .filter(|s| s.active && s.server_host().is_some_and(|h| h.same_server(place)))
         .collect();
     if at.len() > 1 {
         return Err(DbServerError::SamePlace {
@@ -1406,6 +1397,12 @@ mod tests {
             .unwrap()
             .is_some());
         assert!(only_at(vec![pg("elsewhere")], &at).unwrap().is_none());
+        // A URL keeps the brackets and the trailing dot; the saved row has neither.
+        for (saved, host) in [("::1", "[::1]"), ("db.internal", "DB.internal.")] {
+            let url = format!("postgres://u:p@{host}:6543/t");
+            let at = crate::sql::server::ServerHost::of_url(&url).unwrap();
+            assert!(only_at(vec![pg(saved)], &at).unwrap().is_some(), "{host}");
+        }
     }
 
     fn pg(host: &str) -> DbServer {

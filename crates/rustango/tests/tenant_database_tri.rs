@@ -285,10 +285,15 @@ async fn probe_reports_rights(admin: &ServerAdmin, admin_url: Option<&str>) {
     assert!(!plain.can_create_user, "{plain:?}");
     assert!(!plain.can_provision());
 
-    let wrong = ServerAdmin::probe_url(&as_user(url, a.as_str(), &secrets::password("wrong")), T)
+    let wrong = as_user(url, a.as_str(), &secrets::password("wrong"));
+    // The scheme is read in any case.
+    let (scheme, rest) = wrong.split_once("://").unwrap();
+    let wrong = format!("{}://{rest}", scheme.to_uppercase());
+    let wrong = ServerAdmin::probe_url(&wrong, T)
         .await
         .expect("a refused login is a report");
     assert!(!wrong.can_login, "{wrong:?}");
+    assert_eq!(wrong.backend, plain.backend);
     clean(admin, &[&a]).await;
 }
 
