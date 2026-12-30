@@ -169,6 +169,17 @@ Nothing to change in your code. There is no migration.
   it in `RUSTANGO_OUTBOUND_ALLOW`.
 - **`escapejs`** also writes `$` and `{` as `\u0024` and `\u007B`. JavaScript
   reads the same text.
+- **`CreateView`, `UpdateView`, `DeleteView`** panic at start on `rustango_orgs`
+  and `rustango_org_hosts`. Use a ViewSet, the admin or the operator console.
+- **`oauth2_router`** over HTTPS names its flow cookie
+  `__Host-rustango_oauth_flow`. A sign-in in progress during the upgrade starts
+  again. A callback opened twice answers `400`.
+- **MCP metadata:** `authorization_servers` holds the issuer, such as
+  `https://h/mcp`. A client that opened it as a document must add
+  `/.well-known/oauth-authorization-server`.
+- **`MediaManager`:** `tag`, `set_tags` and `move_to_collection` return
+  `MediaError::NotFound` for a missing or deleted row. They read the row first,
+  one more query per call.
 
 ## 0.99.4
 

@@ -66,6 +66,43 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `RegisteredHostResolver` sees a tenant changed on another server.
 - A model with a sealed field and no key stops every server and worker at start, not only the multi-tenant server.
 - `AppBuilder` in production refuses a sign-in lockout that is not shared between servers, as `runserver` does.
+- `UpdateView`: a field sent back as the form showed it keeps its stored value. Before, a save cut a date and time to whole seconds, turned an empty text into NULL and changed line breaks.
+- `ListView`: `filter_fields`, `search_fields` and `ordering_fields` accept a SQL column name, as documented. Before, such a filter was ignored and every row was listed.
+- `UpdateView`: a save with nothing changed goes to the success page. Edited text is stored with LF line breaks.
+- `CreateView`, `UpdateView` and `DeleteView` refuse to mount on the tenant tables `rustango_orgs` and `rustango_org_hosts`. They cannot check that a host is free.
+- Translations editor: a save writes only the cells you changed. Before, it could undo what another person saved meanwhile.
+- Translations editor: a value with line breaks keeps them, and a form over 1 MiB is saved up to the app's own body limit. Before, a larger form was lost.
+- `SessionStore`: a user's session list lives as long as the sessions in use. Before, `sessions_of` and `revoke` could miss one after its first lifetime.
+- `oauth2_router`: over HTTPS the flow cookie is named `__Host-rustango_oauth_flow`, and a flow signs in once per process.
+- SSO: an ID token with a fractional `exp` or `nbf` is accepted, and one whose `nbf` is not a number is refused.
+- CSRF: an empty cookie is replaced with a new token. Before, every form failed until the cookie was deleted.
+- Admin SSO: the two-factor form accepts the origins in `trusted_origins`.
+- `EtagLayer`: a 304 keeps every line of a repeated header such as `Vary`.
+- `CspNonceLayer`: the nonce is written into every policy header, not only the first.
+- `CompressionLayer`: `no-transform` on a second `Cache-Control` line counts too.
+- `Vary` keeps the names of all its lines when a layer adds one.
+- `Accept`, `Accept-Language` and `Accept-Encoding` read a `q=` weight in the same way.
+- `PageKey::locale` lets `CachePageLayer::invalidate` delete the stored page of one language at once.
+- `FileCache`: `set_forever` entries are not evicted while they fit their own caps, as in `InMemoryCache`.
+- `InMemoryCache`: `incr` without a lifetime keeps a `set_forever` entry safe from eviction.
+- `get_or_set` computes the value again when the stored one does not fit the type. Before, it failed until the entry expired.
+- Admin: a new inline row gets its read-only time, as on the row's own page. Before, the save was refused.
+- Admin: Delete on a row's page follows the delete right, and Edit the change right.
+- Admin: before one row of a runtime table is deleted, the question names the rows that go with it.
+- Admin list: "Clear all" stays in the trash view, and with an action chosen in both bars the bar you pressed wins.
+- Admin: a linked row named by a number, a date or a yes/no field shows that name in lists and suggestions.
+- Admin: a slug filled in as you type is the one `slugify` makes, also for letters such as `ß` and `ø`. The same goes for the new-tenant page.
+- `slugify_unicode` keeps combining marks, so Hindi or Thai words are not split.
+- Audit log: a page past the end shows the last page.
+- Admin date filter: a day the month does not have, such as 31 February, is ignored.
+- Operator console: a logo or favicon up to the brand limit is accepted. Before, 2 MiB for the whole form was the end.
+- Page links: a `?` inside a query value is kept.
+- MCP: with `allowed_origins`, a browser can read the 429 and 413 answers and the `Retry-After` and `WWW-Authenticate` headers. Preflight requests no longer count against the rate limit.
+- MCP: the protected-resource document names the issuer, as RFC 9728 asks, not the address of its metadata.
+- ViewSet OpenAPI: request bodies state the serializer's length and number limits.
+- Media: moving or tagging a file that is missing or deleted answers `404`.
+- `HttpClient` honours a `Retry-After` given as a date.
+- Flat pages: a path with spaces or non-ASCII letters is found.
 
 ## [0.99.4] — 2026-12-28
 

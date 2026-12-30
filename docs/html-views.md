@@ -335,6 +335,13 @@ UpdateView::for_model(Post::SCHEMA, &["title", "body"])
 A listed field the POST leaves out keeps its stored value. The one exception is
 a `bool`: browsers send nothing for an unticked checkbox, so it saves `false`.
 
+A field sent back as the form showed it also keeps its stored value, so the
+microseconds of a time or an empty text are not lost. New text is saved with LF line
+breaks. When nothing changed, the user still goes to the success page.
+
+The three form views refuse to mount on `rustango_orgs` and `rustango_org_hosts`:
+they cannot check that a host is free. Use a ViewSet or the admin for those.
+
 **DeleteView** — `GET /posts/{pk}/delete` renders a confirmation page
 (`posts_confirm_delete.html`, with `object`); `POST` deletes and `303`s.
 

@@ -314,7 +314,7 @@ code with the relation's accessor, for example `product.tags_m2m().set(...)`.
 
 `prepopulated_fields = "slug:title"` emits client-side JS that slugifies the
 source field into the target as you type (combine multiple sources with
-`+`, e.g. `"slug:section+title"`). `readonly_fields` renders the named fields as
+`+`, e.g. `"slug:section+title"`). It follows the rule of `rustango::text::slugify`. `readonly_fields` renders the named fields as
 escaped text on the form instead of inputs.
 
 ---
