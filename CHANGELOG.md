@@ -60,6 +60,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `make:views`: the edit form keeps a stored `false` in an `Option<bool>` and a choice that is no longer listed. Run `make:views` again to get the new form.
 - `UpdateView`: an unticked checkbox saves `false` in an `Option<bool>` too. Before, it saved `NULL`.
 - `migrate-tenant-storage` is recorded as a run. A purge, password change or setup can no longer start in the middle of a move, nor a move in the middle of them.
+- `migrate-tenant-storage` stops when the tenant was switched off or on meanwhile. Before, it could switch a suspended tenant on again.
+- `migrate-tenant-storage`: the run's step that moves the data ends as done or failed. Before, it stayed started.
 - Purge reads the tenant again after it opens its run, so a tenant moved meanwhile is not purged at its old place.
 - Operator console: a purge started there is written to the audit log when it fails too.
 - A tenant's base host can no longer be the apex domain. A tenant that already has it can still be edited.

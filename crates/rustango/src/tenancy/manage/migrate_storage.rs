@@ -285,8 +285,9 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
         // What the plan above was made from; a move or an edit may have ended since.
         let now = super::api::find_org(pools, slug).await?;
         if now.is_none_or(|now| {
-            (now.storage_mode, &now.database_url, now.effective_schema())
-                != (org.storage_mode, &org.database_url, org.effective_schema())
+            let place = (now.storage_mode, &now.database_url, now.effective_schema());
+            place != (org.storage_mode, &org.database_url, org.effective_schema())
+                || now.active != org.active
         }) {
             return Err(TenancyError::Validation(format!(
                 "tenant `{slug}` changed meanwhile; nothing was moved, run it again"
@@ -539,7 +540,10 @@ struct MoveCtx<'a> {
 
 /// `work`, recording now and then that it goes on: a dump may take hours, and
 /// a silent run is taken for dead.
-async fn still_running<T>(rep: &OpReporter<'_>, work: impl std::future::Future<Output = T>) -> T {
+async fn still_running(
+    rep: &OpReporter<'_>,
+    work: impl std::future::Future<Output = Result<(), TenancyError>>,
+) -> Result<(), TenancyError> {
     rep.started(OperationStep::MoveData).await;
     let beat = async {
         loop {
@@ -547,10 +551,15 @@ async fn still_running<T>(rep: &OpReporter<'_>, work: impl std::future::Future<O
             rep.started(OperationStep::MoveData).await;
         }
     };
-    tokio::select! {
+    let done = tokio::select! {
         done = work => done,
         () = beat => unreachable!("the beat never ends"),
+    };
+    match done {
+        Ok(()) => rep.ok(OperationStep::MoveData).await,
+        Err(e) => return rep.fail(OperationStep::MoveData, e).await,
     }
+    Ok(())
 }
 
 /// An error's text without its log prefix, to build a longer one from.

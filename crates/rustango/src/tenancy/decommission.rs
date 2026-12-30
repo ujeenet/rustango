@@ -198,6 +198,9 @@ impl Report {
 /// Confirmation is the caller's job — a CLI prompt, a typed slug in a
 /// form. By the time this is called the decision is made.
 ///
+/// A purge leaves the tenant's brand files:
+/// [`delete_brand_assets`](super::branding::delete_brand_assets) removes them.
+///
 /// # Errors
 /// No such tenant, a schema-mode tenant on a non-Postgres registry, a
 /// database-mode purge without `purge_database`, or a driver failure.
@@ -245,6 +248,7 @@ pub async fn decommission<DB: TenantDb>(
 
 /// Purge `slug`, reporting each step to `observer` and recording a run of
 /// kind [`RunKind::Purge`], as the console's run page and `purge-tenant` show.
+/// The tenant's brand files stay, as with [`decommission`].
 ///
 /// # Errors
 /// As [`decommission`] with [`Action::Purge`]; the run is closed either way.

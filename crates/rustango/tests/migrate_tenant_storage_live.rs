@@ -1260,6 +1260,7 @@ async fn a_move_failing_after_the_restore_leaves_no_copy() {
         "{e}"
     );
     back("cut dump").await;
+    assert_eq!(move_data_steps(&pool).await, ["started", "failed"]);
 
     // The switch is refused.
     sqlx_exec(
@@ -1284,6 +1285,9 @@ async fn a_move_failing_after_the_restore_leaves_no_copy() {
         org_row(&pool, "late").await.storage_mode,
         StorageMode::Schema
     );
+
+    let steps = move_data_steps(&pool).await;
+    assert_eq!(steps, ["started", "ok"], "the step ends with its run");
 
     // Into a database: the target is the operator's, so the error says it.
     let target = ScratchDb::create(&admin, "rustango_late_to").await;
@@ -1430,6 +1434,64 @@ async fn schema_exists(pool: &PgPool, schema: &str) -> bool {
     .await
     .unwrap()
         == 1
+}
+
+/// The `move_data` statuses of the newest run, in order.
+async fn move_data_steps(pool: &PgPool) -> Vec<String> {
+    use rustango::sql::FetcherPool as _;
+    use rustango::tenancy::provision_store::ProvisioningEvent;
+    let events = ProvisioningEvent::objects().filter("step", "move_data");
+    let events = events.order_by(&[("run_id", false), ("seq", false)]);
+    let events = events.fetch(&pool.clone().into()).await.unwrap();
+    let last = events.last().map(|e| e.run_id);
+    let of_last = events.into_iter().filter(|e| Some(e.run_id) == last);
+    of_last.map(|e| e.status).collect()
+}
+
+/// A tenant switched off or on while the move is planned: the plan was made
+/// for the other state, so nothing moves and the switch stays.
+#[tokio::test]
+async fn a_move_sees_a_tenant_switched_off_meanwhile() {
+    let _g = live_lock().lock().await;
+    if pool().await.is_none() || !has_pg_dump() {
+        eprintln!("skipping: DATABASE_URL or pg_dump missing");
+        return;
+    }
+    let (registry, pool) = private_registry("rustango_flip_reg").await;
+    let admin = std::env::var("DATABASE_URL").unwrap();
+    let src = ScratchDb::create(&admin, "rustango_flip_src").await;
+    let src_pool = PgPool::connect(src.url()).await.unwrap();
+    sqlx_exec(
+        &src_pool,
+        "CREATE TABLE rustango_users (id BIGSERIAL PRIMARY KEY)",
+    )
+    .await;
+    src_pool.close().await;
+    movable_tenant(&pool, "flip", src.url()).await;
+    let pools = TenantPools::new(pool.clone());
+    // The run opens after the plan and before the recheck.
+    sqlx_exec(
+        &pool,
+        "CREATE FUNCTION flip() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN UPDATE rustango_orgs SET active = NOT active; RETURN NEW; END $$",
+    )
+    .await;
+    sqlx_exec(
+        &pool,
+        "CREATE TRIGGER flip AFTER INSERT ON rustango_provisioning_runs \
+         FOR EACH ROW EXECUTE FUNCTION flip()",
+    )
+    .await;
+    for after in [false, true] {
+        let e = move_into_schema(&pools, registry.url(), "flip", "flip_s").await;
+        let e = e.expect_err("switched meanwhile");
+        assert!(e.contains("changed meanwhile"), "{e}");
+        let org = org_row(&pool, "flip").await;
+        assert_eq!(org.active, after, "the switch was undone");
+        assert_eq!(org.storage_mode, StorageMode::Database);
+        assert!(!schema_exists(&pool, "flip_s").await, "a copy is left");
+    }
+    pool.close().await;
 }
 
 /// A schema no tenant claims but that exists is refused like `create-tenant`
