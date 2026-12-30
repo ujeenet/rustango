@@ -241,6 +241,8 @@ Use `.nulls_first()` / `.nulls_last()` on a typed key, or `.order_by_with_nulls(
 
 **Chain composition.** `.order_by(...)`, `.order_by_with_nulls(...)`, and `.order_by_expr(...)` accumulate into one unified list in **registration order**. `.reorder(...)` takes the same keys and clears every prior order-by call. `.flip_order_by()` inverts every direction AND swaps `NullsOrder::First` ↔ `NullsOrder::Last` so the "NULLs at the same end" semantic survives an inversion (for explicit `First` / `Last`; the dialect-default behavior under `Default` still tracks direction).
 
+**Before totals.** An order set before `.aggregate()`, `.annotate(...)` or `.values(...).annotate(...)` sorts the result when its column is part of the result. When it is not, the call fails with `QueryError::OrderNotInResult`: the rows of a group may differ in that column, so there is no value to sort by. An order given after the totals replaces it. With a `limit` or an `offset`, the order chooses which rows are counted, so it may name any column.
+
 ### Field names and column names
 
 A typed column (`Post::author`) needs neither name. In the relaxed form, `filter`, `exclude`, `order_by`, `distinct_on`, `aggregate().group_by`, `aggregate().order_by` and a window's `partition_by` / `order_by` take the Rust field name: `author` for `#[rustango(column = "author_id")] author: ForeignKey<Author>`. `distinct_on`, `group_by`, the window keys and the aggregates (`sum("author")`) also take the column name. An unknown name is `QueryError::UnknownField` at `compile()`. `aggregate().order_by` also takes an annotation alias or a joined `alias.col`.

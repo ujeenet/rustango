@@ -2485,6 +2485,11 @@ impl<T: Model> QuerySet<T> {
     /// WHERE clause. Chain `.group_by`, `.annotate`, `.having`, `.order_by`,
     /// `.limit`, `.offset` then call `.compile()` to get an [`AggregateQuery`].
     ///
+    /// An `order_by` set before this sorts the result, unless the builder has
+    /// one of its own. A column the result does not hold is
+    /// [`QueryError::OrderNotInResult`], but not after a `limit` or `offset`,
+    /// where it chose the rows.
+    ///
     /// With no `.values()` or `.group_by()` it emits no GROUP BY, so the
     /// aggregates sum up the whole queryset in one row.
     #[must_use]
@@ -4552,7 +4557,8 @@ impl<T: Model> AggregateBuilder<T> {
     ///
     /// # Errors
     /// Returns [`QueryError`] if any filter, aggregate or having clause
-    /// names an unknown field, if a limit or offset is negative, or if
+    /// names an unknown field, if a limit or offset is negative, if the
+    /// queryset was ordered by a column the result does not hold, or if
     /// `.values()` was called without a subsequent aggregating
     /// `.annotate(...)`.
     ///
@@ -4576,6 +4582,7 @@ impl<T: Model> AggregateBuilder<T> {
         let model = T::SCHEMA;
         check_slice(model, self.limit, self.offset)?;
         let is_none = self.qs.is_none;
+        let rows_order = RowsOrder::of(&mut self.qs);
         // DISTINCT, a set operation, a derived join or a limit shape the
         // rows, so group the compiled queryset (joins included) as a derived table.
         let (where_clause, mut source, joins) = if self.qs.distinct.is_some()
@@ -4742,6 +4749,18 @@ impl<T: Model> AggregateBuilder<T> {
             Vec::new()
         };
 
+        let order_by = if order_by.is_empty() {
+            rows_order.carry(&ResultRow {
+                model,
+                group_by: &group_by,
+                group_by_exprs: &self.group_by_exprs,
+                aggregates: &self.aggregates,
+                aliases: &self.aliases,
+            })?
+        } else {
+            order_by
+        };
+
         // `.none().count()` must return zero without scanning a row.
         // Use the same never-match guard as UPDATE / DELETE, and add
         // `LIMIT 0` so the executor stops early even when a GROUP BY
@@ -4780,6 +4799,117 @@ impl<T: Model> AggregateBuilder<T> {
             offset: self.offset,
             source: source.map(SelectQuery::into_derived),
         })
+    }
+}
+
+/// The `ORDER BY` a queryset had before it became an aggregate.
+struct RowsOrder {
+    items: Vec<PendingOrderItem>,
+    /// A limit, offset or `distinct_on` took rows by it, so it did its work.
+    spent: bool,
+}
+
+impl RowsOrder {
+    fn of<T: Model>(qs: &mut QuerySet<T>) -> Self {
+        qs.apply_reverse();
+        let picks = matches!(qs.distinct, Some(crate::core::DistinctMode::On(_)));
+        Self {
+            items: qs.order_by.clone(),
+            spent: picks || qs.limit.is_some() || qs.offset.is_some(),
+        }
+    }
+
+    /// This order over the result rows, which must have what it sorts by.
+    fn carry(self, row: &ResultRow<'_>) -> Result<Vec<crate::core::OrderItem>, QueryError> {
+        let mut out = Vec::with_capacity(self.items.len());
+        for item in self.items {
+            match row.order(item) {
+                Ok(item) => out.push(item),
+                Err(QueryError::OrderNotInResult { .. }) if self.spent => break,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// What each result row of an aggregate holds.
+struct ResultRow<'a> {
+    model: &'static ModelSchema,
+    group_by: &'a [&'static str],
+    group_by_exprs: &'a [crate::core::GroupExpr],
+    aggregates: &'a [(std::borrow::Cow<'static, str>, AggregateExpr)],
+    aliases: &'a [(std::borrow::Cow<'static, str>, AggregateExpr)],
+}
+
+impl ResultRow<'_> {
+    fn order(&self, item: PendingOrderItem) -> Result<crate::core::OrderItem, QueryError> {
+        use crate::core::{Expr, OrderItem};
+        let grouped = |name: &str| {
+            let field = self.model.field(name);
+            field.is_some_and(|f| self.group_by.contains(&f.column))
+        };
+        if let PendingOrderItem::Field { name, desc, nulls } = &item {
+            // The name was a column when it was given: that one first.
+            let named = !grouped(name);
+            let key = self.group_by_exprs.iter();
+            let key = key.filter(|k| k.alias.as_deref() == Some(name));
+            let mut key = key.map(|k| k.expr.clone());
+            let mut totals = self.aggregates.iter().chain(self.aliases);
+            let total = totals.find(|(alias, _)| alias == name);
+            let total = total.map(|(_, e)| Expr::Aggregate(Box::new(e.clone())));
+            if let Some(expr) = key.next().or(total).filter(|_| named) {
+                return Ok(OrderItem::expr_with_nulls(expr, *desc, *nulls));
+            }
+        }
+        let (mut lowered, _) = lower_order_items(self.model, vec![item])?;
+        let item = lowered.remove(0);
+        let missing = match &item {
+            OrderItem::Column { column, .. } => self.missing(&Expr::Column(column)),
+            OrderItem::Expr { expr, .. } => self.missing(expr),
+            OrderItem::Random => None,
+        };
+        match missing {
+            Some(column) => Err(QueryError::OrderNotInResult {
+                model: self.model.name,
+                column,
+            }),
+            None => Ok(item),
+        }
+    }
+
+    /// The first thing `expr` reads that a result row does not hold.
+    fn missing(&self, expr: &crate::core::Expr) -> Option<String> {
+        use crate::core::Expr;
+        // With no total and no key, each row is still a row of the model.
+        let totals = self.aggregates.iter().chain(self.aliases);
+        let rows = self.group_by.is_empty()
+            && self.group_by_exprs.is_empty()
+            && !totals.clone().any(|(_, e)| e.is_aggregating());
+        let own = |c: &str| rows || self.group_by.contains(&c);
+        if self.group_by_exprs.iter().any(|k| k.expr == *expr) {
+            return None;
+        }
+        match expr {
+            Expr::Column(c) => (!own(c)).then(|| (*c).to_owned()),
+            Expr::AliasedColumn { alias, column } => {
+                let dotted = format!("{alias}.{column}");
+                let held = (*alias == self.model.table && own(column))
+                    || self.group_by.contains(&dotted.as_str());
+                (!held).then_some(dotted)
+            }
+            Expr::Literal(_) => None,
+            Expr::BinOp { .. }
+            | Expr::Function { .. }
+            | Expr::Cast { .. }
+            | Expr::JsonPath { .. } => expr.value_parts().into_iter().find_map(|p| self.missing(p)),
+            // Conditions and queries of their own, which may read any column.
+            _ => {
+                let mut columns = self.model.scalar_fields();
+                let missing = columns.find(|f| !own(f.column));
+                missing.map(|f| f.column.to_owned())
+            }
+        }
     }
 }
 
@@ -5266,13 +5396,18 @@ fn compile_values_select<T: Model>(
         }
         projection.push(intern_join_alias(&format!("{alias}.{column}"))?);
     }
-    // A projection reads no related row, so `select_related` adds nothing.
-    qs.select_related.clear();
+    // A projection reads no related row, so `select_related` adds nothing,
+    // but a written join or order may still read its alias.
+    let mut related = std::mem::take(&mut qs.select_related);
     if let Some(head) = &mut qs.head_shape {
-        head.select_related = 0;
+        related.truncate(std::mem::take(&mut head.select_related));
     }
     let mut q = qs.compile()?;
     project_every_branch(&mut q, &projection, &joins)?;
+    // A name that is no relation was never read here either.
+    if let Ok(related) = lower_select_related(model, &related) {
+        crate::sql::keep_read_joins(&mut q, related);
+    }
     Ok(q)
 }
 

@@ -122,7 +122,8 @@ pub(crate) use writers::{
     inline_query, routines, COLUMN_SLOT,
 };
 pub(crate) use writers::{
-    compile_date_buckets, compile_delete_plan, compile_update_returning, DateBucket,
+    compile_date_buckets, compile_delete_plan, compile_update_returning, keep_read_joins,
+    DateBucket,
 };
 
 pub use array::Array;

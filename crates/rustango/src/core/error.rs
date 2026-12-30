@@ -248,6 +248,15 @@ pub enum QueryError {
     #[non_exhaustive]
     GroupNameTaken { model: &'static str, name: String },
 
+    /// A queryset ordered by a column was turned into totals (`annotate`,
+    /// `aggregate`, `values().annotate`) whose rows do not hold it.
+    #[error(
+        "`{model}` was ordered by `{column}` before it was grouped, and the result rows have no \
+         `{column}`; group by it, order after `.annotate(...)`, or drop the order with `.unordered()`"
+    )]
+    #[non_exhaustive]
+    OrderNotInResult { model: &'static str, column: String },
+
     /// A grouped aggregate over a derived table (distinct, union, limit, ...)
     /// named a joined column the derived rows cannot carry.
     #[error(

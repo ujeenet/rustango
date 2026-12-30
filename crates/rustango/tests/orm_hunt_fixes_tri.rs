@@ -613,6 +613,23 @@ async fn relation_subqueries_apply_the_childs_global_scopes(pool: &Pool) {
         HashMap::from([(1, 1), (2, 0), (3, 0)]),
         "annotate_count"
     );
+    use rustango::sql::annotate_count_children_on;
+    let all = || Author::objects().order_by(&[("id", false)]);
+    for parents in [all(), all().distinct_on(&["id"]), all().union(all())] {
+        let rows = annotate_count_children_on::<Author, _>(parents, "q12_book", "author_id", pool);
+        let mut counts: Vec<_> = rows
+            .await
+            .unwrap()
+            .iter()
+            .map(|(a, n)| (a.id, *n))
+            .collect();
+        counts.sort_unstable();
+        assert_eq!(
+            counts,
+            [(1, 1), (2, 0), (3, 0)],
+            "annotate_count_children_on"
+        );
+    }
 
     // The M2M target's scope applies to an aggregate over it.
     for (id, weight, gone) in [(1, 5, false), (2, 7, true)] {

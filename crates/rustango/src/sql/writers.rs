@@ -1607,7 +1607,7 @@ fn write_distinct_on_via_window(
     }
     // Counted over the survivors, which `sub` exposes.
     if let Some(child) = b.child_count.take() {
-        write_child_count(b, "sub", child);
+        write_child_count(b, "sub", child)?;
     }
     b.sql.push_str(" FROM (");
 
@@ -1948,7 +1948,7 @@ fn write_select_body_qualified(
         b.write_ident("__rustango_total");
     }
     if let Some(child) = b.child_count.take() {
-        write_child_count(b, scope.name, child);
+        write_child_count(b, scope.name, child)?;
     }
 
     b.sql.push_str(" FROM ");
@@ -3324,6 +3324,8 @@ fn old_value_order<'a>(
 /// does not compile until it is read here.
 struct TargetReads {
     table: &'static str,
+    /// `table` is a join's alias: only `<alias>.<col>` reads it.
+    joined: bool,
     /// Inside a subquery, a bare column is the subquery's own.
     inner: bool,
     cols: Vec<&'static str>,
@@ -3333,11 +3335,24 @@ impl TargetReads {
     fn of(table: &'static str, expr: &crate::core::Expr) -> Vec<&'static str> {
         let mut reads = Self {
             table,
+            joined: false,
             inner: false,
             cols: Vec::new(),
         };
         reads.expr(expr);
         reads.cols
+    }
+
+    /// Whether `read` meets a column of the join named `alias`.
+    fn meets_join(alias: &'static str, read: impl FnOnce(&mut Self)) -> bool {
+        let mut reads = Self {
+            table: alias,
+            joined: true,
+            inner: true,
+            cols: Vec::new(),
+        };
+        read(&mut reads);
+        !reads.cols.is_empty()
     }
 
     fn bare(&mut self, column: &'static str) {
@@ -3360,7 +3375,11 @@ impl TargetReads {
                     self.cols.push(column);
                 }
             }
-            Expr::OuterRef(c) => self.cols.push(c),
+            Expr::OuterRef(c) => {
+                if !self.joined {
+                    self.cols.push(c);
+                }
+            }
             Expr::BinOp { left, op: _, right } => {
                 self.expr(left);
                 self.expr(right);
@@ -3492,6 +3511,15 @@ impl TargetReads {
     }
 
     fn select(&mut self, q: &SelectQuery) {
+        self.nested(|r| {
+            r.parts(q);
+            r.order(&q.compound_order_by);
+            q.compound.iter().for_each(|b| r.select(&b.query));
+        });
+    }
+
+    /// What `q` reads apart from its set operation.
+    fn parts(&mut self, q: &SelectQuery) {
         let SelectQuery {
             model: _,
             where_clause,
@@ -3502,10 +3530,11 @@ impl TargetReads {
             limit: _,
             offset: _,
             lock_mode: _,
-            compound,
+            // Read by `select`.
+            compound: _,
             projection: _,
             distinct: _,
-            compound_order_by,
+            compound_order_by: _,
             compound_limit: _,
             compound_offset: _,
             select_related: _,
@@ -3513,21 +3542,17 @@ impl TargetReads {
             computed,
             index_hint: _,
         } = q;
-        self.nested(|r| {
-            r.filter(where_clause);
-            joins.iter().for_each(|j| r.filter(&j.on));
-            for j in subquery_joins {
-                match &j.subquery {
-                    crate::core::DerivedSource::Select(q) => r.select(q),
-                    crate::core::DerivedSource::Aggregate(q) => r.aggregate_query(q),
-                }
-                r.filter(&j.on);
+        self.filter(where_clause);
+        joins.iter().for_each(|j| self.filter(&j.on));
+        for j in subquery_joins {
+            match &j.subquery {
+                crate::core::DerivedSource::Select(q) => self.select(q),
+                crate::core::DerivedSource::Aggregate(q) => self.aggregate_query(q),
             }
-            r.order(order_by);
-            r.order(compound_order_by);
-            compound.iter().for_each(|b| r.select(&b.query));
-            computed.iter().for_each(|e| r.expr(e));
-        });
+            self.filter(&j.on);
+        }
+        self.order(order_by);
+        computed.iter().for_each(|e| self.expr(e));
     }
 
     fn aggregate_query(&mut self, q: &AggregateQuery) {
@@ -3559,6 +3584,24 @@ impl TargetReads {
                 r.select(s);
             }
         });
+    }
+}
+
+/// Put back at the front of `q` each of the relation `joins` that `q` itself
+/// reads by its alias, not its set-op branches, without its columns.
+pub(crate) fn keep_read_joins(q: &mut SelectQuery, joins: Vec<crate::core::Join>) {
+    // Last first: a hop's `ON` reads the one before it.
+    for mut join in joins.into_iter().rev() {
+        let alias = join.alias;
+        if let Some(at) = q.joins.iter().position(|j| j.alias == alias) {
+            let early = |r: &mut TargetReads| q.joins[..at].iter().for_each(|j| r.filter(&j.on));
+            if TargetReads::meets_join(alias, early) {
+                q.joins[..=at].rotate_right(1);
+            }
+        } else if TargetReads::meets_join(alias, |r| r.parts(q)) {
+            join.project.clear();
+            q.joins.insert(0, join);
+        }
     }
 }
 
@@ -6842,14 +6885,19 @@ fn write_rel_correlation(
     };
     written?;
     if scoped {
-        write_rel_scopes(b, base_table)?;
+        write_rel_scopes(b, base_table, alias)?;
     }
     Ok(())
 }
 
 /// ` AND <scope>` for each global scope of the model owning `table`: these
-/// nodes carry no [`SelectQuery`], so the writer looks the model up.
-fn write_rel_scopes(b: &mut Sql<'_>, table: &str) -> Result<(), SqlError> {
+/// nodes carry no [`SelectQuery`], so the writer looks the model up. `alias`
+/// is the FROM name, when it is not `table`.
+fn write_rel_scopes(
+    b: &mut Sql<'_>,
+    table: &str,
+    alias: Option<&'static str>,
+) -> Result<(), SqlError> {
     let Some(model) = crate::core::ModelEntry::for_table(table).map(|e| e.schema) else {
         return Ok(());
     };
@@ -6857,8 +6905,8 @@ fn write_rel_scopes(b: &mut Sql<'_>, table: &str) -> Result<(), SqlError> {
     if scopes.is_empty() {
         return Ok(());
     }
-    let frame = b.correlated_scope(model);
-    b.scope_stack.push(frame);
+    let name = alias.unwrap_or(model.table);
+    b.scope_stack.push(Scope { model, name });
     let mut r = Ok(());
     for scope in &scopes {
         b.sql.push_str(" AND ");
@@ -7797,7 +7845,7 @@ pub(crate) fn compile_select_with_child_count(
     b.sql.push_str("SELECT ");
     b.write_ident(PARENT);
     b.sql.push_str(".*");
-    write_child_count(&mut b, PARENT, child);
+    write_child_count(&mut b, PARENT, child)?;
     b.sql.push_str(" FROM (");
     write_select(&mut b, &merged)?;
     b.sql.push_str(") AS ");
@@ -7827,8 +7875,9 @@ pub(crate) struct ChildCount {
 }
 
 /// `, (SELECT COUNT(*) FROM child AS c WHERE c.fk = parent.pk) AS
-/// __annotated_count`. The alias keeps a self-referencing child apart.
-fn write_child_count(b: &mut Sql<'_>, parent: &str, child: ChildCount) {
+/// __annotated_count`, under the child's global scopes. The alias keeps a
+/// self-referencing child apart.
+fn write_child_count(b: &mut Sql<'_>, parent: &str, child: ChildCount) -> Result<(), SqlError> {
     const CHILD: &str = "__rustango_child";
     b.sql.push_str(", (SELECT COUNT(*) FROM ");
     b.write_table_in(
@@ -7844,8 +7893,10 @@ fn write_child_count(b: &mut Sql<'_>, parent: &str, child: ChildCount) {
     b.write_ident(parent);
     b.sql.push('.');
     b.write_ident(child.parent_pk);
+    write_rel_scopes(b, child.child_table, Some(CHILD))?;
     b.sql.push_str(") AS ");
     b.write_ident("__annotated_count");
+    Ok(())
 }
 
 /// Granularity of a `.dates()` / `.datetimes()` bucket.

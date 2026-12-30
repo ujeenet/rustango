@@ -1,14 +1,17 @@
 //! Query shapes on every backend: `.aggregate()` returns one row,
 //! `last()` under DISTINCT ON, counts over DISTINCT + relation order +
 //! LIMIT, empty IN lists, DISTINCT with an expression order, SQLite LIKE
-//! against a column, `where_raw` / `Q` checks, `refresh_from_db`, and the
-//! SQL text with its binds shown.
+//! against a column, `where_raw` / `Q` checks, `refresh_from_db`, the SQL
+//! text with its binds shown, an order set before the totals, and values
+//! read beside a `select_related` join.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::core::aggregates::count_all;
+use rustango::core::aggregates::{count_all, sum};
 use rustango::core::funcs::{lower, replace};
-use rustango::core::{Filter, Op, QueryError, SqlValue, WhereExpr, F};
+use rustango::core::joins::aliased;
+use rustango::core::window::row_number;
+use rustango::core::{Filter, Join, Op, QueryError, SqlValue, WhereExpr, F};
 use rustango::prelude::*;
 use rustango::query::Q;
 use rustango::sql::{ExecError, ForeignKey, Pool, SqlError};
@@ -340,6 +343,135 @@ async fn sql_with_binds_shown_is_what_fetch_runs(pool: &Pool) {
     );
 }
 
+fn column(rows: &[std::collections::HashMap<String, SqlValue>], key: &str) -> Vec<i64> {
+    let int = |v: &SqlValue| match v {
+        SqlValue::I64(n) => *n,
+        v => panic!("{key}: {v:?}"),
+    };
+    rows.iter().map(|r| int(&r[key])).collect()
+}
+
+/// An `order_by` before the totals sorts them.
+async fn an_order_before_the_totals_is_kept(pool: &Pool) {
+    seed(pool).await;
+    let n = || count_all().into();
+    let by_rank = || Post::objects().order_by(&[("rank", true)]);
+
+    let rows = by_rank()
+        .annotate("n", n())
+        .fetch(pool)
+        .await
+        .expect("per row");
+    assert_eq!(column(&rows, "id"), [4, 2, 3, 1], "annotate");
+    let rows = by_rank().reverse().annotate("n", n()).fetch(pool).await;
+    assert_eq!(column(&rows.expect("reversed"), "id"), [1, 3, 2, 4]);
+    let top = by_rank().limit(3).annotate("n", n()).fetch(pool).await;
+    assert_eq!(column(&top.expect("top"), "id"), [4, 2, 3], "after a limit");
+
+    let by_grp = Post::objects().order_by(Post::grp.desc()).values(&["grp"]);
+    let by_grp = by_grp.annotate("n", n()).fetch(pool).await;
+    assert_eq!(column(&by_grp.expect("values"), "grp"), [2, 1], "values");
+    let by_lower = Post::objects().order_by_expr(F("grp") * -1_i64, false);
+    let by_lower = by_lower.aggregate().group_by("grp").annotate("n", n());
+    let by_lower = by_lower.fetch(pool).await.expect("expression");
+    assert_eq!(
+        column(&by_lower, "grp"),
+        [2, 1],
+        "an expression over the key"
+    );
+    let by_total = Post::objects()
+        .order_by(&[("total", true)])
+        .values(&["grp"]);
+    let by_total = by_total.annotate("total", sum("rank").into());
+    let by_total = by_total.fetch(pool).await.expect("a total");
+    assert_eq!(column(&by_total, "total"), [11, 6], "a total's own name");
+
+    let own = by_rank().annotate("n", n()).order_by(&[("id", false)]);
+    let own = own.fetch(pool).await.expect("own order");
+    assert_eq!(
+        column(&own, "id"),
+        [1, 2, 3, 4],
+        "the totals' own order wins"
+    );
+    let numbered = by_rank().annotate("rn", row_number().order_by(&[("id", false)]).into());
+    let numbered = numbered.fetch(pool).await.expect("window");
+    assert_eq!(column(&numbered, "rn"), [4, 2, 3, 1], "a window alone");
+}
+
+/// An order the totals cannot follow is an error, unless it chose the rows.
+async fn an_order_the_totals_cannot_follow_is_refused(pool: &Pool) {
+    seed(pool).await;
+    let n = || count_all().into();
+    let by_rank = || Post::objects().order_by(&[("rank", true)]);
+    let refused = |q: rustango::query::AggregateBuilder<Post>, want: &str| match q.compile() {
+        Err(QueryError::OrderNotInResult { column, .. }) => assert_eq!(column, want),
+        other => panic!("{want}: {other:?}"),
+    };
+    refused(by_rank().values(&["grp"]).annotate("n", n()), "rank");
+    refused(by_rank().aggregate().annotate("n", n()), "rank");
+    refused(
+        by_rank().distinct().values(&["grp"]).annotate("n", n()),
+        "rank",
+    );
+    let by_name = Post::objects().order_by(&[("author__name", false)]);
+    refused(by_name.annotate("n", n()), "author.name");
+    let lowered = Post::objects().order_by_expr(lower(Post::title.f()), false);
+    refused(lowered.values(&["grp"]).annotate("n", n()), "title");
+
+    let top = by_rank()
+        .limit(2)
+        .aggregate()
+        .annotate("s", sum("rank").into());
+    let top = top.fetch(pool).await.expect("the top two");
+    assert_eq!(column(&top, "s"), [14]);
+    let cleared = by_rank().unordered().aggregate().annotate("n", n());
+    assert_eq!(
+        column(&cleared.fetch(pool).await.expect("cleared"), "n"),
+        [4]
+    );
+    assert_eq!(by_rank().count(pool).await.expect("count"), 4);
+    let total = by_rank().sum::<i64>("rank", pool).await;
+    assert_eq!(total.expect("sum"), Some(17));
+}
+
+/// `values_list` keeps a `select_related` join that another part reads, and
+/// only then.
+async fn values_keep_a_related_join_that_is_read(pool: &Pool) {
+    seed(pool).await;
+    let list = |qs: rustango::query::QuerySet<Post>| qs.values_list(&["id"]);
+    let ints = |rows: Vec<Vec<SqlValue>>| {
+        let rows = rows.into_iter().map(|r| match r.as_slice() {
+            [SqlValue::I64(id)] => *id,
+            other => panic!("{other:?}"),
+        });
+        rows.collect::<Vec<_>>()
+    };
+    let related = || Post::objects().select_related("author");
+    let by_name = related().order_by_expr(aliased("author", "name"), false);
+    let by_name = list(by_name.order_by(&[("id", false)])).fetch(pool).await;
+    assert_eq!(ints(by_name.expect("order")), [2, 4, 1, 3]);
+
+    let on = |lhs| WhereExpr::ExprCompare {
+        lhs,
+        op: Op::Eq,
+        rhs: aliased("author", "id"),
+    };
+    let twin = Join::inner(Author::SCHEMA, "twin", on(aliased("twin", "id")));
+    let joined = || related().join(twin.clone()).order_by(&[("id", false)]);
+    let rows = list(joined()).fetch(pool).await;
+    assert_eq!(ints(rows.expect("join")), [1, 2, 3, 4]);
+    let named = joined().values_list(&["id", "author__name"]);
+    assert_eq!(named.fetch(pool).await.expect("both").len(), 4);
+
+    let unread = list(related().order_by(&[("id", false)]))
+        .compile()
+        .unwrap();
+    assert!(unread.joins.is_empty(), "{:?}", unread.joins);
+    let late = Post::objects().union(Post::objects());
+    let late = list(late.select_related("author").order_by(&[("id", false)]));
+    assert_eq!(ints(late.fetch(pool).await.expect("late")), [1, 2, 3, 4]);
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -352,5 +484,8 @@ tri_dialect_test! {
         raw_and_q_checked_at_compile,
         refresh_ignores_global_scopes,
         sql_with_binds_shown_is_what_fetch_runs,
+        an_order_before_the_totals_is_kept,
+        an_order_the_totals_cannot_follow_is_refused,
+        values_keep_a_related_join_that_is_read,
     ],
 }
