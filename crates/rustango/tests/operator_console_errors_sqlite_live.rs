@@ -326,15 +326,13 @@ async fn a_cut_off_upload_is_a_client_error() {
     assert!(!shown.contains("internal server error"), "{shown}");
 }
 
-/// A logo between axum's default body limit and the brand cap is read, so the
-/// form's own cap decides.
-#[tokio::test]
-async fn a_logo_past_the_default_body_limit_is_read() {
+/// The location a logo of `len` bytes is answered with.
+async fn upload_logo(len: usize) -> String {
     let b = boot().await;
     let mut body = b"--b\r\nContent-Disposition: form-data; name=\"logo\"; filename=\"logo\"\r\n\
           Content-Type: image/png\r\n\r\n"
         .to_vec();
-    body.resize(body.len() + (2 << 20) + 1024, b'p');
+    body.resize(body.len() + len, b'p');
     body.extend_from_slice(b"\r\n--b--\r\n");
     let req = Request::builder()
         .method("POST")
@@ -346,6 +344,15 @@ async fn a_logo_past_the_default_body_limit_is_read() {
         .unwrap();
     let resp = b.app.clone().oneshot(req).await.unwrap();
     let location = resp.headers()[header::LOCATION].to_str().unwrap();
-    let shown = rustango::http::url_codec::url_decode(location);
-    assert!(!shown.contains("upload too large"), "{shown}");
+    rustango::http::url_codec::url_decode(location)
+}
+
+/// Past axum's default body limit the brand cap still decides, and a form
+/// larger than any two brand files says so, not "no file chosen".
+#[tokio::test]
+async fn a_large_logo_is_judged_by_the_brand_cap() {
+    let shown = upload_logo((2 << 20) + 1024).await;
+    assert!(shown.contains("file too large: 2098176 bytes"), "{shown}");
+    let shown = upload_logo(3 << 20).await;
+    assert!(shown.contains("upload too large or incomplete"), "{shown}");
 }

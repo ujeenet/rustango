@@ -95,7 +95,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `slugify_unicode` keeps combining marks, so Hindi or Thai words are not split.
 - Audit log: a page past the end shows the last page.
 - Admin date filter: a day the month does not have, such as 31 February, is ignored.
-- Operator console: a logo or favicon up to the brand limit is accepted. Before, 2 MiB for the whole form was the end.
+- Operator console: a logo or favicon up to the brand limit is accepted. Before, a form over 2 MiB answered "no file chosen".
 - Page links: a `?` inside a query value is kept.
 - MCP: with `allowed_origins`, a browser can read the 429 and 413 answers and the `Retry-After` and `WWW-Authenticate` headers. Preflight requests no longer count against the rate limit.
 - MCP: the protected-resource document names the issuer, as RFC 9728 asks, not the address of its metadata.
