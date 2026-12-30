@@ -84,7 +84,7 @@ pub(crate) struct Parsed {
 }
 
 impl Parsed {
-    #[cfg(feature = "tenancy")]
+    #[cfg(feature = "mcp")]
     pub(crate) fn into_positionals(self) -> Vec<String> {
         self.positionals
     }

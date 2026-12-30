@@ -66,6 +66,7 @@ pub(super) use crate::cli_args::take_valued_flag;
 pub(super) use crate::manage_interactive::{parse, Parsed, Spec};
 
 /// Exactly `N` positionals and no flag; anything else is the usage.
+#[cfg(feature = "mcp")]
 pub(super) fn positionals<const N: usize>(
     args: &[String],
     verb: &str,
