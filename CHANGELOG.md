@@ -61,6 +61,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `UpdateView`: an unticked checkbox saves `false` in an `Option<bool>` too. Before, it saved `NULL`.
 - Schema aliases: a new tenant can no longer take a database name that belongs to a tenant from `url_template`. Before, its first run could use that tenant's database.
 - Purge: a tenant whose PostgreSQL URL names no database keeps that database safe also when it cannot sign in at the moment.
+- A tenant suspended on another server is never put back into the tenant cache by a lookup that was already running.
+- `ensure-tenant-roles --adopt` waits 30 seconds before it drops the old login, also when it goes on after a stopped run. Before, other servers could lose their login.
+- Content type ids are read again after another server created or purged a tenant.
 - `migrate-tenant-storage` is recorded as a run. A purge, password change or setup can no longer start in the middle of a move, nor a move in the middle of them.
 - Purge reads the tenant again after it opens its run, so a tenant moved meanwhile is not purged at its old place.
 - Operator console: a purge started there is written to the audit log when it fails too.

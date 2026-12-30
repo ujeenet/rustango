@@ -186,31 +186,11 @@ impl SubdomainResolver {
         if is_apex(&host, &self.apex_domain) {
             return Ok(None);
         }
-        // Pick up a tenant created or suspended by another pod before
-        // trusting anything cached here. Throttled to one aggregate per
-        // interval — see `sync_org_generation`.
         let st = state(registry);
-        sync_org_generation(registry, &st).await;
-        match st.org_cache.get(&host) {
-            Cached::Miss => return Ok(None),
-            Cached::Hit(org) => return Ok(Some(org)),
-            Cached::Absent => {}
-        }
-        // One query per host; the callers behind it read what it cached.
-        let _flight = st.org_cache.single_flight(&host).await;
-        match st.org_cache.get(&host) {
-            Cached::Miss => return Ok(None),
-            Cached::Hit(org) => return Ok(Some(org)),
-            Cached::Absent => {}
-        }
-        let found = find_active_org_by(registry, &st, Org::host_pattern.eq(host.clone()))
-            .await?
-            .map(Arc::new);
-        // Cache the miss too: this resolver runs first for *every*
-        // request, so an unregistered host would otherwise be a free
-        // registry query per request. See `RegistryState::org_cache`.
-        st.org_cache.put(&host, found.clone());
-        Ok(found)
+        cached_org_by(registry, &st, &st.org_cache, &host, || {
+            Org::host_pattern.eq(host.clone())
+        })
+        .await
     }
 }
 
@@ -446,7 +426,11 @@ async fn sync_org_generation(registry: &Pool, st: &RegistryState) {
             // whole `Org` rows too, so an extra hostname pointing at a
             // tenant that has since been suspended has to stop resolving
             // on the same bound as its base host does.
-            || st.invalidate_orgs(),
+            // A purged tenant made again numbers its content types anew.
+            || {
+                st.invalidate_orgs();
+                crate::orm::contenttypes::clear_cache();
+            },
         )
         .await;
 }
@@ -475,10 +459,21 @@ const GEN_CHECK_EVERY_DEFAULT: std::time::Duration = std::time::Duration::from_s
 /// on the path that must not acquire new ways to fail.
 const GEN_CHECK_ENV: &str = "RUSTANGO_HOST_GEN_CHECK_SECS";
 
-/// How long another pod may keep serving an `Org` row this pod changed:
-/// two fingerprint polls, capped by the cache TTL that also bounds it.
+/// How long another pod may keep serving an `Org` row this pod switched off
+/// or re-keyed: two fingerprint polls, capped by the cache TTL. An in-place
+/// edit does not move the fingerprint: [`org_edit_settles_within`].
 pub(crate) fn org_change_settles_within() -> std::time::Duration {
     gen_check_every().map_or(CACHE_TTL, |every| (every * 2).min(CACHE_TTL))
+}
+
+/// How long another pod may keep serving an `Org` row edited in place, as
+/// after a new `database_url`: only the cache TTL ends it.
+pub(crate) fn org_edit_settles_within() -> std::time::Duration {
+    #[cfg(feature = "testkit")]
+    if super::decommission::SKIP_SETTLE.load(std::sync::atomic::Ordering::Relaxed) {
+        return std::time::Duration::ZERO;
+    }
+    CACHE_TTL
 }
 
 /// Resolved once — reading and parsing an env var on every resolve would
@@ -612,7 +607,7 @@ impl RegisteredHostResolver {
             Cached::Hit(org) => return Ok(Some(org)),
             Cached::Absent => {}
         }
-        let _flight = st.host_cache.single_flight(&host).await;
+        let flight = st.host_cache.single_flight(&host).await;
         match st.host_cache.get(&host) {
             Cached::Miss => return Ok(None),
             Cached::Hit(org) => return Ok(Some(org)),
@@ -650,7 +645,7 @@ impl RegisteredHostResolver {
             }
         };
         let Some(row) = rows.into_iter().next() else {
-            st.host_cache.put(&host, None);
+            flight.put(None);
             return Ok(None);
         };
         // Resolve the row to its Org once, then cache the Org itself.
@@ -659,7 +654,7 @@ impl RegisteredHostResolver {
         let found = find_active_org_by(registry, &st, Org::id.eq(row.org_id))
             .await?
             .map(Arc::new);
-        st.host_cache.put(&host, found.clone());
+        flight.put(found.clone());
         Ok(found)
     }
 }
@@ -714,13 +709,15 @@ async fn cached_org_by<F>(
 where
     F: Into<rustango::core::TypedFilter<Org>>,
 {
+    // Another pod's create or suspend counts before anything cached here.
     sync_org_generation(registry, st).await;
     match cache.get(key) {
         Cached::Miss => return Ok(None),
         Cached::Hit(org) => return Ok(Some(org)),
         Cached::Absent => {}
     }
-    let _flight = cache.single_flight(key).await;
+    // One query per key; the callers behind it read what it cached.
+    let flight = cache.single_flight(key).await;
     match cache.get(key) {
         Cached::Miss => return Ok(None),
         Cached::Hit(org) => return Ok(Some(org)),
@@ -729,7 +726,8 @@ where
     let found = find_active_org_by(registry, st, filter())
         .await?
         .map(Arc::new);
-    cache.put(key, found.clone());
+    // The miss too: an unregistered host would otherwise cost a query each time.
+    flight.put(found.clone());
     Ok(found)
 }
 
@@ -1466,6 +1464,106 @@ mod tests {
         let (first, again) = (first.expect("resolved"), again.expect("cached"));
         assert_eq!(again.slug, "shr");
         assert!(Arc::ptr_eq(&first, &again), "the hit copied the org");
+    }
+
+    /// Another server's writes, as seen from this one: a new URL shows only
+    /// when the cached row expires, a tenant switched off at the next poll.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn an_edit_in_place_outlives_the_fingerprint_poll() {
+        use crate::sql::UpdaterPool as _;
+        let _iso = isolated().await;
+        let pool = Pool::connect("sqlite:file:resolver_in_place?mode=memory&cache=shared")
+            .await
+            .unwrap();
+        crate::testkit::create_tables_for::<Org>(&pool)
+            .await
+            .unwrap();
+        let mut org = crate::testkit::org_with(|o| {
+            o.slug = "inplace".into();
+            o.path_prefix = Some("/inplace".into());
+            o.database_url = Some("sqlite::memory:?old".into());
+        });
+        org.insert(&pool).await.unwrap();
+        let parts = http::Request::builder().uri("/inplace/x").body(()).unwrap();
+        let parts = parts.into_parts().0;
+        let url = async || {
+            let org = PathPrefixResolver.resolve(&parts, &pool).await.unwrap();
+            org.map(|o| o.database_url.unwrap())
+        };
+        let poll_due = || {
+            let long_ago = GEN_CHECK_EVERY_DEFAULT * 2;
+            state(&pool).org_gen.expire(long_ago, *PROCESS_START);
+        };
+        let old = Some("sqlite::memory:?old".to_owned());
+        assert_eq!(url().await, old);
+
+        let edit = || Org::objects().where_(Org::slug.eq("inplace".to_owned()));
+        let new = Some("sqlite::memory:?new".to_owned());
+        edit()
+            .update()
+            .set("database_url", new)
+            .execute(&pool)
+            .await
+            .unwrap();
+        poll_due();
+        assert_eq!(url().await, old, "the poll saw an in-place edit");
+
+        edit()
+            .update()
+            .set("active", false)
+            .execute(&pool)
+            .await
+            .unwrap();
+        poll_due();
+        assert_eq!(url().await, None, "the poll missed the suspend");
+    }
+
+    /// A tenant purged and made again on another server numbers its content
+    /// types anew, so the ids cached here go with the cached tenants.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_moved_fingerprint_forgets_content_type_ids() {
+        use crate::orm::contenttypes::ContentType;
+        let _iso = isolated().await;
+        let pool = Pool::connect("sqlite:file:resolver_ct_ids?mode=memory&cache=shared")
+            .await
+            .unwrap();
+        crate::testkit::create_tables_for::<Org>(&pool)
+            .await
+            .unwrap();
+        crate::testkit::create_tables_for::<ContentType>(&pool)
+            .await
+            .unwrap();
+        let seed = async |id: i64| {
+            let mut ct = ContentType {
+                id: crate::sql::Auto::Set(id),
+                app_label: "shop".into(),
+                model_name: "order".into(),
+                table: "orders".into(),
+            };
+            ct.insert(&pool).await.unwrap();
+            ct
+        };
+        let cached = async || {
+            let ct = ContentType::get_by_natural_key(&pool, "shop", "order").await;
+            *ct.unwrap().expect("seeded").id.get().unwrap()
+        };
+        let parts = http::Request::builder().uri("/any").body(()).unwrap();
+        let parts = parts.into_parts().0;
+        PathPrefixResolver.resolve(&parts, &pool).await.unwrap();
+        let old = seed(3).await;
+        assert_eq!(cached().await, 3);
+
+        old.delete(&pool).await.unwrap();
+        seed(2).await;
+        let mut org = crate::testkit::org_with(|o| o.slug = "again".into());
+        org.insert(&pool).await.unwrap();
+        state(&pool)
+            .org_gen
+            .expire(GEN_CHECK_EVERY_DEFAULT * 2, *PROCESS_START);
+        PathPrefixResolver.resolve(&parts, &pool).await.unwrap();
+        assert_eq!(cached().await, 2, "an id from before the purge");
     }
 
     /// An IPv6 `Host` keeps its address, not just `[`.

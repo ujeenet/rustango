@@ -1777,7 +1777,8 @@ derived, never stored. A SQLite tenant has no login. A shared login is the
 operator's choice: it is listed, never changed or refused. On MySQL, adopt
 needs `log_bin_trust_function_creators = ON` when it recreates triggers or
 functions. Adopt and rotate are recorded runs; an adopt keeps the original
-SQL of the objects it recreates. See
+SQL of the objects it recreates. An adopt waits 30 seconds after the switch, so
+every server uses the new login before the old one goes. See
 [a tenant's own login](tenant-databases.md#5-a-tenants-own-login).
 
 ### `prewarm-pools`
