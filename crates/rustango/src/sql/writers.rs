@@ -67,9 +67,9 @@ pub(super) struct Sql<'d> {
     /// Set while writing a grouped aggregate's HAVING and ORDER BY over
     /// a derived table. See [`DerivedJoins`].
     pub derived_joins: Option<DerivedJoins>,
-    /// `(scope depth, alias, target)` of every model join in the open
-    /// queries, so the writer can type an aliased column.
-    pub join_types: Vec<(usize, &'static str, &'static ModelSchema)>,
+    /// Every join of the open queries, so the writer can type an aliased
+    /// column and name it as its FROM does.
+    joined: Vec<JoinedAlias>,
     /// Count the next SELECT body writes as its `__rustango_total` column.
     pub total: Option<CountQuery>,
     /// Children the next SELECT body counts as `__annotated_count`.
@@ -141,16 +141,17 @@ impl Scope {
         let alias = (self.name != self.model.table).then_some(self.name);
         b.write_model_table(self.model, alias);
     }
+}
 
-    /// An explicit `<table>.` reference to this scope's own table reads
-    /// its FROM name.
-    fn rename<'a>(self, alias: &'a str) -> &'a str {
-        if alias == self.model.table {
-            self.name
-        } else {
-            alias
-        }
-    }
+/// One join of an open query.
+struct JoinedAlias {
+    /// Scope depth of the query it belongs to.
+    depth: usize,
+    alias: &'static str,
+    /// `None` for a derived table.
+    target: Option<&'static ModelSchema>,
+    /// The alias as written.
+    name: std::borrow::Cow<'static, str>,
 }
 
 /// How a bare column of the current scope is written.
@@ -214,7 +215,7 @@ impl<'d> Sql<'d> {
             in_number: false,
             derived_joins: None,
             group_keys: None,
-            join_types: Vec::new(),
+            joined: Vec::new(),
             total: None,
             child_count: None,
             label_model_cols: false,
@@ -246,7 +247,7 @@ impl<'d> Sql<'d> {
             in_number: false,
             derived_joins: None,
             group_keys: None,
-            join_types: Vec::new(),
+            joined: Vec::new(),
             total: None,
             child_count: None,
             label_model_cols: false,
@@ -311,10 +312,37 @@ impl<'d> Sql<'d> {
         }
     }
 
-    /// A model join's alias as written: PG cuts names past 63 bytes, so
-    /// two long chain aliases would collide.
+    /// A join's alias as written.
     fn write_alias(&mut self, alias: &str) {
-        self.write_ident(&crate::core::joins::sql_label(alias));
+        let name = self.alias_ref(alias).into_owned();
+        self.write_ident(&name);
+    }
+
+    /// Open one join of the current query. PG cuts names past 63 bytes, so a
+    /// long model alias is shortened. An alias that is also the FROM name of
+    /// an enclosing query gets its own name, or it would hide the outer row.
+    fn open_join(&mut self, alias: &'static str, target: Option<&'static ModelSchema>) {
+        let depth = self.scope_stack.len();
+        let (own, outer) = match self.scope_stack.split_last() {
+            Some((own, outer)) => (Some(own), outer),
+            None => (None, &[][..]),
+        };
+        let name = if own.is_some_and(|s| s.model.table == alias) {
+            // The same name twice in one FROM: the database refuses it.
+            own.map_or(alias, |s| s.name).into()
+        } else if outer.iter().any(|s| s.name == alias) {
+            format!("__rustango_j{}", self.joined.len()).into()
+        } else if target.is_some() {
+            crate::core::joins::sql_label(alias)
+        } else {
+            alias.into()
+        };
+        self.joined.push(JoinedAlias {
+            depth,
+            alias,
+            target,
+            name,
+        });
     }
 
     /// The `alias__col` label of a joined column, quoted. Built in a
@@ -326,14 +354,25 @@ impl<'d> Sql<'d> {
         self.d.push_quoted_ident(&mut self.sql, &label);
     }
 
-    /// `alias` in an `<alias>.<col>` reference: shortened like
-    /// [`Self::write_alias`] when it names a model join.
+    /// `alias` in an `<alias>.<col>` reference, as its FROM names it. The
+    /// innermost query wins, as in SQL.
     fn alias_ref<'a>(&self, alias: &'a str) -> std::borrow::Cow<'a, str> {
-        if self.join_types.iter().any(|(_, a, _)| *a == alias) {
-            crate::core::joins::sql_label(alias)
-        } else {
-            alias.into()
+        let current = self.scope_stack.len();
+        for (i, scope) in self.scope_stack.iter().enumerate().rev() {
+            let depth = i + 1;
+            let mut joins = self.joined.iter().rev();
+            if let Some(j) = joins.find(|j| j.depth == depth && j.alias == alias) {
+                return j.name.clone();
+            }
+            if depth == current {
+                if scope.model.table == alias {
+                    return scope.name.into();
+                }
+            } else if scope.name == alias {
+                break;
+            }
         }
+        alias.into()
     }
 
     /// Run `f` with `q` as this scope's qualifier.
@@ -1749,7 +1788,7 @@ fn write_subquery_joins(
             }
         }
         b.sql.push_str(") AS ");
-        b.write_ident(sj.alias);
+        b.write_alias(sj.alias);
         // An empty `on` gives `ON true`, the LATERAL shape where the
         // correlation lives in the subquery's WHERE. Otherwise the
         // caller's predicate, with bare columns bound to the alias.
@@ -1773,27 +1812,27 @@ fn write_select_inner(
     query: &SelectQuery,
     order_helpers: bool,
 ) -> Result<(), SqlError> {
-    with_join_types(b, &query.joins, None, |b| {
+    with_joins(b, &query.joins, &query.subquery_joins, |b| {
         write_select_body(b, query, order_helpers)
     })
 }
 
-/// Run `f` with `joins` (and a derived `source`'s joins) typed at the
-/// current scope depth.
-fn with_join_types(
+/// Run `f` with the current query's joins open; see [`Sql::open_join`].
+fn with_joins<'j>(
     b: &mut Sql<'_>,
-    joins: &[crate::core::Join],
-    source: Option<&SelectQuery>,
+    joins: impl IntoIterator<Item = &'j crate::core::Join>,
+    derived: &[crate::core::SubqueryJoin],
     f: impl FnOnce(&mut Sql<'_>) -> Result<(), SqlError>,
 ) -> Result<(), SqlError> {
-    let mark = b.join_types.len();
-    let depth = b.scope_stack.len();
-    let src = source.map_or(&[][..], |s| &s.joins[..]);
-    for j in joins.iter().chain(src) {
-        b.join_types.push((depth, j.alias, j.target));
+    let mark = b.joined.len();
+    for j in joins {
+        b.open_join(j.alias, Some(j.target));
+    }
+    for j in derived {
+        b.open_join(j.alias, None);
     }
     let r = f(b);
-    b.join_types.truncate(mark);
+    b.joined.truncate(mark);
     r
 }
 
@@ -2188,10 +2227,8 @@ fn write_model_joins(b: &mut Sql<'_>, joins: &[crate::core::Join]) -> Result<(),
         b.sql.push(' ');
         b.sql.push_str(kind_kw);
         b.sql.push(' ');
-        b.write_model_table(
-            join.target,
-            Some(&crate::core::joins::sql_label(join.alias)),
-        );
+        let name = b.alias_ref(join.alias);
+        b.write_model_table(join.target, Some(&name));
         b.sql.push_str(" ON ");
         // Bare columns in the ON predicate resolve to the joined
         // alias here. Use `Expr::AliasedColumn` to point elsewhere.
@@ -2216,7 +2253,9 @@ fn write_aggregate_as(
     // The scope frame gives a HAVING predicate's aggregates a model
     // to resolve their COALESCE-default cast against.
     b.scope_stack.push(scope);
-    let r = with_join_types(b, &query.joins, query.source.as_deref(), |b| {
+    // A derived source's joins too: its rows keep their columns.
+    let source = query.source.iter().flat_map(|s| &s.joins);
+    let r = with_joins(b, query.joins.iter().chain(source), &[], |b| {
         write_aggregate_inner(b, query, scope)
     });
     b.scope_stack.pop();
@@ -2247,7 +2286,7 @@ fn write_agg_group_col(
             b.sql.push('.');
             b.write_ident(&flat);
         } else {
-            let alias = b.alias_ref(scope.rename(alias)).into_owned();
+            let alias = b.alias_ref(alias).into_owned();
             b.write_ident(&alias);
             b.sql.push('.');
             b.write_ident(c);
@@ -3733,8 +3772,6 @@ fn write_expr(
                     push_qualified(b.d, &mut b.sql, Some(dj.table), &label);
                 }
                 _ => {
-                    // The current table, written under its FROM name.
-                    let alias = b.scope_stack.last().map_or(*alias, |s| s.rename(alias));
                     let alias = b.alias_ref(alias);
                     let (alias, column) = (named(b.columns, &alias), named(b.columns, column));
                     push_qualified(b.d, &mut b.sql, Some(alias), column);
@@ -3769,8 +3806,9 @@ fn expr_type(b: &Sql<'_>, expr: &crate::core::Expr) -> Option<crate::core::Field
         None if matches!(b.qualifier(), Some(Qualifier::Join(_))) => None,
         None => {
             let depth = b.scope_stack.len();
-            let joins = b.join_types.iter().filter(move |(d, _, _)| *d == depth);
-            crate::core::aggregate_field(b.scope_model()?, joins.map(|(_, a, m)| (*a, *m)), name)
+            let joins = b.joined.iter().filter(move |j| j.depth == depth);
+            let joins = joins.filter_map(|j| Some((j.alias, j.target?)));
+            crate::core::aggregate_field(b.scope_model()?, joins, name)
         }
     };
     crate::core::value_type::value_type(expr, &column).map(|t| t.ty)
@@ -3780,11 +3818,11 @@ fn expr_type(b: &Sql<'_>, expr: &crate::core::Expr) -> Option<crate::core::Field
 /// table.
 fn alias_model(b: &Sql<'_>, alias: &str) -> Option<&'static ModelSchema> {
     (1..=b.scope_stack.len()).rev().find_map(|depth| {
-        b.join_types
+        b.joined
             .iter()
             .rev()
-            .find(|(d, a, _)| *d == depth && *a == alias)
-            .map(|(_, _, m)| *m)
+            .find(|j| j.depth == depth && j.alias == alias)
+            .and_then(|j| j.target)
             .or_else(|| {
                 let s = b.scope_stack[depth - 1];
                 (s.name == alias || s.model.table == alias).then_some(s.model)
