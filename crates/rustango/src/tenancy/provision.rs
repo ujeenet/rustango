@@ -2956,7 +2956,7 @@ pub(crate) async fn activate(registry: &crate::sql::Pool, org_id: i64) -> Result
 }
 
 /// A record with no tenant this young may belong to a run in progress, so
-/// it is neither reclaimed nor ignored by `used_by`.
+/// it is not reclaimed.
 pub(crate) const RECORD_IN_PROGRESS: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// A database this run created on a saved server, and its record. Dropped

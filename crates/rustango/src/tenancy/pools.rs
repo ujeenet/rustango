@@ -1696,6 +1696,8 @@ impl<DB: TenantDb> TenantPools<DB> {
             // A watcher that dies (a panic, its runtime gone) hands the gate back.
             let _watching = Watching(pools.clone());
             let mut tick = tokio::time::interval(MAINTENANCE_RECHECK);
+            // After a registry outage, one read, not one per missed tick.
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tick.tick().await;
                 let Some(pools) = pools.upgrade() else { return };

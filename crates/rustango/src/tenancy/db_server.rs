@@ -613,14 +613,9 @@ impl DbServer {
             - chrono::Duration::from_std(super::provision_store::STALE_RUN_AFTER)
                 .unwrap_or_default();
         for record in created {
-            let live = match record.org_id {
-                Some(id) => Org::objects()
-                    .where_(Org::id.eq(id))
-                    .first(registry)
-                    .await?
-                    .is_some(),
-                None => record.created_at.get().is_some_and(|t| *t > in_progress),
-            };
+            let recent = record.org_id.is_none()
+                && record.created_at.get().is_some_and(|t| *t > in_progress);
+            let live = recent || record.live_org(registry).await?.is_some();
             if live && !out.iter().any(|t| t == &record.org_slug) {
                 out.push(record.org_slug);
             }

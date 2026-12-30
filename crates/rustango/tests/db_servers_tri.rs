@@ -514,6 +514,46 @@ async fn a_server_in_use_is_not_removed(pool: &Pool) {
     assert!(db_server::get(&env.registry, "free").await.is_err());
 }
 
+/// A database whose record lost its tenant's id keeps its server while a
+/// tenant of that name lives, however old the record is.
+async fn an_old_unlinked_record_of_a_live_tenant_blocks_removal(pool: &Pool) {
+    use rustango::sql::UpdaterPool as _;
+    use rustango::tenancy::TenantDatabase;
+    let _g = env_lock().lock().await;
+    with_key();
+    let env = Env::new(pool).await;
+    db_server::add(&env.registry, &env.spec("used"), None)
+        .await
+        .unwrap();
+    let elsewhere = match env.backend() {
+        BackendKind::Sqlite => "sqlite:///elsewhere/acme.db".to_owned(),
+        BackendKind::MySql => "mysql://u@db.invalid/acme".to_owned(),
+        _ => "postgres://u@db.invalid/acme".to_owned(),
+    };
+    let mut org = rustango::testkit::org_with(|o| {
+        o.slug = "acme".into();
+        o.display_name = "acme".into();
+        o.backend_kind = env.backend();
+        o.database_url = Some(elsewhere);
+    });
+    org.save(&env.registry).await.expect("insert org");
+    let mut record = TenantDatabase::new("acme", "used", "acme");
+    record.insert(&env.registry).await.unwrap();
+    TenantDatabase::objects()
+        .update()
+        .set("created_at", chrono::Utc::now() - chrono::Duration::days(1))
+        .execute(&env.registry)
+        .await
+        .unwrap();
+    let removed = env.run(&["remove-db-server", "used"]).await;
+    let err = removed.expect_err("in use").to_string();
+    assert!(err.contains("acme"), "{err}");
+    org.delete(&env.registry).await.unwrap();
+    env.run(&["remove-db-server", "used"])
+        .await
+        .expect("the tenant is gone");
+}
+
 /// A tenant whose URL is missing or does not resolve may be on the
 /// server, so removal is refused and says why.
 async fn an_unknown_tenant_url_blocks_removal(pool: &Pool) {
@@ -1276,5 +1316,6 @@ tri_dialect_test! {
         an_edit_keeps_the_password_unless_told,
         bad_servers_are_refused,
         a_server_in_use_is_not_removed,
+        an_old_unlinked_record_of_a_live_tenant_blocks_removal,
     ],
 }
