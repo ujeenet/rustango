@@ -43,6 +43,7 @@ pub struct Gadget {
     pub notes: Option<String>,
     #[rustango(verbose_name = "Extra \"data\"")]
     pub extra: Option<serde_json::Value>,
+    pub checked: Option<bool>,
     #[rustango(fk = "mv_owner", on = "id")]
     pub owner_id: Option<i64>,
     #[rustango(max_length = 64)]

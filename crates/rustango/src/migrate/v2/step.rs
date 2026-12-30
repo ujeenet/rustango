@@ -1345,6 +1345,15 @@ impl HistQuery {
         }
     }
 
+    /// The table and `WHERE` of a write; a limit bounds it by primary key, as
+    /// the ORM's own `update()` and `delete()`.
+    fn write_parts(self) -> Result<(HistTable, WhereExpr), HistError> {
+        let (t, where_clause, order, limit) = self.parts()?;
+        let bounded = crate::query::bound_dml_columns(t.schema, where_clause, order, limit, None)
+            .map_err(ExecError::from)?;
+        Ok((t, bounded))
+    }
+
     /// Every column, strictly decoded: a cell that does not read as its
     /// state type is an error, never `NULL`.
     ///
@@ -1399,7 +1408,7 @@ impl HistQuery {
         d: &dyn Dialect,
         set: &[(&str, SqlValue)],
     ) -> Result<CompiledStatement, HistError> {
-        let (t, where_clause, _, _) = self.parts()?;
+        let (t, where_clause) = self.write_parts()?;
         let set = set
             .iter()
             .map(|(c, v)| {
@@ -1430,7 +1439,7 @@ impl HistQuery {
     /// # Errors
     /// Builder errors or footprint.
     pub fn compile_delete(self, d: &dyn Dialect) -> Result<CompiledStatement, HistError> {
-        let (t, where_clause, _, _) = self.parts()?;
+        let (t, where_clause) = self.write_parts()?;
         t.writable(None)?;
         Ok(d.compile_delete(&DeleteQuery::new(t.schema, where_clause))?)
     }

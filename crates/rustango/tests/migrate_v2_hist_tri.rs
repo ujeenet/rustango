@@ -78,6 +78,7 @@ const TABLES: &[&str] = &[
     "s1_kinds",
     "s1_points",
     "s1_bad",
+    "s1_limited",
     "s1_up",
     "s1_tenant",
     "s1_child",
@@ -442,6 +443,48 @@ async fn hist_delete_of_an_audited_row_is_not_audited(pool: &Pool) {
     );
 }
 
+/// `limit(n)` on a write changes at most `n` rows, in the query's order.
+async fn hist_limited_writes_change_only_that_many_rows(pool: &Pool) {
+    let table = snap(json!({"name": "s1_limited", "model": "Limited", "fields": [
+        with(f("id", "i64"), json!({"primary_key": true})), f("n", "i64"),
+    ]}));
+    apply(pool, &[], std::slice::from_ref(&table)).await;
+    let (mut ctx, t) = ctx_on(pool, &table).await;
+    for id in 1..=5_i64 {
+        t.insert(&mut ctx, &[("id", id.into()), ("n", 0_i64.into())])
+            .await
+            .unwrap();
+    }
+    let zeros = || t.query().filter_eq("n", 0_i64);
+    let deleted = zeros()
+        .order_by("id", true)
+        .limit(2)
+        .delete(&mut ctx)
+        .await
+        .unwrap();
+    assert_eq!(deleted, 2, "{}: delete ignored its limit", backend(pool));
+    let updated = zeros()
+        .limit(1)
+        .update(&mut ctx, &[("n", 1_i64.into())])
+        .await
+        .unwrap();
+    assert_eq!(updated, 1, "{}: update ignored its limit", backend(pool));
+    let left: Vec<(SqlValue, SqlValue)> = t
+        .query()
+        .order_by("id", false)
+        .fetch(&mut ctx)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.key("id").unwrap(), r.key("n").unwrap()))
+        .collect();
+    let want: Vec<(SqlValue, SqlValue)> = [(1_i64, 1_i64), (2, 0), (3, 0)]
+        .map(|(id, n)| (id.into(), n.into()))
+        .into();
+    assert_eq!(left, want, "{}", backend(pool));
+    end(ctx, true).await.unwrap();
+}
+
 /// A cell that does not read as its state type is an error.
 async fn hist_strict_decode_fails_on_a_bad_cell(pool: &Pool) {
     let wide = snap(json!({"name": "s1_bad", "model": "Bad", "fields": [
@@ -675,6 +718,7 @@ tri_dialect_test! {
         hist_writes,
         hist_writes_on_an_audited_generic_m2m_owner,
         hist_delete_of_an_audited_row_is_not_audited,
+        hist_limited_writes_change_only_that_many_rows,
         hist_strict_decode_fails_on_a_bad_cell,
         hist_parent_of_an_audited_fk_child,
         hist_two_tenants_in_parallel_never_cross,

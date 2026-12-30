@@ -590,7 +590,7 @@ Rows are exposed as plain maps keyed by column name (`{{ post.title }}`), with
 SQL `NULL` as `null`, which renders as empty text. Use `.context_object_name("posts" / "post")` to
 add a friendlier alias alongside `object_list` / `object`.
 
-Each entry in `form.fields` carries `name`, `column`, `ty`, `required`,
+Each entry in `form.fields` carries `name`, `column`, `ty`, `required`, `nullable`,
 `max_length` and `value`. `form.errors` is keyed by field name and holds one
 message per field, not a list. With `LocaleMiddleware`, every page also has
 [`LANG` and `LANG_DIR`](i18n.md#the-language-in-templates-lang-and-lang_dir). Every view also stamps `csrf_token` and

@@ -407,7 +407,7 @@ pub(super) async fn refuse_twins<DB: TenantDb>(
     use futures_util::StreamExt as _;
     let checks = others
         .iter()
-        .filter(|o| o.id.get() != org.id.get() && o.database_url.is_some())
+        .filter(|o| o.id.get() != org.id.get())
         .map(|other| identity_of(pools, me, other))
         .collect::<Vec<_>>();
     let mut checks = futures_util::stream::iter(checks).buffer_unordered(8);
@@ -437,6 +437,8 @@ async fn identity_of<'a, DB: TenantDb>(
 ) -> (&'a Org, Result<Option<DbIdentity>, String>) {
     let login = match pools.pool_login(other).await {
         Ok(login) => login,
+        // Neither its own URL nor a template: it uses no database.
+        Err(TenancyError::MissingDatabaseUrl { .. }) => return (other, Ok(None)),
         Err(e) => return (other, Err(e.to_string())),
     };
     if !me.may_be(login.url()) {

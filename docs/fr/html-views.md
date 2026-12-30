@@ -573,7 +573,7 @@ Les lignes sont exposées sous forme de simples maps indexées par nom de colonn
 avec le `NULL` SQL en `null`, qui se rend comme du texte vide. Utilisez `.context_object_name("posts" / "post")` pour
 ajouter un alias plus convivial à côté de `object_list` / `object`.
 
-Chaque entrée de `form.fields` porte `name`, `column`, `ty`, `required`, `max_length` et
+Chaque entrée de `form.fields` porte `name`, `column`, `ty`, `required`, `nullable`, `max_length` et
 `value`. `form.errors` est indexé par nom de champ et contient un message par champ, pas une
 liste. Chaque vue estampille aussi `csrf_token` et `csrf_input`, et chaque routeur de vue
 rejette un POST sans jeton correspondant.
