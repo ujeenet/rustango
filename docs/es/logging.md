@@ -184,6 +184,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::errors` | Una plantilla de página de error que no se renderizó, o un directorio de plantillas que no cargó |
 | `rustango::http` | Una renovación fallida del token de acceso de una API llamada |
 | `rustango::http::errors` | Un error del framework renderizado en el formato de error de la app (`debug`) |
+| `rustango::auth` | Una fila de auditoría de una acción de cuenta, como un cambio de contraseña, que no se escribió |
 | `rustango::auth_flows` | Enlaces de autenticación de un solo uso rechazados por el caché |
 | `rustango::aead` | Una clave secreta anterior vacía, o una clave de desarrollo que no se puede guardar |
 | `rustango::hmac_auth` | Configuración de la autenticación HMAC de peticiones |

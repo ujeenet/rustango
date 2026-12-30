@@ -742,14 +742,14 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     crate::auth::bearer::token(headers)
 }
 
-/// The request's [`external_origin`](crate::http::urls::external_origin),
+/// The request's [`external_origin`](crate::middleware::real_ip::external_origin),
 /// `scheme://host`; `http://localhost` without a plain host.
 pub(crate) fn origin(
     headers: &HeaderMap,
     extensions: &axum::http::Extensions,
     uri: &axum::http::Uri,
 ) -> String {
-    crate::http::urls::external_origin(headers, extensions, uri).map_or_else(
+    crate::middleware::real_ip::external_origin(headers, extensions, uri).map_or_else(
         || "http://localhost".to_owned(),
         |origin| origin.to_string(),
     )

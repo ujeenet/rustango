@@ -697,9 +697,10 @@ fn tenant_policy(
 /// Derive the absolute per-provider callback URL for this tenant from the
 /// request — tenants are host-based, so the redirect_uri is per-host +
 /// per-slug: `{origin}{login_url}/sso/{slug}/callback`, on
-/// [`external_origin`](crate::http::urls::external_origin).
+/// [`external_origin`](crate::middleware::real_ip::external_origin).
 fn derive_redirect(parts: &Parts, routes: &RouteConfig, slug: &str) -> Option<String> {
-    let origin = crate::http::urls::external_origin(&parts.headers, &parts.extensions, &parts.uri)?;
+    let origin =
+        crate::middleware::real_ip::external_origin(&parts.headers, &parts.extensions, &parts.uri)?;
     Some(format!(
         "{origin}{}",
         callback_path(&routes.login_url, slug)

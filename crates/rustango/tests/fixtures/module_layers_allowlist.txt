@@ -12,6 +12,8 @@ env -> sql: connect_diagnosis::redact lives in sql
 http::error_pages -> tenancy::extractors: error pages read SessionUser/MountedTenantContext
 http::error_pages -> tenancy: error pages render tenant branding
 i18n -> admin: i18n admin editor uses admin session/CSRF
+i18n -> http: the i18n admin editor reads its form with the framework's extractor
+i18n -> forms: the i18n admin editor compares posted cells as every edit form does
 i18n -> http::api_errors: the i18n admin editor answers a failed query like every admin page
 auth::object_permissions -> admin: actor reads AdminSession
 auth::object_permissions -> mcp: actor reads McpAgent
@@ -22,6 +24,7 @@ panic_guard -> http::api_errors: the tag carries the panic 500 as an ApiError
 auth::permissions -> tenancy: the engine returns TenancyError
 orm::signals -> middleware::real_ip: public signals::auth::meta_from_parts (admin) reads the client IP the real_ip layer stored
 templates::views -> tenancy::extractors: SessionUser/TenantScope extractors live in the app layer
+templates::views -> tenancy: the write views refuse org_host's claimed tables, as a ViewSet checks them
 api::viewset -> tenancy::extractors: TenantRejection lives in the app layer
 api::viewset -> tenancy: org_host claims/Principal/Org live in tenancy (public-homes split)
 middleware::atomic_request -> tenancy::extractors: MountedTenantContext lives in the app layer

@@ -186,6 +186,7 @@ la racine `rustango::`, donc `RUST_LOG=rustango=warn` les atteint tous :
 | `rustango::errors` | Un template de page d'erreur dont le rendu a échoué, ou un répertoire de templates non chargé |
 | `rustango::http` | Un renouvellement échoué du jeton d'accès d'une API appelée |
 | `rustango::http::errors` | Une erreur du framework rendue dans le format d'erreur de l'app (`debug`) |
+| `rustango::auth` | Une ligne d'audit d'une action de compte, comme un changement de mot de passe, qui n'a pas été écrite |
 | `rustango::auth_flows` | Liens d'authentification à usage unique refusés par le cache |
 | `rustango::aead` | Une clé secrète précédente vide, ou une clé de dev impossible à enregistrer |
 | `rustango::hmac_auth` | Configuration de l'authentification HMAC des requêtes |

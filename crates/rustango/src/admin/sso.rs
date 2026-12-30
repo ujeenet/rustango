@@ -76,7 +76,7 @@ fn login_path(state: &AppState) -> String {
 }
 
 /// Per-provider callback URL, `{origin}{login_path}/sso/{slug}/callback`, on
-/// [`external_origin`](crate::http::urls::external_origin).
+/// [`external_origin`](crate::middleware::real_ip::external_origin).
 /// `None` for a host the admin's allowed hosts do not list.
 fn derive_bare_redirect(
     headers: &HeaderMap,
@@ -103,7 +103,7 @@ fn redirect_for(
     allowed: Option<&crate::middleware::host_validation::AllowedHostsLayer>,
     slug: &str,
 ) -> Option<String> {
-    let origin = crate::http::urls::external_origin(headers, extensions, uri)?;
+    let origin = crate::middleware::real_ip::external_origin(headers, extensions, uri)?;
     let host = origin.host;
     if allowed.is_some_and(|a| !a.permits(&host.to_string())) {
         tracing::warn!(target: "rustango::admin::sso", %host, "SSO refused: the Host is not an allowed host");

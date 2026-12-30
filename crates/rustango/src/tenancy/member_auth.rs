@@ -417,13 +417,13 @@ struct BeginParams {
     next: Option<String>,
 }
 
-/// [`external_origin`](crate::http::urls::external_origin) as text.
+/// [`external_origin`](crate::middleware::real_ip::external_origin) as text.
 ///
 /// The result MUST be byte-identical at begin and callback — the
 /// `redirect_uri` is part of the OAuth2 signature the IdP validates.
 #[must_use]
 pub(crate) fn external_base(parts: &Parts) -> Option<String> {
-    crate::http::urls::external_origin(&parts.headers, &parts.extensions, &parts.uri)
+    crate::middleware::real_ip::external_origin(&parts.headers, &parts.extensions, &parts.uri)
         .map(|origin| origin.to_string())
 }
 
