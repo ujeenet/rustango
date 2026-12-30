@@ -543,12 +543,12 @@ impl BackendKind {
     /// it: no `pg://` or `sqlite3://` aliases, which it refuses.
     #[must_use]
     pub fn of_url(url: &str) -> Option<Self> {
-        match url.split(':').next()?.to_ascii_lowercase().as_str() {
-            "postgres" | "postgresql" => Some(Self::Postgres),
-            "mysql" => Some(Self::MySql),
-            "sqlite" => Some(Self::Sqlite),
-            _ => None,
-        }
+        use crate::sql::DialectKind;
+        crate::sql::scheme_kind(url).map(|kind| match kind {
+            DialectKind::Postgres => Self::Postgres,
+            DialectKind::Mysql => Self::MySql,
+            DialectKind::Sqlite => Self::Sqlite,
+        })
     }
 
     /// The dialect this backend's SQL is written in.

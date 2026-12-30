@@ -581,6 +581,16 @@ impl DbServer {
         registry: &Pool,
         secrets: &TenantSecrets,
     ) -> Result<Vec<String>, DbServerError> {
+        self.used_by_with(registry, secrets, None).await
+    }
+
+    /// [`Self::used_by`], where a tenant without a URL uses `template`'s.
+    async fn used_by_with(
+        &self,
+        registry: &Pool,
+        secrets: &TenantSecrets,
+        template: Option<&str>,
+    ) -> Result<Vec<String>, DbServerError> {
         let backend = self.backend;
         let orgs: Vec<Org> = Org::objects()
             .where_(Org::storage_mode.eq(StorageMode::Database))
@@ -589,9 +599,9 @@ impl DbServer {
             .await?;
         let mut out = Vec::new();
         for org in orgs {
-            let verdict = match org.database_url.as_deref() {
+            let verdict = match super::pools::database_url_ref(&org, template) {
                 None => Uses::Unknown("it has no database URL"),
-                Some(stored) => match secrets.resolve(stored).await {
+                Some(stored) => match secrets.resolve(&stored).await {
                     Ok(url) => self.holds(backend, &url),
                     Err(_) => Uses::Unknown("its database URL does not resolve here"),
                 },
@@ -613,14 +623,9 @@ impl DbServer {
             - chrono::Duration::from_std(super::provision_store::STALE_RUN_AFTER)
                 .unwrap_or_default();
         for record in created {
-            let live = match record.org_id {
-                Some(id) => Org::objects()
-                    .where_(Org::id.eq(id))
-                    .first(registry)
-                    .await?
-                    .is_some(),
-                None => record.created_at.get().is_some_and(|t| *t > in_progress),
-            };
+            let recent = record.org_id.is_none()
+                && record.created_at.get().is_some_and(|t| *t > in_progress);
+            let live = recent || record.live_org(registry).await?.is_some();
             if live && !out.iter().any(|t| t == &record.org_slug) {
                 out.push(record.org_slug);
             }
@@ -679,6 +684,7 @@ impl DbServer {
 
     /// Whether tenant `url` lives on this server.
     fn holds(&self, backend: BackendKind, url: &str) -> Uses {
+        use crate::sql::server::normalized_host;
         let same_host = |host: &str, port: u16| {
             let ours = self.host.as_deref().map(normalized_host);
             let ours_port = self
@@ -889,16 +895,6 @@ impl TenantDatabase {
     }
 }
 
-/// `[::1]` → `::1`, `DB.Example.` → `db.example`.
-fn normalized_host(h: &str) -> String {
-    let h = h.trim();
-    let h = h
-        .strip_prefix('[')
-        .and_then(|x| x.strip_suffix(']'))
-        .unwrap_or(h);
-    h.strip_suffix('.').unwrap_or(h).to_ascii_lowercase()
-}
-
 /// Every saved server, by name.
 ///
 /// # Errors
@@ -930,7 +926,7 @@ fn only_at(
 ) -> Result<Option<DbServer>, DbServerError> {
     let mut at: Vec<DbServer> = servers
         .into_iter()
-        .filter(|s| s.active && s.server_host().as_ref() == Some(place))
+        .filter(|s| s.active && s.server_host().is_some_and(|h| h.same_server(place)))
         .collect();
     if at.len() > 1 {
         return Err(DbServerError::SamePlace {
@@ -1135,8 +1131,18 @@ pub async fn remove(
     name: &str,
     secrets: &TenantSecrets,
 ) -> Result<(), DbServerError> {
+    remove_with(registry, name, secrets, None).await
+}
+
+/// [`remove`], where a tenant without a URL uses `template`'s.
+pub(super) async fn remove_with(
+    registry: &Pool,
+    name: &str,
+    secrets: &TenantSecrets,
+    template: Option<&str>,
+) -> Result<(), DbServerError> {
     let row = get(registry, name).await?;
-    let tenants = row.used_by(registry, secrets).await?;
+    let tenants = row.used_by_with(registry, secrets, template).await?;
     if !tenants.is_empty() {
         return Err(DbServerError::InUse {
             name: row.name,
@@ -1406,6 +1412,12 @@ mod tests {
             .unwrap()
             .is_some());
         assert!(only_at(vec![pg("elsewhere")], &at).unwrap().is_none());
+        // A URL keeps the brackets and the trailing dot; the saved row has neither.
+        for (saved, host) in [("::1", "[::1]"), ("db.internal", "DB.internal.")] {
+            let url = format!("postgres://u:p@{host}:6543/t");
+            let at = crate::sql::server::ServerHost::of_url(&url).unwrap();
+            assert!(only_at(vec![pg(saved)], &at).unwrap().is_some(), "{host}");
+        }
     }
 
     fn pg(host: &str) -> DbServer {

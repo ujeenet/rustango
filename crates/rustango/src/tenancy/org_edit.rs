@@ -324,30 +324,6 @@ pub(crate) async fn apply_values_if(
             "nothing to change — pass at least one field".into(),
         ));
     }
-    // The routing keys as the edit leaves them: one must remain.
-    let after = |column: &str| routing.iter().find(|(c, _)| *c == column).map(|(_, v)| v);
-    let text = |column: &str, kept: Option<&str>| match after(column) {
-        Some(SqlValue::String(v)) => Some(v.clone()),
-        Some(_) => None,
-        None => kept.map(str::to_owned),
-    };
-    let host = text("host_pattern", existing.host_pattern.as_deref());
-    let prefix = text("path_prefix", existing.path_prefix.as_deref());
-    let port = match after("port") {
-        Some(SqlValue::I32(n)) => Some(*n),
-        Some(_) => None,
-        None => existing.port,
-    };
-    // Only an edit that touches routing is checked, so a tenant made before
-    // the rule (none set) can still be resealed or renamed.
-    if !routing.is_empty()
-        && !crate::tenancy::provision::is_routable(host.as_deref(), prefix.as_deref(), port)
-    {
-        return Err(TenancyError::Validation(
-            crate::tenancy::provision::unroutable(slug),
-        ));
-    }
-
     let mut filters = vec![crate::core::Filter {
         column: "slug",
         op: crate::core::Op::Eq,
@@ -373,6 +349,27 @@ pub(crate) async fn apply_values_if(
             .await
             .map_err(ClaimError::into_tenancy)?
     };
+    // Only an edit that touches routing is checked, so a tenant made before
+    // the rule (none set) can still be resealed or renamed.
+    if !routing.is_empty() {
+        use crate::core::Column as _;
+        use crate::sql::FetcherTx as _;
+        // Read again under a lock: another edit may have taken a route since.
+        let current = Org::objects()
+            .where_(Org::id.eq(existing_id))
+            .select_for_update()
+            .silent_on_sqlite()
+            .fetch_tx(&mut tx)
+            .await?;
+        if current
+            .first()
+            .is_some_and(|o| !routable_after(o, &routing))
+        {
+            return Err(TenancyError::Validation(
+                crate::tenancy::provision::unroutable(slug),
+            ));
+        }
+    }
     if crate::sql::update_tx(&update, &mut tx).await? == 0 && expected.is_some() {
         return Ok(None);
     }
@@ -389,6 +386,25 @@ pub(crate) async fn apply_values_if(
         touched,
         database_url_rotated,
     }))
+}
+
+/// Whether a resolver still reaches `org` once `routing` is written to it.
+fn routable_after(org: &Org, routing: &[(&str, crate::core::SqlValue)]) -> bool {
+    use crate::core::SqlValue;
+    let after = |column: &str| routing.iter().find(|(c, _)| *c == column).map(|(_, v)| v);
+    let text = |column: &str, kept: &Option<String>| match after(column) {
+        Some(SqlValue::String(v)) => Some(v.clone()),
+        Some(_) => None,
+        None => kept.clone(),
+    };
+    let host = text("host_pattern", &org.host_pattern);
+    let prefix = text("path_prefix", &org.path_prefix);
+    let port = match after("port") {
+        Some(SqlValue::I32(n)) => Some(*n),
+        Some(_) => None,
+        None => org.port,
+    };
+    crate::tenancy::provision::is_routable(host.as_deref(), prefix.as_deref(), port)
 }
 
 fn assign(column: &'static str, value: crate::core::SqlValue) -> crate::core::Assignment {
@@ -431,6 +447,84 @@ mod tests {
             .await
             .unwrap();
         assert!(fresh.is_some());
+    }
+
+    /// Two edits at once, each taking the route the other relies on: one of
+    /// them is refused, so the tenant keeps a route.
+    async fn two_edits_cannot_take_every_route(pool: Pool) {
+        use crate::core::Column as _;
+        use crate::sql::{FetcherPool as _, FetcherTx as _};
+        let _live = crate::testkit::matrix::live_lock().lock().await;
+        crate::testkit::migrate_framework(&pool).await.unwrap();
+        let slug = format!("twoedits-{}", std::process::id());
+        let mut org = crate::testkit::org_with(|o| {
+            o.slug = slug.clone();
+            o.backend_kind = crate::core::tenant::BackendKind::of(&pool);
+            o.host_pattern = Some(format!("{slug}.localhost"));
+            o.path_prefix = Some(format!("/{slug}"));
+        });
+        org.save(&pool).await.unwrap();
+        // Hold the row, so both edits have read it before either writes.
+        let mut held = crate::sql::own_claim_transaction(&pool).await.unwrap();
+        let rows: Vec<Org> = Org::objects()
+            .where_(Org::slug.eq(slug.clone()))
+            .select_for_update()
+            .silent_on_sqlite()
+            .fetch_tx(&mut held)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        let blank = Some(String::new());
+        let no_host = OrgPatch {
+            host_pattern: blank.clone(),
+            ..OrgPatch::default()
+        };
+        let no_prefix = OrgPatch {
+            path_prefix: blank,
+            ..OrgPatch::default()
+        };
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            held.commit().await.unwrap();
+        };
+        let (a, b, ()) = tokio::join!(
+            apply(&pool, &slug, &no_host),
+            apply(&pool, &slug, &no_prefix),
+            release
+        );
+        let rows: Vec<Org> = Org::objects()
+            .where_(Org::slug.eq(slug.clone()))
+            .fetch(&pool)
+            .await
+            .unwrap();
+        org.delete(&pool).await.unwrap();
+        assert!(
+            rows[0].host_pattern.is_some() || rows[0].path_prefix.is_some(),
+            "no route left: {a:?} {b:?}"
+        );
+        assert_ne!(a.is_ok(), b.is_ok(), "{a:?} {b:?}");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn two_edits_cannot_take_every_route_sqlite() {
+        two_edits_cannot_take_every_route(crate::testkit::matrix::sqlite_file_pool().await).await;
+    }
+
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn two_edits_cannot_take_every_route_postgres() {
+        if let Some(pool) = crate::testkit::matrix::Backend::Postgres.pool().await {
+            two_edits_cannot_take_every_route(pool).await;
+        }
+    }
+
+    #[cfg(feature = "mysql")]
+    #[tokio::test]
+    async fn two_edits_cannot_take_every_route_mysql() {
+        if let Some(pool) = crate::testkit::matrix::Backend::MySql.pool().await {
+            two_edits_cannot_take_every_route(pool).await;
+        }
     }
 
     #[test]

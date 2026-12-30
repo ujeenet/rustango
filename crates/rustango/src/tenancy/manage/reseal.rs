@@ -266,7 +266,8 @@ pub(super) async fn reseal_tenant_secrets<W: Write + Send, DB: TenantDb>(
     }
     // Sealed job payloads, bound to the tenant their workers run as.
     #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
-    for (label, rows) in job_payloads(pools, apply).await? {
+    // The unreadable rows were counted above.
+    for (label, rows) in job_payloads(pools, apply).await?.0 {
         match rows {
             Ok(rows) => {
                 todo += rows.previous;
@@ -976,8 +977,12 @@ pub(super) async fn reseal_jobs<W: Write + Send, DB: TenantDb>(
     let apply = crate::manage::migrate::jobs::reseal_apply_flag(args)?;
     crate::manage::migrate::jobs::need_seal_key().map_err(TenancyError::Validation)?;
     let mut total = crate::jobs::pg::SealedRows::default();
-    let mut failed = 0usize;
-    for (label, rows) in job_payloads(pools, apply).await? {
+    let (found, bad) = job_payloads(pools, apply).await?;
+    let mut failed = bad.len();
+    for row in &bad {
+        writeln!(w, "  {row}")?;
+    }
+    for (label, rows) in found {
         match rows {
             Ok(rows) => {
                 writeln!(w, "  {label}: {}", rows.summary(apply))?;
@@ -1003,14 +1008,19 @@ pub(super) async fn reseal_jobs<W: Write + Send, DB: TenantDb>(
     Ok(())
 }
 
-/// The sealed job payloads of the registry, then of each active tenant
-/// (bound to its org id), one tenant pool open at a time; `apply` re-seals.
+/// One database's name and what its sealed job payloads need.
+#[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
+type JobRows = (String, Result<crate::jobs::pg::SealedRows, String>);
+
+/// The sealed job payloads of the registry, then of each tenant, switched-off
+/// ones too (bound to its org id), one tenant pool open at a time; `apply`
+/// re-seals. Also the org rows that do not read.
 /// Tenant pools are background ones: no role is set up, no SQLite file made.
 #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
 pub(super) async fn job_payloads<DB: TenantDb>(
     pools: &TenantPools<DB>,
     apply: bool,
-) -> Result<Vec<(String, Result<crate::jobs::pg::SealedRows, String>)>, TenancyError> {
+) -> Result<(Vec<JobRows>, Vec<crate::core::tenant::BadOrgRow>), TenancyError> {
     use crate::jobs::pg::reseal_rows;
     let registry = pools.registry_pool();
     let mut out = vec![(
@@ -1019,8 +1029,7 @@ pub(super) async fn job_payloads<DB: TenantDb>(
             .await
             .map_err(|e| e.to_string()),
     )];
-    let mut orgs = crate::tenancy::sweep::active_tenants(pools).await?;
-    orgs.sort_by(|a, b| a.slug.cmp(&b.slug));
+    let (orgs, bad) = tenants_by_slug(&registry).await?;
     for org in orgs {
         let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) else {
             out.push((org.slug, Err("the org has no id".to_owned())));
@@ -1039,5 +1048,5 @@ pub(super) async fn job_payloads<DB: TenantDb>(
         bg.close().await;
         out.push((org.slug, rows));
     }
-    Ok(out)
+    Ok((out, bad))
 }

@@ -554,13 +554,22 @@ impl TenantUrls {
         &self.registry
     }
 
+    pub(crate) fn secrets(&self) -> &TenantSecrets {
+        &self.secrets
+    }
+
+    /// `org`'s URL, its own or the template's, before any login goes in.
+    pub(crate) async fn url(&self, org: &Org) -> Result<String, TenancyError> {
+        let reference = self.database_url_ref(org)?;
+        Ok(self.secrets.resolve(&reference).await?)
+    }
+
     /// See [`TenantPools::pool_login`].
     pub(crate) async fn pool_login(
         &self,
         org: &Org,
     ) -> Result<super::logins::PoolLogin, TenancyError> {
-        let reference = self.database_url_ref(org)?;
-        let url = self.secrets.resolve(&reference).await?;
+        let url = self.url(org).await?;
         let generation = super::logins::LoginGeneration::of(org)?;
         let login = super::logins::PoolLogin::resolve(
             &org.slug,
@@ -583,13 +592,22 @@ impl TenantUrls {
         &self,
         org: &'o Org,
     ) -> Result<std::borrow::Cow<'o, str>, TenancyError> {
-        match (org.database_url.as_deref(), &self.template) {
-            (Some(url), _) => Ok(url.into()),
-            (None, Some(template)) => Ok(template.replace("{slug}", &org.slug).into()),
-            (None, None) => Err(TenancyError::MissingDatabaseUrl {
+        database_url_ref(org, self.template.as_deref()).ok_or_else(|| {
+            TenancyError::MissingDatabaseUrl {
                 slug: org.slug.clone(),
-            }),
-        }
+            }
+        })
+    }
+}
+
+/// `org`'s `database_url` reference, else `template`'s; `None` without both.
+pub(super) fn database_url_ref<'o>(
+    org: &'o Org,
+    template: Option<&str>,
+) -> Option<std::borrow::Cow<'o, str>> {
+    match org.database_url.as_deref() {
+        Some(url) => Some(url.into()),
+        None => template.map(|t| t.replace("{slug}", &org.slug).into()),
     }
 }
 
@@ -1202,6 +1220,10 @@ impl<DB: TenantDb> TenantPools<DB> {
     }
 
     /// Whether a tenant with no `database_url` gets one from a template.
+    pub(crate) fn template(&self) -> Option<&str> {
+        self.url_template.as_deref()
+    }
+
     pub(crate) fn has_url_template(&self) -> bool {
         self.url_template.is_some()
     }
@@ -1687,6 +1709,8 @@ impl<DB: TenantDb> TenantPools<DB> {
             // A watcher that dies (a panic, its runtime gone) hands the gate back.
             let _watching = Watching(pools.clone());
             let mut tick = tokio::time::interval(MAINTENANCE_RECHECK);
+            // After a registry outage, one read, not one per missed tick.
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tick.tick().await;
                 let Some(pools) = pools.upgrade() else { return };
@@ -1979,6 +2003,10 @@ pub trait TenantPoolInvalidator: Send + Sync + super::__sealed::Sealed {
     /// ```
     fn tenant_secrets(&self) -> TenantSecrets;
 
+    /// The template [`TenantPools::url_template`] set, if any.
+    #[doc(hidden)]
+    fn tenant_url_template(&self) -> Option<String>;
+
     /// The deriver tenant logins use, as [`TenantPools::login_secrets`] set it.
     #[doc(hidden)]
     fn tenant_login_deriver(
@@ -2064,6 +2092,10 @@ impl<DB: TenantDb> TenantPoolInvalidator for TenantPools<DB> {
 
     fn tenant_secrets(&self) -> TenantSecrets {
         self.secrets.clone()
+    }
+
+    fn tenant_url_template(&self) -> Option<String> {
+        self.url_template.clone()
     }
 
     fn tenant_login_deriver(
@@ -3831,7 +3863,7 @@ pub(crate) fn tag_org_url<'a>(org: &Org, url: &'a str) -> std::borrow::Cow<'a, s
 /// Add `application_name=<tag>` to a Postgres URL: a startup parameter, not
 /// a session `SET`, so it never leaks. Last in the query, so it wins.
 fn tag_postgres_url<'a>(url: &'a str, tag: Option<&str>) -> std::borrow::Cow<'a, str> {
-    let pg = url.starts_with("postgres:") || url.starts_with("postgresql:");
+    let pg = BackendKind::of_url(url) == Some(BackendKind::Postgres);
     match tag {
         Some(tag) if pg => {
             let sep = if url.contains('?') { '&' } else { '?' };
@@ -3888,6 +3920,10 @@ mod tag_postgres_url_tests {
         assert_eq!(
             tag_postgres_url("postgresql://h/db", Some("t")),
             "postgresql://h/db?application_name=t"
+        );
+        assert_eq!(
+            tag_postgres_url("PostgreSQL://h/db", Some("t")),
+            "PostgreSQL://h/db?application_name=t"
         );
         assert_eq!(tag_postgres_url("mysql://h/db", Some("t")), "mysql://h/db");
         assert_eq!(tag_postgres_url("postgres://h/db", None), "postgres://h/db");

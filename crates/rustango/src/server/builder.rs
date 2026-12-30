@@ -27,8 +27,6 @@ pub type ApiRouter = Router<()>;
 /// tenant-admin shape by constructing via [`Builder::from_pool`].
 pub struct Builder<DB: TenantDb> {
     apex: String,
-    /// The apex `run-server --apex` gave; console-created tenants default under it.
-    apex_flag: Option<String>,
     registry_url: String,
     pools: Arc<TenantPools<DB>>,
     registry: crate::sql::DbPool<DB>,
@@ -201,7 +199,6 @@ impl<DB: TenantDb> Builder<DB> {
         let pools = Arc::new(TenantPools::<DB>::new(registry.clone()));
         Self {
             apex: apex.into(),
-            apex_flag: None,
             registry_url: registry_url.into(),
             pools,
             registry,
@@ -1400,7 +1397,6 @@ impl<DB: TenantDb> Builder<DB> {
                 dir,
             )
             .with_first_admin_handover(handover)
-            .with_default_apex(self.apex_flag.clone())
             .with_brand_storage(brand_storage.clone())
             .erased()
         });
@@ -1702,14 +1698,6 @@ impl<DB: TenantDb> Builder<DB> {
             tasks: self.tenant_tasks.take(),
             pools: Arc::clone(&self.pools),
         }
-    }
-
-    /// `run-server --apex`, which beats the apex `from_env` read.
-    #[cfg(feature = "manage")]
-    pub(crate) fn with_apex(mut self, apex: String) -> Self {
-        self.apex_flag = Some(apex.clone());
-        self.apex = apex;
-        self
     }
 
     /// Bind first, run the boot fleet behind the boot gate (`/health` 200,

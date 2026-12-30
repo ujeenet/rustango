@@ -85,10 +85,6 @@ use super::error::TenancyError;
 use super::pools::TenantPools;
 use crate::tenancy::TenantDb;
 
-/// `Cli` runs it before any pool exists.
-#[cfg(feature = "manage")]
-pub(crate) use scaffold::startapp_cmd as startapp;
-
 /// Function pointer for the bootstrap initializer used by the
 /// `init-tenancy` verb. Defaults to
 /// [`crate::tenancy::bootstrap::init_tenancy`]; override via
@@ -237,7 +233,36 @@ pub(super) async fn dispatch<W: Write + Send, DB: TenantDb>(
     .await
 }
 
+/// `startapp` for `Cli`, which runs it before any pool exists.
+#[cfg(feature = "manage")]
+pub(crate) fn startapp<W: Write>(
+    args: &[String],
+    dir: &Path,
+    writer: &mut W,
+) -> Result<(), TenancyError> {
+    let done = scaffold::startapp_cmd(args, dir, writer);
+    answer_help(done, writer)
+}
+
 /// `--help` on any verb ends well, however deep the verb asked for it.
+fn answer_help<W: Write>(
+    done: Result<(), TenancyError>,
+    writer: &mut W,
+) -> Result<(), TenancyError> {
+    // A verb shared with the single-database mode wraps its usage error.
+    match done {
+        Err(
+            TenancyError::Usage(e) | TenancyError::Migrate(crate::migrate::MigrateError::Usage(e)),
+        ) => {
+            if e.is_help() {
+                return Ok(writeln!(writer, "{e}")?);
+            }
+            Err(TenancyError::Usage(e))
+        }
+        done => done,
+    }
+}
+
 async fn dispatch_with<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
@@ -251,18 +276,7 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
         dispatch_verb(pools, registry_url, dir, args, &mut *writer, init_fn, facts)
     })
     .await;
-    // A verb shared with the single-database mode wraps its usage error.
-    match done {
-        Err(
-            TenancyError::Usage(e) | TenancyError::Migrate(crate::migrate::MigrateError::Usage(e)),
-        ) => {
-            if e.is_help() {
-                return Ok(writeln!(writer, "{e}")?);
-            }
-            Err(TenancyError::Usage(e))
-        }
-        done => done,
-    }
+    answer_help(done, writer)
 }
 
 async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
@@ -432,7 +446,7 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
             args::no_args(&args[1..], cmd)?;
             // Off a terminal there is nobody to answer, and rendering the
             // menu to a log while exiting 0 looks like success.
-            if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            if !crate::manage_interactive::on_terminal() {
                 return Err(TenancyError::Validation(
                     "`menu` needs a terminal — run a verb directly, or `--help` for the list"
                         .into(),
@@ -1172,6 +1186,14 @@ pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), Tena
         w,
         "  dumpdata | loaddata [--tenant <s>]  One tenant's models, or the registry's without it."
     )?;
+    writeln!(
+        w,
+        "  prune [--tenant <s> | --registry] [--model <name>] [--except <name>] [--batch <N>] [--pretend]"
+    )?;
+    writeln!(
+        w,
+        "                       Delete stale rows of Prunable models, in the registry and every tenant."
+    )?;
     writeln!(w)?;
     writeln!(w, "SERVER:")?;
     writeln!(w, "  run-server [--bind <addr>]")?;
@@ -1186,7 +1208,9 @@ pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), Tena
         "  startapp <name> [--into <dir>] [--with-manage-bin] [--with-bootstrap-migration]"
     )?;
     writeln!(w, "                       Scaffold an app module.")?;
-    writeln!(w)?;
+    crate::manage::migrate::print_make_help(w)?;
+    writeln!(w, "REGISTRY AND PROJECT:")?;
+    crate::manage::migrate::print_shared_help(w)?;
     writeln!(w, "EXAMPLES:")?;
     writeln!(w, "  cargo run -- {apply}")?;
     writeln!(
@@ -1261,6 +1285,10 @@ fn write_v1_migration_help<W: Write>(w: &mut W) -> io::Result<()> {
         w,
         "                       every active tenant. --all-tenants prints the plan; --yes runs it."
     )?;
+    writeln!(
+        w,
+        "  sqlmigrate | forget-pending | add-data-op  Work on the files and the registry; see --help."
+    )?;
     Ok(())
 }
 
@@ -1311,6 +1339,7 @@ async fn tenancy_deploy_findings<DB: TenantDb>(
     if facts.provisioning {
         secret_key_audit(crate::crypto::aead::key_status(), &mut out);
     }
+    previous_key_audit(&mut out);
     #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
     previous_key_job_audit(pools, &mut out).await;
     let timeout = pools.pool_config().database_pool_acquire_timeout;
@@ -1364,6 +1393,17 @@ async fn pool_cap_audit(
     }
 }
 
+/// Tenant URLs, server passwords, TOTP and SSO secrets need the previous key
+/// too, and nothing here counts them: say so for as long as it is set.
+fn previous_key_audit(out: &mut rustango::manage::migrate::DeployAuditFindings) {
+    use crate::crypto::aead::PREVIOUS_KEY_VAR;
+    if std::env::var_os(PREVIOUS_KEY_VAR).is_some() {
+        out.info.push(format!(
+            "{PREVIOUS_KEY_VAR} is set: run `reseal-tenant-secrets --apply` before unsetting it"
+        ));
+    }
+}
+
 /// Each database whose sealed job payloads still need the previous key;
 /// read only while `RUSTANGO_SECRET_KEY_PREVIOUS` is set.
 #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
@@ -1375,14 +1415,15 @@ async fn previous_key_job_audit<DB: TenantDb>(
     if std::env::var_os(PREVIOUS_KEY_VAR).is_none() {
         return;
     }
-    let found = match reseal::job_payloads(pools, false).await {
-        Ok(found) => found,
+    let (found, bad) = match reseal::job_payloads(pools, false).await {
+        Ok(read) => read,
         Err(e) => {
             out.warnings
                 .push(format!("could not read the sealed job payloads: {e}"));
             return;
         }
     };
+    out.warnings.extend(bad.iter().map(ToString::to_string));
     let mut waiting = Vec::new();
     for (label, rows) in found {
         match rows {
@@ -1396,7 +1437,7 @@ async fn previous_key_job_audit<DB: TenantDb>(
     if !waiting.is_empty() {
         out.warnings.push(format!(
             "sealed job payloads open only under {PREVIOUS_KEY_VAR}: {}; run \
-             `reseal-jobs --apply` before unsetting it",
+             `reseal-tenant-secrets --apply` before unsetting it",
             waiting.join(", ")
         ));
     }

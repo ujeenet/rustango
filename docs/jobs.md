@@ -1154,7 +1154,10 @@ key, never the key. The framework's email job is sealed.
 After a key rotation, set the old key as `RUSTANGO_SECRET_KEY_PREVIOUS` so
 workers still open older rows, then run `manage reseal-jobs --apply` (tenancy:
 `reseal-jobs` or `reseal-tenant-secrets` covers the registry and every
-tenant). `check --deploy` warns while rows still need the old key.
+tenant, switched-off ones too). Under tenancy run
+`reseal-tenant-secrets --apply` before you unset the old key: tenant URLs and
+other secrets need it as well. `check --deploy` warns while rows still need the
+old key.
 
 **Dispatch inside a transaction.** Inside an `atomic` block on the queue's own
 pool, `dispatch` joins the block: the job is rolled back with it, and no worker

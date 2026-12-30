@@ -69,14 +69,13 @@ use crate::core::TextEnum as _;
 use std::io::Write;
 use std::process::Stdio;
 
-use crate::cli_args::ArgError;
 use crate::core::tenant::{Org, StorageMode};
 use crate::core::Column as _;
 use crate::sql::Dialect as _;
 use crate::sql::UpdaterPool as _;
 use crate::tenancy::db_server::TenantDatabase;
 use crate::tenancy::error::TenancyError;
-use crate::tenancy::manage::args::{flag_error, next_value};
+use crate::tenancy::manage::args::{flag_error, number, parse, Spec};
 use crate::tenancy::operation::{OpReporter, OperationStep};
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::provision_store::{self as store, RunKind};
@@ -940,41 +939,40 @@ const USAGE: &str = "migrate-tenant-storage <slug> --to schema|database \
      [--allow-extension <name>]... [--drain-secs <n>] [--dry-run]";
 
 pub(super) fn parse_args(args: &[String]) -> Result<MigrateStorageArgs, TenancyError> {
-    super::args::reject_leading_flag(args, "migrate-tenant-storage", "slug", USAGE)?;
-    let mut iter = args.iter();
-    let slug = iter
-        .next()
+    let parsed = parse(
+        args,
+        &Spec {
+            verb: "migrate-tenant-storage",
+            usage: USAGE,
+            switches: &["--dry-run"],
+            valued: &[
+                "--to",
+                "--database-url",
+                "--schema-name",
+                "--allow-extension",
+                "--drain-secs",
+            ],
+            max_positionals: 1,
+        },
+    )?;
+    let slug = parsed
+        .positional(0)
         .cloned()
         .ok_or_else(|| super::args::usage_error("migrate-tenant-storage: missing <slug>".into()))?;
-    let mut target: Option<StorageMode> = None;
-    let mut database_url: Option<String> = None;
-    let mut schema_name: Option<String> = None;
-    let mut allow_extensions = Vec::new();
-    let mut drain_secs = crate::tenancy::resolver::CACHE_TTL.as_secs();
-    let mut dry_run = false;
-    while let Some(flag) = iter.next() {
-        match flag.as_str() {
-            "--to" => {
-                let v = next_value(&mut iter, "--to")?;
-                target = Some(StorageMode::from_db(&v).map_err(|e| flag_error("--to", &e))?);
-            }
-            "--database-url" => database_url = Some(next_value(&mut iter, "--database-url")?),
-            "--schema-name" => schema_name = Some(next_value(&mut iter, "--schema-name")?),
-            "--allow-extension" => {
-                allow_extensions.push(next_value(&mut iter, "--allow-extension")?);
-            }
-            "--drain-secs" => {
-                let v = next_value(&mut iter, "--drain-secs")?;
-                drain_secs = v.parse().map_err(|_| {
-                    super::args::usage_error(format!("--drain-secs must be a number, got `{v}`"))
-                })?;
-            }
-            "--dry-run" => dry_run = true,
-            other => {
-                return Err(ArgError::unexpected("migrate-tenant-storage", other, USAGE).into());
-            }
-        }
-    }
+    let target = parsed
+        .value("--to")?
+        .map(|v| StorageMode::from_db(v).map_err(|e| flag_error("--to", &e)))
+        .transpose()?;
+    let database_url = parsed.value("--database-url")?.map(str::to_owned);
+    let schema_name = parsed.value("--schema-name")?.map(str::to_owned);
+    let allow_extensions = parsed
+        .values("--allow-extension")
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let drain_secs = number(&parsed, "--drain-secs")?
+        .unwrap_or_else(|| crate::tenancy::resolver::CACHE_TTL.as_secs());
+    let dry_run = parsed.has("--dry-run");
     let target = target.ok_or_else(|| {
         super::args::usage_error("migrate-tenant-storage: --to schema|database is required".into())
     })?;

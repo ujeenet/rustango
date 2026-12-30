@@ -109,8 +109,6 @@ pub(crate) const SLUG_TRIES: usize = 5;
 pub(crate) struct PickedSlug {
     name: String,
     host: HostFrom,
-    /// Set once the request's host was made from the slug.
-    apex: Option<String>,
     /// Every slug picked so far; the last is the current one.
     tried: Vec<String>,
 }
@@ -124,7 +122,6 @@ impl PickedSlug {
         Ok(Self {
             name: name.to_owned(),
             host,
-            apex: None,
             tried: vec![free_slug(registry, name, host, &[]).await?],
         })
     }
@@ -133,16 +130,11 @@ impl PickedSlug {
         self.tried.last().map_or("", String::as_str)
     }
 
-    /// The request's host is `<slug>.<apex>`.
-    pub(crate) fn host_on(&mut self, apex: String) {
-        self.apex = Some(apex);
-    }
-
     pub(crate) fn tries_left(&self) -> bool {
         self.tried.len() < SLUG_TRIES
     }
 
-    /// `request` under the next free slug, its default host included.
+    /// `request` under the next free slug; a default host follows the slug.
     pub(crate) async fn again(
         mut self,
         registry: &Pool,
@@ -150,9 +142,6 @@ impl PickedSlug {
     ) -> Result<super::provision::ProvisionRequest, TenancyError> {
         let slug = free_slug(registry, &self.name, self.host, &self.tried).await?;
         let mut out = request.clone();
-        if let Some(apex) = &self.apex {
-            out.host_pattern = Some(super::provision::host_on_apex(&slug, apex));
-        }
         self.tried.push(slug.clone());
         out.slug = slug;
         out.picked = Some(self);

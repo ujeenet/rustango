@@ -186,12 +186,20 @@ Nothing to change in your code. There is no migration.
 - **`AppBuilder` on the prod tier** refuses to serve sign-in pages while the
   account lockout counts in one process only. Call
   `rustango::cache::configure_shared(cache)` with a Redis or database cache first.
+- **Tenant webhook:** a slug over 63 characters, or with a hyphen at either end,
+  gets a 4xx. Before, it got `202` and the run failed.
+- **`ensure-tenant-roles --adopt`** takes about 20 seconds longer per tenant.
 - **MCP metadata:** `authorization_servers` holds the issuer, such as
   `https://h/mcp`. A client that opened it as a document must add
   `/.well-known/oauth-authorization-server`.
 - **`MediaManager`:** `tag`, `set_tags` and `move_to_collection` return
   `MediaError::NotFound` for a missing or deleted row. They read the row first,
   one more query per call.
+- **Command flags:** a value that starts with `--` needs the equals form, such as
+  `--password=--x`. A flag given twice is refused. Check your scripts.
+- **Exit codes:** a lost database during `prune`, `clear-cache`,
+  `createeventstable` or `create-admin` gives 1, not 65.
+- **`ensure-tenant-roles`** goes on past a failed tenant and fails at the end.
 
 ## 0.99.4
 

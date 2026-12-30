@@ -1144,7 +1144,8 @@ walk-through; `menu` is the standing list of what you can do afterwards.
 
 Walks a fresh project from "I just scaffolded this" to a working tenant,
 an operator, and a tenant superuser. Every step is opt-in — press `n` to
-skip one.
+skip one. Passwords are not shown while you type. If the two entries differ, it
+asks again. A script can pipe its answers in, one per line, the password too.
 
 ```bash
 cargo run -- wizard
@@ -1765,6 +1766,11 @@ login and `RUSTANGO_TENANT_ROLE_SECRET`. See
 cargo run -- ensure-tenant-roles
 ```
 
+If one tenant fails, the others still run. The command then names every failed
+tenant and exits non-zero. One case stops it at the start: a plain run with a
+tenant whose database URL cannot be read, because it must know every database to
+keep the logins apart.
+
 It also covers database tenants: one on its own derived login gets it created
 and granted through its saved server; a shared login is listed, never
 changed. `--check` only reads and exits non-zero while a tenant is shared or
@@ -1777,7 +1783,8 @@ derived, never stored. A SQLite tenant has no login. A shared login is the
 operator's choice: it is listed, never changed or refused. On MySQL, adopt
 needs `log_bin_trust_function_creators = ON` when it recreates triggers or
 functions. Adopt and rotate are recorded runs; an adopt keeps the original
-SQL of the objects it recreates. See
+SQL of the objects it recreates. An adopt waits 30 seconds after the switch, so
+every server uses the new login before the old one goes. See
 [a tenant's own login](tenant-databases.md#5-a-tenants-own-login).
 
 ### `prewarm-pools`

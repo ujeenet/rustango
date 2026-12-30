@@ -488,6 +488,7 @@ async fn show_outcome(
             .and_then(Handover::link)
             .map(|l| l.expose().to_owned()),
         hours: handover.ttl_hours(),
+        valid_for: handover.valid_for(),
     });
     let mut resp = render_run(state, op, run_id, shown.as_ref(), None).await;
     crate::tenancy::first_admin::guard_link_page(resp.headers_mut());
@@ -998,7 +999,9 @@ struct HandoverView {
     mail_failed: bool,
     link: Option<String>,
     by_app: bool,
+    /// For an app's own copy of the template.
     hours: u64,
+    valid_for: String,
 }
 
 async fn render_run(

@@ -1619,6 +1619,7 @@ jobs:
           (binary(=rustango) & test(/^migrate::v2::typemap::live_tests::/)) |
           (binary(=rustango) & test(/^tenancy::migrate_v2::tests::/)) |
           (binary(=rustango) & test(/^tenancy::siblings::tests::/)) |
+          (binary(=rustango) & test(/^tenancy::org_edit::tests::/)) |
           (binary(=rustango) & test(/^sql::logins::live_tests::/)) |
           (binary(=rustango) & test(/^tenancy::logins::admin::live_tests::/)) |
           (binary(=rustango) & test(/^tenancy::pools::login_live_tests::/)) |

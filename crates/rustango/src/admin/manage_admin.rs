@@ -39,96 +39,44 @@ pub async fn create_admin_cmd<W: Write + Send>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), MigrateError> {
-    // ---- argument parsing ----------------------------------------
-    let mut iter = args.iter();
-    let mut username_arg: Option<String> = None;
-    let mut password: Option<String> = None;
-    let mut generate = false;
-    let mut is_superuser = false;
-    let mut password_stdin = false;
-    let mut skip_validation = false;
-    #[cfg(feature = "admin-staff")]
-    let mut roles: Vec<String> = Vec::new();
-
-    while let Some(token) = iter.next() {
-        match token.as_str() {
-            "--password" => {
-                let v = iter.next().cloned().ok_or_else(|| {
-                    MigrateError::Validation("--password requires a value".into())
-                })?;
-                password = Some(v);
-            }
-            "--generate" => generate = true,
-            "--superuser" => is_superuser = true,
-            "--password-stdin" => password_stdin = true,
-            "--skip-validation" => skip_validation = true,
-            #[cfg(feature = "admin-staff")]
-            "--role" => {
-                let v = iter
-                    .next()
-                    .filter(|v| !v.starts_with("--"))
-                    .ok_or_else(|| MigrateError::Validation("--role requires a value".into()))?;
-                roles.push(v.clone());
-            }
-            "--help" | "-h" => {
-                writeln!(
-                    w,
-                    "create-admin <username> [--password <p> | --password-stdin | --generate] \
-                     [--skip-validation] [--superuser]{role}",
-                    role = if cfg!(feature = "admin-staff") {
-                        " [--role <name>]..."
-                    } else {
-                        ""
-                    }
-                )?;
-                return Ok(());
-            }
-            arg if arg.starts_with("--") => {
-                return Err(MigrateError::Validation(format!(
-                    "create-admin: unknown flag `{arg}`"
-                )));
-            }
-            positional if username_arg.is_none() => {
-                username_arg = Some(positional.to_owned());
-            }
-            other => {
-                return Err(MigrateError::Validation(format!(
-                    "create-admin: unexpected positional argument `{other}`"
-                )));
-            }
+    let usage = format!(
+        "create-admin <username> [--password <p> | --password-stdin | --generate] \
+         [--skip-validation] [--superuser]{}",
+        if cfg!(feature = "admin-staff") {
+            " [--role <name>]..."
+        } else {
+            ""
         }
-    }
-    if generate && (password.is_some() || password_stdin) {
-        return Err(MigrateError::Validation(
-            "create-admin: --generate and --password are mutually exclusive".into(),
-        ));
-    }
+    );
+    let parsed = parse(
+        args,
+        &Spec {
+            verb: "create-admin",
+            usage: &usage,
+            switches: &[
+                "--generate",
+                "--superuser",
+                "--password-stdin",
+                "--skip-validation",
+            ],
+            valued: if cfg!(feature = "admin-staff") {
+                &["--password", "--role"]
+            } else {
+                &["--password"]
+            },
+            max_positionals: 1,
+        },
+    )?;
+    let is_superuser = parsed.has("--superuser");
 
     // ---- resolve username + password from prompts when missing ----
-    let username = match username_arg {
-        Some(u) => u,
-        None => manage_interactive::ask("Username: ")
-            .map_err(|e| MigrateError::Validation(format!("prompt failed: {e}")))?
-            .ok_or_else(|| {
-                MigrateError::Validation(
-                    "create-admin requires a username positional argument".into(),
-                )
-            })?,
+    let username = match parsed.positional(0) {
+        Some(u) => u.clone(),
+        None => manage_interactive::ask("Username: ")?.ok_or_else(|| {
+            MigrateError::Validation("create-admin requires a username positional argument".into())
+        })?,
     };
-    let (plain, generated) = if generate {
-        (random_alphanum(20), true)
-    } else {
-        // Same reader and validators as the tenancy verbs.
-        use manage_interactive::{NewPasswordError, PasswordInput};
-        let err = |e: NewPasswordError| match e {
-            NewPasswordError::Io(e) => MigrateError::Io(e),
-            e => MigrateError::Validation(format!("create-admin: {e}")),
-        };
-        let input = PasswordInput::from_flags(password, password_stdin).map_err(err)?;
-        let p = manage_interactive::read_new_password(input, skip_validation, "Password: ")
-            .map_err(err)?;
-        (p, false)
-    };
+    let (plain, generated) = new_password("create-admin", &parsed, "Password: ")?;
 
     // ---- ensure the table exists ---------------------------------
     // A first run on a fresh project should not need a manual
@@ -141,12 +89,13 @@ pub async fn create_admin_cmd<W: Write + Send>(
     // Every role first, so a wrong name creates no account.
     #[cfg(feature = "admin-staff")]
     let roles = {
+        let roles = parsed.values("--role");
         // Without `--role` the staff tables stay untouched.
         if !roles.is_empty() {
             super::staff::ensure_tables(pool).await?;
         }
         let mut found = Vec::with_capacity(roles.len());
-        for name in &roles {
+        for name in roles {
             found.push(staff_role(pool, "create-admin", name).await?);
         }
         found
@@ -160,10 +109,7 @@ pub async fn create_admin_cmd<W: Write + Send>(
         SqlValue::String(username.clone()),
     );
     let fields: Vec<&'static crate::core::FieldSchema> = AdminUser::SCHEMA.fields.iter().collect();
-    let existing = crate::sql::select_one_row_as_json(&select, &fields, pool)
-        .await
-        .ok()
-        .flatten();
+    let existing = crate::sql::select_one_row_as_json(&select, &fields, pool).await?;
     if existing.is_some() {
         return Err(MigrateError::Validation(format!(
             "create-admin: username `{username}` already exists"
@@ -178,7 +124,7 @@ pub async fn create_admin_cmd<W: Write + Send>(
     user.is_superuser = is_superuser;
     user.save(pool)
         .await
-        .map_err(|e| MigrateError::Validation(format!("insert failed: {e}")))?;
+        .map_err(|e| MigrateError::during("insert failed", e))?;
     let user_id = user.id.require()?;
     #[cfg(feature = "admin-staff")]
     for role in &roles {
@@ -223,7 +169,7 @@ pub async fn reset_password_cmd<W: Write + Send>(
         },
     )?;
     let username = parsed.required(0, USAGE)?;
-    let (plain, generated) = new_password("reset-password", &parsed)?;
+    let (plain, generated) = new_password("reset-password", &parsed, "New password: ")?;
     let user = admin_named(pool, "reset-password", &username).await?;
     store_password(pool, "reset-password", &user, &plain).await?;
     writeln!(w, "password reset for admin user `{username}`")?;
@@ -265,7 +211,7 @@ pub async fn change_password_cmd<W: Write + Send>(
         parsed.has("--current-stdin"),
     )
     .map_err(|e| password_error("change-password", e))?;
-    let (plain, generated) = new_password("change-password", &parsed)?;
+    let (plain, generated) = new_password("change-password", &parsed, "New password: ")?;
     if plain == current {
         return Err(MigrateError::Validation(
             "change-password: the new password must differ from the current one".into(),
@@ -392,7 +338,7 @@ fn password_error(verb: &str, e: manage_interactive::NewPasswordError) -> Migrat
 }
 
 /// A generated password, or one read and validated like the forms.
-fn new_password(verb: &str, parsed: &Parsed) -> Result<(String, bool), MigrateError> {
+fn new_password(verb: &str, parsed: &Parsed, prompt: &str) -> Result<(String, bool), MigrateError> {
     use manage_interactive::PasswordInput;
     let password = parsed.value("--password")?.map(str::to_owned);
     let stdin = parsed.has("--password-stdin");
@@ -405,7 +351,7 @@ fn new_password(verb: &str, parsed: &Parsed) -> Result<(String, bool), MigrateEr
         return Ok((random_alphanum(20), true));
     }
     let input = PasswordInput::from_flags(password, stdin).map_err(|e| password_error(verb, e))?;
-    manage_interactive::read_new_password(input, parsed.has("--skip-validation"), "New password: ")
+    manage_interactive::read_new_password(input, parsed.has("--skip-validation"), prompt)
         .map(|p| (p, false))
         .map_err(|e| password_error(verb, e))
 }
@@ -472,7 +418,16 @@ async fn staff_role(
 ) -> Result<super::staff::AdminRole, MigrateError> {
     super::staff::managed_role(name, pool)
         .await
-        .map_err(|e| MigrateError::Validation(format!("{verb}: {e}")))
+        .map_err(|e| staff_error(verb, e))
+}
+
+/// A role that cannot be used is a refusal; a failed read is not.
+#[cfg(feature = "admin-staff")]
+fn staff_error(verb: &str, e: super::staff::StaffError) -> MigrateError {
+    match e {
+        super::staff::StaffError::Exec(e) => MigrateError::during(verb, e),
+        e => MigrateError::Validation(format!("{verb}: {e}")),
+    }
 }
 
 /// `role`'s id, as a CLI error for an unsaved row.
@@ -565,7 +520,7 @@ pub async fn create_admin_role_cmd<W: Write + Send>(
             writeln!(w, "created admin role `{name}`")?;
             role
         }
-        Err(e) => return Err(MigrateError::Validation(format!("create-admin-role: {e}"))),
+        Err(e) => return Err(staff_error("create-admin-role", e)),
     };
     let rid = role_id(&role)?;
     let held = super::staff::role_codenames(rid, pool).await?;
@@ -659,7 +614,7 @@ async fn user_and_role(
     } else {
         super::staff::role_named(&role, pool)
             .await
-            .map_err(|e| MigrateError::Validation(format!("{verb}: {e}")))?
+            .map_err(|e| staff_error(verb, e))?
     };
     Ok((user, role))
 }

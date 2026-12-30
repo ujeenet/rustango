@@ -359,6 +359,16 @@ pub enum MigrateError {
         /// The other model.
         second: String,
     },
+    /// `source` with the step it stopped in its text. Its exit code is the
+    /// source's, so a lost database stays "try again".
+    #[error("{text}")]
+    #[non_exhaustive]
+    Context {
+        /// The whole message, the source's included.
+        text: String,
+        /// What went wrong.
+        source: Box<MigrateError>,
+    },
 }
 crate::sql::from_driver!(MigrateError, Driver);
 crate::sql::retry_error!(MigrateError, [Exec], driver Driver);
@@ -378,6 +388,20 @@ impl From<crate::sql::UnsavedRow> for MigrateError {
 }
 
 impl MigrateError {
+    /// `source` told as `{during}: {source}`, its class kept.
+    pub(crate) fn during(during: impl std::fmt::Display, source: impl Into<Self>) -> Self {
+        let source = source.into();
+        Self::told(format!("{during}: {source}"), source)
+    }
+
+    /// `source` told as `text`, its class kept.
+    pub(crate) fn told(text: String, source: impl Into<Self>) -> Self {
+        Self::Context {
+            text,
+            source: Box::new(source.into()),
+        }
+    }
+
     /// `self` with `text` (built from it) as a [`Self::Validation`]. A partial
     /// run keeps its type, so its recovery stays matchable; `text` is logged.
     pub(crate) fn with_context(self, text: impl FnOnce(&Self) -> String) -> Self {

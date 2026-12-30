@@ -344,6 +344,7 @@ pub(crate) use executor::{raw_execute_stmt_tx, raw_query_stmt};
 pub use foreign_key::{ForeignKey, __FkField};
 pub use m2m::{GenericM2MManager, M2MManager};
 pub use mysql::MySql;
+pub(crate) use pool::scheme_kind;
 #[cfg(all(feature = "postgres", feature = "tenancy"))]
 pub(crate) use pool::tag_role;
 #[cfg(feature = "tenancy")]

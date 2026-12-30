@@ -45,7 +45,7 @@
 use std::io::Write;
 
 use crate::auth::password_validators::check_builtin_form_password;
-use crate::manage_interactive::LineSource;
+use crate::manage_interactive::{line_password, on_terminal, LineSource};
 use std::path::Path;
 
 use crate::tenancy::TenantDb;
@@ -61,9 +61,9 @@ use super::InitTenancyFn;
 ///
 /// # Errors
 /// Any underlying verb's error (DB failures, validation issues)
-/// surfaces here. The wizard does NOT swallow errors silently —
-/// a failed step aborts the wizard so the user can retry from
-/// where they were.
+/// surfaces here: a failed step aborts the wizard so the user can
+/// retry from where they were. On a terminal a failed account is
+/// printed and asked again.
 pub(super) async fn wizard_cmd<R: LineSource + ?Sized, W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
@@ -106,18 +106,12 @@ pub(super) async fn wizard_cmd<R: LineSource + ?Sized, W: Write + Send, DB: Tena
     // Step 4 — operator (logs into the operator console)
     if prompt_yes_no(reader, writer, "Create an operator account?", true)? {
         let username = prompt_value(reader, writer, "  Operator username", Some("admin"))?;
-        let password = prompt_value(reader, writer, "  Operator password", None)?;
-        if username.is_empty() || password.is_empty() {
-            writeln!(writer, "  (skipped — username and password required)")?;
-        } else if let Err(e) = check_builtin_form_password(&password) {
-            writeln!(writer, "  (skipped — {})", e.message)?;
-        } else {
-            create_operator_cmd(
-                pools,
-                &[username.clone(), "--password".into(), password.clone()],
-                writer,
-            )
-            .await?;
+        while let Some(password) = password_args(reader, writer, "  Operator password")? {
+            let args = [vec![username.clone()], password].concat();
+            let made = create_operator_cmd(pools, &args, writer).await;
+            if !try_again(reader, writer, made)? {
+                break;
+            }
         }
     }
 
@@ -133,7 +127,7 @@ pub(super) async fn wizard_cmd<R: LineSource + ?Sized, W: Write + Send, DB: Tena
                 pools,
                 registry_url,
                 dir,
-                &[slug.clone(), "--display-name".into(), display.clone()],
+                &[slug.clone(), format!("--display-name={display}")],
                 writer,
             )
             .await?;
@@ -146,24 +140,13 @@ pub(super) async fn wizard_cmd<R: LineSource + ?Sized, W: Write + Send, DB: Tena
             )? {
                 let username =
                     prompt_value(reader, writer, "    Superuser username", Some("admin"))?;
-                let password = prompt_value(reader, writer, "    Superuser password", None)?;
-                if username.is_empty() || password.is_empty() {
-                    writeln!(writer, "    (skipped — username and password required)")?;
-                } else if let Err(e) = check_builtin_form_password(&password) {
-                    writeln!(writer, "    (skipped — {})", e.message)?;
-                } else {
-                    create_superuser_cmd(
-                        pools,
-                        registry_url,
-                        &[
-                            slug.clone(),
-                            username.clone(),
-                            "--password".into(),
-                            password.clone(),
-                        ],
-                        writer,
-                    )
-                    .await?;
+                while let Some(password) = password_args(reader, writer, "    Superuser password")?
+                {
+                    let args = [vec![slug.clone(), username.clone()], password].concat();
+                    let made = create_superuser_cmd(pools, registry_url, &args, writer).await;
+                    if !try_again(reader, writer, made)? {
+                        break;
+                    }
                 }
             }
         }
@@ -171,6 +154,49 @@ pub(super) async fn wizard_cmd<R: LineSource + ?Sized, W: Write + Send, DB: Tena
 
     write_outro(writer)?;
     Ok(())
+}
+
+/// The password flags for an account verb; `None` skips the account. On a
+/// terminal there are none: the verb asks, hidden and twice. A script gives
+/// one line.
+fn password_args<R: LineSource + ?Sized, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    label: &str,
+) -> std::io::Result<Option<Vec<String>>> {
+    if on_terminal() {
+        return Ok(Some(Vec::new()));
+    }
+    write!(writer, "{label}: ")?;
+    writer.flush()?;
+    let mut line = String::new();
+    reader.read_line_from(&mut line)?;
+    let Some(password) = line_password(&line) else {
+        writeln!(writer, "  (skipped — username and password required)")?;
+        return Ok(None);
+    };
+    if let Err(e) = check_builtin_form_password(&password) {
+        writeln!(writer, "  (skipped — {})", e.message)?;
+        return Ok(None);
+    }
+    Ok(Some(vec![format!("--password={password}")]))
+}
+
+/// A failed account step (two different passwords, a taken name) is printed
+/// and offered again; a script gets the error.
+fn try_again<R: LineSource + ?Sized, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    made: Result<(), super::TenancyError>,
+) -> Result<bool, super::TenancyError> {
+    let Err(e) = made else {
+        return Ok(false);
+    };
+    if !on_terminal() {
+        return Err(e);
+    }
+    writeln!(writer, "  not created: {e}")?;
+    Ok(prompt_yes_no(reader, writer, "  Try again?", true)?)
 }
 
 fn write_intro<W: Write>(w: &mut W) -> std::io::Result<()> {
@@ -342,6 +368,103 @@ mod tests {
         prompt_value(&mut r, &mut w, "Password", None).unwrap();
         let out = String::from_utf8(w).unwrap();
         assert!(!out.contains("default:"), "got: {out}");
+    }
+
+    /// The registry of a fresh project on SQLite, migrated.
+    #[cfg(feature = "sqlite")]
+    async fn registry(
+        tmp: &Path,
+    ) -> (
+        TenantPools<crate::sql::sqlx::Sqlite>,
+        String,
+        std::path::PathBuf,
+    ) {
+        let url = format!("sqlite://{}?mode=rwc", tmp.join("reg.db").display());
+        let pool = crate::sql::SqlitePool::connect(&url)
+            .await
+            .expect("connect");
+        let pools = TenantPools::<crate::sql::sqlx::Sqlite>::new(pool);
+        let dir = tmp.join("migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = vec!["migrate-registry".to_owned()];
+        super::super::run_with_writer(&pools, &url, &dir, args, &mut Vec::new())
+            .await
+            .expect("migrate-registry");
+        (pools, url, dir)
+    }
+
+    /// Runs the wizard's operator step only, for `admin`; `rest` is what it
+    /// reads after the name.
+    #[cfg(feature = "sqlite")]
+    async fn operator_step(
+        (pools, url, dir): &(
+            TenantPools<crate::sql::sqlx::Sqlite>,
+            String,
+            std::path::PathBuf,
+        ),
+        rest: &str,
+    ) -> Result<(Option<String>, String), super::super::TenancyError> {
+        use crate::sql::FetcherPool as _;
+        let mut out = Vec::new();
+        wizard_cmd(
+            pools,
+            url,
+            dir,
+            crate::tenancy::bootstrap::init_tenancy,
+            // No app, no init, no migrate; an operator `admin`; no tenant.
+            &mut Cursor::new(format!("n\nn\nn\ny\nadmin\n{rest}n\n")),
+            &mut out,
+        )
+        .await?;
+        let found = crate::tenancy::Operator::objects()
+            .fetch(&pools.registry_pool())
+            .await
+            .expect("operators");
+        let hash = found.into_iter().next().map(|o| o.password_hash);
+        Ok((hash, String::from_utf8(out).unwrap()))
+    }
+
+    /// The verb asks: hidden, twice, again after a mismatch, kept as typed.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn an_account_password_is_kept_as_typed_and_a_mismatch_asked_again() {
+        use crate::manage_interactive::script;
+        const TYPED: &str = " --a long secret 91 ";
+        let tmp = tempfile::tempdir().unwrap();
+        script::answer(&[TYPED, "another one 91", TYPED, TYPED]);
+        let (hash, out) = operator_step(&registry(tmp.path()).await, "y\n")
+            .await
+            .expect("wizard");
+        let hash = hash.unwrap_or_else(|| panic!("no operator: {out}"));
+        assert!(crate::tenancy::password::verify(TYPED, &hash).unwrap());
+        assert!(out.contains("passwords didn't match"), "{out}");
+        assert!(!out.contains("long secret"), "{out}");
+        assert_eq!(script::asked().len(), 4, "{:?}", script::asked());
+    }
+
+    /// A script pipes the password in: one line, kept as it came. No line and
+    /// a weak one skip the account; a taken name ends the run with its error.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_piped_password_is_one_line_kept_as_it_came() {
+        const PIPED: &str = " --a long secret 91 ";
+        if on_terminal() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = registry(tmp.path()).await;
+        for skipped in ["\n", "short\n"] {
+            let (hash, out) = operator_step(&reg, skipped).await.expect("wizard");
+            assert!(hash.is_none() && out.contains("(skipped"), "{out}");
+            assert!(out.contains("Wizard complete"), "{out}");
+        }
+        let piped = format!("{PIPED}\r\n");
+        let (hash, out) = operator_step(&reg, &piped).await.expect("wizard");
+        let hash = hash.unwrap_or_else(|| panic!("no operator: {out}"));
+        assert!(crate::tenancy::password::verify(PIPED, &hash).unwrap());
+        assert!(!out.contains("long secret"), "{out}");
+        assert!(out.contains("Wizard complete"), "{out}");
+        operator_step(&reg, &piped).await.expect_err("taken name");
     }
 
     /// The outro sends people to the login the console really serves.

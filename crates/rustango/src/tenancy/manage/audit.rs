@@ -22,13 +22,12 @@
 
 use std::io::Write;
 
-use crate::cli_args::ArgError;
 use crate::core::tenant::Org;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::TenantDb;
 
-use super::args::next_value;
+use super::args::{number, parse, Spec};
 
 const USAGE: &str =
     "audit-cleanup [--days <n>] [--keep-last <n>] [--tenant <slug> | --registry] [--yes]";
@@ -38,39 +37,24 @@ pub(super) async fn audit_cleanup_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let mut days: Option<i64> = None;
-    let mut keep_last: Option<i64> = None;
-    let mut tenant_slug: Option<String> = None;
-    let mut registry_only = false;
-    let mut yes = false;
-
-    let mut iter = args.iter();
-    while let Some(flag) = iter.next() {
-        match flag.as_str() {
-            "--days" => {
-                let raw = next_value(&mut iter, "--days")?;
-                days = Some(raw.parse::<i64>().map_err(|_| {
-                    super::args::usage_error(format!("--days expects an integer, got `{raw}`"))
-                })?);
-            }
-            "--keep-last" => {
-                let raw = next_value(&mut iter, "--keep-last")?;
-                keep_last = Some(raw.parse::<i64>().map_err(|_| {
-                    super::args::usage_error(format!("--keep-last expects an integer, got `{raw}`"))
-                })?);
-            }
-            "--tenant" => {
-                tenant_slug = Some(next_value(&mut iter, "--tenant")?);
-            }
-            "--registry" => registry_only = true,
-            "--yes" => yes = true,
-            "--help" | "-h" => {
-                write_verb_help(w)?;
-                return Ok(());
-            }
-            other => return Err(ArgError::unexpected("audit-cleanup", other, USAGE).into()),
-        }
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        return write_verb_help(w);
     }
+    let parsed = parse(
+        args,
+        &Spec {
+            verb: "audit-cleanup",
+            usage: USAGE,
+            switches: &["--registry", "--yes"],
+            valued: &["--days", "--keep-last", "--tenant"],
+            max_positionals: 0,
+        },
+    )?;
+    let days: Option<i64> = number(&parsed, "--days")?;
+    let keep_last: Option<i64> = number(&parsed, "--keep-last")?;
+    let tenant_slug = parsed.value("--tenant")?.map(str::to_owned);
+    let registry_only = parsed.has("--registry");
+    let yes = parsed.has("--yes");
 
     let rule = crate::manage::migrate::audit_retention(days, keep_last, yes)
         .map_err(super::args::usage_error)?;

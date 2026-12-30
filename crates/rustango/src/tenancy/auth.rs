@@ -198,7 +198,10 @@ pub(crate) struct NewUser<'a> {
 }
 
 impl NewUser<'_> {
-    pub(crate) async fn insert(self, pool: &crate::sql::Pool) -> Result<User, TenancyError> {
+    pub(crate) async fn insert(
+        self,
+        pool: &crate::sql::Pool,
+    ) -> Result<User, crate::sql::ExecError> {
         let mut user = User::new(self.username, self.password_hash);
         user.email = self.email.map(str::to_owned);
         user.is_superuser = self.is_superuser;

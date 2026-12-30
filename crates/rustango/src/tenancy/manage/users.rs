@@ -15,7 +15,7 @@ use crate::core::Column as _;
 use crate::sql::{Auto, FetcherPool, UpdaterPool as _};
 
 use crate::tenancy::error::TenancyError;
-use crate::tenancy::manage::args::{parse, Parsed, Spec};
+use crate::tenancy::manage::args::{ask_required, parse, positional_or_ask, Parsed, Spec};
 use crate::tenancy::manage_interactive;
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::TenantDb;
@@ -195,20 +195,11 @@ pub(super) async fn create_operator_cmd<W: Write + Send, DB: TenantDb>(
             max_positionals: 1,
         },
     )?;
-    let username_arg = parsed.positional(0).cloned();
-    // Prompt for missing values when stdin is a TTY; programmatic
-    // callers that pass `None` on a non-interactive stream still get
-    // the original Validation error.
-    let username = match username_arg {
-        Some(u) => u,
-        None => manage_interactive::ask("Username: ")
-            .map_err(TenancyError::Io)?
-            .ok_or_else(|| {
-                super::args::usage_error(
-                    "create-operator requires a username positional argument".into(),
-                )
-            })?,
-    };
+    let username = positional_or_ask(
+        parsed.positional(0),
+        "Username: ",
+        "create-operator requires a username positional argument",
+    )?;
     let (plain, generated) = new_password("create-operator", &parsed, "Password: ")?;
 
     let registry = pools.registry_pool();
@@ -276,34 +267,22 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
             max_positionals: 2,
         },
     )?;
-    let slug_arg = parsed.positional(0).cloned();
-    let username_arg = parsed.positional(1).cloned();
     let email = parsed
         .value("--email")?
         .map(str::trim)
         .filter(|e| !e.is_empty())
         .map(str::to_owned);
     let mut is_superuser = parsed.has("--superuser");
-    let slug = match slug_arg {
-        Some(s) => s,
-        None => manage_interactive::ask("Tenant slug: ")
-            .map_err(TenancyError::Io)?
-            .ok_or_else(|| {
-                super::args::usage_error(
-                    "create-user requires a tenant slug as the first positional argument".into(),
-                )
-            })?,
-    };
-    let username = match username_arg {
-        Some(u) => u,
-        None => manage_interactive::ask("Username: ")
-            .map_err(TenancyError::Io)?
-            .ok_or_else(|| {
-                super::args::usage_error(
-                    "create-user requires a username as the second positional argument".into(),
-                )
-            })?,
-    };
+    let slug = positional_or_ask(
+        parsed.positional(0),
+        "Tenant slug: ",
+        "create-user requires a tenant slug as the first positional argument",
+    )?;
+    let username = positional_or_ask(
+        parsed.positional(1),
+        "Username: ",
+        "create-user requires a username as the second positional argument",
+    )?;
     let (plain, generated) = new_password("create-user", &parsed, "Password: ")?;
 
     // Look up the tenant.
@@ -341,13 +320,8 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
         email: email.as_deref(),
     }
     .insert(&scoped)
-    .await;
-    let user = match user {
-        Err(TenancyError::Exec(e)) => {
-            return Err(refused_user(e, &slug, &username, email.as_deref()));
-        }
-        user => user?,
-    };
+    .await
+    .map_err(|e| refused_user(e, &slug, &username, email.as_deref()))?;
     let row_id: i64 = user.id.require()?;
     if auto_promoted {
         writeln!(
@@ -423,8 +397,8 @@ pub(super) async fn set_superuser_cmd<W: Write + Send, DB: TenantDb>(
             max_positionals: 2,
         },
     )?;
-    let slug = parsed.required(0, USAGE)?;
-    let username = parsed.required(1, USAGE)?;
+    let slug = ask_required(&parsed, 0, "Tenant slug: ", USAGE)?;
+    let username = ask_required(&parsed, 1, "Username: ", USAGE)?;
     // `--on --off` was last-wins; refused now, like every on/off verb.
     let on = parsed.on_off()?.unwrap_or(true);
     let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
@@ -590,8 +564,8 @@ pub(super) async fn reset_password_cmd<W: Write + Send, DB: TenantDb>(
             max_positionals: 2,
         },
     )?;
-    let slug = parsed.required(0, USAGE)?;
-    let username = parsed.required(1, USAGE)?;
+    let slug = ask_required(&parsed, 0, "Tenant slug: ", USAGE)?;
+    let username = ask_required(&parsed, 1, "Username: ", USAGE)?;
     let (plain, generated) = new_password("reset-password", &parsed, "New password: ")?;
     let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
     let user = named_user(&pool, "reset-password", &slug, &username).await?;
@@ -626,7 +600,7 @@ pub(super) async fn reset_operator_password_cmd<W: Write + Send, DB: TenantDb>(
             max_positionals: 1,
         },
     )?;
-    let username = parsed.required(0, USAGE)?;
+    let username = ask_required(&parsed, 0, "Username: ", USAGE)?;
     let (plain, generated) = new_password("reset-operator-password", &parsed, "New password: ")?;
     let registry = pools.registry_pool();
     let op = named_operator(&registry, "reset-operator-password", &username).await?;

@@ -55,10 +55,26 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `inspectdb` and the generators escape a column or field named `gen`.
 - Password reset and the other account flows answer `503` when the database is locked by another writer, not `500`.
 - Purge: a tenant whose PostgreSQL URL names no database is checked by its user name, the database it really uses. Before, a database shared with another tenant could be dropped.
+- `remove-db-server` and the console look at the `url_template` too. Before, a tenant that uses it blocked the removal of every server.
 - Purge: a tenant whose database URL comes from `url_template` counts as a user of that database. Before, purging another tenant with the same SQLite file or MySQL database dropped it.
 - Data migration steps: `update` and `delete` respect `limit(n)`. Before, they changed every matching row.
 - `make:views`: the edit form keeps a stored `false` in an `Option<bool>` and a choice that is no longer listed. Run `make:views` again to get the new form.
 - `UpdateView`: an unticked checkbox saves `false` in an `Option<bool>` too. Before, it saved `NULL`.
+- Schema aliases: a new tenant can no longer take a database name that belongs to a tenant from `url_template`. Before, its first run could use that tenant's database.
+- Purge: a tenant whose PostgreSQL URL names no database keeps that database safe also when it cannot sign in at the moment.
+- A tenant suspended on another server is never put back into the tenant cache by a lookup that was already running.
+- Tenant webhook: a slug that no hostname can hold (over 63 characters, or a hyphen at either end) is refused at once. Before, it was accepted and the run failed later.
+- Tenant webhook: an empty `host_pattern` or `display_name` counts as not sent.
+- `run-server --apex` counts everywhere the apex domain is read, such as the check that no tenant takes the apex host.
+- A failed create on a saved server drops its new database also while a session is still open in it. If that fails, the run and the error say what is left.
+- `ensure-tenant-roles --adopt` waits 30 seconds before it drops the old login, also when it goes on after a stopped run. Before, other servers could lose their login.
+- Content type ids are read again after another server created or purged a tenant.
+- A saved server is found as a tenant's admin when the URL writes its host as `[::1]` or with a dot at the end.
+- A server is not removed while a tenant of an old, unlinked database record lives.
+- `POSTGRES://`, `PostgreSQL://` and `MySQL://` are read like the lowercase schemes in every place.
+- Two edits of one tenant at the same time can no longer leave it without a host, a path prefix and a port.
+- A create, resume or purge from the console keeps the migration lock timeout its caller set, and runs on the main runtime in per-core mode.
+- After a registry outage, the check for tenants in maintenance runs once, not once for each missed turn.
 - `migrate-tenant-storage` is recorded as a run. A purge, password change or setup can no longer start in the middle of a move, nor a move in the middle of them.
 - `migrate-tenant-storage` stops when the tenant was switched off or on meanwhile. Before, it could switch a suspended tenant on again.
 - `migrate-tenant-storage`: the run's step that moves the data ends as done or failed. Before, it stayed started.
@@ -157,6 +173,20 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Media: moving or tagging a file that is missing or deleted answers `404`.
 - `HttpClient` honours a `Retry-After` given as a date.
 - Flat pages: a path with spaces or non-ASCII letters is found.
+- `reseal-jobs` and `reseal-tenant-secrets` also re-encrypt the queued jobs of switched-off tenants. Before, those jobs were lost once the old key was unset.
+- `check --deploy` in a tenancy project says to run `reseal-tenant-secrets --apply` before `RUSTANGO_SECRET_KEY_PREVIOUS` is unset, not only `reseal-jobs`.
+- Built-in commands no longer take the next flag as a value: `create-admin ann --password --superuser` is refused. Write `--password=--x` for a value that starts with `--`.
+- `create-tenant`, `drop-tenant` and the other tenant commands take `--flag=value` everywhere, and `--help` prints the usage of each.
+- A mistyped flag with a value, such as `--pasword=x`, is refused without printing the value.
+- The menu asks for every missing name instead of ending with a usage error.
+- The wizard no longer shows a password while you type it, and asks again when the two entries differ. It keeps the spaces around a password, piped ones too.
+- `create_operator_if_missing` and `create_user_if_missing` give the same account for a name with spaces around it and when two processes run them at once.
+- A lost database during `prune`, `clear-cache`, `createeventstable` or `create-admin` exits with code 1, so a Job tries again. Before it was 65.
+- `ensure-tenant-roles` goes on past a tenant that fails, then names every failed one and exits non-zero.
+- `ensure-tenant-roles --check` no longer stops at a tenant without a database URL.
+- `list-roles` is in name order.
+- `--help` in a tenancy project lists every command it runs.
+- First-admin links state their real validity, minutes too.
 
 ## [0.99.4] — 2026-12-28
 

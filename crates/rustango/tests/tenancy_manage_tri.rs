@@ -2372,10 +2372,113 @@ async fn account_verbs_are_audited(pool: &Pool) {
     );
 }
 
+/// A padded name is the same account, and two servers that boot together
+/// both get it.
+async fn seeding_an_account_twice_gives_the_same_one(pool: &Pool) {
+    use rustango::tenancy::manage::api::{create_operator_if_missing, create_user_if_missing};
+    let mut env = Env::new(pool).await;
+    let mut org = env.own_tenant("seed").await;
+    org.save(&env.registry).await.expect("insert org");
+    let dir = env.dir("migrations");
+    env.migrate(&org, &dir).await;
+    let (slug, pw) = (org.slug.clone(), secrets::password("Seed-pw-0001"));
+    typed!(env.registry, p => {
+        let (a, b) = tokio::join!(
+            create_operator_if_missing(&p, " root ", &pw),
+            create_operator_if_missing(&p, " root ", &pw),
+        );
+        let (a, b) = (a.expect("first operator"), b.expect("second operator"));
+        let again = create_operator_if_missing(&p, " root ", &pw).await.expect("again");
+        assert_eq!(a.username, "root");
+        assert!(a.id.get() == b.id.get() && a.id.get() == again.id.get());
+
+        let (a, b) = tokio::join!(
+            create_user_if_missing(&p, &slug, " ann ", &pw, true),
+            create_user_if_missing(&p, &slug, " ann ", &pw, true),
+        );
+        let (a, b) = (a.expect("first user"), b.expect("second user"));
+        let again = create_user_if_missing(&p, &slug, "ann", &pw, true).await.expect("again");
+        assert_eq!(a.username, "ann");
+        assert!(a.id.get() == b.id.get() && a.id.get() == again.id.get());
+    });
+}
+
+/// `list-roles` is in name order, whatever the order of the rows.
+async fn list_roles_is_in_name_order(pool: &Pool) {
+    let mut env = Env::new(pool).await;
+    let mut org = env.own_tenant("lr").await;
+    org.save(&env.registry).await.expect("insert org");
+    let dir = env.dir("migrations");
+    env.migrate(&org, &dir).await;
+    for role in ["zeta", "alpha", "mid"] {
+        env.run(&dir, &["create-role", &org.slug, role])
+            .await
+            .expect("create-role");
+    }
+    let out = env
+        .run_out(&dir, &["list-roles", &org.slug])
+        .await
+        .expect("list-roles");
+    let at = |role| out.find(role).unwrap_or_else(|| panic!("{role}: {out}"));
+    assert!(at("alpha") < at("mid") && at("mid") < at("zeta"), "{out}");
+}
+
+/// `ensure-tenant-roles` goes on past a tenant it cannot reach and names
+/// each; a tenant with no database is skipped, by `--check` too.
+async fn ensure_tenant_roles_goes_on_past_a_broken_tenant(pool: &Pool) {
+    let env = Env::new(pool).await;
+    let dir = env.dir("migrations");
+    let database_org = |slug: &str, url: Option<&str>| {
+        rustango::testkit::org_with(|o| {
+            o.slug = slug.into();
+            o.backend_kind = env.backend();
+            o.storage_mode = StorageMode::Database;
+            o.database_url = url.map(str::to_owned);
+        })
+    };
+    let mut empty = database_org("no-database", None);
+    empty.save(&env.registry).await.expect("insert org");
+    let out = env
+        .run_out(&dir, &["ensure-tenant-roles", "--check"])
+        .await
+        .expect("nothing to check");
+    assert!(
+        out.contains("no-database: no database URL, skipped"),
+        "{out}"
+    );
+
+    let gone = "env://RUSTANGO_TEST_NO_SUCH_TENANT_URL";
+    for slug in ["broken-a", "broken-b"] {
+        let mut org = database_org(slug, Some(gone));
+        org.save(&env.registry).await.expect("insert org");
+    }
+    // A plain run reads every tenant's URL first and stops at a broken one: it
+    // cannot tell which logins to keep off that database.
+    for action in ["--rotate", "--discard-old"] {
+        let args = ["ensure-tenant-roles", action];
+        let (res, out) = env.run_both(&dir, &args).await;
+        let e = res.expect_err("two broken tenants").to_string();
+        assert!(
+            e.contains("failed for: broken-a, broken-b"),
+            "{args:?}: {e}"
+        );
+        for slug in ["broken-a", "broken-b"] {
+            assert!(
+                out.contains(&format!("{slug}: failed: ")),
+                "{args:?}: {out}"
+            );
+        }
+        assert!(out.contains("3 database tenant(s)"), "{args:?}: {out}");
+    }
+}
+
 tri_dialect_test! {
     setup: setup,
     sqlite: file,
     scenarios: [
+        seeding_an_account_twice_gives_the_same_one,
+        list_roles_is_in_name_order,
+        ensure_tenant_roles_goes_on_past_a_broken_tenant,
         a_port_only_tenant_is_refused,
         a_port_only_tenant_is_accepted_with_port_routing,
         check_deploy_names_a_port_only_tenant,

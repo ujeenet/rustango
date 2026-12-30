@@ -333,6 +333,44 @@ mod tests {
         }
     }
 
+    /// A tenancy project prints only its own help, and runs these verbs too.
+    #[cfg(feature = "tenancy")]
+    #[test]
+    fn the_tenancy_help_names_every_verb_it_runs() {
+        // Another name of a listed verb, or for a single-database admin only.
+        const LEFT_OUT: &[&str] = &[
+            "runserver",
+            "help",
+            "--help",
+            "-h",
+            "status",
+            "create-admin",
+            "set-admin-active",
+            "reset-admin-totp",
+            "create-admin-role",
+            "grant-admin-role",
+            "revoke-admin-role",
+            "list-admin-roles",
+        ];
+        let project = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        crate::tenancy::manage::write_help(&mut out, &project.path().join("migrations")).unwrap();
+        let help = String::from_utf8(out).unwrap();
+        for verb in SINGLE_DB_VERBS.iter().filter(|v| !LEFT_OUT.contains(v)) {
+            let gated = match *verb {
+                "clear-cache" | "clearsessions" | "createcachetable" | "create-cache-table" => {
+                    cfg!(feature = "cache")
+                }
+                "createeventstable" => cfg!(feature = "sse"),
+                "reseal-jobs" => cfg!(all(feature = "jobs-postgres", feature = "_aead")),
+                // Engine v2 only; the project here is on v1.
+                "dbmigrate" => false,
+                _ => true,
+            };
+            assert!(!gated || help.contains(verb), "`{verb}` is not in the help");
+        }
+    }
+
     /// Each engine v1 form names the `dbmigrate` verb doing the same thing.
     #[test]
     fn v1_forms_name_their_own_v2_verb() {

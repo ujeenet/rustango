@@ -75,11 +75,6 @@ const EXEMPT: &[(&str, &str, &str)] = &[
         "the load steps, in order",
     ),
     (
-        "rustango/src/manage/migrate/mod.rs",
-        "print_help",
-        "help text",
-    ),
-    (
         "rustango/src/migrate/diff.rs",
         "render_changes_split_inner",
         "one arm per schema change; engine v1 is frozen",

@@ -444,9 +444,69 @@ async fn totp_off_by_code_and_by_cli(_: &Pool) {
     panic!("this scenario needs the `totp` feature");
 }
 
+/// `--password --superuser` once made a plain admin with that password.
+async fn create_admin_takes_no_flag_as_a_value(pool: &Pool) {
+    let name = unique("flagpw");
+    let e = manage(pool, &["create-admin", &name, "--password", "--superuser"])
+        .await
+        .expect_err("no password given");
+    assert!(e.to_string().contains("`--password` needs a value"), "{e}");
+    manage(pool, &["create-admin", "-superuser", "--generate"])
+        .await
+        .expect_err("a flag, not a username");
+    let made = AdminUser::objects()
+        .where_(AdminUser::username.is_in(vec![name.clone(), "-superuser".to_owned()]))
+        .count(pool)
+        .await
+        .expect("count");
+    assert_eq!(made, 0, "an account was made");
+
+    // One that begins with `--` is given after `=`.
+    let odd = format!("--{}", secrets::password("odd-looking-pw-91"));
+    let out = manage(pool, &["create-admin", &name, &format!("--password={odd}")])
+        .await
+        .expect("create-admin");
+    assert!(!out.contains(&odd), "{out}");
+    let user = reload(pool, &name).await;
+    assert!(rustango::auth::passwords::verify(&odd, &user.password_hash).unwrap());
+    assert!(!user.is_superuser);
+
+    let help = manage(pool, &["create-admin", "--help"])
+        .await
+        .expect("help");
+    assert!(help.contains("create-admin <username>"), "{help}");
+}
+
+/// A lost database is exit 1, "try again"; 65 tells a Job never to retry.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_lost_database_is_no_refusal() {
+    let pool = Pool::connect("sqlite::memory:").await.expect("connect");
+    pool.close().await;
+    let pw = secrets::password("lost-database-pw-91");
+    let mut verbs: Vec<Vec<&str>> = vec![vec!["create-admin", "ada", "--password", &pw]];
+    if cfg!(feature = "cache") {
+        verbs.push(vec!["clear-cache"]);
+        verbs.push(vec!["createcachetable"]);
+    }
+    if cfg!(feature = "sse") {
+        verbs.push(vec!["createeventstable"]);
+    }
+    if cfg!(feature = "admin-staff") {
+        verbs.push(vec!["create-admin-role", "editors"]);
+        verbs.push(vec!["grant-admin-role", "ada", "editors"]);
+    }
+    for args in verbs {
+        let e = manage(&pool, &args).await.expect_err(args[0]);
+        let code = rustango::migrate::MigrateExit::of(&e).code();
+        assert_eq!(code, 1, "{}: {e}", args[0]);
+    }
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
+        create_admin_takes_no_flag_as_a_value,
         admin_edit_records_the_signed_in_user,
         change_password_refuses_the_same_password,
         a_web_password_change_is_audited,

@@ -11,7 +11,6 @@
 
 use std::io::Write;
 
-use crate::manage_interactive;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::operators::{self as ops, Outcome};
 use crate::tenancy::pools::TenantPools;
@@ -81,14 +80,11 @@ pub(super) async fn set_operator_active<W: Write + Send, DB: TenantDb>(
     // `--on --off` is refused rather than last-wins: guessing revokes or
     // restores access, and both are wrong to do silently.
     let active = parsed.on_off()?;
-    let username = match parsed.positional(0) {
-        Some(u) => u.clone(),
-        None => manage_interactive::ask("Operator username: ")
-            .map_err(TenancyError::Io)?
-            .ok_or_else(|| {
-                super::args::usage_error("set-operator-active requires a username".into())
-            })?,
-    };
+    let username = super::args::positional_or_ask(
+        parsed.positional(0),
+        "Operator username: ",
+        "set-operator-active requires a username",
+    )?;
     let active = active.ok_or_else(|| {
         super::args::usage_error("set-operator-active requires --on or --off".into())
     })?;

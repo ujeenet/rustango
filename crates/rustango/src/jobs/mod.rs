@@ -1265,6 +1265,7 @@ fn attempts_spent(runs: u32, max_attempts: u32) -> bool {
 
 /// The youngest lease a sweep may free: a heartbeat that waits for a
 /// connection must not lose a live one.
+#[cfg(feature = "jobs-postgres")]
 pub(crate) fn lease_floor(acquire_timeout: Duration, heartbeat: Duration) -> Duration {
     acquire_timeout + heartbeat * 3
 }
@@ -2086,6 +2087,7 @@ mod tests {
     use serde::{Deserialize, Serialize};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[cfg(feature = "jobs-postgres")]
     #[test]
     fn a_lease_outlives_a_heartbeat_that_waits_for_a_connection() {
         let (acquire, beat) = (Duration::from_secs(30), Duration::from_secs(10));

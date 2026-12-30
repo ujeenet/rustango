@@ -384,7 +384,8 @@ pub(super) async fn delete(
             ),
         );
     };
-    match db_server::remove(&state.registry, &name, &pools.tenant_secrets()).await {
+    let (secrets, template) = (pools.tenant_secrets(), pools.tenant_url_template());
+    match db_server::remove_with(&state.registry, &name, &secrets, template.as_deref()).await {
         Ok(()) => {
             audit(&state, &op, &name, "db_server_delete", &[]).await;
             redirect(

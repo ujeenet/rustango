@@ -5,7 +5,7 @@
 //! named by `--password-env`. No output shows it.
 
 use crate::core::TextEnum as _;
-use std::io::{IsTerminal as _, Write};
+use std::io::Write;
 use std::time::Duration;
 
 use crate::core::tenant::BackendKind;
@@ -58,10 +58,10 @@ const EDIT: Spec<'static> = Spec {
     max_positionals: 1,
 };
 
-fn name_spec(verb: &'static str) -> Spec<'static> {
+fn name_spec(verb: &'static str, usage: &'static str) -> Spec<'static> {
     Spec {
         verb,
-        usage: "<verb> <name>",
+        usage,
         switches: &[],
         valued: &[],
         max_positionals: 1,
@@ -91,7 +91,7 @@ fn password_from_env(var: &str) -> Result<LoginPassword, TenancyError> {
 
 /// Asked twice with echo off; `None` when the answer is blank.
 fn password_from_prompt() -> Result<Option<LoginPassword>, TenancyError> {
-    if !std::io::stdin().is_terminal() {
+    if !crate::manage_interactive::on_terminal() {
         return Err(super::args::usage_error(
             "no terminal to ask for the password: pass --password-env <VAR> or --no-password"
                 .into(),
@@ -116,12 +116,7 @@ fn password_from_prompt() -> Result<Option<LoginPassword>, TenancyError> {
 /// The server name, or the answer to a prompt on a terminal (the menu
 /// runs these verbs without positionals).
 fn name_arg(p: &Parsed, usage: &str) -> Result<String, TenancyError> {
-    match p.positional(0) {
-        Some(n) => Ok(n.clone()),
-        None => crate::manage_interactive::ask("Server name: ")
-            .map_err(TenancyError::Io)?
-            .ok_or_else(|| super::args::usage_error(format!("usage: {usage}"))),
-    }
+    super::args::ask_required(p, 0, "Server name: ", usage)
 }
 
 /// A blank prompt answer keeps the saved password; only
@@ -276,7 +271,7 @@ pub(super) async fn test_db_server<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let p = parse(args, &name_spec("test-db-server"))?;
+    let p = parse(args, &name_spec("test-db-server", "test-db-server <name>"))?;
     let name = name_arg(&p, "test-db-server <name>")?;
     let row = db_server::get(&pools.registry_pool(), &name).await?;
     let report = row.probe(PROBE_TIMEOUT).await?;
@@ -316,9 +311,13 @@ pub(super) async fn remove_db_server<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let p = parse(args, &name_spec("remove-db-server"))?;
+    let p = parse(
+        args,
+        &name_spec("remove-db-server", "remove-db-server <name>"),
+    )?;
     let name = name_arg(&p, "remove-db-server <name>")?;
-    db_server::remove(&pools.registry_pool(), &name, pools.secrets()).await?;
+    let registry = pools.registry_pool();
+    db_server::remove_with(&registry, &name, pools.secrets(), pools.template()).await?;
     writeln!(w, "removed database server `{name}`")?;
     Ok(())
 }
