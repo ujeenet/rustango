@@ -279,7 +279,7 @@ if flags.is_enabled_for("new_checkout", "u-7").await {
 }
 ```
 
-For one user the first rule that applies wins: their own override, then the global `enable` or `disable`, then the percentage. The percentage hashes the user id, so a person stays on the same side and does not flicker. `is_enabled(name)` reads the global switch only. Flags never expire unless you call `.ttl(duration)`. Under tenancy, `FeatureFlags::for_tenant(&slug)` keeps the per-user overrides apart for each tenant.
+For one user the first rule that applies wins: their own override, then the global `enable` or `disable`, then the percentage. The percentage hashes the user id, so a person stays on the same side and does not flicker. `is_enabled(name)` reads the global switch only. When the cache cannot be read, the answer is `false`: an outage never turns a flag on. Flags never expire unless you call `.ttl(duration)`. Under tenancy, `FeatureFlags::for_tenant(&slug)` keeps the per-user overrides apart for each tenant.
 
 ---
 
