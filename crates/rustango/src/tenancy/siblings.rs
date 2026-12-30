@@ -100,7 +100,7 @@ impl ServerPlace {
     }
 
     #[cfg(feature = "postgres")]
-    fn of_pg(o: &sqlx::postgres::PgConnectOptions) -> Self {
+    pub(super) fn of_pg(o: &sqlx::postgres::PgConnectOptions) -> Self {
         let db = o.get_database().unwrap_or(o.get_username());
         Self(format!("{}/{db}", ServerHost::of_pg(o).as_str()))
     }
