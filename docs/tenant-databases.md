@@ -412,7 +412,7 @@ Only the name is needed. rustango makes the rest:
 |---|---|---|
 | Slug | the name: lowercase ASCII, accents dropped, other characters become `-`, 56 characters at most | `cafe-union` |
 | A taken slug | `-2`, `-3` … up to `-99`, then 4 random characters | `cafe-union-2` |
-| Host | `<slug>.<RUSTANGO_APEX_DOMAIN>`, when that is set | `cafe-union.example.com` |
+| Host | `<slug>.<apex>`, when `run-server --apex`, `RUSTANGO_APEX_DOMAIN` or `[tenancy] apex_domain` is set | `cafe-union.example.com` |
 | Storage | the default saved server (see below) | |
 | Database name | `[tenancy.provision] database_name`, else the slug | `app_0a1b2c3d4e5f_web` |
 

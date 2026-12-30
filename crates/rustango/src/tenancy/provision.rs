@@ -1901,10 +1901,10 @@ fn validate_fields(request: &ProvisionRequest) -> Result<ProvisionRequest, Strin
 
     let mut out = request.clone();
     // The `<slug>.<APEX>` default is filled in here so it is validated too.
-    let pattern = request.host_pattern.clone().or_else(|| {
-        default_host_pattern(request, crate::tenancy::server::configured_apex_domain())
-    });
-    out.host_pattern = pattern.as_deref().map(validate_new_host).transpose()?;
+    out.host_pattern = effective_host(request)
+        .as_deref()
+        .map(validate_new_host)
+        .transpose()?;
     if !is_routable(
         out.host_pattern.as_deref(),
         out.path_prefix.as_deref(),
@@ -1953,6 +1953,14 @@ pub(crate) fn unroutable(slug: &str) -> String {
          and the built-in server does not route by port (an app that mounts `PortResolver` \
          on its own listeners sets RUSTANGO_TENANT_PORT_ROUTING=1)"
     )
+}
+
+/// The host a create gives the tenant: its own, else `<slug>.<apex>`.
+fn effective_host(request: &ProvisionRequest) -> Option<String> {
+    request
+        .host_pattern
+        .clone()
+        .or_else(|| default_host_pattern(request, crate::tenancy::server::configured_apex_domain()))
 }
 
 /// The host a tenant created without one answers to: `<slug>.<apex>`.
@@ -3014,6 +3022,50 @@ enum Left {
 }
 
 impl RolledBack {
+    /// Nothing of `created` dropped yet.
+    fn none(created: &super::server_admin::Created) -> Self {
+        Self {
+            database: created.database.clone(),
+            login: created.login.as_ref().map(|l| l.name().clone()),
+            siblings_dropped: Vec::new(),
+            siblings_left: Vec::new(),
+            left: Left::Database,
+        }
+    }
+
+    /// The drop failed with `e`: find what is left and fail the step with it.
+    /// `row`: the tenant row is there too.
+    async fn not_dropped(
+        &mut self,
+        admin: &super::server_admin::ServerAdmin,
+        e: &TenancyError,
+        row: bool,
+        rep: &Reporter<'_>,
+    ) {
+        tracing::error!(
+            target: "rustango::tenancy::provision",
+            database = %self.database,
+            error = %e,
+            "could not drop the tenant database a failed run created, or its login"
+        );
+        // Asked, not guessed: unsure counts as still there.
+        let gone = self.login.is_some()
+            && matches!(admin.database_exists(&self.database).await, Ok(false));
+        if gone {
+            self.left = Left::Login { row };
+        }
+        let text = RunText::about_database(
+            if gone {
+                "the database is gone, but its login could not be dropped and remains"
+            } else {
+                "could not drop what this run created; it remains"
+            },
+            &self.database,
+            self.login.as_ref(),
+        );
+        rep.failed_with(ProvisionStep::Rollback, text).await;
+    }
+
     /// For an error message. Names only, never the URL.
     pub(super) fn describe(&self) -> String {
         let mut what = match &self.login {
@@ -3656,13 +3708,17 @@ impl ServerDatabase {
         rep.step(ProvisionStep::CreateDatabase, Progress::Ok).await;
         rep.step(ProvisionStep::CreateLogin, Progress::Started)
             .await;
+        let created = super::server_admin::Created::on_server(
+            name.clone(),
+            tenant.login().clone(),
+            url.with_login(tenant).expose().to_owned(),
+        );
         let ensured = async {
             let own = server
                 .connect(super::db_server::ADMIN_CONNECT_TIMEOUT)
                 .await?;
-            super::logins::fleet::create_tenant_login(own, slug, tenant, scope, url)
-                .await
-                .map_err(TenancyError::from)
+            super::logins::fleet::create_tenant_login(own, slug, tenant, scope, url).await?;
+            injected_failure(ProvisionStep::CreateLogin)
         }
         .await;
         if let Err(e) = ensured {
@@ -3689,7 +3745,9 @@ impl ServerDatabase {
                 e => e,
             };
             rep.step(ProvisionStep::Rollback, Progress::Started).await;
-            match admin.drop_tenant_database(name, tenant.login()).await {
+            let mut undone = RolledBack::none(&created);
+            // Both names were free before this run, so a forced drop hits only its own.
+            let e = match admin.roll_back(created).await {
                 Ok(()) => {
                     forget(record.clone()).await;
                     let text = RunText::about_database(
@@ -3699,23 +3757,21 @@ impl ServerDatabase {
                     );
                     rep.step(ProvisionStep::Rollback, Progress::Done(text))
                         .await;
+                    e
                 }
                 // Marked created: a retry reclaims them.
                 Err(u) => {
-                    tracing::error!(target: "rustango::tenancy::provision", database = %name, error = %u, "could not drop what a failed create made");
+                    undone.not_dropped(admin, &u.into(), false, rep).await;
+                    with_undone(e, &undone)
                 }
-            }
+            };
             return rep.fail(ProvisionStep::CreateLogin, e).await;
         }
         rep.step(ProvisionStep::CreateLogin, Progress::Ok).await;
         // The login service granted the plan with the login.
         rep.step(ProvisionStep::Grant, Progress::Started).await;
         rep.step(ProvisionStep::Grant, Progress::Ok).await;
-        Ok(super::server_admin::Created::on_server(
-            name.clone(),
-            tenant.login().clone(),
-            url.with_login(tenant).expose().to_owned(),
-        ))
+        Ok(created)
     }
 
     /// Sign in as the new login. A server rule can refuse a login the
@@ -3864,13 +3920,7 @@ impl ServerDatabase {
     ) -> RolledBack {
         rep.step(ProvisionStep::Rollback, Progress::Started).await;
         let registry = pools.registry_pool();
-        let mut undone = RolledBack {
-            database: self.created.database.clone(),
-            login: self.created.login.as_ref().map(|l| l.name().clone()),
-            siblings_dropped: Vec::new(),
-            siblings_left: Vec::new(),
-            left: Left::Database,
-        };
+        let mut undone = RolledBack::none(&self.created);
         if let Some(org) = org {
             // Its pool holds sessions in the database about to go.
             pools.close_tenant(&org.slug).await;
@@ -3892,39 +3942,17 @@ impl ServerDatabase {
             Ok(()) => self.admin.roll_back(self.created).await.map_err(Into::into),
             Err(e) => Err(e),
         };
-        // Asked, not guessed: unsure counts as still there.
-        let gone = dropped.is_err()
-            && undone.login.is_some()
-            && matches!(
-                self.admin.database_exists(&undone.database).await,
-                Ok(false)
-            );
-        self.admin.close().await;
         if let Err(e) = dropped {
-            tracing::error!(
-                target: "rustango::tenancy::provision",
-                database = %undone.database,
-                error = %e,
-                "could not drop the tenant database a failed run created, or its login"
-            );
-            if gone {
-                undone.left = Left::Login { row: org.is_some() };
-                if let Some(org) = org {
-                    forget_dropped(&registry, org).await;
-                }
+            undone
+                .not_dropped(&self.admin, &e, org.is_some(), rep)
+                .await;
+            self.admin.close().await;
+            if let (Left::Login { .. }, Some(org)) = (undone.left, org) {
+                forget_dropped(&registry, org).await;
             }
-            let text = RunText::about_database(
-                if gone {
-                    "the database is gone, but its login could not be dropped and remains"
-                } else {
-                    "could not drop what this run created; it remains"
-                },
-                &undone.database,
-                undone.login.as_ref(),
-            );
-            rep.failed_with(ProvisionStep::Rollback, text).await;
             return undone;
         }
+        self.admin.close().await;
         undone.left = Left::Row;
         let tenant_row = match org {
             Some(org) => match super::decommission::remove_org_row(&registry, org).await {
@@ -4301,8 +4329,6 @@ pub struct Provisioner<DB: TenantDb> {
     registry_url: String,
     migrations_dir: std::path::PathBuf,
     first_admin: Option<super::first_admin::FirstAdminHandover>,
-    /// `run-server --apex`: a blank host becomes `<slug>.<apex>`.
-    apex: Option<String>,
     brand_storage: Option<crate::storage::BoxedStorage>,
 }
 
@@ -4317,7 +4343,6 @@ impl<DB: TenantDb> Provisioner<DB> {
             registry_url: registry_url.into(),
             migrations_dir: migrations_dir.into(),
             first_admin: None,
-            apex: None,
             brand_storage: None,
         }
     }
@@ -4329,41 +4354,6 @@ impl<DB: TenantDb> Provisioner<DB> {
     pub fn with_brand_storage(mut self, storage: crate::storage::BoxedStorage) -> Self {
         self.brand_storage = Some(storage);
         self
-    }
-
-    /// The apex a blank host defaults under, over the env var and settings.
-    #[must_use]
-    pub(crate) fn with_default_apex(mut self, apex: Option<String>) -> Self {
-        self.apex = apex;
-        self
-    }
-
-    fn with_default_host<'r>(
-        &self,
-        request: &'r ProvisionRequest,
-    ) -> std::borrow::Cow<'r, ProvisionRequest> {
-        with_default_host(request, self.apex.clone())
-    }
-}
-
-/// `request` with a blank host set to `<slug>.<apex>`.
-fn with_default_host(
-    request: &ProvisionRequest,
-    apex: Option<String>,
-) -> std::borrow::Cow<'_, ProvisionRequest> {
-    match (
-        &request.host_pattern,
-        default_host_pattern(request, apex.clone()),
-    ) {
-        (None, Some(host)) => {
-            let mut out = request.clone();
-            out.host_pattern = Some(host);
-            if let (Some(picked), Some(apex)) = (&mut out.picked, apex) {
-                picked.host_on(apex);
-            }
-            std::borrow::Cow::Owned(out)
-        }
-        _ => std::borrow::Cow::Borrowed(request),
     }
 }
 
@@ -4388,6 +4378,17 @@ impl<DB: TenantDb> Provisioner<DB> {
 
 impl<DB: TenantDb> super::__sealed::Sealed for Provisioner<DB> {}
 
+/// Run `work` to its end even when the caller goes away: on the main runtime,
+/// with the caller's migration timeouts. `what` names it when it panics.
+async fn detached<T: Send + 'static>(
+    what: &str,
+    work: impl std::future::Future<Output = Result<T, TenancyError>> + Send + 'static,
+) -> Result<T, TenancyError> {
+    crate::serve_core::spawn_on_main(crate::migrate::carry_timeouts(work))
+        .await
+        .map_err(|e| TenancyError::Validation(format!("the {what} task stopped: {e}")))?
+}
+
 impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
     fn provision<'a>(
         &'a self,
@@ -4400,14 +4401,11 @@ impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
         let pools = self.pools.clone();
         let (url, dir) = (self.registry_url.clone(), self.migrations_dir.clone());
         let request = request.clone();
-        let apex = self.apex.clone();
         let requested_by = requested_by.map(ToOwned::to_owned);
         let idempotency_key = idempotency_key.map(ToOwned::to_owned);
         Box::pin(async move {
-            tokio::spawn(async move {
-                // The slug first: the default host is made from it.
+            detached("provisioning", async move {
                 let request = complete_request(&pools.registry_pool(), &request).await?;
-                let request = with_default_host(&request, apex).into_owned();
                 provision_tenant_recorded(
                     pools.as_ref(),
                     &url,
@@ -4420,7 +4418,6 @@ impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
                 .await
             })
             .await
-            .map_err(|e| TenancyError::Validation(format!("the provisioning task stopped: {e}")))?
         })
     }
 
@@ -4435,7 +4432,7 @@ impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
         let request = request.clone();
         let requested_by = requested_by.map(ToOwned::to_owned);
         Box::pin(async move {
-            tokio::spawn(async move {
+            detached("provisioning", async move {
                 provision_tenant_recorded_or_resume(
                     pools.as_ref(),
                     &url,
@@ -4448,7 +4445,6 @@ impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
                 .await
             })
             .await
-            .map_err(|e| TenancyError::Validation(format!("the provisioning task stopped: {e}")))?
         })
     }
 
@@ -4462,7 +4458,7 @@ impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
                 self.pools.as_ref(),
                 &self.registry_url,
                 &self.migrations_dir,
-                &self.with_default_host(request),
+                request,
                 None,
                 run_id,
             )
@@ -4494,7 +4490,7 @@ impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
         let pools = self.pools.clone();
         let slug = slug.to_owned();
         Box::pin(async move {
-            tokio::spawn(async move {
+            detached("purge", async move {
                 super::decommission::purge_in_run(
                     pools.as_ref(),
                     &slug,
@@ -4505,7 +4501,6 @@ impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
                 .await
             })
             .await
-            .map_err(|e| TenancyError::Validation(format!("the purge task stopped: {e}")))?
         })
     }
 
@@ -4528,17 +4523,13 @@ impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
     }
 
     fn complete<'a>(&'a self, request: &'a ProvisionRequest) -> BoxFuture<'a, ProvisionRequest> {
-        Box::pin(async move {
-            let completed = complete_request(&self.pools.registry_pool(), request).await?;
-            Ok(self.with_default_host(&completed).into_owned())
-        })
+        Box::pin(async move { complete_request(&self.pools.registry_pool(), request).await })
     }
 
     fn dry_run<'a>(&'a self, request: &'a ProvisionRequest) -> BoxFuture<'a, DryRun> {
         Box::pin(async move {
             let registry = self.pools.registry_pool();
             let completed = complete_request(&registry, request).await?;
-            let completed = self.with_default_host(&completed);
             let (named, _) = named_on_server(self.pools.provision_hooks(), &completed);
             let url = dry_run(
                 &self.pools.tenant_urls(),
@@ -4552,7 +4543,7 @@ impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
                 slug: named.slug.clone(),
                 server: named.server().map(ToOwned::to_owned),
                 database_name: named.database_name.clone(),
-                host: named.host_pattern.clone(),
+                host: effective_host(&named),
             })
         })
     }
@@ -4562,9 +4553,10 @@ impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
         let pools = self.pools.clone();
         let slug = slug.to_owned();
         Box::pin(async move {
-            tokio::spawn(async move { rerun_setup_in_run(pools.as_ref(), run_id, &slug).await })
-                .await
-                .map_err(|e| TenancyError::Validation(format!("the setup task stopped: {e}")))?
+            detached("setup", async move {
+                rerun_setup_in_run(pools.as_ref(), run_id, &slug).await
+            })
+            .await
         })
     }
 
@@ -5429,6 +5421,21 @@ mod registry_endpoint_tests {
     }
 }
 
+#[cfg(test)]
+mod detached_tests {
+    use super::*;
+
+    /// The migrations of a detached run wait as long as its caller asked.
+    #[tokio::test]
+    async fn a_detached_run_keeps_the_callers_lock_timeout() {
+        use crate::migrate::{with_table_lock_timeout, TableLockTimeout};
+        let asked = TableLockTimeout::from_secs(77).unwrap();
+        let run = detached("test", async { Ok(TableLockTimeout::current()) });
+        let seen = with_table_lock_timeout(asked, run).await.unwrap();
+        assert_eq!(seen, asked);
+    }
+}
+
 #[cfg(all(test, feature = "sqlite"))]
 mod apex_tests {
     use super::*;
@@ -5440,6 +5447,7 @@ mod apex_tests {
         let _g = crate::tenancy::server::APEX_TEST_LOCK.lock().await;
         let mut env = crate::error::test_env::lock();
         env.set("RUSTANGO_APEX_DOMAIN", "localhost");
+        crate::tenancy::server::set_apex_domain_flag("shop.test".into());
         let tmp = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
         let pool = crate::sql::SqlitePool::connect(&url).await.unwrap();
@@ -5455,9 +5463,7 @@ mod apex_tests {
         )
         .await
         .unwrap();
-        let p = Provisioner::new(pools.clone(), url.clone(), migrations.path())
-            .with_default_apex(Some("shop.test".into()))
-            .erased();
+        let p = Provisioner::new(pools.clone(), url.clone(), migrations.path()).erased();
         let tenant = |slug: &str| {
             let db = tmp.path().join(format!("{slug}.db"));
             ProvisionRequest::new(
@@ -5475,7 +5481,21 @@ mod apex_tests {
         for req in [tenant("acme"), own, pre] {
             p.provision(&req, None, None).await.unwrap();
         }
+        // The apex itself is the console's, and a name whose host is taken gets another.
+        let mut apex = tenant("apex");
+        apex.host_pattern = Some("shop.test".into());
+        let refused = p.provision(&apex, None, None).await;
+        let taken = super::super::provision_hooks::HostFrom::Slug;
+        let mut own = tenant("holder");
+        own.host_pattern = Some("beta.shop.test".into());
+        p.provision(&own, None, None).await.unwrap();
+        let slug =
+            super::super::provision_hooks::PickedSlug::first(&pools.registry_pool(), "Beta", taken)
+                .await;
         env.remove("RUSTANGO_APEX_DOMAIN");
+        crate::tenancy::server::reset_apex_domain_setting();
+        assert!(refused.is_err(), "a tenant took the console's host");
+        assert_eq!(slug.unwrap().slug(), "beta-2");
         let hosts: Vec<Option<String>> = crate::query::QuerySet::<crate::core::tenant::Org>::new()
             .order_by(&[("slug", false)])
             .values_list_flat("host_pattern")
@@ -5486,6 +5506,7 @@ mod apex_tests {
             hosts,
             [
                 Some("acme.shop.test".to_owned()),
+                Some("beta.shop.test".to_owned()),
                 Some("own.example.com".to_owned()),
                 None
             ]

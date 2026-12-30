@@ -3230,10 +3230,10 @@ impl Cli {
         // operator console, and layers applied now would reach neither.
         // The builder applies them to the outermost router instead.
         let tenant_pools = self.tenant_pools_config();
-        let apex_flag = self.apex.take();
-        let apex = apex_flag
-            .clone()
-            .unwrap_or_else(crate::tenancy::server::apex_domain);
+        if let Some(apex) = self.apex.take() {
+            crate::tenancy::server::set_apex_domain_flag(apex);
+        }
+        let apex = crate::tenancy::server::apex_domain();
         let registry = DB::connect_registry(&registry_url).await?;
         let registry_pool = DB::into_pool(registry.clone());
         let engine_pool = migrator
@@ -3241,9 +3241,6 @@ impl Cli {
             .map_or_else(|| registry_pool.clone(), |(p, _)| DB::into_pool(p.clone()));
         let mut builder =
             crate::server::Builder::<DB>::from_pool(registry, registry_url, apex).observed_api(api);
-        if let Some(apex) = apex_flag {
-            builder = builder.with_apex(apex);
-        }
         builder = self.tenancy_builder(builder, outer);
         builder = builder.error_format(error_format);
         if self.health_endpoints {

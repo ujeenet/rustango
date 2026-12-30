@@ -71,7 +71,18 @@ impl ServerConfig {
 /// `[tenancy] apex_domain`, recorded at boot by `Cli::with_settings`.
 static APEX_FROM_SETTINGS: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
 
-/// Serializes tests that touch [`APEX_FROM_SETTINGS`].
+/// `run-server --apex`, recorded at boot; it beats the env var and the setting.
+static APEX_FROM_FLAG: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Record `run-server --apex`, for every reader of [`configured_apex_domain`].
+#[cfg(any(test, feature = "manage"))]
+pub(crate) fn set_apex_domain_flag(apex: String) {
+    *APEX_FROM_FLAG
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(apex);
+}
+
+/// Serializes tests that touch [`APEX_FROM_FLAG`] or [`APEX_FROM_SETTINGS`].
 #[cfg(test)]
 pub(crate) static APEX_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -97,12 +108,14 @@ pub(crate) fn set_apex_domain_setting(apex: &str) {
     }
 }
 
-/// Forget the recorded apex, so each test starts clean.
+/// Forget the recorded apex, flag and setting, so each test starts clean.
 #[cfg(test)]
 pub(crate) fn reset_apex_domain_setting() {
-    *APEX_FROM_SETTINGS
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    for slot in [&APEX_FROM_FLAG, &APEX_FROM_SETTINGS] {
+        *slot
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
 }
 
 /// The recorded `[tenancy] apex_domain`, ignoring the env var.
@@ -113,12 +126,18 @@ pub(crate) fn apex_domain_setting() -> Option<String> {
         .clone()
 }
 
-/// `RUSTANGO_APEX_DOMAIN`, else `[tenancy] apex_domain`; env wins, as for `bind`.
+/// `run-server --apex`, else `RUSTANGO_APEX_DOMAIN`, else `[tenancy] apex_domain`.
 pub(crate) fn configured_apex_domain() -> Option<String> {
-    pick_apex(
-        std::env::var("RUSTANGO_APEX_DOMAIN").ok(),
-        apex_domain_setting(),
-    )
+    let flag = APEX_FROM_FLAG
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    flag.or_else(|| {
+        pick_apex(
+            std::env::var("RUSTANGO_APEX_DOMAIN").ok(),
+            apex_domain_setting(),
+        )
+    })
 }
 
 fn pick_apex(env: Option<String>, setting: Option<String>) -> Option<String> {
