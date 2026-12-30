@@ -5,6 +5,7 @@
 use serde_json::{Map, Value};
 
 use crate::auth::jwks::{self, JwsError, KeySet};
+use crate::auth::numeric_date;
 use crate::auth::oauth2::{IssuerRule, OAuth2Provider};
 
 /// Clock skew allowed on `exp` and `nbf`.
@@ -85,18 +86,17 @@ fn check_claims(
     if !aud_ok || !azp_ok {
         return Err(IdTokenError::Audience);
     }
-    let exp = claims
-        .get("exp")
-        .and_then(Value::as_i64)
+    let seconds = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    let exp = numeric_date(claims.get("exp"), f64::floor)
+        .ok()
+        .flatten()
         .ok_or(IdTokenError::Malformed("no exp"))?;
-    if now > exp.saturating_add(LEEWAY_SECS) {
+    if now > seconds(exp).saturating_add(LEEWAY_SECS) {
         return Err(IdTokenError::Expired);
     }
-    if claims
-        .get("nbf")
-        .and_then(Value::as_i64)
-        .is_some_and(|nbf| now.saturating_add(LEEWAY_SECS) < nbf)
-    {
+    let nbf = numeric_date(claims.get("nbf"), f64::ceil)
+        .map_err(|_| IdTokenError::Malformed("nbf is not a number"))?;
+    if nbf.is_some_and(|nbf| now.saturating_add(LEEWAY_SECS) < seconds(nbf)) {
         return Err(IdTokenError::NotYetValid);
     }
     if !issuer.accepts(claims) {
@@ -506,5 +506,32 @@ mod tests {
         );
         assert_eq!(hits.load(Ordering::SeqCst), 2, "the failure is remembered");
         verify(&p, &old.sign(&claims(t))).await.unwrap();
+    }
+
+    /// RFC 7519 allows a fraction in a date, and a word is no date.
+    #[test]
+    fn fractional_dates_are_read_and_junk_is_refused() {
+        let with = |name: &str, v: Value| {
+            let mut c = claims(1_000).as_object().unwrap().clone();
+            c.insert(name.into(), v);
+            check_claims(&c, CID, &issuer(), 1_000)
+        };
+        assert_eq!(with("exp", serde_json::json!(1_300.75)), Ok(()));
+        assert_eq!(
+            with("exp", serde_json::json!(100.5)),
+            Err(IdTokenError::Expired)
+        );
+        assert_eq!(
+            with("nbf", serde_json::json!(9_000.5)),
+            Err(IdTokenError::NotYetValid)
+        );
+        assert!(matches!(
+            with("nbf", "later".into()),
+            Err(IdTokenError::Malformed(_))
+        ));
+        assert!(matches!(
+            with("exp", "later".into()),
+            Err(IdTokenError::Malformed(_))
+        ));
     }
 }

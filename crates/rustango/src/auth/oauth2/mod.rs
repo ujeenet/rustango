@@ -79,6 +79,12 @@ pub mod registry;
 // implies `manage`, so existing admin builds keep it). Gating on `admin`
 // was a stale proxy for "axum present" that made `oauth2_router`
 // unreachable for non-admin apps that enable just `oauth2` + `manage`.
+#[cfg(any(
+    feature = "manage",
+    feature = "admin-sso",
+    all(feature = "tenancy", feature = "sso")
+))]
+pub(crate) mod flow_cookie;
 #[cfg(feature = "manage")]
 pub mod router;
 

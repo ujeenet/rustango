@@ -477,35 +477,35 @@ async fn handle_permission_required(
     next: Next,
 ) -> Response {
     let (mut parts, body) = req.into_parts();
-    let uid = match gate_user(&mut parts, false).await {
-        Ok(Some(u)) => u.caller.id,
+    match permitted(&mut parts, &rule).await {
+        Ok(Some(true)) => next.run(Request::from_parts(parts, body)).await,
+        Ok(Some(false)) => forbidden(),
         Ok(None) => {
-            // Anonymous: redirect to login with ?next=.
             let original = next_target(&parts);
-            return redirect_to_login(&cfg.login_url, &cfg.redirect_field, &original);
+            redirect_to_login(&cfg.login_url, &cfg.redirect_field, &original)
         }
-        Err(refused) => return refused,
+        Err(refused) => refused,
+    }
+}
+
+/// Whether the signed-in user meets `rule`; `None` is nobody signed in.
+#[cfg(feature = "tenancy")]
+async fn permitted(
+    parts: &mut axum::http::request::Parts,
+    rule: &crate::auth::permissions::PermRule,
+) -> Result<Option<bool>, Response> {
+    let Some(user) = gate_user(parts, false).await? else {
+        return Ok(None);
     };
-    let tenant = match tenant_scope(&mut parts).await {
-        Ok(t) => t,
-        Err(resp) => return resp,
-    };
-    let perms = match crate::auth::permissions::CallerPerms::read(
+    let tenant = tenant_scope(parts).await?;
+    let perms = crate::auth::permissions::CallerPerms::read(
         &mut parts.extensions,
-        uid,
+        user.caller.id,
         tenant.pool(),
     )
     .await
-    {
-        Ok(perms) => perms,
-        Err(e) => return perm_read_failed(&e),
-    };
-    let has = perms.satisfies(&rule);
-    if has {
-        let req = Request::from_parts(parts, body);
-        return next.run(req).await;
-    }
-    forbidden()
+    .map_err(|e| perm_read_failed(&e))?;
+    Ok(Some(perms.satisfies(rule)))
 }
 
 /// The gate's signed-in user, with its active `User` row when `row` asks
@@ -610,34 +610,13 @@ async fn handle_permission_required_or_403(
     next: Next,
 ) -> Response {
     let (mut parts, body) = req.into_parts();
-    let uid = match gate_user(&mut parts, false).await {
-        Ok(Some(u)) => u.caller.id,
-        Ok(None) => {
-            // Anonymous: 401 means "sign in first".
-            return unauthorized();
-        }
-        Err(refused) => return refused,
-    };
-    let tenant = match tenant_scope(&mut parts).await {
-        Ok(t) => t,
-        Err(resp) => return resp,
-    };
-    let perms = match crate::auth::permissions::CallerPerms::read(
-        &mut parts.extensions,
-        uid,
-        tenant.pool(),
-    )
-    .await
-    {
-        Ok(perms) => perms,
-        Err(e) => return perm_read_failed(&e),
-    };
-    let has = perms.satisfies(&rule);
-    if has {
-        let req = Request::from_parts(parts, body);
-        return next.run(req).await;
+    match permitted(&mut parts, &rule).await {
+        Ok(Some(true)) => next.run(Request::from_parts(parts, body)).await,
+        Ok(Some(false)) => forbidden(),
+        // Anonymous: 401 means "sign in first".
+        Ok(None) => unauthorized(),
+        Err(refused) => refused,
     }
-    forbidden()
 }
 
 #[cfg(feature = "tenancy")]

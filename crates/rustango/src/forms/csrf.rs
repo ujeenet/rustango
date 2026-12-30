@@ -755,7 +755,8 @@ where
                 // and the stored cookie disagreed, and their first submit was
                 // a 403. Reloading masked it, which is why it survived: only
                 // brand-new visitors ever saw it.
-                if cookie_value.is_none()
+                // An empty cookie never matches, so it is replaced too.
+                if cookie_value.as_deref().is_none_or(str::is_empty)
                     && !nested
                     && !sets_cookie(&response, &cfg.cookie_name)
                     && !is_publicly_cacheable(response.headers())
@@ -990,12 +991,7 @@ fn method_is_csrf_exempt(m: &Method, cfg: &CsrfConfig) -> bool {
 /// `true` when a shared cache may store the response (`Cache-Control:
 /// public`). A `Set-Cookie` on it would hand one token to every visitor.
 pub(crate) fn is_publicly_cacheable(headers: &axum::http::HeaderMap) -> bool {
-    headers
-        .get_all(axum::http::header::CACHE_CONTROL)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .any(|d| d.trim().eq_ignore_ascii_case("public"))
+    crate::http::vary::has_directive(headers, "public")
 }
 
 fn sets_cookie<B>(response: &Response<B>, name: &str) -> bool {
@@ -1161,22 +1157,12 @@ fn ensure_token_for(
 /// token in the handler would set two conflicting cookies.
 #[must_use]
 pub fn verify_form_token(headers: &axum::http::HeaderMap, submitted: Option<&str>) -> bool {
-    verify_form_token_named((None, headers), CSRF_COOKIE, submitted)
+    verify_form_token_named((None, headers), (CSRF_COOKIE, &[]), submitted)
 }
 
-/// [`verify_form_token`] with the request target: an Origin-less POST is
-/// refused over TLS only, as the layer does.
-#[cfg(all(feature = "admin-sso", feature = "totp"))]
-pub(crate) fn verify_form_token_at(
-    uri: &axum::http::Uri,
-    headers: &axum::http::HeaderMap,
-    submitted: Option<&str>,
-) -> bool {
-    verify_form_token_named((Some(uri), headers), CSRF_COOKIE, submitted)
-}
-
-/// [`verify_form_token_at`] against the cookie of the CSRF layer on this
-/// request, so it checks the cookie [`ensure_token_under_layer`] set.
+/// [`verify_form_token`] as the CSRF layer on this request checks it: its
+/// cookie, which [`ensure_token_under_layer`] set, and its trusted origins.
+/// An Origin-less POST is refused over TLS only.
 #[cfg(feature = "admin")]
 pub(crate) fn verify_form_token_under_layer(
     (uri, headers): (&axum::http::Uri, &axum::http::HeaderMap),
@@ -1184,20 +1170,23 @@ pub(crate) fn verify_form_token_under_layer(
     submitted: Option<&str>,
 ) -> bool {
     let name = CsrfCookieSpec::active(extensions).name;
-    verify_form_token_named((Some(uri), headers), &name, submitted)
+    let trusted = extensions
+        .get::<ActiveCsrf>()
+        .map_or(&[][..], |a| &a.cfg.trusted_origins);
+    verify_form_token_named((Some(uri), headers), (&name, trusted), submitted)
 }
 
 /// `uri` is `None` when the scheme is unknown: then an Origin is required.
 fn verify_form_token_named(
     (uri, headers): (Option<&axum::http::Uri>, &axum::http::HeaderMap),
-    cookie_name: &str,
+    (cookie_name, trusted): (&str, &[String]),
     submitted: Option<&str>,
 ) -> bool {
     let origin_ok = match uri {
-        Some(uri) => origin_allowed_in(headers, uri_is_https(uri), &[]),
+        Some(uri) => origin_allowed_in(headers, uri_is_https(uri), trusted),
         None => {
             headers.contains_key(axum::http::header::ORIGIN)
-                && origin_allowed_in(headers, false, &[])
+                && origin_allowed_in(headers, false, trusted)
         }
     };
     if !origin_ok {
@@ -2328,5 +2317,30 @@ mod tests {
     fn wildcard_compares_ipv6_addresses() {
         assert!(!wildcard_matches("[::1]:8443", "[::2]"));
         assert!(wildcard_matches("[::1]:8443", "[::1]"));
+    }
+
+    /// A page behind the CSRF layer accepts the origins the layer trusts.
+    #[cfg(feature = "admin")]
+    #[test]
+    fn a_form_token_under_the_layer_honours_trusted_origins() {
+        use axum::http::header::COOKIE;
+        let mut req = post(Some("https://front.example"), "app.example.com", true);
+        req.headers_mut()
+            .insert(COOKIE, "rustango_csrf=t".parse().unwrap());
+        let (parts, ()) = req.map(|_| ()).into_parts();
+        let ok = |trusted: &[&str]| {
+            let mut ext = axum::http::Extensions::new();
+            ext.insert(ActiveCsrf {
+                cfg: Arc::new(CsrfConfig {
+                    trusted_origins: trusted.iter().map(|o| (*o).to_owned()).collect(),
+                    ..CsrfConfig::default()
+                }),
+                secure_from: SecureFrom::Config,
+                checked: true,
+            });
+            verify_form_token_under_layer((&parts.uri, &parts.headers), &ext, Some("t"))
+        };
+        assert!(ok(&["https://front.example"]));
+        assert!(!ok(&["https://other.example"]));
     }
 }
