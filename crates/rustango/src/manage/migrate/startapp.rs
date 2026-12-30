@@ -49,20 +49,42 @@ pub(super) fn startapp<W: Write>(args: &[String], w: &mut W) -> Result<(), Migra
     // help string so non-default invocations are an explicit `cd`.
     let cwd = std::env::current_dir()?;
     let report = crate::migrate::scaffold::startapp(&cwd, &opts)?;
-    write_startapp_report(w, &app_name, &report, &cwd)
+    let title = format!("startapp `{app_name}`");
+    write_startapp_report(w, &title, &report, &[], &cwd)
 }
 
-pub(super) fn write_startapp_report<W: Write>(
+/// What `startapp` did, under `title`; `extra` lines are files the caller
+/// wrote beside the app.
+pub(crate) fn write_startapp_report<W: Write>(
     w: &mut W,
-    app_name: &str,
+    title: &str,
     report: &crate::migrate::scaffold::StartAppReport,
+    extra: &[String],
     project_root: &Path,
 ) -> Result<(), MigrateError> {
-    if report.written.is_empty() && report.skipped.is_empty() {
+    if report.written.is_empty() && report.skipped.is_empty() && extra.is_empty() {
         writeln!(w, "startapp: nothing to do")?;
         return Ok(());
     }
-    writeln!(w, "startapp `{app_name}`")?;
+    writeln!(w, "{title}")?;
+    write_startapp_files(w, report)?;
+    for line in extra {
+        writeln!(w, "  {line}")?;
+    }
+    if !report.written.is_empty() {
+        writeln!(w, "next:")?;
+        for cmd in crate::migrate::scaffold::startapp_next(project_root) {
+            writeln!(w, "  {cmd}")?;
+        }
+    }
+    Ok(())
+}
+
+/// The files of a `startapp` run, a line each, and the steps left to do.
+pub(crate) fn write_startapp_files<W: Write>(
+    w: &mut W,
+    report: &crate::migrate::scaffold::StartAppReport,
+) -> std::io::Result<()> {
     for path in &report.written {
         writeln!(w, "  + wrote {path}")?;
     }
@@ -74,12 +96,6 @@ pub(super) fn write_startapp_report<W: Write>(
     }
     for hint in &report.manual_steps {
         writeln!(w, "  ! manual: {hint}")?;
-    }
-    if !report.written.is_empty() {
-        writeln!(w, "next:")?;
-        for cmd in crate::migrate::scaffold::startapp_next(project_root) {
-            writeln!(w, "  {cmd}")?;
-        }
     }
     Ok(())
 }

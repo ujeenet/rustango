@@ -258,6 +258,19 @@ tri_dialect_test! {
     ],
 }
 
+/// A typo in `--except` must not delete what it meant to keep.
+#[cfg(feature = "manage")]
+async fn the_verb_refuses_a_table_it_does_not_know(pool: &Pool) {
+    let before = ages(pool).await;
+    for flag in ["--model", "--except"] {
+        let e = verb(pool, &["prune", flag, "prune_batch_itm"])
+            .await
+            .expect_err(flag);
+        assert!(e.contains("prune_batch_itm"), "{e}");
+    }
+    assert_eq!(ages(pool).await, before);
+}
+
 #[cfg(feature = "manage")]
 mod verb_cases {
     use super::*;
@@ -266,6 +279,7 @@ mod verb_cases {
         setup: setup,
         scenarios: [
             the_verb_takes_a_batch_size,
+            the_verb_refuses_a_table_it_does_not_know,
             an_error_tells_what_was_deleted_before,
         ],
     }

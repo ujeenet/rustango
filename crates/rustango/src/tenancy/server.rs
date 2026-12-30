@@ -58,7 +58,7 @@ impl ServerConfig {
     #[must_use]
     pub fn from_env() -> Self {
         let mut cfg = Self::default();
-        if let Ok(v) = std::env::var("RUSTANGO_BIND") {
+        if let Some(v) = crate::env::bind_from_env() {
             cfg.bind = v;
         }
         if let Some(v) = configured_apex_domain() {
@@ -122,7 +122,8 @@ pub(crate) fn configured_apex_domain() -> Option<String> {
 }
 
 fn pick_apex(env: Option<String>, setting: Option<String>) -> Option<String> {
-    env.or(setting)
+    // Blank (an unset compose variable) counts as not set.
+    env.filter(|a| !a.trim().is_empty()).or(setting)
 }
 
 /// `[tenancy] sso_central_host`, as `Cli::with_settings` recorded it.
@@ -301,6 +302,11 @@ mod apex_tests {
             Some("env.test")
         );
         assert_eq!(pick_apex(None, s()).as_deref(), Some("toml.test"));
+        // An unset compose variable arrives as an empty one.
+        assert_eq!(
+            pick_apex(Some(" ".into()), s()).as_deref(),
+            Some("toml.test")
+        );
     }
 
     /// An org with no host, path prefix or port gets no link: no resolver

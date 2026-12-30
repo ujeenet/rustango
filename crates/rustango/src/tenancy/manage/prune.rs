@@ -53,6 +53,7 @@ pub(super) async fn prune_cmd<W: Write + Send, DB: TenantDb>(
         ),
         None => None,
     };
+    crate::manage::migrate::check_prune_names(&parsed)?;
     // The tables `scope` owns that the flags select; `None` when none are left.
     let opts_for = |scope: ModelScope| -> Option<PruneOptions> {
         let only: Vec<String> = crate::orm::prunable::names_in_scope(scope)

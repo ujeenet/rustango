@@ -86,10 +86,14 @@ use makemigrations::*;
 pub(crate) use migrate::*;
 use prune::*;
 #[cfg(feature = "tenancy")]
-pub(crate) use prune::{audit_retention, parse_prune_args, run_prune, PruneStop};
+pub(crate) use prune::{
+    audit_retention, check_prune_names, parse_prune_args, run_prune, PruneStop,
+};
 use show::*;
 pub(crate) use showmigrations::*;
 use startapp::*;
+#[cfg(feature = "tenancy")]
+pub(crate) use startapp::{write_startapp_files, write_startapp_report};
 use template_check::*;
 
 use crate::cli_args::{no_args, ArgError};

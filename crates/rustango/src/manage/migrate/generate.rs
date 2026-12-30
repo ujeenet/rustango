@@ -723,23 +723,7 @@ pub(super) fn resolve_viewset_tenant_mode(
 }
 
 pub(super) fn project_uses_tenancy() -> bool {
-    let Ok(s) = std::fs::read_to_string("Cargo.toml") else {
-        return false;
-    };
-    // Find the rustango dep block. Either a bare key
-    // `rustango = "..."` (no features at all → not tenancy) or a
-    // structured form (`rustango = { features = [...] }`) or a
-    // dedicated table `[dependencies.rustango]`. We scan the whole
-    // file for both shapes since the line carrying the features may
-    // be on its own.
-    let lower = s.to_ascii_lowercase();
-    let has_inline = lower.contains("rustango")
-        && lower
-            .lines()
-            .any(|line| line.contains("rustango") && line.contains("\"tenancy\""));
-    let has_table_block =
-        lower.contains("[dependencies.rustango]") && lower.contains("\"tenancy\"");
-    has_inline || has_table_block
+    crate::migrate::scaffold::dep_has_feature(std::path::Path::new("."), "tenancy")
 }
 
 /// The project's own crate name, as a Rust path segment.
@@ -785,7 +769,7 @@ pub(super) fn package_name_from_cargo_toml(src: &str) -> Option<String> {
     None
 }
 
-/// `manage make:api_routes <app> [--tenant]`: emit
+/// `manage make:api_routes <app> [--tenant | --no-tenant]`: emit
 /// `src/<app>/api_routes.rs`, the per-app composer that merges
 /// every viewset's router into a single `Router<()>`.
 ///
@@ -802,14 +786,12 @@ pub(super) fn make_api_routes_cmd<W: Write>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), MigrateError> {
-    let mut tenant_aware = false;
+    let (tenant_aware, args) = split_tenant_flags("make:api_routes", args, w)?;
     let mut crate_root: Option<String> = None;
     let mut filtered: Vec<String> = Vec::with_capacity(args.len());
     let mut iter = args.iter();
     while let Some(a) = iter.next() {
-        if a == "--tenant" || a == "--tenant-aware" {
-            tenant_aware = true;
-        } else if a == "--crate" {
+        if a == "--crate" {
             // Same shape as `parse_name_and_model`; default stays `"rustango"`.
             let v = iter
                 .next()
@@ -823,20 +805,26 @@ pub(super) fn make_api_routes_cmd<W: Write>(
             }
             crate_root = Some(trimmed.to_owned());
         } else if a == "--help" || a == "-h" {
-            writeln!(w, "make:api_routes <app> [--tenant] [--crate <name>]")?;
+            writeln!(
+                w,
+                "make:api_routes <app> [--tenant | --no-tenant] [--crate <name>]"
+            )?;
             writeln!(
                 w,
                 "  Scaffold src/<app>/api_routes.rs, the per-app router composer."
             )?;
             writeln!(
                 w,
-                "  Use --tenant for tenancy projects (no PgPool argument; each"
+                "  A tenancy project gets the tenant form (no pool argument; each"
             )?;
             writeln!(
                 w,
                 "  viewset resolves its own per-request connection via the Tenant"
             )?;
-            writeln!(w, "  extractor).")?;
+            writeln!(
+                w,
+                "  extractor); --tenant and --no-tenant pick one yourself."
+            )?;
             writeln!(
                 w,
                 "  --crate <name> overrides the emitted `use …::sql::Pool;`"
@@ -1208,6 +1196,15 @@ impl {name} {{
 /// lost with nothing logged. The generated code uses `shutdown_signal()`,
 /// which takes both.
 pub(super) fn make_worker_cmd<W: Write>(args: &[String], w: &mut W) -> Result<(), MigrateError> {
+    // Its queue would be the registry's, where no tenant's job ever is.
+    if project_uses_tenancy() {
+        return Err(MigrateError::Validation(
+            "make:worker writes a worker for one database, and this project keeps a job queue \
+             per tenant. Register the jobs with `Cli::tenant_jobs` in main.rs and start the \
+             workers with `cargo run -- run-workers`"
+                .into(),
+        ));
+    }
     let (name, _, crate_root) = parse_name_and_model(args)?;
     let snake = pascal_to_snake(&name);
     // `src/bin/*.rs` is its own crate, so job types must be named
@@ -1296,6 +1293,10 @@ pub(super) fn worker_template(
 //! HTTP. Run it alongside the web process, or as its own container.
 //!
 //! Put this at `src/bin/{snake}.rs` and run it with `cargo run --bin {snake}`.
+//!
+//! It takes the database from the environment (or `.env`) and does not read
+//! `config/*.toml`. For a worker with the settings and jobs of main.rs, use
+//! `Cli::jobs` there and run `cargo run -- run-workers` instead.
 
 use std::sync::Arc;
 use std::time::Duration;

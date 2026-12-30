@@ -77,11 +77,6 @@ fn startapp_in<W: Write>(
                 writeln!(w, "{}", usage())?;
                 return Ok(());
             }
-            "--app-name" => {
-                // Belt-and-braces: accept --app-name <X> as an alias
-                // even though the positional form is canonical.
-                let _ = next_value(&mut iter, "--app-name")?;
-            }
             other => {
                 return Err(ArgError::unexpected("startapp", other, &usage()).into());
             }
@@ -120,69 +115,20 @@ fn startapp_in<W: Write>(
     // migrations into the new app's `migrations/` subdirectory so a
     // fresh project is `cargo run`-ready in one command — no separate
     // `init-tenancy` step.
-    let bootstrap_report = if with_bootstrap {
+    let bootstrap = if with_bootstrap {
         let migrations_dir = cwd.join(&base_dir).join(&app_name).join("migrations");
-        Some(crate::tenancy::init_tenancy(&migrations_dir)?)
+        let made = crate::tenancy::init_tenancy(&migrations_dir)?;
+        let at = |name: &String| format!("{base_label}/{app_name}/migrations/{name}.json");
+        let wrote = made.written.iter().map(|n| format!("+ wrote {}", at(n)));
+        let kept = made.skipped.iter();
+        let kept = kept.map(|n| format!("· {} already exists — left untouched", at(n)));
+        wrote.chain(kept).collect()
     } else {
-        None
+        Vec::new()
     };
 
-    write_report(
-        w,
-        &app_name,
-        &base_label,
-        &report,
-        bootstrap_report.as_ref(),
-        cwd,
-    )
-}
-
-fn write_report<W: Write>(
-    w: &mut W,
-    app_name: &str,
-    base_label: &str,
-    report: &rustango::migrate::scaffold::StartAppReport,
-    bootstrap: Option<&crate::tenancy::InitTenancyReport>,
-    project_root: &std::path::Path,
-) -> Result<(), TenancyError> {
-    if report.written.is_empty()
-        && report.skipped.is_empty()
-        && bootstrap.is_none_or(|b| b.written.is_empty() && b.skipped.is_empty())
-    {
-        writeln!(w, "startapp: nothing to do")?;
-        return Ok(());
-    }
-    writeln!(w, "startapp `{app_name}` (tenancy-aware)")?;
-    for path in &report.written {
-        writeln!(w, "  + wrote {path}")?;
-    }
-    for path in &report.skipped {
-        writeln!(w, "  · {path} already exists — left untouched")?;
-    }
-    for path in &report.patched {
-        writeln!(w, "  ~ patched {path} (auto-mounted new app)")?;
-    }
-    for hint in &report.manual_steps {
-        writeln!(w, "  ! manual: {hint}")?;
-    }
-    if let Some(b) = bootstrap {
-        let migrations_rel = format!("{base_label}/{app_name}/migrations");
-        for name in &b.written {
-            writeln!(w, "  + wrote {migrations_rel}/{name}.json")?;
-        }
-        for name in &b.skipped {
-            writeln!(
-                w,
-                "  · {migrations_rel}/{name}.json already exists — left untouched"
-            )?;
-        }
-    }
-    if !report.written.is_empty() {
-        writeln!(w, "next:")?;
-        for cmd in crate::migrate::scaffold::startapp_next(project_root) {
-            writeln!(w, "  {cmd}")?;
-        }
-    }
+    let title = format!("startapp `{app_name}` (tenancy-aware)");
+    crate::manage::migrate::write_startapp_report(w, &title, &report, &bootstrap, cwd)?;
     Ok(())
 }
 
@@ -241,7 +187,8 @@ mod tests {
         };
         let tmp = tempfile::tempdir().unwrap();
         let mut out = Vec::new();
-        super::write_report(&mut out, "shop", "src", &report, None, tmp.path()).unwrap();
+        crate::manage::migrate::write_startapp_report(&mut out, "", &report, &[], tmp.path())
+            .unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(!out.contains("add `mod"), "{out}");
         assert!(!out.contains("init-tenancy"), "{out}");

@@ -89,15 +89,7 @@ pub(super) async fn wizard_cmd<R: LineSource + ?Sized, W: Write + Send, DB: Tena
             };
             let report = crate::migrate::scaffold::startapp(Path::new("."), &opts)
                 .map_err(|e| super::TenancyError::Validation(format!("startapp `{name}`: {e}")))?;
-            for path in &report.written {
-                writeln!(writer, "  wrote {path}")?;
-            }
-            for path in &report.skipped {
-                writeln!(writer, "  skipped (exists) {path}")?;
-            }
-            for hint in &report.manual_steps {
-                writeln!(writer, "  manual step: {hint}")?;
-            }
+            crate::manage::migrate::write_startapp_files(writer, &report)?;
         }
     }
 
