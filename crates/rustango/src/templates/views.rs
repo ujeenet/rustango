@@ -2442,6 +2442,8 @@ struct FormField {
     /// "json"`. Templates branch on this to pick `<input type=…>`.
     ty: &'static str,
     required: bool,
+    /// A checkbox can't say NULL: a nullable bool needs a three-way input.
+    nullable: bool,
     max_length: Option<u32>,
     /// Current value as a string ("" on Create, current row value
     /// on Update, or the user's submitted value on a re-rendered
@@ -2482,6 +2484,7 @@ fn form_fields(
                 column: f.column,
                 ty: field_type_label(f.ty),
                 required: input_required(f, kind),
+                nullable: f.nullable,
                 max_length: f.max_length,
                 value,
             }
@@ -3380,7 +3383,15 @@ fn parse_form(
         {
             continue;
         }
-        let raw = raw.cloned().unwrap_or_default();
+        // An unticked box of a nullable bool is `false` too, not NULL.
+        let unticked = raw.is_none()
+            && kind == crate::core::WriteKind::Update
+            && f.ty == crate::core::FieldType::Bool;
+        let raw = if unticked {
+            "false".to_owned()
+        } else {
+            raw.cloned().unwrap_or_default()
+        };
         // Sent empty where empty is no value: a defaulted field's create takes the default.
         if raw.is_empty()
             && kind == crate::core::WriteKind::Insert
@@ -6575,6 +6586,7 @@ mod tests {
             column: "title",
             ty: "string",
             required: true,
+            nullable: false,
             max_length: Some(200),
             value: String::new(),
         })

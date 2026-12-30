@@ -22,10 +22,10 @@ use rustango::admin::{AdminUser, Builder};
 use rustango::auth::decorators::login_required;
 use rustango::auth::signed_cookie::SessionSecret;
 use rustango::auth::AuthenticatedUser;
-use rustango::core::Model as _;
+use rustango::core::{Column as _, Model as _};
 use rustango::i18n::middleware::LocaleMiddleware;
 use rustango::i18n::{tera_tags, Locale, Translator};
-use rustango::sql::{Auto, FetcherPool as _, Pool};
+use rustango::sql::{Auto, FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::testkit::matrix::{drop_table, fresh_table};
 use rustango::testkit::secrets;
@@ -332,6 +332,33 @@ async fn the_five_pages_work(pool: &Pool) {
     assert!(!page.body.contains("<b>Desk"), "{}", page.body);
     assert!(page.body.contains(">No</span>"), "{}", page.body);
 
+    // The form selects a stored `false` of a nullable bool, and a choice no
+    // longer listed. Only plain SQL can still write that choice.
+    Gadget::objects()
+        .where_(Gadget::id.eq(id))
+        .update()
+        .set("checked", false)
+        .execute(pool)
+        .await
+        .expect("a stored false");
+    let old = "UPDATE gadget SET status = 'retired'";
+    rustango::sql::raw_execute_pool(old, Vec::new(), pool)
+        .await
+        .expect("an old row");
+    let page = b.get(&edit).await;
+    for part in [
+        "<option value=\"false\" selected>No</option>",
+        "<option value=\"retired\" selected>retired</option>",
+    ] {
+        assert!(page.body.contains(part), "no {part}: {}", page.body);
+    }
+    // A checkbox page made by an older `make:views` sends nothing for it.
+    let form = "name=%3Cb%3EDesk%3C%2Fb%3E&status=draft&size=4";
+    let page = b.post(&edit, form).await;
+    assert_eq!(page.location, format!("/gadget/{id}"), "{}", page.body);
+    let row = Gadget::objects().fetch(pool).await.unwrap().remove(0);
+    assert_eq!(row.checked, Some(false), "a stored `false` became NULL");
+
     let delete = format!("/gadget/{id}/delete");
     let page = b.get(&delete).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
@@ -397,6 +424,7 @@ fn gadget(name: &str) -> Gadget {
         made_on: None,
         notes: None,
         extra: None,
+        checked: None,
         owner_id: None,
         api_key: Some("very-secret".into()),
         score: 0,

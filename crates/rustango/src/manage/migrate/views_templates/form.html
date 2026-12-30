@@ -18,14 +18,23 @@
     <div class="field"><div class="alert alert-error" role="alert">{{ form.errors.__all__ }}</div></div>
     {% endif %}
     {% for field in form.fields %}
-    <div class="field{% if field.ty == "bool" %} is-bool{% endif %}">
+    <div class="field{% if field.ty == "bool" and not field.nullable %} is-bool{% endif %}">
       <label for="id_{{ field.name }}">{{ translate(key=labels[field.name], locale=LANG | default(value="en")) }}</label>
       {% if choices[field.name] %}
       <select id="id_{{ field.name }}" name="{{ field.name }}"{% if field.required %} required{% endif %}>
         <option value=""></option>
+        {% set_global listed = field.value == "" %}
+        {% for choice in choices[field.name] %}{% if choice[0] == field.value %}{% set_global listed = true %}{% endif %}{% endfor %}
+        {% if not listed %}<option value="{{ field.value }}" selected>{{ field.value }}</option>{% endif %}
         {% for choice in choices[field.name] %}
         <option value="{{ choice[0] }}"{% if choice[0] == field.value %} selected{% endif %}>{{ translate(key=choice[1], locale=LANG | default(value="en")) }}</option>
         {% endfor %}
+      </select>
+      {% elif field.ty == "bool" and field.nullable %}
+      <select id="id_{{ field.name }}" name="{{ field.name }}">
+        <option value="">@T:Unknown@</option>
+        <option value="true"{% if field.value == "true" %} selected{% endif %}>@T:Yes@</option>
+        <option value="false"{% if field.value == "false" %} selected{% endif %}>@T:No@</option>
       </select>
       {% elif field.ty == "bool" %}
       <input type="checkbox" id="id_{{ field.name }}" name="{{ field.name }}" value="true"{% if field.value == "true" %} checked{% endif %}>

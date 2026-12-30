@@ -39,6 +39,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `parse_cookie_header` keeps the first value of a repeated cookie name, as `cookie_value` does. Before, it kept the last.
 - `TotpSecret::from_base32` refuses letters outside ASCII. Before, it read some of them, such as `Ł`, as another letter.
 - Static files: a `Range` header with a `+` before a number is ignored, as other malformed ones are.
+- Purge: a tenant whose database URL comes from `url_template` counts as a user of that database. Before, purging another tenant with the same SQLite file or MySQL database dropped it.
+- Data migration steps: `update` and `delete` respect `limit(n)`. Before, they changed every matching row.
+- `make:views`: the edit form keeps a stored `false` in an `Option<bool>` and a choice that is no longer listed. Run `make:views` again to get the new form.
+- `UpdateView`: an unticked checkbox saves `false` in an `Option<bool>` too. Before, it saved `NULL`.
 
 ## [0.99.4] — 2026-12-28
 
