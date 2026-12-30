@@ -148,7 +148,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `create-tenant`, `drop-tenant` and the other tenant commands take `--flag=value` everywhere, and `--help` prints the usage of each.
 - A mistyped flag with a value, such as `--pasword=x`, is refused without printing the value.
 - The menu asks for every missing name instead of ending with a usage error.
-- The wizard no longer shows a password while you type it, keeps it as typed, and asks again when the two entries differ.
+- The wizard no longer shows a password while you type it, and asks again when the two entries differ. It keeps the spaces around a password, piped ones too.
 - `create_operator_if_missing` and `create_user_if_missing` give the same account for a name with spaces around it and when two processes run them at once.
 - A lost database during `prune`, `clear-cache`, `createeventstable` or `create-admin` exits with code 1, so a Job tries again. Before it was 65.
 - `ensure-tenant-roles` goes on past a tenant that fails, then names every failed one and exits non-zero.

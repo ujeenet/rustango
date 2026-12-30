@@ -147,6 +147,13 @@ fn password_answer(pw: String) -> Option<String> {
     (!pw.is_empty()).then_some(pw)
 }
 
+/// The password on a line of input: only the line ending is cut.
+pub(crate) fn line_password(line: &str) -> Option<String> {
+    let p = line.strip_suffix('\n').unwrap_or(line);
+    let p = p.strip_suffix('\r').unwrap_or(p);
+    password_answer(p.to_owned())
+}
+
 /// Env var a `manage` verb reads a new password from off a terminal.
 pub const PASSWORD_ENV: &str = "RUSTANGO_PASSWORD";
 
@@ -234,10 +241,7 @@ fn read_current_password_on(
         }
         (None, true) if console.is_tty() => Err(NewPasswordError::CurrentStdinOnTty),
         (None, true) => {
-            let line = console.stdin_line()?;
-            let p = line.strip_suffix('\n').unwrap_or(&line);
-            let p = p.strip_suffix('\r').unwrap_or(p);
-            password_answer(p.to_owned()).ok_or(NewPasswordError::MissingCurrent)
+            line_password(&console.stdin_line()?).ok_or(NewPasswordError::MissingCurrent)
         }
         (None, false) => match console.env(CURRENT_PASSWORD_ENV).and_then(password_answer) {
             Some(p) => Ok(p),
@@ -334,13 +338,8 @@ fn read_new_password_on(
             (p, false)
         }
         PasswordInput::Stdin => {
-            let line = console.stdin_line()?;
-            let p = line.strip_suffix('\n').unwrap_or(&line);
-            let p = p.strip_suffix('\r').unwrap_or(p);
-            (
-                password_answer(p.to_owned()).ok_or(NewPasswordError::Missing)?,
-                false,
-            )
+            let p = line_password(&console.stdin_line()?).ok_or(NewPasswordError::Missing)?;
+            (p, false)
         }
         PasswordInput::EnvOrPrompt => match console.env(PASSWORD_ENV).and_then(password_answer) {
             Some(p) => (p, false),
