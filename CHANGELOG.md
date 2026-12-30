@@ -55,6 +55,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `inspectdb` and the generators escape a column or field named `gen`.
 - Password reset and the other account flows answer `503` when the database is locked by another writer, not `500`.
 - Purge: a tenant whose PostgreSQL URL names no database is checked by its user name, the database it really uses. Before, a database shared with another tenant could be dropped.
+- `remove-db-server` and the console look at the `url_template` too. Before, a tenant that uses it blocked the removal of every server.
 - Purge: a tenant whose database URL comes from `url_template` counts as a user of that database. Before, purging another tenant with the same SQLite file or MySQL database dropped it.
 - Data migration steps: `update` and `delete` respect `limit(n)`. Before, they changed every matching row.
 - `make:views`: the edit form keeps a stored `false` in an `Option<bool>` and a choice that is no longer listed. Run `make:views` again to get the new form.

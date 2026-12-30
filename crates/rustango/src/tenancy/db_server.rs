@@ -581,6 +581,16 @@ impl DbServer {
         registry: &Pool,
         secrets: &TenantSecrets,
     ) -> Result<Vec<String>, DbServerError> {
+        self.used_by_with(registry, secrets, None).await
+    }
+
+    /// [`Self::used_by`], where a tenant without a URL uses `template`'s.
+    async fn used_by_with(
+        &self,
+        registry: &Pool,
+        secrets: &TenantSecrets,
+        template: Option<&str>,
+    ) -> Result<Vec<String>, DbServerError> {
         let backend = self.backend;
         let orgs: Vec<Org> = Org::objects()
             .where_(Org::storage_mode.eq(StorageMode::Database))
@@ -589,9 +599,9 @@ impl DbServer {
             .await?;
         let mut out = Vec::new();
         for org in orgs {
-            let verdict = match org.database_url.as_deref() {
+            let verdict = match super::pools::database_url_ref(&org, template) {
                 None => Uses::Unknown("it has no database URL"),
-                Some(stored) => match secrets.resolve(stored).await {
+                Some(stored) => match secrets.resolve(&stored).await {
                     Ok(url) => self.holds(backend, &url),
                     Err(_) => Uses::Unknown("its database URL does not resolve here"),
                 },
@@ -1121,8 +1131,18 @@ pub async fn remove(
     name: &str,
     secrets: &TenantSecrets,
 ) -> Result<(), DbServerError> {
+    remove_with(registry, name, secrets, None).await
+}
+
+/// [`remove`], where a tenant without a URL uses `template`'s.
+pub(super) async fn remove_with(
+    registry: &Pool,
+    name: &str,
+    secrets: &TenantSecrets,
+    template: Option<&str>,
+) -> Result<(), DbServerError> {
     let row = get(registry, name).await?;
-    let tenants = row.used_by(registry, secrets).await?;
+    let tenants = row.used_by_with(registry, secrets, template).await?;
     if !tenants.is_empty() {
         return Err(DbServerError::InUse {
             name: row.name,

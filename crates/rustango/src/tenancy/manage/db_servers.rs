@@ -316,7 +316,8 @@ pub(super) async fn remove_db_server<W: Write + Send, DB: TenantDb>(
         &name_spec("remove-db-server", "remove-db-server <name>"),
     )?;
     let name = name_arg(&p, "remove-db-server <name>")?;
-    db_server::remove(&pools.registry_pool(), &name, pools.secrets()).await?;
+    let registry = pools.registry_pool();
+    db_server::remove_with(&registry, &name, pools.secrets(), pools.template()).await?;
     writeln!(w, "removed database server `{name}`")?;
     Ok(())
 }

@@ -592,13 +592,22 @@ impl TenantUrls {
         &self,
         org: &'o Org,
     ) -> Result<std::borrow::Cow<'o, str>, TenancyError> {
-        match (org.database_url.as_deref(), &self.template) {
-            (Some(url), _) => Ok(url.into()),
-            (None, Some(template)) => Ok(template.replace("{slug}", &org.slug).into()),
-            (None, None) => Err(TenancyError::MissingDatabaseUrl {
+        database_url_ref(org, self.template.as_deref()).ok_or_else(|| {
+            TenancyError::MissingDatabaseUrl {
                 slug: org.slug.clone(),
-            }),
-        }
+            }
+        })
+    }
+}
+
+/// `org`'s `database_url` reference, else `template`'s; `None` without both.
+pub(super) fn database_url_ref<'o>(
+    org: &'o Org,
+    template: Option<&str>,
+) -> Option<std::borrow::Cow<'o, str>> {
+    match org.database_url.as_deref() {
+        Some(url) => Some(url.into()),
+        None => template.map(|t| t.replace("{slug}", &org.slug).into()),
     }
 }
 
@@ -1211,6 +1220,10 @@ impl<DB: TenantDb> TenantPools<DB> {
     }
 
     /// Whether a tenant with no `database_url` gets one from a template.
+    pub(crate) fn template(&self) -> Option<&str> {
+        self.url_template.as_deref()
+    }
+
     pub(crate) fn has_url_template(&self) -> bool {
         self.url_template.is_some()
     }
@@ -1990,6 +2003,10 @@ pub trait TenantPoolInvalidator: Send + Sync + super::__sealed::Sealed {
     /// ```
     fn tenant_secrets(&self) -> TenantSecrets;
 
+    /// The template [`TenantPools::url_template`] set, if any.
+    #[doc(hidden)]
+    fn tenant_url_template(&self) -> Option<String>;
+
     /// The deriver tenant logins use, as [`TenantPools::login_secrets`] set it.
     #[doc(hidden)]
     fn tenant_login_deriver(
@@ -2075,6 +2092,10 @@ impl<DB: TenantDb> TenantPoolInvalidator for TenantPools<DB> {
 
     fn tenant_secrets(&self) -> TenantSecrets {
         self.secrets.clone()
+    }
+
+    fn tenant_url_template(&self) -> Option<String> {
+        self.url_template.clone()
     }
 
     fn tenant_login_deriver(

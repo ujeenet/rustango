@@ -86,6 +86,8 @@ impl Server {
 struct Env {
     url: String,
     registry: Pool,
+    /// The pools' `url_template`.
+    template: Option<String>,
     tmp: tempfile::TempDir,
     #[allow(dead_code)]
     guards: Vec<Box<dyn std::any::Any>>,
@@ -111,6 +113,7 @@ impl Env {
         Self {
             url,
             registry,
+            template: None,
             tmp,
             guards,
         }
@@ -154,7 +157,13 @@ impl Env {
         let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
         let mut out = Vec::new();
         let dir = self.dir();
-        typed!(self.registry, p => rustango::tenancy::manage::run_with_writer(&p, &self.url, &dir, args, &mut out).await)?;
+        typed!(self.registry, p => {
+            let p = match &self.template {
+                Some(t) => p.url_template(t),
+                None => p,
+            };
+            rustango::tenancy::manage::run_with_writer(&p, &self.url, &dir, args, &mut out).await
+        })?;
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
@@ -588,6 +597,49 @@ async fn an_unknown_tenant_url_blocks_removal(pool: &Pool) {
     assert!(db_server::get(&env.registry, "maybe").await.is_ok());
 }
 
+/// A tenant without a URL of its own is where the URL template says: it
+/// blocks that server's removal and no other's, in the CLI and the console.
+async fn a_template_tenant_blocks_only_its_own_server(pool: &Pool) {
+    let _g = env_lock().lock().await;
+    with_key();
+    let mut env = Env::new(pool).await;
+    seed_operator(&env).await;
+    env.template = Some(match env.backend() {
+        BackendKind::Sqlite => format!("sqlite://{}/{{slug}}.db", env.dir().display()),
+        _ => env.url.clone(),
+    });
+    let elsewhere = |name: &str| match env.backend() {
+        BackendKind::Sqlite => env
+            .spec(name)
+            .with_sqlite_dir(Some(env.dir().join("other").display().to_string())),
+        _ => env.spec(name).with_host(Some("db.invalid".into())),
+    };
+    for spec in [env.spec("used"), elsewhere("free"), elsewhere("free2")] {
+        db_server::add(&env.registry, &spec, None).await.unwrap();
+    }
+    let mut org = rustango::testkit::org_with(|o| {
+        o.slug = "acme".into();
+        o.display_name = "acme".into();
+        o.backend_kind = env.backend();
+        o.database_url = None;
+    });
+    org.save(&env.registry).await.expect("insert org");
+
+    let err = env.run(&["remove-db-server", "used"]).await;
+    let err = err.expect_err("in use").to_string();
+    assert!(err.contains("acme") && !err.contains("acme ("), "{err}");
+    env.run(&["remove-db-server", "free"])
+        .await
+        .expect("no tenant is there");
+
+    let c = Console::boot(&env, true).await;
+    for (name, kept) in [("used", true), ("free2", false)] {
+        c.post(&format!("/db-servers/{name}/delete"), "").await;
+        let there = db_server::get(&env.registry, name).await.is_ok();
+        assert_eq!(there, kept, "{name} in the console");
+    }
+}
+
 /// An edit built from an older read is refused, not written over the newer one.
 async fn a_stale_edit_is_refused(pool: &Pool) {
     let _g = env_lock().lock().await;
@@ -967,7 +1019,10 @@ impl Console {
         let dir = env.dir();
         let app = match mode {
             Mode::Full => typed!(env.registry, p => {
-                let pools = std::sync::Arc::new(p);
+                let pools = std::sync::Arc::new(match &env.template {
+                    Some(t) => p.url_template(t),
+                    None => p,
+                });
                 let provisioner = rustango::tenancy::provision::Provisioner::new(
                     pools.clone(), env.url.clone(), dir).erased();
                 OperatorConsole::new(pools, SessionSecret::from_env_or_random()).provisioner(provisioner).router()
@@ -1316,6 +1371,7 @@ tri_dialect_test! {
         an_edit_keeps_the_password_unless_told,
         bad_servers_are_refused,
         a_server_in_use_is_not_removed,
+        a_template_tenant_blocks_only_its_own_server,
         an_old_unlinked_record_of_a_live_tenant_blocks_removal,
     ],
 }
