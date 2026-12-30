@@ -74,6 +74,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A sum, average, minimum or maximum over many-to-many links reads a link table with `schema = "..."` in its schema.
 - `values_list` works after a union of queries that use `select_related`.
 - Relation filters and counts: a join inside the filter may have the name of the outer table, such as a table `author` and a field `Book.author`. Before, every row matched, also in an update or a delete.
+- `where_has_filter` and `where_doesnt_have_filter` with a union look at the row's own children in every part of it. Before, only in the first.
 - SQLite: `repeat(text, 0)` gives an empty text. Before, it gave the text once.
 - An audited `upsert` of a model with a `default_uuid_v7` key works, and the struct gets the key of the stored row.
 - Runtime models with an audit log: a delete, soft delete or restore by schema is written to it.

@@ -535,6 +535,39 @@ async fn a_write_filtered_by_a_join_named_like_the_table(pool: &Pool) {
     assert_eq!(names(Writer::objects(), pool).await, ["Rob"]);
 }
 
+/// Every branch of a set operation reads only the outer row's children.
+async fn a_relation_filter_over_a_set_operation(pool: &Pool) {
+    seed_writers(pool).await;
+    let titled = |t: &str| Work::objects().filter("title", t.to_owned());
+    let has = |inner: rustango::query::QuerySet<Work>| {
+        Writer::objects().where_has_filter("works", inner.compile().unwrap())
+    };
+    let has_not = |inner: rustango::query::QuerySet<Work>| {
+        Writer::objects().where_doesnt_have_filter("works", inner.compile().unwrap())
+    };
+    let either = || titled("moon").union(titled("sun"));
+    assert_eq!(names(has(either()), pool).await, ["Ann"], "union");
+    assert_eq!(names(has_not(either()), pool).await, ["Bob", "Cid"]);
+    let nested = || titled("moon").union_all(titled("tide").union(titled("sun")));
+    // MySQL refuses a nested set operation inside `EXISTS` (1222).
+    if pool.dialect().name() != "mysql" {
+        assert_eq!(names(has(nested()), pool).await, ["Ann"], "nested");
+    }
+    let rest = || titled("sea").difference(titled("sea").filter("author__name", "Bob"));
+    assert_eq!(names(has(rest()), pool).await, ["Ann"], "difference");
+    let both = || Work::objects().intersection(titled("sun"));
+    assert_eq!(names(has(both()), pool).await, ["Ann"], "intersection");
+
+    Remark::objects().delete_on(pool).await.expect("remarks");
+    Work::objects()
+        .filter("author", 2_i64)
+        .delete_on(pool)
+        .await
+        .expect("works");
+    assert_eq!(has_not(either()).delete_on(pool).await.expect("delete"), 2);
+    assert_eq!(names(Writer::objects(), pool).await, ["Ann"]);
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -549,5 +582,6 @@ tri_dialect_test! {
         a_subquery_join_named_like_the_outer_table,
         a_nested_subquery_join_named_like_the_outer_table,
         a_write_filtered_by_a_join_named_like_the_table,
+        a_relation_filter_over_a_set_operation,
     ],
 }

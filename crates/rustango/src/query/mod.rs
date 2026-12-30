@@ -1762,6 +1762,8 @@ impl<T: Model> QuerySet<T> {
     /// with the correlation `<child_fk_column> = <outer>.<self_pk>`,
     /// and the result is wrapped in `EXISTS (…)`.
     ///
+    /// A `union` in `inner` has it in every branch.
+    ///
     /// `inner.model` must be the relation's child model. A mismatch
     /// surfaces as [`QueryError::UnknownField`] at compile time.
     ///
@@ -1817,16 +1819,7 @@ impl<T: Model> QuerySet<T> {
             op: Op::Eq,
             rhs: crate::core::Expr::OuterRef(rel.self_pk_column),
         };
-        // AND the correlation onto whatever is already on the inner
-        // SelectQuery. Flatten a nested `And` to keep the tree shallow.
-        inner.where_clause =
-            match std::mem::replace(&mut inner.where_clause, WhereExpr::And(Vec::new())) {
-                WhereExpr::And(mut v) => {
-                    v.push(correlated);
-                    WhereExpr::And(v)
-                }
-                other => WhereExpr::And(vec![other, correlated]),
-            };
+        and_every_branch(&mut inner, &correlated);
         let wrapped = if negated {
             WhereExpr::NotExists(Box::new(inner))
         } else {
@@ -5306,6 +5299,14 @@ fn resolve_projected_span(
         .field_by_column(segs[term_i])
         .ok_or_else(|| unknown(current))?;
     Ok((joins, alias, field.column))
+}
+
+/// AND `on` onto `q` and onto each set-op branch, which has its own WHERE.
+fn and_every_branch(q: &mut SelectQuery, on: &WhereExpr) {
+    q.where_clause.push_and(on.clone());
+    for branch in &mut q.compound {
+        and_every_branch(&mut branch.query, on);
+    }
 }
 
 /// Set `cols` on `q` and on each set-op branch that projects nothing,
