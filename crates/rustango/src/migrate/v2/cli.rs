@@ -623,8 +623,7 @@ const SQUASH: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
     max_positionals: 2,
 };
 
-/// The flags of a verb this module runs; `apply` and `down` parse their
-/// own, and the fleet parses the verbs it runs.
+/// The flags of a verb this module runs; the fleet parses the verbs it runs.
 fn flags_of<F: Fleet>(
     verb: &str,
     route: Route<'_, F>,
@@ -633,6 +632,8 @@ fn flags_of<F: Fleet>(
     let single = matches!(route, Route::Single(_));
     match verb {
         "make" => Some(&MAKE),
+        "apply" if single => Some(&APPLY),
+        "down" if single => Some(&DOWN),
         "status" if single => Some(&STATUS),
         "check" if single || !rest.iter().any(|a| a == "--drift") => Some(&CHECK),
         "sql" => Some(&SQL),
