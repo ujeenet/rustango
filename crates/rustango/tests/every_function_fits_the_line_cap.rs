@@ -106,7 +106,7 @@ const EXEMPT: &[(&str, &str, &str)] = &[
     ),
     (
         "rustango/src/migrate/v2/replay.rs",
-        "apply",
+        "apply_op",
         "one arm per operation",
     ),
     (

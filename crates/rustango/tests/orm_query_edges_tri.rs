@@ -6,7 +6,7 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use chrono::{NaiveDate, TimeZone as _, Utc};
-use rustango::core::{joins::aliased, Join, Op, QueryError, WhereExpr};
+use rustango::core::{joins::aliased, Join, Op, QueryError, SqlValue, WhereExpr};
 use rustango::prelude::*;
 use rustango::sql::{ExecError, ForeignKey, Pool};
 use rustango::{tri_dialect_test, Model};
@@ -2048,6 +2048,30 @@ async fn dates_outside_1970_to_2038_are_kept(pool: &Pool) {
     assert_eq!(late.expect("count"), 2);
 }
 
+/// `values_list` gives the columns of a join the caller wrote, after its own.
+async fn values_keep_the_columns_of_a_written_join(pool: &Pool) {
+    seed_scores(pool).await;
+    let mut twin = Join::new(
+        Item::SCHEMA,
+        "twin",
+        rustango::core::JoinKind::Inner,
+        WhereExpr::ExprCompare {
+            lhs: aliased("twin", "id"),
+            op: Op::Eq,
+            rhs: aliased(Item::SCHEMA.table, "id"),
+        },
+    );
+    twin.project = vec!["category"];
+    let rows = Item::objects()
+        .filter("id", 3_i64)
+        .join(twin)
+        .values_list(&["id"])
+        .fetch(pool)
+        .await
+        .expect("values");
+    assert_eq!(rows, [[SqlValue::I64(3), SqlValue::String("b".into())]]);
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -2098,5 +2122,6 @@ tri_dialect_test! {
         good_aggregate_columns_still_work,
         a_negative_limit_or_offset_is_refused,
         calls_after_a_set_operation,
+        values_keep_the_columns_of_a_written_join,
     ],
 }

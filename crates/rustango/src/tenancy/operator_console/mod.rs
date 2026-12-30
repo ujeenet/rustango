@@ -860,12 +860,7 @@ fn router_unlogged(
             )
             // POST takes the multipart upload; GET bounces back to the
             // edit form so a manual URL hit does not 405.
-            .route(
-                at("/orgs/{slug}/edit/branding"),
-                get(org_post_only_redirect)
-                    .post(org_edit_branding)
-                    .layer(axum::extract::DefaultBodyLimit::max(branding_body_limit())),
-            )
+            .route(at("/orgs/{slug}/edit/branding"), branding_route())
             // Taking a tenant out of service. Behind the edit gate:
             // `purge` is the most destructive thing this console can
             // do, and a read-only console must not offer it.
@@ -2350,12 +2345,15 @@ async fn record_registry_audit(
     Ok(())
 }
 
-/// A logo and a favicon at the brand cap, plus the form around them: the
-/// default body limit would refuse them first.
-fn branding_body_limit() -> usize {
-    branding::max_brand_bytes()
+/// The logo and favicon form. Its body may hold both files at the brand cap;
+/// the default limit would refuse them first.
+fn branding_route() -> axum::routing::MethodRouter<ConsoleState> {
+    let limit = branding::max_brand_bytes()
         .saturating_mul(2)
-        .saturating_add(64 * 1024)
+        .saturating_add(64 * 1024);
+    get(org_post_only_redirect)
+        .post(org_edit_branding)
+        .layer(axum::extract::DefaultBodyLimit::max(limit))
 }
 
 // ----------------------------- /orgs/{slug}/edit/branding (multipart)

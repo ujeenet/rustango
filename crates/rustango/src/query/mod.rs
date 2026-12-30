@@ -5316,7 +5316,9 @@ fn project_every_branch(
     cols: &[&'static str],
     joins: &[crate::core::Join],
 ) -> Result<(), QueryError> {
-    for j in &mut q.joins {
+    // A join the caller wrote keeps its columns.
+    let related = std::mem::take(&mut q.select_related);
+    for j in q.joins.iter_mut().filter(|j| related.contains(&j.alias)) {
         j.project.clear();
     }
     for j in joins {

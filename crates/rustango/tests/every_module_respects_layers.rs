@@ -129,6 +129,7 @@ const LAYERS: &[(&str, Layer)] = &[
     // leaf seams the ORM and auth use (path in http, layer L0)
     ("http::url_codec", L0),
     ("http::local_path", L0),
+    ("http::qvalue", L0),
     ("core::clock", L0),
     // leaves ranked by their deps, not their group
     ("server::shutdown", L0),
@@ -219,6 +220,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("auth::hmac_auth", L3),
     ("auth::api_keys", L3),
     ("auth::bearer", L3),
+    ("auth::basic", L3),
+    ("auth::account_audit", L3),
     ("auth::decorators", L3),
     ("auth::flows", L3),
     ("auth::permissions", L3),

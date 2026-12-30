@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 use rustango::core::funcs;
 use rustango::core::{Expr, FieldType, Op, SqlValue, WhereExpr, F};
 use rustango::query::QuerySet;
-use rustango::sql::{explain_pool, sqlx, Auto, ExplainOptions, Pool};
+use rustango::sql::{sqlx, Auto, CounterPool, Pool};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
@@ -63,17 +63,13 @@ async fn pool() -> Option<Pool> {
     Some(Pool::Mysql(mp))
 }
 
-async fn assert_expr_parses(p: &Pool, e: Expr, expected: SqlValue) {
+async fn assert_expr_equals(p: &Pool, e: Expr, expected: SqlValue) {
     let qs = QuerySet::<Demo>::default().where_raw(WhereExpr::ExprCompare {
         lhs: e,
         op: Op::Eq,
         rhs: Expr::Literal(expected),
     });
-    let q = qs.compile().expect("compile");
-    let plan = explain_pool(&q, ExplainOptions::default(), p)
-        .await
-        .expect("explain SHOULD parse");
-    assert!(!plan.is_empty(), "expected non-empty plan");
+    assert_eq!(qs.count(p).await.expect("the query runs"), 1);
 }
 
 #[tokio::test]
@@ -81,7 +77,7 @@ async fn cast_to_integer_executes_on_mysql() {
     let _g = serial_lock().lock().await;
     let Some(p) = pool().await else { return };
     let e = funcs::cast(F("amount"), FieldType::I64);
-    assert_expr_parses(&p, e, SqlValue::I64(4)).await;
+    assert_expr_equals(&p, e, SqlValue::I64(4)).await;
 }
 
 #[tokio::test]
@@ -89,7 +85,7 @@ async fn sign_executes_natively_on_mysql() {
     let _g = serial_lock().lock().await;
     let Some(p) = pool().await else { return };
     let e = funcs::sign(F("amount"));
-    assert_expr_parses(&p, e, SqlValue::I64(1)).await;
+    assert_expr_equals(&p, e, SqlValue::I64(1)).await;
 }
 
 #[tokio::test]
@@ -100,7 +96,7 @@ async fn position_emits_locate_on_mysql() {
     let Some(p) = pool().await else { return };
     let e = funcs::position("x", F("label"));
     // LOCATE('x', 'x') = 1
-    assert_expr_parses(&p, e, SqlValue::I64(1)).await;
+    assert_expr_equals(&p, e, SqlValue::I64(1)).await;
 }
 
 #[tokio::test]
@@ -108,7 +104,7 @@ async fn repeat_executes_natively_on_mysql() {
     let _g = serial_lock().lock().await;
     let Some(p) = pool().await else { return };
     let e = funcs::repeat(F("label"), 3_i64);
-    assert_expr_parses(&p, e, SqlValue::String("xxx".into())).await;
+    assert_expr_equals(&p, e, SqlValue::String("xxx".into())).await;
 }
 
 #[tokio::test]
@@ -117,5 +113,5 @@ async fn mod_executes_natively_on_mysql() {
     let Some(p) = pool().await else { return };
     let e = funcs::mod_(F("amount"), 3_i64);
     // 4 MOD 3 = 1
-    assert_expr_parses(&p, e, SqlValue::I64(1)).await;
+    assert_expr_equals(&p, e, SqlValue::I64(1)).await;
 }
