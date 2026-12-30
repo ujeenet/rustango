@@ -17,7 +17,7 @@ fn key(field: &FieldSchema) -> String {
 /// leave out a field its sender may write.
 fn digest(model: &'static ModelSchema, field: &FieldSchema, raw: Option<&str>) -> String {
     use sha2::{Digest as _, Sha256};
-    let text = super::views::lf(raw.unwrap_or_default());
+    let text = crate::forms::input_value::lf(raw.unwrap_or_default());
     let text = if field.ty == FieldType::String {
         // A textarea drops its first line break.
         let text = text.strip_prefix('\n').unwrap_or(&text);

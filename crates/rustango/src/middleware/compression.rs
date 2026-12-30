@@ -43,8 +43,7 @@ use std::task::{ready, Context, Poll};
 
 use axum::body::{Body, HttpBody as _};
 use axum::http::header::{
-    ACCEPT_ENCODING, ACCEPT_RANGES, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE,
-    ETAG,
+    ACCEPT_ENCODING, ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, ETAG,
 };
 use axum::http::{HeaderValue, Request, Response, StatusCode};
 use axum::Router;
@@ -188,7 +187,7 @@ impl Compressor {
             // A 206's `Content-Range` counts the raw bytes.
             && response.status() != StatusCode::PARTIAL_CONTENT
             && !headers.contains_key(CONTENT_ENCODING)
-            && !cache_control_no_transform(response)
+            && !crate::http::vary::has_directive(response.headers(), "no-transform")
             && !headers
                 .get(CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
@@ -477,13 +476,8 @@ fn pick_encoding(
     let named = |name: &str, accepted: bool| {
         accept_encoding.split(',').any(|raw| {
             let (token, params) = raw.split_once(';').unwrap_or((raw, ""));
-            let q = params
-                .split(';')
-                .filter_map(|p| p.split_once('='))
-                .filter(|(name, _)| name.trim_start().eq_ignore_ascii_case("q"))
-                .find_map(|(_, q)| q.trim_end().parse::<f32>().ok())
-                .unwrap_or(1.0);
-            (q > 0.0) == accepted && token.trim().eq_ignore_ascii_case(name)
+            let q = crate::http::qvalue::q_thousandths(params.split(';'));
+            (q > 0) == accepted && token.trim().eq_ignore_ascii_case(name)
         })
     };
     let any = named("*", true);
@@ -495,17 +489,6 @@ fn pick_encoding(
             named(e.header_value(), true)
         }
     })
-}
-
-fn cache_control_no_transform(resp: &Response<Body>) -> bool {
-    resp.headers()
-        .get(CACHE_CONTROL)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| {
-            s.split(',')
-                .any(|d| d.trim().eq_ignore_ascii_case("no-transform"))
-        })
-        .unwrap_or(false)
 }
 
 fn is_uncompressible(content_type: &str) -> bool {
@@ -561,7 +544,7 @@ fn ensure_vary_in_place(headers: &mut axum::http::HeaderMap) {
 mod tests {
     use super::*;
     use axum::body::to_bytes;
-    use axum::http::header::VARY;
+    use axum::http::header::{CACHE_CONTROL, VARY};
     use axum::response::IntoResponse;
     use axum::routing::get;
     use flate2::read::{GzDecoder, ZlibDecoder};
@@ -704,6 +687,22 @@ mod tests {
     #[tokio::test]
     async fn skips_already_compressed_content_type() {
         let resp = req(binary_app(), Some("gzip"), "/img").await;
+        assert!(resp.headers().get(CONTENT_ENCODING).is_none());
+    }
+
+    /// The opt-out counts on a second `Cache-Control` line too.
+    #[tokio::test]
+    async fn no_transform_on_a_second_line_is_honoured() {
+        let app = Router::new()
+            .route(
+                "/x",
+                get(|| async {
+                    let lines = [(CACHE_CONTROL, "private"), (CACHE_CONTROL, "no-transform")];
+                    (axum::response::AppendHeaders(lines), "x".repeat(2048))
+                }),
+            )
+            .compression(CompressionLayer::default());
+        let resp = req(app, Some("gzip"), "/x").await;
         assert!(resp.headers().get(CONTENT_ENCODING).is_none());
     }
 

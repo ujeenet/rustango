@@ -633,26 +633,15 @@ pub(crate) fn verify(token: &str, secret: &[u8]) -> Result<Claims, JwtError> {
     Claims::from_json(&payload_bytes)
 }
 
-/// A NumericDate claim, integer or not (RFC 7519 allows a fraction);
-/// `round` picks the safe whole second. A present non-number is refused,
-/// never read as absent.
+/// [`crate::auth::numeric_date`] of the claim `name`; a present non-number
+/// is refused, never read as absent.
 fn numeric_date(
     claims: &Claims,
     name: &str,
     round: fn(f64) -> f64,
 ) -> Result<Option<u64>, JwtError> {
-    let Some(v) = claims.inner.get(name) else {
-        return Ok(None);
-    };
-    if let Some(n) = v.as_u64() {
-        return Ok(Some(n));
-    }
-    match v.as_f64().map(round) {
-        // Saturates past u64::MAX, which no clock reaches.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        Some(f) if f >= 0.0 => Ok(Some(f as u64)),
-        _ => Err(JwtError::Decode(format!("`{name}` is not a NumericDate"))),
-    }
+    crate::auth::numeric_date(claims.inner.get(name), round)
+        .map_err(|_| JwtError::Decode(format!("`{name}` is not a NumericDate")))
 }
 
 /// Read a token without checking its signature or its `exp`/`nbf`.

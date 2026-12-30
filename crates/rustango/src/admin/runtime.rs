@@ -216,13 +216,13 @@ pub(crate) async fn find(mut state: AppState, parts: &mut Parts) -> Result<AppSt
     Ok(state)
 }
 
-/// Run `delete` of rows of `table`; for a runtime table it also follows the
+/// Run `delete` of rows of `table`, or the question before it; for a runtime table it also follows the
 /// links of that table, which are in the database only.
-pub(crate) async fn with_links(
+pub(crate) async fn with_links<T>(
     state: &AppState,
     table: &str,
-    delete: impl std::future::Future<Output = Result<Response, AdminError>>,
-) -> Result<Response, AdminError> {
+    delete: impl std::future::Future<Output = Result<T, AdminError>>,
+) -> Result<T, AdminError> {
     let model = state.runtime.page(table).map(|p| p.model);
     let model = model.filter(|m| m.soft_delete_column.is_none());
     match (finder(state), model) {
@@ -246,11 +246,12 @@ pub(crate) async fn goes_along(
     if state.runtime.page(model.table).is_none() || model.soft_delete_column.is_some() {
         return Ok(Vec::new());
     }
-    let mut tx = crate::sql::write_tx(&state.pool).await?;
+    // Only counts, and on every page of a row: no locks.
+    let mut tx = crate::sql::transaction_pool(&state.pool).await?;
     let mut found: Vec<(&'static ModelSchema, Cascaded, i64)> = Vec::new();
-    for (child, reached, how) in cascaded_rows(&mut tx, model, rows).await? {
+    for (child, reached, how) in cascaded_rows(&mut tx, model, rows, false).await? {
         let count = crate::core::CountQuery::new(child, reached);
-        let n = crate::sql::count_rows_on(&mut *tx, &count).await?;
+        let n = crate::sql::count_rows_on(&mut tx, &count).await?;
         match found
             .iter_mut()
             .find(|(c, h, _)| c.table == child.table && *h == how)

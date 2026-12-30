@@ -111,30 +111,41 @@ pub fn slugify(s: &str) -> String {
     trimmed.to_owned()
 }
 
+/// Lowercase Latin letters that NFKD does not reduce to ASCII, and their
+/// ASCII spelling.
+const LATIN_FOLDS: &[(char, &str)] = &[
+    ('æ', "ae"),
+    ('đ', "d"),
+    ('ð', "d"),
+    ('ħ', "h"),
+    ('ı', "i"),
+    ('ĸ', "k"),
+    ('ł', "l"),
+    ('ŀ', "l"),
+    ('ŉ', "n"),
+    ('ŋ', "n"),
+    ('ø', "o"),
+    ('œ', "oe"),
+    ('ß', "ss"),
+    ('ŧ', "t"),
+    ('þ', "th"),
+];
+
+/// The folds of [`slugify`] for a page's script, which builds slugs as you type.
+#[cfg(feature = "admin")]
+pub(crate) fn latin_folds() -> std::collections::BTreeMap<char, &'static str> {
+    LATIN_FOLDS.iter().copied().collect()
+}
+
 /// ASCII spelling of a Latin letter that NFKD does not reduce to ASCII.
 fn fold_latin(c: char) -> Option<&'static str> {
-    const FOLDS: &[(&str, &str)] = &[
-        ("æ", "ae"),
-        ("đð", "d"),
-        ("ħ", "h"),
-        ("ı", "i"),
-        ("ĸ", "k"),
-        ("łŀ", "l"),
-        ("ŉ", "n"),
-        ("ŋ", "n"),
-        ("ø", "o"),
-        ("œ", "oe"),
-        ("ß", "ss"),
-        ("ŧ", "t"),
-        ("þ", "th"),
-    ];
     if c.is_ascii() {
         return None;
     }
     let lower = c.to_lowercase().next()?;
-    FOLDS
+    LATIN_FOLDS
         .iter()
-        .find(|(from, _)| from.contains(lower))
+        .find(|(from, _)| *from == lower)
         .map(|(_, to)| *to)
 }
 
@@ -142,14 +153,22 @@ fn fold_latin(c: char) -> Option<&'static str> {
 /// Useful when your URL infrastructure handles UTF-8 paths.
 #[must_use]
 pub fn slugify_unicode(s: &str) -> String {
+    slug_unicode(s, false)
+}
+
+/// [`slugify_unicode`], which may keep `_`. A combining mark stays with its
+/// letter, so it does not split the word.
+pub(crate) fn slug_unicode(s: &str, keep_underscore: bool) -> String {
     let mut out = String::with_capacity(s.len());
     let mut last_was_dash = false;
-    for c in s.chars() {
-        if c.is_alphanumeric() {
-            for lower in c.to_lowercase() {
-                out.push(lower);
-            }
+    for c in s.to_lowercase().chars() {
+        if c.is_alphanumeric() || (keep_underscore && c == '_') {
+            out.push(c);
             last_was_dash = false;
+        } else if unicode_normalization::char::is_combining_mark(c) {
+            if !out.is_empty() && !last_was_dash {
+                out.push(c);
+            }
         } else if !out.is_empty() && !last_was_dash {
             out.push('-');
             last_was_dash = true;
@@ -386,6 +405,25 @@ pub(crate) fn xml_escape_into(out: &mut String, s: &str) {
             _ => out.push(c),
         }
     }
+}
+
+/// Emit `<name>escaped-text</name>\n` with `indent` leading spaces.
+pub(crate) fn push_text_element(out: &mut String, name: &str, text: &str, indent: usize) {
+    for _ in 0..indent {
+        out.push(' ');
+    }
+    out.push('<');
+    out.push_str(name);
+    out.push('>');
+    xml_escape_into(out, text);
+    out.push_str("</");
+    out.push_str(name);
+    out.push_str(">\n");
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ`, the date Atom and sitemaps ask for.
+pub(crate) fn format_iso8601(ts: chrono::DateTime<chrono::Utc>) -> String {
+    ts.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 /// Escape only `&`, `<` and `>`, Slack's text control characters; quotes stay literal.

@@ -767,22 +767,7 @@ fn slugify_unicode(
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    let mut out = String::with_capacity(s.len());
-    let mut last_was_dash = false;
-    for ch in s.to_lowercase().chars() {
-        if ch.is_alphanumeric() || ch == '_' {
-            out.push(ch);
-            last_was_dash = false;
-        } else if !last_was_dash && !out.is_empty() {
-            out.push('-');
-            last_was_dash = true;
-        }
-        // Otherwise skip: collapse the run, and never lead with a dash.
-    }
-    while out.ends_with('-') {
-        out.pop();
-    }
-    Ok(to_value(out)?)
+    Ok(to_value(crate::text::slug_unicode(s, true))?)
 }
 
 // ------------------------------------------------------------------ iriencode
@@ -3030,5 +3015,17 @@ mod tests {
         ctx.insert("total", &120);
         // 30 / 120 * 200 = 50
         assert_eq!(tera.render("t", &ctx).unwrap(), "50");
+    }
+
+    /// The filter and `slugify_unicode` split words alike: a combining mark
+    /// stays with its letter.
+    #[test]
+    fn slugify_unicode_keeps_combining_marks() {
+        let hindi = "हिन्दी भाषा";
+        let out = slugify_unicode(&to_value(hindi).unwrap(), &HashMap::new()).unwrap();
+        assert_eq!(out, "हिन्दी-भाषा");
+        assert_eq!(crate::text::slugify_unicode(hindi), "हिन्दी-भाषा");
+        let out = slugify_unicode(&to_value("a_b C").unwrap(), &HashMap::new()).unwrap();
+        assert_eq!(out, "a_b-c");
     }
 }

@@ -337,20 +337,7 @@ fn retry_after(
     now: chrono::DateTime<chrono::Utc>,
     dispatched_at: Option<i64>,
 ) -> Option<Duration> {
-    let v = headers
-        .get(reqwest::header::RETRY_AFTER)?
-        .to_str()
-        .ok()?
-        .trim();
-    let wait = match v.parse::<u64>() {
-        Ok(secs) => Duration::from_secs(secs),
-        Err(_) => {
-            let at = chrono::DateTime::parse_from_rfc2822(v).ok()?;
-            (at.with_timezone(&chrono::Utc) - now)
-                .to_std()
-                .unwrap_or_default()
-        }
-    };
+    let wait = crate::http::reqwest::retry_after(headers, now)?;
     let age = dispatched_at
         .and_then(|at| u64::try_from(now.timestamp().saturating_sub(at)).ok())
         .map_or(Duration::ZERO, Duration::from_secs);

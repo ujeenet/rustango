@@ -68,7 +68,7 @@ fn cases() -> Vec<(&'static str, Value)> {
                 "has_searchable": true, "q": "hello", "hidden_params": [{"key": "o", "value": "1"}],
                 "search_help_text": "Search titles",
                 "active_filters": [{"key": "status", "value": "draft", "label": "Status", "remove_url": "?q=hello"}],
-                "q_remove_url": "?status=draft", "filters_reset_url": "?q=hello",
+                "q_remove_url": "?status=draft", "filters_reset_url": "?q=hello", "clear_url": "?sort=-title",
                 "first_row": 51, "last_row": 52,
                 "pages": [{"n": 1, "url": "?page=1", "current": false}, {"n": 2, "url": "?page=2", "current": true}, {"gap": true}, {"n": 3, "url": "?page=3", "current": false}],
                 "actions": [{"name": "delete_selected", "label": "Delete selected"}],
@@ -87,7 +87,7 @@ fn cases() -> Vec<(&'static str, Value)> {
         (
             "detail.html",
             with(json!({
-                "model": model(), "pk": "1", "pk_path": "1", "read_only": false, "audit_tracked": true,
+                "model": model(), "pk": "1", "pk_path": "1", "read_only": false, "can_delete": true, "delete_question": "Delete this row?", "audit_tracked": true,
                 "cells": [{"label": "Title", "value": "First"}],
                 "inline_panels": [{"kind": "tabular", "child_table": "comment", "label": "Comments", "empty": false,
                     "field_labels": ["Body"], "rows": [{"pk": "7", "pk_path": "7", "cells": [{"label": "Body", "value": "Hi"}]}]}],
@@ -101,14 +101,14 @@ fn cases() -> Vec<(&'static str, Value)> {
             with(json!({
                 "model": model(), "title": "Add post", "action": "/admin/post/new", "edit_pk": "1", "edit_pk_path": "1",
                 "error": "Fix the errors",
-                "can_delete": true, "can_add": true, "audit_tracked": true,
+                "can_delete": true, "delete_question": "Delete this row?", "can_add": true, "audit_tracked": true,
                 "fieldsets": [{"title": "Main", "rows": [
                     {"name": "title", "label": "Title", "extra": "", "note": "", "optional": false, "span": 4, "input": "<input name=\"title\">", "help_text": "A `slug` here"},
                     {"name": "views", "label": "Views", "extra": "", "note": "", "optional": true, "span": 2, "bool": false, "input": "<input name=\"views\">", "help_text": ""},
                     {"name": "live", "label": "Live", "extra": "", "note": "", "optional": false, "span": 2, "bool": true, "input": "<input type=\"checkbox\" name=\"live\">", "help_text": ""},
                     {"name": "created", "label": "Created", "extra": "", "note": "Read-only", "readonly": true, "span": 2, "input": "<input name=\"created\" readonly>", "help_text": ""}]}],
                 "inline_form_panels": [],
-                "prepopulated_active": true, "prepopulated_fields": {"slug": ["title"]},
+                "prepopulated_active": true, "prepopulated_fields": {"slug": ["title"]}, "slug_folds": {"ø": "o"},
             })),
         ),
         (
@@ -171,7 +171,7 @@ fn cases() -> Vec<(&'static str, Value)> {
                 "has_searchable": false, "q": "", "active_filters": [],
                 "actions": [{"name": "delete_selected", "label": "Delete selected"}],
                 "actions_on_top": true, "actions_on_bottom": true,
-                "q_remove_url": "?", "filters_reset_url": "?", "first_row": 1, "last_row": 2, "pages": [],
+                "q_remove_url": "?", "filters_reset_url": "?", "clear_url": "?sort=-title", "first_row": 1, "last_row": 2, "pages": [],
                 "columns": [{"label": "Title", "text": "Title", "num": false, "id": false}],
                 "rows": [{"pk": "1", "pk_path": "1", "cells": ["First"]}, {"pk": "", "pk_path": "", "cells": ["Gone"]}],
                 "page": 1, "last_page": 1, "has_next": false, "pager_suffix": "", "list_query": "",
@@ -188,7 +188,7 @@ fn cases() -> Vec<(&'static str, Value)> {
                 "model": model(), "count_skipped": true, "count_capped": false, "total": 0, "total_label": "", "plural": "s",
                 "read_only": false, "can_add": false, "trashed": false,
                 "has_searchable": false, "q": "", "active_filters": [], "actions": [],
-                "q_remove_url": "?", "filters_reset_url": "?", "first_row": 0, "last_row": 0, "pages": [],
+                "q_remove_url": "?", "filters_reset_url": "?", "clear_url": "?sort=-title", "first_row": 0, "last_row": 0, "pages": [],
                 "columns": [{"label": "Title", "text": "Title", "num": false, "id": false}], "rows": [],
                 "page": 2, "last_page": 1, "has_next": true, "pager_suffix": "", "list_query": "",
             })),

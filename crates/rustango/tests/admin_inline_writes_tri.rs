@@ -109,6 +109,27 @@ rustango::register_admin_inline!(
     extra = 1,
 );
 
+/// A read-only NOT NULL stamp that only the admin fills.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "aiw_visit", admin(readonly_fields = "seen_at"))]
+pub struct Visit {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(fk = "aiw_team", on = "id")]
+    pub team_id: i64,
+    #[rustango(max_length = 32)]
+    pub who: String,
+    pub seen_at: DateTime<Utc>,
+}
+
+rustango::register_admin_inline!(
+    parent = "aiw_team",
+    child = "aiw_visit",
+    fk = "team_id",
+    fields = &["who", "seen_at"],
+    extra = 1,
+);
+
 /// A child tied to a team by a generic foreign key.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "aiw_tag")]
@@ -201,7 +222,9 @@ async fn setup(pool: &Pool) {
         .await
         .expect("totp table");
     drop_table(pool, "aiw_comment").await;
+    drop_table(pool, "aiw_visit").await;
     fresh_table::<Team>(pool).await;
+    fresh_table::<Visit>(pool).await;
     fresh_table::<Tag>(pool).await;
     rustango::orm::contenttypes::ensure_seeded(pool)
         .await
@@ -1156,9 +1179,22 @@ async fn mark_follows_a_renumbered_row(pool: &Pool) {
     );
 }
 
+/// A new inline row gets its read-only stamp, as on the child's own page.
+async fn a_new_inline_row_gets_its_readonly_stamp(pool: &Pool) {
+    let team = seed_team(pool).await;
+    let uri = format!("/aiw_team/{team}");
+    let form = shown_form(pool, &uri).await.set("aiw_visit-0-who", "ann");
+    let (status, body) = form.post(pool, &uri).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let seen = Visit::objects().fetch(pool).await.expect("visits");
+    assert_eq!(seen.len(), 1);
+    assert!((Utc::now() - seen[0].seen_at).num_minutes().abs() < 5);
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        a_new_inline_row_gets_its_readonly_stamp,
         inline_user_rows_run_the_derived_field_hooks,
         bulk_delete_of_users_deletes_their_links,
         inline_edit_restamps_auto_now,

@@ -190,7 +190,8 @@ fn not_modified(response: &Response<Body>) -> Response<Body> {
     ];
     for (k, v) in response.headers() {
         if carry.contains(k) {
-            not_modified.headers_mut().insert(k.clone(), v.clone());
+            // Appended: a second `Vary` line must not replace the first.
+            not_modified.headers_mut().append(k.clone(), v.clone());
         }
     }
     not_modified
@@ -483,5 +484,28 @@ mod tests {
         assert_eq!(normalize_etag("\"abc\""), "abc");
         assert_eq!(normalize_etag("W/\"abc\""), "abc");
         assert_eq!(normalize_etag("abc"), "abc");
+    }
+
+    /// Every line of a repeated header is on the 304.
+    #[tokio::test]
+    async fn a_304_keeps_repeated_headers() {
+        let app = Router::new()
+            .route(
+                "/page",
+                get(|| async {
+                    let vary = [(header::VARY, "Accept"), (header::VARY, "Cookie")];
+                    (axum::response::AppendHeaders(vary), "stable-body")
+                }),
+            )
+            .etag(EtagLayer::new());
+        let req = Request::builder()
+            .uri("/page")
+            .header(IF_NONE_MATCH, etag_of(&app).await)
+            .body(Body::empty())
+            .unwrap();
+        let r = app.oneshot(req).await.unwrap();
+        assert_eq!(r.status(), StatusCode::NOT_MODIFIED);
+        let vary: Vec<_> = r.headers().get_all(header::VARY).iter().collect();
+        assert_eq!(vary, ["Accept", "Cookie"]);
     }
 }

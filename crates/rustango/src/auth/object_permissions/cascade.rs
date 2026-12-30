@@ -28,7 +28,9 @@ pub(crate) async fn cascade_refusal(
     rows: WhereExpr,
     denied: &[(&'static str, Cascaded)],
 ) -> Result<Option<(&'static str, Cascaded)>, ExecError> {
-    for (child, reached, how) in crate::orm::audit::cascade::cascaded_rows(tx, model, rows).await? {
+    for (child, reached, how) in
+        crate::orm::audit::cascade::cascaded_rows(tx, model, rows, true).await?
+    {
         let total =
             crate::sql::count_rows_on(&mut *tx, &CountQuery::new(child, reached.clone())).await?;
         if total == 0 {

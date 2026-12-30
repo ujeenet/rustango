@@ -989,6 +989,8 @@ pub(crate) async fn table_view(
         reset.push(k.clone(), v.clone());
     }
     let filters_reset_url = reset.url();
+    // "Clear all" drops the search too; the trash view and the order are no filter.
+    let clear_url = reset.without(&["q"]).url();
     let pages_ctx = page_links(page, last_page, &list_query, open_pager);
     let first_row = if total == 0 { 0 } else { offset + 1 };
     let last_row = offset + rows.len() as i64;
@@ -1121,9 +1123,10 @@ pub(crate) async fn table_view(
         "active_filters": active_filters_ctx,
         "q_remove_url": q_remove_url,
         "filters_reset_url": filters_reset_url,
+        "clear_url": clear_url,
         "sort_options": sort_options,
         "sort_default_url": list_query.without(&[ListSort::PARAM]).url(),
-        // "Clear all" drops the filters, not the order.
+        // For custom templates; ours use `clear_url`.
         "sort_suffix": sort.map(|s| format!("?{}={}", ListSort::PARAM, s.value())),
         "pages": pages_ctx,
         "first_row": first_row,
@@ -1757,7 +1760,11 @@ fn fk_name_entries<'r>(
         let pk = pk_field.and_then(|f| render::read_value_as_string_json(row, f));
         Some((
             render::read_value_as_string_json(row, on_field)?,
-            (render::read_value_as_string_json(row, display_field)?, pk),
+            (
+                row.get(display_field.name)
+                    .and_then(|v| render::name_text(v, display_field))?,
+                pk,
+            ),
         ))
     })
 }
@@ -2438,9 +2445,11 @@ pub(crate) async fn autocomplete_view(
                     // Rows are keyed by field name; a renamed column is not the key.
                     let get = |f: &FieldSchema| row.get(f.name).or_else(|| row.get(f.column));
                     let id = get(key_field)?.clone();
-                    let text = get(display_field)
-                        .and_then(|v| v.as_str().map(str::to_owned))
-                        .unwrap_or_else(|| id.to_string());
+                    // As the FK `<select>` labels it, any type; the id when it is empty.
+                    let shown = |f| render::render_value_for_input_json(&row, f);
+                    let text = Some(shown(display_field))
+                        .filter(|t| !t.trim().is_empty())
+                        .unwrap_or_else(|| shown(key_field));
                     Some(serde_json::json!({ "id": id, "text": text }))
                 }),
         );
@@ -2492,6 +2501,7 @@ pub(crate) async fn detail_view(
     }
 
     let fk_map = fk_map_for_rows(&state, &parts, model, std::slice::from_ref(&row)).await?;
+    let question = delete_question(&state, model, pk_field, &pk_value).await?;
 
     let detail_cfg = admin_config_or_default(model);
     let mut cells_ctx: Vec<serde_json::Value> = model
@@ -2607,6 +2617,8 @@ pub(crate) async fn detail_view(
         "pk": pk_text,
         "cells": cells_ctx,
         "read_only": state.is_read_only(model.table),
+        "can_delete": state.can_delete(model.table),
+        "delete_question": question,
         "audit_tracked": model.audit_track.is_some(),
         "audit_entries": audit_entries_ctx,
         "user_roles_panel": user_roles_ctx,
@@ -2688,7 +2700,7 @@ pub(crate) async fn create_form(
         &state,
         model,
         None,
-        /* pk_locked */ false,
+        None,
         closed.as_ref(),
         Vec::new(),
         &gfk_cts,
@@ -2725,7 +2737,7 @@ async fn create_form_again(
         state,
         model,
         Some(form),
-        false,
+        None,
         Some(refusal),
         Vec::new(),
         &gfk_cts,
@@ -2794,7 +2806,7 @@ pub(crate) async fn create_submit(
     {
         return Ok(refused(why).await);
     }
-    stamp_readonly_timestamps(model, &admin_cfg, &mut collected);
+    stamp_readonly_timestamps(model, admin_cfg.readonly_fields, &mut collected);
     crate::auth::object_permissions::default_locked_flags(
         model,
         &locked.superuser_only,
@@ -3057,9 +3069,9 @@ fn dangling_field(
 
 /// Fill read-only, NOT NULL timestamps with no default: the form never
 /// sends them and the INSERT would fail.
-fn stamp_readonly_timestamps(
+pub(super) fn stamp_readonly_timestamps(
     model: &'static crate::core::ModelSchema,
-    admin_cfg: &crate::core::AdminConfig,
+    readonly: &[&str],
     values: &mut Vec<(&'static str, SqlValue)>,
 ) {
     let now = chrono::Utc::now();
@@ -3068,34 +3080,11 @@ fn stamp_readonly_timestamps(
             && !f.nullable
             && !f.auto
             && f.default.is_none()
-            && admin_cfg.readonly_fields.contains(&f.name)
+            && readonly.contains(&f.name)
             && !values.iter().any(|(c, _)| *c == f.column)
         {
             values.push((f.column, SqlValue::DateTime(now)));
         }
-    }
-}
-
-/// Whether `shown`, the prefill of `f`, may parse back to another value
-/// than the stored one.
-fn prefill_is_lossy(f: &FieldSchema, shown: &str) -> bool {
-    use crate::core::FieldType as T;
-    match f.ty {
-        // A time shows only milliseconds.
-        T::DateTime
-        | T::Time
-        | T::Array(_)
-        | T::Range(_)
-        | T::HStore
-        | T::Vector(_)
-        | T::Geometry(_) => true,
-        // `{}` and JSON null both show empty.
-        T::Json => shown.is_empty(),
-        // So do a nullable `""` and NULL; the form reads both back as NULL.
-        T::String if f.nullable && shown.is_empty() => true,
-        _ => f
-            .choices
-            .is_some_and(|c| !shown.is_empty() && !c.iter().any(|(v, _)| *v == shown)),
     }
 }
 
@@ -3161,18 +3150,10 @@ pub(super) async fn derive_and_check(
     Ok(())
 }
 
-/// `s` with every line break as LF.
-pub(super) fn lf(s: &str) -> String {
-    s.replace("\r\n", "\n").replace('\r', "\n")
-}
-
 /// What the browser posted, as the user meant it; run before `form` is parsed.
 /// A ticked "No value" box empties its input, a colour or a slider; a ticked
 /// "Keep" box, or the stored colour in lower case, means the stored value.
-///
-/// A browser submits CRLF line breaks, and drops the first one of a textarea.
-/// Text that differs from the stored one only so becomes the stored text;
-/// any other text is saved with LF.
+/// Text goes through [`settle_text`].
 pub(super) fn settle_posted(
     model: &'static crate::core::ModelSchema,
     form: &mut HashMap<String, String>,
@@ -3195,49 +3176,32 @@ pub(super) fn settle_posted(
             form.insert(f.name.to_owned(), stored);
         }
     }
-    for f in model
-        .scalar_fields()
-        .filter(|f| f.ty == crate::core::FieldType::String)
-    {
-        let Some(sent) = form.get_mut(f.name) else {
-            continue;
-        };
-        *sent = lf(sent);
-        let Some(stored) = before.map(|row| render::render_value_for_input_json(row, f)) else {
-            continue;
-        };
-        let shown = lf(&stored);
-        if *sent == shown || shown.strip_prefix('\n') == Some(sent.as_str()) {
-            *sent = stored;
-        }
-    }
+    crate::forms::input_value::settle_text(model, form, before);
 }
 
-/// Drop each lossy prefill (a time shown to the millisecond, say) that
-/// `form` sent back as it was shown, so the stored value stays.
-pub(super) fn keep_echoed_lossy(
+/// What a row's Delete button asks first, with what goes along in other
+/// tables, as the bulk delete's page says it.
+#[cfg_attr(
+    not(feature = "_dynmodels"),
+    allow(clippy::unused_async, unused_variables)
+)]
+async fn delete_question(
+    state: &AppState,
     model: &'static crate::core::ModelSchema,
-    form: &HashMap<String, String>,
-    before: Option<&serde_json::Value>,
-    values: &mut Vec<(&'static str, SqlValue)>,
-) {
-    for f in model.scalar_fields() {
-        let submitted = form.get(f.name).map(String::as_str);
-        let unchanged = before.zip(submitted).is_some_and(|(row, sent)| {
-            let shown = render::render_value_for_input_json(row, f);
-            if !prefill_is_lossy(f, &shown) {
-                return false;
-            }
-            let sent = lf(sent);
-            sent == shown
-                // Browsers may drop a zero seconds part.
-                || (matches!(f.ty, crate::core::FieldType::DateTime | crate::core::FieldType::Time)
-                    && shown.strip_suffix(":00") == Some(sent.as_str()))
-        });
-        if unchanged {
-            values.retain(|(c, _)| *c != f.column);
+    pk_field: &'static FieldSchema,
+    pk: &SqlValue,
+) -> Result<String, AdminError> {
+    #[cfg_attr(not(feature = "_dynmodels"), allow(unused_mut))]
+    let mut ask = "Delete this row?".to_owned();
+    #[cfg(feature = "_dynmodels")]
+    if state.can_delete(model.table) {
+        let row = WhereExpr::Predicate(Filter::new(pk_field.column, Op::Eq, pk.clone()));
+        let along = super::runtime::goes_along(state, model, row);
+        for line in super::runtime::with_links(state, model.table, along).await? {
+            ask.push_str(&format!(" {line}."));
         }
     }
+    Ok(ask)
 }
 
 // ============================================================== EDIT
@@ -3285,6 +3249,7 @@ pub(crate) async fn edit_form(
             render::render_value_for_input_json(&row, f),
         );
     }
+    let question = delete_question(&state, model, pk_field, &pk_value).await?;
     // One read per FK target, shared by the form and its inline rows.
     let fk_choices = FkChoices::for_form(&state, &parts, model, true).await;
     let inline_panels =
@@ -3296,7 +3261,7 @@ pub(crate) async fn edit_form(
         &state,
         model,
         Some(&prefill),
-        true,
+        Some(&question),
         None,
         inline_panels,
         &gfk_cts,
@@ -3352,6 +3317,14 @@ async fn edit_form_again(
     form: &HashMap<String, String>,
     refusal: &FormRefusal,
 ) -> Response {
+    let asked = match primary_key_or_internal(model) {
+        Ok(pk_field) => delete_question(state, model, pk_field, pk_value).await,
+        Err(e) => Err(e),
+    };
+    let question = match asked {
+        Ok(q) => q,
+        Err(e) => return e.into_response(),
+    };
     let fk_choices = FkChoices::for_form(state, parts, model, true).await;
     let inline_panels = edit_inline_panels(
         state,
@@ -3372,7 +3345,7 @@ async fn edit_form_again(
         state,
         model,
         Some(&prefill),
-        true,
+        Some(&question),
         Some(refusal),
         inline_panels,
         &gfk_cts,
@@ -3489,7 +3462,7 @@ pub(crate) async fn update_submit(
         }
     };
     let before = pre_update_row.as_ref();
-    keep_echoed_lossy(model, &form, before, &mut collected);
+    crate::forms::input_value::keep_echoed_lossy(model, &form, before, &mut collected);
     // Nothing changed: only the inline rows are saved, as an untouched one is not.
     let quiet = super::shown::marked(model, &form)
         && before.is_some_and(|row| super::shown::unchanged(model, row, &collected));
@@ -4184,6 +4157,7 @@ impl BulkForm {
             .map_err(|e| AdminError::BadRequest(format!("unreadable action form: {e}")))?;
         crate::query::list_params::reject_nul_in(pairs.iter().map(|(_, v)| v))
             .map_err(|e| AdminError::BadRequest(e.to_string()))?;
+        let (mut bottom, mut bottom_pressed) = (None, false);
         let mut out = Self {
             action: None,
             selected: Vec::new(),
@@ -4193,11 +4167,10 @@ impl BulkForm {
         let (mut trashed, mut from) = (false, Vec::<(String, String)>::new());
         for (k, v) in pairs {
             match k.as_str() {
-                // The bottom bar posts `action_bottom`, so it does not clash
-                // with the top bar's empty default: the first one set wins.
-                "action" | "action_bottom" if !v.is_empty() && out.action.is_none() => {
-                    out.action = Some(v);
-                }
+                "action" if !v.is_empty() && out.action.is_none() => out.action = Some(v),
+                // The bottom bar's own name, so the top bar's empty default does not hide it.
+                "action_bottom" if !v.is_empty() => bottom = Some(v),
+                "_bar" => bottom_pressed = v == "bottom",
                 "_selected" => out.selected.push(v),
                 "trashed" => trashed = v == "1",
                 "_ask" => out.ask = v == "1",
@@ -4206,6 +4179,12 @@ impl BulkForm {
                 _ => {}
             }
         }
+        // Both bars set: the one whose Apply was pressed.
+        out.action = if bottom_pressed {
+            bottom.or(out.action)
+        } else {
+            out.action.or(bottom)
+        };
         if out.selected.len() > MAX_IN_KEYS {
             return Err(AdminError::Form(forms::FormError::Parse {
                 field: "_selected".to_owned(),
@@ -4968,7 +4947,7 @@ mod tests {
                 "at",
                 crate::forms::parse_form_value(&FIELDS[0], Some(sent)).unwrap(),
             )];
-            keep_echoed_lossy(M, &form, Some(&before), &mut values);
+            crate::forms::input_value::keep_echoed_lossy(M, &form, Some(&before), &mut values);
             assert_eq!(!values.is_empty(), kept, "{sent}");
         }
     }

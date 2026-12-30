@@ -355,9 +355,65 @@ async fn the_add_form_leaves_updated_by_optional(pool: &Pool) {
     assert_eq!(rows.len(), 1, "{rows:?}");
 }
 
+/// A cell posted back as shown keeps what someone else wrote meanwhile, and
+/// line breaks as a browser sends them are no change.
+async fn an_untouched_cell_is_not_written(pool: &Pool) {
+    let text = "a\nb";
+    apply_edits(
+        pool,
+        &[edit("en", "greet", "Hello"), edit("en", "body", text)],
+        "alice",
+    )
+    .await
+    .expect("seed");
+    apply_edits(pool, &[edit("en", "greet", "Hi there")], "carol")
+        .await
+        .expect("meanwhile");
+    let form: Vec<_> = [
+        cell("en", "greet", "Hello", "Hello"),
+        cell("en", "body", "a\r\nb", text),
+    ]
+    .concat();
+    apply_form(pool, &form, "bob").await.expect("save");
+    let mut rows = editor_rows(pool).await.expect("rows");
+    rows.sort();
+    assert_eq!(
+        rows,
+        [edit("en", "body", text), edit("en", "greet", "Hi there")]
+    );
+
+    // An edited cell is saved with LF, and the page shows it whole.
+    apply_form(pool, &cell("en", "body", "a\r\nc", text), "bob")
+        .await
+        .expect("save");
+    let rows = editor_rows(pool).await.expect("rows");
+    assert!(rows.contains(&edit("en", "body", "a\nc")), "{rows:?}");
+}
+
+/// A long catalog posts more than one MiB.
+async fn a_large_form_is_saved(pool: &Pool) {
+    use tower::ServiceExt as _;
+    let app = rustango::admin::Builder::new(pool.clone())
+        .admin_prefix("")
+        .registry_mode()
+        .build();
+    let filler = "x".repeat(1 << 20);
+    let body = format!("tr%3Aen%3Agreet=Hello&orig%3Aen%3Aother={filler}");
+    let req = axum::http::Request::post("/rustango_translations/editor")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(axum::body::Body::from(body))
+        .unwrap();
+    let status = app.oneshot(req).await.unwrap().status();
+    assert!(status.is_redirection(), "{status}");
+    let rows = editor_rows(pool).await.expect("rows");
+    assert_eq!(rows, [edit("en", "greet", "Hello")]);
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        an_untouched_cell_is_not_written,
+        a_large_form_is_saved,
         the_add_form_leaves_updated_by_optional,
         emptied_cell_drops_that_locales_override,
         stale_blank_keeps_an_override_filled_meanwhile,

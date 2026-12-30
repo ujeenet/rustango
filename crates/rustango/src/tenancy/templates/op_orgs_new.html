@@ -330,8 +330,10 @@ connection check passes.</p>
     const preview = document.getElementById("slug-preview");
     // A preview only: the server makes the real slug, and adds -2, -3
     // when one is taken.
+    const slugFolds = {{ slug_folds | json_encode | safe }};
     function slugify(name) {
-      return name.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+      return Array.from(name.toLowerCase(), (c) => slugFolds[c] || c).join("")
+        .normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase()
         .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 56).replace(/-+$/, "");
     }
 

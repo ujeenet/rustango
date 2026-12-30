@@ -144,7 +144,9 @@ pub async fn flatpages_middleware(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    if let Some(page) = pages.get(req.uri().path()) {
+    // The map holds readable paths; the request line is percent-encoded.
+    let path = crate::http::url_codec::percent_decode_path(req.uri().path());
+    if let Some(page) = pages.get(&path) {
         return build_flatpage_response(page);
     }
     next.run(req).await
@@ -314,5 +316,17 @@ mod tests {
         let r = req(&app, "/about?ref=email").await;
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(body_text(r).await, "X");
+    }
+
+    /// The request line is percent-encoded, the map is not.
+    #[tokio::test]
+    async fn a_page_with_a_non_ascii_path_is_served() {
+        let pages = FlatPageMap::new()
+            .add("/über uns", FlatPage::new("U", "about us"))
+            .add("/a+b", FlatPage::new("P", "plus"));
+        let app = app(Arc::new(pages));
+        let r = req(&app, "/%C3%BCber%20uns").await;
+        assert_eq!(body_text(r).await, "about us");
+        assert_eq!(body_text(req(&app, "/a+b").await).await, "plus");
     }
 }

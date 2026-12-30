@@ -95,20 +95,10 @@ fn parse_accept(header: &str) -> Vec<AcceptPref> {
             let mut parts = raw.split(';').map(str::trim);
             let media = parts.next()?;
             let (type_, subtype) = media.split_once('/')?;
-            let mut q = 1000;
-            for kv in parts {
-                if let Some(rest) = kv.strip_prefix("q=").or_else(|| kv.strip_prefix("Q=")) {
-                    // A non-finite q is as unusable as an unparsable one.
-                    if let Some(parsed) = rest.trim().parse::<f32>().ok().filter(|p| p.is_finite())
-                    {
-                        q = (parsed.clamp(0.0, 1.0) * 1000.0).round() as u16;
-                    }
-                }
-            }
             Some(AcceptPref {
                 type_: type_.to_ascii_lowercase(),
                 subtype: subtype.to_ascii_lowercase(),
-                q,
+                q: crate::http::qvalue::q_thousandths(parts),
             })
         })
         .collect()

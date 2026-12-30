@@ -149,6 +149,7 @@ async fn render_form(
             })
             .map(|u| redact(&u)),
     );
+    ctx.insert("slug_folds", &crate::text::latin_folds());
     super::insert_field_text(
         &mut ctx,
         <crate::core::tenant::Org as crate::core::Model>::SCHEMA,

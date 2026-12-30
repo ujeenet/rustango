@@ -458,3 +458,21 @@ async fn dir_and_entries_are_owner_only() {
     assert_eq!(dir_mode, 0o700, "dir {dir_mode:o}");
     assert_eq!(file_mode, 0o600, "file {file_mode:o}");
 }
+
+/// The sweep past `max_entries` skips what `set_forever` wrote, and a `touch`
+/// with no TTL leaves it so.
+#[tokio::test]
+async fn forever_entries_outlive_eviction() {
+    let dir = unique_tmp_dir("forever");
+    let cache = FileCache::new(&dir).max_entries(4);
+    cache.set_forever("keep", "v").await.unwrap();
+    assert!(cache.touch("keep", None).await.unwrap());
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    for i in 0..20 {
+        cache.set(&format!("k{i}"), "x", None).await.unwrap();
+    }
+    cache.purge_expired().await.unwrap();
+    assert_eq!(cache.get("keep").await.unwrap().as_deref(), Some("v"));
+    assert!(entry_files(&dir) < 20, "nothing was evicted");
+    let _ = std::fs::remove_dir_all(&dir);
+}

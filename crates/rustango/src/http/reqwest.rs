@@ -48,6 +48,21 @@ pub fn client() -> Client {
     client_builder().build().expect("reqwest client builds")
 }
 
+/// A `Retry-After` in seconds or as an HTTP date; a past date is zero.
+/// The caller sets the cap.
+#[cfg(any(feature = "http-client", feature = "webhook-delivery"))]
+pub(crate) fn retry_after(
+    headers: &::reqwest::header::HeaderMap,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<std::time::Duration> {
+    let v = headers.get(::reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    let secs = v.trim().parse::<u64>().ok().or_else(|| {
+        let now = u64::try_from(now.timestamp()).unwrap_or(0);
+        crate::text::http_date::parse_http_date(v).map(|at| at.saturating_sub(now))
+    })?;
+    Some(std::time::Duration::from_secs(secs))
+}
+
 /// reqwest 0.13 builds no client until a rustls crypto provider is the
 /// process default. Ours is ring; one an app installed first is kept.
 fn install_provider() {

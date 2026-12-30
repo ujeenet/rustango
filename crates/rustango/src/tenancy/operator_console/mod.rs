@@ -862,7 +862,9 @@ fn router_unlogged(
             // edit form so a manual URL hit does not 405.
             .route(
                 at("/orgs/{slug}/edit/branding"),
-                get(org_post_only_redirect).post(org_edit_branding),
+                get(org_post_only_redirect)
+                    .post(org_edit_branding)
+                    .layer(axum::extract::DefaultBodyLimit::max(branding_body_limit())),
             )
             // Taking a tenant out of service. Behind the edit gate:
             // `purge` is the most destructive thing this console can
@@ -2348,6 +2350,14 @@ async fn record_registry_audit(
     Ok(())
 }
 
+/// A logo and a favicon at the brand cap, plus the form around them: the
+/// default body limit would refuse them first.
+fn branding_body_limit() -> usize {
+    branding::max_brand_bytes()
+        .saturating_mul(2)
+        .saturating_add(64 * 1024)
+}
+
 // ----------------------------- /orgs/{slug}/edit/branding (multipart)
 //
 // The main edit form is url-encoded and posts the org's scalar config.
@@ -2361,7 +2371,23 @@ async fn org_edit_branding(
     mut mp: Multipart,
 ) -> Response<Body> {
     let mut updates: Vec<(BrandAssetKind, &'static str, String)> = Vec::new();
-    while let Ok(Some(field)) = mp.next_field().await {
+    // Body limit or a cut-off upload: the client's doing, not a 500.
+    let rejected = |e: axum::extract::multipart::MultipartError| {
+        tracing::warn!(
+            target: "rustango::error",
+            context = "operator_console::branding",
+            org = %slug,
+            error = %e,
+            "rejected upload"
+        );
+        redirect_with_error(&slug, "upload too large or incomplete")
+    };
+    loop {
+        let field = match mp.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(e) => return rejected(e),
+        };
         let name = field.name().map(str::to_owned);
         let kind = match name.as_deref() {
             Some("logo") => BrandAssetKind::Logo,
@@ -2375,17 +2401,7 @@ async fn org_edit_branding(
         let bytes = match field.bytes().await {
             Ok(b) if b.is_empty() => continue,
             Ok(b) => b.to_vec(),
-            Err(e) => {
-                // Body limit or a cut-off upload: the client's doing, not a 500.
-                tracing::warn!(
-                    target: "rustango::error",
-                    context = "operator_console::branding",
-                    org = %slug,
-                    error = %e,
-                    "rejected upload"
-                );
-                return redirect_with_error(&slug, "upload too large or incomplete");
-            }
+            Err(e) => return rejected(e),
         };
         match branding::save_brand_asset(
             &slug,

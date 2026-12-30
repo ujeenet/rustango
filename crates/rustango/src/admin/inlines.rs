@@ -1501,6 +1501,8 @@ struct InlineTarget {
     max_num: Option<usize>,
     /// Superuser-only fields on add, which an INSERT defaults.
     add_locked: Vec<&'static str>,
+    /// The child's and the inline's read-only fields.
+    readonly: Vec<&'static str>,
 }
 
 impl InlineTarget {
@@ -1545,6 +1547,7 @@ impl InlineTarget {
             secrets,
             max_num,
             add_locked: add.superuser_only,
+            readonly: [cfg.readonly_fields, inline_readonly].concat(),
         })
     }
 
@@ -2174,6 +2177,7 @@ async fn plan_target(
                         crate::forms::parse_pk_string(pk, &raw_pk).map_err(|e| bad_row(idx, e))?;
                     values.push((pk.column, value));
                 }
+                super::views::stamp_readonly_timestamps(target.child, &target.readonly, &mut values);
                 crate::auth::object_permissions::default_locked_flags(
                     target.child,
                     &target.add_locked,
@@ -2296,7 +2300,7 @@ async fn plan_target(
             let claims =
                 crate::tenancy::org_host::AdminClaims::of(table, &mut values, Some(&before))
                     .map_err(|e| refused_row(idx, &raw_pk, e.to_string().into()))?;
-            super::views::keep_echoed_lossy(target.child, &row, Some(&before), &mut values);
+            crate::forms::input_value::keep_echoed_lossy(target.child, &row, Some(&before), &mut values);
             if super::shown::unchanged(target.child, &before, &values) {
                 continue;
             }

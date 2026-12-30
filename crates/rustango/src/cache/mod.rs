@@ -661,8 +661,7 @@ pub async fn from_settings_async(
 
 /// Retrieve a JSON-deserializable value from the cache.
 ///
-/// Returns `None` when the key is absent, expired, or the stored string
-/// isn't valid JSON for `T`.
+/// Returns `None` when the key is absent or expired.
 ///
 /// # Errors
 /// [`CacheError::Connection`] on backend failures.
@@ -698,10 +697,11 @@ pub async fn set_json<T: serde::Serialize>(
 /// it, and return it.
 ///
 /// The factory is only called on a cache miss. The computed value is stored
-/// with `ttl`.
+/// with `ttl`. A stored value that is not JSON for `T`, such as one written
+/// before `T` got a new field, counts as a miss and is overwritten.
 ///
 /// # Errors
-/// [`CacheError::Serialization`] when encoding/decoding fails.
+/// [`CacheError::Serialization`] when encoding fails.
 /// [`CacheError::Connection`] on backend failures.
 pub async fn get_or_set<T, F, Fut>(
     cache: &dyn Cache,
@@ -714,8 +714,10 @@ where
     F: FnOnce() -> Fut + Send,
     Fut: std::future::Future<Output = T> + Send,
 {
-    if let Some(cached) = get_json::<T>(cache, key).await? {
-        return Ok(cached);
+    match get_json::<T>(cache, key).await {
+        Ok(Some(cached)) => return Ok(cached),
+        Ok(None) | Err(CacheError::Serialization(_)) => {}
+        Err(e) => return Err(e),
     }
     let value = factory().await;
     set_json(cache, key, &value, ttl).await?;
@@ -1139,14 +1141,15 @@ impl InMemoryCache {
         // Keep the existing expiry when the key is live and no TTL is
         // passed. That is the fixed-window behaviour counters need. A
         // supplied TTL, or a new or expired key, resets it.
-        let expires_at = match store.map.get(key) {
-            Some(e) if !e.is_expired() && ttl.is_none() => e.expires_at,
-            _ => self.resolve_ttl(ttl),
+        let (expires_at, pinned) = match store.map.get(key) {
+            Some(e) if !e.is_expired() && ttl.is_none() => (e.expires_at, e.pinned),
+            _ => (self.resolve_ttl(ttl), false),
         };
-        store.put(
-            key.to_owned(),
-            CacheEntry::new(value, expires_at, tick, size),
-        );
+        let mut entry = CacheEntry::new(value, expires_at, tick, size);
+        // A `set_forever` counter stays out of eviction's reach.
+        entry.pinned =
+            pinned && store.pinned_fits(key, size, self.max_pinned_bytes, self.max_pinned_entries);
+        store.put(key.to_owned(), entry);
         self.evict_locked(&mut store, key);
         Ok(Some(new))
     }
@@ -1322,7 +1325,8 @@ impl Cache for InMemoryCache {
 /// ## File format
 ///
 /// `[magic "RCF1"][expires_at: i64 BE epoch-millis][key_len: u32 BE]
-/// [key bytes][value bytes]`. `expires_at = 0` means no TTL. Expired
+/// [key bytes][value bytes]`. `expires_at = 0` means no TTL, the largest
+/// value one written by `set_forever`. Expired
 /// entries are removed on the next `get` or `exists`, by
 /// [`FileCache::purge_expired`], and by a sweep of one sixteenth of the
 /// directory every 16 writes. The directory is created 0700 and entries
@@ -1340,7 +1344,9 @@ impl Cache for InMemoryCache {
 /// can stall writers for up to 5 seconds per call.
 /// Past [`FileCache::max_entries`] or [`FileCache::max_bytes`] the sweep
 /// removes the oldest-written entries; each write sweep checks one stripe
-/// against its sixteenth of the cap. The directory is per host.
+/// against its sixteenth of the cap. `set_forever` entries have caps of their
+/// own, [`DEFAULT_MAX_PINNED_ENTRIES`] and [`DEFAULT_MAX_PINNED_BYTES`]; past
+/// those the newest count as ordinary ones. The directory is per host.
 /// File I/O runs on tokio's blocking pool, or inline outside a tokio runtime.
 pub struct FileCache {
     dir: std::path::PathBuf,
@@ -1394,6 +1400,9 @@ impl FileCache {
     /// undecodable entry is dropped on next access, so a bump migrates
     /// a cache directory on its own.
     const MAGIC: &'static [u8] = b"RCF1";
+
+    /// The expiry of a `set_forever` entry: never, and not for eviction.
+    const PINNED: i64 = i64::MAX;
 
     /// Store entries under `dir`, which is created on the first `set`.
     #[must_use]
@@ -1549,21 +1558,24 @@ impl FileCache {
         Ok(tmp)
     }
 
-    /// `true` when the entry file at `path` is expired or unreadable, from
-    /// its header alone. Non-regular files are skipped by the callers.
-    fn header_dead(path: &std::path::Path) -> bool {
+    /// The state of the entry file at `path`, from its header alone. One that
+    /// cannot be opened is live. Non-regular files are skipped by the callers.
+    fn header_state(path: &std::path::Path) -> Header {
         use std::io::Read as _;
         let mut head = [0u8; 12];
         let Ok(mut f) = std::fs::File::open(path) else {
-            return false;
+            return Header::Live;
         };
         if f.read_exact(&mut head).is_err() || &head[..4] != Self::MAGIC {
-            return true;
+            return Header::Dead;
         }
         let mut ts = [0u8; 8];
         ts.copy_from_slice(&head[4..]);
-        let at = i64::from_be_bytes(ts);
-        at != 0 && Self::now_unix_millis() > at
+        match i64::from_be_bytes(ts) {
+            Self::PINNED => Header::Pinned,
+            at if at != 0 && Self::now_unix_millis() > at => Header::Dead,
+            _ => Header::Live,
+        }
     }
 
     /// Remove dead entries whose name starts with `stripe` (all when `None`),
@@ -1575,7 +1587,7 @@ impl FileCache {
             Err(e) => return Err(CacheError::Connection(format!("read_dir: {e}"))),
         };
         let mut removed = 0;
-        let mut live = Vec::new();
+        let (mut live, mut pinned) = (Vec::new(), Vec::new());
         for entry in entries.flatten() {
             // Name first: entries outside the stripe cost no stat or path.
             let name = entry.file_name();
@@ -1592,10 +1604,16 @@ impl FileCache {
             if !entry.file_type().is_ok_and(|t| t.is_file()) {
                 continue;
             }
-            if !Self::header_dead(&path) {
+            let state = Self::header_state(&path);
+            if state != Header::Dead {
                 if let Ok(meta) = entry.metadata() {
                     let at = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-                    live.push((at, meta.len(), path));
+                    let kept = if state == Header::Pinned {
+                        &mut pinned
+                    } else {
+                        &mut live
+                    };
+                    kept.push((at, meta.len(), path));
                 }
                 continue;
             }
@@ -1605,15 +1623,29 @@ impl FileCache {
             }
         }
         let parts = if stripe.is_some() { 16 } else { 1 };
+        live.extend(Self::past_pinned_caps(pinned, parts));
         Ok(removed + self.evict_oldest(live, parts))
     }
 
+    /// The `set_forever` files past `1 / parts` of the pinned caps, newest
+    /// first: as in `InMemoryCache`, those count as ordinary entries.
+    fn past_pinned_caps(mut pinned: Vec<LiveFile>, parts: usize) -> Vec<LiveFile> {
+        let max_bytes = (DEFAULT_MAX_PINNED_BYTES / parts) as u64;
+        pinned.sort_unstable_by_key(|(at, _, _)| *at);
+        let mut bytes = 0;
+        let fits = pinned
+            .iter()
+            .take(DEFAULT_MAX_PINNED_ENTRIES.div_ceil(parts))
+            .take_while(|(_, len, _)| {
+                bytes += len;
+                bytes <= max_bytes
+            })
+            .count();
+        pinned.split_off(fits)
+    }
+
     /// Remove the oldest of `live` until it fits `1 / parts` of the caps.
-    fn evict_oldest(
-        &self,
-        mut live: Vec<(std::time::SystemTime, u64, std::path::PathBuf)>,
-        parts: usize,
-    ) -> u64 {
+    fn evict_oldest(&self, mut live: Vec<LiveFile>, parts: usize) -> u64 {
         let max_entries = match self.limits.entries {
             0 => usize::MAX,
             n => n.div_ceil(parts),
@@ -1816,9 +1848,9 @@ impl FileCache {
         }
     }
 
-    fn set_entry(&self, key: &str, value: &[u8], ttl: Option<Duration>) -> Result<(), CacheError> {
+    fn set_entry(&self, key: &str, entry: &[u8]) -> Result<(), CacheError> {
         let path = self.key_path(key);
-        let tmp = self.write_tmp(&Self::encode(key, value, ttl))?;
+        let tmp = self.write_tmp(entry)?;
         let lock = self.lock_for(&tmp, &path)?;
         Self::put(&tmp, &path)?;
         drop(lock);
@@ -1869,13 +1901,18 @@ impl FileCache {
     ) -> Result<bool, CacheError> {
         let path = self.key_path(key);
         let _lock = self.lock_entry(&path)?;
-        let Entry::Live(old, _) = Self::read_entry(&path)? else {
+        let Entry::Live(old, at) = Self::read_entry(&path)? else {
             return Ok(false);
         };
         if expected.is_some_and(|v| v != old) {
             return Ok(false);
         }
-        let tmp = self.write_tmp(&Self::encode(key, value.unwrap_or(&old), ttl))?;
+        let entry = match (value, ttl) {
+            // A `touch` with no TTL leaves a `set_forever` entry pinned.
+            (None, None) if at == Self::PINNED => Self::encode_at(key, &old, at),
+            _ => Self::encode(key, value.unwrap_or(&old), ttl),
+        };
+        let tmp = self.write_tmp(&entry)?;
         Self::put(&tmp, &path).map(|()| true)
     }
 
@@ -1989,6 +2026,18 @@ enum Entry {
     Live(Vec<u8>, i64),
 }
 
+/// What an entry file's header says of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Header {
+    Dead,
+    Live,
+    /// Written by `set_forever`.
+    Pinned,
+}
+
+/// An entry file the sweep keeps: last write, size, path.
+type LiveFile = (std::time::SystemTime, u64, std::path::PathBuf);
+
 /// Windows refuses to open a file while a rename replaces it: access
 /// denied (5) for the pending-delete old file, or a sharing violation (32).
 fn is_replace_race(e: &std::io::Error) -> bool {
@@ -2047,7 +2096,18 @@ impl Cache for FileCache {
         ttl: Option<Duration>,
     ) -> Result<(), CacheError> {
         let (key, value) = (key.to_owned(), value.to_vec());
-        self.blocking(move |c| c.set_entry(&key, &value, ttl)).await
+        self.blocking(move |c| c.set_entry(&key, &Self::encode(&key, &value, ttl)))
+            .await
+    }
+
+    /// Never evicted while within the pinned caps.
+    async fn set_forever(&self, key: &str, value: &str) -> Result<(), CacheError> {
+        check_text(value)?;
+        let (key, value) = (key.to_owned(), value.to_owned());
+        self.blocking(move |c| {
+            c.set_entry(&key, &Self::encode_at(&key, value.as_bytes(), Self::PINNED))
+        })
+        .await
     }
 
     /// Read, add and write under the stripe lock, so no count is lost.
@@ -2340,7 +2400,8 @@ mod file_cache_tests {
     fn delete_if_waits_for_a_writer() {
         let dir = tempfile::tempdir().unwrap();
         let c = FileCache::new(dir.path());
-        c.set_entry("k", b"old", None).unwrap();
+        c.set_entry("k", &FileCache::encode("k", b"old", None))
+            .unwrap();
         let path = c.key_path("k");
         let lock = c.lock_entry(&path).unwrap();
         let (other, (tx, rx)) = (FileCache::new(dir.path()), std::sync::mpsc::channel());

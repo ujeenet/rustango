@@ -1399,10 +1399,7 @@ async fn get_media_handler(
     State(manager): State<Arc<MediaManager>>,
     Path(id): Path<i64>,
 ) -> Result<Json<MediaResponse>, MediaError> {
-    let m = manager
-        .get(id)
-        .await?
-        .ok_or_else(|| MediaError::not_found("media", id))?;
+    let m = manager.get_live(id).await?;
     let resp = MediaResponse::from_row(&manager, m).await?;
     Ok(Json(resp))
 }
@@ -1411,10 +1408,7 @@ async fn delete_media_handler(
     State(manager): State<Arc<MediaManager>>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, MediaError> {
-    let m = manager
-        .get(id)
-        .await?
-        .ok_or_else(|| MediaError::not_found("media", id))?;
+    let m = manager.get_live(id).await?;
     manager.delete(&m).await?;
     Ok(StatusCode::NO_CONTENT)
 }

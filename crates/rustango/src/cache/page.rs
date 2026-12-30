@@ -352,7 +352,8 @@ impl CachePageLayer {
             &self.page_space(page),
             self.vary_on
                 .iter()
-                .map(|name| (name.as_str(), page.vary_value(name))),
+                .map(|name| (name.as_str(), page.vary_value(name)))
+                .chain(page.locale.as_deref().map(|l| (LOCALE_PART, l))),
             None,
             generation,
         )
@@ -419,6 +420,7 @@ pub struct PageKey {
     host: String,
     space: KeySpace,
     vary: Vec<(String, String)>,
+    locale: Option<String>,
 }
 
 impl PageKey {
@@ -432,6 +434,7 @@ impl PageKey {
             host: host.into(),
             space: KeySpace::Global,
             vary: Vec::new(),
+            locale: None,
         }
     }
 
@@ -456,6 +459,13 @@ impl PageKey {
     pub fn vary(mut self, name: impl AsRef<str>, value: impl Into<String>) -> Self {
         self.vary
             .push((name.as_ref().to_ascii_lowercase(), value.into()));
+        self
+    }
+
+    /// The locale a `LocaleMiddleware` outside the layer picked for the page.
+    #[must_use]
+    pub fn locale(mut self, code: impl Into<String>) -> Self {
+        self.locale = Some(code.into());
         self
     }
 
@@ -640,20 +650,9 @@ where
             let status = resp.status();
             let sets_cookie =
                 session_cookie_due || resp.headers().contains_key(axum::http::header::SET_COOKIE);
-            let cache_control_opt_out = resp
-                .headers()
-                .get_all(axum::http::header::CACHE_CONTROL)
+            let cache_control_opt_out = ["no-store", "private", "no-cache"]
                 .iter()
-                .any(|v| {
-                    v.to_str()
-                        .map(|s| {
-                            let s = s.to_ascii_lowercase();
-                            s.contains("no-store")
-                                || s.contains("private")
-                                || s.contains("no-cache")
-                        })
-                        .unwrap_or(false)
-                });
+                .any(|d| crate::http::vary::has_directive(resp.headers(), d));
 
             if status != StatusCode::OK || sets_cookie || cache_control_opt_out {
                 return Ok(resp);
@@ -832,6 +831,10 @@ fn request_page(req: &Request<Body>) -> (&str, &axum::http::Uri) {
     (host, uri)
 }
 
+/// The key part of the locale an outer layer picked. `#` cannot start a header
+/// name, so no `vary_on` entry collides with it.
+const LOCALE_PART: &str = "#locale";
+
 /// The key of the request the layer is serving; `None` when a `vary_on`
 /// value is not UTF-8, so it cannot share the missing header's entry.
 fn compute_cache_key(
@@ -849,9 +852,8 @@ fn compute_cache_key(
         .map(|name| Some((name.as_str(), vary_value(req.headers(), name)?)))
         .collect::<Option<Vec<_>>>()?;
     // A locale layer outside this one picked a language the page may render in.
-    // `#` cannot start a header name, so no `vary_on` entry collides with it.
     if let Some(locale) = crate::i18n::middleware::ActiveLocale::from_extensions(req.extensions()) {
-        values.push(("#locale", locale.0));
+        values.push((LOCALE_PART, locale.0));
     }
     Some(build_key(
         prefix,
@@ -1347,38 +1349,10 @@ where
 /// // Vary: Cookie, Accept-Language  (deduped — second `cookie` skipped)
 /// ```
 pub fn patch_vary_headers(headers: &mut HeaderMap, new_names: &[&str]) {
-    use axum::http::header::VARY;
-    let existing = headers
-        .get(VARY)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_owned();
-    // `Vary: *` short-circuits — strongest possible cache key.
-    if existing.trim() == "*" {
-        return;
-    }
-    let mut accum: Vec<String> = existing
-        .split(',')
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .collect();
-    let mut lower_set: std::collections::HashSet<String> =
-        accum.iter().map(|s| s.to_ascii_lowercase()).collect();
-    for name in new_names {
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
-            continue;
+    for name in new_names.iter().map(|n| n.trim()) {
+        if !name.is_empty() {
+            crate::http::vary::add_vary_name(headers, name);
         }
-        let lc = trimmed.to_ascii_lowercase();
-        if lower_set.insert(lc) {
-            accum.push(trimmed.to_owned());
-        }
-    }
-    if accum.is_empty() {
-        return;
-    }
-    if let Ok(v) = HeaderValue::from_str(&accum.join(", ")) {
-        headers.insert(VARY, v);
     }
 }
 
@@ -1401,6 +1375,29 @@ mod tests {
         let new = format!("tenant:#org:1:acme:page:{bare}");
         assert_eq!(cache.get(&new).await.unwrap().as_deref(), Some("1"));
         assert_eq!(cache.get(bare).await.unwrap(), None);
+    }
+
+    /// `invalidate` deletes the key the layer wrote under a locale layer.
+    #[test]
+    fn a_page_key_names_one_language() {
+        let layer = CachePageLayer::new(Arc::new(crate::cache::InMemoryCache::new()));
+        let mut req = Request::get("/p").body(Body::empty()).unwrap();
+        req.headers_mut()
+            .insert(axum::http::header::HOST, "h".parse().unwrap());
+        req.extensions_mut()
+            .insert(crate::i18n::middleware::ActiveLocale("fr".into()));
+        let written = compute_cache_key(
+            &layer.key_prefix,
+            &req,
+            &KeySpace::Global,
+            &layer.query_key,
+            &layer.vary_on,
+            None,
+            0,
+        );
+        let page = PageKey::new("/p", "h");
+        assert_eq!(written, Some(layer.key_for(&page.clone().locale("fr"), 0)));
+        assert_ne!(written, Some(layer.key_for(&page, 0)));
     }
 
     fn sample_page() -> CachedPage {

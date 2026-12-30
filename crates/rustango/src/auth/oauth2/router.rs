@@ -8,8 +8,8 @@
 //!
 //! The router is **transport-agnostic for flow state**: it seals the
 //! `OAuth2Flow` with HMAC and stuffs it into a cookie. No server-side
-//! session needed, but works fine alongside one. The flow is not
-//! single-use: the IdP's one-time code and PKCE stop a replayed callback.
+//! session needed, but works fine alongside one. A flow signs in
+//! once per process; across replicas the IdP's one-time code stops a replay.
 //!
 //! ## Quick start
 //!
@@ -53,6 +53,7 @@ use axum::routing::get;
 use axum::Router;
 use serde::Deserialize;
 
+use super::flow_cookie::{claim_flow, FlowCookie};
 use super::{
     open_flow, seal_flow, FlowPurpose, FlowScope, NormalizedUser, OAuth2Registry, OAuthError,
     TokenResponse,
@@ -128,6 +129,13 @@ struct RouterState {
     /// verifier + CSRF `state`) is marked `Secure` so it's only sent
     /// over HTTPS. Set `false` only for local plain-HTTP dev.
     secure: bool,
+}
+
+impl RouterState {
+    /// `__Host-` prefixed over HTTPS, so a sibling subdomain cannot plant it.
+    fn flow_cookie(&self) -> FlowCookie<'static> {
+        FlowCookie::new(FLOW_COOKIE, "/", self.secure)
+    }
 }
 
 /// Build the router.
@@ -261,10 +269,8 @@ async fn login_handler(
         FlowScope::new(FlowPurpose::OAuth2, &tenant, &provider_name),
         &state.flow_secret,
     );
-    let secure = if state.secure { "; Secure" } else { "" };
     // 5-minute window — if the user takes longer to log in we issue a fresh flow.
-    let cookie =
-        format!("{FLOW_COOKIE}={sealed}; Path=/; HttpOnly; SameSite=Lax; Max-Age=300{secure}");
+    let cookie = state.flow_cookie().set(&sealed, 300);
     // Provider config can yield bytes a header rejects: a 500, not a panic.
     let (Ok(cookie), Ok(location)) = (cookie.parse(), auth_url.parse()) else {
         tracing::error!(target: "rustango::error", provider = %provider_name, "oauth2 login: authorize URL or cookie is not a valid header value");
@@ -313,7 +319,7 @@ async fn callback_handler(
     let Some(provider) = state.registry.get(&tenant, &provider_name) else {
         return (StatusCode::NOT_FOUND, "unknown provider").into_response();
     };
-    let Some(sealed) = crate::http::cookies::cookie_from_headers(&headers, FLOW_COOKIE) else {
+    let Some(sealed) = state.flow_cookie().read(&headers) else {
         return (
             StatusCode::BAD_REQUEST,
             "missing flow cookie — start at /login",
@@ -332,6 +338,10 @@ async fn callback_handler(
             return (StatusCode::BAD_REQUEST, INVALID_FLOW_COOKIE).into_response();
         }
     };
+    // Claimed only past the throttle, so a throttled callback can be retried.
+    if !claim_flow(&flow) {
+        return (StatusCode::BAD_REQUEST, INVALID_FLOW_COOKIE).into_response();
+    }
 
     let (user, tokens) = match provider.complete(&flow, &code, &callback_state).await {
         Ok(out) => out,
@@ -379,14 +389,13 @@ async fn finish(state: &RouterState, login: AuthSuccess, attempt: Attempt) -> Re
     report(attempt, outcome.is_ok()).await;
     match outcome {
         Ok(mut resp) => {
-            let secure = if state.secure { "; Secure" } else { "" };
             // `append`: the hook's own session cookie must survive.
-            resp.headers_mut().append(
-                header::SET_COOKIE,
-                format!("{FLOW_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}")
-                    .parse()
-                    .expect("valid clear cookie"),
-            );
+            for cookie in state.flow_cookie().clear() {
+                resp.headers_mut().append(
+                    header::SET_COOKIE,
+                    cookie.parse().expect("valid clear cookie"),
+                );
+            }
             resp
         }
         Err(AuthError(msg)) => hook_error(&msg).into_response(),
@@ -534,7 +543,7 @@ mod tests {
             .unwrap()
             .to_str()
             .unwrap();
-        assert!(cookie.starts_with(&format!("{FLOW_COOKIE}=")));
+        assert!(cookie.starts_with(&format!("__Host-{FLOW_COOKIE}=")));
         assert!(cookie.contains("HttpOnly"));
         assert!(cookie.contains("SameSite=Lax"));
         // Audit H2 — flow cookie is Secure when the router is built with
@@ -621,7 +630,10 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/auth/acme/google/callback?code=abc&state=xyz")
-                    .header(header::COOKIE, format!("{FLOW_COOKIE}=garbage.value"))
+                    .header(
+                        header::COOKIE,
+                        format!("__Host-{FLOW_COOKIE}=garbage.value"),
+                    )
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -769,5 +781,52 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(std::str::from_utf8(&body).unwrap(), "CSRF state mismatch");
+    }
+
+    /// The flow cookie is `__Host-` over HTTPS and answers one callback.
+    #[tokio::test]
+    async fn a_flow_answers_one_callback() {
+        use axum::body::Body;
+        use axum::http::{header, Request, StatusCode};
+        use axum::response::IntoResponse as _;
+        use tower::ServiceExt as _;
+        let registry = super::OAuth2Registry::new();
+        registry.register(
+            "acme",
+            crate::auth::oauth2::providers::google("cid", "csec", "https://app/cb"),
+        );
+        let app = super::oauth2_router(
+            registry,
+            crate::testkit::secrets::key("oauth flow").to_vec(),
+            true,
+            std::sync::Arc::new(|_| Box::pin(async { Ok(StatusCode::OK.into_response()) })),
+        );
+        let get = |uri: &str, cookie: &str| {
+            let req = Request::builder().uri(uri).header(header::COOKIE, cookie);
+            app.clone().oneshot(req.body(Body::empty()).unwrap())
+        };
+        let login = get("/auth/acme/google/login", "").await.unwrap();
+        let set = login.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(set.starts_with("__Host-rustango_oauth_flow="), "{set}");
+        let cookie = set.split(';').next().unwrap();
+        // A wrong `state` ends the first callback before any network call.
+        let uri = "/auth/acme/google/callback?code=c&state=wrong";
+        let mut said = Vec::new();
+        for _ in 0..2 {
+            let resp = get(uri, cookie).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            let body = axum::body::to_bytes(resp.into_body(), 1 << 16)
+                .await
+                .unwrap();
+            said.push(String::from_utf8(body.to_vec()).unwrap());
+        }
+        assert_eq!(said, ["CSRF state mismatch", super::INVALID_FLOW_COOKIE]);
+        // A plain-name cookie could come from a sibling subdomain.
+        let planted = cookie.trim_start_matches("__Host-");
+        let resp = get(uri, planted).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        assert!(body.starts_with(b"missing flow cookie"));
     }
 }

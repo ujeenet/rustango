@@ -38,10 +38,8 @@ async fn protected_resource_metadata_is_served() {
     let (status, body) = get("/.well-known/oauth-protected-resource").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["resource"], "https://app.example");
-    assert!(body["authorization_servers"][0]
-        .as_str()
-        .unwrap()
-        .ends_with("/.well-known/oauth-authorization-server"));
+    // The issuer the other document names, RFC 9728 §2.
+    assert_eq!(body["authorization_servers"][0], "https://app.example");
     assert_eq!(body["bearer_methods_supported"][0], "header");
 }
 
@@ -98,7 +96,7 @@ async fn metadata_urls_track_the_nest_prefix() {
     assert_eq!(prm["resource"], "https://app.example/api/mcp");
     assert_eq!(
         prm["authorization_servers"][0],
-        "https://app.example/api/mcp/.well-known/oauth-authorization-server"
+        "https://app.example/api/mcp"
     );
 
     let req = Request::builder()

@@ -283,11 +283,6 @@ fn secure_router_from_settings<T: TenantArg<AuthedMcpState>>(
     };
     let mut router = authed_routes::<T>(state, settings.sse_enabled());
 
-    // An empty allow-list means no CORS layer, so same-origin only.
-    if !settings.allowed_origins.is_empty() {
-        use crate::middleware::cors::{CorsLayer, CorsRouterExt};
-        router = router.cors(CorsLayer::new().allow_origins(settings.allowed_origins.clone()));
-    }
     // Per-IP limit, counted over a 60-second window.
     if let Some(rpm) = settings.rate_limit() {
         use crate::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
@@ -300,6 +295,16 @@ fn secure_router_from_settings<T: TenantArg<AuthedMcpState>>(
     {
         use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt};
         router = router.body_limit(BodyLimitLayer::new(settings.max_body_bytes()));
+    }
+    // An empty allow-list means no CORS layer, so same-origin only.
+    // Outermost: a browser must be able to read a 413 or a 429 too.
+    if !settings.allowed_origins.is_empty() {
+        use crate::middleware::cors::{CorsLayer, CorsRouterExt};
+        router = router.cors(
+            CorsLayer::new()
+                .allow_origins(settings.allowed_origins.clone())
+                .expose_headers(["Retry-After", "WWW-Authenticate"]),
+        );
     }
     router
 }

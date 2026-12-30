@@ -520,7 +520,11 @@ mod second_factor {
         let Some(secret) = state.config.session_secret.as_ref() else {
             return login_error(&state, "disabled");
         };
-        if !crate::forms::csrf::verify_form_token_at(&uri, &headers, form.csrf_token.as_deref()) {
+        if !crate::forms::csrf::verify_form_token_under_layer(
+            (&uri, &headers),
+            &extensions,
+            form.csrf_token.as_deref(),
+        ) {
             return crate::admin::login_view::sso_totp_response(
                 &state,
                 &extensions,

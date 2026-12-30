@@ -144,7 +144,7 @@
   </div>
 </form>
 {% if can_delete %}
-<form id="delete-form" method="post" class="inline-form" action="{{ admin_prefix }}/{{ model.table }}/{{ edit_pk_path }}/delete" data-confirm="Delete this row?" data-confirm-label="Delete" hidden>{{ csrf_input | safe }}</form>
+<form id="delete-form" method="post" class="inline-form" action="{{ admin_prefix }}/{{ model.table }}/{{ edit_pk_path }}/delete" data-confirm="{{ delete_question }}" data-confirm-label="Delete" hidden>{{ csrf_input | safe }}</form>
 {% endif %}
 <script nonce="{{ csp_nonce }}">
 (function() {
@@ -195,18 +195,22 @@
 </script>
 {% if prepopulated_active %}
 <script id="prepopulated-config" type="application/json">{{ prepopulated_fields | json_encode | safe }}</script>
+<script id="slug-folds" type="application/json">{{ slug_folds | json_encode | safe }}</script>
 <script nonce="{{ csp_nonce }}">
 (function() {
   // Backs `prepopulated_fields`: fill one field from others as you
-  // type. Lowercase + ascii-fold + strip non-[a-z0-9] + collapse into
-  // `-` is deliberately conservative; an app that needs full Unicode
-  // transliteration can replace this script in-place.
+  // type, by the server's slug rule: letters with an ASCII spelling get
+  // it; when nothing is left, the letters stay as they are.
+  var folds = JSON.parse(document.getElementById('slug-folds').textContent);
   function slugify(s) {
-    return String(s)
-      .toLowerCase()
-      .normalize('NFKD')
-      .replace(/[̀-ͯ]/g, '')
+    var lower = String(s).toLowerCase();
+    var ascii = Array.from(lower, function(c) { return folds[c] || c; }).join('')
+      .normalize('NFKD').toLowerCase()
+      .replace(/\p{M}/gu, '')
       .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    return ascii || lower
+      .replace(/[^\p{Alphabetic}\p{N}\p{M}]+/gu, '-')
       .replace(/^-+|-+$/g, '');
   }
   var cfg = JSON.parse(document.getElementById('prepopulated-config').textContent);

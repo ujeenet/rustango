@@ -5,7 +5,7 @@
 //! endpoints:
 //!
 //! * `{prefix}/.well-known/oauth-protected-resource` (RFC 9728)
-//!   points the client at the authorization server.
+//!   names the authorization server, by its issuer.
 //! * `{prefix}/.well-known/oauth-authorization-server` (RFC 8414)
 //!   advertises the token endpoint.
 //! * `{prefix}/oauth/token` trades a `client_id` and
@@ -67,11 +67,8 @@ pub(crate) async fn well_known_protected_resource(
         &uri,
         "/.well-known/oauth-protected-resource",
     );
-    Json(protected_resource_metadata(
-        &base,
-        &format!("{base}/.well-known/oauth-authorization-server"),
-    ))
-    .into_response()
+    // The issuer, not its metadata URL: clients add the well-known path.
+    Json(protected_resource_metadata(&base, &base)).into_response()
 }
 
 /// `GET {prefix}/.well-known/oauth-authorization-server`. The URLs
@@ -218,15 +215,9 @@ mod tests {
 
     #[test]
     fn metadata_documents_advertise_client_credentials() {
-        let prm = protected_resource_metadata(
-            "https://app.example",
-            "https://app.example/.well-known/oauth-authorization-server",
-        );
+        let prm = protected_resource_metadata("https://app.example", "https://app.example");
         assert_eq!(prm["resource"], "https://app.example");
-        assert_eq!(
-            prm["authorization_servers"][0],
-            "https://app.example/.well-known/oauth-authorization-server"
-        );
+        assert_eq!(prm["authorization_servers"][0], "https://app.example");
 
         let asm =
             authorization_server_metadata("https://app.example", "https://app.example/oauth/token");

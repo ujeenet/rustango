@@ -144,13 +144,16 @@ pub fn render_editor(
         h.push_str(&format!("<tr><td>{}</td>", escape(&row.key)));
         for (i, loc) in locales.iter().enumerate() {
             let val = row.values.get(i).and_then(Option::as_deref).unwrap_or("");
-            // `orig:` carries the shown value, so a save clears only what it saw.
+            let (l, k, v) = (escape(loc), escape(&row.key), escape(val));
+            // A text input would drop the line breaks; a textarea drops the first one.
+            let cell = if val.contains(['\n', '\r']) {
+                format!("<textarea name=\"tr:{l}:{k}\">\n{v}</textarea>")
+            } else {
+                format!("<input name=\"tr:{l}:{k}\" value=\"{v}\">")
+            };
+            // `orig:` carries the shown value, so a save writes only what changed.
             h.push_str(&format!(
-                "<td><input name=\"tr:{l}:{k}\" value=\"{v}\">\
-                 <input type=\"hidden\" name=\"orig:{l}:{k}\" value=\"{v}\"></td>",
-                l = escape(loc),
-                k = escape(&row.key),
-                v = escape(val)
+                "<td>{cell}<input type=\"hidden\" name=\"orig:{l}:{k}\" value=\"{v}\"></td>"
             ));
         }
         // Per-row "delete this key" (removes every locale's override).
@@ -361,6 +364,24 @@ pub async fn apply_clears(
     Ok(removed)
 }
 
+/// Drop the cells posted back as the page showed them, so a save keeps what
+/// someone else wrote there meanwhile. A changed cell gets LF line breaks.
+#[cfg(feature = "admin")]
+fn drop_untouched(shown: &[(String, String, String)], edits: &mut Vec<(String, String, String)>) {
+    use crate::forms::input_value::{echoes_text, lf};
+    let shown: std::collections::HashMap<(&str, &str), &str> = shown
+        .iter()
+        .map(|(l, k, v)| ((l.as_str(), k.as_str()), v.as_str()))
+        .collect();
+    edits.retain_mut(|(l, k, v)| {
+        let same = shown
+            .get(&(l.as_str(), k.as_str()))
+            .is_some_and(|s| echoes_text(v, s));
+        *v = lf(v);
+        !same
+    });
+}
+
 /// Apply one editor POST body in one transaction: emptied cells, edits
 /// and the new key, then the delete-checked keys, so a key both edited
 /// and checked ends up deleted.
@@ -374,10 +395,12 @@ pub async fn apply_form(
     updated_by: &str,
 ) -> Result<(), crate::sql::ExecError> {
     let mut edits = parse_edits(form);
-    let clears: Vec<(String, String)> = cleared_cells(&parse_shown(form), &edits)
+    let shown = parse_shown(form);
+    let clears: Vec<(String, String)> = cleared_cells(&shown, &edits)
         .into_iter()
         .map(|(l, k)| (l.to_owned(), k.to_owned()))
         .collect();
+    drop_untouched(&shown, &mut edits);
     edits.extend(parse_new_key(form));
     // Read before the block, whose reads would not see its own writes; a
     // cell this save clears is gone by the time the edits run.
@@ -455,6 +478,7 @@ async fn editor_post(
     pool: Pool,
     req: axum::http::Request<axum::body::Body>,
 ) -> axum::response::Response {
+    use axum::extract::FromRequest as _;
     use axum::http::StatusCode;
     use axum::response::{IntoResponse, Redirect};
     // With session auth on, writes need a superuser. Both admins put the
@@ -472,11 +496,11 @@ async fn editor_post(
         None => "admin".to_owned(),
     };
 
-    let body = match axum::body::to_bytes(req.into_body(), 1 << 20).await {
-        Ok(b) => b,
-        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+    // The extractor, so a large catalog is held only to the app's body limit.
+    let form = match crate::http::Form::<Vec<(String, String)>>::from_request(req, &()).await {
+        Ok(crate::http::Form(form)) => form,
+        Err(refused) => return refused.into_response(),
     };
-    let form: Vec<(String, String)> = serde_urlencoded::from_bytes(&body).unwrap_or_default();
 
     if let Err(e) = apply_form(&pool, &form, &updated_by).await {
         return crate::http::api_errors::ApiError::page_fault("save translations", &e);
@@ -569,6 +593,7 @@ mod tests {
         );
         crate::i18n::db::register_live_translator(&t);
         let req = axum::http::Request::post("/editor")
+            .header("content-type", "application/x-www-form-urlencoded")
             .body(axum::body::Body::from("tr:en:greeting=Hello"))
             .unwrap();
         let res = editor_post(pool, req).await;
@@ -613,6 +638,7 @@ mod tests {
         crate::i18n::db::ensure_table(&pool).await.unwrap();
         let operator = AdminSession::impersonation(7).actor().as_token();
         let mut req = axum::http::Request::post("/editor")
+            .header("content-type", "application/x-www-form-urlencoded")
             .body(axum::body::Body::from("tr:en:greeting=Hi"))
             .unwrap();
         req.extensions_mut()
@@ -641,6 +667,7 @@ mod tests {
             .into();
         crate::i18n::db::ensure_table(&pool).await.unwrap();
         let mut req = axum::http::Request::post("/editor")
+            .header("content-type", "application/x-www-form-urlencoded")
             .body(axum::body::Body::from("tr:en:greeting=pwned"))
             .unwrap();
         req.extensions_mut()

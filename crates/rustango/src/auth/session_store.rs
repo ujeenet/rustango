@@ -274,28 +274,50 @@ const MAX_OWNER_HINTS: usize = 16_384;
 /// Session key to its user, so a load reads the user's generation in the
 /// same round trip. Only a guess: a missing or wrong one costs a second read.
 #[derive(Default)]
-struct OwnerHints(std::sync::Mutex<HashMap<String, String>>);
+struct OwnerHints(std::sync::Mutex<HashMap<String, OwnerHint>>);
+
+struct OwnerHint {
+    user: String,
+    /// When this process last extended the user's index for the session.
+    index_extended: Option<std::time::Instant>,
+}
 
 impl OwnerHints {
-    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, OwnerHint>> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn get(&self, key: &str) -> Option<String> {
-        self.map().get(key).cloned()
+        self.map().get(key).map(|h| h.user.clone())
     }
 
     fn put(&self, key: String, user: &str) {
         let mut map = self.map();
-        if map.get(&key).is_some_and(|u| u == user) {
+        if map.get(&key).is_some_and(|h| h.user == user) {
             return;
         }
         if map.len() >= MAX_OWNER_HINTS {
             map.clear();
         }
-        map.insert(key, user.to_owned());
+        let hint = OwnerHint {
+            user: user.to_owned(),
+            index_extended: None,
+        };
+        map.insert(key, hint);
+    }
+
+    /// The user of `key` when this process did not extend their index within
+    /// `every`; the call counts as the extension.
+    fn index_due(&self, key: &str, every: Duration) -> Option<String> {
+        let mut map = self.map();
+        let hint = map.get_mut(key)?;
+        if hint.index_extended.is_some_and(|at| at.elapsed() < every) {
+            return None;
+        }
+        hint.index_extended = Some(std::time::Instant::now());
+        Some(hint.user.clone())
     }
 
     fn forget(&self, key: &str) {
@@ -342,7 +364,7 @@ impl SessionStore {
     /// A cache or serialization error.
     pub async fn save(&self, session: &Session) -> Result<String, SessionError> {
         let id = generate_id();
-        self.save_with_id(&id, session).await?;
+        self.write(&id, session).await?;
         Ok(id)
     }
 
@@ -351,6 +373,11 @@ impl SessionStore {
     /// # Errors
     /// A cache or serialization error.
     pub async fn save_with_id(&self, id: &str, session: &Session) -> Result<(), SessionError> {
+        self.write(id, session).await?;
+        self.extend_index(id).await
+    }
+
+    async fn write(&self, id: &str, session: &Session) -> Result<(), SessionError> {
         let json = serde_json::to_string(session)
             .map_err(|e| SessionError::Serialization(e.to_string()))?;
         self.cache
@@ -497,10 +524,31 @@ impl SessionStore {
     ) -> Result<bool, SessionError> {
         let json = serde_json::to_string(session)
             .map_err(|e| SessionError::Serialization(e.to_string()))?;
-        Ok(self
+        let live = self
             .cache
             .replace(&self.cache_key(id), &json, Some(*self.ttl))
-            .await?)
+            .await?;
+        if live {
+            self.extend_index(id).await?;
+        }
+        Ok(live)
+    }
+
+    /// Keep the user's index alive as long as the session `id` just extended.
+    /// The index lives twice the session's time, so one write per half of it
+    /// is enough and most requests make none.
+    async fn extend_index(&self, id: &str) -> Result<(), SessionError> {
+        let due = self.owners.index_due(&self.cache_key(id), *self.ttl / 2);
+        if let Some(user) = due {
+            self.cache
+                .touch(&self.user_key("user", &user), Some(self.index_ttl()))
+                .await?;
+        }
+        Ok(())
+    }
+
+    fn index_ttl(&self) -> Duration {
+        self.ttl.saturating_mul(2)
     }
 
     /// Move `session` from `old` to a new id; a user's listing follows it.
@@ -666,7 +714,7 @@ impl SessionStore {
         }
         let json =
             serde_json::to_string(index).map_err(|e| SessionError::Serialization(e.to_string()))?;
-        self.cache.set(&key, &json, Some(*self.ttl)).await?;
+        self.cache.set(&key, &json, Some(self.index_ttl())).await?;
         Ok(())
     }
 
@@ -694,10 +742,14 @@ impl SessionStore {
     /// A cache error. Returns `false` when the session is gone.
     pub async fn touch(&self, id: &str) -> Result<bool, SessionError> {
         // `Cache::touch` only extends a live key, so it cannot undo a racing destroy.
-        Ok(self
+        let live = self
             .cache
             .touch(&self.cache_key(id), Some(*self.ttl))
-            .await?)
+            .await?;
+        if live {
+            self.extend_index(id).await?;
+        }
+        Ok(live)
     }
 
     fn cache_key(&self, id: &str) -> String {
@@ -1179,5 +1231,22 @@ mod tests {
         let a = generate_id();
         let b = generate_id();
         assert_ne!(a, b);
+    }
+
+    /// A session in use longer than one TTL is still listed and revocable.
+    #[tokio::test]
+    async fn an_active_session_stays_in_the_users_list() {
+        let cache: BoxedCache = StdArc::new(InMemoryCache::new());
+        let ttl = Duration::from_millis(600);
+        let store = SessionStore::new(cache).ttl(ttl);
+        let id = store.login("u1", &Session::new()).await.unwrap();
+        for _ in 0..12 {
+            tokio::time::sleep(ttl / 4).await;
+            assert!(store.touch(&id).await.unwrap());
+        }
+        let listed = store.sessions_of("u1").await.unwrap();
+        assert_eq!(listed.len(), 1, "the list forgot a live session");
+        assert!(store.revoke("u1", &listed[0].key).await.unwrap());
+        assert!(store.load(&id).await.unwrap().is_none());
     }
 }

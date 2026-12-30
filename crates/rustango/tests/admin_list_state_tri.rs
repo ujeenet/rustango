@@ -1336,9 +1336,78 @@ async fn keys_named_like_a_page_are_reachable(pool: &Pool) {
     assert!(!get(pool, "/adminls_slug").await.contains("dots"));
 }
 
+/// "Clear" keeps the trash view and the order: neither is a filter.
+async fn clear_all_stays_in_the_trash(pool: &Pool) {
+    let body = get(pool, "/adminls_item?trashed=1&q=zzz&flag=true&sort=-title").await;
+    let clear: Vec<&str> = body
+        .split(r#"<a class="clear" href=""#)
+        .chain(body.split(r#"<a class="btn btn-secondary" href=""#).skip(1))
+        .skip(1)
+        .filter_map(|s| s.split('"').next())
+        .filter(|s| s.contains("adminls_item"))
+        .collect();
+    assert!(!clear.is_empty(), "{body}");
+    for link in clear {
+        assert_eq!(link, format!("{PREFIX}/adminls_item?trashed=1&sort=-title"));
+    }
+}
+
+/// With an action set in both bars, the bar whose Apply was pressed wins.
+async fn the_pressed_action_bar_wins(pool: &Pool) {
+    let id = seed(pool, "a", true).await;
+    let both = format!("action=restore_selected&action_bottom=delete_selected&_selected={id}");
+    let live = || async {
+        let row = Item::objects().filter("id", id).fetch(pool).await;
+        // The default scope hides a soft-deleted row.
+        !row.expect("items").is_empty()
+    };
+    use rustango::sql::FetcherPool as _;
+    assert!(post(pool, "/adminls_item/__action", &both)
+        .await
+        .is_redirection());
+    assert!(live().await, "the top bar was pressed");
+    let bottom = format!("{both}&_bar=bottom");
+    assert!(post(pool, "/adminls_item/__action", &bottom)
+        .await
+        .is_redirection());
+    assert!(!live().await, "the bottom bar was pressed");
+}
+
+/// The Delete button follows the "delete" right, Edit the "change" right.
+async fn the_detail_page_shows_the_buttons_the_user_may_use(pool: &Pool) {
+    let id = seed(pool, "a", true).await;
+    let page = |perms: &'static [&'static str]| async move {
+        let app = rustango::admin::Builder::new(pool.clone())
+            .admin_prefix(PREFIX)
+            .with_user_perms(perms.iter().map(|p| (*p).to_owned()))
+            .build();
+        let uri = format!("/adminls_item/{id}");
+        let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let body = String::from_utf8_lossy(&bytes).replace("&#x2F;", "/");
+        (
+            body.contains(&format!("/adminls_item/{id}/delete")),
+            body.contains(&format!("/adminls_item/{id}/edit")),
+        )
+    };
+    assert_eq!(
+        page(&["adminls_item.view", "adminls_item.change"]).await,
+        (false, true)
+    );
+    assert_eq!(
+        page(&["adminls_item.view", "adminls_item.delete"]).await,
+        (true, false)
+    );
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        clear_all_stays_in_the_trash,
+        the_pressed_action_bar_wins,
+        the_detail_page_shows_the_buttons_the_user_may_use,
         a_bulk_action_keeps_the_list_state,
         delete_selected_asks_first,
         keys_named_like_a_page_are_reachable,

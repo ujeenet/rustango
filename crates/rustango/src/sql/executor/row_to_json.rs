@@ -598,26 +598,15 @@ async fn rows_as_json_on<'c, E: SqlExecutor<'c>>(
     let joined = joined_columns(&query.joins);
     let joined = &joined;
     run_on(exec, &stmt.sql, stmt.params, move |row| {
-        #[allow(unused_mut)]
-        let mut json;
+        let cells = cells_with_joined(fields, joined);
         match row {
             #[cfg(feature = "postgres")]
-            RowRef::Postgres(r) => {
-                json = row_to_json_pg_with(r, cells_of(fields), decode)?;
-                augment_joined_columns(&mut json, r, joined);
-            }
+            RowRef::Postgres(r) => row_to_json_pg_with(r, cells, decode),
             #[cfg(feature = "mysql")]
-            RowRef::Mysql(r) => {
-                json = row_to_json_my_with(r, cells_of(fields), decode)?;
-                augment_joined_columns(&mut json, r, joined);
-            }
+            RowRef::Mysql(r) => row_to_json_my_with(r, cells, decode),
             #[cfg(feature = "sqlite")]
-            RowRef::Sqlite(r) => {
-                json = row_to_json_sqlite_with(r, cells_of(fields), decode)?;
-                augment_joined_columns(&mut json, r, joined);
-            }
+            RowRef::Sqlite(r) => row_to_json_sqlite_with(r, cells, decode),
         }
-        Ok(json)
     })
     .await
 }
@@ -717,50 +706,38 @@ impl super::InsertReturningPool {
     }
 }
 
-/// Each joined column's `<alias>__<col>` JSON key and result label, built
-/// once per query rather than per row.
-fn joined_columns(joins: &[crate::core::Join]) -> Vec<(String, crate::core::joins::JoinedLabel)> {
+/// A joined column: its field, `<alias>__<col>` JSON key and result label.
+type JoinedCell = (
+    &'static crate::core::FieldSchema,
+    String,
+    crate::core::joins::JoinedLabel,
+);
+
+/// The joined columns of a query, built once rather than per row.
+fn joined_columns(joins: &[crate::core::Join]) -> Vec<JoinedCell> {
+    let cell = |join: &crate::core::Join, col: &str| {
+        Some((
+            join.target.field_by_column(col)?,
+            crate::core::joins::joined_key(join.alias, col),
+            crate::core::joins::joined_label(join.alias, col),
+        ))
+    };
     joins
         .iter()
-        .flat_map(|join| {
-            join.project.iter().map(|col| {
-                (
-                    crate::core::joins::joined_key(join.alias, col),
-                    crate::core::joins::joined_label(join.alias, col),
-                )
-            })
-        })
+        .flat_map(|join| join.project.iter().filter_map(move |col| cell(join, col)))
         .collect()
 }
 
-/// Copy joined-table columns (`<alias>__<col>`) into the
-/// JSON row. The compile_select writer aliases joined columns this
-/// way and the admin's `read_joined_value_as_html_json` reads them
-/// out by the same key. Decoded as nullable strings — the admin only
-/// uses these for FK display HTML rendering.
-fn augment_joined_columns<R>(
-    out: &mut serde_json::Value,
-    row: &R,
-    joined: &[(String, crate::core::joins::JoinedLabel)],
-) where
-    R: sqlx::Row,
-    for<'a> &'a str: sqlx::ColumnIndex<R>,
-    Option<String>: for<'r> sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
-{
-    let Some(map) = out.as_object_mut() else {
-        return;
-    };
-    for (key, label) in joined {
-        let v = row
-            .try_get::<Option<String>, _>(label.as_str())
-            .ok()
-            .flatten();
-        map.insert(
-            key.clone(),
-            v.map(serde_json::Value::String)
-                .unwrap_or(serde_json::Value::Null),
-        );
-    }
+/// A row's own cells, then the joined ones, each read by its field's type.
+fn cells_with_joined<'a>(
+    fields: &'a [&'static crate::core::FieldSchema],
+    joined: &'a [JoinedCell],
+) -> impl Iterator<Item = Cell<'a>> {
+    cells_of(fields).chain(joined.iter().map(|(field, key, label)| Cell {
+        field,
+        label: label.as_str(),
+        key,
+    }))
 }
 
 /// Single-row companion of [`select_rows_as_json`]. Returns

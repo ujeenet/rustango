@@ -16,7 +16,9 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::routing::{get, post};
 use axum::Router;
 use http_body_util::BodyExt as _;
-use rustango::cache::page::{never_cache, vary_on, CacheControl, CachePageLayer};
+use rustango::cache::page::{
+    never_cache, patch_vary_headers, vary_on, CacheControl, CachePageLayer,
+};
 use rustango::cache::InMemoryCache;
 use tower::ServiceExt as _;
 
@@ -1753,4 +1755,15 @@ async fn a_page_that_mints_a_session_token_is_not_stored() {
         tokens.push(body_to_string(r.into_body()).await);
     }
     assert_ne!(tokens[0], tokens[1], "visitor B got visitor A's token");
+}
+
+/// A name on a second `Vary` line stays when another one is added.
+#[test]
+fn patch_vary_keeps_every_line() {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.append(header::VARY, "Accept".parse().unwrap());
+    headers.append(header::VARY, "Cookie".parse().unwrap());
+    patch_vary_headers(&mut headers, &["Origin", "cookie"]);
+    let lines: Vec<_> = headers.get_all(header::VARY).iter().collect();
+    assert_eq!(lines, ["Accept, Cookie, Origin"]);
 }
