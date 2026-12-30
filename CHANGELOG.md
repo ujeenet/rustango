@@ -188,6 +188,22 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `list-roles` is in name order.
 - `--help` in a tenancy project lists every command it runs.
 - First-admin links state their real validity, minutes too.
+- SSO and `oauth2_router`: a sign-in that fails because the identity provider is away no longer counts as a failed try. Before, users could still get `429` after it was back.
+- `oauth2_router`: a callback with a wrong state or an expired flow counts as a failed try, as in the built-in SSO sign-ins.
+- SSO: a callback answered with `429` works when it is loaded again later, for members, on the central host and on the way back from it.
+- SSO: a database that fails during the sign-in no longer says that the account may not sign in.
+- SSO: an error the identity provider sends back, such as `invalid_scope`, is written to the log at every sign-in page.
+- SSO through a central host or with a one-time code no longer deletes old used ids on every sign-in.
+- SSO `role_map`: a role in a list that has a comma in its name is refused. Before, it was read as two roles.
+- SSO: a role name in an invite that is too long for any role is written to the audit log as unknown. Before, the invite's whole list was dropped without a word.
+- Single-use password reset: a busy server or a failed database no longer uses up the link.
+- `confirm_password_reset_into` and its single-use form return `Expired` when the user is gone. Before, they said OK.
+- Single-use links: the used mark lasts five minutes longer than the link, so a server with a slow clock refuses it too. An in-memory cache is named in the log.
+- MCP: the token endpoints refuse a user key whose owner is switched off or deleted.
+- MCP: `create_skill` and `create_user_key` save everything or nothing, and a tool named twice is added once.
+- MCP: `completion/complete` also suggests the static resources.
+- `create_agent` and the console's new-operator form say that a name is taken also when another request took it at the same moment.
+- MySQL: a permission denied to a user while another request grants it is stored. Before, it could be dropped without an error.
 
 ## [0.99.4] — 2026-12-28
 

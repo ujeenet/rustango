@@ -200,6 +200,13 @@ Nothing to change in your code. There is no migration.
 - **Exit codes:** a lost database during `prune`, `clear-cache`,
   `createeventstable` or `create-admin` gives 1, not 65.
 - **`ensure-tenant-roles`** goes on past a failed tenant and fails at the end.
+- **SSO `role_map`:** a list item with a comma or line break, such as
+  `["Sales, EU"]`, is refused, and that provider's sign-ins with it. Write
+  `["Sales", "EU"]` for two roles.
+- **`confirm_password_reset_into`** and `confirm_password_reset_single_use_into`
+  return `AuthFlowError::Expired` when no row has the user's id.
+- **SSO errors:** a database failure during a sign-in is `config`
+  (`unavailable` for members through a central host), not `nouser` or `refused`.
 
 ## 0.99.4
 
