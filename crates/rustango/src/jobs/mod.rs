@@ -118,6 +118,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{de::DeserializeOwned, Serialize};
+use sha2::{Digest as _, Sha256};
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::task::JoinSet;
 
@@ -1319,7 +1320,7 @@ impl Registered {
         let fixed =
             sealed::is_fixed(error) || [NO_ATTEMPTS_LEFT, ABORTED_AT_SHUTDOWN].contains(&error);
         if self.codec == PayloadCodec::Sealed && !self.history_errors && !fixed {
-            let hash = crate::crypto::internal::sha256_hex(error.as_bytes());
+            let hash = crate::hex::hex_encode(&Sha256::digest(error.as_bytes()));
             return format!("withheld: {} bytes, sha256 {hash}", error.len());
         }
         error.to_owned()
