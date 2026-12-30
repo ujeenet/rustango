@@ -916,7 +916,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
     state: &AppState,
     model: &'static ModelSchema,
     prefill: Option<&HashMap<String, String>>,
-    pk_locked: bool,
+    delete_question: Option<&str>,
     refusal: Option<&super::form_refusal::FormRefusal>,
     inline_panels: Vec<super::inlines::InlineFormPanel>,
     gfk_picker_cts: &[crate::orm::contenttypes::ContentType],
@@ -926,6 +926,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
     // hardcoding `/__admin`: form-action URLs would 404 on
     // apps mounted at another prefix, such as `/admin`.
     let admin_prefix = state.config.admin_prefix.as_str();
+    let pk_locked = delete_question.is_some();
     let (action, edit_pk) = if pk_locked {
         let pk_field = model.primary_key().expect("pk_locked requires a PK");
         let pk_value = prefill
@@ -1149,6 +1150,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
         "edit_pk_path": edit_pk.as_deref().map(pk_segment),
         "edit_pk": edit_pk,
         "error": refusal.map(|r| r.message.as_str()),
+        "delete_question": delete_question,
         "can_delete": pk_locked && state.can_delete(model.table),
         "can_add": state.can_add(model.table) && state.has_page(model.table, super::urls::CREATE_SEGMENT),
         "audit_tracked": model.audit_track.is_some(),
@@ -1159,6 +1161,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
         // populating once the value is set, because a stored slug
         // usually wants to stay stable. The form has
         // a `prepopulated_active` flag the template can branch on.
+        "slug_folds": crate::text::latin_folds(),
         "prepopulated_active": !pk_locked && !prepopulated_ctx.is_empty(),
     });
     super::templates::render_with_chrome("form.html", ctx, chrome_context(state, Some(model.table)))

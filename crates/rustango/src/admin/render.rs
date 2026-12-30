@@ -837,7 +837,13 @@ pub(crate) fn read_joined_value_as_html_json(
     if v.is_null() {
         return None;
     }
-    let text: Option<String> = match field.ty {
+    name_text(v, field).map(|s| escape(&s))
+}
+
+/// The value of a `display` field as the name of its row; `None` for a NULL
+/// and for the types no name can be made of.
+pub(crate) fn name_text(v: &serde_json::Value, field: &FieldSchema) -> Option<String> {
+    match field.ty {
         FieldType::I16 | FieldType::I32 | FieldType::I64 => v.as_i64().map(|n| n.to_string()),
         FieldType::F32 | FieldType::F64 => v.as_f64().map(|n| n.to_string()),
         FieldType::Bool => json_bool(v).map(|b| b.to_string()),
@@ -854,19 +860,13 @@ pub(crate) fn read_joined_value_as_html_json(
                 s.to_owned()
             }
         }),
-        FieldType::Json => None,
-        // Arrays aren't a meaningful select_related join target.
-        FieldType::Array(_) => None,
-        // Ranges aren't a meaningful select_related join target.
-        FieldType::Range(_) => None,
-        // Hstore isn't a meaningful select_related join target.
-        FieldType::HStore => None,
-        // Vector isn't a meaningful select_related join target.
-        FieldType::Vector(_) => None,
-        // Geometry isn't a meaningful select_related join target.
-        FieldType::Geometry(_) => None,
-    };
-    text.map(|s| escape(&s))
+        FieldType::Json
+        | FieldType::Array(_)
+        | FieldType::Range(_)
+        | FieldType::HStore
+        | FieldType::Vector(_)
+        | FieldType::Geometry(_) => None,
+    }
 }
 
 /// Tri-dialect counterpart of [`read_value_as_json`]. Walks the

@@ -84,7 +84,7 @@
   <span class="chips-label">Filtered by</span>
   {% if q %}<span class="chip"><b>Search</b> {{ q }} <a class="chip-x" href="{{ q_remove_url | safe }}" aria-label="Remove search"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-x"/></svg></a></span>{% endif %}
   {% for f in active_filters %}<span class="chip" data-key="{{ f.key }}"><b>{{ f.label }}</b> {{ f.value }} <a class="chip-x" href="{{ f.remove_url | safe }}" aria-label="Remove {{ f.label }} filter"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-x"/></svg></a></span>{% endfor %}
-  <a class="clear" href="{{ admin_prefix }}/{{ model.table }}{{ sort_suffix | default(value='') | safe }}">Clear all</a>
+  <a class="clear" href="{{ clear_url | safe }}">Clear all</a>
 </div>
 {% endif %}
 
@@ -94,7 +94,7 @@
   {% if q or active_filters | length > 0 %}
   <h2>No results</h2>
   <p>No rows match {% if q %}&ldquo;{{ q }}&rdquo;{% else %}these filters{% endif %}.</p>
-  <div class="actions"><a class="btn btn-secondary" href="{{ admin_prefix }}/{{ model.table }}{{ sort_suffix | default(value='') | safe }}">Clear {% if q %}search{% else %}filters{% endif %}</a></div>
+  <div class="actions"><a class="btn btn-secondary" href="{{ clear_url | safe }}">Clear {% if q %}search{% else %}filters{% endif %}</a></div>
   {% elif page > 1 %}
   <h2>No more rows</h2>
   <p>The list ends before page {{ page }}.</p>
@@ -174,7 +174,7 @@
         {% endfor %}
       </select>
     </label>
-    <button type="submit" class="btn btn-secondary btn-sm">Apply</button>
+    <button type="submit" name="_bar" value="bottom" class="btn btn-secondary btn-sm">Apply</button>
   </div>
   {% endif %}
 </form>

@@ -183,13 +183,35 @@ rustango::register_admin_inline!(
     extra = 0,
 );
 
+/// Named by a number, not text.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "fks_gate", display = "number")]
+#[allow(dead_code)]
+pub struct Gate {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    pub number: i32,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "fks_flight", admin(list_display = "id, gate_id"))]
+#[allow(dead_code)]
+pub struct Flight {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(fk = "fks_gate", on = "id")]
+    pub gate_id: i64,
+}
+
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::{drop_table, fresh_table};
-    for t in ["fks_own", "fks_step", "fks_task", "fks_loan"] {
+    for t in ["fks_flight", "fks_own", "fks_step", "fks_task", "fks_loan"] {
         drop_table(pool, t).await;
     }
     fresh_table::<Team>(pool).await;
     fresh_table::<Label>(pool).await;
+    fresh_table::<Gate>(pool).await;
+    fresh_table::<Flight>(pool).await;
     fresh_table::<Key>(pool).await;
     fresh_table::<Place>(pool).await;
     fresh_table::<Task>(pool).await;
@@ -770,9 +792,31 @@ async fn the_tenant_admin_has_the_select(pool: &Pool) {
 #[cfg(not(feature = "tenancy"))]
 async fn the_tenant_admin_has_the_select(_: &Pool) {}
 
+/// A numeric `display` field names its row in the list and in the suggestions.
+async fn a_number_names_a_row(pool: &Pool) {
+    let mut gate = Gate {
+        id: Auto::default(),
+        number: 4711,
+    };
+    gate.insert(pool).await.expect("gate");
+    let mut flight = Flight {
+        id: Auto::default(),
+        gate_id: *gate.id.get().unwrap(),
+    };
+    flight.insert(pool).await.expect("flight");
+    let list = page(pool, "/fks_flight").await;
+    assert!(list.contains("4711"), "{list}");
+    let detail = page(pool, &format!("/fks_flight/{}", flight.id.get().unwrap())).await;
+    assert!(detail.contains("4711"), "{detail}");
+    let found = page(pool, "/fks_gate/__autocomplete").await;
+    let found: serde_json::Value = serde_json::from_str(&found).unwrap();
+    assert_eq!(found["results"][0]["text"], "4711", "{found}");
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        a_number_names_a_row,
         the_select_lists_only_rows_in_reach,
         blank_choices_follow_the_column,
         a_value_outside_the_list_stays_selected,

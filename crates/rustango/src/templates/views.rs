@@ -107,6 +107,20 @@ macro_rules! pk_or_404 {
     };
 }
 
+/// Panic on a table whose write claims a host, path prefix or port: these
+/// views do not check that another tenant holds it. The admin and a ViewSet do.
+fn refuse_routing_table(schema: &ModelSchema, who: &str) {
+    #[cfg(feature = "tenancy")]
+    assert!(
+        !crate::tenancy::org_host::is_claimed_table(schema.table),
+        "{who}::for_model: a write to `{}` must claim its host; use a ViewSet, the admin \
+         or the operator console",
+        schema.table
+    );
+    #[cfg(not(feature = "tenancy"))]
+    let _ = (schema, who);
+}
+
 /// The rows of `model` this request reaches: global scopes, live rows
 ///  and the queryset scopes, as a ViewSet's.
 fn row_scope(model: &'static ModelSchema, parts: &Parts) -> Vec<WhereExpr> {
@@ -1856,9 +1870,11 @@ impl DeleteView {
     ///
     /// # Panics
     /// On a table only the admin or its own flow serves (API keys, SSO, TOTP).
+    /// Also on `rustango_orgs` and `rustango_org_hosts`, whose writes must claim the host.
     #[must_use]
     pub fn for_model(schema: &'static ModelSchema) -> Self {
         crate::core::table_policy::assert_generic(schema, "DeleteView::for_model");
+        refuse_routing_table(schema, "DeleteView");
         Self {
             schema,
             template: format!("{}_confirm_delete.html", schema.table),
@@ -2066,9 +2082,11 @@ impl CreateView {
     ///
     /// # Panics
     /// On a table only the admin or its own flow serves (API keys, SSO, TOTP).
+    /// Also on `rustango_orgs` and `rustango_org_hosts`, whose writes must claim the host.
     #[must_use]
     pub fn for_model(schema: &'static ModelSchema, fields: &[&str]) -> Self {
         crate::core::table_policy::assert_generic(schema, "CreateView::for_model");
+        refuse_routing_table(schema, "CreateView");
         Self {
             schema,
             template: format!("{}_form.html", schema.table),
@@ -2259,9 +2277,11 @@ impl UpdateView {
     ///
     /// # Panics
     /// On a table only the admin or its own flow serves (API keys, SSO, TOTP).
+    /// Also on `rustango_orgs` and `rustango_org_hosts`, whose writes must claim the host.
     #[must_use]
     pub fn for_model(schema: &'static ModelSchema, fields: &[&str]) -> Self {
         crate::core::table_policy::assert_generic(schema, "UpdateView::for_model");
+        refuse_routing_table(schema, "UpdateView");
         Self {
             schema,
             template: format!("{}_form.html", schema.table),
@@ -3229,36 +3249,54 @@ async fn handle_update_post(
     parts: Parts,
     crate::http::Form(form): crate::http::Form,
 ) -> Response {
-    let form = canonical_form(state.schema, form);
-    let Some(pk_field) = state.schema.primary_key() else {
+    let to = (state.validator.as_ref(), &state.success);
+    save_update((&state.pool, &parts), &state.page(), &pk, form, to).await
+}
+
+/// UpdateView's POST, shared by the static and tenant routers. It reads the
+/// row first: a value sent back as the form showed it is not written, so its
+/// microseconds, NULL or line breaks stay as stored.
+async fn save_update(
+    (pool, parts): (&Pool, &Parts),
+    page: &FormPage<'_>,
+    pk: &str,
+    form: HashMap<String, String>,
+    (validator, success): (Option<&Validator>, &SuccessTarget),
+) -> Response {
+    let schema = page.schema;
+    let Some(pk_field) = schema.primary_key() else {
         return template_error(&format!(
             "model `{}` has no primary key — UpdateView can't update by PK",
-            state.schema.table
+            schema.table
         ));
     };
-    let (columns, values, mut errors) = parse_request_form(
-        (state.schema, &state.fields),
-        &form,
-        crate::core::WriteKind::Update,
-        &parts,
-    );
-    merge_validator_errors(state.validator.as_ref(), &form, &mut errors);
+    let before = match page.object(pool, pk, parts).await {
+        Ok(row) => row,
+        Err(resp) => return resp,
+    };
+    let mut form = canonical_form(schema, form);
+    crate::forms::input_value::settle_text(schema, &mut form, Some(&before));
+    let kind = crate::core::WriteKind::Update;
+    let (columns, values, mut errors) =
+        parse_request_form((schema, page.fields), &form, kind, parts);
+    merge_validator_errors(validator, &form, &mut errors);
     if !errors.is_empty() {
-        return state
-            .page()
-            .rerender_update(&state.pool, &pk, &form, &errors, &parts)
-            .await;
+        return page.rerender_update(pool, pk, &form, &errors, parts).await;
     }
-    let key = pk_or_404!(&state.pool, state.schema, pk_field, &pk);
-    let at = (&state.pool, &parts);
-    match update_row(at, state.schema, columns, values, (pk_field, key)).await {
+    let sent_any = !columns.is_empty();
+    let mut set: Vec<(&'static str, SqlValue)> = columns.into_iter().zip(values).collect();
+    crate::forms::input_value::keep_echoed_lossy(schema, &form, Some(&before), &mut set);
+    // Every field came back as shown: nothing to write.
+    if sent_any && set.is_empty() {
+        return success.after_write(pk);
+    }
+    let (columns, values) = set.into_iter().unzip();
+    let key = pk_or_404!(pool, schema, pk_field, pk);
+    match update_row((pool, parts), schema, columns, values, (pk_field, key)).await {
         Ok(0) => not_found(),
-        Ok(_) => state.success.after_write(&pk),
+        Ok(_) => success.after_write(pk),
         Err(WriteFailed::Refused(errors)) => {
-            state
-                .page()
-                .rerender_update(&state.pool, &pk, &form, &errors, &parts)
-                .await
+            page.rerender_update(pool, pk, &form, &errors, parts).await
         }
         Err(WriteFailed::Error(resp)) => resp,
     }
@@ -3588,22 +3626,17 @@ fn resolve_order_by(
     if spec.is_empty() {
         out.extend(schema.default_order.iter().filter_map(|(name, desc)| {
             schema
-                .field(name)
-                .or_else(|| schema.field_by_column(name))
+                .field_by_name_or_column(name)
                 .map(|f| crate::core::OrderItem::column(f.column, *desc))
         }));
     }
     for (name, desc) in spec {
-        let field = schema
-            .fields
-            .iter()
-            .find(|f| f.name == name || f.column == name)
-            .ok_or_else(|| {
-                format!(
-                    "order_by(`{}`) does not match any field on `{}`",
-                    name, schema.table
-                )
-            })?;
+        let field = schema.field_by_name_or_column(name).ok_or_else(|| {
+            format!(
+                "order_by(`{}`) does not match any field on `{}`",
+                name, schema.table
+            )
+        })?;
         out.push(crate::core::OrderItem::column(field.column, *desc));
     }
     Ok(schema.with_pk_tiebreak(out))
@@ -3655,7 +3688,7 @@ fn resolve_active_order(
             (raw.as_str(), false)
         };
         if ordering_fields.iter().any(|f| f == name) {
-            if let Some(field) = schema.field(name) {
+            if let Some(field) = schema.field_by_name_or_column(name) {
                 let order = vec![crate::core::OrderItem::column(field.column, desc)];
                 return Ok((schema.with_pk_tiebreak(order), raw.clone()));
             }
@@ -3750,7 +3783,7 @@ fn build_list_where(
         if !filter_fields.iter().any(|f| f == key) {
             continue;
         }
-        let Some(field) = schema.field(key) else {
+        let Some(field) = schema.field_by_name_or_column(key) else {
             continue;
         };
         let Some(value) = filter_value(field, reject_nul(val)?) else {
@@ -3772,7 +3805,7 @@ fn build_list_where(
         let pattern = format!("%{}%", crate::core::escape_like(q));
         let mut or_branches: Vec<WhereExpr> = Vec::new();
         for name in search_fields {
-            if let Some(field) = schema.field(name) {
+            if let Some(field) = schema.field_by_name_or_column(name) {
                 or_branches.push(WhereExpr::Predicate(Filter {
                     column: field.column,
                     op: Op::ILikeEscaped,
@@ -5494,38 +5527,8 @@ mod tenant {
         t: TenantScope,
         crate::http::Form(form): crate::http::Form,
     ) -> Response {
-        let form = super::canonical_form(state.schema, form);
-        let Some(pk_field) = state.schema.primary_key() else {
-            return template_error(&format!(
-                "model `{}` has no primary key — UpdateView can't update by PK",
-                state.schema.table
-            ));
-        };
-        let (columns, values, mut errors) = super::parse_request_form(
-            (state.schema, &state.fields),
-            &form,
-            crate::core::WriteKind::Update,
-            &parts,
-        );
-        super::merge_validator_errors(state.validator.as_ref(), &form, &mut errors);
-        if !errors.is_empty() {
-            let page = state.page();
-            return page
-                .rerender_update(t.pool(), &pk, &form, &errors, &parts)
-                .await;
-        }
-        let key = pk_or_404!(t.pool(), state.schema, pk_field, &pk);
-        let at = (t.pool(), &parts);
-        match super::update_row(at, state.schema, columns, values, (pk_field, key)).await {
-            Ok(0) => not_found(),
-            Ok(_) => state.success.after_write(&pk),
-            Err(super::WriteFailed::Refused(errors)) => {
-                let page = state.page();
-                page.rerender_update(t.pool(), &pk, &form, &errors, &parts)
-                    .await
-            }
-            Err(super::WriteFailed::Error(resp)) => resp,
-        }
+        let to = (state.validator.as_ref(), &state.success);
+        super::save_update((t.pool(), &parts), &state.page(), &pk, form, to).await
     }
 }
 

@@ -238,8 +238,8 @@ pub(crate) async fn audit_log_view(
     let reader = state
         .audit_reader()
         .ok_or_else(|| audit_forbidden("view"))?;
-    let page = crate::query::list_params::parse_page(&params);
-    let offset = crate::query::list_params::check_offset(
+    let mut page = crate::query::list_params::parse_page(&params);
+    let mut offset = crate::query::list_params::check_offset(
         crate::query::list_params::page_offset(page, AUDIT_PAGE_SIZE),
         super::views::ADMIN_MAX_OFFSET,
     )
@@ -290,6 +290,11 @@ pub(crate) async fn audit_log_view(
         .unwrap_or(RowTotal::Exact(0));
     let total = row_total.shown();
     let capped = row_total.exact().is_none();
+    // Rows went since the link was made: the last page, not an empty one.
+    if !capped {
+        page = page.min((total.max(1) - 1) / AUDIT_PAGE_SIZE + 1);
+        offset = crate::query::list_params::page_offset(page, AUDIT_PAGE_SIZE);
+    }
     // Past the cap there is no last page: one extra row tells "next".
     let fetch = if capped {
         AUDIT_PAGE_SIZE + 1

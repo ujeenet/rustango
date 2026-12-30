@@ -325,3 +325,27 @@ async fn a_cut_off_upload_is_a_client_error() {
     assert!(shown.contains("upload too large or incomplete"), "{shown}");
     assert!(!shown.contains("internal server error"), "{shown}");
 }
+
+/// A logo between axum's default body limit and the brand cap is read, so the
+/// form's own cap decides.
+#[tokio::test]
+async fn a_logo_past_the_default_body_limit_is_read() {
+    let b = boot().await;
+    let mut body = b"--b\r\nContent-Disposition: form-data; name=\"logo\"; filename=\"logo\"\r\n\
+          Content-Type: image/png\r\n\r\n"
+        .to_vec();
+    body.resize(body.len() + (2 << 20) + 1024, b'p');
+    body.extend_from_slice(b"\r\n--b--\r\n");
+    let req = Request::builder()
+        .method("POST")
+        .uri("/orgs/acme/edit/branding")
+        .header("x-csrf-token", "t")
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+        .header(header::COOKIE, format!("rustango_csrf=t; {}", b.cookie))
+        .body(Body::from(body))
+        .unwrap();
+    let resp = b.app.clone().oneshot(req).await.unwrap();
+    let location = resp.headers()[header::LOCATION].to_str().unwrap();
+    let shown = rustango::http::url_codec::url_decode(location);
+    assert!(!shown.contains("upload too large"), "{shown}");
+}

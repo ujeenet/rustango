@@ -19,16 +19,18 @@
     <p class="meta"><code>{{ model.table }}</code></p>
 {% endblock page_title %}
 {% block topbar_actions %}
-    {% if read_only %}
-        <span class="badge b-neutral">read-only</span>
-    {% else %}
+    {% if can_delete %}
         <form method="post"
               class="inline-form"
               action="{{ admin_prefix }}/{{ model.table }}/{{ pk_path }}/delete"
-              data-confirm="Delete this row?" data-confirm-label="Delete">
+              data-confirm="{{ delete_question }}" data-confirm-label="Delete">
             {{ csrf_input | safe }}
             <button type="submit" class="btn btn-danger btn-sm"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>Delete</button>
         </form>
+    {% elif read_only %}
+        <span class="badge b-neutral">read-only</span>
+    {% endif %}
+    {% if not read_only %}
         <a class="btn btn-primary btn-sm"
            href="{{ admin_prefix }}/{{ model.table }}/{{ pk_path }}/edit"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>Edit</a>
     {% endif %}

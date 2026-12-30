@@ -40,12 +40,13 @@ impl DateSelection {
                 .and_then(|s| s.parse::<u32>().ok())
                 .filter(|m| (1..=12).contains(m)),
         );
-        let day = month.and(
+        // A day the month does not have is no selection, not an empty filter.
+        let day = year.zip(month).and_then(|(y, m)| {
             params
                 .get("day")
                 .and_then(|s| s.parse::<u32>().ok())
-                .filter(|d| (1..=31).contains(d)),
-        );
+                .filter(|d| NaiveDate::from_ymd_opt(y, m, *d).is_some())
+        });
         Self { year, month, day }
     }
 }
@@ -189,5 +190,16 @@ mod tests {
         p.insert("month".into(), "3".into());
         let s = DateSelection::parse(&p);
         assert_eq!(s, DateSelection::default());
+    }
+
+    /// A day the month does not have is dropped: the month stays selected.
+    #[test]
+    fn parse_drops_a_day_the_month_does_not_have() {
+        let at = |day: &str| {
+            let parts = [("year", "2025"), ("month", "2"), ("day", day)];
+            DateSelection::parse(&parts.map(|(k, v)| (k.into(), v.into())).into())
+        };
+        assert_eq!(at("31"), sel(Some(2025), Some(2), None));
+        assert_eq!(at("28"), sel(Some(2025), Some(2), Some(28)));
     }
 }

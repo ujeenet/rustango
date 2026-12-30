@@ -1054,6 +1054,19 @@ async fn a_delete_asks_for_the_rights_behind_its_links<DB: TenantDb>(tt: &TwoTen
     ] {
         assert!(asked.body.contains(line), "{line}: {}", asked.body);
     }
+    // One row's own pages ask with the same words.
+    grant("ud_parts.change").await;
+    for page in ["", "/edit"] {
+        let page = site.get(&format!("/ud_parts/{}{page}", ids[0])).await;
+        assert_eq!(page.status, 200, "{}", page.location);
+        for line in [
+            "1 row of Orders is deleted too",
+            "2 rows of Lines are deleted too",
+            "1 row of Notes loses its link",
+        ] {
+            assert!(page.body.contains(line), "{line}: {}", page.body);
+        }
+    }
     site.post(&one, "").await.saved();
     let rest = format!("action=delete_selected&_selected={}", ids[1]);
     site.post("/ud_parts/__action", &rest).await.saved();

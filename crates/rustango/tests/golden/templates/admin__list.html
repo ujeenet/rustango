@@ -286,7 +286,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
   <span class="chips-label">Filtered by</span>
   <span class="chip"><b>Search</b> hello <a class="chip-x" href="?status=draft" aria-label="Remove search"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-x"/></svg></a></span>
   <span class="chip" data-key="status"><b>Status</b> draft <a class="chip-x" href="?q=hello" aria-label="Remove Status filter"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-x"/></svg></a></span>
-  <a class="clear" href="/admin/post">Clear all</a>
+  <a class="clear" href="?sort=-title">Clear all</a>
 </div>
 
 
@@ -365,7 +365,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
         
       </select>
     </label>
-    <button type="submit" class="btn btn-secondary btn-sm">Apply</button>
+    <button type="submit" name="_bar" value="bottom" class="btn btn-secondary btn-sm">Apply</button>
   </div>
   
 </form>

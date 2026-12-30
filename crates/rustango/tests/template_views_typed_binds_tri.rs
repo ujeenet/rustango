@@ -145,6 +145,18 @@ pub struct Badge {
     pub rank: i64,
 }
 
+/// Columns named apart from their fields.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "tv_note", app = "tv1915")]
+pub struct Note {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(column = "writer_id")]
+    pub writer: i64,
+    #[rustango(column = "body_text", max_length = 32)]
+    pub body: String,
+}
+
 const STORY_FIELDS: &[&str] = &["title", "note", "featured"];
 const EVENT_FIELDS: &[&str] = &["day", "at", "token", "meta", "done", "author_id", "note"];
 
@@ -172,6 +184,7 @@ async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Memo>(pool).await;
     rustango::testkit::matrix::fresh_table::<Story>(pool).await;
     rustango::testkit::matrix::fresh_table::<Badge>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Note>(pool).await;
 }
 
 fn app(pool: &Pool) -> axum::Router {
@@ -182,6 +195,10 @@ fn app(pool: &Pool) -> axum::Router {
         (
             "links.html",
             "{% for e in object_list %}{{ url(name='tvnamed-event', id=e.id) }};{% endfor %}",
+        ),
+        (
+            "notes.html",
+            "{% for r in object_list %}{{ r.body }};{% endfor %}",
         ),
         ("detail.html", "event"),
         (
@@ -335,6 +352,22 @@ fn app(pool: &Pool) -> axum::Router {
                 .template("pins.html")
                 .with_fk_display(true)
                 .router("/pins", t.clone(), pool.clone()),
+        )
+        .merge(
+            UpdateView::for_model(Event::SCHEMA, &["at"])
+                .allow_anonymous()
+                .template("form.html")
+                .success_url("/events")
+                .router("/ats", t.clone(), pool.clone()),
+        )
+        .merge(
+            ListView::for_model(Note::SCHEMA)
+                .allow_anonymous()
+                .template("notes.html")
+                .filter_fields(&["writer_id"])
+                .search_fields(&["body_text"])
+                .ordering_fields(&["body_text"])
+                .router("/colnotes", t.clone(), pool.clone()),
         )
         .merge(named_app(pool, t))
 }
@@ -1228,9 +1261,124 @@ async fn create_view_unsent_field_takes_the_column_default(pool: &Pool) {
     assert_eq!((b.tier.as_str(), b.rank), ("gold", 1));
 }
 
+/// A value sent back as the form showed it stays as stored: microseconds, an
+/// empty text beside NULL, line breaks.
+async fn update_view_keeps_what_its_inputs_cannot_show(pool: &Pool) {
+    let at = chrono::DateTime::from_timestamp_micros(1_700_000_000_123_456).unwrap();
+    let mut e = Event {
+        id: Auto::Unset,
+        day: chrono::NaiveDate::from_ymd_opt(2026, 9, 29).unwrap(),
+        at,
+        token: UUID_A.parse().unwrap(),
+        meta: serde_json::json!({"k": 1}),
+        done: false,
+        author_id: 7,
+        note: Some(String::new()),
+    };
+    e.insert(pool).await.expect("event");
+    let id = *e.id.get().expect("pk");
+    // `datetime-local` shows whole seconds.
+    let shown = "at=2023-11-14T22%3A13%3A20";
+    let body = format!(
+        "day=2026-09-29&{shown}&token={UUID_A}&meta=%7B%22k%22%3A1%7D&done=false&author_id=8&note="
+    );
+    let edit = format!("/events/{id}/edit");
+    let (status, page) = send(pool, Method::POST, &edit, &body).await;
+    assert!(status.is_redirection(), "{status} {page}");
+    let now = events(pool).await.remove(0);
+    assert_eq!(now.author_id, 8);
+    assert_eq!(now.at, at, "microseconds lost");
+    assert_eq!(now.note.as_deref(), Some(""), "empty text became NULL");
+
+    // With nothing changed at all the save is a success, not an empty update.
+    let (status, page) = send(pool, Method::POST, &format!("/ats/{id}/edit"), shown).await;
+    assert!(status.is_redirection(), "{status} {page}");
+    assert_eq!(events(pool).await[0].at, at);
+
+    // An edited value is still written.
+    let edited = "at=2023-11-14T22%3A13%3A21";
+    let (status, page) = send(pool, Method::POST, &format!("/ats/{id}/edit"), edited).await;
+    assert!(status.is_redirection(), "{status} {page}");
+    assert_eq!(
+        events(pool).await[0].at.timestamp_micros(),
+        1_700_000_001_000_000
+    );
+}
+
+/// A browser posts CRLF: untouched text stays as stored, edited text gets LF.
+async fn update_view_keeps_line_breaks(pool: &Pool) {
+    let mut s = Story {
+        id: Auto::Unset,
+        title: "a\nb".into(),
+        note: Some("x\r\ny".into()),
+        featured: true,
+        owner_id: None,
+    };
+    s.insert(pool).await.expect("seed story");
+    let edit = format!("/stories/{}/edit", s.id.get().expect("pk"));
+    let body = "title=a%0D%0Ab&note=x%0D%0Ay&featured=on";
+    let (status, page) = send(pool, Method::POST, &edit, body).await;
+    assert!(status.is_redirection(), "{status} {page}");
+    let now = story(pool).await;
+    assert_eq!(
+        (now.title.as_str(), now.note.as_deref()),
+        ("a\nb", Some("x\r\ny"))
+    );
+    let body = "title=a%0D%0Ac&note=z%0D%0Ay&featured=on";
+    let (status, page) = send(pool, Method::POST, &edit, body).await;
+    assert!(status.is_redirection(), "{status} {page}");
+    let now = story(pool).await;
+    assert_eq!(
+        (now.title.as_str(), now.note.as_deref()),
+        ("a\nc", Some("z\ny"))
+    );
+}
+
+/// The list's fields may be named by their SQL column.
+async fn list_view_takes_column_names(pool: &Pool) {
+    for (writer, body) in [(1, "pear"), (2, "apple"), (1, "plum")] {
+        let mut note = Note {
+            id: Auto::Unset,
+            writer,
+            body: body.into(),
+        };
+        note.insert(pool).await.expect("note");
+    }
+    for (query, rows) in [
+        ("writer_id=1", "pear;plum;"),
+        ("search=PP", "apple;"),
+        ("ordering=body_text", "apple;pear;plum;"),
+        ("ordering=-body_text", "plum;pear;apple;"),
+    ] {
+        let page = send(pool, Method::GET, &format!("/colnotes?{query}"), "").await;
+        assert_eq!(page, (StatusCode::OK, rows.to_owned()), "{query}");
+    }
+}
+
+/// These views do not check host claims, so they refuse the tables that hold them.
+#[cfg(feature = "tenancy")]
+#[test]
+fn org_tables_get_no_form_views() {
+    use rustango::core::tenant::Org;
+    let refused = |mount: fn()| std::panic::catch_unwind(mount).is_err();
+    assert!(refused(|| drop(CreateView::for_model(
+        Org::SCHEMA,
+        &["slug"]
+    ))));
+    assert!(refused(|| drop(UpdateView::for_model(
+        Org::SCHEMA,
+        &["slug"]
+    ))));
+    assert!(refused(|| drop(DeleteView::for_model(Org::SCHEMA))));
+    assert!(!refused(|| drop(ListView::for_model(Org::SCHEMA))));
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        list_view_takes_column_names,
+        update_view_keeps_what_its_inputs_cannot_show,
+        update_view_keeps_line_breaks,
         create_view_unsent_field_takes_the_column_default,
         form_views_ignore_unlisted_columns,
         update_view_keeps_an_unsent_field,

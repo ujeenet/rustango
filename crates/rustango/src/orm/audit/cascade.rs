@@ -286,12 +286,14 @@ pub(crate) fn cascade_tables(table: &str) -> Vec<(&'static str, Cascaded)> {
 
 /// The rows a hard delete of `rows` of `model` takes with it through
 /// `ON DELETE CASCADE`, or sets through `SET NULL` / `SET DEFAULT`, per child
-/// table and chunk of keys, read locked in `tx`.
+/// table and chunk of keys. `lock` holds the followed rows until `tx` ends:
+/// for a check before a delete, not for a page that only counts.
 #[cfg(feature = "admin")]
 pub(crate) async fn cascaded_rows(
     tx: &mut PoolTx<'_>,
     model: &'static ModelSchema,
     rows: WhereExpr,
+    lock: bool,
 ) -> Result<Vec<(&'static ModelSchema, WhereExpr, Cascaded)>, ExecError> {
     let mut out = Vec::new();
     // Per edge, the keys already followed: a cycle ends when no key is new.
@@ -300,8 +302,13 @@ pub(crate) async fn cascaded_rows(
     while let Some((parent, rows)) = frontier.pop() {
         for edge in cascade_edges(parent.table) {
             let child = edge.child.schema();
-            let keys: Vec<SqlValue> = column_values(tx, parent, rows.clone(), edge.on)
-                .await?
+            let select = SelectQuery::new(parent).where_clause(rows.clone());
+            let found = if lock {
+                locked_values(tx, select, edge.on).await?
+            } else {
+                values_of(tx, select, edge.on).await?
+            };
+            let keys: Vec<SqlValue> = found
                 .into_iter()
                 .filter(|k| !matches!(k, SqlValue::Null))
                 .filter(|k| seen.insert((child.table, edge.fk_column, format!("{k:?}"))))
@@ -675,11 +682,20 @@ pub(super) async fn locked_values(
     mut select: SelectQuery,
     column: &'static str,
 ) -> Result<Vec<SqlValue>, ExecError> {
-    select.projection = Some(vec![column]);
     select.lock_mode = Some(crate::core::LockMode {
         silent_on_sqlite: true,
         ..crate::core::LockMode::default()
     });
+    values_of(tx, select, column).await
+}
+
+/// `column` of `select`'s rows.
+async fn values_of(
+    tx: &mut PoolTx<'_>,
+    mut select: SelectQuery,
+    column: &'static str,
+) -> Result<Vec<SqlValue>, ExecError> {
+    select.projection = Some(vec![column]);
     let rows = crate::sql::fetch_values_list_on(tx, &select).await?;
     Ok(rows
         .into_iter()

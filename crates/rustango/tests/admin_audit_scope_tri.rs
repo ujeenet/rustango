@@ -379,9 +379,19 @@ async fn active_facet_value_past_the_cut_is_shown(pool: &Pool) {
     assert!(facet.matches("class=\"count\"").count() <= 15, "{facet}");
 }
 
+/// A page past the end shows the last one, as the model list does.
+async fn a_page_past_the_end_is_the_last_one(pool: &Pool) {
+    seed_facet_tables(pool, 1, 0).await;
+    let uri = "/__audit?entity_table=audfacet_many_000&page=9";
+    let (status, body) = superuser_get(pool, uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("/audfacet_many_000/0"), "{body}");
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        a_page_past_the_end_is_the_last_one,
         show_all_facet_is_bounded,
         active_facet_value_past_the_cut_is_shown,
         feed_shows_only_viewable_tables,

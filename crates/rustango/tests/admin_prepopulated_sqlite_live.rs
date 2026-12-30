@@ -104,3 +104,15 @@ async fn edit_form_suppresses_prepopulated_script() {
         "edit form should not emit prepopulated script: {body}"
     );
 }
+
+/// The script gets the server's own letter table, so both make one slug.
+#[tokio::test]
+async fn the_script_folds_letters_as_the_server_does() {
+    let body = fetch_body(build_pool().await, "/pp_post/new").await;
+    assert!(body.contains(r#"id="slug-folds""#), "{body}");
+    assert!(
+        body.contains(r#""ß":"ss""#) && body.contains(r#""ø":"o""#),
+        "{body}"
+    );
+    assert_eq!(rustango::text::slugify("Straße Øst"), "strasse-ost");
+}
