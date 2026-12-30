@@ -188,9 +188,14 @@ impl SubdomainResolver {
             return Ok(None);
         }
         let st = state(registry);
-        cached_org_by(registry, &st, &st.org_cache, &host, || {
-            Org::host_pattern.eq(host.clone())
-        })
+        cached_org_by(
+            registry,
+            &st,
+            &st.org_cache,
+            &host,
+            || Org::host_pattern.eq(host.clone()),
+            |_, _| true,
+        )
         .await
     }
 }
@@ -267,10 +272,13 @@ struct RegistryState {
     /// before everything else, so an outage is otherwise paid per request.
     /// The caller still gets `Err`, just in microseconds.
     registry_down: Breaker,
-    /// Backs off while the host-table lookup fails. An error is not a
+    /// Backs off while the host table is missing. An error is not a
     /// miss, so it can't be cached as one; without this the error path is
     /// uncached and unthrottled.
     host_table_down: Breaker,
+    /// Fails fast after any other failed host lookup. Not `registry_down`: a
+    /// fault of this one table must not stop the tenants' own hosts.
+    host_lookup_down: Breaker,
 }
 
 impl RegistryState {
@@ -286,6 +294,7 @@ impl RegistryState {
             host_gen: GenerationPoll::new(),
             registry_down: Breaker::new(),
             host_table_down: Breaker::new(),
+            host_lookup_down: Breaker::new(),
         }
     }
 
@@ -551,6 +560,7 @@ pub(crate) fn reset_generation() {
         // A test that exercised an absent table would otherwise suppress
         // the lookup for its next resolve.
         s.host_table_down.close();
+        s.host_lookup_down.close();
     });
 }
 
@@ -614,13 +624,16 @@ impl RegisteredHostResolver {
             Cached::Hit(org) => return Ok(Some(org)),
             Cached::Absent => {}
         }
-        // The table was failing very recently — don't re-ask on every
+        // The table was missing very recently — don't re-ask on every
         // request. See `RegistryState::host_table_down`. Pre-upgrade
         // behaviour is "no match", which is what we return anyway, so
         // backing off costs nothing and stops a per-request storm against
         // a registry that is already in trouble.
         if st.host_table_down.is_open(host_table_retry_after()) {
             return Ok(None);
+        }
+        if registry_is_down(&st) || st.host_lookup_down.is_open(REGISTRY_RETRY_AFTER) {
+            return Err(registry_unavailable());
         }
         let rows = match super::OrgHost::objects()
             .where_(super::OrgHost::hostname.eq(host.clone()))
@@ -630,7 +643,23 @@ impl RegisteredHostResolver {
         {
             Ok(rows) => {
                 st.host_table_down.close();
+                st.host_lookup_down.close();
                 rows
+            }
+            // The host may well be a tenant's: no answer is not "no tenant".
+            Err(e) if !e.is_missing_table() => {
+                if !e.is_row_decode() {
+                    st.host_lookup_down.open();
+                }
+                st.host_lookup_down.warn_once(|| {
+                    tracing::warn!(
+                        target: "rustango::tenancy::resolver",
+                        error = %e,
+                        "could not read rustango_org_hosts; requests to extra tenant \
+                         hostnames fail until it can be read"
+                    );
+                });
+                return Err(TenancyError::Driver(driver_from_exec(e)));
             }
             Err(e) => {
                 st.host_table_down.open();
@@ -652,7 +681,7 @@ impl RegisteredHostResolver {
         // Resolve the row to its Org once, then cache the Org itself.
         // Caching `row.org_id` instead would make every later hit pay
         // this same fetch.
-        let found = find_active_org_by(registry, &st, Org::id.eq(row.org_id))
+        let found = find_active_org_by(registry, &st, Org::id.eq(row.org_id), |_| true)
             .await?
             .map(Arc::new);
         flight.put(found.clone());
@@ -690,22 +719,29 @@ impl PathPrefixResolver {
         };
         let candidate = format!("/{first}");
         let st = state(registry);
-        cached_org_by(registry, &st, &st.prefix_cache, &candidate, || {
-            Org::path_prefix.eq(candidate.clone())
-        })
+        cached_org_by(
+            registry,
+            &st,
+            &st.prefix_cache,
+            &candidate,
+            || Org::path_prefix.eq(candidate.clone()),
+            |org, key| org.path_prefix.as_deref() == Some(key),
+        )
         .await
     }
 }
 
 /// Look `key` up in `cache`, else run [`find_active_org_by`] once for all
 /// waiters and cache the answer, a miss included. Same invalidation as the
-/// host lookups.
+/// host lookups. `exact` drops a row the database only found by ignoring case,
+/// as MySQL does, so every backend answers the same.
 async fn cached_org_by<F>(
     registry: &Pool,
     st: &RegistryState,
     cache: &HostTtlCache<Arc<Org>>,
     key: &str,
     filter: impl FnOnce() -> F,
+    exact: fn(&Org, &str) -> bool,
 ) -> Result<Option<Arc<Org>>, TenancyError>
 where
     F: Into<rustango::core::TypedFilter<Org>>,
@@ -724,7 +760,7 @@ where
         Cached::Hit(org) => return Ok(Some(org)),
         Cached::Absent => {}
     }
-    let found = find_active_org_by(registry, st, filter())
+    let found = find_active_org_by(registry, st, filter(), |org| exact(org, key))
         .await?
         .map(Arc::new);
     // The miss too: an unregistered host would otherwise cost a query each time.
@@ -745,9 +781,14 @@ pub(crate) async fn active_org_by_id(
 ) -> Result<Option<Org>, TenancyError> {
     let st = state(registry);
     owned(
-        cached_org_by(registry, &st, &st.id_cache, &id.to_string(), || {
-            Org::id.eq(id)
-        })
+        cached_org_by(
+            registry,
+            &st,
+            &st.id_cache,
+            &id.to_string(),
+            || Org::id.eq(id),
+            |_, _| true,
+        )
         .await,
     )
 }
@@ -929,9 +970,14 @@ impl HeaderResolver {
             }
         }
         let st = state(registry);
-        cached_org_by(registry, &st, &st.slug_cache, slug, || {
-            Org::slug.eq(slug.to_owned())
-        })
+        cached_org_by(
+            registry,
+            &st,
+            &st.slug_cache,
+            slug,
+            || Org::slug.eq(slug.to_owned()),
+            |org, key| org.slug == key,
+        )
         .await
     }
 }
@@ -966,9 +1012,14 @@ impl PortResolver {
             return Ok(None);
         };
         let st = state(registry);
-        cached_org_by(registry, &st, &st.port_cache, &port.to_string(), || {
-            Org::port.eq(i32::from(port))
-        })
+        cached_org_by(
+            registry,
+            &st,
+            &st.port_cache,
+            &port.to_string(),
+            || Org::port.eq(i32::from(port)),
+            |_, _| true,
+        )
         .await
     }
 }
@@ -1143,12 +1194,13 @@ fn registry_unavailable() -> TenancyError {
 }
 
 /// Run `Org::objects().where_(filter).where_(active=true)` and
-/// return the first match. Helper extracted because every resolver
-/// shape ends in this same query.
+/// return the first match that passes `exact`. Helper extracted because
+/// every resolver shape ends in this same query.
 async fn find_active_org_by<F>(
     registry: &Pool,
     st: &RegistryState,
     filter: F,
+    exact: impl Fn(&Org) -> bool,
 ) -> Result<Option<Org>, TenancyError>
 where
     F: Into<rustango::core::TypedFilter<Org>>,
@@ -1171,7 +1223,7 @@ where
     match result {
         Ok(rows) => {
             st.registry_down.close();
-            Ok(rows.into_iter().next())
+            Ok(rows.into_iter().find(exact))
         }
         // The registry answered; one tenant's row is bad. Failing every
         // tenant fast for it would turn one bad row into an outage.

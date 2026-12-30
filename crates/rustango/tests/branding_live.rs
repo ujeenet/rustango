@@ -361,3 +361,31 @@ async fn upload_then_serve_round_trip() {
         .await;
     std::env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
 }
+
+/// An upload from a page left open while the tenant was purged stores no file
+/// and does not say it worked.
+#[tokio::test]
+async fn an_upload_for_a_purged_tenant_is_refused() {
+    let _g = live_lock().lock().await;
+    let Some(pool) = pool().await else {
+        eprintln!("skipping: DATABASE_URL not set");
+        return;
+    };
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::env::set_var(branding::BRAND_STORAGE_ROOT_ENV, tmp.path());
+    rustango::migrate::drop_all(&pool.clone().into())
+        .await
+        .unwrap();
+    rustango::migrate::apply_all(&pool.clone().into())
+        .await
+        .unwrap();
+    let (app, cookie, _, _) = seed_and_login(&pool).await;
+    let logo = multipart("b", &[("logo", "image/png", b"png")]);
+    upload(&app, &cookie, "purged", logo).await;
+    assert_eq!(
+        serve_status(&app, "purged", "logo.png").await,
+        axum::http::StatusCode::NOT_FOUND,
+        "a file was stored for a tenant that is gone"
+    );
+    std::env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
+}

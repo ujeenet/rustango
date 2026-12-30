@@ -786,6 +786,30 @@ async fn a_finished_tenant_is_activated(pool: &Pool) {
     assert!(org_named(pool, &slug).await.unwrap().active);
 }
 
+/// A live tenant with an old failed run, as one resumed before it was
+/// unlinked, is switched off and on again by the admin form.
+async fn a_live_tenant_comes_back_after_the_admin_switched_it_off(pool: &Pool) {
+    use rustango::sql::UpdaterPool as _;
+    let slug = name(pool, "offon");
+    let id = org(pool, &slug).await;
+    half_made(pool, &slug, id, "failed").await;
+    Org::objects()
+        .where_(Org::id.eq(id))
+        .update()
+        .set("active", true)
+        .execute(pool)
+        .await
+        .expect("live");
+    let uri = format!("/rustango_orgs/{id}");
+    let on = org_form(&slug, "", "", "");
+    let off = on.replace("&active=true", "");
+    for (form, active) in [(off, false), (on, true)] {
+        let (status, html) = send(pool, Method::POST, &uri, form).await;
+        assert!(status.is_redirection(), "{status}: {html}");
+        assert_eq!(org_named(pool, &slug).await.unwrap().active, active);
+    }
+}
+
 tri_dialect_test! {
     setup: setup,
     sqlite: file,
@@ -809,5 +833,6 @@ tri_dialect_test! {
         console_edit_keeps_a_legacy_console_prefix,
         a_half_made_tenant_is_not_activated,
         a_finished_tenant_is_activated,
+        a_live_tenant_comes_back_after_the_admin_switched_it_off,
     ],
 }

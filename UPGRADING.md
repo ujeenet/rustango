@@ -207,6 +207,14 @@ Nothing to change in your code. There is no migration.
   return `AuthFlowError::Expired` when no row has the user's id.
 - **SSO errors:** a database failure during a sign-in is `config`
   (`unavailable` for members through a central host), not `nouser` or `refused`.
+- **`ensure-tenant-roles --rotate-generation`** is refused while
+  `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` is set. Finish the secret rotation first.
+- **Extra tenant hosts** answer 503, not 404, while `rustango_org_hosts` cannot
+  be read. The registry login needs `SELECT` on it.
+- **Hand-built servers and command binaries:** `scoped_pool`, `acquire` and
+  `ddl_pool` return `TenancyError::Maintenance` for a tenant whose migrations
+  failed. This reads the registry at most once every 5 seconds.
+- **MySQL:** a path prefix and the `X-Org` header must have the exact letter case.
 
 ## 0.99.4
 

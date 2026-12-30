@@ -712,6 +712,7 @@ impl LoginAdmin {
         // Closed when dropped: a run stopped half way never hands a held
         // lock, or session state, to the next borrower.
         conn.close_on_drop();
+        conn.end_when_silent().await;
         let mut locked = Locked {
             conn,
             emitter: self.emitter,
@@ -1163,35 +1164,110 @@ impl LoginAdmin {
 
     /// Give `login` its current password; the old one stays valid until
     /// [`Self::discard_old`] where the server keeps two (MySQL 8.0.14+).
+    /// Not to be repeated there: a second run keeps the new password as the
+    /// old one. [`Self::rotate_from`] may be.
     ///
     /// # Errors
     /// [`LoginError::NotEnsured`] for a missing login, or a failed step.
     #[cfg_attr(not(test), allow(dead_code))] // database mode uses it next
     pub(crate) async fn rotate(&self, login: &TenantLogin) -> Result<Rotated, LoginError> {
-        let l = login.login();
-        let mut locked = self.lock(l).await?;
+        let mut locked = self.lock(login.login()).await?;
         let done = async {
-            let exists: Vec<(i64,)> = locked
-                .query(&self.emitter.login_exists_sql(l), LoginStep::SetPassword)
-                .await?;
-            if exists.first().is_none_or(|(n,)| *n == 0) {
-                return Err(LoginError::NotEnsured {
-                    slug: self.slug.clone(),
-                });
-            }
-            let sql = self
-                .emitter
-                .alter_login_password_sql(&self.caps, l, login.current(), true);
-            locked.exec(&sql, LoginStep::SetPassword).await
+            self.refuse_missing(&mut locked, login.login()).await?;
+            self.alter_password(&mut locked, login, true).await
         }
         .await;
         let unlocked = locked.unlock().await;
         done?;
         unlocked?;
-        Ok(match self.emitter.discard_old_password_sql(&self.caps, l) {
+        Ok(self.rotated(login.login()))
+    }
+
+    /// [`Self::rotate`] that a run repeated after a failure may call again:
+    /// `old`, the same login on the password pods may still use, keeps working.
+    ///
+    /// # Errors
+    /// As [`Self::rotate`], or a failed probe login.
+    pub(crate) async fn rotate_from(
+        &self,
+        old: Option<&TenantLogin>,
+        login: &TenantLogin,
+        at: ProbeAt<'_>,
+    ) -> Result<Rotated, LoginError> {
+        let rotated = self.rotated(login.login());
+        if rotated == Rotated::Replaced {
+            return self.rotate(login).await;
+        }
+        let mut locked = self.lock(login.login()).await?;
+        let done = Box::pin(async {
+            self.refuse_missing(&mut locked, login.login()).await?;
+            if !self.logs_in(login, at).await? {
+                return self.alter_password(&mut locked, login, true).await;
+            }
+            let old = match old {
+                Some(old) if self.logs_in(old, at).await? => Some(old),
+                _ => None,
+            };
+            // Main or kept, the server does not say: made the main one, and
+            // without RETAIN the kept one stays as it is.
+            self.alter_password(&mut locked, login, false).await?;
+            match old {
+                // It was the kept one, and `old` the main: both back, swapped.
+                Some(old) if !self.logs_in(old, at).await? => {
+                    self.alter_password(&mut locked, old, true).await?;
+                    self.alter_password(&mut locked, login, true).await
+                }
+                _ => Ok(()),
+            }
+        })
+        .await;
+        let unlocked = locked.unlock().await;
+        done?;
+        unlocked?;
+        Ok(rotated)
+    }
+
+    /// Whether the server takes `login`'s password, main or kept.
+    async fn logs_in(&self, login: &TenantLogin, at: ProbeAt<'_>) -> Result<bool, LoginError> {
+        let probe = self.probe(login, at, false).await?;
+        Ok(!matches!(probe, Probe::WrongPassword))
+    }
+
+    async fn refuse_missing(&self, locked: &mut Locked, login: &Login) -> Result<(), LoginError> {
+        let exists: Vec<(i64,)> = locked
+            .query(
+                &self.emitter.login_exists_sql(login),
+                LoginStep::SetPassword,
+            )
+            .await?;
+        if exists.first().is_none_or(|(n,)| *n == 0) {
+            return Err(LoginError::NotEnsured {
+                slug: self.slug.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Set `login`'s password; `retain` keeps the main one it replaces.
+    async fn alter_password(
+        &self,
+        locked: &mut Locked,
+        login: &TenantLogin,
+        retain: bool,
+    ) -> Result<(), LoginError> {
+        let (l, password) = (login.login(), login.current());
+        let sql = self
+            .emitter
+            .alter_login_password_sql(&self.caps, l, password, retain);
+        locked.exec(&sql, LoginStep::SetPassword).await
+    }
+
+    /// What a rotation does with the old password on this server.
+    fn rotated(&self, login: &Login) -> Rotated {
+        match self.emitter.discard_old_password_sql(&self.caps, login) {
             Some(_) => Rotated::Retained,
             None => Rotated::Replaced,
-        })
+        }
     }
 
     /// Forget the password [`Self::rotate`] retained.

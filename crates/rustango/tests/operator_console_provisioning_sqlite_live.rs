@@ -1861,3 +1861,32 @@ async fn a_dropped_resume_request_still_blocks_a_second_resume() {
     }
     panic!("the detached resume never finished");
 }
+
+/// Testing a tenant's connection logs in with its password: an audit row.
+#[tokio::test]
+async fn a_tenant_connection_test_is_audited() {
+    let b = boot().await;
+    let registry = b.pools.registry_pool();
+    let slug = unique("probed");
+    let mut org = rustango::testkit::org_with(|o| {
+        o.slug = slug.clone();
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.database_url = Some(format!(
+            "sqlite://{}?mode=rwc",
+            b._tmp.path().join("p.db").display()
+        ));
+    });
+    org.insert(&registry).await.unwrap();
+    for (slug, rows) in [(slug.as_str(), 1), ("no-such-tenant", 0)] {
+        let (status, _, body) =
+            send(&b, "POST", &format!("/orgs/{slug}/test-connection"), "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let trail = rustango::orm::audit::fetch_for_entity(&registry, "rustango_orgs", slug)
+            .await
+            .unwrap();
+        let tests = trail
+            .iter()
+            .filter(|e| e.source.ends_with(":test_connection"));
+        assert_eq!(tests.count(), rows, "{slug}");
+    }
+}

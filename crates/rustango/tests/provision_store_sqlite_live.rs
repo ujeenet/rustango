@@ -464,6 +464,37 @@ async fn pruning_removes_finished_runs_and_keeps_unfinished_ones() {
     );
 }
 
+/// A failed create is what keeps its half-made tenant off: pruning must not
+/// free the tenant to be switched on.
+#[tokio::test]
+async fn pruning_keeps_the_failed_run_of_a_half_made_tenant() {
+    let (pools, url, _tmp) = registry().await;
+    let migrations = tempfile::tempdir().expect("migrations dir");
+    migrate_registry(&pools, &url, migrations.path()).await;
+    let reg = pools.registry_pool();
+    let mut org = rustango::testkit::org_with(|o| {
+        o.slug = "half".into();
+        o.active = false;
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.database_url = Some("sqlite::memory:".into());
+    });
+    org.insert(&reg).await.expect("org");
+    let org_id = org.id.get().copied().expect("id");
+    let run = store::open_run(&reg, "half", "database", "sqlite", None, None, None)
+        .await
+        .expect("open");
+    let run_id = run.id.get().copied().expect("id");
+    store::attach_org(&reg, run_id, org_id).await.expect("link");
+    store::finish_run_text(&reg, run_id, RunState::Failed, None)
+        .await
+        .expect("finish");
+
+    let cutoff = chrono::Utc::now() + chrono::Duration::minutes(1);
+    let removed = store::prune_runs(&reg, cutoff).await.expect("prune");
+    assert_eq!(removed, 0);
+    assert!(store::org_left_by_failed_run(&reg, org_id).await.unwrap());
+}
+
 /// At boot, a run left `running` by a process that died is closed as
 /// failed; a live one and a finished one are left alone.
 #[tokio::test]

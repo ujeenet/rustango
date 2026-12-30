@@ -1097,7 +1097,7 @@ async fn schema_role<W: Write + Send>(
     schemas: &[String],
     writer: &mut W,
 ) -> Result<bool, TenancyError> {
-    use crate::tenancy::logins::{fleet::Status, LoginAdmin, LoginError, LoginGeneration};
+    use crate::tenancy::logins::{fleet::Status, LoginAdmin, LoginError, LoginGeneration, ProbeAt};
     let (slug, schema) = (&org.slug, org.effective_schema());
     let role_of = |generation| pg.tenant_role(generation, schema);
     match action {
@@ -1140,10 +1140,11 @@ async fn schema_role<W: Write + Send>(
             let (Some(role), Some(new)) = (role_of(generation).await?, role_of(next).await?) else {
                 return Ok(true);
             };
-            let admin = LoginAdmin::over(slug, &pg.registry_pool()).await?;
+            let registry = pg.registry_pool();
+            let admin = LoginAdmin::over(slug, &registry).await?;
             let progress = OperationProgress::new(&mut *writer);
-            let roles = (&role, &new, next);
-            let done = fleet::bump(pg, org, &admin, roles, None, Some(&progress)).await;
+            let (roles, at) = ((&role, &new, next), ProbeAt::Beside(&registry));
+            let done = fleet::bump(pg, org, &admin, roles, at, None, Some(&progress)).await;
             let w = progress.into_inner();
             admin.close().await;
             done?;

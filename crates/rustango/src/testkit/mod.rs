@@ -59,6 +59,9 @@ pub mod secrets;
 #[cfg(any(test, feature = "testkit"))]
 pub mod sql;
 
+#[cfg(all(test, feature = "postgres", any(feature = "sse", feature = "tenancy")))]
+pub(crate) mod silent_proxy;
+
 #[cfg(any(test, feature = "testkit"))]
 mod support;
 #[cfg(any(test, feature = "testkit"))]
