@@ -3437,6 +3437,27 @@ fn bound_dml_where(
     limit: Option<i64>,
     offset: Option<i64>,
 ) -> Result<WhereExpr, QueryError> {
+    if limit.is_none() && offset.is_none() {
+        return Ok(where_clause);
+    }
+    let (order_by, joins) = lower_order_items(model, order_by)?;
+    if !joins.is_empty() {
+        return Err(QueryError::BoundedDmlUnsupported {
+            model: model.name,
+            reason: crate::core::BoundedDmlReason::RelationOrderBy,
+        });
+    }
+    bound_dml_columns(model, where_clause, order_by, limit, offset)
+}
+
+/// [`bound_dml_where`] with its order already lowered to `model`'s columns.
+pub(crate) fn bound_dml_columns(
+    model: &'static ModelSchema,
+    where_clause: WhereExpr,
+    mut order_by: Vec<crate::core::OrderItem>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<WhereExpr, QueryError> {
     use crate::core::BoundedDmlReason as Why;
     if limit.is_none() && offset.is_none() {
         return Ok(where_clause);
@@ -3455,10 +3476,6 @@ fn bound_dml_where(
         (Some(pk), None) => pk,
         _ => return refuse(Why::NoSinglePrimaryKey),
     };
-    let (mut order_by, joins) = lower_order_items(model, order_by)?;
-    if !joins.is_empty() {
-        return refuse(Why::RelationOrderBy);
-    }
     // PK tiebreaker: ties must not pick a different row set each run.
     let has_pk = order_by.iter().any(
         |o| matches!(o, crate::core::OrderItem::Column { column, .. } if *column == pk.column),

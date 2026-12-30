@@ -572,7 +572,7 @@ Las filas se exponen como mapas planos indexados por nombre de columna (`{{ post
 el `NULL` de SQL como `null`, que se renderiza como texto vacío. Usa `.context_object_name("posts" / "post")` para
 añadir un alias más amigable junto a `object_list` / `object`.
 
-Cada entrada de `form.fields` lleva `name`, `column`, `ty`, `required`, `max_length` y
+Cada entrada de `form.fields` lleva `name`, `column`, `ty`, `required`, `nullable`, `max_length` y
 `value`. `form.errors` está indexado por nombre de campo y contiene un mensaje por campo, no
 una lista. Cada vista estampa además `csrf_token` y `csrf_input`, y cada router de vista
 rechaza un POST sin un token que coincida.

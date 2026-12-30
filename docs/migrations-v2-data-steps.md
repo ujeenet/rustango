@@ -102,7 +102,8 @@ Things to know:
   `filter_is_null`, `order_by(column, desc)`, `limit(n)` (filters are ANDed), then `fetch(ctx)`,
   `count(ctx)` or `exists(ctx)`. `fetch` returns `HistRow`s: `get(column)`, `key(column)`, `iter()`. A cell that
   does not read as its column's type is an error, never `NULL`.
-- **Writing:** `update(ctx, &[(column, value)])` and `delete(ctx)` on a query; `insert`, `insert_ignore`,
+- **Writing:** `update(ctx, &[(column, value)])` and `delete(ctx)` on a query, where `limit(n)` changes at most `n` rows
+  (the table needs a primary key of one column); `insert`, `insert_ignore`,
   `upsert(ctx, &[conflict columns], row)` and `insert_many` on the table. An `update` of `table.column` needs that
   entry (or the whole `table`) in `write`; `insert` and `delete` need the whole table. Generated and sealed
   columns refuse writes.

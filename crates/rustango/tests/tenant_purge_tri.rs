@@ -551,6 +551,60 @@ async fn sqlite_purge_deletes_a_brought_file() {
     assert!(!wal.exists(), "its -wal file survived");
 }
 
+/// A tenant with no URL of its own opens the template's database: a purge of
+/// another tenant naming that file keeps it.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_purge_keeps_a_file_a_template_tenant_uses() {
+    let _guard = rustango::testkit::matrix::live_lock().lock().await;
+    let pool = rustango::testkit::matrix::Backend::Sqlite
+        .pool()
+        .await
+        .expect("sqlite pool");
+    setup(&pool).await;
+    let Pool::Sqlite(registry) = &pool else {
+        unreachable!()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let template = format!("sqlite://{}/{{slug}}.db?mode=rwc", dir.path().display());
+    let pid = std::process::id();
+    let (user, old) = (format!("purge-tpl-{pid}"), format!("purge-tplold-{pid}"));
+    let file = dir.path().join(format!("{user}.db"));
+    let url = template.replace("{slug}", &user);
+    let tenant = Pool::connect(&url).await.unwrap();
+    rustango::sql::raw_execute_pool("CREATE TABLE t (id INTEGER)", Vec::new(), &tenant)
+        .await
+        .unwrap();
+    tenant.close().await;
+    for (slug, own_url) in [(&user, None), (&old, Some(url))] {
+        let mut org = rustango::testkit::org_with(|o| {
+            o.slug = slug.clone();
+            o.display_name = slug.clone();
+            o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+            o.database_url = own_url;
+        });
+        org.save(&pool).await.unwrap();
+    }
+    let purge = Action::Purge {
+        purge_database: true,
+    };
+    let pools = TenantPools::new(registry.clone()).url_template(template);
+    let err = decommission(&pools, &old, purge)
+        .await
+        .expect_err("the template tenant uses this file");
+    assert!(err.to_string().contains("uses it too"), "{err}");
+    assert!(file.exists(), "another tenant's file was deleted");
+
+    // Without a template the first tenant uses no database: nothing to share.
+    purge_on(&pool, &old).await.expect("purge");
+    assert!(!file.exists(), "the brought file survived");
+    let row = Org::objects()
+        .where_(Org::slug.eq(user))
+        .compile_delete()
+        .unwrap();
+    rustango::sql::delete_pool(&row, &pool).await.unwrap();
+}
+
 /// An in-memory media disk and a registry holding it as `default`.
 #[cfg(feature = "media")]
 fn media_disk() -> (
