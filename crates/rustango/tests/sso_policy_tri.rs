@@ -892,6 +892,38 @@ async fn invite_only_signup(pool: &Pool) {
     );
 }
 
+/// A role name no role can have, stored past the form, is reported like any
+/// unknown role; the readable names of the list are granted.
+async fn an_unreadable_invite_role_is_audited(pool: &Pool) {
+    let t = tok();
+    let editor = format!("Editor-{t}");
+    role(pool, &editor).await;
+    provider(pool, "inv", false).await;
+    set(
+        pool,
+        "inv",
+        "signup_mode",
+        SqlValue::String("invite_only".into()),
+    )
+    .await;
+    let bob = format!("long-{t}@client.org");
+    let long = "x".repeat(151);
+    invite(pool, &bob, Some(&format!("{editor}, {long}")), None).await;
+    let who = member(&format!("l-{t}"), &bob, serde_json::json!({}));
+    let made = tenant(pool, "inv", &who).await.unwrap();
+    assert_eq!(roles_of(pool, made.user_id).await, [editor]);
+    let rows = rustango::orm::audit::AuditLog::objects()
+        .filter("entity_table", "rustango_user_roles")
+        .filter("entity_pk", made.user_id.to_string())
+        .fetch(pool)
+        .await
+        .unwrap();
+    assert!(
+        rows.iter().any(|r| r.changes.to_string().contains(&long)),
+        "{rows:?}"
+    );
+}
+
 /// Allowlist: a domain invite admits the domain and only it.
 async fn allowlist_by_domain(pool: &Pool) {
     let t = tok();
@@ -2286,6 +2318,7 @@ tri_dialect_test!(
         pre_migration_tables_still_sign_in,
         open_signup_with_a_domain_rule,
         invite_only_signup,
+        an_unreadable_invite_role_is_audited,
         allowlist_by_domain,
         closed_refuses_signup,
         one_use_admits_one_racer,

@@ -179,7 +179,7 @@ pub async fn decide_signup(
                 .compile()
                 .map_err(ExecError::from)?;
             crate::sql::update_tx(&on, &mut tx).await?;
-            let held = RoleNames::parse_opt(row.held_roles.as_deref()).unwrap_or_default();
+            let held = RoleNames::stored(row.held_roles.as_deref());
             unknown = super::policy::signup::grant_held_tx(&mut tx, user_id, held.names()).await?;
         }
         SignupDecision::Reject => {

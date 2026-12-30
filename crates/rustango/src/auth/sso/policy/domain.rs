@@ -90,11 +90,12 @@ impl fmt::Display for DomainRule {
     }
 }
 
+/// What separates the entries of a stored list.
+pub(super) const SEPARATORS: [char; 3] = [',', '\n', '\r'];
+
 /// Split a stored list on commas and newlines, dropping blanks.
-fn items(s: &str) -> impl Iterator<Item = &str> {
-    s.split([',', '\n', '\r'])
-        .map(str::trim)
-        .filter(|i| !i.is_empty())
+pub(super) fn items(s: &str) -> impl Iterator<Item = &str> {
+    s.split(SEPARATORS).map(str::trim).filter(|i| !i.is_empty())
 }
 
 /// A comma or newline separated list of [`DomainRule`]s.

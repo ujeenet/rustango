@@ -473,9 +473,7 @@ async fn console_closed(rows: &[Candidate], tenant: &Pool) -> Result<Vec<Strande
         .iter()
         .filter_map(|r| {
             let slug = text(r.get("slug"))?;
-            let roles =
-                super::policy::RoleNames::parse_opt(text(r.get("default_roles")).as_deref())
-                    .unwrap_or_default();
+            let roles = super::policy::RoleNames::stored(text(r.get("default_roles")).as_deref());
             let closed = signs_up.contains(&slug.as_str())
                 && !claims_set(r.get("role_map"))
                 && !roles.names().iter().any(|n| granting.contains(n));

@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use serde_json::Value;
 
-use super::domain::{DomainRule, EmailAddr, PolicyError};
+use super::domain::{items, DomainRule, EmailAddr, PolicyError, SEPARATORS};
 use super::{Identity, SignupApproval, SignupMode, UsernameClash, UsernameFrom};
 
 /// Longest role name (`Role::name`).
@@ -24,6 +24,24 @@ impl RoleNames {
     /// A name longer than a role name can be.
     pub fn parse_opt(s: Option<&str>) -> Result<Self, PolicyError> {
         s.map_or(Ok(Self::default()), str::parse)
+    }
+
+    /// A stored column of a sign-up already under way: never fails. A name too
+    /// long for any role row stays, to be reported as an unknown role.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn stored(s: Option<&str>) -> Self {
+        Self::collect(s.unwrap_or_default())
+    }
+
+    /// The names of a comma or newline separated list, each once.
+    fn collect(s: &str) -> Self {
+        let mut out: Vec<String> = Vec::new();
+        for name in items(s) {
+            if !out.iter().any(|n| n == name) {
+                out.push(name.to_owned());
+            }
+        }
+        Self(out)
     }
 
     #[must_use]
@@ -53,19 +71,11 @@ impl FromStr for RoleNames {
     type Err = PolicyError;
 
     fn from_str(s: &str) -> Result<Self, PolicyError> {
-        let mut out: Vec<String> = Vec::new();
-        for name in s.split([',', '\n', '\r']).map(str::trim) {
-            if name.is_empty() {
-                continue;
-            }
-            if name.chars().count() > MAX_ROLE_NAME {
-                return Err(PolicyError(format!("role `{name}` is too long")));
-            }
-            if !out.iter().any(|n| n == name) {
-                out.push(name.to_owned());
-            }
+        let out = Self::collect(s);
+        match out.0.iter().find(|n| n.chars().count() > MAX_ROLE_NAME) {
+            Some(name) => Err(PolicyError(format!("role `{name}` is too long"))),
+            None => Ok(out),
         }
-        Ok(Self(out))
     }
 }
 
@@ -103,10 +113,7 @@ impl RoleMap {
         let mut out = Self::default();
         if let Some(c) = claims.map(str::trim).filter(|c| !c.is_empty()) {
             out.claims.clear();
-            for name in c.split([',', '\n', '\r']).map(str::trim) {
-                if name.is_empty() {
-                    continue;
-                }
+            for name in items(c) {
                 if !name
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
@@ -128,13 +135,20 @@ impl RoleMap {
         for (value, roles) in obj {
             let roles: RoleNames = match roles {
                 Value::String(s) => s.parse()?,
-                Value::Array(list) => list
-                    .iter()
-                    .map(|v| v.as_str())
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or_else(|| PolicyError(format!("role_map.{value}: role names only")))?
-                    .join(",")
-                    .parse()?,
+                Value::Array(list) => {
+                    let names = list
+                        .iter()
+                        .map(|v| v.as_str().map(str::trim))
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(|| PolicyError(format!("role_map.{value}: role names only")))?;
+                    // One item is one role: split, it would name others.
+                    if let Some(name) = names.iter().find(|n| n.contains(SEPARATORS)) {
+                        return Err(PolicyError(format!(
+                            "role_map.{value}: `{name}` has a comma or line break; list each role on its own"
+                        )));
+                    }
+                    names.join(",").parse()?
+                }
                 _ => {
                     return Err(PolicyError(format!(
                         "role_map.{value}: a role name or a list of them"
@@ -627,7 +641,7 @@ mod store {
             return Ok(Ok(Invite {
                 id: r.id.require().map_err(|e| e.to_string())?,
                 max_uses: r.max_uses,
-                roles: RoleNames::parse_opt(r.roles.as_deref()).unwrap_or_default(),
+                roles: RoleNames::stored(r.roles.as_deref()),
                 link_user_id: r.link_user_id,
             }));
         }
@@ -1284,6 +1298,19 @@ mod store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One item of a list is one role: a comma in it is refused, not split.
+    #[test]
+    fn a_role_map_item_is_one_role() {
+        let parse = |v: Value| RoleMap::parse(Some(&v), None);
+        for bad in ["Sales, EU", "Sales\nEU"] {
+            assert!(parse(serde_json::json!({ "grp": [bad] })).is_err(), "{bad}");
+        }
+        let two = parse(serde_json::json!({ "grp": [" Sales ", "EU", "EU"] })).unwrap();
+        assert_eq!(two.map[0].1.names(), ["Sales", "EU"]);
+        let text = parse(serde_json::json!({ "grp": "Sales, EU" })).unwrap();
+        assert_eq!(text.map[0].1.names(), ["Sales", "EU"]);
+    }
 
     #[test]
     fn invite_targets_parse_to_one_spelling() {
