@@ -147,6 +147,49 @@ async fn own_roles_and_grants_are_off_limits(pool: &Pool) {
         .expect("superuser");
 }
 
+/// A denial that waits for an open grant of the same codename changes the row
+/// that grant leaves; it is never dropped with an `Ok`.
+async fn a_denial_that_waits_for_a_grant_still_lands(pool: &Pool) {
+    use rustango::auth::permissions::UserPermission;
+    use rustango::sql::{atomic, Auto, ExecError};
+    let root = Grantor::User(user(pool, true).await);
+    let other = user(pool, false).await;
+    let (inserted, wait) = tokio::sync::oneshot::channel();
+    let grant = atomic(pool, |_tx| {
+        let pool = pool.clone();
+        Box::pin(async move {
+            let mut row = UserPermission {
+                id: Auto::default(),
+                user_id: other.get(),
+                codename: "ge_post.delete".into(),
+                granted: true,
+                data: serde_json::json!({}),
+            };
+            row.insert(&pool).await?;
+            inserted.send(()).unwrap();
+            // Long enough for the denial to reach its insert and wait there.
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            Ok::<_, ExecError>(())
+        })
+    });
+    let deny = async {
+        wait.await.unwrap();
+        set_user_perm(root, other, "ge_post.delete", false, pool).await
+    };
+    let (granted, denied) = tokio::join!(grant, deny);
+    granted.expect("grant");
+    denied.expect("deny");
+    assert!(!has_perm(other, "ge_post.delete", pool).await.unwrap());
+    let rows = rustango::sql::FetcherPool::fetch(
+        UserPermission::objects().filter("user_id", other.get()),
+        pool,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].granted, "the denial is stored");
+}
+
 async fn audit_rows(pool: &Pool, table: &str, source: &str) -> Vec<String> {
     let filter = rustango::orm::audit::AuditFilter::default()
         .with_entity_table(Some(table.to_owned()))
@@ -517,6 +560,7 @@ tri_dialect_test!(
         own_roles_and_grants_are_off_limits,
         each_grant_change_is_audited,
         racing_writes_audit_one_create,
+        a_denial_that_waits_for_a_grant_still_lands,
         seeds_find_only_managed_roles,
         over_long_names_are_refused_before_any_write,
         a_reseeded_codename_keeps_its_row,

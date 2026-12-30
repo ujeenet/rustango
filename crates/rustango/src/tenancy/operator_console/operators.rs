@@ -258,7 +258,12 @@ pub(super) async fn operator_create(
         sessions_revoked_at: None,
     };
     if let Err(e) = row.insert(&state.registry).await {
-        let msg = withheld(&op, "Could not create the operator", &e);
+        let msg = if e.is_unique_violation() {
+            // Another request took the name since the check.
+            format!("{}.", ops::OperatorError::Taken(username))
+        } else {
+            withheld(&op, "Could not create the operator", &e)
+        };
         return back_err(&state, &op, &msg).await;
     }
 

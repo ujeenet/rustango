@@ -292,6 +292,24 @@ async fn an_operator_created_through_the_form_can_sign_in() {
     );
 }
 
+/// Two forms with one name at once: the slower one hears that it is taken.
+#[tokio::test]
+async fn a_name_taken_meanwhile_reads_as_taken() {
+    let b = boot().await;
+    let name = unique("twin");
+    let password = secrets::password("hunter2hunter2");
+    let body = format!("username={name}&password={password}&confirm_password={password}");
+    // Both pass the check: each then spends about 100 ms hashing.
+    let (one, two) = tokio::join!(b.post("/operators", &body), b.post("/operators", &body));
+    let slower = if one.status().is_redirection() {
+        two
+    } else {
+        one
+    };
+    let said = outcome(slower).await;
+    assert!(said.contains(&name), "names the taken operator: {said}");
+}
+
 /// A generated password is a secret, so it is rendered on the POST
 /// response and never put in a redirect URL — where it would reach the
 /// history, the referrer and every access log in between.

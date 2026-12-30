@@ -954,6 +954,8 @@ async fn user_role_rows(
         .await
 }
 
+/// Locked: on MySQL a plain read could show a snapshot from before a racing
+/// call's row, which this one must then change.
 async fn user_perm_rows(
     tx: &mut PoolTx<'_>,
     user: UserId,
@@ -962,6 +964,8 @@ async fn user_perm_rows(
     UserPermission::objects()
         .filter("user_id", user.get())
         .filter("codename", codename.to_owned())
+        .select_for_update()
+        .silent_on_sqlite()
         .fetch_on(&mut *tx)
         .await
 }
