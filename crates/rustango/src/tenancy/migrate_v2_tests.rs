@@ -3363,6 +3363,33 @@ async fn mysql_revoke_case(wide_case: bool) {
     );
     let rep = run_fleet(&pools, &dir, &r.url, &fo).await.unwrap();
     assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    // One run makes `draft` and renames it, so the login never had rights on
+    // that name: `down` gives them.
+    let draft = json!([{"op": "create_table", "v": 1,
+        "table": {"name": "draft", "scope": "tenant",
+        "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]);
+    put(
+        &dir,
+        "0003_draft",
+        &file("0003_draft", &["0002_more"], "tenant", draft),
+    );
+    put(
+        &dir,
+        "0004_final",
+        &file(
+            "0004_final",
+            &["0003_draft"],
+            "tenant",
+            json!([{"op": "rename_table", "v": 1, "from": "draft", "to": "final"}]),
+        ),
+    );
+    let rep = run_fleet(&pools, &dir, &r.url, &fo).await.unwrap();
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    std::env::set_var(MigratorLogin::ENV, format!("{mig_user}:{mig_pw}"));
+    let down = ["dbmigrate", "down", "1", "--tenant", "narrow"];
+    let (back, out) = tenancy_cli_out(&pools, &r.url, &dir, &down).await;
+    std::env::remove_var(MigratorLogin::ENV);
+    back.unwrap_or_else(|e| panic!("{e}: {out}"));
     let as_tenant = Pool::connect(&tenant_url(&narrow, &a.name)).await.unwrap();
     let read: Vec<(i64,)> = raw_query_pool(
         &format!("SELECT COUNT(*) FROM {}", ledger.table),
@@ -3376,6 +3403,9 @@ async fn mysql_revoke_case(wide_case: bool) {
     raw_execute_pool("INSERT INTO more (id) VALUES (1)", Vec::new(), &as_tenant)
         .await
         .expect("rows in a later table");
+    raw_execute_pool("INSERT INTO draft (id) VALUES (1)", Vec::new(), &as_tenant)
+        .await
+        .expect("rows in a table `down` renamed back");
     for sql in [
         format!("UPDATE {} SET pos = pos", ledger.table),
         format!("DELETE FROM {}", ledger.events),
@@ -6068,7 +6098,14 @@ async fn a_fleet_plan_honours_the_rollout_flags() {
     let f = LiteFleet::new().await;
     f.add("t1", &f.url("t1.db"), true).await;
     f.add("t2", &f.url("t2.db"), false).await;
-    expand_then_contract(&f.dir(), &[]);
+    // Not fresh: a fresh tenant installs the tip in one go.
+    put(
+        &f.dir(),
+        "0000_base",
+        &file("0000_base", &[], "tenant", lite_table("b0")),
+    );
+    f.fleet(&FleetOptions::default()).await.unwrap();
+    expand_then_contract(&f.dir(), &["0000_base"]);
     let out = tenancy_cli(
         &f.pools,
         &f.registry_url,
@@ -7001,4 +7038,254 @@ async fn db_tenants_keep_their_through_rows_sqlite() {
         crate::core::tenant::BackendKind::Sqlite,
     )
     .await;
+}
+
+#[cfg(feature = "sqlite")]
+impl LiteFleet {
+    /// `manage <args>`: its output, or its error with the output.
+    async fn cli(&self, args: &[&str]) -> Result<String, String> {
+        let (r, out) = tenancy_cli_out(&self.pools, &self.registry_url, &self.dir(), args).await;
+        match r {
+            Ok(()) => Ok(out),
+            Err(e) => Err(format!("{e}\n{out}")),
+        }
+    }
+}
+
+/// A fresh tenant installs every file in one go, also with `--phase expand`,
+/// and its plan says so.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_fleet_plan_shows_a_fresh_tenants_install() {
+    let _g = serial().lock().await;
+    let f = LiteFleet::new().await;
+    f.add("t1", &f.url("t1.db"), true).await;
+    expand_then_contract(&f.dir(), &[]);
+    let run = ["dbmigrate", "apply", "--phase", "expand"];
+    let out = f.cli(&[&run[..], &["--plan"]].concat()).await.unwrap();
+    assert!(out.contains("e1") && out.contains("c1"), "{out}");
+    assert!(!f.tenant_has("t1.db", "e1").await, "a plan wrote");
+    f.cli(&run).await.unwrap();
+    for t in ["e1", "c1"] {
+        assert!(f.tenant_has("t1.db", t).await, "{t}");
+    }
+}
+
+/// `apply --plan` counts the registry's own pending files, so a tenant file
+/// that requires one of them is planned, as the run would apply it.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_fleet_plan_counts_the_registry_files_before_the_tenants() {
+    let _g = serial().lock().await;
+    let f = LiteFleet::new().await;
+    f.add("t1", &f.url("t1.db"), true).await;
+    let mut reg = lite_table("reg_one");
+    reg[0]["table"]["scope"] = json!("registry");
+    put(
+        &f.dir(),
+        "0001_reg",
+        &file("0001_reg", &[], "registry", reg),
+    );
+    let mut t = file("0001_items", &[], "tenant", items());
+    t["requires"] = json!(["registry:0001_reg"]);
+    put(&f.dir(), "0001_items", &t);
+    let out = f.cli(&["dbmigrate", "apply", "--plan"]).await.unwrap();
+    assert!(out.contains("reg_one") && out.contains("items"), "{out}");
+    assert!(!f.tenant_has("t1.db", "items").await, "a plan wrote");
+    f.cli(&["dbmigrate", "apply"]).await.unwrap();
+    assert!(f.tenant_has("t1.db", "items").await);
+}
+
+/// `--tenant` and `--registry` run one database, and `--accept-drift` needs
+/// one of them; an unknown tenant is refused.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn apply_runs_one_database_when_told() {
+    let _g = serial().lock().await;
+    let f = LiteFleet::new().await;
+    for (slug, db) in [("t1", "t1.db"), ("t2", "t2.db")] {
+        f.add(slug, &f.url(db), true).await;
+    }
+    put(
+        &f.dir(),
+        "0001_items",
+        &file("0001_items", &[], "tenant", items()),
+    );
+    for (args, want) in [
+        (
+            &["--accept-drift", "why"][..],
+            "--tenant <slug> or --registry",
+        ),
+        (&["--tenant", "nope"], "no such tenant"),
+        (&["--tenant", "t1", "--registry"], "pick one"),
+    ] {
+        let e = f
+            .cli(&[&["dbmigrate", "apply"], args].concat())
+            .await
+            .expect_err(&args.join(" "));
+        assert!(e.contains(want), "{args:?}: {e}");
+    }
+    f.cli(&["dbmigrate", "apply", "--registry"]).await.unwrap();
+    assert!(!f.tenant_has("t1.db", "items").await);
+    f.cli(&["dbmigrate", "apply", "--tenant", "t1"])
+        .await
+        .unwrap();
+    assert!(f.tenant_has("t1.db", "items").await);
+    assert!(
+        !f.tenant_has("t2.db", "items").await,
+        "the other tenant ran"
+    );
+}
+
+/// A half done step whose code changed goes on with the flag its refusal
+/// names, and the tenants with nothing to accept are no obstacle.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_fleet_takes_the_step_change_flag_its_error_names() {
+    let _g = serial().lock().await;
+    let f = LiteFleet::new().await;
+    f.add("t1", &f.url("t1.db"), true).await;
+    f.add("t2", &f.url("t2.db"), true).await;
+    let steps = |id: &str, parents: &[&str], op: Value| {
+        let mut v = file(id, parents, "tenant", json!([op]));
+        v["app"] = json!("steps");
+        put(&f.dir(), id, &v);
+    };
+    steps(
+        "0001_users",
+        &[],
+        json!({"op": "create_table", "v": 1, "table": {"name": "st_user", "scope": "tenant",
+            "fields": [
+                {"column": "id", "ty": "i64", "primary_key": true, "auto": true, "nullable": false},
+                {"column": "name", "ty": "string", "max_length": 20, "nullable": true},
+                {"column": "greeting", "ty": "string", "max_length": 20, "nullable": true}]}}),
+    );
+    f.fleet(&FleetOptions::default()).await.unwrap();
+    steps(
+        "0002_step",
+        &["0001_users"],
+        json!({"op": "data_rust", "v": 1, "id": "greet_v1",
+            "tables": {"read": ["st_user"], "write": ["st_user.greeting"]}, "down": "rust",
+            "allow": [{"code": "MV2-E028", "reason": "test"}]}),
+    );
+    let t1 = Pool::connect(&f.url("t1.db")).await.unwrap();
+    raw_execute_pool("INSERT INTO st_user (name) VALUES ('a')", Vec::new(), &t1)
+        .await
+        .unwrap();
+    let killed = Options {
+        run_as: RunAs::Tenant { own_database: true },
+        crash: Some(run::Crash::AfterData(0)),
+        ..Options::default()
+    };
+    run::migrate(&t1, &f.dir(), &killed)
+        .await
+        .expect_err("killed");
+    Ledger::default_names()
+        .event(
+            &t1,
+            run::STEP_HASH,
+            ("steps", "0002_step"),
+            None,
+            "test",
+            Some(&format!("greet_v1 v2:{}", "b".repeat(64))),
+        )
+        .await
+        .unwrap();
+    t1.close().await;
+    let e = f.cli(&["dbmigrate", "apply"]).await.expect_err("changed");
+    assert!(e.contains("--accept-step-change greet_v1"), "{e}");
+    f.cli(&[
+        "dbmigrate",
+        "apply",
+        "--accept-step-change",
+        "greet_v1",
+        "--reason",
+        "same work",
+    ])
+    .await
+    .unwrap();
+}
+
+/// What a run warned about names its database.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn apply_prints_each_databases_warnings() {
+    let _g = serial().lock().await;
+    let f = LiteFleet::new().await;
+    f.add("t1", &f.url("t1.db"), true).await;
+    let mut reg = lite_table("reg_one");
+    reg[0]["table"]["scope"] = json!("registry");
+    put(
+        &f.dir(),
+        "0001_reg",
+        &file("0001_reg", &[], "registry", reg),
+    );
+    put(
+        &f.dir(),
+        "0001_items",
+        &file("0001_items", &[], "tenant", items()),
+    );
+    f.cli(&["dbmigrate", "apply"]).await.unwrap();
+    // A binary without the newest files.
+    for id in ["0001_reg", "0001_items"] {
+        std::fs::remove_file(f.dir().join(format!("{id}.json"))).unwrap();
+    }
+    let out = f.cli(&["dbmigrate", "apply"]).await.unwrap();
+    for (who, id) in [("registry", "0001_reg"), ("tenant t1", "0001_items")] {
+        assert!(
+            out.lines()
+                .any(|l| l.starts_with(&format!("{who}: warning: ")) && l.contains(id)),
+            "{who}: {out}"
+        );
+    }
+}
+
+/// The registry's ledger has no tenant files, so `check` under tenancy does
+/// not call an applied one pending.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn check_does_not_ask_the_registry_about_tenant_files() {
+    let _g = serial().lock().await;
+    let f = LiteFleet::new().await;
+    f.add("t1", &f.url("t1.db"), true).await;
+    expand_then_contract(&f.dir(), &[]);
+    f.cli(&["dbmigrate", "apply"]).await.unwrap();
+    let (Ok(out) | Err(out)) = f.cli(&["dbmigrate", "check"]).await;
+    assert!(!out.contains("MV2-W012"), "{out}");
+}
+
+/// The tenants' `check --drift` covers the tables of every database.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn fleet_drift_covers_every_database_tables() {
+    let _g = serial().lock().await;
+    let f = LiteFleet::new().await;
+    f.add("t1", &f.url("t1.db"), true).await;
+    let mut marks = lite_table("dr_marks");
+    marks[0]["table"]["scope"] = json!("every_database");
+    put(
+        &f.dir(),
+        "0001_marks",
+        &file("0001_marks", &[], "every_database", marks),
+    );
+    f.cli(&["dbmigrate", "apply"]).await.unwrap();
+    f.cli(&["dbmigrate", "check", "--drift"]).await.unwrap();
+    let t1 = Pool::connect(&f.url("t1.db")).await.unwrap();
+    raw_execute_pool(
+        "ALTER TABLE dr_marks ADD COLUMN stray INTEGER",
+        Vec::new(),
+        &t1,
+    )
+    .await
+    .unwrap();
+    t1.close().await;
+    let e = f
+        .cli(&["dbmigrate", "check", "--drift"])
+        .await
+        .expect_err("drift");
+    assert!(
+        e.lines()
+            .any(|l| l.starts_with("tenant t1:") && l.contains("stray")),
+        "{e}"
+    );
 }

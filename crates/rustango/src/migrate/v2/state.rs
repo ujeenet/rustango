@@ -185,9 +185,10 @@ impl ColumnDef {
         self.default.is_some() || self.portable_default.is_some()
     }
 
-    /// NOT NULL with no default: an insert that leaves it out fails.
+    /// NOT NULL with no default: an insert that leaves it out fails. The
+    /// database computes a generated column, so it is never required.
     pub(crate) fn required(&self) -> bool {
-        !self.nullable && !self.has_default()
+        !self.nullable && !self.has_default() && self.generated_as.is_none()
     }
 }
 

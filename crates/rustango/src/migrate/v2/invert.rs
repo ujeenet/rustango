@@ -104,7 +104,7 @@ pub(crate) fn undo_nested(
         }
         let at = format!("{at}/state/{i}");
         for inv in invert(n, s, Allow { data_loss: true }, &at, owner)? {
-            super::replay::apply(s, &inv, &at, &ctx, &[])?;
+            super::replay::apply(s, &inv, &at, &ctx, &mut super::replay::Created::default())?;
             out.push(inv);
         }
     }

@@ -974,7 +974,13 @@ fn table_renames(
             from: from.clone(),
             to: to.clone(),
         };
-        super::replay::apply(&mut state, &o, at, &ctx, &[])?;
+        super::replay::apply(
+            &mut state,
+            &o,
+            at,
+            &ctx,
+            &mut super::replay::Created::default(),
+        )?;
         owned.remove(from);
         owned.insert(to.clone());
         ops.push((
@@ -2048,6 +2054,16 @@ fn diff(
                     let key = format!("{name}.{}", c.column);
                     let mut payload = json!({"table": name, "column": field_json(c, None)});
                     let fill = fills.get(&key);
+                    if fill.is_some() && c.generated_as.is_some() {
+                        return Err(err(
+                            Code::Fill,
+                            at,
+                            format!(
+                                "`--fill {key}`: the database computes a generated column; leave \
+                                 the flag out"
+                            ),
+                        ));
+                    }
                     // `fill` is only for a required column; any other takes the
                     // fill as a temporary default, its own restored in this file.
                     if let Some(fill) = fill.filter(|_| !c.required() || split_fills) {
@@ -2086,7 +2102,7 @@ fn diff(
                         }
                     } else if let Some(fill) = fill {
                         payload["fill"] = json!(fill);
-                    } else if c.required() && c.generated_as.is_none() {
+                    } else if c.required() {
                         return Err(err(
                             Code::Fill,
                             at,

@@ -2254,7 +2254,7 @@ async fn a_newer_state_is_left_alone_and_refused(b: B) {
     );
     assert!(dir.join("0001_author.json").exists(), "pruned over it");
     // Drift can't be judged without that row: refused, not reported as drift.
-    let e = super::super::cli::drift_lines(pool, Target::Tenant)
+    let e = super::super::cli::drift_report(pool, &project, RunAs::Single)
         .await
         .unwrap_err()
         .to_string();
@@ -3639,6 +3639,25 @@ impl RetagV1 {
         let gone = t.query().filter_eq("id", V::I64(4)).fetch(ctx).await?;
         ctx.undo()?.delete("ud_t", "id", &gone[0]).await?;
         t.query().filter_eq("id", V::I64(4)).delete(ctx).await?;
+        Ok(batch.done())
+    }
+}
+
+/// Tags every row of `ud_many` in one go, capturing undo for each.
+#[crate::data_step(app = "steps", id = "retag_many_v1")]
+impl RetagManyV1 {
+    async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        use crate::core::SqlValue as V;
+        let t = ctx.table("ud_many")?;
+        let rows = t.query().fetch(ctx).await?;
+        t.query()
+            .update(ctx, &[("tag", V::String("b".into()))])
+            .await?;
+        for i in 1..=rows.len() {
+            let id = V::I64(i64::try_from(i).unwrap());
+            let (a, b) = (V::String("a".into()), V::String("b".into()));
+            ctx.undo()?.update("ud_many", "id", id, "tag", a, b).await?;
+        }
         Ok(batch.done())
     }
 }
@@ -5601,6 +5620,53 @@ async fn undo_restores_once(b: B, crash: Option<Crash>) {
     assert_eq!(left, 0);
 }
 
+/// A shutdown stops the restore of a step without batches after the rows in
+/// flight; the next `down` restores the rest.
+async fn a_shutdown_stops_an_unbatched_undo(b: B) {
+    const ROWS: i64 = 501;
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let create = json!({"op": "create_table", "v": 1, "table": {"name": "ud_many",
+        "scope": "tenant",
+        "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+                   {"column": "tag", "ty": "string", "max_length": 20, "nullable": true}]}});
+    put(&dir, "0001_ud", &vs("0001_ud", &[], json!([create])));
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let values: Vec<String> = (1..=ROWS).map(|i| format!("({i}, 'a')")).collect();
+    let sql = format!("INSERT INTO ud_many (id, tag) VALUES {}", values.join(", "));
+    raw_execute_pool(&sql, Vec::new(), pool).await.unwrap();
+    let retag = json!({"op": "data_rust", "v": 1, "id": "retag_many_v1",
+        "tables": {"write": ["ud_many"]}, "undo": true, "down": {"noop": "undo restores it"}});
+    put(
+        &dir,
+        "0002_retag",
+        &vs("0002_retag", &["0001_ud"], json!([retag])),
+    );
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let back = || count(pool, "SELECT COUNT(*) FROM ud_many WHERE tag = 'a'");
+    assert_eq!(back().await, 0);
+    let stopping = Options {
+        stop: Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            true,
+        ))),
+        ..opts()
+    };
+    let rep = downgrade(pool, &dir, 1, &stopping).await.unwrap();
+    assert!(
+        rep.stopped
+            .as_deref()
+            .is_some_and(|w| w.contains("between batches")),
+        "{b:?}: {rep:?}"
+    );
+    let first = back().await;
+    assert!(first > 0 && first < ROWS, "{b:?}: {first}");
+    let rep = downgrade(pool, &dir, 1, &opts()).await.unwrap();
+    assert_eq!(rep.rolled_back, ["0002_retag"], "{b:?}");
+    assert_eq!(back().await, ROWS, "{b:?}");
+}
+
 /// Two apps, each with a `0001_x`; `aa` also has a contract `0002_y`.
 fn two_apps_sharing_an_id() -> (tempfile::TempDir, PathBuf) {
     let root = tempfile::tempdir().unwrap();
@@ -6108,6 +6174,28 @@ async fn resume_forward_goes_forward_again(b: B) {
             resume_forward: true,
             ..Options::default()
         };
+        // Its plan changes nothing: not the ledger, the rows or the schema.
+        let state = || async {
+            let ledger = Ledger::default_names();
+            let events = format!("SELECT COUNT(*) FROM {}", ledger.events);
+            (
+                format!("{:?}", ledger.rows(pool).await.unwrap()),
+                count(pool, &events).await,
+                count(pool, "SELECT COUNT(*) FROM ed_address").await,
+                columns(pool, "ed_user").await,
+            )
+        };
+        let was = state().await;
+        let preview = Options {
+            dry_run: true,
+            ..again.clone()
+        };
+        let rep = migrate(pool, &dir, &preview).await.unwrap();
+        assert!(
+            rep.planned.iter().any(|p| p.contains("0003_backfill")),
+            "{b:?} {crash:?}: {rep:?}"
+        );
+        assert_eq!(state().await, was, "{b:?} {crash:?}: a plan wrote");
         let rep = migrate(pool, &dir, &again).await.unwrap();
         assert!(
             rep.applied.contains(&"0004_contract".to_owned()),
@@ -7156,6 +7244,10 @@ per_backend!(
     a_changed_step_is_warned_or_refused,
     an_old_step_hash_is_renewed,
     the_testing_helper_runs_a_step,
+    the_testing_helper_runs_a_step_of_each_target,
+    a_required_column_on_a_table_of_the_same_file,
+    a_generated_column_on_a_table_with_rows,
+    drift_covers_every_chain_of_the_database,
     the_testing_helper_after_a_squash_and_in_parallel,
     example_d_unit_kills,
     example_d_mid_batch_kills,
@@ -7251,6 +7343,7 @@ per_backend!(
     a_new_file_before_a_fast_fresh_tip_runs_its_sql,
     a_boot_waiter_waits_while_a_dead_row_is_taken_over,
     a_lock_waiter_stops_on_a_shutdown,
+    a_shutdown_stops_an_unbatched_undo,
     a_rebuild_keeps_triggers_and_views,
     a_case_insensitive_column_has_no_drift,
     a_batched_delete_step_advances,
@@ -9130,9 +9223,11 @@ async fn a_replaced_mysql_fk_holds_writes_off() {
 // ---- QA stage 3 (item 28) ----
 
 async fn drift_of(pool: &Pool) -> Option<Vec<String>> {
-    super::super::cli::drift_lines(pool, Target::Tenant)
+    let project = super::super::load::Project::default();
+    super::super::cli::drift_report(pool, &project, RunAs::Single)
         .await
         .unwrap()
+        .map(|d| d.found)
 }
 
 /// A squash checkpoint recorded over files the database ran is a marker
@@ -10837,4 +10932,200 @@ async fn a_view_is_not_read_as_a_table(b: B) {
         .await
         .unwrap()
         .is_some());
+}
+
+/// A required column on a table the same file makes needs no fill: the file
+/// loads, applies, squashes, installs from the checkpoint and rolls back.
+async fn a_required_column_on_a_table_of_the_same_file(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let (_root, dir) = author_only();
+    migrate(&db.pool, &dir, &opts()).await.unwrap();
+    put(
+        &dir,
+        "0002_shelf",
+        &v2(
+            "0002_shelf",
+            &["0001_author"],
+            json!([
+                {"op": "create_table", "v": 1, "table": {"name": "rq_draft", "scope": "tenant",
+                    "fields": [{"column": "id", "ty": "i64", "primary_key": true,
+                                "nullable": false}]}},
+                {"op": "rename_table", "v": 1, "from": "rq_draft", "to": "rq_shelf"},
+                {"op": "add_column", "v": 1, "table": "rq_shelf",
+                    "column": {"column": "n", "ty": "i32", "nullable": false}}]),
+        ),
+    );
+    let rep = migrate(&db.pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(rep.applied, ["0002_shelf"], "{b:?}");
+    assert_eq!(columns(&db.pool, "rq_shelf").await, ["id", "n"], "{b:?}");
+    downgrade(&db.pool, &dir, 1, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert!(columns(&db.pool, "rq_shelf").await.is_empty(), "{b:?}");
+    super::super::squash::squash(&dir, &dir, "project", "0001_author", "0002_shelf")
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    let new = fresh(b).await.unwrap();
+    migrate(&new.pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(columns(&new.pool, "rq_shelf").await, ["id", "n"], "{b:?}");
+}
+
+/// A NOT NULL generated column goes on a table with rows: the database
+/// computes it, so nothing has to fill it. Its values cannot be archived.
+async fn a_generated_column_on_a_table_with_rows(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let double =
+        json!({"column": "twice", "ty": "i32", "nullable": false, "generated_as": "n * 2"});
+    put(
+        &dir,
+        "0001_t",
+        &v2(
+            "0001_t",
+            &[],
+            json!([{"op": "create_table", "v": 1, "table": {"name": "gc_t", "scope": "tenant",
+                "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+                           {"column": "n", "ty": "i32", "nullable": false}]}}]),
+        ),
+    );
+    migrate(pool, &dir, &opts()).await.unwrap();
+    raw_execute_pool("INSERT INTO gc_t (id, n) VALUES (1, 4)", Vec::new(), pool)
+        .await
+        .unwrap();
+    put(
+        &dir,
+        "0002_twice",
+        &v2(
+            "0002_twice",
+            &["0001_t"],
+            json!([{"op": "add_column", "v": 1, "table": "gc_t", "column": double,
+                    "allow": [{"code": "MV2-W001", "reason": "test"}]}]),
+        ),
+    );
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    let got: Vec<(i32,)> = raw_query_pool("SELECT twice FROM gc_t", Vec::new(), pool)
+        .await
+        .unwrap();
+    assert_eq!(got, [(8,)], "{b:?}");
+    put(
+        &dir,
+        "0003_gone",
+        &v2(
+            "0003_gone",
+            &["0002_twice"],
+            json!([{"op": "drop_column", "v": 1, "table": "gc_t", "column": "twice",
+                    "was": double, "restore": "archive"}]),
+        ),
+    );
+    assert_eq!(
+        code(migrate(pool, &dir, &opts()).await),
+        Code::Unsupported,
+        "{b:?}"
+    );
+}
+
+/// `testing::at` runs a step of a registry file and of an every-database
+/// file, with the tables its chain has.
+async fn the_testing_helper_runs_a_step_of_each_target(b: B) {
+    for target in ["registry", "every_database"] {
+        let Some(db) = fresh(b).await else { return };
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("migrations");
+        let mut users = st_users();
+        users["table"]["scope"] = json!(target);
+        for (id, parents, op) in [
+            ("0001_users", &[][..], users),
+            (
+                "0002_step",
+                &["0001_users"],
+                rust_op("greet_v1", json!("rust")),
+            ),
+        ] {
+            let mut f = vs(id, parents, json!([op]));
+            f["target"] = json!(target);
+            put(&dir, id, &f);
+        }
+        let t = super::super::testing::at(&db.pool, &dir, "steps", "greet_v1")
+            .await
+            .unwrap_or_else(|e| panic!("{b:?} {target}: {e}"));
+        raw_execute_pool(
+            "INSERT INTO st_user (name) VALUES ('a')",
+            Vec::new(),
+            t.pool(),
+        )
+        .await
+        .unwrap();
+        t.assert_resume_equals_full()
+            .await
+            .unwrap_or_else(|e| panic!("{b:?} {target}: {e}"));
+    }
+}
+
+/// Drift is looked for in the tables of every chain the database runs.
+async fn drift_covers_every_chain_of_the_database(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = author_only();
+    let mut every = v2(
+        "0002_marks",
+        &[],
+        json!([{"op": "create_table", "v": 1, "table": {"name": "dr_marks", "scope": "every_database",
+            "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]),
+    );
+    every["target"] = json!("every_database");
+    put(&dir, "0002_marks", &every);
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let project = super::super::load::load_project(&dir).unwrap();
+    let drift = || async {
+        super::super::cli::drift_report(pool, &project, RunAs::Single)
+            .await
+            .unwrap()
+            .expect("applied")
+            .found
+    };
+    assert_eq!(drift().await, [] as [String; 0], "{b:?}");
+    raw_execute_pool(
+        "ALTER TABLE dr_marks ADD COLUMN stray INTEGER",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    let found = drift().await;
+    assert!(
+        found.len() == 1 && found[0].contains("dr_marks") && found[0].contains("stray"),
+        "{b:?}: {found:?}"
+    );
+}
+
+/// MySQL lets a unique key and a foreign key share a name: the key's own
+/// columns are not the foreign key's.
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn a_unique_key_named_like_a_foreign_key_is_not_its_columns() {
+    let Some(db) = fresh(B::My).await else { return };
+    let run = |sql: &'static str| raw_execute_pool(sql, Vec::new(), &db.pool);
+    run("CREATE TABLE sn_parent (id BIGINT PRIMARY KEY)")
+        .await
+        .unwrap();
+    run(
+        "CREATE TABLE sn_child (id BIGINT PRIMARY KEY, code BIGINT, parent_id BIGINT, \
+         CONSTRAINT sn_same UNIQUE KEY (parent_id, code), \
+         CONSTRAINT sn_same FOREIGN KEY (parent_id) REFERENCES sn_parent (id))",
+    )
+    .await
+    .unwrap();
+    let live = super::super::catalog::read_table(&db.pool, "sn_child")
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap();
+    assert_eq!(live.fks.len(), 1);
+    assert_eq!(live.fks[0].columns, ["parent_id"]);
 }

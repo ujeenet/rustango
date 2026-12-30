@@ -4,12 +4,12 @@
 use std::io::Write;
 use std::path::Path;
 
-use crate::migrate::v2::cli::{Back, Fleet, Out};
+use crate::migrate::v2::cli::{drift_report, Back, Drift, Fleet, Out};
 use crate::migrate::v2::run::{self, Options, RunAs};
-use crate::migrate::v2::state::{Backend, Target};
+use crate::migrate::v2::state::Backend;
 use crate::migrate::MigrateError;
 use crate::tenancy::error::TenancyError;
-use crate::tenancy::migrate_v2::{self as fleet, FleetOptions, Reached, Tenants};
+use crate::tenancy::migrate_v2::{self as fleet, FleetOptions, Only, Reached, Tenants};
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::TenantDb;
 
@@ -70,7 +70,9 @@ impl<DB: TenantDb> Fleet for FleetCli<'_, DB> {
 /// `apply`'s flags under tenancy: the fleet's rollout flags and `--plan`.
 const APPLY_USAGE: &str = "dbmigrate apply [--plan | --dry-run] [--max-failures N | --fail-fast] \
     [--parallel K] [--canary a,b] [--active-only | --include-inactive] [--phase expand] \
-    [--allow-mixed-heads] [--abandon-fleet-run]   the registry chain, then every tenant";
+    [--allow-mixed-heads] [--abandon-fleet-run] [--registry | --tenant <slug>] \
+    [--accept-drift <why>] [--accept-step-change <step> --reason <why>] [--accept-archive-size] \
+    [--accept-failover <why>] [--resume-forward]   the registry chain, then every tenant";
 
 /// Rollout flags (8.3), and whether `--plan` was given.
 fn fleet_flags(args: &[String]) -> Result<(FleetOptions, bool), TenancyError> {
@@ -87,8 +89,21 @@ fn fleet_flags(args: &[String]) -> Result<(FleetOptions, bool), TenancyError> {
                 "--include-inactive",
                 "--allow-mixed-heads",
                 "--abandon-fleet-run",
+                "--registry",
+                "--accept-archive-size",
+                "--resume-forward",
             ],
-            valued: &["--max-failures", "--parallel", "--canary", "--phase"],
+            valued: &[
+                "--max-failures",
+                "--parallel",
+                "--canary",
+                "--phase",
+                "--tenant",
+                "--accept-drift",
+                "--accept-step-change",
+                "--reason",
+                "--accept-failover",
+            ],
             max_positionals: 0,
         },
     )?;
@@ -123,7 +138,26 @@ fn fleet_flags(args: &[String]) -> Result<(FleetOptions, bool), TenancyError> {
         }
         (m, fast) => m.or(fast.then_some(0)),
     };
+    let overrides = crate::migrate::v2::cli::Overrides::of(&parsed)?;
+    let only = match (parsed.has("--registry"), parsed.value("--tenant")?) {
+        (true, Some(_)) => {
+            return Err(TenancyError::Validation(
+                "--registry and --tenant: pick one".into(),
+            ))
+        }
+        (true, None) => Some(Only::Registry),
+        (false, Some(slug)) => Some(Only::Tenant(slug.to_owned())),
+        // Each database's drift is its own to look at first.
+        (false, None) if overrides.drift.is_some() => {
+            return Err(TenancyError::Validation(
+                "--accept-drift is for one database: add --tenant <slug> or --registry".into(),
+            ))
+        }
+        (false, None) => None,
+    };
     let fo = FleetOptions {
+        only,
+        overrides,
         max_failures,
         parallel: number("--parallel")?.unwrap_or(1),
         canaries: parsed
@@ -195,6 +229,9 @@ async fn apply<DB: TenantDb>(
     for id in &report.registry {
         writeln!(w, "  + {id}")?;
     }
+    for warning in &report.warnings {
+        writeln!(w, "registry: warning: {warning}")?;
+    }
     for t in &report.tenants {
         match (&t.error_class, &t.error) {
             (Some(class), Some(e)) => writeln!(w, "tenant {}: failed ({class}): {e}", t.slug)?,
@@ -205,6 +242,10 @@ async fn apply<DB: TenantDb>(
                 t.slug,
                 t.applied.len()
             )?,
+        }
+        // Said once for the registry, so not again for each tenant.
+        for warning in t.warnings.iter().filter(|w| !report.warnings.contains(w)) {
+            writeln!(w, "tenant {}: warning: {warning}", t.slug)?;
         }
     }
     for slug in &report.skipped {
@@ -534,7 +575,19 @@ async fn down_each<DB: TenantDb>(
                 }
                 let open = t.open().await.map_err(|e| stop(&e))?;
                 let opts = cmd.stoppable(back.opts(fleet::tenant_opts(&t)));
-                let r = match steps_on(&slug, &open.pool, &opts).await {
+                // As `apply` does: the migrator owns the tables, the tenant
+                // login keeps its rows.
+                let secure = || async {
+                    if dry {
+                        return Ok(());
+                    }
+                    fleet::secure_migrator(&open.pool, &t).await
+                };
+                let steps = match secure().await {
+                    Ok(()) => steps_on(&slug, &open.pool, &opts).await,
+                    Err(e) => Err(e),
+                };
+                let r = match steps {
                     Ok(None) => Ok(None),
                     Ok(Some(n)) if n == 0 && back.to().is_none() => {
                         Ok(Some(run::Report::default()))
@@ -552,9 +605,12 @@ async fn down_each<DB: TenantDb>(
                     }
                     _ => Ok(()),
                 };
+                // Also after a failure: a table made again has no grants yet.
+                let secured = secure().await;
                 open.close().await;
                 let report = r.map_err(|e| stop(&e))?;
                 recorded?;
+                secured.map_err(|e| stop(&e))?;
                 Ok(report)
             })
             .await;
@@ -662,20 +718,22 @@ async fn drift<DB: TenantDb>(
 ) -> Result<(), TenancyError> {
     let rest: Vec<String> = args.iter().filter(|a| *a != "--drift").cloned().collect();
     super::args::no_args(&rest, "dbmigrate check --drift")?;
-    crate::migrate::v2::load::load_project(dir)
+    let project = crate::migrate::v2::load::load_project(dir)
         .map_err(|e| TenancyError::Migrate(MigrateError::Validation(e.to_string())))?;
     let mut found = 0usize;
     let mut each = |w: &mut (dyn Write + Send),
                     label: &str,
-                    r: Result<Option<Vec<String>>, String>|
+                    r: Result<Option<Drift>, String>|
      -> Result<(), TenancyError> {
         match r {
             Ok(None) => writeln!(w, "{label}: {}", crate::migrate::v2::cli::NOTHING_APPLIED)?,
-            Ok(Some(diff)) if diff.is_empty() => writeln!(w, "{label}: No drift.")?,
-            Ok(Some(diff)) => {
-                found += diff.len();
-                for d in diff {
+            Ok(Some(drift)) => {
+                found += drift.found.len();
+                for d in drift.found.iter().chain(&drift.notes) {
                     writeln!(w, "{label}: {d}")?;
+                }
+                if drift.found.is_empty() {
+                    writeln!(w, "{label}: No drift.")?;
                 }
             }
             Err(e) => {
@@ -686,19 +744,26 @@ async fn drift<DB: TenantDb>(
         Ok(())
     };
     let registry = f.pools.registry_pool();
-    let reg = crate::migrate::v2::cli::drift_lines(&registry, Target::Registry)
+    let missing = |what: &str| {
+        Ok(Some(Drift {
+            found: vec![what.to_owned()],
+            notes: Vec::new(),
+        }))
+    };
+    let reg = drift_report(&registry, &project, RunAs::Registry)
         .await
         .map_err(|e| e.to_string());
     each(w, "registry", reg)?;
     for (slug, t) in fleet::targets(f.pools, f.registry_url, Tenants::All).await? {
         let r = match t {
             Reached::Unreachable(e) => Err(e.to_string()),
-            Reached::MissingSchema => Ok(Some(vec!["schema missing".to_owned()])),
-            Reached::MissingFile(_) => Ok(Some(vec!["database file missing".to_owned()])),
+            Reached::MissingSchema => missing("schema missing"),
+            Reached::MissingFile(_) => missing("database file missing"),
             Reached::Target(t) => match t.open().await {
                 Err(e) => Err(e.to_string()),
                 Ok(open) => {
-                    let r = crate::migrate::v2::cli::drift_lines(&open.pool, Target::Tenant).await;
+                    let run_as = fleet::tenant_opts(&t).run_as;
+                    let r = drift_report(&open.pool, &project, run_as).await;
                     open.close().await;
                     r.map_err(|e| e.to_string())
                 }

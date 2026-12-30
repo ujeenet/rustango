@@ -766,3 +766,27 @@ async fn the_other_verbs_read_an_equals_sign() {
         assert_eq!(joined, spaced, "{verb:?} {flag}");
     }
 }
+
+/// Two leaves in an app of a configured database: `--rebase=<id>` moves one,
+/// `--merge` joins them.
+#[tokio::test]
+async fn two_leaves_of_an_alias_app_rebase_or_merge() {
+    let _aliases = aliases().lock().await;
+    for (args, made) in [
+        (["make", "--rebase=0002_b", "--app=reports"], "0003_b.json"),
+        (["make", "--merge", "--app=reports"], "0003_merge.json"),
+    ] {
+        let l = lab().await;
+        for (id, column) in [("0002_a", "a"), ("0002_b", "b")] {
+            write_migration(
+                &l.reports_dir,
+                add_column("reports", id, "0001_entries", column, Some(R)),
+            );
+        }
+        cli(&l.pool, &l.dir, &args)
+            .await
+            .unwrap_or_else(|e| panic!("{args:?}: {e}"));
+        assert!(l.reports_dir.join(made).is_file(), "{args:?}");
+        cli(&l.pool, &l.dir, &["apply"]).await.unwrap();
+    }
+}
