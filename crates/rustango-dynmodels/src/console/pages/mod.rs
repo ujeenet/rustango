@@ -24,8 +24,9 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::response::{IntoResponse as _, Redirect, Response};
 use rustango::__dynmodels::DdlTarget;
 use rustango::admin::{AdminCrumb, AdminHtml, AdminPage, AdminSession, AdminViewCtx};
-use rustango::core::Model as _;
+use rustango::core::{Column as _, Model as _};
 use rustango::orm::audit::AuditOp;
+use rustango::query::QuerySet;
 use rustango::sql::Pool;
 use serde_json::{json, Value};
 use tera::{Context, Tera};
@@ -315,6 +316,15 @@ impl Page {
         Err(self.explain(&DynModelError::Stale {
             table: row.name.clone(),
         }))
+    }
+
+    /// The uploads [`owns`](Self::owns) lets this user see, newest first.
+    fn own_uploads(&self) -> QuerySet<DynUpload> {
+        let all = DynUpload::objects().order_by(&[("id", true)]);
+        if self.is_trusted() {
+            return all;
+        }
+        all.where_(DynUpload::person.eq(json!(Person::of(&self.parts))))
     }
 
     /// Who gave a file may see its import, and a superuser.

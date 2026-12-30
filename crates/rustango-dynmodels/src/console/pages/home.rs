@@ -88,14 +88,14 @@ async fn imports(page: &Page, all: &[DynTable]) -> Vec<(DynUploadState, Value)> 
     if !page.console.can_import() {
         return Vec::new();
     }
-    let newest = DynUpload::objects().order_by(&[("id", true)]).limit(200);
+    let newest = page.own_uploads().limit(200);
     let newest = newest.fetch(page.pool()).await.unwrap_or_else(|e| {
         tracing::warn!(target: "rustango::dynmodels", error = %e, "the imports");
         Vec::new()
     });
     let one = |u: &DynUpload| {
         let t = all.iter().find(|t| id_of(t) == u.table_id)?;
-        if !page.owns(u) || !page.ctx.holds(&t.name, "add") {
+        if !page.ctx.holds(&t.name, "add") {
             return None;
         }
         let url = format!("/{}/__data/import/{}", t.name, upload_id(u));

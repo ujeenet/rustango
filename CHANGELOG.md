@@ -139,6 +139,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Admin list: "Clear all" stays in the trash view, and with an action chosen in both bars the bar you pressed wins.
 - Admin: a linked row named by a number, a date or a yes/no field shows that name in lists and suggestions.
 - Admin: a slug filled in as you type is the one `slugify` makes, also for letters such as `ß` and `ø`. The same goes for the new-tenant page.
+- "Warehouse" page: your own imports stay in the list when other people import many files.
 - `slugify_unicode` keeps combining marks, so Hindi or Thai words are not split.
 - Audit log: a page past the end shows the last page.
 - Admin date filter: a day the month does not have, such as 31 February, is ignored.

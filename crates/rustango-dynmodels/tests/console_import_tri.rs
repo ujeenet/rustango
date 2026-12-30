@@ -265,7 +265,7 @@ async fn only_who_may_imports<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let refused = reader.upload(NEW, "t", "a.csv", file).await;
     assert_eq!(refused.status, 403, "{}", refused.body);
 
-    let writer = [ADMIN, "ud_cities.view", "ud_cities.add"];
+    let writer = [ADMIN, "dyn_table.view", "ud_cities.view", "ud_cities.add"];
     let anna = person(tt, &jobs, "anna", &writer).await;
     assert_eq!(anna.upload(NEW, "x", "a.csv", file).await.status, 403);
     let large = "x".repeat(fixture::LARGEST + 1);
@@ -293,6 +293,24 @@ async fn only_who_may_imports<DB: TenantDb>(tt: &TwoTenants<DB>) {
 
     let other = person(tt, &jobs, "other", &writer).await;
     assert_eq!(other.get(&at).await.status, 404);
+
+    // However many newer files others gave, her own stays on her lists.
+    let theirs = uploaded(&other, file).await;
+    let pool = tt.pool(Side::A).await.unwrap();
+    let newest = DynUpload::objects().order_by(&[("id", true)]).limit(1);
+    let row = newest.fetch(&pool).await.unwrap().remove(0);
+    for _ in 0..200 {
+        let mut more = row.clone();
+        more.id = rustango::Auto::Unset;
+        more.file.clear();
+        more.insert(&pool).await.unwrap();
+    }
+    for list in [NEW, "/dyn_table"] {
+        let page = anna.ok(list).await;
+        assert!(page.contains(&at), "{list}: {page}");
+        assert!(!page.contains(&theirs), "{list}: {page}");
+    }
+    other.post(&theirs, "act=drop").await.saved();
     assert_eq!(other.post(&at, "act=drop").await.status, 404);
     let wrong_table = at.replace("ud_cities", "ud_countries");
     assert_eq!(anna.get(&wrong_table).await.status, 404);
