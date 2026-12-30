@@ -5434,6 +5434,168 @@ async fn a_rerun_fleet_down_stops_at_the_same_targets() {
     }
 }
 
+/// A `down` cut short stays open when only one tenant is migrated again: the
+/// tenants it finished keep their heads. A run of every tenant ends it.
+async fn a_partial_apply_keeps_the_rollback_open<DB: TenantDb>(
+    kind: crate::core::tenant::BackendKind,
+    registry_url: &str,
+    urls: [String; 2],
+) {
+    use crate::migrate::v2::ledger::fleet_open_down;
+    let raw = rustango::sql::DbPool::<DB>::connect(registry_url)
+        .await
+        .unwrap();
+    let registry = DB::into_pool(raw.clone());
+    let pools = TenantPools::new(raw);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    put(
+        &dir,
+        "0001_items",
+        &file("0001_items", &[], "tenant", items()),
+    );
+    // Rolled back it writes a row 9, which d1 has already.
+    let mark = json!([{"op": "data_sql", "v": 1, "id": "mark_v1",
+        "tables": {"write": ["items"]},
+        "up": {"any": "DELETE FROM {{t:items}} WHERE {{c:id}} = 9"},
+        "down": {"any": "INSERT INTO {{t:items}} ({{c:id}}, {{c:code}}) VALUES (9, '9')"}}]);
+    put(
+        &dir,
+        "0002_mark",
+        &file("0002_mark", &["0001_items"], "tenant", mark),
+    );
+    run_fleet(&pools, &dir, registry_url, &FleetOptions::default())
+        .await
+        .unwrap();
+    for (slug, url) in ["d0", "d1"].into_iter().zip(&urls) {
+        let mut org = crate::testkit::org_with(|o| {
+            o.id = crate::sql::Auto::default();
+            o.slug = slug.into();
+            o.display_name = slug.into();
+            o.storage_mode = StorageMode::Database;
+            o.backend_kind = kind;
+            o.database_url = Some(url.clone());
+            o.schema_name = None;
+            o.host_pattern = None;
+            o.port = None;
+            o.path_prefix = None;
+        });
+        org.insert(&registry).await.unwrap();
+    }
+    let cli = |args: &'static [&'static str]| tenancy_cli(&pools, registry_url, &dir, args);
+    let down: &[&str] = &["dbmigrate", "down", "1", "--all-tenants"];
+    cli(&["dbmigrate", "apply"]).await.unwrap();
+    let [d0, d1] = [&urls[0], &urls[1]];
+    let (d0, d1) = (
+        Pool::connect(d0).await.unwrap(),
+        Pool::connect(d1).await.unwrap(),
+    );
+    let run = |sql: &'static str| raw_execute_pool(sql, Vec::new(), &d1);
+    run("INSERT INTO items (id, code) VALUES (9, 'x')")
+        .await
+        .unwrap();
+    cli(down).await.expect_err("d1 has a row 9");
+    assert_eq!(
+        count(&d0, "SELECT COUNT(*) FROM items WHERE code = '9'").await,
+        1
+    );
+    run("DELETE FROM items").await.unwrap();
+
+    cli(&["dbmigrate", "apply", "--tenant", "d1", "--resume-forward"])
+        .await
+        .unwrap();
+    cli(&["dbmigrate", "apply", "--registry"]).await.unwrap();
+    cli(down).await.unwrap();
+    for (pool, slug) in [(&d0, "d0"), (&d1, "d1")] {
+        assert!(has_table(pool, "items").await, "{slug} lost 0001_items");
+        assert_eq!(count(pool, "SELECT COUNT(*) FROM items").await, 1, "{slug}");
+    }
+    assert!(fleet_open_down(&registry).await.unwrap().is_none());
+
+    // Its process died: a partial run takes the record over, still open.
+    let open = |at: &'static str| {
+        let sql = format!(
+            "INSERT INTO __rustango_fleet_runs__ (run_id, direction, plan_hash, state, \
+             heartbeat_at, started_at) VALUES ('{at}', 'down', 'p', 'running', \
+             '2020-01-01 00:00:00', '2020-01-01 00:00:00')"
+        );
+        let registry = registry.clone();
+        async move { raw_execute_pool(&sql, Vec::new(), &registry).await.unwrap() }
+    };
+    open("dead").await;
+    let fo = |only: Option<Only>| FleetOptions {
+        only,
+        stale_after: Some(std::time::Duration::from_secs(1)),
+        ..FleetOptions::default()
+    };
+    let part = fo(Some(Only::Registry));
+    run_fleet(&pools, &dir, registry_url, &part).await.unwrap();
+    let left = fleet_open_down(&registry).await.unwrap();
+    assert_eq!(left.map(|(id, _)| id).as_deref(), Some("dead"));
+    run_fleet(&pools, &dir, registry_url, &fo(None))
+        .await
+        .unwrap();
+    assert!(fleet_open_down(&registry).await.unwrap().is_none());
+    for pool in [d0, d1, registry] {
+        pool.close().await;
+    }
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_partial_apply_keeps_the_rollback_open_pg() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("DATABASE_URL", "postgres") else {
+        return;
+    };
+    let (r, a, b) = (
+        Scratch::create(&admin, "par").await,
+        Scratch::create(&admin, "paa").await,
+        Scratch::create(&admin, "pab").await,
+    );
+    a_partial_apply_keeps_the_rollback_open::<sqlx::Postgres>(
+        crate::core::tenant::BackendKind::Postgres,
+        &r.url,
+        [a.url.clone(), b.url.clone()],
+    )
+    .await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn a_partial_apply_keeps_the_rollback_open_mysql() {
+    let _g = serial().lock().await;
+    let test = "a_partial_apply_keeps_the_rollback_open_mysql";
+    let Some(admin) = engine_mysql_url(test).await else {
+        return;
+    };
+    let (r, a, b) = (
+        Scratch::create(&admin, "par").await,
+        Scratch::create(&admin, "paa").await,
+        Scratch::create(&admin, "pab").await,
+    );
+    a_partial_apply_keeps_the_rollback_open::<sqlx::MySql>(
+        crate::core::tenant::BackendKind::MySql,
+        &r.url,
+        [a.url.clone(), b.url.clone()],
+    )
+    .await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_partial_apply_keeps_the_rollback_open_sqlite() {
+    let _g = serial().lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let url = |n: &str| format!("sqlite:{}?mode=rwc", dir.path().join(n).display());
+    a_partial_apply_keeps_the_rollback_open::<sqlx::Sqlite>(
+        crate::core::tenant::BackendKind::Sqlite,
+        &url("registry.db"),
+        [url("a.db"), url("b.db")],
+    )
+    .await;
+}
+
 /// `--canary` keeps the order given, and a slug no tenant has is refused
 /// before anything runs (8.3).
 #[cfg(feature = "postgres")]

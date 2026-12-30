@@ -913,10 +913,14 @@ async fn fleet_body<DB: TenantDb>(
         .map_err(|e| migrate_err(run::RunError::Load(e)))?;
     // The record first: another plan's unfinished run refuses before any write.
     report.run_id = run::new_run_id();
+    let kind = match fo.only {
+        None => crate::migrate::v2::ledger::FleetRun::Up,
+        Some(_) => crate::migrate::v2::ledger::FleetRun::UpPart,
+    };
     crate::migrate::v2::ledger::fleet_open(
         registry,
         &report.run_id,
-        "up",
+        kind,
         &run::plan_hash(&project),
         fo.abandon,
         fo.stale_after.unwrap_or(run::STALE_AFTER),

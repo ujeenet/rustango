@@ -95,6 +95,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `dbmigrate apply --plan` in a tenancy project makes the same checks as `apply`, and counts the registry's own new files.
 - `dbmigrate check --drift` also compares the tables that exist in every database, and lists temporary defaults in a tenancy project too.
 - `dbmigrate check` in a tenancy project no longer warns that applied tenant files are pending, and files of a configured database are looked up there.
+- `dbmigrate apply --tenant` or `--registry` keeps an unfinished `down` of all tenants open. Before, the same `down` run again took the finished tenants back one more step.
 - Tenancy: warnings of a migration are printed with the database's name, and logged at boot.
 - `migrate::v2::testing::at` tests data steps of registry, every-database and configured-database files.
 - Password changes and resets, and operator changes from the command line, are written to the audit log.

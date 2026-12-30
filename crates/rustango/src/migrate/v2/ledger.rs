@@ -550,11 +550,34 @@ fn fleet_runs_table() -> TableState {
     )
 }
 
+/// What a fleet run does.
+#[cfg(feature = "tenancy")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FleetRun {
+    /// Every tenant, the registry too.
+    Up,
+    /// One tenant or the registry alone.
+    UpPart,
+    Down,
+}
+
+#[cfg(feature = "tenancy")]
+impl FleetRun {
+    /// The record's `direction`.
+    fn direction(self) -> &'static str {
+        match self {
+            Self::Up | Self::UpPart => "up",
+            Self::Down => "down",
+        }
+    }
+}
+
 /// Open a fleet run record. Called under the fleet lock, so a `running`
 /// row is a run that died: the same plan and direction resumes it.
 /// Another one is taken over (`taken_over`) once its heartbeat stayed
 /// older than `take_over` (6.11), and refuses before that unless `abandon`.
 /// A `down` run that did not finish is abandoned: its targets no longer hold.
+/// After [`FleetRun::UpPart`] they do, for every other tenant, so it stays.
 ///
 /// # Errors
 /// Another plan's unfinished run, or driver failures.
@@ -562,7 +585,7 @@ fn fleet_runs_table() -> TableState {
 pub(crate) async fn fleet_open(
     registry: &Pool,
     run_id: &str,
-    direction: &str,
+    run: FleetRun,
     plan_hash: &str,
     abandon: bool,
     take_over: std::time::Duration,
@@ -577,6 +600,7 @@ pub(crate) async fn fleet_open(
         )
         .await?;
     }
+    let direction = run.direction();
     let t = d.quote_ident(FLEET_RUNS);
     let open: Vec<(String, String, String)> = raw_query_pool(
         &format!(
@@ -595,6 +619,7 @@ pub(crate) async fn fleet_open(
             "abandoned"
         } else {
             match fleet_dead(registry, &id, take_over).await? {
+                Ok(()) if run == FleetRun::UpPart && dir == "down" => "failed",
                 Ok(()) => "taken_over",
                 Err(why) => {
                     return Err(MigrateError::Validation(format!(
@@ -611,18 +636,20 @@ pub(crate) async fn fleet_open(
         tracing::warn!(target: "rustango::migrate", run = %id, by = %run_id, "unfinished fleet run {to}");
         fleet_set(registry, &id, to).await?;
     }
-    raw_execute_pool(
-        &format!(
-            "UPDATE {t} SET state = {} WHERE direction = {} AND state IN ({}, {})",
-            p(registry, 1),
-            p(registry, 2),
-            p(registry, 3),
-            p(registry, 4),
-        ),
-        vec![s("abandoned"), s("down"), s("failed"), s("stopped")],
-        registry,
-    )
-    .await?;
+    if run != FleetRun::UpPart {
+        raw_execute_pool(
+            &format!(
+                "UPDATE {t} SET state = {} WHERE direction = {} AND state IN ({}, {})",
+                p(registry, 1),
+                p(registry, 2),
+                p(registry, 3),
+                p(registry, 4),
+            ),
+            vec![s("abandoned"), s("down"), s("failed"), s("stopped")],
+            registry,
+        )
+        .await?;
+    }
     let opt = detail.map_or(SqlValue::Null, s);
     raw_execute_pool(
         &format!(

@@ -452,7 +452,7 @@ async fn down_locked<DB: TenantDb>(
         crate::migrate::v2::ledger::fleet_open(
             registry,
             &id,
-            "down",
+            crate::migrate::v2::ledger::FleetRun::Down,
             &run::plan_hash(&project),
             cmd.abandon,
             run::STALE_AFTER,
