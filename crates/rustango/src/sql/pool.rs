@@ -74,6 +74,19 @@ pub enum PoolError {
     Env(#[from] EnvError),
 }
 
+/// The backend a database URL's scheme names, in any case; `None` for a
+/// scheme [`Pool::connect`] refuses.
+pub(crate) fn scheme_kind(url: &str) -> Option<super::DialectKind> {
+    // SQLite is written both `sqlite:./path.db` and `sqlite://…`, so the
+    // scheme ends at the first colon.
+    match url.split(':').next()?.to_ascii_lowercase().as_str() {
+        "postgres" | "postgresql" => Some(super::DialectKind::Postgres),
+        "mysql" => Some(super::DialectKind::Mysql),
+        "sqlite" => Some(super::DialectKind::Sqlite),
+        _ => None,
+    }
+}
+
 /// An empty scheme has nothing to quote.
 fn scheme_problem(scheme: &str) -> String {
     if scheme.is_empty() {
@@ -337,14 +350,12 @@ impl Pool {
     ///   but its feature was off at build time.
     /// - [`PoolError::Connect`] when sqlx cannot reach the database.
     pub async fn connect(url: &str) -> Result<Self, PoolError> {
-        // SQLite is written both `sqlite:./path.db` and
-        // `sqlite://…`, so read the scheme up to the first colon.
-        let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
-        match scheme.as_str() {
-            "postgres" | "postgresql" => Self::connect_postgres_inner(url).await,
-            "mysql" => Self::connect_mysql_inner(url).await,
-            "sqlite" => Self::connect_sqlite_inner(url).await,
-            _ => Err(PoolError::unsupported_scheme(url)),
+        use super::DialectKind;
+        match scheme_kind(url) {
+            Some(DialectKind::Postgres) => Self::connect_postgres_inner(url).await,
+            Some(DialectKind::Mysql) => Self::connect_mysql_inner(url).await,
+            Some(DialectKind::Sqlite) => Self::connect_sqlite_inner(url).await,
+            None => Err(PoolError::unsupported_scheme(url)),
         }
     }
 

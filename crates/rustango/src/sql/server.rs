@@ -190,6 +190,16 @@ impl ServerHost {
         }
     }
 
+    /// Whether both name one server, however the host is spelled. The stored
+    /// text stays as written: login names are derived from it.
+    pub(crate) fn same_server(&self, other: &Self) -> bool {
+        let split = |s: &'_ Self| match s.0.rsplit_once(':') {
+            Some((host, port)) => (normalized_host(host), port.to_owned()),
+            None => (s.0.clone(), String::new()),
+        };
+        split(self) == split(other)
+    }
+
     /// The server a URL connects to; `None` when unreadable or SQLite.
     pub(crate) fn of_url(url: &str) -> Option<Self> {
         use crate::core::tenant::BackendKind;
@@ -213,6 +223,17 @@ impl ServerHost {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// `[::1]` → `::1`, `DB.Example.` → `db.example`.
+#[cfg(feature = "tenancy")]
+pub(crate) fn normalized_host(h: &str) -> String {
+    let h = h.trim();
+    let h = h
+        .strip_prefix('[')
+        .and_then(|x| x.strip_suffix(']'))
+        .unwrap_or(h);
+    h.strip_suffix('.').unwrap_or(h).to_ascii_lowercase()
 }
 
 /// Every tenant login's name starts with this; no other login may.

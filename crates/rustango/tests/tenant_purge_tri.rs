@@ -1527,6 +1527,42 @@ async fn database_purge_refuses_an_idle_tenant_on_a_host_alias() {
     assert!(!database_exists(&pool, &db).await);
 }
 
+/// The other tenant's URL names no database, so it opens the one called
+/// like its login. It cannot sign in now, so only the text tells.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[allow(irrefutable_let_patterns)]
+async fn database_purge_refuses_a_tenant_whose_url_names_no_database() {
+    let _guard = rustango::testkit::matrix::live_lock().lock().await;
+    let Some(pool) = rustango::testkit::matrix::Backend::Postgres.pool().await else {
+        eprintln!("DATABASE_URL not set — skipping");
+        return;
+    };
+    setup(&pool).await;
+    let (a, db) = org_with_database(&pool, "nodb").await;
+    let url = a.database_url.clone().unwrap();
+    let (_, server) = url.rsplit_once('@').unwrap();
+    let server = server.split('/').next().unwrap();
+    let mut b = rustango::testkit::org_with(|o| {
+        o.slug = format!("{}-b", a.slug);
+        o.display_name = "b".into();
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.database_url = Some(format!("postgres://{db}:wrong@{server}"));
+    });
+    b.save(&pool).await.unwrap();
+
+    let refused = purge_on(&pool, &a.slug).await;
+    let kept = database_exists(&pool, &db).await;
+    b.delete(&pool).await.unwrap();
+    let err = refused.expect_err("B's database");
+    assert!(err.to_string().contains(&b.slug), "{err}");
+    assert!(kept, "B's database was dropped");
+    purge_on(&pool, &a.slug)
+        .await
+        .expect("purge once A is alone");
+    assert!(!database_exists(&pool, &db).await);
+}
+
 /// Another tenant whose URL no longer resolves (a rotated key, an unset
 /// variable) is logged, not a reason to keep A's database.
 #[cfg(feature = "postgres")]

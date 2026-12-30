@@ -902,14 +902,11 @@ async fn resume_hand_over(
         Err(e) => return rep.fail(Step::Check, e).await,
     };
     rep.ok(Step::Check).await;
-    for step in [
-        Step::EnsureLogin,
-        Step::RebuildDefiners,
-        Step::SwitchLogin,
-        Step::Settle,
-    ] {
+    for step in [Step::EnsureLogin, Step::RebuildDefiners, Step::SwitchLogin] {
         rep.skipped(step, "done by an earlier run").await;
     }
+    // That run may have stopped before the other servers switched.
+    settle_switch(rep).await;
     let db = scope.db().expect("a database scope");
     rep.started(Step::HandOver).await;
     match hand_over(admin, from, login.login(), &plan, db).await {
@@ -1005,9 +1002,7 @@ async fn adopt_with<DB: TenantDb>(
     }
     rep.ok(Step::SwitchLogin).await;
 
-    rep.started(Step::Settle).await;
-    tokio::time::sleep(crate::tenancy::resolver::org_change_settles_within()).await;
-    rep.ok(Step::Settle).await;
+    settle_switch(rep).await;
 
     rep.started(Step::HandOver).await;
     let Some(from) = &a.from else {
@@ -1021,6 +1016,13 @@ async fn adopt_with<DB: TenantDb>(
         }
         Err(e) => rep.fail(Step::HandOver, e.into()).await,
     }
+}
+
+/// Wait until no server opens the tenant with the URL [`switch`] replaced.
+async fn settle_switch(rep: &OpReporter<'_>) {
+    rep.started(Step::Settle).await;
+    tokio::time::sleep(crate::tenancy::resolver::org_edit_settles_within()).await;
+    rep.ok(Step::Settle).await;
 }
 
 /// The URL on the derived login, and for a stored login its record, in one
@@ -1118,6 +1120,18 @@ mod tests {
     use super::*;
     use crate::auth::signed_cookie::SessionSecret;
     use crate::sql::server::ServerHost;
+
+    /// Other servers keep the old URL for a whole cache TTL after the switch,
+    /// so the old login is handed over no sooner.
+    #[tokio::test(start_paused = true)]
+    async fn the_hand_over_waits_out_the_tenant_cache() {
+        #[cfg(feature = "testkit")]
+        crate::tenancy::decommission::SKIP_SETTLE
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let start = tokio::time::Instant::now();
+        settle_switch(&OpReporter::new(None)).await;
+        assert!(start.elapsed() >= crate::tenancy::resolver::CACHE_TTL);
+    }
 
     fn login(previous: bool) -> TenantLogin {
         let deriver = super::super::LoginDeriver::new(

@@ -830,7 +830,7 @@ impl Parts {
         if self.is_sqlite() {
             return lacks(&[Part::Name]);
         }
-        let mut missing = if url.starts_with("postgres://") || url.starts_with("postgresql://") {
+        let mut missing = if is_postgres(url) {
             lacks(&[Part::Host, Part::User, Part::Name])
         } else {
             lacks(&[Part::Driver, Part::Host, Part::User, Part::Name])
@@ -1341,6 +1341,10 @@ fn shown(url: &str) -> String {
     }
 }
 
+fn is_postgres(url: &str) -> bool {
+    crate::sql::scheme_kind(url) == Some(crate::sql::DialectKind::Postgres)
+}
+
 /// What [`choose`] took from one place.
 struct Chosen {
     url: String,
@@ -1371,9 +1375,9 @@ fn choose(
         return chosen(parts.assemble(place)?, true, None);
     };
     // One scheme downstream, so callers match on `postgres://`.
-    let url = match url.strip_prefix("postgresql://") {
-        Some(rest) => format!("postgres://{rest}"),
-        None => url,
+    let url = match url.split_once("://") {
+        Some((_, rest)) if is_postgres(&url) => format!("postgres://{rest}"),
+        _ => url,
     };
     if parts.is_empty() {
         return chosen(url, false, None);
@@ -1856,9 +1860,10 @@ mod tests {
     #[test]
     fn database_url_normalizes_postgresql_scheme() {
         let mut g = db_env();
-        g.set("DATABASE_URL", "postgresql://x@y:1/z");
-        let url = database_url_from_env().unwrap();
-        assert_eq!(url, "postgres://x@y:1/z");
+        for url in ["postgresql://x@y:1/z", "POSTGRES://x@y:1/z"] {
+            g.set("DATABASE_URL", url);
+            assert_eq!(database_url_from_env().unwrap(), "postgres://x@y:1/z");
+        }
     }
 
     #[test]
@@ -2139,13 +2144,15 @@ mod tests {
                 "mysql://u@h:3306/d"
             );
         }
-        // `postgresql://` is PostgreSQL too.
-        let mut pairs = parts.to_vec();
-        pairs.push(("DATABASE_URL", "postgresql://u@old/d"));
-        assert_eq!(
-            resolve_database_url(&vars(&pairs)).unwrap(),
-            "postgres://u@h:5432/d"
-        );
+        // `postgresql://` is PostgreSQL too, in any case.
+        for url in ["postgresql://u@old/d", "Postgres://u@old/d"] {
+            let mut pairs = parts.to_vec();
+            pairs.push(("DATABASE_URL", url));
+            assert_eq!(
+                resolve_database_url(&vars(&pairs)).unwrap(),
+                "postgres://u@h:5432/d"
+            );
+        }
     }
 
     /// Chosen parts with a mistake stop the start; they never fall back.

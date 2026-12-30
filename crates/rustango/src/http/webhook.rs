@@ -191,12 +191,7 @@ pub fn verify_delivery(
     let Ok(at) = headers.timestamp.parse::<i64>() else {
         return false;
     };
-    // A clock that cannot be read accepts no delivery.
-    let Ok(now) = crate::core::clock::unix_now_i64() else {
-        return false;
-    };
-    let max_age = i64::try_from(max_age.as_secs()).unwrap_or(i64::MAX);
-    if now.abs_diff(at) > max_age.unsigned_abs() {
+    if !crate::core::clock::within_age(at, max_age) {
         return false;
     }
     let msg = delivery_message(headers.id, headers.event, headers.timestamp, body);

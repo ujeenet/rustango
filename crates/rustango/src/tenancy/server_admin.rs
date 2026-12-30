@@ -474,11 +474,7 @@ impl ServerAdmin {
                     ConnectFault::AuthFailed | ConnectFault::LoginNotAllowed
                 ) =>
             {
-                let backend = if url.starts_with("mysql") {
-                    DialectKind::Mysql
-                } else {
-                    DialectKind::Postgres
-                };
+                let backend = crate::sql::scheme_kind(url).unwrap_or(DialectKind::Postgres);
                 Ok(PrivilegeReport::refused(backend, d))
             }
             Err(e) => Err(e),

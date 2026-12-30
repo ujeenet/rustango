@@ -59,6 +59,21 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Data migration steps: `update` and `delete` respect `limit(n)`. Before, they changed every matching row.
 - `make:views`: the edit form keeps a stored `false` in an `Option<bool>` and a choice that is no longer listed. Run `make:views` again to get the new form.
 - `UpdateView`: an unticked checkbox saves `false` in an `Option<bool>` too. Before, it saved `NULL`.
+- Schema aliases: a new tenant can no longer take a database name that belongs to a tenant from `url_template`. Before, its first run could use that tenant's database.
+- Purge: a tenant whose PostgreSQL URL names no database keeps that database safe also when it cannot sign in at the moment.
+- A tenant suspended on another server is never put back into the tenant cache by a lookup that was already running.
+- Tenant webhook: a slug that no hostname can hold (over 63 characters, or a hyphen at either end) is refused at once. Before, it was accepted and the run failed later.
+- Tenant webhook: an empty `host_pattern` or `display_name` counts as not sent.
+- `run-server --apex` counts everywhere the apex domain is read, such as the check that no tenant takes the apex host.
+- A failed create on a saved server drops its new database also while a session is still open in it. If that fails, the run and the error say what is left.
+- `ensure-tenant-roles --adopt` waits 30 seconds before it drops the old login, also when it goes on after a stopped run. Before, other servers could lose their login.
+- Content type ids are read again after another server created or purged a tenant.
+- A saved server is found as a tenant's admin when the URL writes its host as `[::1]` or with a dot at the end.
+- A server is not removed while a tenant of an old, unlinked database record lives.
+- `POSTGRES://`, `PostgreSQL://` and `MySQL://` are read like the lowercase schemes in every place.
+- Two edits of one tenant at the same time can no longer leave it without a host, a path prefix and a port.
+- A create, resume or purge from the console keeps the migration lock timeout its caller set, and runs on the main runtime in per-core mode.
+- After a registry outage, the check for tenants in maintenance runs once, not once for each missed turn.
 - `migrate-tenant-storage` is recorded as a run. A purge, password change or setup can no longer start in the middle of a move, nor a move in the middle of them.
 - Purge reads the tenant again after it opens its run, so a tenant moved meanwhile is not purged at its old place.
 - Operator console: a purge started there is written to the audit log when it fails too.

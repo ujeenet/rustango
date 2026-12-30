@@ -65,7 +65,7 @@ macro_rules! typed {
 
 async fn setup(_: &Pool) {}
 
-/// Keys set, and pods converge fast so an adopt waits two seconds.
+/// Keys set, and pods converge fast so a login rotation waits two seconds.
 fn prepare() {
     std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
     // 32 bytes, base64: the tenant logins' derivation secret.
@@ -1087,6 +1087,8 @@ async fn adopt_resumes_a_stopped_hand_over(pool: &Pool) {
     exec_text(&env.registry, &unblock).await;
     let out = env.run(&adopt).await.expect("the hand-over resumes");
     assert!(out.contains("  switch_login ... skipped"), "{out}");
+    // The first run stopped at an unknown moment, so the wait is run again.
+    assert!(out.contains("  settle ... ok"), "{out}");
     assert!(out.contains("  hand_over ... ok"), "{out}");
     assert!(!env.login_exists(&old).await, "the stored login stays");
     let (run, steps) = env.last_run(&a, RunKind::AdoptLogin).await;

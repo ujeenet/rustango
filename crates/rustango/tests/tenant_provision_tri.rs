@@ -1797,6 +1797,63 @@ async fn late_failures_roll_back(pool: &Pool) {
     }
 }
 
+/// A failed login create ends the sessions in the database it made, so
+/// neither is left behind.
+async fn a_failed_login_create_drops_a_database_in_use(pool: &Pool) {
+    use rustango::tenancy::provision::{ProvisionEvent, ProvisionStep, StepStatus};
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let env = Env::new(pool).await;
+    if !env.server_backend() {
+        return;
+    }
+    env.add_server("main").await;
+    let a = slug("inuse");
+    env.clean(&[&a]).await;
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(Some(released));
+    let url = on_db(&env.url, &a);
+    // On its own thread and runtime: the observer may not await.
+    let hold_open = |e: ProvisionEvent| {
+        let ProvisionEvent::Step { step, status } = e else {
+            return;
+        };
+        if step != ProvisionStep::CreateLogin || !matches!(status, StepStatus::Started) {
+            return;
+        }
+        let Some(released) = released.lock().unwrap().take() else {
+            return;
+        };
+        let (open, opened) = std::sync::mpsc::channel();
+        let url = url.clone();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let _pool = rt.block_on(Pool::connect(&url)).expect("a session inside");
+            open.send(()).unwrap();
+            let _ = released.recv();
+        });
+        opened.recv().expect("the session is open");
+    };
+    std::env::set_var("RUSTANGO_PROVISION_FAIL_AT", "create_login");
+    let request = rustango::testkit::routed(ProvisionRequest::on_server(&a, "main"));
+    let done = typed!(env.registry, p => provision::provision_tenant_recorded(
+        &p, &env.url, &env.dir("good"), &request, Some(&hold_open), None, None,
+    )
+    .await)
+    .map(drop);
+    std::env::remove_var("RUSTANGO_PROVISION_FAIL_AT");
+    let steps = env.steps(&a).await;
+    let clean = env.nothing_left(&a).await;
+    drop(release);
+    done.expect_err("injected");
+    assert!(clean, "the database or login survived: {steps:?}");
+    assert!(env.records(&a).await.is_empty(), "the record survived");
+    assert!(steps.iter().any(|s| s == "rollback:ok"), "{steps:?}");
+}
+
 /// A record an interrupted run left is reclaimed when it says the database
 /// is rustango's; a fresh one means a run is in progress and is refused.
 async fn an_interrupted_run_is_reclaimed(pool: &Pool) {
@@ -3721,6 +3778,7 @@ tri_dialect_test! {
         a_login_that_cannot_sign_in_is_rolled_back,
         the_tenant_database_takes_the_registry_collation,
         late_failures_roll_back,
+        a_failed_login_create_drops_a_database_in_use,
         a_purge_keeps_an_app_database_it_did_not_make,
         the_tenant_login_uses_its_app_database,
         ensuring_the_login_keeps_its_app_database,

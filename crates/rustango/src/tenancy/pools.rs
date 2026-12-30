@@ -554,13 +554,22 @@ impl TenantUrls {
         &self.registry
     }
 
+    pub(crate) fn secrets(&self) -> &TenantSecrets {
+        &self.secrets
+    }
+
+    /// `org`'s URL, its own or the template's, before any login goes in.
+    pub(crate) async fn url(&self, org: &Org) -> Result<String, TenancyError> {
+        let reference = self.database_url_ref(org)?;
+        Ok(self.secrets.resolve(&reference).await?)
+    }
+
     /// See [`TenantPools::pool_login`].
     pub(crate) async fn pool_login(
         &self,
         org: &Org,
     ) -> Result<super::logins::PoolLogin, TenancyError> {
-        let reference = self.database_url_ref(org)?;
-        let url = self.secrets.resolve(&reference).await?;
+        let url = self.url(org).await?;
         let generation = super::logins::LoginGeneration::of(org)?;
         let login = super::logins::PoolLogin::resolve(
             &org.slug,
@@ -1687,6 +1696,8 @@ impl<DB: TenantDb> TenantPools<DB> {
             // A watcher that dies (a panic, its runtime gone) hands the gate back.
             let _watching = Watching(pools.clone());
             let mut tick = tokio::time::interval(MAINTENANCE_RECHECK);
+            // After a registry outage, one read, not one per missed tick.
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tick.tick().await;
                 let Some(pools) = pools.upgrade() else { return };
@@ -3831,7 +3842,7 @@ pub(crate) fn tag_org_url<'a>(org: &Org, url: &'a str) -> std::borrow::Cow<'a, s
 /// Add `application_name=<tag>` to a Postgres URL: a startup parameter, not
 /// a session `SET`, so it never leaks. Last in the query, so it wins.
 fn tag_postgres_url<'a>(url: &'a str, tag: Option<&str>) -> std::borrow::Cow<'a, str> {
-    let pg = url.starts_with("postgres:") || url.starts_with("postgresql:");
+    let pg = BackendKind::of_url(url) == Some(BackendKind::Postgres);
     match tag {
         Some(tag) if pg => {
             let sep = if url.contains('?') { '&' } else { '?' };
@@ -3888,6 +3899,10 @@ mod tag_postgres_url_tests {
         assert_eq!(
             tag_postgres_url("postgresql://h/db", Some("t")),
             "postgresql://h/db?application_name=t"
+        );
+        assert_eq!(
+            tag_postgres_url("PostgreSQL://h/db", Some("t")),
+            "PostgreSQL://h/db?application_name=t"
         );
         assert_eq!(tag_postgres_url("mysql://h/db", Some("t")), "mysql://h/db");
         assert_eq!(tag_postgres_url("postgres://h/db", None), "postgres://h/db");

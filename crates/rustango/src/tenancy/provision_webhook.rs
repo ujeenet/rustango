@@ -378,11 +378,9 @@ async fn handle(
         .map_err(|e| Refusal::Malformed(format!("payload is not the expected JSON: {e}")))?;
 
     // ---- 3. Replay window ----
-    let age = chrono::Utc::now().timestamp() - payload.timestamp;
-    let tolerance = i64::try_from(state.config.timestamp_tolerance.as_secs()).unwrap_or(i64::MAX);
     // Both directions: a timestamp far in the *future* is as much a
     // sign of a forged or misconfigured sender as a stale one.
-    if age.abs() > tolerance {
+    if !crate::core::clock::within_age(payload.timestamp, state.config.timestamp_tolerance) {
         return Err(Refusal::Stale);
     }
 
@@ -600,18 +598,9 @@ fn build_request(
             "send `slug` or `display_name`".to_owned(),
         ));
     }
-    // A slug becomes a database name, a schema name and a subdomain
-    // label. Anything outside this set is either a quoting problem
-    // waiting to happen or a hostname that cannot exist.
-    if !payload
-        .slug
-        .bytes()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    {
-        return Err(Refusal::Malformed(
-            "`slug` may contain only lowercase letters, digits and hyphens".to_owned(),
-        ));
-    }
+    super::provision::validate_slug(&payload.slug).map_err(Refusal::Malformed)?;
+    // Blank counts as not sent, as on every other way to make a tenant.
+    let given = |v: &Option<String>| v.clone().filter(|v| !v.trim().is_empty());
 
     let database_url = match (&config.url_policy, &payload.database_url) {
         // Refused, not ignored: a caller who sent a URL believes it
@@ -677,8 +666,8 @@ fn build_request(
     };
     Ok(ProvisionRequest {
         backend: config.backend,
-        display_name: payload.display_name.clone(),
-        host_pattern: payload.host_pattern.clone(),
+        display_name: given(&payload.display_name),
+        host_pattern: given(&payload.host_pattern),
         preflight: Preflight::default(),
         first_admin,
         ..ProvisionRequest::new(payload.slug.clone(), storage)
@@ -832,13 +821,30 @@ mod tests {
             "acme/../etc", // path traversal
             "acme'",       // quote
             "",            // empty
+            "-acme",       // no hostname label starts or ends with a hyphen
+            "acme-",
+            &"a".repeat(64), // longer than a hostname label
         ] {
             assert!(
-                build_request(&c, &payload(bad, None)).is_err(),
+                matches!(
+                    build_request(&c, &payload(bad, None)),
+                    Err(Refusal::Malformed(_))
+                ),
                 "slug `{bad}` should have been refused"
             );
         }
         assert!(build_request(&c, &payload("acme-2", None)).is_ok());
+    }
+
+    /// A blank field is one not sent, so the tenant gets the defaults.
+    #[test]
+    fn blank_fields_count_as_not_sent() {
+        let c = config(UrlPolicy::SchemaMode);
+        let mut p = payload("acme", None);
+        p.host_pattern = Some(String::new());
+        p.display_name = Some("  ".to_owned());
+        let r = build_request(&c, &p).expect("valid");
+        assert_eq!((r.host_pattern, r.display_name), (None, None));
     }
 
     /// Signup creates the database itself on a saved server; the caller
