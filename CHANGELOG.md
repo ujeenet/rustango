@@ -43,6 +43,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Data migration steps: `update` and `delete` respect `limit(n)`. Before, they changed every matching row.
 - `make:views`: the edit form keeps a stored `false` in an `Option<bool>` and a choice that is no longer listed. Run `make:views` again to get the new form.
 - `UpdateView`: an unticked checkbox saves `false` in an `Option<bool>` too. Before, it saved `NULL`.
+- `dbmigrate` reads `--flag=value` like `--flag value`. Before, a single-database `down --database=reports` rolled back the main database.
 
 ## [0.99.4] — 2026-12-28
 
