@@ -708,3 +708,61 @@ async fn rebase_reads_the_alias_ledger() {
     assert!(out.starts_with("Moved 0002_flagged to "), "{out}");
     assert!(!l.reports_dir.join("0002_flagged.json").exists());
 }
+
+/// `apply --database=<alias>` is `apply --database <alias>`: no other
+/// database is touched.
+#[tokio::test]
+async fn apply_with_an_equals_sign_stays_on_its_database() {
+    let _aliases = aliases().lock().await;
+    let l = lab().await;
+    let on_reports = format!("--database={R}");
+    cli(&l.pool, &l.dir, &["apply", &on_reports]).await.unwrap();
+    assert_eq!(applied(&l.reports).await, ["reports:0001_entries"]);
+    assert!(catalog(&l.primary).await.is_empty(), "the main one ran");
+    assert!(catalog(&l.archive).await.is_empty(), "the archive ran");
+}
+
+/// `down --database=<alias>` rolls back that database, never the main one.
+#[tokio::test]
+async fn down_with_an_equals_sign_stays_on_its_database() {
+    let _aliases = aliases().lock().await;
+    let l = lab().await;
+    cli(&l.pool, &l.dir, &["apply"]).await.unwrap();
+    let on_reports = format!("--database={R}");
+    cli(&l.pool, &l.dir, &["down", &on_reports]).await.unwrap();
+    assert_eq!(applied(&l.primary).await, ["project:0001_primary"]);
+    assert_eq!(applied(&l.archive).await, ["archive:0001_entries"]);
+    assert!(applied(&l.reports).await.is_empty());
+}
+
+/// Every other verb reads `--flag=value` as `--flag value` too.
+#[tokio::test]
+async fn the_other_verbs_read_an_equals_sign() {
+    let _aliases = aliases().lock().await;
+    let l = lab().await;
+    cli(&l.pool, &l.dir, &["apply", "--database", R])
+        .await
+        .unwrap();
+    for (verb, flag, value) in [
+        (&["status"][..], "--database", R),
+        (&["sql", "reports:0001_entries"], "--dialect", "mysql"),
+        (&["check", "--offline"], "--backends", "nope"),
+        (&["apply"], "--max-duration", "nope"),
+        (&["make"], "--rebase", "9999_nope"),
+        (&["squash"], "--prune", "9999_nope"),
+    ] {
+        let ran = |flags: Vec<String>| {
+            let args: Vec<String> = verb.iter().map(|v| (*v).to_owned()).chain(flags).collect();
+            let l = &l;
+            async move {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                cli(&l.pool, &l.dir, &args).await.map_err(|e| e.to_string())
+            }
+        };
+        let bare = ran(Vec::new()).await;
+        let spaced = ran(vec![flag.to_owned(), value.to_owned()]).await;
+        let joined = ran(vec![format!("{flag}={value}")]).await;
+        assert_ne!(spaced, bare, "{verb:?} {flag} does nothing here");
+        assert_eq!(joined, spaced, "{verb:?} {flag}");
+    }
+}

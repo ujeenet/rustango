@@ -66,6 +66,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `RegisteredHostResolver` sees a tenant changed on another server.
 - A model with a sealed field and no key stops every server and worker at start, not only the multi-tenant server.
 - `AppBuilder` in production refuses a sign-in lockout that is not shared between servers, as `runserver` does.
+- `dbmigrate` reads `--flag=value` like `--flag value`. Before, a single-database `down --database=reports` rolled back the main database.
 
 ## [0.99.4] — 2026-12-28
 

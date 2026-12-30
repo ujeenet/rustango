@@ -93,6 +93,21 @@ fn positional<'a>(args: &'a [String], with_value: &[&str]) -> Option<&'a str> {
     None
 }
 
+/// `args` with each `--flag=value` of `spec` as two arguments: the verbs look
+/// for the bare flag, so `--database=reports` would run on the main database.
+fn split_values(args: &[String], spec: &crate::cli_args::Spec<'_>) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    for a in args {
+        match a.split_once('=') {
+            Some((flag, v)) if spec.valued.contains(&flag) => {
+                out.extend([flag.to_owned(), v.to_owned()]);
+            }
+            _ => out.push(a.clone()),
+        }
+    }
+    out
+}
+
 /// `--database <alias>`: that configured database, whose `database` chain
 /// the verb works on.
 fn database(args: &[String]) -> Result<Option<(String, Pool)>, MigrateError> {
@@ -232,9 +247,15 @@ pub(crate) async fn run<W: Write + Send, F: Fleet>(
         }
     }
     // A typo is refused, never ignored; the fleet parses its own verbs.
-    if let Some(spec) = flags_of(verb, route, rest) {
-        crate::cli_args::parse(rest, spec)?;
-    }
+    let split;
+    let rest = match flags_of(verb, route, rest) {
+        Some(spec) => {
+            crate::cli_args::parse(rest, spec)?;
+            split = split_values(rest, spec);
+            &split[..]
+        }
+        None => rest,
+    };
     match (verb, route) {
         ("make", _) if value(rest, "--rebase")?.is_some() => {
             crate::migrate::boxed(|| rebase(pool, dir, rest, w)).await
@@ -620,8 +641,7 @@ const SQUASH: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
     max_positionals: 2,
 };
 
-/// The flags of a verb this module runs; `apply` and `down` parse their
-/// own, and the fleet parses the verbs it runs.
+/// The flags of a verb this module runs; the fleet parses the verbs it runs.
 fn flags_of<F: Fleet>(
     verb: &str,
     route: Route<'_, F>,
@@ -630,6 +650,8 @@ fn flags_of<F: Fleet>(
     let single = matches!(route, Route::Single(_));
     match verb {
         "make" => Some(&MAKE),
+        "apply" if single => Some(&APPLY),
+        "down" if single => Some(&DOWN),
         "status" if single => Some(&STATUS),
         "check" if single || !rest.iter().any(|a| a == "--drift") => Some(&CHECK),
         "sql" => Some(&SQL),
