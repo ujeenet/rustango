@@ -50,6 +50,16 @@ pub(crate) fn expand(args: TokenStream2, item: TokenStream2) -> syn::Result<Toke
             "a data step needs `async fn up(ctx, batch)`",
         ));
     }
+    // Left out, the step would silently have no way back.
+    if let Some(m) = imp.items.iter().find_map(|i| match i {
+        syn::ImplItem::Fn(m) if m.sig.ident == "down" && m.sig.asyncness.is_none() => Some(m),
+        _ => None,
+    }) {
+        return Err(syn::Error::new_spanned(
+            &m.sig,
+            "a data step's `down` must be `async fn down(ctx, batch)`",
+        ));
+    }
     let root = crate::rustango_root();
     let v2 = quote!(#root::__rt::migrate::v2);
     // What rustango 0.98 and older hashed; its text follows the compiler and the layout.
@@ -309,6 +319,22 @@ mod tests {
 
     fn form(src: &str) -> String {
         fixed_form(src.parse().unwrap())
+    }
+
+    /// A `down` that is not async was dropped without a word.
+    #[test]
+    fn a_down_that_is_not_async_is_refused() {
+        let made = |down: &str| {
+            let item = format!("impl M {{ async fn up(c: C, b: B) -> R {{ x }} {down} }}");
+            expand(
+                quote!(app = "a", id = "m_v1"),
+                item.parse::<TokenStream2>().unwrap(),
+            )
+        };
+        let e = made("fn down(c: C, b: B) -> R { x }").unwrap_err();
+        assert!(e.to_string().contains("async fn down"), "{e}");
+        assert!(made("async fn down(c: C, b: B) -> R { x }").is_ok());
+        assert!(made("").is_ok());
     }
 
     /// Frozen across releases, written out by hand.
