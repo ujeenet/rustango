@@ -303,6 +303,8 @@ For HTTP-side cursor pagination, use `ViewSet::cursor_pagination("id")` instead.
 
 A negative limit or offset is a mistake, so it fails with `QueryError::NegativeSlice` before the query runs. This also covers `paginate`, `for_page`, `take` and `chunk` with a negative page size. `limit(0)` is fine: it returns no rows. If the number comes from a request, clean it first: `n.clamp(1, 100)`.
 
+`paginate` stays inside a limit and offset you set before it. With `limit(100)`, pages of 20 end after page 5, and the total is at most 100.
+
 ### Fetching rows into a map
 
 Look up many rows by a list of values and get them back as a `HashMap` keyed by that column. Use `.in_bulk(...)` for "fetch these N rows in one round trip, indexed by id." A `HashMap<K, V>` is Rust's dictionary/hash table.

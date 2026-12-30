@@ -92,6 +92,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A sum, average, minimum or maximum over many-to-many links reads a link table with `schema = "..."` in its schema.
 - `values_list` works after a union of queries that use `select_related`.
 - `values` and `values_list` keep a `select_related` join that an order or another join still reads. Before, the query failed.
+- `QuerySet::paginate` keeps a `limit` or `offset` set before it: `limit(100)` with pages of 20 ends after page 5. Before, it replaced them.
 - Relation filters and counts: a join inside the filter may have the name of the outer table, such as a table `author` and a field `Book.author`. Before, every row matched, also in an update or a delete.
 - `where_has_filter` and `where_doesnt_have_filter` with a union look at the row's own children in every part of it. Before, only in the first.
 - `annotate_count_children_on` leaves out soft-deleted children, as `annotate_count` does.

@@ -1402,6 +1402,18 @@ impl<T: Model> QuerySet<T> {
         self
     }
 
+    /// 1-based `page` of `per_page` rows, inside the queryset's own limit
+    /// and offset.
+    pub(crate) fn page_within(self, page: i64, per_page: i64) -> Self {
+        let skip = list_params::page_offset(page, per_page);
+        let rows = match self.limit {
+            Some(cap) if per_page > 0 => per_page.min(cap.saturating_sub(skip).max(0)),
+            _ => per_page,
+        };
+        let offset = self.offset.unwrap_or(0).saturating_add(skip);
+        self.limit(rows).offset(offset)
+    }
+
     /// Append a `WHERE field <op> value` predicate with an explicit
     /// `Op`. Use it when you already know the operator; for the
     /// `filter("field__lookup", value)` shape see [`Self::filter`].
