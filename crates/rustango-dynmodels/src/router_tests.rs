@@ -1240,6 +1240,7 @@ mod tenants {
     use rustango::tenancy::session::SessionSecret;
     use rustango::tenancy::{ChainResolver, HeaderResolver, TenantDb};
     use rustango::testkit;
+    use rustango::testkit::matrix::ScratchDb;
     use rustango::testkit::secrets;
     use rustango::testkit::two_tenants::{Side, TwoTenants};
     use std::sync::Arc;
@@ -1739,6 +1740,15 @@ mod tenants {
         testkit::reset_schema_aliases();
         rustango::tenancy::install_schema_aliases(rule).unwrap();
         let _rule = AliasRule;
+        // PG keeps the siblings in the fixture's databases; MySQL's stand beside them.
+        let mut siblings = Vec::new();
+        if pools[0].dialect().kind() == DialectKind::Mysql {
+            let admin = Backend::MySql.admin_url("aliases_resolve_per_tenant");
+            let admin = admin.expect("the fixture has a server");
+            for name in &names {
+                siblings.push(ScratchDb::adopt(&admin, &format!("{name}_dw")).await);
+            }
+        }
         for (side, name, col) in [
             (Side::A, &names[0], "only_a"),
             (Side::B, &names[1], "only_b"),
@@ -1747,14 +1757,11 @@ mod tenants {
             let d = ddl.dialect();
             let dw = d.quote_ident(&format!("{name}_dw"));
             let at = format!("{dw}.{}", d.quote_ident("dyn_facts"));
-            let mut sql = Vec::new();
-            if d.kind() == DialectKind::Postgres {
-                sql.push(format!("DROP SCHEMA IF EXISTS {dw} CASCADE"));
-                sql.push(format!("CREATE SCHEMA {dw}"));
-            } else {
-                sql.push(format!("DROP DATABASE IF EXISTS {dw}"));
-                sql.push(format!("CREATE DATABASE {dw}"));
-            }
+            let place = match d.kind() {
+                DialectKind::Postgres => "SCHEMA",
+                _ => "DATABASE",
+            };
+            let mut sql = vec![format!("CREATE {place} {dw}")];
             sql.push(format!(
                 "CREATE TABLE {at} ({} BIGINT PRIMARY KEY, {} BIGINT NULL)",
                 d.quote_ident("id"),
@@ -1784,22 +1791,6 @@ mod tenants {
                 "{col}: {cols:?}"
             );
             assert_eq!(m.objects().fetch(pool).await.unwrap().len(), 1, "{col}");
-        }
-        for (side, name) in [(Side::A, &names[0]), (Side::B, &names[1])] {
-            let ddl = tt.pools().ddl_pool(tt.org(side)).await.unwrap();
-            let d = ddl.dialect();
-            let dw = d.quote_ident(&format!("{name}_dw"));
-            let drop = if d.kind() == DialectKind::Postgres {
-                "SCHEMA"
-            } else {
-                "DATABASE"
-            };
-            let cascade = if d.kind() == DialectKind::Postgres {
-                " CASCADE"
-            } else {
-                ""
-            };
-            exec(&ddl, &format!("DROP {drop} IF EXISTS {dw}{cascade}")).await;
         }
     }
 
