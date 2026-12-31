@@ -240,6 +240,14 @@ Most apps change nothing, but read the list. There is no migration.
   a whole number first.
 - **Many-to-many `where_has`, `where_doesnt_have` and counts** leave out targets
   that a soft delete or a global scope hides.
+- **`RUSTANGO_TENANT_MIGRATOR`** that is set but is not `user:password` stops
+  every `dbmigrate` command and the boot migration. Correct it or unset it.
+- **Data steps (migrations v2)** refuse a text longer than the column's
+  `max_length`, also on SQLite. Cut it in the step first.
+- **Merges (migrations v2):** two branches that touch the same column through an
+  index filter, an included column or a generated column are now a conflict.
+  Put one file after the other.
+- **Exit codes:** a database that is away during `dbmigrate` gives 1, not 65.
 
 ## 0.99.4
 
