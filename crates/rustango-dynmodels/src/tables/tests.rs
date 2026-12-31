@@ -1706,3 +1706,43 @@ fn a_calculated_column_has_rules() {
     plain.columns[total].generated = None;
     assert!(plan(&spec, &plain).is_err(), "not without a drop");
 }
+
+/// A new label is not lost when a change that began before it ends.
+#[tokio::test]
+async fn a_change_keeps_a_label_set_meanwhile() {
+    let _g = live_lock().lock().await;
+    for p in places("a_change_keeps_a_label_set_meanwhile").await {
+        let (e, at) = (&p.editor, p.label);
+        e.create(&table("ud_t", vec![]), "Old").await.unwrap();
+        let mut during = e.get("ud_t").await.unwrap();
+        e.set_label(&id("ud_t"), "New").await.unwrap();
+        during.version += 1;
+        change::store(&mut during, e.pool()).await.unwrap();
+        let now = e.get("ud_t").await.unwrap();
+        assert_eq!((now.label.as_str(), now.version), ("New", 2), "{at}");
+
+        // A table made again takes the label it is given.
+        e.drop_table(&id("ud_t"), DataLoss::Allow).await.unwrap();
+        e.create(&table("ud_t", vec![]), "Again").await.unwrap();
+        assert_eq!(e.get("ud_t").await.unwrap().label, "Again", "{at}");
+    }
+}
+
+/// A table of a newer version still counts as one that uses this one.
+#[tokio::test]
+async fn an_unread_table_still_points_here() {
+    let _g = live_lock().lock().await;
+    for p in places("an_unread_table_still_points_here").await {
+        let (e, at) = (&p.editor, p.label);
+        let (shops, to) = (id("ud_shops"), id("ud_stores"));
+        e.create(&table("ud_shops", vec![]), "").await.unwrap();
+        let shop = col("shop", DynType::I64).references(shops.clone(), DynOnDelete::Cascade);
+        e.create(&table("ud_t", vec![shop]), "").await.unwrap();
+        let mut r = e.get("ud_t").await.unwrap();
+        r.format = 2;
+        r.save(e.pool()).await.unwrap();
+        let said = refused!(e.rename_table(&shops, &to).await, StillUsed, at);
+        assert!(said.contains("table ud_t"), "{at}: {said}");
+        refused!(e.drop_table(&shops, DataLoss::Allow).await, StillUsed, at);
+    }
+}
