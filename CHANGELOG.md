@@ -294,6 +294,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Sign-in, the tenant admin and the operator console answer `503` with `Retry-After` when the database cannot be read.
 - Tenant pages answer `HEAD`, and a `405` has an `Allow` header.
 - MCP: a busy database is logged once, not also as an error.
+- Translations: a second folder in `[i18n] locale_paths` adds to a language. Before, it replaced the whole language.
+- `pgettext` uses the text without a context in the reader's language before the text of another language.
 
 ## [0.99.4] — 2026-12-28
 

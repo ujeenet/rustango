@@ -350,6 +350,8 @@ mod tests {
         assert_eq!(parse_offset("not a tz"), None);
         assert_eq!(parse_offset("+25:00"), None); // hour out of range
         assert_eq!(parse_offset("+05:99"), None); // minute out of range
+        assert_eq!(parse_offset("+05:75"), parse_offset("+0575"));
+        assert_eq!(parse_offset("+0575"), None);
     }
 
     // The next four follow the `_axum` gate on the header-reading functions
