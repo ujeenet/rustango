@@ -7299,8 +7299,8 @@ fn write_column_compare(
         }
     };
     b.sql.push_str(op_str);
-    write_expr(b, &cf.rhs, None)?;
-    Ok(())
+    let cast = lhs_cast(b, &Expr::Column(cf.column));
+    write_expr(b, &cf.rhs, cast)
 }
 
 fn write_joined(

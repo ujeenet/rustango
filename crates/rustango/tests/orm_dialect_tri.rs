@@ -1869,6 +1869,15 @@ async fn position_minds_case(pool: &Pool) {
     }
 }
 
+/// `eq_expr` with a plain value: PG compared citext by case.
+async fn an_expression_filter_keeps_the_column_type(pool: &Pool) {
+    fresh_table::<CiName>(pool).await;
+    let name = "bob".to_owned();
+    CiName { id: 1, name }.insert(pool).await.expect("name");
+    let q = CiName::objects().where_(CiName::name.eq_expr(Expr::from("BOB")));
+    assert_eq!(q.count(pool).await.expect("eq_expr"), 1);
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -1927,6 +1936,7 @@ tri_dialect_test! {
         a_cast_gives_the_day_and_the_time_in_utc,
         round_to_takes_negative_places,
         position_minds_case,
+        an_expression_filter_keeps_the_column_type,
     ],
 }
 

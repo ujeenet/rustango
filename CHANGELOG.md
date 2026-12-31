@@ -255,6 +255,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - PostgreSQL: `cast` of a `DateTime` to `Date` or `Time` counts in UTC, not in the zone of the session.
 - SQLite: `round_to` with negative places rounds to tens and hundreds. Before, it rounded to a whole number.
 - MySQL: `position` minds upper and lower case, and accents.
+- PostgreSQL: `eq_expr` and its kin with a plain value treat a column as a plain filter does: case-insensitive text and ranges.
 
 ## [0.99.4] — 2026-12-28
 
