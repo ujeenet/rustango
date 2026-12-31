@@ -285,8 +285,9 @@ fn parse_frac(dot_and_digits: &str) -> Option<u32> {
 fn parse_iso_duration(s: &str) -> Option<Duration> {
     // Strip leading P (or p).
     let body = &s[1..];
-    let has_t = body.contains('T');
-    let (days_part, time_part) = match body.find('T') {
+    let split = body.find(['T', 't']);
+    let has_t = split.is_some();
+    let (days_part, time_part) = match split {
         Some(idx) => (&body[..idx], &body[idx + 1..]),
         None => (body, ""),
     };
@@ -499,6 +500,7 @@ mod tests {
 
     #[test]
     fn duration_iso_with_days() {
+        assert_eq!(parse_duration("p1dt12h"), parse_duration("P1DT12H"));
         let d = parse_duration("P1DT12H").unwrap();
         assert_eq!(d.as_secs(), 86_400 + 12 * 3600);
     }
