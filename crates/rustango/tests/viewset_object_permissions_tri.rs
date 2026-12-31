@@ -668,8 +668,14 @@ async fn a_duplicate_found_at_commit_is_a_409(pool: &Pool) {
         .expect("deferred rule");
     docs(pool, &["taken"]).await;
     let app = doc_app(pool, |v| v);
-    let (status, body) = send(&app, "POST", "/docs", Some(json!({ "title": "taken" }))).await;
+    let taken = json!({ "title": "taken" });
+    let (status, body) = send(&app, "POST", "/docs", Some(taken.clone())).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let bulk = json!([{ "title": "free" }, taken]);
+    let (bulk, _) = send(&app, "POST", "/docs", Some(bulk)).await;
+    let other = docs(pool, &["other"]).await[0];
+    let (update, _) = send(&app, "PATCH", &format!("/docs/{other}"), Some(taken)).await;
+    assert_eq!([bulk, update], [StatusCode::CONFLICT; 2], "bulk, update");
 }
 
 /// A create the "view" hook would hide is refused and rolled back; one only a

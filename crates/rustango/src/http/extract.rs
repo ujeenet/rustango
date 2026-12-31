@@ -30,7 +30,7 @@ use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use super::api_errors::ApiError;
-use crate::query::list_params::{reject_nul_in, reject_nul_json};
+use crate::query::list_params::{reject_nul_in, reject_nul_json, reject_nul_urlencoded};
 
 /// A form body (or, on `GET`, the query string): `axum::Form`, with
 /// every rejection in the app's error format.
@@ -72,10 +72,8 @@ fn decode_urlencoded<T: serde::de::DeserializeOwned>(
     bytes: &[u8],
     status: StatusCode,
 ) -> Result<T, Response> {
-    // The raw pairs first: a typed form may drop or coerce a field.
-    let pairs: Vec<(String, String)> = serde_urlencoded::from_bytes(bytes)
-        .map_err(|e| ApiError::rejection(StatusCode::BAD_REQUEST, &e.to_string()))?;
-    reject_nul_in(pairs.iter().flat_map(|(k, v)| [k, v]))
+    // On the raw bytes: a typed form may drop or coerce a field.
+    reject_nul_urlencoded(bytes)
         .map_err(|e| ApiError::rejection(StatusCode::BAD_REQUEST, &e.to_string()))?;
     serde_urlencoded::from_bytes(bytes).map_err(|e| ApiError::rejection(status, &e.to_string()))
 }
