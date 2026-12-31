@@ -124,8 +124,10 @@ pub(crate) fn json_to_sql_value_of(v: &Value, ty: FieldType) -> Result<SqlValue,
             let s = v
                 .as_str()
                 .map(str::to_owned)
-                .or_else(|| v.as_f64().map(|n| n.to_string()))
+                // A whole number loses digits in an f64.
                 .or_else(|| v.as_i64().map(|n| n.to_string()))
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+                .or_else(|| v.as_f64().map(|n| n.to_string()))
                 .ok_or_else(|| format!("expected number/string for Decimal, got {v}"))?;
             s.parse::<rust_decimal::Decimal>()
                 .map(SqlValue::Decimal)
@@ -218,5 +220,28 @@ pub(crate) fn json_to_sql_value_of(v: &Value, ty: FieldType) -> Result<SqlValue,
                 .map_err(|e| format!("expected JSON {{x, y, srid?}} for geometry column: {e}"))?;
             Ok(p.into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::json_to_sql_value_of;
+    use crate::core::{FieldType, SqlValue};
+    use serde_json::json;
+
+    /// A whole number past 2^53 keeps every digit.
+    #[test]
+    fn a_whole_decimal_keeps_its_digits() {
+        for n in [
+            "9007199254740993",
+            "-9007199254740993",
+            "18446744073709551615",
+        ] {
+            let v: serde_json::Value = serde_json::from_str(n).unwrap();
+            let got = json_to_sql_value_of(&v, FieldType::Decimal).unwrap();
+            assert_eq!(got, SqlValue::Decimal(n.parse().unwrap()), "{n}");
+        }
+        let got = json_to_sql_value_of(&json!(1.5), FieldType::Decimal).unwrap();
+        assert_eq!(got, SqlValue::Decimal("1.5".parse().unwrap()));
     }
 }
