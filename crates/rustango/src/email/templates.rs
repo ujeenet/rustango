@@ -130,27 +130,18 @@ impl EmailRenderer {
     /// `Missing(name)` when the subject or text body is absent,
     /// `Tera(_)` for any other template error.
     pub fn render(&self, name: &str, context: &Context) -> Result<Email, EmailRenderError> {
-        let subject_name = format!("{name}.subject.txt");
-        let text_name = format!("{name}.txt");
         let html_name = format!("{name}.html");
 
-        let subject = self
-            .text
-            .render(&subject_name, context)
-            .map_err(|e| match underlying_kind(&e) {
-                TemplateMissing::Yes => EmailRenderError::Missing(subject_name.clone()),
-                TemplateMissing::No => e.into(),
-            })?
-            .trim()
-            .to_owned();
-
-        let body =
-            self.text
-                .render(&text_name, context)
-                .map_err(|e| match underlying_kind(&e) {
-                    TemplateMissing::Yes => EmailRenderError::Missing(text_name.clone()),
-                    TemplateMissing::No => e.into(),
-                })?;
+        // Asked by name first: a broken template is an error of its own.
+        let required = |name: String| {
+            if self.text.get_template_names().any(|t| t == name) {
+                Ok(self.text.render(&name, context)?)
+            } else {
+                Err(EmailRenderError::Missing(name))
+            }
+        };
+        let subject = required(format!("{name}.subject.txt"))?.trim().to_owned();
+        let body = required(format!("{name}.txt"))?;
 
         let mut email = Email::new().subject(subject).body(body);
 
@@ -160,20 +151,6 @@ impl EmailRenderer {
             email = email.html_body(html);
         }
         Ok(email)
-    }
-}
-
-enum TemplateMissing {
-    Yes,
-    No,
-}
-
-fn underlying_kind(e: &tera::Error) -> TemplateMissing {
-    let msg = e.to_string();
-    if msg.contains("not found") || msg.contains("does not exist") {
-        TemplateMissing::Yes
-    } else {
-        TemplateMissing::No
     }
 }
 
@@ -233,6 +210,17 @@ mod tests {
         match err {
             EmailRenderError::Missing(name) => assert_eq!(name, "welcome.txt"),
             other => panic!("expected Missing error, got: {other:?}"),
+        }
+    }
+
+    /// A template that is there but fails is not reported as missing.
+    #[test]
+    fn a_failing_template_is_a_tera_error() {
+        for (subject, text) in [("{{ gone }}", "x"), ("x", "{{ gone }}")] {
+            let r = EmailRenderer::from_pairs(vec![("w.subject.txt", subject), ("w.txt", text)])
+                .unwrap();
+            let err = r.render("w", &Context::new()).unwrap_err();
+            assert!(matches!(err, EmailRenderError::Tera(_)), "{err:?}");
         }
     }
 
