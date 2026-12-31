@@ -357,6 +357,58 @@ async fn test_connection_never_echoes_a_resolved_secret() {
     );
 }
 
+/// A reason the operator can act on is shown for a typed URL too.
+#[tokio::test]
+async fn test_connection_says_the_name_is_taken() {
+    let b = boot().await;
+    let mut org = rustango::testkit::org_with(|o| {
+        o.slug = "taken".into();
+        o.path_prefix = Some("/taken".into());
+    });
+    org.insert(&b.pools.registry_pool()).await.unwrap();
+    let url = format!("sqlite://{}/new.db?mode=rwc", b._tmp.path().display());
+    let form = format!(
+        "slug=fresh&display_name=Fresh&path_prefix=%2Ftaken&database_url={}",
+        form_encode(&url)
+    );
+    let resp = b
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .header("cookie", "rustango_csrf=t")
+                .header("x-csrf-token", "t")
+                .uri("/orgs/test-connection")
+                .header("cookie", &b.cookie)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(form))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let html = body_of(resp).await;
+    assert!(html.contains("path prefix `/taken`"), "{html}");
+}
+
+/// A bare GET of a form's route lands on the page the form is on.
+#[tokio::test]
+async fn a_get_of_a_form_route_lands_on_its_page() {
+    let b = boot().await;
+    for (route, page) in [
+        ("/orgs/migrate", "/orgs"),
+        ("/orgs/provision/7/resume", "/orgs/provision/7"),
+        ("/orgs/acme/hosts/add", "/orgs/acme/hosts"),
+        ("/orgs/acme/migrate", "/orgs/acme/edit"),
+        ("/operators/3/active", "/operators"),
+    ] {
+        let req = Request::builder().uri(route).header("cookie", &b.cookie);
+        let resp = b.app.clone().oneshot(req.body(Body::empty()).unwrap());
+        let resp = resp.await.unwrap();
+        assert_eq!(resp.headers()["location"], page, "{route}");
+    }
+}
+
 /// The probe reports the taxonomy, writes nothing, and does not leak
 /// the password back into the page.
 #[tokio::test]

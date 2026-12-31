@@ -37,9 +37,7 @@ use tera::Context;
 use super::super::auth;
 use super::super::org_host::{self, HostError};
 use super::{inject_op_brand, render, urlencoding_lite, ConsoleState};
-use crate::core::Column as _;
 use crate::http::{Form, Path};
-use crate::sql::FetcherPool as _;
 
 #[derive(Deserialize)]
 pub(super) struct HostsQuery {
@@ -75,8 +73,12 @@ pub(super) async fn org_hosts_view(
 ) -> Response<Body> {
     // 404 before listing, so an unknown slug reads as "no such tenant"
     // rather than "a tenant with no hosts".
-    if !org_exists(&state, &slug).await {
-        return (StatusCode::NOT_FOUND, format!("org `{slug}` not found")).into_response();
+    match Org::by_slug(&state.registry, &slug).await {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return (StatusCode::NOT_FOUND, format!("org `{slug}` not found")).into_response()
+        }
+        Err(e) => return super::registry_fault("operator_console", &e),
     }
 
     let hosts = match org_host::list_for_org(&state.registry, &slug).await {
@@ -158,14 +160,6 @@ pub(super) async fn org_hosts_toggle(
 }
 
 // ------------------------------------------------------------- helpers
-
-async fn org_exists(state: &ConsoleState, slug: &str) -> bool {
-    Org::objects()
-        .where_(Org::slug.eq(slug.to_owned()))
-        .fetch(&state.registry)
-        .await
-        .is_ok_and(|rows: Vec<Org>| !rows.is_empty())
-}
 
 /// Post/Redirect/Get back to the page, carrying the outcome.
 ///

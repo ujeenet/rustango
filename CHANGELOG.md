@@ -240,6 +240,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Live reload: the documented setup no longer reloads the page for ever. Compressed, partial and very large pages are sent unchanged.
 - `DebugPanelState::default()` keeps 100 requests, as `new()` does.
 - A `401` from the JSON sign-in, the route gates, the `Principal` extractor, the media routes, HMAC and the agent token has a `WWW-Authenticate` header.
+- Operator console: a form address opened as a page, and a sign-in after a form, go to the page the form is on.
+- Operator console: "Test connection" says why a new tenant's database or name cannot be used.
+- Operator console: the hosts page answers with an error, not `404`, when the registry cannot be read.
+- Operator console: pages fit the width of a phone.
 - `SessionUser` and `SessionOperator` log an error when the database cannot be read. The visitor still counts as signed out.
 
 ## [0.99.4] — 2026-12-28
