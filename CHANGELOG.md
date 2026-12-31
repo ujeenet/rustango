@@ -256,6 +256,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - SQLite: `round_to` with negative places rounds to tens and hundreds. Before, it rounded to a whole number.
 - MySQL: `position` minds upper and lower case, and accents.
 - PostgreSQL: `eq_expr` and its kin with a plain value treat a column as a plain filter does: case-insensitive text and ranges.
+- PostgreSQL: `values()` and `raw_query_rows` read arrays of bool, uuid, float, decimal and date values, such as `array_agg` gives. Before, `values()` gave NULL and the raw read failed.
 
 ## [0.99.4] — 2026-12-28
 
