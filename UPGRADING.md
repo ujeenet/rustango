@@ -155,7 +155,7 @@ untouched.
 
 ## 0.99.5
 
-Nothing to change in your code. There is no migration.
+Most apps change nothing, but read the list. There is no migration.
 
 - **New `[server]` keys:** `runtime`, `max_connections`,
   `header_read_timeout_secs`, `keep_alive_timeout_secs` and `compression_level`.
@@ -174,6 +174,8 @@ Nothing to change in your code. There is no migration.
 - **`prune` and `flush`** refuse a table, app or model name that does not
   exist. Check your scripts.
 - **`make:worker`** is refused in a tenancy project; use `run-workers`.
+- **`DatabaseSettings::resolved_backend()`** gives `None` for a `backend` or
+  `driver` name that no driver has. Before, it gave `postgres`.
 - **`CreateView`, `UpdateView`, `DeleteView`** panic at start on `rustango_orgs`
   and `rustango_org_hosts`. Use a ViewSet, the admin or the operator console.
 - **`oauth2_router`** over HTTPS names its flow cookie
