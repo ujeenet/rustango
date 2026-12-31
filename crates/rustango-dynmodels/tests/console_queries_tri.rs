@@ -17,7 +17,9 @@ use rustango_dynmodels::{
     DataLoss, DynChange, DynColumn, DynIdent, DynModelSpec, DynOnDelete, DynTable, DynType,
     ReflectOptions, TableEditor,
 };
+use tokio::sync::OnceCell;
 
+const BACKENDS: [Backend; 3] = [Backend::Postgres, Backend::MySql, Backend::Sqlite];
 const PAGES: [&str; 3] = ["/", "/__docs", "/dyn_change"];
 
 async fn queries(pool: &Pool) -> [usize; 3] {
@@ -34,25 +36,42 @@ async fn queries(pool: &Pool) -> [usize; 3] {
     n
 }
 
-/// One test for all databases: the console of a process stays installed.
+/// `b` with the console's own tables, empty.
+async fn database(b: Backend) -> Option<Pool> {
+    let Some(pool) = b.pool().await else {
+        b.skip_arm("console_queries_tri");
+        return None;
+    };
+    fresh_table::<DynTable>(&pool).await;
+    fresh_table::<DynChange>(&pool).await;
+    Some(pool)
+}
+
+/// Installs the console, which stays for the whole process. Gives what each
+/// page cost before it, whichever test came first. Hold the live lock.
+async fn install() -> &'static [(Backend, [usize; 3])] {
+    static BEFORE: OnceCell<Vec<(Backend, [usize; 3])>> = OnceCell::const_new();
+    BEFORE
+        .get_or_init(|| async {
+            let mut before = Vec::new();
+            for b in BACKENDS {
+                if let Some(pool) = database(b).await {
+                    before.push((b, queries(&pool).await));
+                }
+            }
+            fixture::console();
+            before
+        })
+        .await
+}
+
 #[tokio::test]
 async fn a_page_pays_one_query_for_the_side_menu() {
     let _g = live_lock().lock().await;
-    let mut before = Vec::new();
-    for b in [Backend::Postgres, Backend::MySql, Backend::Sqlite] {
-        let Some(pool) = b.pool().await else {
-            b.skip_arm("a_page_pays_one_query_for_the_side_menu");
-            continue;
-        };
-        fresh_table::<DynTable>(&pool).await;
-        fresh_table::<DynChange>(&pool).await;
-        let n = queries(&pool).await;
-        assert_eq!(n[1], 0, "{b:?}: the model reference reads nothing");
-        before.push((b, pool, n));
-    }
-    fixture::console();
-    for (b, pool, n) in before {
-        assert_eq!(queries(&pool).await, n.map(|n| n + 1), "{b:?}");
+    for (b, before) in install().await {
+        assert_eq!(before[1], 0, "{b:?}: the model reference reads nothing");
+        let pool = database(*b).await.expect("configured a moment ago");
+        assert_eq!(queries(&pool).await, before.map(|n| n + 1), "{b:?}");
     }
 }
 
@@ -62,14 +81,11 @@ async fn a_page_pays_one_query_for_the_side_menu() {
 #[tokio::test]
 async fn ten_links_cost_a_few_queries() {
     let _g = live_lock().lock().await;
-    fixture::console();
-    for b in [Backend::Postgres, Backend::MySql, Backend::Sqlite] {
-        let Some(pool) = b.pool().await else {
-            b.skip_arm("ten_links_cost_a_few_queries");
+    install().await;
+    for b in BACKENDS {
+        let Some(pool) = database(b).await else {
             continue;
         };
-        fresh_table::<DynTable>(&pool).await;
-        fresh_table::<DynChange>(&pool).await;
         rustango::orm::audit::ensure_table(&pool).await.unwrap();
         let name = |n: String| DynIdent::new(n).unwrap();
         let id = || DynColumn::id(DynIdent::column("id").unwrap());
