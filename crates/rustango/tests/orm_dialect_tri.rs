@@ -4,6 +4,7 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use chrono::{DateTime, NaiveDate, Utc};
+use rust_decimal::Decimal;
 use rustango::core::case::case;
 use rustango::core::funcs::{self, now};
 use rustango::core::joins::aliased;
@@ -160,6 +161,17 @@ pub struct CiName {
     pub id: i64,
     #[rustango(citext, max_length = 40)]
     pub name: String,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "orm_dialect_tri_price")]
+#[rustango(app = "orm_dialect_tri")]
+pub struct Price {
+    #[rustango(primary_key)]
+    pub id: i64,
+    #[rustango(max_digits = 12, decimal_places = 2)]
+    pub amount: Decimal,
+    pub weight: f64,
 }
 
 /// As in PG's citext, accents and trailing spaces still count.
@@ -1467,20 +1479,17 @@ async fn now_and_casts_keep_fractional_seconds(pool: &Pool) {
     };
     let n = Meas::objects().where_raw(same).count(pool).await;
     assert_eq!(n.expect("count"), 1, "CAST to DateTime keeps the fraction");
-    // SQLite has no TIME type; its cast is to TEXT.
-    if pool.dialect().kind() != DialectKind::Sqlite {
-        let t = chrono::NaiveTime::from_hms_micro_opt(10, 0, 0, 250_000).unwrap();
-        let time = WhereExpr::ExprCompare {
-            lhs: Expr::Cast {
-                expr: Box::new(Expr::Literal(SqlValue::from("10:00:00.250000"))),
-                ty: FieldType::Time,
-            },
-            op: Op::Eq,
-            rhs: Expr::Literal(SqlValue::Time(t)),
-        };
-        let n = Meas::objects().where_raw(time).count(pool).await;
-        assert_eq!(n.expect("count"), 1, "CAST to Time keeps the fraction");
-    }
+    let t = chrono::NaiveTime::from_hms_micro_opt(10, 0, 0, 250_000).unwrap();
+    let time = WhereExpr::ExprCompare {
+        lhs: Expr::Cast {
+            expr: Box::new(Expr::Literal(SqlValue::from("10:00:00.250000"))),
+            ty: FieldType::Time,
+        },
+        op: Op::Eq,
+        rhs: Expr::Literal(SqlValue::Time(t)),
+    };
+    let n = Meas::objects().where_raw(time).count(pool).await;
+    assert_eq!(n.expect("count"), 1, "CAST to Time keeps the fraction");
     // A whole-second NOW() three times in a row means the fraction is gone.
     let mut fractions = Vec::new();
     for _ in 0..3 {
@@ -1563,7 +1572,6 @@ async fn now_default_is_utc_in_a_non_utc_session(pool: &Pool) {
 
 /// SQLite bound a Decimal as text, which no number ever exceeds.
 async fn decimal_compares_with_expressions(pool: &Pool) {
-    use rust_decimal::Decimal;
     seed_meas(pool, 100, "2024-01-01T00:00:00Z").await;
     seed_meas(pool, 105, "2024-01-01T00:00:00Z").await;
     let rows = Meas::objects()
@@ -1680,7 +1688,7 @@ async fn whole_number_arguments_take_any_integer(pool: &Pool) {
     // `parent_id` is a bigint column.
     let twice = funcs::repeat(slug(), F("parent_id"));
     assert_eq!(posts_where(pool, twice, "abcabc").await, 1, "a column");
-    let tenth = |n| SqlValue::Decimal(rust_decimal::Decimal::new(n, 1));
+    let tenth = |n| SqlValue::Decimal(Decimal::new(n, 1));
     let rounded = funcs::round_to(tenth(124), 0_i64);
     assert_eq!(posts_where(pool, rounded, tenth(120)).await, 1, "round_to");
     if pool.dialect().kind() == DialectKind::Postgres {
@@ -1752,6 +1760,115 @@ async fn a_case_condition_keeps_the_column_type(pool: &Pool) {
     assert_eq!(same.await.expect("null-safe"), 1, "as an expression");
 }
 
+/// The one price, `amount` and `weight` as given.
+async fn seed_price(pool: &Pool, amount: Decimal, weight: f64) {
+    fresh_table::<Price>(pool).await;
+    let price = Price {
+        id: 1,
+        amount,
+        weight,
+    };
+    price.insert(pool).await.expect("price");
+}
+
+async fn prices_where(pool: &Pool, lhs: Expr, rhs: impl Into<Expr>) -> i64 {
+    let q = Price::objects().where_raw(compare(lhs, Op::Eq, rhs));
+    q.count(pool).await.expect("count")
+}
+
+/// SQLite keeps 7.00 as an integer, so `/ 2` gave 3, in an update too.
+async fn a_whole_decimal_divides_as_a_decimal(pool: &Pool) {
+    seed_price(pool, Decimal::new(700, 2), 7.5).await;
+    let half = || F("amount") / 2_i64;
+    let want = Decimal::new(35, 1);
+    assert_eq!(prices_where(pool, half(), want).await, 1, "7.00 / 2");
+    let up = Price::objects().update().set_expr("amount", half());
+    up.execute(pool).await.expect("update");
+    let got = Price::objects().fetch(pool).await.expect("fetch");
+    assert_eq!(got[0].amount, want);
+}
+
+/// SQLite cuts both sides of `%`, so it refuses what it would get wrong.
+async fn the_rest_of_a_decimal_is_right_or_refused(pool: &Pool) {
+    seed_price(pool, Decimal::new(350, 2), 3.5).await;
+    if pool.dialect().kind() == DialectKind::Sqlite {
+        for column in ["amount", "weight"] {
+            let rest = compare(F(column) % 2_i64, Op::Eq, 1_i64);
+            let e = Price::objects().where_raw(rest).count(pool).await;
+            assert!(e.is_err(), "`%` on {column}: {e:?}");
+        }
+        let rest = compare(F("id") % 2_i64, Op::Eq, 1_i64);
+        let n = Price::objects().where_raw(rest).count(pool).await;
+        assert_eq!(n.expect("whole"), 1);
+    } else {
+        let rest = F("amount") % 2_i64;
+        assert_eq!(prices_where(pool, rest, Decimal::new(15, 1)).await, 1);
+    }
+}
+
+/// SQLite cut 3.7 to 3 where the others give 4.
+async fn a_cast_to_a_whole_number_rounds(pool: &Pool) {
+    let whole = |e: Expr| funcs::cast(e, FieldType::I64);
+    for sign in [1_i64, -1] {
+        seed_price(pool, Decimal::new(370 * sign, 2), 3.7 * sign as f64).await;
+        for column in ["amount", "weight"] {
+            let n = prices_where(pool, whole(F(column).into()), 4 * sign).await;
+            assert_eq!(n, 1, "{column}, {sign}");
+        }
+    }
+    // Past what a float holds, so rounding must not touch it.
+    let big = 9_007_199_254_740_993_i64;
+    for e in [
+        Expr::from(big),
+        funcs::coalesce([big.into(), F("id").into()]),
+    ] {
+        assert_eq!(prices_where(pool, whole(e), big).await, 1);
+    }
+}
+
+/// On SQLite the cast kept the whole text; PG used the session's zone.
+async fn a_cast_gives_the_day_and_the_time_in_utc(pool: &Pool) {
+    seed_meas(pool, 1, "2024-01-06T02:00:00Z").await;
+    seed_meas(pool, 2, "2024-01-06T23:30:00.5Z").await;
+    let count = |ty, v: SqlValue| {
+        let at = compare(funcs::cast(F("at"), ty), Op::Eq, v);
+        Meas::objects().where_raw(at).count(pool)
+    };
+    let day: NaiveDate = "2024-01-06".parse().unwrap();
+    let n = count(FieldType::Date, SqlValue::Date(day)).await;
+    assert_eq!(n.expect("day"), 2);
+    for time in ["02:00:00", "23:30:00.5"] {
+        let time = SqlValue::Time(time.parse().unwrap());
+        assert_eq!(count(FieldType::Time, time).await.expect("time"), 1);
+    }
+    // A time stays as it is.
+    let time = SqlValue::Time("10:00:00.123456".parse().unwrap());
+    let same = compare(funcs::cast(time.clone(), FieldType::Time), Op::Eq, time);
+    let n = Meas::objects().where_raw(same).count(pool).await;
+    assert_eq!(n.expect("a time"), 2);
+}
+
+/// SQLite read negative places as 0.
+async fn round_to_takes_negative_places(pool: &Pool) {
+    seed_price(pool, Decimal::new(123_456, 2), -1250.0).await;
+    let to = |c, places: i32| funcs::round_to(F(c), places);
+    let whole = |n: i64| Decimal::from(n);
+    assert_eq!(prices_where(pool, to("amount", -2), whole(1200)).await, 1);
+    assert_eq!(prices_where(pool, to("amount", -9), whole(0)).await, 1);
+    assert_eq!(prices_where(pool, to("weight", -3), -1000.0_f64).await, 1);
+    let tenth = Decimal::new(12_346, 1);
+    assert_eq!(prices_where(pool, to("amount", 1), tenth).await, 1);
+}
+
+/// MySQL found "a" in "ABC".
+async fn position_minds_case(pool: &Pool) {
+    post("xABÉa", None).insert(pool).await.expect("post");
+    let at = |needle: &str| funcs::position(needle.to_owned(), F("slug"));
+    for (needle, place) in [("a", 5_i64), ("A", 2), ("é", 0), ("É", 4), ("z", 0)] {
+        assert_eq!(posts_where(pool, at(needle), place).await, 1, "{needle}");
+    }
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -1804,6 +1921,12 @@ tri_dialect_test! {
         a_log_in_a_base_takes_a_float,
         a_position_and_a_json_length_divide_whole,
         a_case_condition_keeps_the_column_type,
+        a_whole_decimal_divides_as_a_decimal,
+        the_rest_of_a_decimal_is_right_or_refused,
+        a_cast_to_a_whole_number_rounds,
+        a_cast_gives_the_day_and_the_time_in_utc,
+        round_to_takes_negative_places,
+        position_minds_case,
     ],
 }
 
@@ -1841,6 +1964,15 @@ async fn pg_date_lookups_use_utc() {
         let span = format!("meas__{key}");
         let n = Reading::objects().filter(&span, v).count_on(&mut *tx).await;
         assert_eq!(n.unwrap(), 1, "{span}");
+    }
+    let time = "23:30:00".parse().unwrap();
+    for (ty, v) in [
+        (FieldType::Date, SqlValue::Date(day)),
+        (FieldType::Time, SqlValue::Time(time)),
+    ] {
+        let cast = compare(funcs::cast(F("at"), ty), Op::Eq, v);
+        let n = Meas::objects().where_raw(cast).count_on(&mut *tx).await;
+        assert_eq!(n.unwrap(), 1, "cast to {ty:?}");
     }
 }
 

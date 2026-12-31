@@ -249,6 +249,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - PostgreSQL: `values()`, `values_list()` and `raw_query_rows` read ranges, hstore, vectors and points, and arrays with a NULL in them. Before, `values()` gave NULL and the raw read failed.
 - SQLite: `sign` of NULL is NULL. Before, it was 0.
 - MySQL: `position(..)` and `json_array_length(..)` divided by a whole number give a whole number, as on the other databases.
+- SQLite: a `Decimal` divided by a whole number keeps its fraction: 7.00 / 2 is 3.5. Before, it was 3, also when an update saved it.
+- SQLite: `cast` to a whole number rounds, as on the other databases: 3.7 is 4. Before, it was 3, also when an update saved it.
+- SQLite: `cast` of a `DateTime` to `Date` or `Time` gives the day or the time. Before, it gave the whole text, which matched nothing.
+- PostgreSQL: `cast` of a `DateTime` to `Date` or `Time` counts in UTC, not in the zone of the session.
+- SQLite: `round_to` with negative places rounds to tens and hundreds. Before, it rounded to a whole number.
+- MySQL: `position` minds upper and lower case, and accents.
 
 ## [0.99.4] — 2026-12-28
 

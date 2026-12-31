@@ -149,7 +149,9 @@ pub fn round(arg: impl Into<Expr>) -> Expr {
 }
 
 /// `ROUND(x, n)` — round to `n` decimal places. `n` is typically an
-/// integer literal; pass `0` for integer rounding.
+/// integer literal; pass `0` for integer rounding, and a negative one for
+/// tens and hundreds (1234.56 at -2 is 1200). SQLite reads negative places
+/// that come from a column as 0.
 #[must_use]
 pub fn round_to(arg: impl Into<Expr>, n: impl Into<Expr>) -> Expr {
     Expr::Function {
@@ -540,6 +542,11 @@ pub fn ts_rank_cd(vector: impl Into<Expr>, query: impl Into<Expr>) -> Expr {
 /// funcs::cast(F("amount"), FieldType::I64);
 /// // CAST(amount AS BIGINT) on PG, AS SIGNED on MySQL, AS INTEGER on SQLite
 /// ```
+///
+/// A cast to a whole number rounds: 3.7 is 4. A half goes away from zero,
+/// but a float half goes to the even number on PG and MySQL (2.5 is 2). A
+/// `DateTime` cast to `Date` or `Time` gives the day or the time in UTC;
+/// SQLite keeps the time to the millisecond.
 #[must_use]
 pub fn cast(expr: impl Into<Expr>, ty: super::field_type::FieldType) -> Expr {
     Expr::Cast {
@@ -593,7 +600,8 @@ pub fn sha256(s: impl Into<Expr>) -> Expr {
 /// `POSITION(needle IN hay)` (PG) / `LOCATE(needle, hay)` (MySQL) /
 /// `INSTR(hay, needle)` (SQLite). All return the 1-indexed position
 /// of the first match, or 0 when there is none. Argument order is
-/// `(needle, hay)`; the SQLite writer swaps the two for you.
+/// `(needle, hay)`; the SQLite writer swaps the two for you. Upper and
+/// lower case differ.
 #[must_use]
 pub fn position(needle: impl Into<Expr>, hay: impl Into<Expr>) -> Expr {
     Expr::Function {

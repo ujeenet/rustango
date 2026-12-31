@@ -223,6 +223,13 @@ Nothing to change in your code. There is no migration.
 - **Flash messages** need a secret that is not empty.
 - **`CacheScope::global(..).app()`** refuses `delete_prefix("")`, `"t"` and other
   beginnings of `tenant`. Use the root cache if you mean every tenant.
+- **SQLite arithmetic:** a `Decimal` divided by a whole number keeps its fraction
+  (7.00 / 2 is 3.5, not 3), and `cast` to a whole number rounds (3.7 is 4, not 3).
+  An `update` that uses them saves the new values. Rows saved before stay as they
+  are.
+- **SQLite `%`** on a `Decimal` or a float is refused with
+  `SqlError::OpNotSupportedInDialect`; it gave a wrong rest. `cast` both sides to
+  a whole number first.
 
 ## 0.99.4
 

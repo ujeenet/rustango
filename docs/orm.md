@@ -867,6 +867,9 @@ Or build a `Vec<Expr>` and pass it directly. The shape and result are the same.
 - **`round` and a half**: a decimal rounds away from zero on every backend (2.5 gives 3). In `round(x)` a float goes to the even number on PG and MySQL (2.5 gives 2), away from zero on SQLite. PG has `round_to` only for `numeric`: a float column or literal goes there and back for you, and any other float expression (`sqrt(…)`) needs a `cast` to `Decimal` first.
 - **`greatest` / `least` and NULL**: PG skips a NULL argument. MySQL and SQLite give NULL as soon as one argument is NULL. Wrap the arguments in `coalesce` when a column may be NULL.
 - **Lengths and places** (`lpad`, `rpad`, `repeat`, `substr`, `round_to`) take any integer type. On PG they must fit an `i32`.
+- **`cast` to a whole number rounds**: 3.7 is 4, and -3.7 is -4. A half goes the way it does in `round`.
+- **`cast` of a `DateTime` to `Date` or `Time`** gives the day or the time in UTC. SQLite keeps the time to the millisecond.
+- **`round_to` with negative places** rounds to tens and hundreds: 1234.56 at -2 is 1200. On SQLite write the number itself: negative places that come from a column count as 0.
 - **`greatest([single_arg])` / `least([single_arg])` on SQLite**: not supported. SQLite's `MAX(x)` with one arg is the *aggregate*, not the scalar, form. The writer returns `OpNotSupportedInDialect`. PG and MySQL accept the single-arg form as a no-op returning `x`. Wrap with at least one literal to stay portable.
 - **`substr` with negative start**: PG treats negative as "start from char position N" (effectively clamps to 0); MySQL and SQLite treat negative as "count from end". Avoid negative starts in portable code.
 
@@ -1196,10 +1199,10 @@ Good to know:
 - **Decimals keep their digits.** Two places times three places gives five. SQLite stores decimals as floats, so there about 15 digits are exact.
 - **`floor` and `ceil` keep the kind of number**: a `Decimal` stays a `Decimal`, a float is an `F64`, a whole number is an `I64`. `&`, `|`, `<<` and `>>` on whole numbers give an `I64`.
 - **A constant may be a `Decimal`**: `sum(Sale::price.f() * Sale::qty * dec!(1.2))` adds the tax and loses no cent. `* 1.2` is a float, so it is refused.
-- **`%` takes only whole numbers** in a total or a group key, else it is refused. Want the cents of a price? `cast(round(F("price") * 100), FieldType::I64) % 100`.
+- **`%` takes only whole numbers** in a total or a group key, else it is refused. SQLite takes only whole numbers everywhere. Want the cents of a price? `cast(round(F("price") * 100), FieldType::I64) % 100`.
 - **A `Decimal` with a float is refused** (`SqlError::Arithmetic`), because it loses cents. Turn one of them into the other first: `cast(F("weight"), FieldType::Decimal)`.
 
-**Dividing.** `/` on two whole numbers drops the rest: `7 / 2` is `3`. PostgreSQL also fails when you divide by zero. `decimal_div(a, b)` is the friendly one: `7` by `2` is `3.5`, with 10 digits after the point, and dividing by zero gives `NULL`. In a total or a group key, `/` on a `Decimal` is refused and the error names `decimal_div`.
+**Dividing.** `/` on two whole numbers drops the rest: `7 / 2` is `3`. With a `Decimal` on one side it keeps the rest: `7.00 / 2` is `3.5`. PostgreSQL also fails when you divide by zero. `decimal_div(a, b)` is the friendly one: `7` by `2` is `3.5`, with 10 digits after the point, and dividing by zero gives `NULL`. In a total or a group key, `/` on a `Decimal` is refused and the error names `decimal_div`.
 
 ### Sales per month (date buckets)
 
