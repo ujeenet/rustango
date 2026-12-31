@@ -9,7 +9,9 @@
 ))]
 
 use axum::http::request::Parts;
-use rustango::admin::Builder;
+use rustango::admin::{AdminUser, Builder};
+use rustango::auth::signed_cookie::SessionSecret;
+use rustango::orm::audit::AuditLog;
 use rustango::testkit;
 use serde_json::Value;
 use std::sync::atomic::AtomicUsize;
@@ -22,10 +24,14 @@ use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::core::tenant::{BackendKind, Org};
 use rustango::core::{Column as _, Filter, Op, SqlValue};
-use rustango::sql::Pool;
+use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::provision::{set_admin_provisioner, Provisioner};
 use rustango::tenancy::{db_server, DbServerSpec, TenantPools};
 use tower::ServiceExt as _;
+
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 
 /// Orgs named `hidden-*` are out of every admin user's scope.
 fn not_hidden(_: &Parts) -> Vec<Filter> {
@@ -175,6 +181,75 @@ async fn the_admin_creates_reruns_and_purges_a_tenant() {
     let (status, html) = post(&b, ALL, &purge, "confirm=acme-admin&purge_database=on").await;
     assert_eq!(status, StatusCode::OK, "{html}");
     assert!(org(&b, "acme-admin").await.is_none(), "purged");
+}
+
+/// Create, setup and purge each leave one row, as the console's do, naming
+/// the signed-in user.
+#[tokio::test]
+async fn the_tenant_pages_leave_an_audit_row_each() {
+    let b = boot(Arc::default()).await;
+    let password = secrets::password("tenant-pages");
+    let mut user = AdminUser::new_with_password("pages-admin", &password, true).unwrap();
+    user.insert(&b.registry).await.unwrap();
+    let uid = user.id.get().copied().unwrap();
+    let app = Builder::new(b.registry.clone())
+        .admin_prefix("")
+        .registry_mode()
+        .with_session_auth(SessionSecret::from_bytes(vec![7u8; 32]))
+        .build();
+    let send = |uri: String, cookie: String, form: String| {
+        let req = Request::post(uri)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::HOST, "admin.localhost")
+            .header(header::COOKIE, format!("rustango_csrf=t; {cookie}"))
+            .body(Body::from(format!("_csrf=t&{form}")))
+            .unwrap();
+        app.clone().oneshot(req)
+    };
+    let login = format!("username=pages-admin&password={password}");
+    let resp = send("/login".into(), String::new(), login).await.unwrap();
+    let cookie = resp.headers().get_all(header::SET_COOKIE).iter();
+    let cookie = cookie
+        .filter_map(|v| v.to_str().ok()?.split(';').next())
+        .find(|v| v.starts_with("rustango_admin_session="))
+        .expect("signed in")
+        .to_owned();
+    let new = "/rustango_orgs/provision".to_owned();
+    let made = send(new.clone(), cookie.clone(), "name=Audit+Me".into()).await;
+    assert_eq!(made.unwrap().status(), StatusCode::OK);
+    // The slug is taken: a create that failed.
+    let again = send(new, cookie.clone(), "name=Audit+Me&slug=audit-me".into()).await;
+    assert_eq!(again.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let id = org(&b, "audit-me").await.unwrap().id.get().copied();
+    let id = id.unwrap();
+    for (page, form) in [
+        ("setup", ""),
+        ("purge", "confirm=audit-me&purge_database=on"),
+    ] {
+        let uri = format!("/rustango_orgs/{id}/{page}");
+        let resp = send(uri, cookie.clone(), form.into()).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{page}");
+    }
+    let rows = AuditLog::objects()
+        .filter("entity_table", "rustango_orgs")
+        .order_by(&[("id", false)])
+        .fetch(&b.registry)
+        .await
+        .unwrap();
+    let actions: Vec<_> = rows
+        .iter()
+        .map(|r| r.changes["action"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        actions,
+        ["create", "create_failed", "rerun_setup", "tenant_purge"]
+    );
+    for row in &rows {
+        assert_eq!(row.entity_pk, "audit-me");
+        assert_eq!(row.source, format!("user:{uid}"));
+        assert!(!row.changes.to_string().contains("://"), "{row:?}");
+    }
+    assert!(rows[0].changes["run_id"].is_i64(), "{:?}", rows[0]);
 }
 
 /// A double click makes one tenant; another name in the same page, after

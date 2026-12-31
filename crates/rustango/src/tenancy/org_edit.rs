@@ -28,8 +28,13 @@ use crate::sql;
 use crate::sql::Pool;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::org_host::{claim_routing, ClaimError, ClaimKey, Claimant};
-use crate::tenancy::{provision, SecretsResolver as _, TenantSecrets};
+use crate::tenancy::{provision, registry_audit, SecretsResolver as _, TenantSecrets};
+use serde_json::{Map, Value};
 use std::fmt;
+
+/// Holds credentials: no form or audit row shows it, and an empty submit
+/// keeps the stored one.
+pub(super) const DATABASE_URL_FIELD: &str = "database_url";
 
 /// Which fields an edit touches. `None` means "leave alone" — distinct
 /// from `Some("")`, which clears an optional column.
@@ -120,6 +125,25 @@ pub struct Applied {
     pub touched: Vec<&'static str>,
     /// True only when the URL is genuinely different from the stored one.
     pub database_url_rotated: bool,
+}
+
+impl Applied {
+    /// What the audit row says: the columns by name, and that the URL was
+    /// rotated, never the URL.
+    pub(super) fn audit_detail(&self) -> Map<String, Value> {
+        let fields: Vec<&str> = self
+            .touched
+            .iter()
+            .copied()
+            .filter(|c| *c != DATABASE_URL_FIELD)
+            .collect();
+        let mut detail = registry_audit::entry("fields", fields);
+        detail.insert("action".into(), "org.edit".into());
+        if self.database_url_rotated {
+            detail.insert("database_url_rotated".into(), true.into());
+        }
+        detail
+    }
 }
 
 /// Validate, write, and drop the cached `Org` — in that order.

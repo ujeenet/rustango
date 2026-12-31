@@ -1755,6 +1755,11 @@ recorded, which is what tells you *where* a failure happened.
 Tenants created from the CLI are recorded too, tagged `requested_by =
 cli`, so the history covers both surfaces.
 
+The commands that change a tenant, a hostname or a saved server also write one
+row to the registry's audit log, with the source `cli`:
+`audit-log --source cli`. The row names what changed, never a password or a
+database URL.
+
 ### `ensure-tenant-roles`
 
 Creates or refreshes the login role of every schema tenant and grants it its

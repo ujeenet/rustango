@@ -14,9 +14,11 @@
 use super::args;
 use std::io::Write;
 
+use crate::sql::Pool;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::org_host::{self, HostError};
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::registry_audit;
 use crate::tenancy::TenantDb;
 
 use super::args::{parse, positional_or_ask, Parsed, Spec};
@@ -89,6 +91,11 @@ fn slug_and_host(parsed: &Parsed, verb: &str) -> Result<(String, String), Tenanc
     Ok((slug, host))
 }
 
+async fn audit(registry: &Pool, slug: &str, verb: &str, host: &str) -> Result<(), TenancyError> {
+    let detail = registry_audit::entry("hostname", host);
+    registry_audit::tenant_cli(registry, slug, verb, detail).await
+}
+
 pub(super) async fn list_hosts<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
@@ -145,9 +152,11 @@ pub(super) async fn add_host<W: Write + Send, DB: TenantDb>(
     )?;
     let (slug, host) = slug_and_host(&parsed, "add-host")?;
     let apex = crate::tenancy::server::apex_domain();
-    let row = org_host::add_host(&pools.registry_pool(), &slug, &host, &apex)
+    let registry = pools.registry_pool();
+    let row = org_host::add_host(&registry, &slug, &host, &apex)
         .await
         .map_err(explain)?;
+    audit(&registry, &slug, "host_add", &row.hostname).await?;
     // The engine normalizes; echo what was stored, not what was typed.
     writeln!(w, "bound {} -> {slug}", row.hostname)?;
     if !row.enabled {
@@ -166,9 +175,11 @@ pub(super) async fn remove_host<W: Write + Send, DB: TenantDb>(
         &slug_host_spec("remove-host", "remove-host <slug> <hostname>"),
     )?;
     let (slug, host) = slug_and_host(&parsed, "remove-host")?;
-    org_host::remove_host(&pools.registry_pool(), &slug, &host)
+    let registry = pools.registry_pool();
+    org_host::remove_host(&registry, &slug, &host)
         .await
         .map_err(explain)?;
+    audit(&registry, &slug, "host_remove", &host).await?;
     writeln!(w, "unbound {host} from {slug}")?;
     Ok(())
 }
@@ -205,9 +216,12 @@ pub(super) async fn set_host_enabled<W: Write + Send, DB: TenantDb>(
     let enabled = enabled
         .ok_or_else(|| args::usage_error("set-host-enabled requires --on or --off".into()))?;
 
-    org_host::set_host_enabled(&pools.registry_pool(), &slug, &host, enabled)
+    let registry = pools.registry_pool();
+    org_host::set_host_enabled(&registry, &slug, &host, enabled)
         .await
         .map_err(explain)?;
+    let verb = org_host::enabled_verb(enabled);
+    audit(&registry, &slug, verb, &host).await?;
     writeln!(
         w,
         "{host} is now {} for {slug}",

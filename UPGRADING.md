@@ -248,6 +248,9 @@ Most apps change nothing, but read the list. There is no migration.
   Without it a tenant that uses the template does not open, and the webhook
   answers `403`. Put `{slug}` in the template, or give each tenant its own URL
   with `edit-tenant <slug> --database-url <url>`.
+- **The audit log** also has rows from the command line (source `cli`), the
+  registry admin (`user:<id>`) and the provisioning webhook (`webhook`). A
+  `manage` command fails when it cannot write its row.
 
 ## 0.99.4
 

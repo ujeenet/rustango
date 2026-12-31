@@ -161,7 +161,7 @@ The secrets live in `rustango_operator_totp` in the registry, sealed under `RUST
 
 [![The console's audit log — who did what to which record and when, filterable by entity, id and operation](img/operator-console-audit.png)](img/operator-console-audit.png)
 
-Every console mutation is recorded: tenant edits, hostname changes, operator management, impersonation, purges, pre-warms. The `source` column carries `operator:<id>:<verb>`, so operator activity is separable from tenant-user activity after the fact. Each entry shows one line per changed field; **Full JSON** opens the rest.
+Every console mutation is recorded: tenant edits, hostname changes, operator management, impersonation, purges, pre-warms. The `source` column carries `operator:<id>:<verb>`, so operator activity is separable from tenant-user activity after the fact. The same actions done elsewhere are here too, with another `source`: `user:<id>` from the registry admin, `cli` from a `manage` command and `webhook` from the provisioning webhook. No row holds a password or a database URL. Each entry shows one line per changed field; **Full JSON** opens the rest.
 
 This is the **registry's** log. A tenant's own history lives in that tenant's admin — mixing them would mean fanning a query across every tenant pool to render one page.
 

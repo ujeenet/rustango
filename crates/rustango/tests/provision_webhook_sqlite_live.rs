@@ -22,6 +22,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::core::tenant::{BackendKind, Org};
 use rustango::http::webhook::{sign, SignatureFormat};
+use rustango::orm::audit::AuditLog;
 use rustango::sql::{sqlx, FetcherPool as _};
 use rustango::tenancy::provision::Provisioner;
 use rustango::tenancy::provision_store as store;
@@ -231,6 +232,34 @@ async fn a_signed_delivery_creates_a_tenant() {
         "url should come from the template: {:?}",
         orgs[0].database_url
     );
+}
+
+/// The door's row: made by the webhook, with its run and no URL.
+#[tokio::test]
+async fn a_delivery_is_on_the_audit_log() {
+    let holder = tempfile::tempdir().expect("tenants dir");
+    let b = boot(&holder).await;
+    let slug = unique("trail");
+    let body = body_for(&slug, "evt-trail", Utc::now().timestamp());
+    let signature = signed(&body);
+    let sent = b.app.clone().oneshot(post(body, Some(&signature))).await;
+    let run_id = json_of(sent.unwrap()).await["run_id"].as_i64().unwrap();
+    await_run(&b, run_id).await;
+    let registry = b.pools.registry_pool();
+    // Written just after the run ends.
+    let mut rows = Vec::new();
+    for _ in 0..200 {
+        let read = AuditLog::objects().filter("entity_table", "rustango_orgs");
+        rows = read.fetch(&registry).await.unwrap();
+        if !rows.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!((&*rows[0].source, &rows[0].entity_pk), ("webhook", &slug));
+    let want = json!({"action": "create", "run_id": run_id, "tenant_slug": slug});
+    assert_eq!(rows[0].changes, want);
 }
 
 /// Without `{slug}` every tenant would open one database.

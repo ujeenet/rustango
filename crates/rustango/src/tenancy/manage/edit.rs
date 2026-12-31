@@ -14,6 +14,7 @@ use std::io::Write;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::org_edit::{apply_with_secrets, OrgPatch};
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::registry_audit;
 use crate::tenancy::TenantDb;
 
 use super::args::{parse, positional_or_ask, usage_error, Spec};
@@ -104,6 +105,7 @@ pub(super) async fn edit_tenant<W: Write + Send, DB: TenantDb>(
     if applied.database_url_rotated {
         pools.invalidate(&slug).await;
     }
+    registry_audit::tenant_cli(&registry, &slug, "edit", applied.audit_detail()).await?;
 
     writeln!(w, "updated `{slug}`: {}", applied.touched.join(", "))?;
     if applied.database_url_rotated {

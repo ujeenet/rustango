@@ -36,6 +36,7 @@ use tera::Context;
 
 use super::super::auth;
 use super::super::org_host::{self, HostError};
+use super::super::registry_audit;
 use super::{inject_op_brand, render, urlencoding_lite, ConsoleState};
 use crate::http::{Form, Path};
 
@@ -146,11 +147,7 @@ pub(super) async fn org_hosts_toggle(
     let enable = form.enabled.is_some();
     match org_host::set_host_enabled(&state.registry, &slug, &form.hostname, enable).await {
         Ok(()) => {
-            let verb = if enable {
-                "host_enable"
-            } else {
-                "host_disable"
-            };
+            let verb = org_host::enabled_verb(enable);
             audit(&state, &slug, &op, verb, &form.hostname).await;
             let word = if enable { "enabled" } else { "disabled" };
             back(&slug, None, Some(&format!("{word} `{}`", form.hostname)))
@@ -219,11 +216,7 @@ fn explain(e: &HostError, slug: &str) -> String {
 }
 
 async fn audit(state: &ConsoleState, slug: &str, op: &auth::Operator, verb: &str, host: &str) {
-    let mut extra = serde_json::Map::new();
-    extra.insert(
-        "hostname".into(),
-        serde_json::Value::String(host.to_owned()),
-    );
+    let extra = registry_audit::entry("hostname", host);
     super::emit_op_audit(&state.registry, slug, op, verb, extra).await;
 }
 

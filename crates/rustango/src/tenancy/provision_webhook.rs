@@ -75,6 +75,7 @@ use super::pools::fill_url_template;
 use super::preflight::Preflight;
 use super::provision::{DatabaseSource, ProvisionRequest, TenantProvisioner, TenantStorage};
 use super::provision_store::{self as store, RunState};
+use super::registry_audit::{self, Door};
 use crate::core::tenant::{BackendKind, StorageMode};
 
 /// Where a new tenant's database URL comes from.
@@ -508,15 +509,24 @@ async fn handle(
     let provisioner = Arc::clone(&state.provisioner);
     let slug = request.slug.clone();
     crate::serve_core::spawn_on_main(async move {
+        let registry = provisioner.registry();
+        let audit = |slug: String, verb: &'static str| {
+            let detail = registry_audit::entry("run_id", run_id);
+            let registry = &registry;
+            async move {
+                registry_audit::tenant_or_log(registry, Door::Webhook, &slug, verb, detail).await;
+            }
+        };
         // Into the run opened above — `provision_in_run`, not
         // `provision`, or the task would open a second run for the
         // same tenant and the caller's id would point at a run that
         // never progresses.
         match provisioner.provision_in_run(run_id, &request).await {
             Ok(mut outcome) => {
+                audit(outcome.slug.clone(), "create").await;
                 if let Some(handover) = provisioner.first_admin_handover() {
                     let handed = handover
-                        .hand_over_outcome(&provisioner.registry(), &mut outcome, None)
+                        .hand_over_outcome(&registry, &mut outcome, None)
                         .await;
                     let mailed = outcome.first_admin.as_ref().is_none_or(|a| {
                         matches!(a.handover, Some(Handover::Mailed { .. } | Handover::ByApp))
@@ -533,7 +543,7 @@ async fn handle(
                             let note =
                                 store::RunText::handover_lost(&outcome.slug, &admin.username);
                             let noted = store::append_note(
-                                &provisioner.registry(),
+                                &registry,
                                 run_id,
                                 super::provision::ProvisionStep::CreateAdmin.as_str(),
                                 "failed",
@@ -548,6 +558,7 @@ async fn handle(
                 }
             }
             Err(e) => {
+                audit(request.slug.clone(), "create_failed").await;
                 // The run itself already records this; the log line is for
                 // an operator tailing the app, who has no reason to be
                 // watching the console.
