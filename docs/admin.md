@@ -123,6 +123,9 @@ breadcrumb, the detail-page title.
 
 ### Every `admin(...)` option
 
+A misspelled field name does not compile. Only `list_display` is not checked,
+because it may name a computed column.
+
 | Key | Example | What it does |
 |---|---|---|
 | `list_display` | `"id, title, status"` | Columns shown in the list, in order. FK columns render the target's `display` value. Computed columns (see below) can be named here. Empty = every scalar field. |
@@ -252,11 +255,10 @@ Override per field with `formfield_overrides = "field:widget"`:
 | `password` | String | `<input type="password">` |
 | `email` | String | `<input type="email">` |
 | `url` | String | `<input type="url">` |
+| `tel` | String | `<input type="tel">` |
+| `search` | String | `<input type="search">` |
 | `color` | String | `<input type="color">` |
 | `range` | integers | `<input type="range">`, a slider from `min` to `max` |
-| `slug` | String | text input with a slug pattern |
-| `ipaddress` | String | text input with an IP pattern |
-| `json` | Json | monospace `<textarea>` |
 | `hidden` | any | `<input type="hidden">` |
 
 **A colour or slider with no value.** A browser cannot show an empty colour or slider: it

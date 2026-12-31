@@ -1,6 +1,8 @@
 //! `#[derive(Model)]`.
 
-use crate::model::attrs::container::{parse_container_attrs, ContainerAttrs, IndexAttr};
+use crate::model::attrs::container::{
+    parse_container_attrs, AdminAttrs, ContainerAttrs, IndexAttr, ListSelect,
+};
 use crate::model::attrs::field::parse_field_attrs;
 use crate::model::fields::{collect_fields, detect_field, CollectedFields, ColumnEntry};
 use crate::model::from_row::from_row_impl_tokens;
@@ -98,100 +100,23 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
     }
 
-    // Validate that #[rustango(display = "…")] names a real field.
-    if let Some((ref display, span)) = container.display {
-        if !collected.field_names.iter().any(|n| n == display) {
-            return Err(syn::Error::new(
-                span,
-                format!("`display = \"{display}\"` does not match any field on this struct"),
-            ));
-        }
+    let known = |label: &str, names: &[&String], span: proc_macro2::Span| {
+        check_names(label, names, span, &collected.field_names)
+    };
+    if let Some((display, span)) = &container.display {
+        known("display", &[display], *span)?;
     }
     let display = container.display.as_ref().map(|(name, _)| name.clone());
     let app_label = container.app.clone();
 
-    // Validate admin field-name lists against declared field names.
-    // Note: `list_display` is intentionally NOT validated here. It
-    // may also reference inventory-registered computed
-    // fields (via `register_admin_computed!`) whose existence the
-    // macro can't see at compile time — they're submitted from any
-    // crate that depends on rustango. The runtime list-view resolves
-    // unknown names against the inventory + silently drops the
-    // truly-bogus ones, which is the cheaper trade-off versus
-    // forcing a per-Model attr to opt out.
     if let Some(admin) = &container.admin {
-        for (label, list) in [
-            ("search_fields", &admin.search_fields),
-            ("readonly_fields", &admin.readonly_fields),
-            ("list_filter", &admin.list_filter),
-        ] {
-            if let Some((names, span)) = list {
-                for name in names {
-                    if !collected.field_names.iter().any(|n| n == name) {
-                        return Err(syn::Error::new(
-                            *span,
-                            format!(
-                                "`{label} = \"{name}\"`: \"{name}\" is not a declared field on this struct"
-                            ),
-                        ));
-                    }
-                }
-            }
-        }
-        if let Some((pairs, span)) = &admin.ordering {
-            for (name, _) in pairs {
-                if !collected.field_names.iter().any(|n| n == name) {
-                    return Err(syn::Error::new(
-                        *span,
-                        format!(
-                            "`ordering = \"{name}\"`: \"{name}\" is not a declared field on this struct"
-                        ),
-                    ));
-                }
-            }
-        }
-        if let Some((groups, span)) = &admin.fieldsets {
-            for (_, fields) in groups {
-                for name in fields {
-                    if !collected.field_names.iter().any(|n| n == name) {
-                        return Err(syn::Error::new(
-                            *span,
-                            format!(
-                                "`fieldsets`: \"{name}\" is not a declared field on this struct"
-                            ),
-                        ));
-                    }
-                }
-            }
-        }
+        check_admin_lists(admin, &collected.field_names)?;
     }
-    if let Some(audit) = &container.audit {
-        if let Some((names, span)) = &audit.track {
-            for name in names {
-                if !collected.field_names.iter().any(|n| n == name) {
-                    return Err(syn::Error::new(
-                        *span,
-                        format!(
-                            "`audit(track = \"{name}\")`: \"{name}\" is not a declared field on this struct"
-                        ),
-                    ));
-                }
-            }
-        }
+    if let Some((names, span)) = container.audit.as_ref().and_then(|a| a.track.as_ref()) {
+        known("audit(track)", &names.iter().collect::<Vec<_>>(), *span)?;
     }
-
-    // Validate each `default_order` column name
-    // against the model's collected fields. Typos fail at macro-expand
-    // time, not at the database.
     for (col, _desc, span) in &container.default_order {
-        if !collected.field_names.iter().any(|n| n == col) {
-            return Err(syn::Error::new(
-                *span,
-                format!(
-                    "`default_order = \"...\"`: \"{col}\" is not a declared field on this struct"
-                ),
-            ));
-        }
+        known("default_order", &[col], *span)?;
     }
 
     check_known_columns(&container, &collected)?;
@@ -500,6 +425,85 @@ pub(crate) fn check_temporary(
             span,
             format!("temporary table `{table}` is longer than 63 bytes, which PostgreSQL cuts"),
         ));
+    }
+    Ok(())
+}
+
+/// Each of `names`, written in the attribute `label`, is a declared field.
+fn check_names(
+    label: &str,
+    names: &[&String],
+    span: proc_macro2::Span,
+    declared: &[String],
+) -> syn::Result<()> {
+    let Some(name) = names.iter().find(|name| !declared.contains(name)) else {
+        return Ok(());
+    };
+    Err(syn::Error::new(
+        span,
+        format!("`{label}`: \"{name}\" is not a declared field on this struct"),
+    ))
+}
+
+/// The field names in `admin(...)`. `list_display` is left out: it may name a
+/// computed field, registered in any crate, which the derive cannot see.
+fn check_admin_lists(admin: &AdminAttrs, declared: &[String]) -> syn::Result<()> {
+    fn all<T>(
+        list: Option<&(Vec<T>, proc_macro2::Span)>,
+        names: impl Fn(&T) -> Vec<&String>,
+    ) -> Option<(Vec<&String>, proc_macro2::Span)> {
+        list.map(|(items, span)| (items.iter().flat_map(names).collect(), *span))
+    }
+    let plain = |list| all(list, |name: &String| vec![name]);
+    let related = match &admin.list_select_related {
+        Some((ListSelect::Only(names), span)) => Some((names.iter().collect(), *span)),
+        _ => None,
+    };
+    // An empty `date_hierarchy` turns the strip off.
+    let date_hierarchy = admin.date_hierarchy.as_ref();
+    let date_hierarchy = date_hierarchy.filter(|(name, _)| !name.is_empty());
+    let shown = admin.list_display.as_ref().map_or(&[][..], |(n, _)| n);
+    let links = plain(admin.list_display_links.as_ref()).map(|(mut names, span)| {
+        names.retain(|name| !shown.contains(name));
+        (names, span)
+    });
+    let lists = [
+        ("search_fields", plain(admin.search_fields.as_ref())),
+        ("readonly_fields", plain(admin.readonly_fields.as_ref())),
+        ("list_filter", plain(admin.list_filter.as_ref())),
+        ("list_display_links", links),
+        ("raw_id_fields", plain(admin.raw_id_fields.as_ref())),
+        (
+            "autocomplete_fields",
+            plain(admin.autocomplete_fields.as_ref()),
+        ),
+        ("list_select_related", related),
+        (
+            "date_hierarchy",
+            date_hierarchy.map(|(name, span)| (vec![name], *span)),
+        ),
+        ("ordering", all(admin.ordering.as_ref(), |(n, _)| vec![n])),
+        (
+            "fieldsets",
+            all(admin.fieldsets.as_ref(), |(_, names)| {
+                names.iter().collect()
+            }),
+        ),
+        (
+            "prepopulated_fields",
+            all(admin.prepopulated_fields.as_ref(), |(target, sources)| {
+                std::iter::once(target).chain(sources).collect()
+            }),
+        ),
+        (
+            "formfield_overrides",
+            all(admin.formfield_overrides.as_ref(), |(n, _)| vec![n]),
+        ),
+    ];
+    for (label, list) in lists {
+        if let Some((names, span)) = list {
+            check_names(label, &names, span, declared)?;
+        }
     }
     Ok(())
 }

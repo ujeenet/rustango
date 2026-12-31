@@ -63,6 +63,10 @@ pub(crate) use queue::{ClaimQuery, RowChange};
 pub(crate) use schema::is_framework_table;
 #[cfg(feature = "admin")]
 pub(crate) use schema::is_secret_field;
+#[doc(hidden)]
+pub use schema::widget_names as __widget_names;
+#[cfg(all(test, feature = "admin"))]
+pub(crate) use schema::WIDGETS;
 pub(crate) use schema::{framework_table, is_temp_table_name};
 pub use schema::{
     infer_app_label_from_module_path, AdminConfig, CheckConstraint, CompositeFkRelation,

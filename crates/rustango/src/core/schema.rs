@@ -2264,6 +2264,7 @@ pub struct AdminConfig {
     /// - `"password"` — `<input type="password">` for String fields
     /// - `"hidden"` — `<input type="hidden">` for any field
     /// - `"textarea"` — force a `<textarea>` for short String fields
+    /// - `"text"` — force a one-line `<input type="text">` for String fields
     /// - `"color"` — `<input type="color">` for String fields
     /// - `"range"` — `<input type="range">` for integer fields
     /// - `"email"` — `<input type="email">` for String fields
@@ -2271,9 +2272,41 @@ pub struct AdminConfig {
     /// - `"tel"` — `<input type="tel">` for String fields
     /// - `"search"` — `<input type="search">` for String fields
     ///
-    /// Unknown widget names log a warning and fall back to the
-    /// FieldType default so a typo doesn't render an empty cell.
+    /// The derive refuses any other name, and a field the model lacks. A
+    /// widget that does not fit the field's type logs a warning and the
+    /// field keeps its default.
+    ///
+    /// ```compile_fail
+    /// #[derive(rustango::Model)]
+    /// #[rustango(table = "doc_key", admin(formfield_overrides = "token:pasword"))]
+    /// pub struct Key {
+    ///     #[rustango(primary_key)]
+    ///     pub id: rustango::Auto<i64>,
+    ///     #[rustango(max_length = 50)]
+    ///     pub token: String,
+    /// }
+    /// # fn main() {}
+    /// ```
     pub formfield_overrides: &'static [(&'static str, &'static str)],
+}
+
+/// The one list of `formfield_overrides` widgets. The derive points at the
+/// `widget_names` items, so a typo does not compile.
+macro_rules! widget_names {
+    ($($name:ident),* $(,)?) => {
+        #[doc(hidden)]
+        #[allow(non_upper_case_globals)]
+        pub mod widget_names {
+            $(pub const $name: &str = stringify!($name);)*
+        }
+
+        #[cfg(all(test, feature = "admin"))]
+        pub(crate) const WIDGETS: &[&str] = &[$(stringify!($name)),*];
+    };
+}
+
+widget_names! {
+    password, hidden, textarea, text, color, range, email, url, tel, search,
 }
 
 /// The auto-JOIN policy for FK columns on the admin list view.

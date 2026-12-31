@@ -929,6 +929,16 @@ mod tests {
         }
     }
 
+    /// The derive accepts these names, so each must draw something.
+    #[test]
+    fn every_widget_name_renders() {
+        for widget in crate::core::WIDGETS {
+            let drawn = [FieldType::String, FieldType::I64]
+                .map(|ty| render_named_widget(&field("f", "f", ty), "", false, widget).is_some());
+            assert!(drawn.contains(&true), "{widget}");
+        }
+    }
+
     /// Browsers clear a time input with more than 3 fraction digits.
     #[test]
     fn time_prefill_fits_a_time_input() {

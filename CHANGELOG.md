@@ -280,6 +280,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Operator console: pages fit the width of a phone.
 - `SessionUser` and `SessionOperator` log an error when the database cannot be read. The visitor still counts as signed out.
 - Generated passwords use every allowed character equally often.
+- `admin(...)`: a misspelled field or widget name, or an entry that cannot be read, is a compile error. Before, it was dropped.
+- Two `admin(...)` or two `audit(...)` attributes on one model add up. Before, the first was lost.
+- `ordering` in `admin(...)` and `#[viewset(...)]` takes `+field`, as `default_order` does.
 - A filter through a relation (`author__age`) and on part of a date (`created__year`) refuses a value of the wrong type.
 - `filter("views__icontains", "4")` works on a number, as `Q::like` does.
 - `where_raw`: a misspelled column in a comparison is an error before the query runs.
