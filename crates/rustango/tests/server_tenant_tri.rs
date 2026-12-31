@@ -454,6 +454,16 @@ fn write_migrations(dir: &Path) {
 
 // ----------------------------------------------------------- scenarios
 
+async fn is_mariadb(pool: &Pool) -> bool {
+    if pool.dialect().kind() != rustango::sql::DialectKind::Mysql {
+        return false;
+    }
+    let v: Vec<(String,)> = rustango::sql::raw_query_pool("SELECT VERSION()", vec![], pool)
+        .await
+        .unwrap();
+    v[0].0.contains("MariaDB")
+}
+
 /// `dbmigrate apply` opens each tenant before it changes the registry, so
 /// it reads the login of a tenant from a record without the new column.
 async fn a_tenant_with_its_own_login_upgrades_from_before_0_99(pool: &Pool) {
@@ -461,14 +471,9 @@ async fn a_tenant_with_its_own_login_upgrades_from_before_0_99(pool: &Pool) {
     if Needs::TenantDatabases.unmet(pool, name).await {
         return;
     }
-    if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
-        let v: Vec<(String,)> = rustango::sql::raw_query_pool("SELECT VERSION()", vec![], pool)
-            .await
-            .unwrap();
-        if v[0].0.contains("MariaDB") {
-            eprintln!("skipping `{name}`: engine v2 does not run on MariaDB");
-            return;
-        }
+    if is_mariadb(pool).await {
+        eprintln!("skipping `{name}`: engine v2 does not run on MariaDB");
+        return;
     }
     let _g = env_lock().lock().await;
     prepare();
@@ -1545,7 +1550,9 @@ async fn rotating_twice_keeps_pods_on_the_previous_secret(pool: &Pool) {
 
     first.expect("rotate");
     second.expect("rotate again");
-    assert_eq!(on_old, env.backend() == BackendKind::MySql, "old password");
+    // MariaDB and PostgreSQL keep one password per login.
+    let keeps_two = env.backend() == BackendKind::MySql && !is_mariadb(pool).await;
+    assert_eq!(on_old, keeps_two, "old password");
     assert!(on_new, "new password");
     let e = bumped.expect_err("the previous secret is set").to_string();
     assert!(e.contains("PREVIOUS is still set"), "{e}");
