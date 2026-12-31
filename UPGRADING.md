@@ -240,6 +240,10 @@ Most apps change nothing, but read the list. There is no migration.
   a whole number first.
 - **Many-to-many `where_has`, `where_doesnt_have` and counts** leave out targets
   that a soft delete or a global scope hides.
+- **`purge-tenant` on PostgreSQL** is refused when the tenant's login may not
+  read which database it is on. By default every login may. On a locked-down
+  server run `GRANT EXECUTE ON FUNCTION pg_control_system() TO <login>` in the
+  tenant's database first.
 
 ## 0.99.4
 

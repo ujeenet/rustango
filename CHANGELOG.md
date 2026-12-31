@@ -280,6 +280,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Operator console: pages fit the width of a phone.
 - `SessionUser` and `SessionOperator` log an error when the database cannot be read. The visitor still counts as signed out.
 - Generated passwords use every allowed character equally often.
+- Purge: on PostgreSQL a purge that cannot tell which database a tenant uses is refused, as on MySQL and SQLite. Before, it went on, and could drop a database another tenant uses.
 
 ## [0.99.4] — 2026-12-28
 

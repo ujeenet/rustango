@@ -758,15 +758,13 @@ async fn check_purge<DB: TenantDb>(
         let target = PgDropTarget::connect(url, &opts, pools::tenant_session_tag(id)).await?;
         target.refuse_foreign_sessions().await?;
         // An idle alias holds no session and spells the host its own way.
-        if let Ok(Some(me)) = DbIdentity::of_login(&org.slug, &login).await {
-            refuse_twins(pools, registry, org, &me, true)
-                .await
-                .map_err(|why| {
-                    TenancyError::Validation(format!(
-                        "refusing to drop this tenant's database — {why}"
-                    ))
-                })?;
-        }
+        let me = DbIdentity::of_login(&org.slug, &login)
+            .await
+            .map_err(|e| unidentified(&e))?
+            .ok_or_else(|| unidentified("its server gives no identity"))?;
+        refuse_twins(pools, registry, org, &me, true)
+            .await
+            .map_err(refused)?;
         return Ok((id, DropPlan::Brought(target)));
     }
     check_brought(pools, registry, org, &login)
@@ -854,7 +852,7 @@ async fn refuse_server_twins<DB: TenantDb>(
     let me = DbIdentity::on_server(pool, name)
         .await
         .map_err(|e| unidentified(&e))?
-        .ok_or_else(|| refused("its server cannot be identified".to_owned()))?;
+        .ok_or_else(|| unidentified("its server gives no identity"))?;
     refuse_twins(pools, registry, org, &me, false)
         .await
         .map_err(refused)?;
