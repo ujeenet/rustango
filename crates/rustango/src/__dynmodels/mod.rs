@@ -482,7 +482,7 @@ impl TablePlace {
     pub async fn read(&self) -> Result<Option<LiveTable>, CatalogError> {
         match read_table(&self.pool, self.at.clone()).await {
             Ok(live) => Ok(live.map(|t| LiveTable::of(self.pin.kind, t))),
-            Err(e) => Err(CatalogError(e.0)),
+            Err(e) => Err(CatalogError(e.0.to_string())),
         }
     }
 
@@ -492,7 +492,7 @@ impl TablePlace {
     /// The catalog read failed.
     pub async fn triggers(&self) -> Result<Vec<String>, CatalogError> {
         let names = catalog::all_triggers_on(&self.pool, &self.at).await;
-        names.map_err(|e| CatalogError(e.0))
+        names.map_err(|e| CatalogError(e.0.to_string()))
     }
 
     /// The alias, when its schema is shared by every tenant and so read-only.
