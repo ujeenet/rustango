@@ -7,7 +7,7 @@
 
 use rustango::core::subquery::{exists, in_subquery, not_exists, outer_ref};
 use rustango::core::{joins::aliased, Expr, Join, Model as _, Op, Relation, SqlValue, WhereExpr};
-use rustango::sql::{Auto, FetcherPool as _, ForeignKey, Pool, UpdaterPool as _};
+use rustango::sql::{Auto, DialectKind, FetcherPool as _, ForeignKey, Pool, UpdaterPool as _};
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -550,7 +550,7 @@ async fn a_relation_filter_over_a_set_operation(pool: &Pool) {
     assert_eq!(names(has_not(either()), pool).await, ["Bob", "Cid"]);
     let nested = || titled("moon").union_all(titled("tide").union(titled("sun")));
     // MySQL refuses a nested set operation inside `EXISTS` (1222).
-    if pool.dialect().name() != "mysql" {
+    if pool.dialect().kind() != DialectKind::Mysql {
         assert_eq!(names(has(nested()), pool).await, ["Ann"], "nested");
     }
     let rest = || titled("sea").difference(titled("sea").filter("author__name", "Bob"));
