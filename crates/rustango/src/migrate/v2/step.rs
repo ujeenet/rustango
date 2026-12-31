@@ -10,6 +10,7 @@ use crate::core::intern::Interner;
 use crate::migrate::fixture_values;
 use crate::{hex, sql};
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -20,8 +21,8 @@ use super::format::Footprint;
 use super::state::TableState;
 use crate::core::{
     Assignment, BulkInsertQuery, ConflictClause, CountQuery, DeleteQuery, FieldSchema, FieldType,
-    Filter, InsertQuery, ModelSchema, Op, OrderClause, OrderItem, SelectQuery, SqlValue,
-    UpdateQuery, WhereExpr,
+    Filter, InsertQuery, ModelSchema, Op, OrderClause, OrderItem, QueryError, SelectQuery,
+    SqlValue, UpdateQuery, WhereExpr,
 };
 use crate::migrate::snapshot::{field_type_from_name, TableSnapshot};
 use crate::sql::{CompiledStatement, Dialect, ExecError, PoolTx, SqlError};
@@ -368,13 +369,16 @@ impl<'t> StepCtx<'t> {
         binds: Vec<SqlValue>,
     ) -> Result<u64, ExecError> {
         let r = sql::raw_execute_tx(sql, binds, &mut self.tx).await;
-        if let Err(e) = &r {
-            if !self.poisoned {
-                self.retryable = retryable(e);
-            }
-            self.poisoned = true;
+        r.inspect_err(|e| self.poison(e))
+    }
+
+    /// `e` fails the unit. The first failure says whether it is retried: the
+    /// later ones only follow from it.
+    fn poison(&mut self, e: &ExecError) {
+        if !self.poisoned {
+            self.retryable = retryable(e);
         }
-        r
+        self.poisoned = true;
     }
 
     async fn run(&mut self, stmt: CompiledStatement) -> Result<u64, HistError> {
@@ -423,7 +427,7 @@ impl<'t> StepCtx<'t> {
         let rows = sql::raw_rows_as_json_strict_tx(&mut self.tx, &sql, binds, &fields)
             .await
             .map_err(|e| {
-                self.poisoned = true;
+                self.poison(&e);
                 bad_cell(&fields, e)
             })?;
         decode_rows(&fields, rows)
@@ -446,8 +450,9 @@ impl<'t> StepCtx<'t> {
             .execute_unprepared(&format!("SAVEPOINT {name}"))
             .await
         {
-            self.poisoned = true;
-            return Err(ExecError::Driver(e).into());
+            let e = ExecError::Driver(e);
+            self.poison(&e);
+            return Err(e.into());
         }
         let r = f(self).await;
         let end = if r.is_ok() {
@@ -457,7 +462,7 @@ impl<'t> StepCtx<'t> {
         };
         match self.tx.execute_unprepared(&end).await {
             Ok(()) => self.poisoned = was || (r.is_ok() && self.poisoned),
-            Err(_) => self.poisoned = true,
+            Err(e) => self.poison(&ExecError::Driver(e)),
         }
         r
     }
@@ -662,7 +667,7 @@ pub(crate) async fn restore(
     ctx: &mut StepCtx<'_>,
     rec: &super::ledger::UndoRow,
 ) -> Result<bool, HistError> {
-    let t = ctx.table(&rec.table)?;
+    let t = ctx.table(&rec.table)?.as_stored();
     let kf = t.field(&rec.key_col)?;
     let parse = |text: &str, f: &'static FieldSchema| {
         let j: Value = serde_json::from_str(text).map_err(|e| HistError::BadCell {
@@ -712,6 +717,10 @@ pub(crate) async fn restore(
             let mut row = Vec::new();
             for (c, j) in &obj {
                 let f = t.field(c)?;
+                // The database computes it again.
+                if f.generated_as.is_some() {
+                    continue;
+                }
                 let v =
                     fixture_values::json_to_sql_value(j, f).map_err(|why| HistError::BadCell {
                         column: f.column,
@@ -867,6 +876,8 @@ pub struct HistTable {
     /// Sealed columns: written only through seal/unseal, never raw.
     sealed: Vec<String>,
     reset: bool,
+    /// Writes back what the database held: no field limits, sealed cells too.
+    as_stored: bool,
 }
 
 impl HistTable {
@@ -916,6 +927,7 @@ impl HistTable {
             writes: Vec::new(),
             sealed: Vec::new(),
             reset: false,
+            as_stored: false,
         })
     }
 
@@ -931,6 +943,20 @@ impl HistTable {
     pub fn reset_sequence(mut self) -> Self {
         self.reset = true;
         self
+    }
+
+    fn as_stored(mut self) -> Self {
+        self.as_stored = true;
+        self
+    }
+
+    /// `check`, the field limits every writer runs, unless the values come
+    /// from the database.
+    fn limits(&self, check: impl FnOnce() -> Result<(), QueryError>) -> Result<(), HistError> {
+        if self.as_stored {
+            return Ok(());
+        }
+        Ok(check().map_err(ExecError::from)?)
     }
 
     fn field(&self, column: &str) -> Result<&'static FieldSchema, HistError> {
@@ -964,7 +990,7 @@ impl HistTable {
         if f.generated_as.is_some() {
             return Err(HistError::Generated { column: f.column });
         }
-        if self.sealed.iter().any(|c| c == f.column) {
+        if !self.as_stored && self.sealed.iter().any(|c| c == f.column) {
             return Err(HistError::Sealed { column: f.column });
         }
         Ok(())
@@ -992,6 +1018,7 @@ impl HistTable {
         let mut columns = Vec::new();
         let mut values = Vec::new();
         let mut generated = Vec::new();
+        let now = chrono::Utc::now();
         for f in self.schema.fields {
             let given = row.iter().find(|(c, _)| *c == f.column).map(|(_, v)| v);
             match given {
@@ -1007,6 +1034,11 @@ impl HistTable {
                     columns.push(f.column);
                     values.push(SqlValue::Uuid(uuid::Uuid::now_v7()));
                     generated.push(f.column);
+                }
+                // An old SQLite table has no default for its timestamps.
+                None if f.is_auto_timestamp() => {
+                    columns.push(f.column);
+                    values.extend(f.insert_stamp(now));
                 }
                 None if f.auto || f.generated_as.is_some() || f.nullable || f.default.is_some() => {
                 }
@@ -1035,8 +1067,9 @@ impl HistTable {
     /// The single `INSERT` [`Self::insert`] runs.
     ///
     /// # Errors
-    /// Footprint, unknown column, coercion, a missing NOT NULL value, a
-    /// sealed or generated column, an explicit auto key without reset.
+    /// Footprint, unknown column, coercion, a value past its field's limits,
+    /// a missing NOT NULL value, a sealed or generated column, an explicit
+    /// auto key without reset.
     pub fn compile_insert(
         &self,
         d: &dyn Dialect,
@@ -1047,7 +1080,24 @@ impl HistTable {
         let (columns, values, generated) = self.row(row)?;
         let mut q = InsertQuery::new(self.schema, columns, values).generated(generated);
         q.on_conflict = conflict;
+        self.limits(|| q.validate())?;
         Ok(d.compile_insert(&q)?)
+    }
+
+    /// The one path of every single-row insert.
+    async fn run_insert(
+        &self,
+        ctx: &mut StepCtx<'_>,
+        row: &[(&str, SqlValue)],
+        conflict: Option<ConflictClause>,
+    ) -> Result<u64, HistError> {
+        let stmt = self.compile_insert(ctx.dialect(), row, conflict)?;
+        let cols: Vec<&'static str> = row
+            .iter()
+            .filter_map(|(c, _)| self.field(c).ok().map(|f| f.column))
+            .collect();
+        self.note_reset(ctx, &cols);
+        ctx.run(stmt).await
     }
 
     /// One `INSERT`. Auto integer keys and generated columns are left to
@@ -1060,13 +1110,7 @@ impl HistTable {
         ctx: &mut StepCtx<'_>,
         row: &[(&str, SqlValue)],
     ) -> Result<u64, HistError> {
-        let stmt = self.compile_insert(ctx.dialect(), row, None)?;
-        let cols: Vec<&'static str> = row
-            .iter()
-            .filter_map(|(c, _)| self.field(c).ok().map(|f| f.column))
-            .collect();
-        self.note_reset(ctx, &cols);
-        ctx.run(stmt).await
+        self.run_insert(ctx, row, None).await
     }
 
     /// One `INSERT … ON CONFLICT DO NOTHING` (MySQL `INSERT IGNORE`).
@@ -1078,8 +1122,8 @@ impl HistTable {
         ctx: &mut StepCtx<'_>,
         row: &[(&str, SqlValue)],
     ) -> Result<u64, HistError> {
-        let stmt = self.compile_insert(ctx.dialect(), row, Some(ConflictClause::DoNothing))?;
-        ctx.run(stmt).await
+        self.run_insert(ctx, row, Some(ConflictClause::DoNothing))
+            .await
     }
 
     /// One upsert on the unique `conflict` columns: the other given columns
@@ -1106,8 +1150,7 @@ impl HistTable {
             target,
             update_columns,
         };
-        let stmt = self.compile_insert(ctx.dialect(), row, Some(clause))?;
-        ctx.run(stmt).await
+        self.run_insert(ctx, row, Some(clause)).await
     }
 
     /// Multi-row `INSERT`s, chunked by the dialect's bind ceiling; every
@@ -1136,12 +1179,9 @@ impl HistTable {
             all.push(values);
         }
         self.note_reset(ctx, &columns);
-        let per = (ctx.dialect().max_bind_params() / columns.len().max(1)).max(1);
+        let q = BulkInsertQuery::new(self.schema, columns, all).generated(generated);
         let mut n = 0;
-        for chunk in all.chunks(per) {
-            let q = BulkInsertQuery::new(self.schema, columns.clone(), chunk.to_vec())
-                .generated(generated.clone());
-            let stmt = ctx.dialect().compile_bulk_insert(&q)?;
+        for stmt in sql::compile_bulk_insert_batches(ctx.dialect(), Cow::Owned(q))? {
             n += ctx.run(stmt).await?;
         }
         Ok(n)
@@ -1373,7 +1413,7 @@ impl HistQuery {
         let rows = sql::select_rows_as_json_strict_tx(&mut ctx.tx, &q, &fields)
             .await
             .map_err(|e| {
-                ctx.poisoned = true;
+                ctx.poison(&e);
                 bad_cell(&fields, e)
             })?;
         decode_rows(&fields, rows)
@@ -1391,7 +1431,7 @@ impl HistQuery {
         let params = stmt.params().to_vec();
         let rows: Vec<(i64,)> = sql::raw_query_tx(&stmt.sql, params, &mut ctx.tx)
             .await
-            .inspect_err(|_| ctx.poisoned = true)?;
+            .inspect_err(|e| ctx.poison(e))?;
         Ok(rows.first().map_or(0, |r| r.0))
     }
 
@@ -1406,7 +1446,8 @@ impl HistQuery {
     /// The single `UPDATE` [`Self::update`] runs.
     ///
     /// # Errors
-    /// Builder errors, footprint, coercion, a sealed or generated column.
+    /// Builder errors, footprint, coercion, a value past its field's limits,
+    /// a sealed or generated column.
     pub fn compile_update(
         self,
         d: &dyn Dialect,
@@ -1422,7 +1463,9 @@ impl HistQuery {
                 Ok(Assignment::new(f.column, coerce(f, v.clone())?))
             })
             .collect::<Result<Vec<_>, HistError>>()?;
-        Ok(d.compile_update(&UpdateQuery::new(t.schema, set, where_clause))?)
+        let q = UpdateQuery::new(t.schema, set, where_clause);
+        t.limits(|| q.validate())?;
+        Ok(d.compile_update(&q)?)
     }
 
     /// One `UPDATE`; rows affected.
@@ -1521,5 +1564,24 @@ mod tests {
     fn near_matches_are_close_ids() {
         assert_eq!(distance("move_v1", "move_v2"), 1);
         assert!(distance("move_v1", "unrelated") > 3);
+    }
+
+    /// A creation time the step leaves out is written, not left to a default:
+    /// an old SQLite table has none.
+    #[test]
+    fn a_left_out_creation_time_is_written() {
+        let snap: TableSnapshot = serde_json::from_value(serde_json::json!({
+            "name": "st_when", "model": "StWhen", "fields": [
+                {"name": "id", "column": "id", "ty": "i64", "nullable": false,
+                    "primary_key": true, "auto": true},
+                {"name": "made", "column": "made", "ty": "datetime", "nullable": false,
+                    "primary_key": false, "auto": true}]}))
+        .unwrap();
+        let mut t = HistTable::from_snapshot("steps", &snap).unwrap();
+        t.writes = vec![None];
+        for d in [&sql::Postgres as &dyn Dialect, &sql::MySql, &sql::Sqlite] {
+            let stmt = t.compile_insert(d, &[], None).unwrap();
+            assert!(stmt.sql.contains("made"), "{}", stmt.sql);
+        }
     }
 }
