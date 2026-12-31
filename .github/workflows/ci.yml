@@ -613,32 +613,41 @@ jobs:
 
   # `examples/` is outside the workspace, so the root `deny` never sees its
   # lockfiles. All checks run: `deny.toml` covers unpublished crates.
+  # One job, not a matrix: merging requires this check by name, and a skipped
+  # matrix does not report the names of its entries.
   deny-examples:
     needs: already_green
     if: needs.already_green.outputs.skip != 'true'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        manifest:
-          - examples/actix_shop/Cargo.toml
-          - examples/showcase/Cargo.toml
-          - examples/telemetry_demo/Cargo.toml
-          - examples/warehouse_console/Cargo.toml
-          - crates/rustango/examples/admin_demo/Cargo.toml
-          - crates/rustango/examples/auth_demo/Cargo.toml
-          - crates/rustango/examples/cookbook_blog/Cargo.toml
-          - crates/rustango/examples/getting_started_blog/Cargo.toml
-          - crates/rustango/examples/mcp_demo/Cargo.toml
-          - crates/rustango/examples/orm_cookbook/Cargo.toml
-          - crates/rustango/examples/platform_commerce/Cargo.toml
-          - crates/rustango/examples/platform_commerce_saas/Cargo.toml
-          - crates/rustango/examples/tenant_user_extension/Cargo.toml
     steps:
       - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
-          manifest-path: ${{ matrix.manifest }}
+          tool: cargo-deny
+      - env:
+          MANIFESTS: |
+            examples/actix_shop/Cargo.toml
+            examples/showcase/Cargo.toml
+            examples/telemetry_demo/Cargo.toml
+            examples/warehouse_console/Cargo.toml
+            crates/rustango/examples/admin_demo/Cargo.toml
+            crates/rustango/examples/auth_demo/Cargo.toml
+            crates/rustango/examples/cookbook_blog/Cargo.toml
+            crates/rustango/examples/getting_started_blog/Cargo.toml
+            crates/rustango/examples/mcp_demo/Cargo.toml
+            crates/rustango/examples/orm_cookbook/Cargo.toml
+            crates/rustango/examples/platform_commerce/Cargo.toml
+            crates/rustango/examples/platform_commerce_saas/Cargo.toml
+            crates/rustango/examples/tenant_user_extension/Cargo.toml
+        run: |
+          status=0
+          for manifest in $MANIFESTS; do
+            echo "::group::$manifest"
+            cargo deny --log-level warn --manifest-path "$manifest" --all-features check \
+              || { status=1; echo "::error::cargo deny failed for $manifest"; }
+            echo "::endgroup::"
+          done
+          exit $status
 
   # Each committed lockfile must still resolve with `--locked`, or it drifts and
   # local builds rewrite it. `cargo metadata` does not compile.
