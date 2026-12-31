@@ -236,3 +236,35 @@ async fn values_keep_the_nulls_of_an_array() {
     assert_eq!(rows[0][0], json(serde_json::json!(["a", null])));
     assert_eq!(rows[0][1], json(serde_json::json!([null, 2])));
 }
+
+/// `array_agg` over a column no array field can have read as NULL.
+#[tokio::test]
+async fn values_read_an_array_of_any_common_type() {
+    let _g = live_lock().lock().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let id = "8c1f7a52-6f0e-4c1b-9d54-0a4b8a1f2c3d";
+    let arrays = format!(
+        "SELECT ARRAY[true, NULL], ARRAY['{id}'::uuid], ARRAY[1.5::float8], \
+         ARRAY[0.5::float4], ARRAY[2::int2], ARRAY[1.10::numeric], \
+         ARRAY['2024-01-06'::date], ARRAY['2024-01-06 02:00+00'::timestamptz], \
+         NULL::bool[]"
+    );
+    let rows = sql::raw_query_rows(&arrays, Vec::new(), &pool).await;
+    let rows = rows.expect("raw rows");
+    let mut want = [
+        serde_json::json!([true, null]),
+        serde_json::json!([id]),
+        serde_json::json!([1.5]),
+        serde_json::json!([0.5]),
+        serde_json::json!([2]),
+        serde_json::json!(["1.10"]),
+        serde_json::json!(["2024-01-06"]),
+        serde_json::json!(["2024-01-06T02:00:00Z"]),
+    ]
+    .map(SqlValue::Json)
+    .to_vec();
+    want.push(SqlValue::Null);
+    assert_eq!(rows.rows()[0].values(), want);
+}

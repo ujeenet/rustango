@@ -58,6 +58,8 @@ pub(super) enum Cell {
     Time,
     /// An array, range, hstore, vector or point; see [`pg_only_value`].
     PgOnly(FieldType),
+    /// An array of `FieldType`s that no model field has, as `array_agg` gives.
+    PgList(FieldType),
     /// SQLite with no declared type: the cell's storage class decides.
     Dynamic,
 }
@@ -389,6 +391,51 @@ fn pg_only_type(ty: &sqlx::postgres::PgTypeInfo) -> Option<FieldType> {
     ], None)
 }
 
+/// The element type of an array that [`pg_only_type`] does not name.
+#[cfg(feature = "postgres")]
+fn pg_list_type(ty: &sqlx::postgres::PgTypeInfo) -> Option<FieldType> {
+    first_compatible!(sqlx::Postgres, ty, [
+        Vec<bool> => Some(FieldType::Bool),
+        Vec<i16> => Some(FieldType::I16),
+        Vec<f32> => Some(FieldType::F32),
+        Vec<f64> => Some(FieldType::F64),
+        Vec<uuid::Uuid> => Some(FieldType::Uuid),
+        Vec<rust_decimal::Decimal> => Some(FieldType::Decimal),
+        Vec<chrono::NaiveDate> => Some(FieldType::Date),
+        Vec<chrono::DateTime<chrono::Utc>> => Some(FieldType::DateTime),
+    ], None)
+}
+
+/// Reads a [`Cell::PgList`] column.
+#[cfg(feature = "postgres")]
+fn pg_list(row: &PgRow, i: usize, elem: FieldType) -> Result<SqlValue, sqlx::Error> {
+    match elem {
+        FieldType::Bool => array::<bool, _>(row, i),
+        FieldType::I16 => array::<i16, _>(row, i),
+        FieldType::F32 => array::<f32, _>(row, i),
+        FieldType::F64 => array::<f64, _>(row, i),
+        FieldType::Uuid => array::<uuid::Uuid, _>(row, i),
+        FieldType::Decimal => array::<rust_decimal::Decimal, _>(row, i),
+        FieldType::Date => array::<chrono::NaiveDate, _>(row, i),
+        FieldType::DateTime => array::<chrono::DateTime<chrono::Utc>, _>(row, i),
+        _ => Ok(SqlValue::Null),
+    }
+}
+
+/// An array column as a JSON array, its NULLs kept.
+#[cfg(feature = "postgres")]
+fn array<'r, T, I>(row: &'r PgRow, index: I) -> Result<SqlValue, sqlx::Error>
+where
+    I: sqlx::ColumnIndex<PgRow>,
+    T: Into<SqlValue>,
+    Vec<Option<T>>: sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+{
+    let items = sqlx::Row::try_get::<Option<Vec<Option<T>>>, _>(row, index)?;
+    let items = items.map(|v| v.into_iter().map(|e| e.map_or(SqlValue::Null, Into::into)));
+    let json = items.and_then(|v| SqlValue::Array(v.collect()).into_json());
+    Ok(json.map_or(SqlValue::Null, SqlValue::Json))
+}
+
 /// A column of the PG-only type `ty` as the value its model field gives. An
 /// array reads as a JSON array, its NULLs kept.
 #[cfg(feature = "postgres")]
@@ -404,15 +451,6 @@ pub(super) fn pg_only_value<I: sqlx::ColumnIndex<PgRow>>(
     {
         let value = sqlx::Row::try_get::<Option<T>, _>(row, index)?;
         Ok(value.map_or(SqlValue::Null, Into::into))
-    }
-    fn array<'r, T, I>(row: &'r PgRow, index: I) -> Result<SqlValue, sqlx::Error>
-    where
-        I: sqlx::ColumnIndex<PgRow>,
-        T: Into<serde_json::Value>,
-        Vec<Option<T>>: sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
-    {
-        let items = sqlx::Row::try_get::<Option<Vec<Option<T>>>, _>(row, index)?;
-        Ok(items.map_or(SqlValue::Null, |v| SqlValue::Json(v.into())))
     }
     match ty {
         FieldType::Array(ArrayElem::Text) => array::<String, _>(row, index),
@@ -454,13 +492,17 @@ impl DecodeRow for PgRow {
             String => Cell::String,
             serde_json::Value => Cell::Json,
             Vec<u8> => Cell::Binary,
-        ], pg_only_type(ty).map_or(Cell::Null, Cell::PgOnly))
+        ], pg_only_type(ty)
+            .map(Cell::PgOnly)
+            .or_else(|| pg_list_type(ty).map(Cell::PgList))
+            .unwrap_or(Cell::Null))
     }
 
     fn decode_cell(&self, i: usize, cell: Cell) -> SqlValue {
         match cell {
             Cell::Uuid => get(self, i).map(SqlValue::Uuid),
             Cell::PgOnly(ty) => pg_only_value(self, i, ty).ok(),
+            Cell::PgList(elem) => pg_list(self, i, elem).ok(),
             Cell::ScaledDecimal(spec) => return rescaled(self.decode_cell(i, Cell::Decimal), spec),
             other => decode_common(self, i, other),
         }

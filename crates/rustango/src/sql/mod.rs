@@ -149,6 +149,7 @@ pub(crate) use mysql::{ByServer, DATA_TYPE as MYSQL_DATA_TYPE};
 #[allow(unused_imports)]
 pub(crate) use dialect::quote_with;
 pub(crate) use dialect::split_qualified;
+pub(crate) use dialect::strip_pg_cast;
 #[doc(hidden)]
 pub use dialect::ListBind;
 pub use dialect::{Dialect, DialectKind, TableTarget};

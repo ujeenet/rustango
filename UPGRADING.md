@@ -225,6 +225,15 @@ Most apps change nothing, but read the list. There is no migration.
 - **Flash messages** need a secret that is not empty.
 - **`CacheScope::global(..).app()`** refuses `delete_prefix("")`, `"t"` and other
   beginnings of `tenant`. Use the root cache if you mean every tenant.
+- **SQLite arithmetic:** a `Decimal` divided by a whole number keeps its fraction
+  (7.00 / 2 is 3.5, not 3), and `cast` to a whole number rounds (3.7 is 4, not 3).
+  An `update` that uses them saves the new values. Rows saved before stay as they
+  are.
+- **SQLite `%`** on a `Decimal` or a float is refused with
+  `SqlError::OpNotSupportedInDialect`; it gave a wrong rest. `cast` both sides to
+  a whole number first.
+- **Many-to-many `where_has`, `where_doesnt_have` and counts** leave out targets
+  that a soft delete or a global scope hides.
 
 ## 0.99.4
 

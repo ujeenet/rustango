@@ -71,6 +71,22 @@ async fn thrice(p: &Place, q: &DynQuerySpec) -> Vec<Value> {
     seen
 }
 
+/// A total of a time and a date reads as they are stored.
+#[tokio::test]
+async fn a_total_keeps_the_microseconds_of_a_time() {
+    let _g = live_lock().lock().await;
+    for p in places("a_total_keeps_the_microseconds_of_a_time").await {
+        let cols = vec![col("clock", DynType::Time), col("day", DynType::Date)];
+        p.editor.create(&table("ud_run", cols), "").await.unwrap();
+        let one = json!({"clock": "10:00:00.123456", "day": "2024-01-06"});
+        insert(&p, "ud_run", one.clone()).await;
+        let q = DynQuerySpec::new(id("ud_run"))
+            .total(id("clock"), DynTotal::Max, f("clock"))
+            .total(id("day"), DynTotal::Min, f("day"));
+        assert_eq!(thrice(&p, &q).await, [one], "{}", p.label);
+    }
+}
+
 /// Deleted rows are not counted, not joined and not shown, unless the query
 /// asks for them; a table marks them in its spec.
 #[tokio::test]

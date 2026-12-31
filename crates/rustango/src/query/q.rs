@@ -93,7 +93,8 @@ impl Q {
 
     /// `column LIKE value`, case-sensitive. The value is bound as-is,
     /// with no wildcards added. Pass `"%alice%"` yourself, or use
-    /// [`Self::contains`].
+    /// [`Self::contains`]. A `\` in the pattern escapes on PostgreSQL and
+    /// MySQL and is a plain letter on SQLite.
     #[must_use]
     pub fn like(column: &'static str, value: impl Into<SqlValue>) -> Self {
         Self::predicate(column, Op::Like, value.into())

@@ -249,6 +249,17 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - PostgreSQL: `values()`, `values_list()` and `raw_query_rows` read ranges, hstore, vectors and points, and arrays with a NULL in them. Before, `values()` gave NULL and the raw read failed.
 - SQLite: `sign` of NULL is NULL. Before, it was 0.
 - MySQL: `position(..)` and `json_array_length(..)` divided by a whole number give a whole number, as on the other databases.
+- SQLite: a `Decimal` divided by a whole number keeps its fraction: 7.00 / 2 is 3.5. Before, it was 3, also when an update saved it.
+- SQLite: `cast` to a whole number rounds, as on the other databases: 3.7 is 4. Before, it was 3, also when an update saved it.
+- SQLite: `cast` of a `DateTime` to `Date` or `Time` gives the day or the time. Before, it gave the whole text, which matched nothing.
+- PostgreSQL: `cast` of a `DateTime` to `Date` or `Time` counts in UTC, not in the zone of the session.
+- SQLite: `round_to` with negative places rounds to tens and hundreds. Before, it rounded to a whole number.
+- MySQL: `position` minds upper and lower case, and accents.
+- PostgreSQL: `eq_expr` and its kin with a plain value treat a column as a plain filter does: case-insensitive text and ranges.
+- PostgreSQL: `values()` and `raw_query_rows` read arrays of bool, uuid, float, decimal and date values, such as `array_agg` gives. Before, `values()` gave NULL and the raw read failed.
+- `where_has`, `where_doesnt_have`, `where_has_count` and `annotate_count` over a many-to-many leave out targets that a soft delete or a global scope hides.
+- `order_by` across a relation after a `union` is refused with a clear error. Before, the database refused the query.
+- MySQL and SQLite: a column default with a PostgreSQL cast of more than one word, such as `'x'::character varying`, loses the cast. Before, `CREATE TABLE` failed.
 
 ## [0.99.4] — 2026-12-28
 

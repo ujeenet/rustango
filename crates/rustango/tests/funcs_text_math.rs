@@ -162,7 +162,10 @@ fn position_divergent_per_dialect() {
         pg.contains(r#"POSITION($1 IN "name")"#),
         "PG POSITION: {pg}"
     );
-    assert!(my.contains("LOCATE(?, `name`)"), "MySQL LOCATE: {my}");
+    assert!(
+        my.contains("LOCATE(?, CONVERT(`name` USING utf8mb4) COLLATE utf8mb4_bin)"),
+        "MySQL LOCATE: {my}"
+    );
     // SQLite INSTR swaps the argument order.
     assert!(lite.contains(r#"INSTR("name", ?)"#), "SQLite INSTR: {lite}");
 }

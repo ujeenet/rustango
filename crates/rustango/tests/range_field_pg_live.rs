@@ -191,6 +191,9 @@ async fn a_range_keeps_its_type_in_case_and_null_safe_compare() {
     let same = Event::seats.is_not_distinct_from(Range::closed_open(1, 99));
     let names = Event::objects().where_(same).pluck::<String>("name", &pool);
     assert_eq!(names.await.expect("IS NOT DISTINCT FROM"), ["a"]);
+    let same = Event::seats.eq_expr(SqlValue::from(Range::closed_open(1, 99)));
+    let names = Event::objects().where_(same).pluck::<String>("name", &pool);
+    assert_eq!(names.await.expect("eq_expr"), ["a"]);
 }
 
 /// `values()` read a range as NULL.

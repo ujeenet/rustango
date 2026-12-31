@@ -11,6 +11,7 @@
 //! [`SqlError::OpNotSupportedInDialect`] instead of wrong SQL.
 
 use super::mysql::ByServer;
+use crate::core::value_type;
 use crate::query::DateTimeKind;
 use crate::sql;
 use rust_decimal::Decimal;
@@ -25,9 +26,10 @@ use std::vec::IntoIter;
 use crate::core::{
     joins, AggFunc, AggregateExpr, AggregateQuery, Assignment, BinOp, BulkInsertQuery,
     BulkUpdateQuery, CaseBranch, ConflictClause, CountQuery, DeleteQuery, DerivedSource,
-    DistinctMode, Expr, FieldType, Filter, InsertQuery, JoinKind, JsonAs, JsonPathStep, ModelEntry,
-    ModelSchema, Op, OrderItem, RelCorrelation, ScalarFn, SearchClause, SelectQuery, SetOp,
-    SqlValue, SubqueryJoin, UpdateQuery, WhereExpr, WindowExpr, WindowFn, LIKE_ESCAPE_CLAUSE,
+    DistinctMode, Expr, FieldSchema, FieldType, Filter, InsertQuery, JoinKind, JsonAs,
+    JsonPathStep, ModelEntry, ModelSchema, Op, OrderItem, RelCorrelation, ScalarFn, SearchClause,
+    SelectQuery, SetOp, SqlValue, SubqueryJoin, UpdateQuery, WhereExpr, WindowExpr, WindowFn,
+    LIKE_ESCAPE_CLAUSE,
 };
 
 use super::{
@@ -2687,6 +2689,11 @@ fn is_int(ty: FieldType) -> bool {
     matches!(ty, T::I16 | T::I32 | T::I64)
 }
 
+fn is_fraction(ty: FieldType) -> bool {
+    use crate::core::FieldType as T;
+    matches!(ty, T::Decimal | T::F32 | T::F64)
+}
+
 fn has_arithmetic(expr: &Expr) -> bool {
     matches!(expr, Expr::BinOp { .. }) || expr.value_parts().into_iter().any(has_arithmetic)
 }
@@ -3660,6 +3667,21 @@ fn write_expr(b: &mut Sql<'_>, expr: &Expr, cast: Option<BindCast>) -> Result<()
                     dialect: b.d.name(),
                 });
             }
+            // SQLite keeps a whole decimal as an integer: `/` would cut the
+            // rest off, and `%` cuts both sides.
+            let sqlite = b.d.kind() == DialectKind::Sqlite;
+            let any = |test: fn(FieldType) -> bool| {
+                [left, right]
+                    .into_iter()
+                    .any(|e| expr_type(b, e).is_some_and(test))
+            };
+            if sqlite && matches!(op, BO::Mod) && any(is_fraction) {
+                return Err(SqlError::OpNotSupportedInDialect {
+                    op: "`%` on a decimal or a float",
+                    dialect: b.d.name(),
+                });
+            }
+            let real = sqlite && matches!(op, BO::Div) && any(|t| t == FieldType::Decimal);
             // MySQL's bit operators give an unsigned number.
             let signed = b.in_number
                 && op.is_bitwise()
@@ -3671,7 +3693,13 @@ fn write_expr(b: &mut Sql<'_>, expr: &Expr, cast: Option<BindCast>) -> Result<()
             b.sql.push('(');
             // Nested casts only apply at the literal leaf — clear here
             // so an outer NULL cast doesn't bleed into the operand.
+            if real {
+                b.sql.push_str("CAST(");
+            }
             write_expr(b, left, None)?;
+            if real {
+                b.sql.push_str(" AS REAL)");
+            }
             b.sql.push(' ');
             b.sql.push_str(match op {
                 BO::Add => "+",
@@ -3706,27 +3734,7 @@ fn write_expr(b: &mut Sql<'_>, expr: &Expr, cast: Option<BindCast>) -> Result<()
             Ok(())
         }
         Expr::Function { kind, args } => write_function(b, *kind, args),
-        Expr::Cast { expr, ty } => {
-            // `CAST(x AS t)` is the same everywhere; only the type
-            // token differs.
-            let ty_token =
-                b.d.cast_type(*ty)
-                    .ok_or(SqlError::OpNotSupportedInDialect {
-                        op: "CAST: dialect cannot map this FieldType",
-                        dialect: b.d.name(),
-                    })?;
-            b.sql.push_str("CAST(");
-            // Nothing to bind: the type is all a cast NULL says.
-            if matches!(**expr, Expr::Literal(SqlValue::Null)) {
-                b.sql.push_str("NULL");
-            } else {
-                write_expr(b, expr, None)?;
-            }
-            b.sql.push_str(" AS ");
-            b.sql.push_str(ty_token);
-            b.sql.push(')');
-            Ok(())
-        }
+        Expr::Cast { expr, ty } => write_cast(b, expr, *ty),
         Expr::Case { branches, default } => write_case(b, branches, default.as_deref(), cast),
         Expr::Subquery(inner) => {
             // `write_select` pushes its own scope frame, so a nested
@@ -3845,10 +3853,79 @@ fn write_expr(b: &mut Sql<'_>, expr: &Expr, cast: Option<BindCast>) -> Result<()
     }
 }
 
+/// `CAST(x AS t)`. Only the type token differs, but for a date, a time and a
+/// whole number: those give the same value on every backend.
+fn write_cast(b: &mut Sql<'_>, expr: &Expr, ty: FieldType) -> Result<(), SqlError> {
+    let ty_token = b.d.cast_type(ty).ok_or(SqlError::OpNotSupportedInDialect {
+        op: "CAST: dialect cannot map this FieldType",
+        dialect: b.d.name(),
+    })?;
+    // Nothing to bind: the type is all a cast NULL says.
+    let null = matches!(expr, Expr::Literal(SqlValue::Null));
+    let is = match expr {
+        Expr::Aggregate(total) => {
+            value_type::total_type(total, &|alias, name| find_column(b, alias, name)).map(|t| t.ty)
+        }
+        _ => expr_type(b, expr),
+    };
+    // SQLite has no date type: a cast would keep the whole text. A plain date
+    // or time stays as it is stored, microseconds and all.
+    match (b.d.kind(), ty) {
+        _ if null || is == Some(ty) => {}
+        (DialectKind::Sqlite, FieldType::Date) => return write_date(b, expr),
+        (DialectKind::Sqlite, FieldType::Time) => {
+            // As a time is stored: no fraction when it is zero.
+            b.sql.push_str("replace(strftime('%H:%M:%f', ");
+            write_expr(b, expr, None)?;
+            b.sql.push_str("), '.000', '')");
+            return Ok(());
+        }
+        _ => {}
+    }
+    b.sql.push_str("CAST(");
+    match (b.d.kind(), ty) {
+        _ if null => b.sql.push_str("NULL"),
+        (DialectKind::Postgres, FieldType::Date | FieldType::Time) => write_pg_utc_arg(b, expr)?,
+        // SQLite cuts a fraction where the others round. Only a real has one,
+        // and `round` would cost a large whole number its last digits.
+        (DialectKind::Sqlite, t) if is_int(t) && !is.is_some_and(is_int) => {
+            b.sql.push_str("CASE typeof(");
+            write_expr(b, expr, None)?;
+            b.sql.push_str(") WHEN 'real' THEN round(");
+            write_expr(b, expr, None)?;
+            b.sql.push_str(") ELSE ");
+            write_expr(b, expr, None)?;
+            b.sql.push_str(" END");
+        }
+        _ => write_expr(b, expr, None)?,
+    }
+    b.sql.push_str(" AS ");
+    b.sql.push_str(ty_token);
+    b.sql.push(')');
+    Ok(())
+}
+
+/// `DATE(x)`: the day in UTC.
+fn write_date(b: &mut Sql<'_>, arg: &Expr) -> Result<(), SqlError> {
+    b.sql.push_str("DATE(");
+    if b.d.kind() == DialectKind::Postgres {
+        write_pg_utc_arg(b, arg)?;
+    } else {
+        write_expr(b, arg, None)?;
+    }
+    b.sql.push(')');
+    Ok(())
+}
+
 /// The type of `expr` when the writer can tell; see
 /// [`value_type`](crate::core::value_type::value_type).
 fn expr_type(b: &Sql<'_>, expr: &Expr) -> Option<FieldType> {
-    let column = |alias: Option<&str>, name: &str| match alias {
+    value_type::value_type(expr, &|alias, name| find_column(b, alias, name)).map(|t| t.ty)
+}
+
+/// The field a column in the current scope reads.
+fn find_column(b: &Sql<'_>, alias: Option<&str>, name: &str) -> Option<&'static FieldSchema> {
+    match alias {
         Some(alias) => alias_model(b, alias)?.field_by_column(name),
         None if matches!(b.qualifier(), Some(Qualifier::Join(_))) => None,
         None => {
@@ -3857,8 +3934,7 @@ fn expr_type(b: &Sql<'_>, expr: &Expr) -> Option<FieldType> {
             let joins = joins.filter_map(|j| Some((j.alias, j.target?)));
             crate::core::aggregate_field(b.scope_model()?, joins, name)
         }
-    };
-    crate::core::value_type::value_type(expr, &column).map(|t| t.ty)
+    }
 }
 
 /// The model `alias` names, innermost query first: its joins, then its
@@ -4845,6 +4921,17 @@ fn write_function(b: &mut Sql<'_>, kind: ScalarFn, args: &[Expr]) -> Result<(), 
                     got: args.len(),
                 });
             }
+            // SQLite reads negative places as 0, so scale by hand.
+            if let (DialectKind::Sqlite, Some(n @ ..=-1)) =
+                (b.d.kind(), args.get(1).and_then(int_literal))
+            {
+                // A power past what a float holds rounds to 0 all the same.
+                let power = n.unsigned_abs().min(300);
+                b.sql.push_str("(ROUND(");
+                write_expr(b, &args[0], None)?;
+                let _ = write!(b.sql, " / 1e{power}) * 1e{power})");
+                return Ok(());
+            }
             // PG has only `round(numeric, int)`: a float goes through
             // NUMERIC and back, so the row still decodes as a float.
             let float = match expr_type(b, &args[0]) {
@@ -4990,15 +5077,7 @@ fn write_function(b: &mut Sql<'_>, kind: ScalarFn, args: &[Expr]) -> Result<(), 
                     got: args.len(),
                 });
             }
-            // Every dialect spells this `DATE(x)`.
-            b.sql.push_str("DATE(");
-            if b.d.kind() == DialectKind::Postgres {
-                write_pg_utc_arg(b, &args[0])?;
-            } else {
-                write_expr(b, &args[0], None)?;
-            }
-            b.sql.push(')');
-            Ok(())
+            write_date(b, &args[0])
         }
         F::DateBucket { unit, zone } => write_date_bucket(b, unit, zone, args),
         F::JsonArrayLength => {
@@ -5450,9 +5529,11 @@ fn write_position(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
         DialectKind::Mysql => {
             b.sql.push_str("LOCATE(");
             write_expr(b, needle, None)?;
-            b.sql.push_str(", ");
+            // LOCATE takes its collation from the second argument, and the
+            // default one ignores case and accents.
+            b.sql.push_str(", CONVERT(");
             write_expr(b, hay, None)?;
-            b.sql.push(')');
+            b.sql.push_str(" USING utf8mb4) COLLATE utf8mb4_bin)");
         }
         DialectKind::Sqlite => {
             // SQLite: INSTR(hay, needle) — argument order is reversed.
@@ -6145,19 +6226,22 @@ fn write_call_ints(
     Ok(())
 }
 
+fn int_literal(arg: &Expr) -> Option<i64> {
+    match arg {
+        Expr::Literal(SqlValue::I16(n)) => Some(i64::from(*n)),
+        Expr::Literal(SqlValue::I32(n)) => Some(i64::from(*n)),
+        Expr::Literal(SqlValue::I64(n)) => Some(*n),
+        _ => None,
+    }
+}
+
 /// An argument PG wants as `integer`: it finds no function for a `bigint`.
 /// A literal binds as one type, since a cached statement keeps its first.
 fn write_int_arg(b: &mut Sql<'_>, arg: &Expr) -> Result<(), SqlError> {
     if b.d.kind() != DialectKind::Postgres {
         return write_expr(b, arg, None);
     }
-    let literal = match arg {
-        Expr::Literal(SqlValue::I16(n)) => Some(i32::from(*n)),
-        Expr::Literal(SqlValue::I32(n)) => Some(*n),
-        Expr::Literal(SqlValue::I64(n)) => i32::try_from(*n).ok(),
-        _ => None,
-    };
-    if let Some(n) = literal {
+    if let Some(n) = int_literal(arg).and_then(|n| i32::try_from(n).ok()) {
         b.push_param(SqlValue::I32(n));
         return Ok(());
     }
@@ -6174,12 +6258,9 @@ fn write_int_arg(b: &mut Sql<'_>, arg: &Expr) -> Result<(), SqlError> {
 /// [`write_int_arg`].
 fn write_numeric_arg(b: &mut Sql<'_>, arg: &Expr) -> Result<(), SqlError> {
     let literal = match arg {
-        Expr::Literal(SqlValue::I16(n)) => Some(Decimal::from(*n)),
-        Expr::Literal(SqlValue::I32(n)) => Some(Decimal::from(*n)),
-        Expr::Literal(SqlValue::I64(n)) => Some(Decimal::from(*n)),
         Expr::Literal(SqlValue::F32(n)) => Decimal::try_from(*n).ok(),
         Expr::Literal(SqlValue::F64(n)) => Decimal::try_from(*n).ok(),
-        _ => None,
+        _ => int_literal(arg).map(Decimal::from),
     };
     if let Some(n) = literal {
         b.push_param(SqlValue::Decimal(n));
@@ -6376,7 +6457,7 @@ pub(super) fn split_bulk_update(
 ) -> Result<
     (
         Cow<'_, BulkUpdateQuery>,
-        &'static crate::core::FieldSchema,
+        &'static FieldSchema,
         ValueRows<'_>,
     ),
     SqlError,
@@ -7218,8 +7299,8 @@ fn write_column_compare(
         }
     };
     b.sql.push_str(op_str);
-    write_expr(b, &cf.rhs, None)?;
-    Ok(())
+    let cast = lhs_cast(b, &Expr::Column(cf.column));
+    write_expr(b, &cf.rhs, cast)
 }
 
 fn write_joined(

@@ -27,6 +27,33 @@ use crate::query::DateTimeKind;
 use super::server::{AdminRight, Collation, DatabaseName, ServerAccount};
 use super::{reserved, CompiledStatement, SqlError};
 
+/// `default` minus the casts PostgreSQL writes after it (`'{}'::jsonb`,
+/// `'x'::character varying`). A `::` inside quotes or parentheses stays, and
+/// so does an expression that goes on after its cast.
+pub(crate) fn strip_pg_cast(default: &str) -> &str {
+    let (mut depth, mut quoted) = (0_i32, false);
+    let bytes = default.as_bytes();
+    for (i, byte) in bytes.iter().enumerate() {
+        match byte {
+            b'\'' => quoted = !quoted,
+            b'(' if !quoted => depth += 1,
+            b')' if !quoted => depth -= 1,
+            b':' if !quoted && depth == 0 && bytes.get(i + 1) == Some(&b':') => {
+                let (value, casts) = default.split_at(i);
+                let type_name = |c: char| c.is_alphanumeric() || " _:.,()[]\"".contains(c);
+                return if casts.chars().all(type_name) {
+                    value
+                } else {
+                    default
+                }
+                .trim();
+            }
+            _ => {}
+        }
+    }
+    default.trim()
+}
+
 /// Write `<col> ?| ARRAY[$1, $2, …]`, shared by both default
 /// JSON-key methods.
 fn write_pg_array_keys(
@@ -1942,6 +1969,28 @@ mod quote_with_tests {
         assert_eq!(super::quote_with("a\"b\"", '"'), "\"a\"\"b\"\"\"");
         assert_eq!(super::quote_with("\"", '"'), "\"\"\"\"");
         assert_eq!(super::quote_with("", '`'), "``");
+    }
+}
+
+#[cfg(test)]
+mod strip_pg_cast_tests {
+    use super::strip_pg_cast;
+
+    /// Only a cast at the very end is cut.
+    #[test]
+    fn strip_pg_cast_keeps_quoted_and_nested_colons() {
+        assert_eq!(strip_pg_cast(r#"'{"a":1}'::jsonb"#), r#"'{"a":1}'"#);
+        assert_eq!(strip_pg_cast("'a::b'::text"), "'a::b'");
+        assert_eq!(strip_pg_cast("'it''s'::character varying"), "'it''s'");
+        assert_eq!(strip_pg_cast("'1.5'::numeric(10,2)::text"), "'1.5'");
+        assert_eq!(strip_pg_cast("'{}'::text[]"), "'{}'");
+        for kept in [
+            "(now() + '1 day'::interval)",
+            "'a'::text || 'b'::text",
+            "now()",
+        ] {
+            assert_eq!(strip_pg_cast(kept), kept);
+        }
     }
 }
 

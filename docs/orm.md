@@ -482,7 +482,7 @@ let mixed = qs_a
 
 **Tri-dialect**: PostgreSQL + SQLite support all four operators on every version **Rustango** supports. MySQL 8.0+ supports `UNION`/`UNION ALL`; `INTERSECT`/`EXCEPT` landed in MySQL 8.0.31. Older MySQL versions surface the driver's syntax error at fetch time. There is no client-side gate.
 
-**Filter each queryset before you combine them.** After a set operation you can still sort, limit, skip, lock, or call `.none()`: these work on the merged rows. A filter, a join, `.distinct()`, `.select_related(..)`, `.with_trashed()` or a scope change is an error, `QueryError::AfterSetOperation`, because it would reach only the first queryset. `.find(..)`, `.contains_pk(..)` and `.in_bulk(..)` add a filter themselves, so they fail too. So does a prefetch whose child queryset is a set operation. `.earliest(..)` and `.latest(..)` work on a column that cannot be NULL.
+**Filter each queryset before you combine them.** After a set operation you can still sort, limit, skip, lock, or call `.none()`: these work on the merged rows. A filter, a join, `.distinct()`, `.select_related(..)`, `.with_trashed()` or a scope change is an error, `QueryError::AfterSetOperation`, because it would reach only the first queryset. `.find(..)`, `.contains_pk(..)` and `.in_bulk(..)` add a filter themselves, so they fail too. So does a prefetch whose child queryset is a set operation. `.earliest(..)` and `.latest(..)` work on a column that cannot be NULL. Sort the merged rows by the model's own columns: `.order_by("author__name")` there is `QueryError::RelatedOrderAfterSetOperation`, because the merged rows have no author to look at.
 
 ```rust
 let mine = Post::objects().where_(Post::author_id.eq(42));
@@ -867,6 +867,9 @@ Or build a `Vec<Expr>` and pass it directly. The shape and result are the same.
 - **`round` and a half**: a decimal rounds away from zero on every backend (2.5 gives 3). In `round(x)` a float goes to the even number on PG and MySQL (2.5 gives 2), away from zero on SQLite. PG has `round_to` only for `numeric`: a float column or literal goes there and back for you, and any other float expression (`sqrt(…)`) needs a `cast` to `Decimal` first.
 - **`greatest` / `least` and NULL**: PG skips a NULL argument. MySQL and SQLite give NULL as soon as one argument is NULL. Wrap the arguments in `coalesce` when a column may be NULL.
 - **Lengths and places** (`lpad`, `rpad`, `repeat`, `substr`, `round_to`) take any integer type. On PG they must fit an `i32`.
+- **`cast` to a whole number rounds**: 3.7 is 4, and -3.7 is -4. A half goes the way it does in `round`.
+- **`cast` of a `DateTime` to `Date` or `Time`** gives the day or the time in UTC. SQLite keeps the time to the millisecond.
+- **`round_to` with negative places** rounds to tens and hundreds: 1234.56 at -2 is 1200. On SQLite write the number itself: negative places that come from a column count as 0.
 - **`greatest([single_arg])` / `least([single_arg])` on SQLite**: not supported. SQLite's `MAX(x)` with one arg is the *aggregate*, not the scalar, form. The writer returns `OpNotSupportedInDialect`. PG and MySQL accept the single-arg form as a no-op returning `x`. Wrap with at least one literal to stay portable.
 - **`substr` with negative start**: PG treats negative as "start from char position N" (effectively clamps to 0); MySQL and SQLite treat negative as "count from end". Avoid negative starts in portable code.
 
@@ -1196,10 +1199,10 @@ Good to know:
 - **Decimals keep their digits.** Two places times three places gives five. SQLite stores decimals as floats, so there about 15 digits are exact.
 - **`floor` and `ceil` keep the kind of number**: a `Decimal` stays a `Decimal`, a float is an `F64`, a whole number is an `I64`. `&`, `|`, `<<` and `>>` on whole numbers give an `I64`.
 - **A constant may be a `Decimal`**: `sum(Sale::price.f() * Sale::qty * dec!(1.2))` adds the tax and loses no cent. `* 1.2` is a float, so it is refused.
-- **`%` takes only whole numbers** in a total or a group key, else it is refused. Want the cents of a price? `cast(round(F("price") * 100), FieldType::I64) % 100`.
+- **`%` takes only whole numbers** in a total or a group key, else it is refused. SQLite takes only whole numbers everywhere. Want the cents of a price? `cast(round(F("price") * 100), FieldType::I64) % 100`.
 - **A `Decimal` with a float is refused** (`SqlError::Arithmetic`), because it loses cents. Turn one of them into the other first: `cast(F("weight"), FieldType::Decimal)`.
 
-**Dividing.** `/` on two whole numbers drops the rest: `7 / 2` is `3`. PostgreSQL also fails when you divide by zero. `decimal_div(a, b)` is the friendly one: `7` by `2` is `3.5`, with 10 digits after the point, and dividing by zero gives `NULL`. In a total or a group key, `/` on a `Decimal` is refused and the error names `decimal_div`.
+**Dividing.** `/` on two whole numbers drops the rest: `7 / 2` is `3`. With a `Decimal` on one side it keeps the rest: `7.00 / 2` is `3.5`. PostgreSQL also fails when you divide by zero. `decimal_div(a, b)` is the friendly one: `7` by `2` is `3.5`, with 10 digits after the point, and dividing by zero gives `NULL`. In a total or a group key, `/` on a `Decimal` is refused and the error names `decimal_div`.
 
 ### Sales per month (date buckets)
 
@@ -2273,7 +2276,7 @@ Post::objects().where_(Post::author_id.eq(42));
 | `__between` / `__range` | `BETWEEN … AND …` | 2-elt `SqlValue::List` | inclusive on both ends |
 | `__regex` / `__iregex` | PG `~` / `~*`, MySQL/SQLite `REGEXP` | string | case flag inline as `(?i)` / `(?-i)` on MySQL/SQLite; SQLite needs a `regexp` user-function |
 
-> **LIKE metacharacters are escaped.** `__contains` / `__startswith` / `__endswith` (and their `i` variants) treat the value as a **literal** substring: a `%` or `_` in it matches itself, not as a wildcard. The framework escapes them and emits `ESCAPE '!'`, honored on all three dialects. For a raw pattern where you place your own `%` / `_`, use `__like` / `__ilike`, which bind the value verbatim.
+> **LIKE metacharacters are escaped.** `__contains` / `__startswith` / `__endswith` (and their `i` variants) treat the value as a **literal** substring: a `%` or `_` in it matches itself, not as a wildcard. The framework escapes them and emits `ESCAPE '!'`, honored on all three dialects. For a raw pattern where you place your own `%` / `_`, use `__like` / `__ilike`, which bind the value verbatim. In such a raw pattern a backslash is the database's own business: `100\%` finds `100%` on PostgreSQL and MySQL, but SQLite looks for the backslash itself. To find text as it is, on every database, use `__contains` and its friends.
 
 **Errors surface at `.compile()`, not at `.filter()` call time**: value-shape mismatches (e.g. `__in` with a scalar, `__isnull` with a non-bool, `__between` with the wrong arity) and unknown suffixes (`status__nope`) return `QueryError::UnknownLookup` / `QueryError::InvalidLookupValue` from `.compile()` so the fluent chain stays type-clean. Relation-spanning keys (`author__name__icontains`) work on the SELECT path: `compile()` adds the FK-chain JOINs for you. Update, delete and aggregate paths do not support them and return an error.
 
