@@ -257,8 +257,7 @@ mod b_0512dcb7 {
 
 // use rustango_dynmodels::{DynRouter, DynSpecSource, DynSpecs, DynTables};
 mod b_95efcd23 {
-    use axum::Router;
-use crate::prelude::*;
+    use crate::prelude::*;
     use rustango_dynmodels::{DynRouter, DynSpecSource, DynSpecs, DynTables};
 
     /// Your own model. Each row describes one customer table.
@@ -274,14 +273,14 @@ use crate::prelude::*;
     }
     impl DynSpecSource for TableSpec {}
 
-    pub fn api() -> Result<Router, rustango_dynmodels::DynModelError> {
+    pub fn api() -> Result<axum::Router, rustango_dynmodels::DynModelError> {
         // 1. A fixed list. Only these tables and columns; a column added later is not served.
         let tables = DynTables::allow(&[("orders", &["id", "status"])])?;
 
         // 2. Tables that spec rows declare. Every name must start with the prefix.
         let specs = DynSpecs::new::<TableSpec>("ud_")?;
 
-        Ok(Router::new()
+        Ok(axum::Router::new()
             .merge(DynRouter::new(tables).tenant_router("/api/data"))      // /api/data/orders
             .merge(DynRouter::new(specs).tenant_router("/api/custom")))    // /api/custom/ud_notes
     }

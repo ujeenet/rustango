@@ -112,11 +112,17 @@ fn the_comment_stripper_respects_string_literals() {
 /// The two topologies that correctly make a router observable: layer it
 /// here, or hand it to the builder, which layers it outermost.
 const DIRECT_MOUNT: &str = "mount_observability(api)";
-const BUILDER_HANDOFF: &str = "server::Builder::";
+/// `server::Builder::`, or `Builder::` where the file imports it; the space
+/// keeps `ServiceBuilder::` out.
+const BUILDER_HANDOFF: [&str; 2] = ["server::Builder::", " Builder::"];
 /// The one helper the tenancy path hands its builder to; it
 /// sets observability and the `[security]` outer layers together.
 const HANDS_TO_BUILDER: &str = ".tenancy_builder(";
 const HELPER_SETS_IT: &str = ".observability(";
+
+fn hands_to_the_builder(line: &str) -> bool {
+    BUILDER_HANDOFF.iter().any(|b| line.contains(b))
+}
 
 #[test]
 fn every_router_assembly_is_followed_by_the_observability_mount() {
@@ -149,9 +155,8 @@ fn every_router_assembly_is_followed_by_the_observability_mount() {
         // The tenancy paths read env vars and open the registry pool
         // between the settings layers and the builder, so this window is
         // wider — but it only has to find the hand-off, not the layer.
-        let hands_off = lines[i..(i + 20).min(lines.len())]
-            .join("\n")
-            .contains(BUILDER_HANDOFF);
+        let after = &lines[i..(i + 20).min(lines.len())];
+        let hands_off = after.iter().any(|l| hands_to_the_builder(l));
         if !direct && !hands_off {
             unmounted.push(format!("line {}: {}", i + 1, lines[i].trim()));
         }
@@ -184,13 +189,13 @@ fn every_builder_handoff_passes_the_layer() {
     let handoffs: Vec<usize> = lines
         .iter()
         .enumerate()
-        .filter(|(_, l)| l.contains("server::Builder::"))
+        .filter(|(_, l)| hands_to_the_builder(l))
         .map(|(i, _)| i)
         .collect();
 
     assert!(
         !handoffs.is_empty(),
-        "found no `server::Builder::` construction — this guard is reading the wrong \
+        "found no `server::Builder` construction — this guard is reading the wrong \
          text, so a pass would mean nothing"
     );
 

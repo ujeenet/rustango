@@ -311,12 +311,11 @@ mod b_1c685ce0 {
 
 // let mut tx = rustango::sql::transaction_pool(&pool).await?;
 mod b_91abefb6 {
-    use rustango::sql;
-use crate::prelude::*;
+    use crate::prelude::*;
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
-            let mut tx = sql::transaction_pool(&pool).await?;
-            sql::raw_execute_tx("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", vec![], &mut tx)
+            let mut tx = rustango::sql::transaction_pool(&pool).await?;
+            rustango::sql::raw_execute_tx("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", vec![], &mut tx)
                 .await?;
 
             // Hand-loop LIMIT/OFFSET chunks against the tx with `.fetch_on(&mut tx)`,
@@ -531,8 +530,7 @@ mod b_2f3992d4 {
 
 // use rustango::core::funcs::{
 mod b_ce4e94c6 {
-    use chrono::Utc;
-use crate::prelude::*;
+    use crate::prelude::*;
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
             use rustango::core::funcs::{
@@ -569,8 +567,8 @@ use crate::prelude::*;
             // function around the column would make it read every row.
             use chrono::{Datelike, TimeZone};
             use rustango::sql::UpdaterPool as _;
-            let this_year = Utc::now().year();
-            let year_start = Utc.with_ymd_and_hms(this_year, 1, 1, 0, 0, 0).unwrap();
+            let this_year = chrono::Utc::now().year();
+            let year_start = chrono::Utc.with_ymd_and_hms(this_year, 1, 1, 0, 0, 0).unwrap();
 
             let recent = Order::objects()
                 .where_(Order::created_at.gte(year_start))
@@ -1147,12 +1145,11 @@ mod b_ad30751a {
 
 // rustango::orm::audit::cleanup_older_than(&pool, 90).await?;  // delete > 90 days
 mod b_595bf1c2 {
-    use rustango::orm::audit;
-use crate::prelude::*;
+    use crate::prelude::*;
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
-            audit::cleanup_older_than(&pool, 90).await?;  // delete > 90 days
-            audit::cleanup_keep_last_n(&pool, 50).await?; // keep most recent 50/row
+            rustango::orm::audit::cleanup_older_than(&pool, 90).await?;  // delete > 90 days
+            rustango::orm::audit::cleanup_keep_last_n(&pool, 50).await?; // keep most recent 50/row
         };
         Ok(())
     }
