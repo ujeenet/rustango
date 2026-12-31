@@ -7012,11 +7012,9 @@ mod tests {
         submitted.insert("title".to_owned(), "way too long".to_owned()); // 12 > 5
         submitted.insert("score".to_owned(), "50".to_owned());
         let (cols, vals, errors) = parse_form(s, &every(s), &submitted, WriteKind::Insert);
-        assert!(cols.is_empty() || !cols.contains(&"title"));
-        assert!(
-            vals.is_empty() || vals.len() == 1,
-            "title rejected, score still in"
-        );
+        // Title rejected, score still in.
+        assert_eq!(cols, ["score"]);
+        assert_eq!(vals, [SqlValue::I32(50)]);
         let title_err = errors.get("title").expect("title error present");
         assert!(
             title_err.contains("5") && title_err.contains("12"),

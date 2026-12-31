@@ -884,8 +884,8 @@ async fn the_contents_listing_is_bounded_by_default() {
     let app = media_router_with(mgr, AllowAll);
 
     let n = contents_len(app, &format!("/collections/{cid}/contents")).await;
-    assert!(
-        n <= 100,
+    assert_eq!(
+        n, 100,
         "an unpaged contents listing returned {n} rows — the row count is set by how \
          much media the deployment holds, not by the server"
     );

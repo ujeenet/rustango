@@ -744,8 +744,7 @@ mod tests {
         let url = build_login_url("/login", "next", "/posts/hello world?page=2");
         // Space → %20, `?` → %3F, `=` → %3D so the inner query is
         // safely captured as a single `next` value.
-        assert!(url.contains("%20"));
-        assert!(url.contains("%3F") || url.contains("%26") || url.contains("page%3D2"));
+        assert_eq!(url, "/login?next=%2Fposts%2Fhello%20world%3Fpage%3D2");
     }
 
     /// `&` and `?` inside `next` must not end the value early.

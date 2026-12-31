@@ -1045,7 +1045,7 @@ mod tests {
     async fn file_response_sanitizes_quotes_in_filename() {
         // A quote in the filename would let the attacker append
         // extra Content-Disposition directives. Replace with _.
-        let res = file_response(b"".to_vec(), r#"a"; injected=bad.txt"#, "text/plain");
+        let res = file_response(b"".to_vec(), r#"a"; inj\ected=bad.txt"#, "text/plain");
         let cd = res
             .headers()
             .get(header::CONTENT_DISPOSITION)
@@ -1053,14 +1053,9 @@ mod tests {
             .to_str()
             .unwrap()
             .to_owned();
-        // The quote must be gone. The injected directive may still
-        // appear as text but it's now inside the `filename="..."`
-        // quoting and harmless.
-        assert!(
-            !cd.contains('"').then(|| ()).is_none() || !cd.contains("\";"),
-            "got: {cd}"
-        );
-        assert!(cd.contains("filename=\"a_;"), "got: {cd}");
+        // Inside the quotes the injected directive is harmless text; a `\`
+        // would escape the closing one.
+        assert_eq!(cd, r#"attachment; filename="a_; inj_ected=bad.txt""#);
     }
 
     #[tokio::test]
