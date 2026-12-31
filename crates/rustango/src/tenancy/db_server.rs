@@ -1407,6 +1407,7 @@ mod tests {
             .is_some());
         assert!(only_at(vec![pg("elsewhere")], &at).unwrap().is_none());
         // A URL keeps the brackets and the trailing dot; the saved row has neither.
+        #[cfg(feature = "postgres")]
         for (saved, host) in [("::1", "[::1]"), ("db.internal", "DB.internal.")] {
             let url = format!("postgres://u:p@{host}:6543/t");
             let at = ServerHost::of_url(&url).unwrap();
