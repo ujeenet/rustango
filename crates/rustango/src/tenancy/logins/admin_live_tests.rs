@@ -405,6 +405,45 @@ async fn rotating_again_keeps_the_old_password(var: &str, backend: &str) {
     r.raw.close().await;
 }
 
+/// `ensure` under a new secret keeps the previous password working while
+/// servers still use it, as `rotate` does.
+async fn ensure_keeps_the_previous_password(var: &str, backend: &str) {
+    let Some(r) = Run::new(var, backend).await else {
+        return;
+    };
+    let a = r.admin().await;
+    let fleet = Fleet::new(&r.plan, []);
+    let at = ProbeAt::Url(&r.url);
+    a.ensure(&r.login, &r.plan, Grantor::Admin, at, &fleet)
+        .await
+        .expect("ensure");
+    let secret = |b: u8| SessionSecret::from_bytes(vec![b; 32]);
+    let old = SessionSecret::from_bytes(RUN_SECRET.to_vec());
+    let next =
+        LoginDeriver::new(secret(10), Some(old)).login_for(r.plan.scope(), LoginGeneration::ZERO);
+    a.ensure(&next, &r.plan, Grantor::Admin, at, &fleet)
+        .await
+        .expect("ensure under the new secret");
+    let works = async |login: &TenantLogin| match r.as_tenant(login.current()).await {
+        Ok(pool) => {
+            pool.close().await;
+            true
+        }
+        Err(_) => false,
+    };
+    assert!(works(&next).await, "the new password");
+    assert_eq!(works(&r.login).await, a.caps.dual_passwords, "the old one");
+    // A password the server never told us is replaced for good.
+    let unknown = LoginDeriver::new(secret(12), Some(secret(11)))
+        .login_for(r.plan.scope(), LoginGeneration::ZERO);
+    a.ensure(&unknown, &r.plan, Grantor::Admin, at, &fleet)
+        .await
+        .expect("ensure over an unknown password");
+    assert!(!works(&next).await, "an unknown password was kept");
+    a.close().await;
+    r.raw.close().await;
+}
+
 /// The lock lives on the pinned connection that took it, until unlock.
 async fn the_lock_is_pinned(var: &str, backend: &str) {
     let Some(r) = Run::new(var, backend).await else {
@@ -1483,6 +1522,7 @@ async fn trigger_order_survives_a_rebuild(var: &str, backend: &str) {
 per_backend!(
     lifecycle,
     rotating_again_keeps_the_old_password,
+    ensure_keeps_the_previous_password,
     the_lock_is_pinned,
     a_dropped_lock_is_freed,
     a_definer_blocks_the_drop,

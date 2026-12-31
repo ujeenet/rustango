@@ -814,13 +814,20 @@ impl LoginAdmin {
             close_all(inside).await;
             done?;
         }
-        // Altered only when refused: RETAIN belongs to `rotate`, never here.
+        // Altered only when refused.
         let mut password_reset = false;
         let create = plan.own_rights() == Rights::Migrate;
         let mut probed = self.probe(login, probe, create).await?;
         if let Probe::WrongPassword = probed {
-            let sql = e.alter_login_password_sql(&self.caps, l, login.current(), false);
-            locked.exec(&sql, LoginStep::SetPassword).await?;
+            // Servers still on the previous secret keep their password, as in
+            // `rotate_from`. An unknown password is never kept.
+            let keep = match login.on_previous() {
+                Some(old) if self.rotated(l) == Rotated::Retained => {
+                    self.logs_in(&old, probe).await?
+                }
+                _ => false,
+            };
+            self.alter_password(locked, login, keep).await?;
             password_reset = true;
             probed = self.probe(login, probe, create).await?;
             if let Probe::WrongPassword = probed {
