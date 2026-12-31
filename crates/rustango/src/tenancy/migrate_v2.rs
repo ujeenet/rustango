@@ -22,6 +22,7 @@ use crate::sql::{DialectKind, PgPoolOptions};
 #[cfg(feature = "postgres")]
 use std::any::Any;
 use std::collections::{BTreeSet, HashMap};
+use std::env::VarError;
 use std::future::Future;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -180,14 +181,27 @@ impl fmt::Debug for MigratorLogin {
 impl MigratorLogin {
     pub(crate) const ENV: &'static str = "RUSTANGO_TENANT_MIGRATOR";
 
-    /// [`Self::ENV`], when set.
-    pub(crate) fn from_env() -> Option<Self> {
-        let v = std::env::var(Self::ENV).ok()?;
-        let (user, password) = v.split_once(':')?;
-        Some(Self {
-            user: user.to_owned(),
-            password: password.to_owned(),
-        })
+    /// [`Self::ENV`], when set and not blank.
+    ///
+    /// # Errors
+    /// A value that is not `user:password`; the message never shows it.
+    pub(crate) fn from_env() -> Result<Option<Self>, TenancyError> {
+        let read = match std::env::var(Self::ENV) {
+            Ok(v) if v.trim().is_empty() => return Ok(None),
+            Ok(v) => v,
+            Err(VarError::NotPresent) => return Ok(None),
+            Err(VarError::NotUnicode(_)) => String::new(),
+        };
+        match read.split_once(':') {
+            Some((user, password)) if !user.trim().is_empty() => Ok(Some(Self {
+                user: user.to_owned(),
+                password: password.to_owned(),
+            })),
+            _ => Err(TenancyError::Validation(format!(
+                "{} is set, but not as `user:password`; nothing was migrated",
+                Self::ENV
+            ))),
+        }
     }
 }
 
@@ -654,26 +668,50 @@ pub(crate) async fn run_fleet<DB: TenantDb>(
     fo: &FleetOptions,
 ) -> Result<FleetReport, TenancyError> {
     let registry = pools.registry_pool();
-    let lock = run::LockWait::new(fo.stop.as_deref());
+    let (stop, reg) = (fo.stop.as_deref(), &registry);
+    under_fleet_lock(reg, stop, fo.stale_after, || {
+        fleet_body(pools, reg, dir, registry_url, fo)
+    })
+    .await
+}
+
+/// `body` under the fleet lock: `apply` and `down` wait for it here. `stop`,
+/// the shutdown flag, ends the wait; so does a holder whose heartbeat is
+/// older than `stale_after`.
+///
+/// # Errors
+/// [`MigrateError::Stopped`] for a stopped wait, a hung holder, the lock, or
+/// `body`'s own.
+pub(crate) async fn under_fleet_lock<F, Fut, R>(
+    registry: &Pool,
+    stop: Option<&AtomicBool>,
+    stale_after: Option<Duration>,
+    body: F,
+) -> Result<R, TenancyError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<R, TenancyError>>,
+{
+    let lock = run::LockWait::new(stop);
     let stopped = || TenancyError::Migrate(MigrateError::Stopped(run::STOPPED_WAITING.to_owned()));
     // Boxed: the fleet futures are large in debug builds.
     let locked = boxed(|| {
-        run::fleet_locked(&registry, || async {
+        run::fleet_locked(registry, || async {
             if lock.took_lock() {
                 return Ok(Err(stopped()));
             }
-            Ok(boxed(|| fleet_body(pools, &registry, dir, registry_url, fo)).await)
+            Ok(boxed(body).await)
         })
     });
     let wait = async {
-        match fo.stale_after {
+        match stale_after {
             None => locked.await.map_err(TenancyError::from),
             // Waits on the holder's heartbeat, never a flat lock timeout (6.11).
             Some(stale) => tokio::select! {
                 r = crate::migrate::with_lock_timeout(Duration::MAX, locked) => {
                     r.map_err(TenancyError::from)
                 }
-                e = boxed(|| stale_fleet_holder(&registry, stale, lock.held())) => Err(e),
+                e = boxed(|| stale_fleet_holder(registry, stale, lock.held())) => Err(e),
             },
         }
     };
@@ -1378,7 +1416,7 @@ async fn refuse_misplaced_extensions(
     }
     let found = missing_extensions(registry, needed, Some(EXTENSIONS))
         .await
-        .map_err(|e| MigrateError::Validation(e.to_string()))?;
+        .map_err(MigrateError::from)?;
     wrong.extend(found.iter().map(|m| {
         let name = &m.object;
         if m.what == EXTENSION_SCHEMA {
@@ -1476,25 +1514,21 @@ pub(crate) async fn prune_gate<DB: TenantDb>(
         .into_iter()
         .filter(|o| c.target == Chain::Tenant || o.storage_mode != StorageMode::Schema)
         .collect();
-    for org in &orgs {
-        let t = match target_as(pools, org, registry_url, None).await {
-            Ok(t) => t,
-            Err(_) => {
-                behind.push(format!("{} (unreachable)", org.slug));
-                continue;
-            }
+    for (slug, t) in reach(pools, registry_url, &orgs).await? {
+        let open = match t {
+            // Nothing ran there: its first run takes the checkpoint.
+            Reached::MissingSchema | Reached::MissingFile(_) => continue,
+            Reached::Unreachable(e) => Err(e),
+            Reached::Target(t) => t.open().await,
         };
-        let open = match t.open().await {
-            Ok(o) => o,
-            Err(_) => {
-                behind.push(format!("{} (unreachable)", org.slug));
-                continue;
-            }
+        let Ok(open) = open else {
+            behind.push(format!("{slug} (unreachable)"));
+            continue;
         };
         let r = behind_on(open.pool.clone()).await;
         open.close().await;
         if r? {
-            behind.push(t.slug.clone());
+            behind.push(slug);
         }
     }
     Ok(PruneGate::Fleet { behind })
@@ -2003,9 +2037,18 @@ pub(crate) async fn targets<DB: TenantDb>(
             return Err(TenancyError::Validation(format!("no tenant `{slug}`")));
         }
     }
-    let migrator = MigratorLogin::from_env();
+    reach(pools, registry_url, &orgs).await
+}
+
+/// Each of `orgs`, reached read-only and as the migrator login when one is set.
+async fn reach<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    registry_url: &str,
+    orgs: &[Org],
+) -> Result<Vec<(String, Reached)>, TenancyError> {
+    let migrator = MigratorLogin::from_env()?;
     let mut out = Vec::new();
-    for org in &orgs {
+    for org in orgs {
         let t =
             match target_with(pools, org, registry_url, migrator.as_ref(), Setup::ReadOnly).await {
                 Ok(Some(t)) if t.file_missing() => Reached::MissingFile(t),
@@ -2158,6 +2201,7 @@ pub(crate) async fn migrate_tenant<DB: TenantDb>(
     registry_url: &str,
 ) -> Result<TenantOutcome, TenancyError> {
     let registry = pools.registry_pool();
+    let migrator = MigratorLogin::from_env()?;
     let project = load::load_project(dir).map_err(|e| migrate_err(run::RunError::Load(e)))?;
     let reg = Options {
         run_as: RunAs::Registry,
@@ -2189,7 +2233,6 @@ pub(crate) async fn migrate_tenant<DB: TenantDb>(
     {
         refuse_misplaced_extensions(&registry, &project).await?;
     }
-    let migrator = MigratorLogin::from_env();
     pools.create_sqlite_file(org).await?;
     let target = target_as(pools, org, registry_url, migrator.as_ref()).await?;
     prepare(pools, &target).await?;

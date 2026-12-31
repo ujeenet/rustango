@@ -30,6 +30,10 @@ fn back_to_migrate(e: TenancyError) -> MigrateError {
     match e {
         TenancyError::Migrate(e) => e,
         TenancyError::Usage(e) => e.into(),
+        // A database that is away is "try again", never a refusal.
+        TenancyError::Exec(e) => e.into(),
+        TenancyError::Driver(e) => e.into(),
+        TenancyError::Io(e) => e.into(),
         // The dispatcher wraps it again: one prefix, not two.
         other => MigrateError::Validation(other.refusal().unwrap_or_else(|| other.to_string())),
     }
@@ -181,7 +185,7 @@ fn fleet_flags(args: &[String]) -> Result<(FleetOptions, bool), TenancyError> {
         expand_only,
         allow_mixed_heads: parsed.has("--allow-mixed-heads"),
         abandon: parsed.has("--abandon-fleet-run"),
-        migrator: fleet::MigratorLogin::from_env(),
+        migrator: fleet::MigratorLogin::from_env()?,
         ..FleetOptions::default()
     };
     Ok((fo, parsed.has("--plan") || parsed.has("--dry-run")))
@@ -335,9 +339,10 @@ async fn down<DB: TenantDb>(
         stop: on_signal.flag(),
     };
     let (reg, cmd) = (&registry, &cmd);
-    // Boxed: inline, the down future overflowed a debug test thread's stack.
-    let body = move || async move { Ok(Box::pin(down_locked(f, dir, cmd, reg, w)).await) };
-    run::fleet_locked(reg, body).await?
+    fleet::under_fleet_lock(reg, Some(&*cmd.stop), None, || {
+        down_locked(f, dir, cmd, reg, w)
+    })
+    .await
 }
 
 /// One `down` command under tenancy.
@@ -492,22 +497,23 @@ async fn resolve_heads<DB: TenantDb>(
     reg_opts: &Options,
 ) -> Result<BTreeMap<String, Option<String>>, TenancyError> {
     let steps = cmd.back.steps();
+    let untouched = |slug: &str, e: TenancyError| {
+        let text = format!("tenant `{slug}`: {e}; nothing was rolled back");
+        TenancyError::Migrate(MigrateError::told(text, back_to_migrate(e)))
+    };
     let mut heads = BTreeMap::new();
     if let Some(which) = &cmd.tenants {
         for (slug, t) in fleet::targets(f.pools, f.registry_url, *which).await? {
             let t = match t {
                 Reached::Target(t) => t,
                 Reached::MissingSchema | Reached::MissingFile(_) => continue,
-                Reached::Unreachable(e) => {
-                    return Err(TenancyError::Validation(format!(
-                        "tenant `{slug}`: {e}; nothing was rolled back"
-                    )))
-                }
+                Reached::Unreachable(e) => return Err(untouched(&slug, e)),
             };
-            let open = t.open().await?;
+            let open = t.open().await.map_err(|e| untouched(&slug, e))?;
             let head = run::head_after_down(&open.pool, &fleet::tenant_opts(&t), steps).await;
             open.close().await;
-            heads.insert(slug, head.map_err(|e| TenancyError::Migrate(e.into()))?);
+            let head = head.map_err(|e| untouched(&slug, TenancyError::Migrate(e.into())))?;
+            heads.insert(slug, head);
         }
     }
     if cmd.registry_too {
@@ -551,15 +557,16 @@ async fn down_each<DB: TenantDb>(
     let mut refused: Vec<String> = Vec::new();
     if let Some(which) = &cmd.tenants {
         for (slug, t) in fleet::targets(f.pools, f.registry_url, *which).await? {
-            let stop = |e: &dyn std::fmt::Display| {
+            let stop = |e: TenancyError| {
                 if dry {
-                    return TenancyError::Validation(e.to_string());
+                    return e;
                 }
-                TenancyError::Validation(format!(
+                let text = format!(
                     "tenant `{slug}`: {e}; later tenants and the registry were not rolled back: \
                      rerun the same command to finish (it stops at the same targets), or use \
                      `--to <id>`"
-                ))
+                );
+                TenancyError::Migrate(MigrateError::told(text, back_to_migrate(e)))
             };
             let ran: Result<Option<run::Report>, TenancyError> = migrate::boxed(|| async {
                 let t = match t {
@@ -575,12 +582,12 @@ async fn down_each<DB: TenantDb>(
                         )?;
                         return Ok(None);
                     }
-                    Reached::Unreachable(e) => return Err(stop(&e)),
+                    Reached::Unreachable(e) => return Err(stop(e)),
                 };
                 if !dry {
                     cmd.halted()?;
                 }
-                let open = t.open().await.map_err(|e| stop(&e))?;
+                let open = t.open().await.map_err(stop)?;
                 let opts = cmd.stoppable(back.opts(fleet::tenant_opts(&t)));
                 // As `apply` does: the migrator owns the tables, the tenant
                 // login keeps its rows.
@@ -615,9 +622,9 @@ async fn down_each<DB: TenantDb>(
                 // Also after a failure: a table made again has no grants yet.
                 let secured = secure().await;
                 open.close().await;
-                let report = r.map_err(|e| stop(&e))?;
-                recorded?;
-                secured.map_err(|e| stop(&e))?;
+                let report = r.map_err(stop)?;
+                recorded.map_err(stop)?;
+                secured.map_err(stop)?;
                 Ok(report)
             })
             .await;
@@ -722,9 +729,10 @@ async fn drift<DB: TenantDb>(
     let project = load::load_project(dir)
         .map_err(|e| TenancyError::Migrate(MigrateError::Validation(e.to_string())))?;
     let mut found = 0usize;
+    let mut unread: Option<MigrateError> = None;
     let mut each = |w: &mut (dyn Write + Send),
                     label: &str,
-                    r: Result<Option<Drift>, String>|
+                    r: Result<Option<Drift>, TenancyError>|
      -> Result<(), TenancyError> {
         match r {
             Ok(None) => writeln!(w, "{label}: {}", cli::NOTHING_APPLIED)?,
@@ -740,6 +748,7 @@ async fn drift<DB: TenantDb>(
             Err(e) => {
                 found += 1;
                 writeln!(w, "{label}: unreadable: {e}")?;
+                unread.get_or_insert(back_to_migrate(e));
             }
         }
         Ok(())
@@ -753,29 +762,33 @@ async fn drift<DB: TenantDb>(
     };
     let reg = drift_report(&registry, &project, RunAs::Registry)
         .await
-        .map_err(|e| e.to_string());
+        .map_err(TenancyError::from);
     each(w, "registry", reg)?;
     for (slug, t) in fleet::targets(f.pools, f.registry_url, Tenants::All).await? {
         let r = match t {
-            Reached::Unreachable(e) => Err(e.to_string()),
+            Reached::Unreachable(e) => Err(e),
             Reached::MissingSchema => missing("schema missing"),
             Reached::MissingFile(_) => missing("database file missing"),
             Reached::Target(t) => match t.open().await {
-                Err(e) => Err(e.to_string()),
+                Err(e) => Err(e),
                 Ok(open) => {
                     let run_as = fleet::tenant_opts(&t).run_as;
                     let r = drift_report(&open.pool, &project, run_as).await;
                     open.close().await;
-                    r.map_err(|e| e.to_string())
+                    r.map_err(TenancyError::from)
                 }
             },
         };
         each(w, &format!("tenant {slug}"), r)?;
     }
     if found > 0 {
-        return Err(TenancyError::Validation(format!(
-            "dbmigrate check --drift: {found} difference(s) from the migrations' state"
-        )));
+        let text =
+            format!("dbmigrate check --drift: {found} difference(s) from the migrations' state");
+        // A database that did not answer may answer later: its class wins.
+        return Err(TenancyError::Migrate(match unread {
+            Some(e) => MigrateError::told(text, e),
+            None => MigrateError::Validation(text),
+        }));
     }
     Ok(())
 }
