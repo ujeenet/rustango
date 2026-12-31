@@ -706,13 +706,15 @@ pub struct UserBrief {
     pub is_superuser: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[non_exhaustive]
 pub struct LoginOutput {
     pub access: String,
     pub refresh: String,
     pub user: UserBrief,
 }
+
+redacted_debug!(LoginOutput { user; access, refresh });
 
 fn login<T: Into<TenantScope>>(
     State(auth): State<JwtAuth>,
@@ -1000,7 +1002,7 @@ async fn refused_code(door: &LoginDoor, e: HandoffError) -> Response {
 
 /// The body of `POST {prefix}/sso/redeem`.
 #[cfg(feature = "sso")]
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[non_exhaustive]
 pub struct RedeemInput {
     /// The one-time code from the sign-in redirect's `#code=` fragment.
@@ -1009,6 +1011,9 @@ pub struct RedeemInput {
     #[serde(default)]
     pub totp_code: Option<String>,
 }
+
+#[cfg(feature = "sso")]
+redacted_debug!(RedeemInput { ; code, totp_code });
 
 /// Trade a member SSO sign-in's one-time code for a login pair. The code
 /// is single use and bound to this tenant, the router's page and the
@@ -1087,17 +1092,21 @@ async fn sso_redeem_in(auth: JwtAuth, t: TenantScope, parts: Parts, body: Redeem
     resp
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct RefreshInput {
     pub refresh: String,
 }
 
-#[derive(Debug, Serialize)]
+redacted_debug!(RefreshInput { ; refresh });
+
+#[derive(Serialize)]
 #[non_exhaustive]
 pub struct RefreshOutput {
     pub access: String,
     pub refresh: String,
 }
+
+redacted_debug!(RefreshOutput { ; access, refresh });
 
 /// Rotate a refresh token. Each is single use; replaying a rotated one
 /// revokes the whole chain. A password change or the absolute cap
@@ -1211,13 +1220,15 @@ async fn refresh_in(
 /// The body is optional so an existing client that sends none keeps
 /// working; it simply revokes less, exactly as before. Clients should
 /// send `{"refresh": "…"}`.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct LogoutInput {
     /// The refresh token to revoke alongside the bearer. Optional for
     /// back-compat with clients written against the old endpoint.
     #[serde(default)]
     pub refresh: Option<String>,
 }
+
+redacted_debug!(LogoutInput { ; refresh });
 
 /// The logout body, if any. One that cannot be read is kept, not refused:
 /// the bearer's session ends first, then the client gets the refusal.
@@ -1654,6 +1665,28 @@ mod tests {
 
     fn tenant() -> TenantSlug {
         TenantSlug::of(&org()).unwrap()
+    }
+
+    /// No token of a login, a refresh or a logout is printed.
+    #[test]
+    fn token_bodies_debug_hides_the_tokens() {
+        let shown = [
+            format!(
+                "{:?}",
+                RefreshInput {
+                    refresh: "SECRET-r".into()
+                }
+            ),
+            format!(
+                "{:?}",
+                LogoutInput {
+                    refresh: Some("SECRET-l".into())
+                }
+            ),
+        ];
+        for s in shown {
+            assert!(!s.contains("SECRET"), "{s}");
+        }
     }
 
     #[test]

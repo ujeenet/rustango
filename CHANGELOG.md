@@ -280,6 +280,33 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Operator console: pages fit the width of a phone.
 - `SessionUser` and `SessionOperator` log an error when the database cannot be read. The visitor still counts as signed out.
 - Generated passwords use every allowed character equally often.
+- Azure: a link to a file that a browser would run, such as `.xht` or `.shtml`, downloads it. Before, only some of these types did.
+- Azure: links of 7 days share one signing key. Before, each link asked Azure for a new one.
+- Azure: `create_container` returns an error for a container that is still being deleted. Before, it said the container exists.
+- S3 and Azure: an empty file can be saved on servers that need a `Content-Length`.
+- S3: a disk with only one of `access_key_id` and `secret_access_key` is refused at start.
+- Media: Word, Excel and PowerPoint files keep their type. Before, they were stored as unknown data.
+- Media: deleting a deleted file again keeps the first delete time, so the clean-up is not put off.
+- `[audit] redact_paths` also hides path parts in the lines of failed request transactions and of CSP reports.
+- `Debug` of the token request and answer types, `DbTarget` and `DatabaseUrlBuilder` hides passwords and tokens. A `pass=` in a Redis address is hidden too.
+- The refusals of the allowed hosts, the HTTPS redirect and an unreadable upload form follow the app's error format.
+- A `413` has the same message everywhere, and names the limit when it is known.
+- Sign-in, the tenant admin and the operator console answer `503` with `Retry-After` when the database cannot be read.
+- Tenant pages answer `HEAD`, and a `405` has an `Allow` header.
+- MCP: a busy database is logged once, not also as an error.
+- Translations: a second folder in `[i18n] locale_paths` adds to a language. Before, it replaced the whole language.
+- `pgettext` uses the text without a context in the reader's language before the text of another language.
+- Tenancy: a wrong setting stops the start before migrations and seeds run.
+- Tenancy: static files of the app get the CORS and compression settings.
+- Tenant admin: a custom view can read the mailer, the request id and the stop signal, and can upgrade to a WebSocket.
+- Stopping the server or the workers waits until the locks of stopped jobs are given back.
+- `run-workers` warns about caches that count in one process only, as the server does.
+- An environment variable with a blank value counts as not set for `RUST_LOG`, `RUSTANGO_PROBE_ADDR`, the tenant login secrets and the impersonation time.
+- `check --deploy` names a missing tenant login secret, and a `[database] backend` that is not the database in use.
+- `check --settings` marks database parts that the environment replaces, shows `RUST_LOG`, and says correctly who reads `[cache]`, `[mail]` and `[admin]`.
+- Commands and the operator console use the settings the app changed in code.
+- The start warning about settings that do nothing also names `[server] trusted_proxies` and `[routes] account_totp_url`.
+- New projects: the example environment file and the Dockerfile name `RUSTANGO_TENANT_ROLE_SECRET`.
 
 ## [0.99.4] — 2026-12-28
 

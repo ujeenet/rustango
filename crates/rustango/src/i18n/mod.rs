@@ -504,7 +504,7 @@ impl Translator {
     pub fn translate(&self, locale: &str, key: &str, params: &[(&str, &str)]) -> String {
         self.resolve(
             &normalized(locale),
-            |_| (key, None),
+            |_| (std::slice::from_ref(&key), None),
             |t| substitute(t, params),
         )
         .unwrap_or_else(|| substitute(key, params))
@@ -513,14 +513,15 @@ impl Translator {
     /// The one lookup order: each locale of exact → base language →
     /// `fallback_chain` → default, and at each one the DB override, then the
     /// plural entry (when a category is set), then the flat file entry.
-    /// `lookup` names the key and plural category per locale, so a plural
-    /// form follows the rule of the locale the text comes from.
+    /// `lookup` names the keys, the wanted one first, and the plural category
+    /// per locale, so a plural form follows the rule of the locale the text
+    /// comes from.
     /// `render` runs on the template found, under the catalog locks, so
     /// nothing is copied on the way.
     fn resolve<'k, R>(
         &self,
         req: &str,
-        lookup: impl Fn(&str) -> (&'k str, Option<&'static str>),
+        lookup: impl Fn(&str) -> (&'k [&'k str], Option<&'static str>),
         render: impl FnOnce(&str) -> R,
     ) -> Option<R> {
         let ov = self
@@ -544,20 +545,22 @@ impl Translator {
             if order().take(i).any(|seen| seen == loc) {
                 return None;
             }
-            let (key, category) = lookup(loc);
-            if let Some(v) = ov.get(loc).and_then(|c| c.get(key)) {
-                return Some(v);
-            }
-            if let Some(category) = category {
-                if let Some(v) = pc
-                    .get(loc)
-                    .and_then(|c| c.get(key))
-                    .and_then(|e| plural_form(e, category))
-                {
+            let (keys, category) = lookup(loc);
+            keys.iter().find_map(|&key| {
+                if let Some(v) = ov.get(loc).and_then(|c| c.get(key)) {
                     return Some(v);
                 }
-            }
-            cats.get(loc).and_then(|c| c.get(key))
+                if let Some(category) = category {
+                    if let Some(v) = pc
+                        .get(loc)
+                        .and_then(|c| c.get(key))
+                        .and_then(|e| plural_form(e, category))
+                    {
+                        return Some(v);
+                    }
+                }
+                cats.get(loc).and_then(|c| c.get(key))
+            })
         });
         found.map(|v| render(v.as_str()))
     }
@@ -589,7 +592,7 @@ impl Translator {
     ) -> String {
         self.resolve(
             &normalized(locale),
-            |loc| (key, Some(plural_category(loc, n))),
+            |loc| (std::slice::from_ref(&key), Some(plural_category(loc, n))),
             |t| substitute(t, params),
         )
         .unwrap_or_else(|| substitute(key, params))
@@ -698,11 +701,24 @@ impl Translator {
             .sum()
     }
 
-    /// Insert one file's flat and plural entries for `locale`.
+    /// Add one file's flat and plural entries to `locale`. A key set before,
+    /// by an earlier directory, is replaced, whichever of the two it was.
     fn insert_catalog_file(&self, locale: Locale, path: &Path) -> Result<(), I18nError> {
-        let (flat, plural) = read_catalog(path)?;
-        self.insert_plural_locale(locale.clone(), plural);
-        self.insert_locale(locale, flat);
+        let (new_flat, new_plural) = read_catalog(path)?;
+        let mut flats = self
+            .catalogs
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut plurals = self
+            .plural_catalogs
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let flat = flats.entry(locale.clone()).or_default();
+        let plural = plurals.entry(locale).or_default();
+        flat.retain(|key, _| !new_plural.contains_key(key));
+        plural.retain(|key, _| !new_flat.contains_key(key));
+        flat.extend(new_flat);
+        plural.extend(new_plural);
         Ok(())
     }
 
@@ -727,12 +743,10 @@ impl Translator {
 
     /// Build a `Translator` from a [`crate::config::I18nSettings`].
     /// Reads each `locale_paths` entry as a directory of
-    ///
-    /// Gated behind the `config` feature since it consults the
-    /// loader's typed sections.
     /// `<lang>.json` catalogs, narrows the active set to
     /// `languages` (if non-empty), and pins the default locale +
-    /// fallback chain.
+    /// fallback chain. A later directory adds to the languages of an
+    /// earlier one; a key in both takes the later text.
     ///
     /// ```toml
     /// # config/default.toml
@@ -828,21 +842,15 @@ impl Translator {
     ///
     /// Catalog key format: `"<context>\u{4}<message>"` (the same
     /// `` (`EOT`) delimiter gettext uses internally). When
-    /// no context-prefixed entry exists, falls back to the bare
-    /// `message` lookup so the function degrades gracefully on
-    /// catalogs that haven't yet been authored with contexts.
+    /// a locale has no context-prefixed entry, its bare `message`
+    /// entry is used before the next locale is asked, so the text stays
+    /// in the reader's language.
     #[must_use]
     pub fn pgettext(&self, locale: &str, context: &str, key: &str) -> String {
         let composite = format!("{context}\u{0004}{key}");
-        let translated = self.translate(locale, &composite, &[]);
-        // `translate` returns the key itself on miss — detect that
-        // and fall through to the bare-key lookup so callers don't
-        // see the raw `contextmessage` string when the
-        // context-prefixed entry isn't in the catalog yet.
-        if translated == composite {
-            return self.translate(locale, key, &[]);
-        }
-        translated
+        let keys = [composite.as_str(), key];
+        self.resolve(&normalized(locale), |_| (&keys, None), str::to_owned)
+            .unwrap_or_else(|| key.to_owned())
     }
 
     /// gettext-shape `pgettext` with placeholder substitution.
@@ -904,19 +912,14 @@ impl Translator {
         all.extend_from_slice(params);
         // At each locale the key its own rule selects; with no entry
         // anywhere, the source pair by the default locale's rule.
-        let pick = |loc: &str| {
-            if plural_category(loc, count) == "one" {
-                singular
-            } else {
-                plural
-            }
-        };
+        let forms = [singular, plural];
+        let pick = |loc: &str| usize::from(plural_category(loc, count) != "one");
         self.resolve(
             &normalized(locale),
-            |loc| (pick(loc), None),
+            |loc| (&forms[pick(loc)..][..1], None),
             |t| substitute(t, &all),
         )
-        .unwrap_or_else(|| substitute(pick(self.default_locale.as_str()), &all))
+        .unwrap_or_else(|| substitute(forms[pick(self.default_locale.as_str())], &all))
     }
 }
 
@@ -1801,6 +1804,18 @@ mod tests {
         assert_eq!(t.pgettext("en", "adjective", "save"), "Save (bare)");
     }
 
+    /// The reader's language without a context beats another one with it.
+    #[test]
+    fn pgettext_stays_in_the_readers_language() {
+        let one = |key: &str, text: &str| HashMap::from([(key.to_owned(), text.to_owned())]);
+        let t = Translator::new(Locale::new("en"))
+            .add_locale(Locale::new("en"), one("verb\u{0004}save", "Save"))
+            .add_locale(Locale::new("fr"), one("save", "Enregistrer"));
+        assert_eq!(t.pgettext("fr", "verb", "save"), "Enregistrer");
+        assert_eq!(t.pgettext("en", "verb", "save"), "Save");
+        assert_eq!(t.pgettext("fr", "verb", "other"), "other");
+    }
+
     #[test]
     fn pgettext_fmt_substitutes_placeholders() {
         let mut en = HashMap::new();
@@ -2081,6 +2096,32 @@ mod tests {
             t.translate_plural("en", "pages", 2, &[("count", "2")]),
             "2 page(s)"
         );
+    }
+
+    /// A second folder adds to a language; a key in both is the later one's.
+    #[cfg(feature = "config")]
+    #[test]
+    fn two_folders_with_one_language_are_joined() {
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let write = |dir: &tempfile::TempDir, json: &str| {
+            std::fs::write(dir.path().join("en.json"), json).unwrap();
+        };
+        write(
+            &first,
+            r#"{"a": "A1", "b": "B1", "n": {"one": "one", "other": "many"}}"#,
+        );
+        write(&second, r#"{"b": "B2", "n": "flat", "c": "C2"}"#);
+        let mut s = crate::config::I18nSettings::default();
+        s.locale_paths = [&first, &second]
+            .map(|d| d.path().display().to_string())
+            .into();
+        let t = Translator::from_settings(&s).unwrap();
+        let get = |key: &str| t.translate("en", key, &[]);
+        assert_eq!(
+            (get("a"), get("b"), get("c")),
+            ("A1".into(), "B2".into(), "C2".into())
+        );
+        assert_eq!(t.translate_plural("en", "n", 1, &[]), "flat");
     }
 
     #[test]

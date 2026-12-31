@@ -220,6 +220,7 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::sso::landing` | SSO landing rules: a skipped rule (id and tenant only) or an unreadable rules table |
 | `rustango::stamped_cache` | `StampedCache`: the shared cache failed, or an invalidation was lost |
 | `rustango::static_files` | Static-file mounts |
+| `rustango::storage` | Disks from the settings: an S3 disk without keys |
 | `rustango::template_views` | Template-backed views |
 | `rustango::tenancy` | Tenancy, general |
 | `rustango::tenancy::admin` | Tenant admin |

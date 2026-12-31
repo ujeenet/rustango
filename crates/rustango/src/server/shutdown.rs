@@ -770,9 +770,7 @@ async fn serve_with(
             );
         }
     }
-    // The permits of the streams that just closed.
-    #[cfg(feature = "cache")]
-    ReleaseRegistry::process().drain(RELEASE_WAIT).await;
+    wait_for_releases().await;
     if let Some(cores) = cores {
         cores.keep_until_main_ends();
     }
@@ -915,6 +913,13 @@ async fn serve_conn(
 #[cfg(feature = "cache")]
 #[cfg_attr(not(feature = "_axum"), allow(dead_code))]
 pub(crate) const RELEASE_WAIT: Duration = Duration::from_secs(5);
+
+/// Wait for the locks and permits that the streams and jobs just stopped held.
+#[cfg_attr(not(feature = "_axum"), allow(dead_code))]
+pub(crate) async fn wait_for_releases() {
+    #[cfg(feature = "cache")]
+    ReleaseRegistry::process().drain(RELEASE_WAIT).await;
+}
 
 /// Lock and permit releases still running in the background. Cut off by the
 /// exit, a permit stays taken until its TTL. One per scheduler, so two never

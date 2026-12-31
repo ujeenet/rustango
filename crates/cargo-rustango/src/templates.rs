@@ -147,7 +147,7 @@ pub fn env_example(name: &str, template: Template, backend: Backend) -> String {
     // Only a tenancy project has an operator console and tenant secrets.
     let (apex, reseal) = if template == Template::Tenant {
         (
-            "\n# Apex domain the operator console is served on.\nRUSTANGO_APEX_DOMAIN=localhost\n# Port in tenant links (`create-tenant` output, redirects): the dev\n# server's. Unset or 443 behind a proxy that serves the default port.\nRUSTANGO_TENANT_PORT=8080\n",
+            "\n# Apex domain the operator console is served on.\nRUSTANGO_APEX_DOMAIN=localhost\n# Port in tenant links (`create-tenant` output, redirects): the dev\n# server's. Unset or 443 behind a proxy that serves the default port.\nRUSTANGO_TENANT_PORT=8080\n\n# Key the tenants' database logins get their passwords from: base64 of at\n# least 32 bytes. Outside prod a key is generated and saved in ./var/; on\n# prod set it, the same on every server.\n#   RUSTANGO_TENANT_ROLE_SECRET=$(openssl rand -base64 32)\n# RUSTANGO_TENANT_ROLE_SECRET=\n",
             "\n# Rotation: old key here, new one above, then\n# `cargo run -- reseal-tenant-secrets --apply`.",
         )
     } else {
@@ -478,6 +478,11 @@ pub fn dockerfile_prod(name: &str, template: Template, engine: Engine) -> String
         (
             "-e RUSTANGO_SECRET_KEY=...",
             "# The image runs on the prod tier, which needs RUSTANGO_SECRET_KEY\n# (`openssl rand -base64 48`).",
+        )
+    } else if template == Template::Tenant {
+        (
+            "-e RUSTANGO_SESSION_SECRET=... -e RUSTANGO_SECRET_KEY=... \\\n#     -e RUSTANGO_TENANT_ROLE_SECRET=...",
+            "# The image runs on the prod tier, which needs RUSTANGO_SESSION_SECRET and\n# RUSTANGO_TENANT_ROLE_SECRET (`openssl rand -base64 32` each) and\n# RUSTANGO_SECRET_KEY (`openssl rand -base64 48`).",
         )
     } else {
         (

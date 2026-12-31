@@ -310,12 +310,7 @@ async fn run_boot_hooks(
 
 /// Run the [`Cli::on_shutdown`] hook, if one was registered.
 async fn run_shutdown_hook(hook: Option<ShutdownFn>) {
-    // What the stopped jobs held.
-    #[cfg(feature = "cache")]
-    {
-        use crate::server::shutdown::{ReleaseRegistry, RELEASE_WAIT};
-        ReleaseRegistry::process().drain(RELEASE_WAIT).await;
-    }
+    crate::server::shutdown::wait_for_releases().await;
     if let Some(hook) = hook {
         tracing::info!(target: "rustango::shutdown", "running shutdown hook");
         hook().await;
@@ -1948,6 +1943,12 @@ impl Cli {
             )
             .into());
         }
+        // For the readers that never see this `Cli`: the console's brand and
+        // the verbs that check or use a setting.
+        #[cfg(feature = "config")]
+        if let Some(s) = &self.settings_for_layers {
+            crate::config::set_in_use(s.clone());
+        }
         // `[theme] css` restyles every built-in page; a bad path refuses boot.
         #[cfg(feature = "config")]
         if logging::is_server_verb(verb) {
@@ -2591,7 +2592,10 @@ impl Cli {
         #[cfg(not(feature = "config"))]
         let api = (api.layer(inner), None::<Infallible>);
         #[cfg(feature = "config")]
-        let api = exempt_probes_if(hp, apply_settings_layers_or_warn(api, settings, inner));
+        let api = exempt_probes_if(
+            hp,
+            apply_settings_layers_or_warn(api, settings, self.real_ip.is_some(), inner),
+        );
         self.mount_observability(api)
     }
 
@@ -2656,6 +2660,33 @@ impl Cli {
             .layer(CatchPanicsLayer)
             .option_layer(csrf)
             .into_inner()
+    }
+
+    /// The tenant app's routes, welcome page and static directories in their
+    /// layers; the outer layers go to the builder.
+    #[cfg(feature = "tenancy")]
+    fn tenancy_api(&mut self) -> (Router, Option<OuterLayers>) {
+        let api = observe::routes(mem::take(&mut self.api));
+        #[cfg(feature = "_http_layers")]
+        let api = if self.welcome_page {
+            try_mount_welcome(api)
+        } else {
+            api
+        };
+        // Inside the layers, so the files get CORS and compression too.
+        #[cfg(feature = "_http_layers")]
+        let api = mount_static_dirs(api, &self.static_dirs);
+        // Inside CORS; the builder catches the admin and console routes.
+        let guards = self.guard_layers();
+        #[cfg(feature = "config")]
+        return apply_settings_layers_or_warn(
+            api,
+            self.settings_for_layers.as_ref(),
+            self.real_ip.is_some(),
+            guards,
+        );
+        #[cfg(not(feature = "config"))]
+        (api.layer(guards), None)
     }
 
     /// CSRF, the panic guard and the `[server]`/`[security]` layers the api
@@ -3217,23 +3248,7 @@ impl Cli {
             }
             None => None,
         };
-        // `take` rather than a move: `mount_observability` below needs
-        // `&self`, and moving the field out would partially move `self`.
-        let api = observe::routes(mem::take(&mut self.api));
-        #[cfg(feature = "_http_layers")]
-        let api = if self.welcome_page {
-            try_mount_welcome(api)
-        } else {
-            api
-        };
-        // Inside CORS; the builder catches the admin and console routes.
-        let guards = self.guard_layers();
-        #[cfg(feature = "config")]
-        let settings = self.settings_for_layers.as_ref();
-        #[cfg(feature = "config")]
-        let (api, outer) = apply_settings_layers_or_warn(api, settings, guards);
-        #[cfg(not(feature = "config"))]
-        let (api, outer) = (api.layer(guards), None);
+        let (api, outer) = self.tenancy_api();
         // Not `mount_observability` here: this router is about to be
         // merged with the tenant admin and dispatched beside the
         // operator console, and layers applied now would reach neither.
@@ -3256,9 +3271,6 @@ impl Cli {
         }
         if let Some(dir) = self.provisioning_dir.clone() {
             builder = builder.with_tenant_provisioning(dir);
-        }
-        for (prefix, files) in self.static_dirs {
-            builder = builder.with_static_files(prefix, files);
         }
         if let Some(routes) = self.routes {
             builder = builder.routes(routes);
@@ -3342,6 +3354,8 @@ async fn serve_tenancy<DB: TenantDb>(
     options: ServeOptions,
     (seed, before_serve): (Option<SeedFn>, Option<SeedFn>),
 ) -> Result<(), Box<dyn error::Error>> {
+    // Before the migrate and the hooks: a refused start must change nothing.
+    builder.refuse_bad_setup()?;
     let any = seed.is_some() || before_serve.is_some();
     // The builder's hook gets the registry pool; ours take it as `Pool`.
     let hooks = move |registry: DbPool<DB>| async move {
@@ -3457,6 +3471,7 @@ fn mount_static_dirs(api: Router, dirs: &[(String, StaticFiles)]) -> Router {
 fn apply_settings_layers_or_warn<L>(
     api: Router,
     settings: Option<&Settings>,
+    proxies_in_code: bool,
     inner: L,
 ) -> (Router, Option<OuterLayers>)
 where
@@ -3468,7 +3483,7 @@ where
             (api, Some(outer))
         }
         None => {
-            warn_if_settings_inert();
+            warn_if_settings_inert(proxies_in_code);
             (api.layer(inner), None)
         }
     }
@@ -3477,11 +3492,16 @@ where
 /// The layer-driving settings that `s` configures, by dotted name.
 ///
 /// Only settings that would actually install a layer count — a configured
-/// `database.url` is not evidence that anyone expected CORS. Pure, so the
+/// `database.url` is not evidence that anyone expected CORS.
+/// `proxies_in_code`: [`Cli::with_trusted_proxies`] was called. Pure, so the
 /// warning's precision is unit-testable.
 #[cfg(feature = "config")]
-fn inert_layer_settings(s: &Settings) -> Vec<&'static str> {
+fn inert_layer_settings(s: &Settings, proxies_in_code: bool) -> Vec<&'static str> {
     let mut inert: Vec<&'static str> = Vec::new();
+    // Without it every limit and log line names the proxy as the client.
+    if !proxies_in_code && !s.server.trusted_proxies.is_empty() {
+        inert.push("server.trusted_proxies");
+    }
     if s.server.request_timeout_secs.is_some() {
         inert.push("server.request_timeout_secs");
     }
@@ -3538,7 +3558,7 @@ fn inert_layer_settings(s: &Settings) -> Vec<&'static str> {
 /// environment while no settings layer is installed. Silent when nothing is
 /// configured (the common case for projects that never used `Settings`).
 #[cfg(feature = "config")]
-fn warn_if_settings_inert() {
+fn warn_if_settings_inert(proxies_in_code: bool) {
     let s = match Settings::load_from_env() {
         Ok(s) => s,
         Err(e) if e.is_missing_config() => return,
@@ -3547,7 +3567,7 @@ fn warn_if_settings_inert() {
             return;
         }
     };
-    let inert = inert_layer_settings(&s);
+    let inert = inert_layer_settings(&s, proxies_in_code);
     if inert.is_empty() {
         return;
     }
@@ -5472,25 +5492,28 @@ mod tests {
     #[test]
     fn inert_settings_detector_names_only_configured_layers() {
         // Nothing configured → nothing to warn about.
-        assert!(inert_layer_settings(&Settings::default()).is_empty());
+        assert!(inert_layer_settings(&Settings::default(), false).is_empty());
 
         // Each layer-driving field is reported, and only that field.
         let mut s = Settings::default();
         s.security.headers_preset = Some("strict".into());
-        assert_eq!(inert_layer_settings(&s), vec!["security.headers_preset"]);
+        assert_eq!(
+            inert_layer_settings(&s, false),
+            vec!["security.headers_preset"]
+        );
 
         let mut s = Settings::default();
         s.server.max_body_bytes = Some(1024);
         s.security.cors_allowed_origins = vec!["https://example.com".into()];
         assert_eq!(
-            inert_layer_settings(&s),
+            inert_layer_settings(&s, false),
             vec!["server.max_body_bytes", "security.cors_allowed_origins"]
         );
 
         // A setting that drives no layer must NOT trigger the warning.
         let mut s = Settings::default();
         s.database.url = Some("irrelevant".into());
-        assert!(inert_layer_settings(&s).is_empty());
+        assert!(inert_layer_settings(&s, false).is_empty());
 
         // The outer `[security]` layers and the CSRF origins count too.
         let mut s = Settings::default();
@@ -5500,7 +5523,7 @@ mod tests {
         s.security.secure_redirect_exempt = vec!["/health".into()];
         s.security.csrf_trusted_origins = vec!["https://spa.example.com".into()];
         assert_eq!(
-            inert_layer_settings(&s),
+            inert_layer_settings(&s, false),
             vec![
                 "security.allowed_hosts",
                 "security.secure_ssl_redirect",
@@ -5515,13 +5538,19 @@ mod tests {
         s.audit.redact_query_params = vec!["token".into()];
         s.logging.access_log = Some(false);
         assert_eq!(
-            inert_layer_settings(&s),
+            inert_layer_settings(&s, false),
             vec!["audit.redact_query_params", "logging.access_log"]
         );
         // `true` is the default: nothing is lost.
         let mut s = Settings::default();
         s.logging.access_log = Some(true);
-        assert!(inert_layer_settings(&s).is_empty());
+        assert!(inert_layer_settings(&s, false).is_empty());
+
+        // Proxies named in code win, so the setting does nothing on its own.
+        let mut s = Settings::default();
+        s.server.trusted_proxies = vec!["10.0.0.0/8".into()];
+        assert_eq!(inert_layer_settings(&s, false), ["server.trusted_proxies"]);
+        assert!(inert_layer_settings(&s, true).is_empty());
     }
 
     /// `Cli::tenant_header` reaches the builder's resolver chain.
@@ -5586,6 +5615,31 @@ mod tests {
             .body(axum::body::Body::empty())
             .unwrap();
         let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), 200);
+        assert_eq!(
+            res.headers()["access-control-allow-origin"],
+            "https://app.example"
+        );
+    }
+
+    /// The app's static files get the api layers too, as in a single-database app.
+    #[cfg(all(feature = "tenancy", feature = "config", feature = "sqlite"))]
+    #[tokio::test]
+    async fn tenancy_static_files_get_the_api_layers() {
+        use tower::ServiceExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.js"), "1").unwrap();
+        let mut s = Settings::default();
+        s.security.cors_allowed_origins = vec!["https://app.example".into()];
+        let (api, _) = Cli::new()
+            .with_settings(&s)
+            .with_static("/files", dir.path())
+            .tenancy_api();
+        let req = axum::http::Request::get("/files/a.js")
+            .header("origin", "https://app.example")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let res = api.oneshot(req).await.unwrap();
         assert_eq!(res.status(), 200);
         assert_eq!(
             res.headers()["access-control-allow-origin"],
@@ -6954,6 +7008,50 @@ mod observability_without_admin_tests {
             .expect("request");
         let body = body::to_bytes(res.into_body(), 64).await.unwrap();
         assert_eq!(&body[..], b"home");
+    }
+
+    /// A start that a wrong setting refuses has run no migration and no seed.
+    #[cfg(all(feature = "tenancy", feature = "sqlite"))]
+    #[tokio::test]
+    async fn a_refused_tenancy_start_changes_no_database() {
+        static SEEDED: AtomicBool = AtomicBool::new(false);
+        fn marks(_: &Pool) -> SeedFut<'_> {
+            Box::pin(async {
+                SEEDED.store(true, atomic::Ordering::SeqCst);
+                Ok(())
+            })
+        }
+        const VAR: &str = crate::tenancy::routes::IMPERSONATION_TTL_ENV;
+        let mut env = crate::error::test_env::lock();
+        env.set(VAR, "abc");
+        let tmp = tempfile::tempdir().unwrap();
+        let url = format!(
+            "sqlite:{}?mode=rwc",
+            tmp.path().join("registry.db").display()
+        );
+        let registry = crate::sql::SqlitePool::connect(&url).await.unwrap();
+        let b = crate::server::Builder::from_pool(registry.clone(), url, "localhost");
+        let fleet = Some((
+            tmp.path().to_owned(),
+            crate::tenancy::migrate_v2::FleetOptions::default(),
+            crate::server::FleetBoot::Migrate,
+        ));
+        let seed: SeedFn = Box::new(marks);
+        let err = serve_tenancy(
+            b,
+            "127.0.0.1:0",
+            fleet,
+            ServeOptions::default(),
+            (Some(seed), None),
+        )
+        .await
+        .expect_err("a bad setting must stop the start");
+        assert!(err.to_string().contains(VAR), "{err}");
+        assert!(!SEEDED.load(atomic::Ordering::SeqCst), "the seed ran");
+        let tables = crate::migrate::inspectdb::list_tables(&Pool::Sqlite(registry), "main", None)
+            .await
+            .unwrap();
+        assert!(tables.is_empty(), "{tables:?}");
     }
 
     /// The tenancy boot hooks see the registry the boot fleet migrated:

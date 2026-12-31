@@ -674,8 +674,8 @@ impl RedactPaths {
         Self(templates.iter().map(split).collect())
     }
 
-    /// Leave the list on the request for the panic guard inside, also one the
-    /// app mounts itself. No cost when the list is empty.
+    /// Leave the list on the request for the log lines written inside, also in a
+    /// guard the app mounts itself. No cost when the list is empty.
     pub(crate) fn share(self: &Arc<Self>, extensions: &mut Extensions) {
         if !self.0.is_empty() && extensions.get::<Arc<Self>>().is_none() {
             extensions.insert(Arc::clone(self));
@@ -683,7 +683,6 @@ impl RedactPaths {
     }
 
     /// The list [`Self::share`] left, if any.
-    #[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
     pub(crate) fn shared(extensions: &Extensions) -> Option<Arc<Self>> {
         extensions.get::<Arc<Self>>().cloned()
     }
@@ -723,6 +722,13 @@ impl RedactPaths {
         }
         out.push_str(slash);
         Cow::Owned(out)
+    }
+
+    /// [`Self::apply`] to the path of a full `url` without a query.
+    pub(crate) fn apply_url(&self, url: &str) -> String {
+        let host = url.find("://").map_or(0, |i| i + 3);
+        let path = url[host..].find('/').map_or(url.len(), |i| host + i);
+        format!("{}{}", &url[..path], self.apply(&url[path..]))
     }
 
     fn matches(template: &[PathSeg], rest: &str) -> bool {

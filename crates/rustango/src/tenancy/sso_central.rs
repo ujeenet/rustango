@@ -29,6 +29,7 @@ use super::{member_auth, middleware, org_host, server, sso, sso_handoff, Tenancy
 use crate::crypto::internal;
 use crate::crypto::sealed::Expiring;
 use crate::env;
+use crate::http::api_errors::ApiError;
 use crate::http::urls;
 use crate::sql::schema_alias::Seed;
 use axum::extract::{Path, Query};
@@ -476,6 +477,13 @@ fn dead_end(status: StatusCode) -> Response {
     resp
 }
 
+/// The link is good, the registry is away: "try again", not a dead end.
+fn outage(context: &str, e: &TenancyError) -> Response {
+    let mut resp = ApiError::page_outage(context, e);
+    sso_handoff::no_leak(resp.headers_mut());
+    resp
+}
+
 fn redirect(to: &str) -> Response {
     let mut resp = StatusCode::SEE_OTHER.into_response();
     if let Ok(v) = HeaderValue::from_str(to) {
@@ -570,8 +578,7 @@ async fn central_start(
         Ok(Some(org)) => org,
         Ok(None) => return dead_end(StatusCode::FORBIDDEN),
         Err(e) => {
-            tracing::error!(target: "rustango::tenancy::sso", error = %e, "central start: org lookup");
-            return dead_end(StatusCode::SERVICE_UNAVAILABLE);
+            return outage("central SSO start: org lookup", &e);
         }
     };
     let Some(origin) = hand_back_origin(&registry, &org, &start, &apex).await else {
@@ -689,8 +696,7 @@ async fn central_callback(
         Ok(Some(org)) => org,
         Ok(None) => return dead_end(StatusCode::FORBIDDEN),
         Err(e) => {
-            tracing::error!(target: "rustango::tenancy::sso", error = %e, "central callback: org lookup");
-            return dead_end(StatusCode::SERVICE_UNAVAILABLE);
+            return outage("central SSO callback: org lookup", &e);
         }
     };
     let Some(origin) = hand_back_origin(&registry, &org, &start, &apex).await else {

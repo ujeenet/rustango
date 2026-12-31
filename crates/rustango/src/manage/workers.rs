@@ -171,9 +171,8 @@ pub(super) fn parse_args(args: &[String]) -> Result<WorkerArgs, ArgError> {
 
 /// The probe address: the flag, then `RUSTANGO_PROBE_ADDR`, then the setting.
 pub(super) fn probe_addr(flag: Option<String>, setting: Option<&str>) -> Option<String> {
-    let env = || std::env::var("RUSTANGO_PROBE_ADDR").ok();
-    flag.or_else(|| env().filter(|a| !a.is_empty()))
-        .or_else(|| setting.filter(|a| !a.is_empty()).map(str::to_owned))
+    flag.or_else(|| crate::env::non_blank("RUSTANGO_PROBE_ADDR"))
+        .or_else(|| setting.filter(|a| !a.trim().is_empty()).map(str::to_owned))
 }
 
 /// How long `/health` stays 200 without a beat: one comes every [`TICK`].
@@ -258,6 +257,9 @@ pub(crate) async fn run_until_stopped(
     if let Some(p) = &probes {
         p.open(pool, pulse.clone(), loops, stop.clone());
     }
+    // As every serve path does when it binds.
+    #[cfg(feature = "cache")]
+    crate::cache::warn_weak_stores();
     tracing::info!(target: "rustango::workers", "workers started");
     hold_until_stopped(stop, HEARTBEAT, &pulse).await;
     // Jobs may finish for longer than the limit: keep the pulse meanwhile.

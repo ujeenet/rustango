@@ -88,6 +88,7 @@ use crate::core::Column as _;
 use crate::core::{Assignment, ModelSchema, SqlValue, WhereExpr};
 use crate::error::body;
 use crate::forms::csrf;
+use crate::http::api_errors::ApiError;
 use crate::http::{cookies, local_path, Form};
 use crate::middleware::access_log::AccessLogLayer;
 use crate::orm::signals::auth::meta_of;
@@ -356,7 +357,7 @@ impl OpBrand {
         #[allow(unused_mut)]
         let mut toml_logo = None;
         #[cfg(feature = "config")]
-        match crate::config::Settings::load_from_env() {
+        match crate::config::in_use() {
             Ok(s) => {
                 Self::apply_brand_settings(&mut out, &s.brand);
                 toml_logo =
@@ -451,7 +452,7 @@ fn registry_fault<E>(context: &str, e: &E) -> Response<Body>
 where
     E: crate::sql::RetryError + fmt::Display,
 {
-    crate::http::api_errors::ApiError::page_fault(context, e)
+    ApiError::page_fault(context, e)
 }
 
 /// `e`'s own text when the operator can act on it, else `what` with the cause
@@ -1528,12 +1529,7 @@ async fn login_submit(
         }
         // Fail closed: an unreadable device is not "no second factor".
         Err(e) => {
-            tracing::error!(target: "rustango::tenancy::operator_console", error = %e, "cannot read the operator's TOTP device; refusing the sign-in");
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "login temporarily unavailable",
-            )
-                .into_response();
+            return ApiError::page_outage("operator sign-in: two-factor device", e);
         }
     }
     let principal = verified.complete(&state.registry).await;

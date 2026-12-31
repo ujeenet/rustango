@@ -779,7 +779,7 @@ async fn handle_request<DB: TenantDb>(
         }
         if is(TenantPage::Login) {
             return match method {
-                Method::GET => {
+                Method::GET | Method::HEAD => {
                     #[cfg(feature = "admin-sso")]
                     let resp = {
                         let registry_pool = pools.registry_pool();
@@ -827,7 +827,7 @@ async fn handle_request<DB: TenantDb>(
                     )
                     .await
                 }
-                _ => (StatusCode::METHOD_NOT_ALLOWED, "method not allowed").into_response(),
+                _ => wrong_method(PAGE_AND_FORM),
             };
         }
         #[cfg(feature = "totp")]
@@ -963,7 +963,7 @@ async fn handle_request<DB: TenantDb>(
                 _ => (0, 0),
             };
             return match parts.method {
-                Method::GET => {
+                Method::GET | Method::HEAD => {
                     change_password_form(&org, cfg, brand_storage, routes, parts.uri.query())
                         .into_response()
                 }
@@ -982,7 +982,7 @@ async fn handle_request<DB: TenantDb>(
                     )
                     .await
                 }
-                _ => (StatusCode::METHOD_NOT_ALLOWED, "method not allowed").into_response(),
+                _ => wrong_method(PAGE_AND_FORM),
             };
         }
         // Before the access check, like the password page: a user who signs
@@ -1025,9 +1025,8 @@ async fn handle_request<DB: TenantDb>(
         {
             Ok(g) => g,
             Err(AccessRefused::Unavailable(e)) => {
-                warn!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "failed to fetch user permissions");
-                return (StatusCode::SERVICE_UNAVAILABLE, "permission lookup failed")
-                    .into_response();
+                let context = format!("tenant `{}`: permission lookup", org.slug);
+                return ApiError::page_outage(&context, e);
             }
             Err(refused) => return access_refusal(&refused),
         };
@@ -1379,6 +1378,19 @@ fn idle_sign_out(
     resp
 }
 
+/// What a page with a form answers.
+pub(super) const PAGE_AND_FORM: &str = "GET,HEAD,POST";
+
+/// `405` with `allow`, the methods the page answers.
+pub(super) fn wrong_method(allow: &'static str) -> Response {
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        [(header::ALLOW, allow)],
+        "method not allowed",
+    )
+        .into_response()
+}
+
 /// Read a small console form. These pages take a raw body, which axum's own
 /// limit does not cover, and some answer before sign-in.
 pub(super) async fn read_form<T: serde::de::DeserializeOwned>(body: Body) -> Result<T, Response> {
@@ -1387,7 +1399,9 @@ pub(super) async fn read_form<T: serde::de::DeserializeOwned>(body: Body) -> Res
         match http_body_util::BodyExt::collect(http_body_util::Limited::new(body, MAX)).await {
             Ok(b) => b.to_bytes(),
             Err(e) if e.is::<http_body_util::LengthLimitError>() => {
-                return Err((StatusCode::PAYLOAD_TOO_LARGE, "form too large").into_response())
+                return Err(error_pages::with_page_words(
+                    ApiError::too_large(Some(MAX)).into_response(),
+                ))
             }
             Err(_) => return Err((StatusCode::BAD_REQUEST, "could not read body").into_response()),
         };
@@ -1850,7 +1864,7 @@ async fn redeem_impersonation_handoff(
     }
     if let Err(e) = cfg.jti.mark_used(&payload.jti, payload.exp).await {
         if e == super::impersonation_handoff::HandoffError::StoreUnavailable {
-            return (StatusCode::SERVICE_UNAVAILABLE, "try again").into_response();
+            return ApiError::page_outage("impersonation handoff: token store", e);
         }
         tracing::warn!(
             target: "rustango::tenancy::admin",
@@ -2104,8 +2118,8 @@ async fn pending_signups(
             };
         return signer.redirect(&url, flash);
     }
-    if *method != Method::GET {
-        return (StatusCode::METHOD_NOT_ALLOWED, "method not allowed").into_response();
+    if !matches!(*method, Method::GET | Method::HEAD) {
+        return wrong_method("GET,HEAD");
     }
     let rows = match approval::pending_signups(pool).await {
         Ok(r) => r,
@@ -2374,10 +2388,12 @@ async fn set_password(
     ctx.insert("set_password", &true);
     ctx.insert("form_action", form_action);
     let outcome: Result<bool, String> = match *method {
-        Method::GET => match PasswordReset::verify_issued(&LinkScope::from(org), link, &key) {
-            Ok((user_id, iat)) if link_unused(tenant_pool, user_id, iat).await => Ok(false),
-            _ => Err(DEAD.to_owned()),
-        },
+        Method::GET | Method::HEAD => {
+            match PasswordReset::verify_issued(&LinkScope::from(org), link, &key) {
+                Ok((user_id, iat)) if link_unused(tenant_pool, user_id, iat).await => Ok(false),
+                _ => Err(DEAD.to_owned()),
+            }
+        }
         Method::POST => {
             let form = match read_form::<SetPasswordForm>(body).await {
                 Ok(f) => Some(f),
@@ -2422,7 +2438,7 @@ async fn set_password(
                 }
             }
         }
-        _ => return (StatusCode::METHOD_NOT_ALLOWED, "method not allowed").into_response(),
+        _ => return wrong_method(PAGE_AND_FORM),
     };
     match outcome {
         Ok(done) => ctx.insert("done", &done),

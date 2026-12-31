@@ -224,6 +224,7 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::sso::landing` | SSO-Landing-Regeln: eine übersprungene Regel (nur ID und Tenant) oder eine unlesbare Regeltabelle |
 | `rustango::stamped_cache` | `StampedCache`: Der gemeinsame Cache fiel aus, oder eine Invalidierung ging verloren |
 | `rustango::static_files` | Statische Datei-Mounts |
+| `rustango::storage` | Disks aus den Einstellungen: ein S3-Disk ohne Schlüssel |
 | `rustango::template_views` | Template-basierte Views |
 | `rustango::tenancy` | Mandantenfähigkeit, allgemein |
 | `rustango::tenancy::admin` | Mandanten-Admin |

@@ -10,6 +10,7 @@
 
 use crate::http::url_codec;
 use std::ffi::OsString;
+use std::fmt;
 use std::process::Command;
 
 /// What the parser found in `DATABASE_URL`, split into the parts each
@@ -18,7 +19,7 @@ use std::process::Command;
 /// The password is held apart from the other parts on purpose: a
 /// password in `argv` is visible to anyone who runs `ps aux`, so it
 /// goes to the child through `PGPASSWORD` or `MYSQL_PWD` instead.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DbTarget {
     /// PostgreSQL. The password goes out through `PGPASSWORD`.
@@ -41,6 +42,38 @@ pub enum DbTarget {
     /// SQLite. `sqlite3` takes the file path, and `:memory:` is kept
     /// as is.
     Sqlite { path: String },
+}
+
+/// The client and its place; never the password.
+impl fmt::Debug for DbTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (name, host, port, user, database) = match self {
+            Self::Postgres {
+                host,
+                port,
+                user,
+                database,
+                ..
+            } => ("Postgres", host, port, user, database),
+            Self::Mysql {
+                host,
+                port,
+                user,
+                database,
+                ..
+            } => ("Mysql", host, port, user, database),
+            Self::Sqlite { path } => {
+                return f.debug_struct("Sqlite").field("path", path).finish();
+            }
+        };
+        f.debug_struct(name)
+            .field("host", host)
+            .field("port", port)
+            .field("user", user)
+            .field("password", &format_args!("[redacted]"))
+            .field("database", database)
+            .finish()
+    }
 }
 
 /// Parse a `DATABASE_URL` into a [`DbTarget`].
@@ -427,6 +460,17 @@ impl LibpqConn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_target_never_prints_its_password() {
+        for url in [
+            "postgres://al:s3cret@h:5432/app",
+            "mysql://al:s3cret@h:3306/app",
+        ] {
+            let shown = format!("{:?}", parse_target(url).unwrap());
+            assert!(shown.contains("al") && !shown.contains("s3cret"), "{shown}");
+        }
+    }
 
     /// The password goes to `PGPASSWORD`, never argv.
     #[test]

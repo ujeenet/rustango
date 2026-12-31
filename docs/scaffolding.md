@@ -288,7 +288,9 @@ Not every key is read by the framework. Keys that did nothing were removed in 0.
 | Key | Status |
 |---|---|
 | `[audit] retention_days` | Read by `audit-cleanup` when given neither `--days` nor `--keep-last`; schedule that verb. |
-| `[jobs]`, `[i18n]`, `[cache]`, `[mail]`, `[mcp]`, `[auth.jwt]` TTLs, `[admin]` | User-wired: read only by the constructor you call (`jobs::inmemory_from_settings`, `Translator::from_settings`, `cache::from_settings_async`, `email::from_settings`, `mcp::secure_tenant_router_from_settings`, `auth_routes::Config::with_jwt_settings`, `admin::Builder::from_settings`). |
+| `[jobs]`, `[i18n]`, `[mcp]`, `[auth.jwt]` TTLs | User-wired: read only by the constructor you call (`jobs::inmemory_from_settings`, `Translator::from_settings`, `mcp::secure_tenant_router_from_settings`, `auth_routes::Config::with_jwt_settings`). |
+| `[admin]` | A tenancy app reads it. A single-database app reads it only through `admin::Builder::from_settings`. |
+| `[mail] admins`, `managers`, `server_email`, `email_subject_prefix` | Read only by `email::mail_admins` and `mail_managers`. |
 
 ### First run
 

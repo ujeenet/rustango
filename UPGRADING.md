@@ -211,6 +211,12 @@ Most apps change nothing, but read the list. There is no migration.
   (`unavailable` for members through a central host), not `nouser` or `refused`.
 - **`ensure-tenant-roles --rotate-generation`** is refused while
   `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` is set. Finish the secret rotation first.
+- **S3 disks:** a disk in the settings with only one of `access_key_id` and
+  `secret_access_key` is refused at start. Set both, or neither.
+- **`[i18n] locale_paths`:** a language in two folders has the keys of both; a
+  key in both takes the later text. Before, the later folder replaced the
+  language. Remove texts from the earlier folder that you no longer want.
+- **`413` answers** say `request body too large`, not `payload too large`.
 - **Extra tenant hosts** answer 503, not 404, while `rustango_org_hosts` cannot
   be read. The registry login needs `SELECT` on it.
 - **Hand-built servers and command binaries:** `scoped_pool`, `acquire` and

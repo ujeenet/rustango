@@ -2487,6 +2487,7 @@ fn good_prod_env() -> DeployAuditEnv {
         database_style_conflict: None,
         apex_domain: ApexDomain::Tenancy(Some("app.example.com".into())),
         bind: Some("0.0.0.0:8080".into()),
+        role_secret_problem: None,
         ungated_admin: false,
         disclose_errors: false,
         template_debug: false,
@@ -2530,6 +2531,47 @@ fn the_deploy_env_reads_the_disclosure_switches() {
     let off = deploy_audit_env(false);
     assert!(on.disclose_errors && on.template_debug);
     assert!(!off.disclose_errors && !off.template_debug);
+}
+
+/// A tenancy start on prod needs the secret of the tenants' database logins.
+#[cfg(feature = "tenancy")]
+#[test]
+fn deploy_audit_names_a_missing_tenant_login_secret() {
+    const VAR: &str = "RUSTANGO_TENANT_ROLE_SECRET";
+    let mut g = crate::error::test_env::lock();
+    let problem = |tenancy| deploy_audit_env(tenancy).role_secret_problem;
+    g.remove(VAR);
+    let missing = problem(true).expect("a missing secret");
+    assert_eq!(problem(false), None, "a single-database app needs none");
+    g.set(VAR, "c2hvcnQ=");
+    assert!(problem(true).is_some(), "a short secret passed");
+    g.set(VAR, "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY=");
+    assert_eq!(problem(true), None);
+    g.remove(VAR);
+    let r = run(&DeployAuditEnv {
+        role_secret_problem: Some(missing),
+        ..good_prod_env()
+    });
+    assert!(
+        r.warnings.iter().any(|w| w.contains(VAR)),
+        "{:?}",
+        r.warnings
+    );
+}
+
+/// `[database] backend` that is not the database in use is named.
+#[cfg(feature = "config")]
+#[test]
+fn deploy_audit_compares_the_expected_backend() {
+    let errors = |expected: Option<&str>| {
+        let mut out = DeployAuditFindings::default();
+        super::deploy_audit::backend_audit(expected, "postgres", &mut out);
+        out.errors
+    };
+    assert!(errors(None).is_empty());
+    assert!(errors(Some("postgres")).is_empty());
+    assert!(errors(Some("mysql"))[0].contains("`postgres`"));
+    assert!(!errors(Some("oracle")).is_empty());
 }
 
 /// The tenant-scheme warning is the tenancy dispatcher's, so a
@@ -2940,6 +2982,25 @@ fn check_settings_names_sources_and_hides_secrets() {
     // A bare DATABASE_URL beats the file.
     let env_db = |name: &str| (name == "DATABASE_URL").then(|| "sqlite::memory:".to_owned());
     assert!(line(&report(&env_db), "database.url").contains("env DATABASE_URL = <hidden>"));
+
+    // The environment's address replaces every part a file gives.
+    let parts = tempfile::tempdir().unwrap();
+    fs::write(
+        parts.path().join("default.toml"),
+        "[database]\ndriver = \"postgres\"\nhost = \"old-db\"\nname = \"app\"\nuser = \"u\"\n",
+    )
+    .unwrap();
+    let host = |get: &dyn Fn(&str) -> Option<String>| {
+        let loaded = crate::config::report_from(parts.path(), "dev", Vec::new());
+        let mut out = Vec::new();
+        write_settings_report(&mut out, "dev", loaded, get).unwrap();
+        line(&String::from_utf8(out).unwrap(), "database.host")
+    };
+    assert!(host(&env_db).contains("not used"), "{}", host(&env_db));
+    assert!(!host(&|_| None).contains("not used"));
+    let rust_log = |name: &str| (name == "RUST_LOG").then(|| "debug".to_owned());
+    let level = line(&report(&rust_log), "logging.level");
+    assert!(level.contains("env RUST_LOG = debug"), "{level}");
 
     // No URL anywhere: required and missing.
     let none = |_: &str| None;

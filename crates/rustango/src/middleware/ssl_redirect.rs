@@ -29,6 +29,7 @@
 //! [`SslRedirectLayer::exempt`]: crate::middleware::ssl_redirect::SslRedirectLayer::exempt
 //! [`SslRedirectLayer::proxy_ssl_header`]: crate::middleware::ssl_redirect::SslRedirectLayer::proxy_ssl_header
 
+use crate::http::api_errors::ApiError;
 use crate::http::urls;
 use axum::body::Body;
 use axum::extract::Request;
@@ -167,9 +168,10 @@ fn redirect(cfg: &SslRedirectLayer, req: &Request<Body>) -> Option<Response<Body
     let Some(host) = urls::request_authority(req.headers(), req.uri())
         .and_then(crate::http::urls::HostAuthority::parse)
     else {
-        let mut resp = Response::new(Body::from("invalid Host header"));
-        *resp.status_mut() = StatusCode::BAD_REQUEST;
-        return Some(resp);
+        return Some(ApiError::rejection(
+            StatusCode::BAD_REQUEST,
+            "invalid Host header",
+        ));
     };
     let path_and_query = req
         .uri()

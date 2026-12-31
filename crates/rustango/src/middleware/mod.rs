@@ -61,6 +61,9 @@ pub mod request_timeout;
 #[cfg(feature = "_axum")]
 pub mod atomic_request;
 
+#[cfg(feature = "_axum")]
+pub(crate) mod logged_path;
+
 /// Real-IP extraction for apps behind a trusted reverse proxy. Reads
 /// `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP` or RFC 7239
 /// `Forwarded` and puts the client IP in the request extensions. See

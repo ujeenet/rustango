@@ -34,6 +34,7 @@ where
 /// `info,sqlx=warn`. Sets no env vars, searches no parent dirs.
 pub fn main_default_filter() -> String {
     dotenv_value("RUST_LOG")
+        .filter(|v| !v.trim().is_empty())
         .filter(|v| tracing_subscriber::EnvFilter::try_new(v).is_ok())
         .unwrap_or_else(|| crate::logging::DEFAULT_FILTER.to_owned())
 }
