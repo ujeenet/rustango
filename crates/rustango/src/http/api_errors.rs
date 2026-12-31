@@ -614,7 +614,7 @@ pub(crate) async fn read_or_refuse(
 /// The `413` of [`read_or_refuse`], for a body that says its size up front.
 #[cfg_attr(not(any(feature = "admin", feature = "hmac-auth")), allow(dead_code))]
 pub(crate) fn too_large() -> Response {
-    ApiError::from_code(ErrorCode::PayloadTooLarge, "request body too large").into_response()
+    ApiError::too_large(None).into_response()
 }
 
 #[cfg(test)]

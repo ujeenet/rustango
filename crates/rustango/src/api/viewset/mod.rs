@@ -187,9 +187,11 @@ use axum::{body, Router};
 use serde_json::{json, Value};
 
 use crate::core::clock::ceil_secs;
+#[cfg(any(feature = "serializer", feature = "tenancy"))]
+use crate::core::Model;
 use crate::core::{
     table_policy, Assignment, CountQuery, FieldSchema, FieldType, Filter, InsertQuery, JsonAs,
-    LockMode, Model, ModelSchema, Op, OrderItem, ScalarFn, SearchClause, SelectQuery, SqlValue,
+    LockMode, ModelSchema, Op, OrderItem, ScalarFn, SearchClause, SelectQuery, SqlValue,
     UpdateQuery, WhereExpr, WriteKind,
 };
 use crate::forms::body::{read_member, BodyMap, BodyValue};
