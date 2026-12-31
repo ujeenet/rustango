@@ -355,6 +355,10 @@ mod tests {
     use super::*;
     #[cfg(feature = "runtime")]
     use crate::testkit::CaptureWriter;
+    use axum::http::StatusCode;
+    use axum::routing::get;
+    use axum::Router;
+    use tower::{Layer, ServiceExt};
 
     // -------- parse_traceparent
 
@@ -425,59 +429,113 @@ mod tests {
         assert_eq!(http_version_str(Version::HTTP_10), "HTTP/1.0");
     }
 
-    // -------- Service smoke tests. No subscriber is installed, so
-    // these only check that a request passes through the layer and
-    // the span is built without panicking.
+    /// What an INFO subscriber prints while `f` runs. Fields recorded on a
+    /// span show on the events inside it.
+    #[cfg(feature = "runtime")]
+    fn rendered(f: impl FnOnce()) -> String {
+        let buf = CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        buf.contents()
+    }
+
+    // -------- The layer and its span
 
     #[tokio::test]
     async fn layer_passes_through_request_returning_response() {
-        use axum::routing::get;
-        use axum::Router;
-        use tower::{Layer, ServiceExt};
-
-        let inner = Router::new().route("/r", get(|| async { "ok" }));
+        let inner = Router::new().route(
+            "/r",
+            get(|uri: axum::http::Uri| async move { (StatusCode::ACCEPTED, uri.to_string()) }),
+        );
         let svc = TracingLayer::new().layer(inner.into_service::<Body>());
         let resp = svc
             .oneshot(
                 Request::builder()
                     .method("GET")
                     .uri("/r?x=1")
-                    .header(
-                        "traceparent",
-                        "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
-                    )
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], b"/r?x=1", "the handler saw the whole request");
     }
 
-    #[tokio::test]
-    async fn layer_records_response_status_into_span() {
-        // build_request_span and record_response must not panic.
-        use axum::http::StatusCode;
-        let req = Request::builder()
-            .method("POST")
-            .uri("/foo?bar=1")
-            .header(header::USER_AGENT, "test-ua/1.0")
-            .body(Body::empty())
-            .unwrap();
-        let span = build_request_span(
-            &req,
-            &access_log::query_names(&access_log::default_redact_params()),
-            &Default::default(),
+    /// An event in the handler carries the request's fields.
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn the_layer_puts_the_handler_in_the_span() {
+        let inner = Router::new().route(
+            "/r",
+            get(|| async {
+                tracing::info!(target: "rustango::tracing_layer::tests", "handled");
+                "ok"
+            }),
         );
-        let _enter = span.enter();
-        let mut resp: Response<Body> = Response::builder()
-            .status(StatusCode::CREATED)
-            .header(header::CONTENT_LENGTH, "42")
+        let svc = TracingLayer::new().layer(inner.into_service::<Body>());
+        let req = Request::builder()
+            .uri("/r?x=1")
+            .header(
+                "traceparent",
+                "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+            )
             .body(Body::empty())
             .unwrap();
-        record_response(Some(Instant::now()), &mut resp);
-        // With no subscriber the span is disabled, so there is
-        // nothing to assert: reaching this line is the test.
+        let out = rendered(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let resp = rt.block_on(svc.oneshot(req)).unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        });
+        for want in [
+            "handled",
+            "GET",
+            "/r",
+            "x=1",
+            "0af7651916cd43dd8448eb211c80319c",
+            "b7ad6b7169203331",
+        ] {
+            assert!(out.contains(want), "no `{want}` in:\n{out}");
+        }
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn layer_records_response_status_into_span() {
+        let out = rendered(|| {
+            let req = Request::builder()
+                .method("POST")
+                .uri("/foo?bar=1")
+                .header(header::USER_AGENT, "test-ua/1.0")
+                .body(Body::empty())
+                .unwrap();
+            let span = build_request_span(
+                &req,
+                &access_log::query_names(&access_log::default_redact_params()),
+                &Default::default(),
+            );
+            let _enter = span.enter();
+            let mut resp: Response<Body> = Response::builder()
+                .status(StatusCode::CREATED)
+                .header(header::CONTENT_LENGTH, "42")
+                .body(Body::empty())
+                .unwrap();
+            record_response(Some(Instant::now()), &mut resp);
+            tracing::info!(target: "rustango::tracing_layer::tests", "answered");
+        });
+        for want in [
+            "http.response.status_code=201",
+            "http.response.body.size=42",
+            "duration_ms=",
+        ] {
+            assert!(out.contains(want), "no `{want}` in:\n{out}");
+        }
     }
 
     /// A key the *project* configured must be redacted on the span
@@ -485,16 +543,26 @@ mod tests {
     #[test]
     fn a_project_configured_key_is_redacted_on_the_span() {
         let redact = vec!["client_secret".to_owned()];
-        let req = Request::builder()
-            .uri("/cb?client_secret=shhh&page=2")
-            .body(Body::empty())
-            .unwrap();
-        let span = build_request_span(&req, &access_log::query_names(&redact), &Default::default());
-        drop(span);
-
         let out = access_log::redact_query_list("client_secret=shhh&page=2", &redact);
         assert!(!out.contains("shhh"), "configured key not redacted: {out}");
         assert!(out.contains("page=2"), "non-credential param lost: {out}");
+
+        #[cfg(feature = "runtime")]
+        {
+            let layer = TracingLayer::new().redact(redact);
+            let req = Request::builder()
+                .uri("/cb?client_secret=shhh&page=2")
+                .body(Body::empty())
+                .unwrap();
+            let out = rendered(|| {
+                let span =
+                    build_request_span(&req, &layer.redact_query_params, &layer.redact_paths);
+                let _enter = span.enter();
+                tracing::info!(target: "rustango::tracing_layer::tests", "handled");
+            });
+            assert!(out.contains("page=2"), "no query on the span:\n{out}");
+            assert!(!out.contains("shhh"), "the span leaked the key:\n{out}");
+        }
     }
 
     /// OAuth callbacks such as `/sso/callback?code=…&state=…` carry
@@ -527,13 +595,7 @@ mod tests {
     #[cfg(feature = "runtime")]
     #[test]
     fn the_span_redacts_credentials_in_the_query_string() {
-        let buf = CaptureWriter::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(buf.clone())
-            .with_ansi(false)
-            .finish();
-
-        tracing::subscriber::with_default(subscriber, || {
+        let out = rendered(|| {
             let req = Request::builder()
                 .uri("/reset?password=hunter2&token=abc123XYZ&page=2")
                 .body(Body::empty())
@@ -548,8 +610,6 @@ mod tests {
             // which is where the leak showed up.
             tracing::info!(target: "rustango::tracing_layer::tests", "handled");
         });
-
-        let out = buf.contents();
         assert!(
             out.contains("url.query"),
             "the span did not render url.query at all, so this proves nothing:\n{out}"
@@ -573,13 +633,8 @@ mod tests {
     #[cfg(feature = "runtime")]
     #[test]
     fn the_span_bounds_the_user_agent() {
-        let buf = CaptureWriter::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(buf.clone())
-            .with_ansi(false)
-            .finish();
         let ua = "A".repeat(8_000);
-        tracing::subscriber::with_default(subscriber, || {
+        let out = rendered(|| {
             let req = Request::builder()
                 .uri("/")
                 .header(header::USER_AGENT, ua.as_str())
@@ -589,7 +644,6 @@ mod tests {
             let _e = span.enter();
             tracing::info!(target: "rustango::tracing_layer::tests", "handled");
         });
-        let out = buf.contents();
         assert!(out.contains("user_agent.original"), "{out}");
         assert!(out.contains(&"A".repeat(100)), "{out}");
         assert!(out.len() < 2_000, "UA not bounded: {} bytes", out.len());
