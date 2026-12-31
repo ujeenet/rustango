@@ -523,7 +523,34 @@ fn notification_template_names_the_notification_trait() {
         body.contains("rustango::notifications::Notification"),
         "{body}"
     );
+    // The sender is the project's own, from its settings.
+    assert!(!body.contains(".from("), "{body}");
     assert!(!body.contains("ships"), "{body}");
+}
+
+/// `startapp` names the fix for the second binary it writes, once.
+#[test]
+fn startapp_notes_the_default_run_a_second_binary_needs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let told = |app: &str, manage_bin| {
+        let opts = StartAppOptions {
+            app_name: app.into(),
+            manage_bin,
+            base_dir: None,
+            crate_root: None,
+        };
+        let report = scaffold::startapp(tmp.path(), &opts).unwrap();
+        let mut out = Vec::new();
+        write_startapp_report(&mut out, app, &report, &[], tmp.path()).unwrap();
+        String::from_utf8(out).unwrap().contains("default-run")
+    };
+    let bin = Some(scaffold::SINGLE_TENANT_MANAGE_BIN);
+    assert!(!told("shop", None));
+    assert!(told("blog", bin));
+    fs::remove_file(tmp.path().join("src/bin/manage.rs")).unwrap();
+    let toml = "[package]\nname = \"x\"\ndefault-run = \"x\"\n";
+    fs::write(tmp.path().join("Cargo.toml"), toml).unwrap();
+    assert!(!told("news", bin));
 }
 
 /// A `make:*` verb whose output needs a feature the build lacks says so.
