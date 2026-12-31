@@ -97,6 +97,24 @@ fn conflicting_branches_are_refused_with_both_ops() {
                 "indexes": [{"name": "c_t_idx", "columns": ["t_id"]}]}]),
             json!([{"op": "rename_column", "v": 1, "table": "t", "from": "id", "to": "pk"}]),
         ),
+        // A column an index only includes, renamed on the other side.
+        (
+            json!([{"op": "add_index", "v": 1, "table": "t", "name": "t_id_idx",
+                "columns": ["id"], "include": ["a"], "skipped_on": ["mysql", "sqlite"]}]),
+            json!([{"op": "rename_column", "v": 1, "table": "t", "from": "a", "to": "z"}]),
+        ),
+        // One an index only names in its predicate.
+        (
+            json!([{"op": "add_index", "v": 1, "table": "t", "name": "t_id_idx",
+                "columns": ["id"], "where": "a > 0", "skipped_on": ["mysql"]}]),
+            json!([{"op": "rename_column", "v": 1, "table": "t", "from": "a", "to": "z"}]),
+        ),
+        // One a generated column is computed from.
+        (
+            json!([{"op": "add_column", "v": 1, "table": "t", "column": {"column": "twice",
+                "ty": "i32", "nullable": true, "generated_as": "a * 2"}}]),
+            json!([{"op": "rename_column", "v": 1, "table": "t", "from": "a", "to": "z"}]),
+        ),
     ];
     for (left, right) in cases {
         let tmp = tempfile::tempdir().unwrap();

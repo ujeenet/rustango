@@ -347,7 +347,7 @@ fn placed(
     state: &State,
     t: &TableState,
 ) -> Result<(TableRef, BTreeMap<String, String>), CatalogError> {
-    let err = |e: SchemaAliasError| CatalogError(e.to_string());
+    let err = |e: SchemaAliasError| CatalogError::unreadable(e.to_string());
     let at = place.of(state, &t.name).map_err(err)?;
     let parents = render::parents_of(place, state, t).map_err(err)?;
     Ok((at, parents))
@@ -398,7 +398,7 @@ pub(crate) async fn renames(
         let rename = |old: String, to: Renamed| -> Result<Rename, CatalogError> {
             let (refs, parent) = match &to {
                 Renamed::Fk(f) => {
-                    let err = |e: SchemaAliasError| CatalogError(e.to_string());
+                    let err = |e: SchemaAliasError| CatalogError::unreadable(e.to_string());
                     (
                         render::refs_of(pool.dialect(), place, state, &at, &f.to).map_err(err)?,
                         place.of(state, &f.to).map_err(err)?.schema,

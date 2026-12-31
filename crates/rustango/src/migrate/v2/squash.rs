@@ -49,34 +49,6 @@ fn ancestors(project: &Project, target: Target, i: usize) -> HashSet<usize> {
     seen
 }
 
-/// Tables an app's files own after `range`, in order.
-fn owned_tables(project: &Project, range: &[usize]) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for &i in range {
-        let f = &project.files[i].file;
-        if let Some(doc) = &f.state {
-            out.extend(doc.tables.keys().cloned());
-        }
-        for env in &f.operations {
-            match &env.op {
-                Op::CreateTable { table, .. } | Op::AdoptTable { table, .. } => {
-                    out.insert(table.name.clone());
-                }
-                Op::DropTable { table, .. } => {
-                    out.remove(table);
-                }
-                Op::RenameTable { from, to } => {
-                    if out.remove(from) {
-                        out.insert(to.clone());
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    out
-}
-
 fn touches_table(k: &Key, tables: &BTreeSet<String>) -> bool {
     match k {
         Key::Table(t) | Key::Column(t, _) => tables.contains(t),
@@ -140,7 +112,7 @@ pub(crate) fn squash(
             ),
         ));
     }
-    let tables = owned_tables(&project, &range);
+    let tables = load::owned_tables(range.iter().map(|&i| &project.files[i]))?;
     // Another app's ancestor writing these tables would replay twice.
     for &i in order
         .iter()
@@ -209,14 +181,16 @@ pub(crate) fn squash(
                 if invert(&env.op, &after, Allow { data_loss: true }, &l.at, owner).is_err() {
                     irreversible = true;
                 }
-                match &env.op {
-                    Op::CreateExtension { name, .. } => {
-                        extensions.insert(name.clone());
+                for op in env.op.flat(&l.at)? {
+                    match &*op {
+                        Op::CreateExtension { name, .. } => {
+                            extensions.insert(name.clone());
+                        }
+                        Op::ExternTable { table, .. } => {
+                            externs.insert(table.clone());
+                        }
+                        _ => {}
                     }
-                    Op::ExternTable { table, .. } => {
-                        externs.insert(table.clone());
-                    }
-                    _ => {}
                 }
                 if env.op.kept_by_squash() {
                     kept.push((raw["operations"][n]).clone());
@@ -331,9 +305,7 @@ fn refuse_reshaped_later(
                 continue;
             }
             let at = format!("{}#/operations/{n}", m.at);
-            let mut ops = vec![env.op.clone()];
-            ops.extend(env.op.nested(&at)?);
-            if let Some(what) = ops.iter().find_map(reshapes) {
+            if let Some(what) = env.op.flat(&at)?.iter().find_map(|op| reshapes(op)) {
                 return Err(err(
                     Code::Checkpoint,
                     at,
@@ -728,5 +700,34 @@ mod tests {
         run(json!([{"op": "add_column", "v": 1, "table": "sq_old",
                     "column": {"column": "n", "ty": "i32", "nullable": false, "default": "0"}}]))
         .unwrap_or_else(|e| panic!("a literal default: {e}"));
+    }
+
+    /// A table made inside `state_only` stays in the checkpoint's state.
+    #[test]
+    fn a_squash_keeps_a_nested_table() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        fs::create_dir_all(&dir).unwrap();
+        let table = |name: &str| {
+            json!({"op": "create_table", "v": 1, "table": {"name": name, "scope": "tenant",
+                "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}})
+        };
+        let nested = json!({"op": "state_only", "v": 1, "reason": "made by hand",
+            "ops": [table("sq_hand")]});
+        for (id, parents, op) in [
+            ("0001_a", json!([]), nested),
+            ("0002_b", json!(["0001_a"]), table("sq_own")),
+        ] {
+            let f = json!({"engine": 2, "format": 1, "id": id, "app": "project",
+                "target": "tenant", "parents": parents, "operations": [op]});
+            fs::write(dir.join(format!("{id}.json")), f.to_string()).unwrap();
+        }
+        let path = squash(&dir, &dir, "project", "0001_a", "0002_b").unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        let tables = v["state"]["tables"].as_object().unwrap();
+        assert!(
+            tables.contains_key("sq_hand") && tables.contains_key("sq_own"),
+            "{v:#}"
+        );
     }
 }

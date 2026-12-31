@@ -239,7 +239,7 @@ hand, reads the registry every 5 s, so a tenant that a later CLI run leaves fail
   `public` (PG 15+) and `CREATEROLE` while schema tenant roles are on; the database owner runs
   `REVOKE TEMPORARY ON DATABASE <db> FROM PUBLIC` once.
 - Set `RUSTANGO_TENANT_MIGRATOR=user:password` to migrate database-mode tenants as a separate login; the tenant
-  login then cannot write the ledger. On Postgres the migrator owns every object in the tenant database and the
+  login then cannot write the ledger. A value without a user or a `:` is refused, and nothing is migrated. On Postgres the migrator owns every object in the tenant database and the
   tenant login keeps rows only, also in tables added later. The tenant login must not own its database: make the
   migrator the owner (`ALTER DATABASE <db> OWNER TO <migrator>`) or run as a superuser, else the tenant is refused
   with that fix. To take over objects the login made, the migrator needs its rights (`GRANT <login> TO <migrator>`).

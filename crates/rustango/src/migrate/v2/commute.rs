@@ -6,8 +6,7 @@ use std::{fmt, slice};
 
 use super::format::{op_name, Op, PerBackend};
 use super::load::Project;
-use super::state::CheckBody;
-use super::state::Target;
+use super::state::{CheckBody, IndexDef, Target};
 use super::{Code, LoadError};
 
 /// One key: a table, a column of it, a schema-wide name (index, check,
@@ -109,7 +108,7 @@ fn literal(up: &PerBackend) -> bool {
     up.texts().any(|t| !t.contains("{{"))
 }
 
-/// The columns a CHECK expression names: its identifiers, read on `t`.
+/// The columns an SQL expression names: its identifiers, read on `t`.
 fn expr_columns(t: &str, expr: &str, k: &mut Keys) {
     match super::norm::tokenize(crate::sql::DialectKind::Postgres, expr) {
         Ok(toks) => {
@@ -122,6 +121,16 @@ fn expr_columns(t: &str, expr: &str, k: &mut Keys) {
         Err(_) => {
             k.reads.insert(table(t));
         }
+    }
+}
+
+/// The columns `i`, an index of `t`, reads: its keys, the included ones and
+/// those its predicate names.
+fn index_columns(t: &str, i: &IndexDef, k: &mut Keys) {
+    let named = i.columns.iter().chain(&i.include);
+    k.reads.extend(named.map(|c| col(t, c)));
+    if let Some(p) = &i.predicate {
+        expr_columns(t, p, k);
     }
 }
 
@@ -186,6 +195,12 @@ pub(crate) fn keys(op: &Op, at: &str) -> Result<Keys, LoadError> {
             k.reads.insert(table(t));
             if let Op::AdoptColumn { indexes, .. } = op {
                 k.writes.extend(indexes.iter().map(|i| name(&i.name)));
+                for i in indexes {
+                    index_columns(t, i, &mut k);
+                }
+            }
+            if let Some(g) = &column.column.generated_as {
+                expr_columns(t, g, &mut k);
             }
             if let Some(fk) = &column.fk {
                 k.writes.insert(name(&fk.name));
@@ -194,12 +209,21 @@ pub(crate) fn keys(op: &Op, at: &str) -> Result<Keys, LoadError> {
         }
         Op::DropColumn {
             table: t, column, ..
-        }
-        | Op::AlterColumn {
-            table: t, column, ..
         } => {
             k.writes.insert(col(t, column));
             k.reads.insert(table(t));
+        }
+        Op::AlterColumn {
+            table: t,
+            column,
+            changes,
+            ..
+        } => {
+            k.writes.insert(col(t, column));
+            k.reads.insert(table(t));
+            if let Some(g) = changes.generated_as.as_ref().and_then(|c| c.to.as_ref()) {
+                expr_columns(t, g, &mut k);
+            }
         }
         Op::RenameColumn { table: t, from, to } => {
             k.writes.insert(col(t, from));
@@ -233,7 +257,7 @@ pub(crate) fn keys(op: &Op, at: &str) -> Result<Keys, LoadError> {
             table: t, index, ..
         } => {
             k.writes.insert(name(&index.name));
-            k.reads.extend(index.columns.iter().map(|c| col(t, c)));
+            index_columns(t, index, &mut k);
             k.reads.insert(table(t));
         }
         Op::DropIndex {

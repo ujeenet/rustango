@@ -5,6 +5,7 @@ use crate::migrate::library::Marker;
 use crate::migrate::{engine, file, library};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use serde_json::Value;
 
@@ -239,6 +240,82 @@ fn refuse_foreign_writes(files: &[Loaded], libraries: &[Marker]) -> Result<(), L
         }
     }
     library::refuse_project_owned(files, libraries)
+}
+
+/// The app label of the flat `migrations/` folder.
+pub(crate) const PROJECT_APP: &str = "project";
+
+/// The migrations folder of `app` in the project around `dir`: the flat one
+/// for [`PROJECT_APP`], unless an app folder of that name exists.
+pub(crate) fn app_dir(dir: &Path, app: &str) -> PathBuf {
+    let own = file::project_root_of(dir).join(app).join("migrations");
+    if app == PROJECT_APP && !own.is_dir() {
+        return dir.to_path_buf();
+    }
+    own
+}
+
+/// The number the next file of `files`' app takes. All its targets count:
+/// an id is unique in the app.
+pub(crate) fn next_index<'f>(files: impl IntoIterator<Item = &'f Loaded>) -> u32 {
+    files
+        .into_iter()
+        .filter_map(|f| file::extract_index(&f.file.id))
+        .max()
+        .map_or(1, |n| n + 1)
+}
+
+/// Write `text` to `path`, a new file, making its folder.
+///
+/// # Errors
+/// The file exists, or does not write.
+pub(crate) fn create_file(path: &Path, text: &str) -> Result<(), LoadError> {
+    use io::Write as _;
+    let write = || {
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?;
+        f.write_all(text.as_bytes())
+    };
+    write()
+        .map_err(|e: io::Error| LoadError::new(Code::Io, path.display().to_string(), e.to_string()))
+}
+
+/// Tables an app's `files` own after the last of them, in order.
+///
+/// # Errors
+/// A nested state that does not decode.
+pub(crate) fn owned_tables<'f>(
+    files: impl IntoIterator<Item = &'f Loaded>,
+) -> Result<BTreeSet<String>, LoadError> {
+    let mut out = BTreeSet::new();
+    for f in files {
+        if let Some(doc) = &f.file.state {
+            out.extend(doc.tables.keys().cloned());
+        }
+        for env in &f.file.operations {
+            for op in env.op.flat(&f.at)? {
+                match &*op {
+                    Op::CreateTable { table, .. } | Op::AdoptTable { table, .. } => {
+                        out.insert(table.name.clone());
+                    }
+                    Op::DropTable { table, .. } => {
+                        out.remove(table);
+                    }
+                    Op::RenameTable { from, to } => {
+                        out.remove(from);
+                        out.insert(to.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Each table an op of `l` creates, alters, drops or renames, with the op's

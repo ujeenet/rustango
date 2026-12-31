@@ -65,8 +65,8 @@ use crate::tenancy::migrate_v2::{FleetOptions, MigratorLogin, UnknownCanary};
 use crate::tenancy::provision_hooks::ProvisionHooks;
 #[cfg(feature = "tenancy")]
 use crate::tenancy::{
-    manage, HeaderResolver, MigratedHooks, RouteConfig, SecretsResolver, TenantDb, TenantPools,
-    TenantPoolsConfig, TenantPoolsHandle,
+    manage, HeaderResolver, MigratedHooks, RouteConfig, SecretsResolver, TenancyError, TenantDb,
+    TenantPools, TenantPoolsConfig, TenantPoolsHandle,
 };
 use crate::{env, logging, migrate, observe, server};
 use std::collections::HashSet;
@@ -2368,29 +2368,32 @@ impl Cli {
     }
 
     /// `[migrate] fleet_*`: how the boot fleet run goes (8.3).
+    ///
+    /// # Errors
+    /// As [`MigratorLogin::from_env`].
     #[cfg(feature = "tenancy")]
     #[allow(clippy::unused_self)]
-    fn boot_fleet_options(&self) -> FleetOptions {
+    fn boot_fleet_options(&self) -> Result<FleetOptions, TenancyError> {
         #[cfg(feature = "config")]
         if let Some(s) = &self.settings_for_layers {
             let m = &s.migrate;
-            return FleetOptions {
+            return Ok(FleetOptions {
                 parallel: m.fleet_parallel.unwrap_or(1),
                 canaries: m.fleet_canaries.clone(),
                 unknown_canary: UnknownCanary::Skip,
                 max_failures: m.fleet_max_failures,
                 active_only: m.fleet_active_only,
-                migrator: MigratorLogin::from_env(),
+                migrator: MigratorLogin::from_env()?,
                 stale_after: Some(self.boot_stale_after()),
                 ..Default::default()
-            };
+            });
         }
-        FleetOptions {
+        Ok(FleetOptions {
             unknown_canary: UnknownCanary::Skip,
-            migrator: MigratorLogin::from_env(),
+            migrator: MigratorLogin::from_env()?,
             stale_after: Some(self.boot_stale_after()),
             ..Default::default()
-        }
+        })
     }
 
     /// `[migrate] boot` or `[server] migrate_on_boot`, and
@@ -3240,7 +3243,8 @@ impl Cli {
         };
         let declared = self.declared_engine()?;
         let error_format = self.resolved_error_format()?;
-        let (migrations_dir, fleet_opts) = (self.migrations_dir.clone(), self.boot_fleet_options());
+        let (migrations_dir, fleet_opts) =
+            (self.migrations_dir.clone(), self.boot_fleet_options()?);
         // The registry and schema-mode tenants migrate on `[migrate] database_url`.
         let migrator = match self.migrator_url().filter(|_| boot != BootMigrate::Skip) {
             Some(url) => {

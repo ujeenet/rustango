@@ -7,13 +7,12 @@ use crate::migrate::{ddl, diff, file, library, places};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use super::format::{Kind, Op};
+use super::format::Op;
 use super::render::dialect;
 use super::replay::Ctx;
 use super::state::{
@@ -236,14 +235,7 @@ pub(crate) fn make(
     }
     let replayed = load::replay(&project)?;
     let app = adopt::app_label(file::project_root_of(dir), folder);
-    // Ids stay unique in the app across every target.
-    let mut next = project
-        .files
-        .iter()
-        .filter(|f| f.file.app == app)
-        .filter_map(|f| file::extract_index(&f.file.id))
-        .max()
-        .map_or(1, |n| n + 1);
+    let mut next = load::next_index(project.files.iter().filter(|f| f.file.app == app));
     let parts: Vec<(Target, SchemaSnapshot)> = if tenancy {
         [Target::Registry, Target::Tenant]
             .into_iter()
@@ -341,15 +333,7 @@ fn extension_file(
     let text = format::text(&mut body, &at)?;
     load::load_file(&path, &text)?;
     if !opts.dry_run {
-        use std::io::Write as _;
-        fs::create_dir_all(folder).map_err(|e| err(Code::Io, &at, e.to_string()))?;
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|e| err(Code::Io, path.display().to_string(), e.to_string()))?;
-        f.write_all(text.as_bytes())
-            .map_err(|e| err(Code::Io, path.display().to_string(), e.to_string()))?;
+        load::create_file(&path, &text)?;
     }
     Ok(Some(Made {
         lines: vec![format!("+ create_extension {name} (every_database)")],
@@ -396,7 +380,7 @@ fn refuse_moved_tables(
 ) -> Result<(), LoadError> {
     for (target, _) in parts {
         let files: Vec<&Loaded> = app_chain(project, *target, app);
-        let owned = owned_tables(&files);
+        let owned = load::owned_tables(files.iter().copied())?;
         for (other, part) in parts.iter().filter(|(t, _)| t != target) {
             let names = part
                 .tables
@@ -406,7 +390,7 @@ fn refuse_moved_tables(
             if let Some(name) = names.into_iter().find(|n| owned.contains(*n)) {
                 let file = files
                     .iter()
-                    .find(|f| owned_tables(&[*f]).contains(name))
+                    .find(|f| load::owned_tables([**f]).is_ok_and(|t| t.contains(name)))
                     .map_or_else(|| at.to_owned(), |f| f.at.clone());
                 return Err(err(
                     Code::CrossTarget,
@@ -458,7 +442,7 @@ fn make_target(
         .map(|f| f.file.id.as_str())
         .into_iter()
         .collect();
-    let owned = owned_tables(&mine);
+    let owned = load::owned_tables(mine.iter().copied())?;
     let at = folder.display().to_string();
     let backends = opts.configured_backends();
     // Tables outside these models a junction may point at: every chain's
@@ -475,7 +459,7 @@ fn make_target(
     for t in new.tables.values_mut() {
         t.scope = target;
     }
-    let others = other_apps(project, app, target);
+    let others = other_apps(project, app, target)?;
     // Another app's models are diffed into its own folder (`make --app`); a
     // library's tables, by its own chain.
     let apps: BTreeSet<&str> = project.files.iter().map(|f| f.file.app.as_str()).collect();
@@ -622,16 +606,8 @@ fn make_target(
         files.push((path.clone(), text));
     }
     if !opts.dry_run {
-        use std::io::Write as _;
-        fs::create_dir_all(folder).map_err(|e| err(Code::Io, &at, e.to_string()))?;
         for (p, text) in &files {
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(p)
-                .map_err(|e| err(Code::Io, p.display().to_string(), e.to_string()))?;
-            f.write_all(text.as_bytes())
-                .map_err(|e| err(Code::Io, p.display().to_string(), e.to_string()))?;
+            load::create_file(p, text)?;
         }
     }
     let used = u32::try_from(files.len()).unwrap_or(1);
@@ -670,21 +646,8 @@ pub(crate) fn make_data_rust(
     let project = load::load_project(dir)?;
     let root = file::project_root_of(dir);
     let app = adopt::app_label(root, folder);
-    let mine: Vec<&Loaded> = project
-        .order
-        .get(&Target::Tenant)
-        .map(|idx| {
-            idx.iter()
-                .map(|&i| &project.files[i])
-                .filter(|f| f.file.app == app)
-                .collect()
-        })
-        .unwrap_or_default();
-    let next = mine
-        .iter()
-        .filter_map(|f| file::extract_index(&f.file.id))
-        .max()
-        .map_or(1, |n| n + 1);
+    let mine = app_chain(&project, Target::Tenant, &app);
+    let next = load::next_index(project.files.iter().filter(|f| f.file.app == app));
     let id = format!("{next:04}_{name}");
     let step = format!("{name}_v1");
     let path = folder.join(format!("{id}.json"));
@@ -759,24 +722,16 @@ mod tests {{
             .unwrap_or(dir)
             .display(),
     );
-    let at = path.display().to_string();
-    let io = |e: std::io::Error| err(Code::Io, &at, e.to_string());
-    fs::create_dir_all(&steps).map_err(io)?;
-    for (p, t) in [(&path, text.as_str()), (&rs, stub.as_str())] {
-        use std::io::Write as _;
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(p)
-            .and_then(|mut f| f.write_all(t.as_bytes()))
-            .map_err(io)?;
-    }
+    // The stub first: a step file already there leaves no migration behind.
+    load::create_file(&rs, &stub)?;
+    load::create_file(&path, &text)?;
     let mod_rs = steps.join("mod.rs");
     let line = format!("pub mod {name};\n");
     let mut mods = fs::read_to_string(&mod_rs).unwrap_or_default();
     if !mods.contains(&line) {
         mods.push_str(&line);
-        fs::write(&mod_rs, mods).map_err(io)?;
+        fs::write(&mod_rs, mods)
+            .map_err(|e| err(Code::Io, mod_rs.display().to_string(), e.to_string()))?;
     }
     Ok(Made {
         written: vec![path.clone()],
@@ -802,9 +757,13 @@ fn mod_line(root: &Path) -> String {
 
 /// Tables other apps own in `target`'s chain, each mapped to
 /// `<app>:<leaf>` for `depends_on`.
-fn other_apps(project: &Project, app: &str, target: Target) -> BTreeMap<String, String> {
+fn other_apps(
+    project: &Project,
+    app: &str,
+    target: Target,
+) -> Result<BTreeMap<String, String>, LoadError> {
     let Some(idx) = project.order.get(&target) else {
-        return BTreeMap::new();
+        return Ok(BTreeMap::new());
     };
     let mut by_app: BTreeMap<&str, Vec<&Loaded>> = BTreeMap::new();
     for &i in idx {
@@ -817,39 +776,11 @@ fn other_apps(project: &Project, app: &str, target: Target) -> BTreeMap<String, 
     for (other, files) in by_app {
         // Canonical order: the last file is a leaf (one per app, checked at load).
         let leaf = files.last().map(|f| f.file.id.clone()).unwrap_or_default();
-        for t in owned_tables(&files) {
+        for t in load::owned_tables(files)? {
             out.insert(t, format!("{other}:{leaf}"));
         }
     }
-    out
-}
-
-/// Tables the app's files own at its leaf, in canonical order.
-fn owned_tables(mine: &[&Loaded]) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for f in mine {
-        if f.file.kind == Kind::Checkpoint {
-            if let Some(doc) = &f.file.state {
-                out.extend(doc.tables.keys().cloned());
-            }
-        }
-        for env in &f.file.operations {
-            match &env.op {
-                Op::CreateTable { table, .. } | Op::AdoptTable { table, .. } => {
-                    out.insert(table.name.clone());
-                }
-                Op::DropTable { table, .. } => {
-                    out.remove(table);
-                }
-                Op::RenameTable { from, to } => {
-                    out.remove(from);
-                    out.insert(to.clone());
-                }
-                _ => {}
-            }
-        }
-    }
-    out
+    Ok(out)
 }
 
 /// Replay `text` on `old` and compare every table the app owns, before or
@@ -1731,16 +1662,7 @@ fn diff(
         let mut fks = t.fks.clone();
         fks.sort_by_key(|f| std::cmp::Reverse(f.columns.len()));
         for fk in fks {
-            // Covered when the FK columns lead an index or the primary key.
-            let leads = |cols: &[&str]| {
-                cols.len() >= fk.columns.len() && cols.iter().zip(&fk.columns).all(|(a, b)| a == b)
-            };
-            let pk: Vec<&str> = t.primary_key().collect();
-            if leads(&pk)
-                || t.indexes
-                    .iter()
-                    .any(|i| leads(&i.columns.iter().map(String::as_str).collect::<Vec<_>>()))
-            {
+            if replay::covered(t, &fk.columns, None) {
                 continue;
             }
             let unchanged = before.and_then(|b| {
@@ -1751,14 +1673,12 @@ fn diff(
             let ix = match (unchanged, before) {
                 // An FK the chain has keeps what covers it there, if anything
                 // does (an adopted PG FK may have no index).
-                (Some(_), Some(b)) => match b
-                    .indexes
-                    .iter()
-                    .find(|i| leads(&i.columns.iter().map(String::as_str).collect::<Vec<_>>()))
-                {
-                    Some(ix) => ix.clone(),
-                    None => continue,
-                },
+                (Some(_), Some(b)) => {
+                    match b.indexes.iter().find(|i| replay::covers(i, &fk.columns)) {
+                        Some(ix) => ix.clone(),
+                        None => continue,
+                    }
+                }
                 _ => IndexDef {
                     name: pg_object_name(&t.name, Some(&fk.columns.join("_")), "idx", |_| false),
                     columns: fk.columns.clone(),

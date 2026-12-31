@@ -241,7 +241,8 @@ cargo run -- ensure-tenant-roles --discard-old              # after unsetting _P
    Pools log in with whichever works.
 2. Run `ensure-tenant-roles --rotate`. Every own login gets the new
    password. On MySQL 8.0.14+ the old one is kept. If a tenant fails, run it
-   again: the old password still works.
+   again: the old password still works. Plain `ensure-tenant-roles` keeps it too,
+   while `_PREVIOUS` is set.
 3. Unset `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` and roll every pod again.
 4. Run `ensure-tenant-roles --discard-old`. It is refused while the previous
    secret is still set.

@@ -884,7 +884,7 @@ fn fks_using<'s>(s: &'s State, t: &str, col: &str) -> Option<&'s FkDef> {
 /// `ix` leads with exactly `cols` (an FK's covering index), unconditionally.
 /// An index skipped on any backend covers nothing: the FK exists on all of
 /// them, and MySQL would add a hidden index state does not know (1553).
-fn covers(ix: &IndexDef, cols: &[String]) -> bool {
+pub(crate) fn covers(ix: &IndexDef, cols: &[String]) -> bool {
     ix.predicate.is_none()
         && ix.skipped_on.is_empty()
         && ix.columns.len() >= cols.len()
@@ -892,7 +892,7 @@ fn covers(ix: &IndexDef, cols: &[String]) -> bool {
 }
 
 /// `cols` lead the primary key or an index of `t`, `except` the named one.
-fn covered(t: &TableState, cols: &[String], except: Option<&str>) -> bool {
+pub(crate) fn covered(t: &TableState, cols: &[String], except: Option<&str>) -> bool {
     let pk: Vec<&str> = t.primary_key().collect();
     let by_pk = pk.len() >= cols.len() && pk.iter().zip(cols).all(|(a, b)| *a == b);
     by_pk

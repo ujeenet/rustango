@@ -7330,6 +7330,9 @@ per_backend!(
     boot_wait_opens_once_another_pool_applies,
     boot_wait_waits_for_each_configured_database,
     a_failed_data_step_is_a_failure_not_a_refusal,
+    undo_restores_generated_and_sealed_columns,
+    every_insert_moves_the_sequence,
+    a_step_refuses_a_value_past_its_limit,
     a_mysql_trigger_needs_super_under_the_binary_log,
 );
 
@@ -11033,4 +11036,243 @@ async fn a_unique_key_named_like_a_foreign_key_is_not_its_columns() {
         .unwrap();
     assert_eq!(live.fks.len(), 1);
     assert_eq!(live.fks[0].columns, ["parent_id"]);
+}
+
+/// Deletes row 1 of `ud_wide`, keeping it for undo.
+#[crate::data_step(app = "steps", id = "drop_wide_v1")]
+impl DropWideV1 {
+    async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        let t = ctx.table("ud_wide")?;
+        let gone = t
+            .query()
+            .filter_eq("id", SqlValue::I64(1))
+            .fetch(ctx)
+            .await?;
+        ctx.undo()?.delete("ud_wide", "id", &gone[0]).await?;
+        t.query()
+            .filter_eq("id", SqlValue::I64(1))
+            .delete(ctx)
+            .await?;
+        Ok(batch.done())
+    }
+}
+
+/// Undo puts a deleted row back as it was: the generated column is computed
+/// again, the sealed cell keeps its bytes.
+async fn undo_restores_generated_and_sealed_columns(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let create = json!({"op": "create_table", "v": 1, "table": {"name": "ud_wide",
+        "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+            {"column": "n", "ty": "i32", "nullable": false},
+            {"column": "twice", "ty": "i32", "nullable": false, "generated_as": "n * 2"},
+            {"column": "secret", "ty": "string", "nullable": true, "sealed": true}]}});
+    put(&dir, "0001_ud", &vs("0001_ud", &[], json!([create])));
+    migrate(pool, &dir, &opts()).await.unwrap();
+    raw_execute_pool(
+        "INSERT INTO ud_wide (id, n, secret) VALUES (1, 4, 'sealed-bytes')",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    let op = json!({"op": "data_rust", "v": 1, "id": "drop_wide_v1",
+        "tables": {"write": ["ud_wide"]}, "undo": true, "down": {"noop": "undo restores it"}});
+    put(
+        &dir,
+        "0002_drop",
+        &vs("0002_drop", &["0001_ud"], json!([op])),
+    );
+    migrate(pool, &dir, &opts()).await.unwrap();
+    assert_eq!(count(pool, "SELECT COUNT(*) FROM ud_wide").await, 0);
+    downgrade(pool, &dir, 1, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    let back = "SELECT COUNT(*) FROM ud_wide WHERE id = 1 AND n = 4 AND twice = 8 \
+                AND secret = 'sealed-bytes'";
+    assert_eq!(count(pool, back).await, 1);
+}
+
+/// Writes key 50 with `insert_ignore`.
+#[crate::data_step(app = "steps", id = "explicit_ignore_v1")]
+impl ExplicitIgnoreV1 {
+    async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        let t = ctx.table("st_user")?.reset_sequence();
+        t.insert_ignore(ctx, &[("id", SqlValue::I64(50))]).await?;
+        Ok(batch.done())
+    }
+}
+
+/// Writes key 60 with `upsert`.
+#[crate::data_step(app = "steps", id = "explicit_upsert_v1")]
+impl ExplicitUpsertV1 {
+    async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        let t = ctx.table("st_user")?.reset_sequence();
+        let row = [("id", 60_i64.into()), ("name", "sixty".into())];
+        t.upsert(ctx, &["id"], &row).await?;
+        Ok(batch.done())
+    }
+}
+
+fn st_write(id: &str) -> Value {
+    json!({"op": "data_rust", "v": 1, "id": id, "tables": {"write": ["st_user"]},
+        "down": {"noop": "t"}, "allow": [{"code": "MV2-E028", "reason": "test"}]})
+}
+
+/// After an explicit key the app's next insert takes the one after it, also
+/// when `insert_ignore` or `upsert` wrote it.
+async fn every_insert_moves_the_sequence(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = st_project(pool, json!([st_write("explicit_ignore_v1")])).await;
+    let upsert = vs(
+        "0003_upsert",
+        &["0002_step"],
+        json!([st_write("explicit_upsert_v1")]),
+    );
+    for (file, key) in [("0002_step", 50), ("0003_upsert", 60)] {
+        if file == "0003_upsert" {
+            put(&dir, file, &upsert);
+        }
+        migrate(pool, &dir, &opts()).await.unwrap();
+        raw_execute_pool(
+            "INSERT INTO st_user (name) VALUES ('app')",
+            Vec::new(),
+            pool,
+        )
+        .await
+        .unwrap();
+        let next = format!(
+            "SELECT COUNT(*) FROM st_user WHERE name = 'app' AND id = {}",
+            key + 1
+        );
+        assert_eq!(count(pool, &next).await, 1, "{b:?}: {file}");
+    }
+}
+
+/// Tries a value past `max_length` through each writer; every one refuses it
+/// before the statement, so the unit is still good.
+#[crate::data_step(app = "steps", id = "too_long_v1")]
+impl TooLongV1 {
+    async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        let t = ctx.table("st_user")?;
+        let long = || SqlValue::from("x".repeat(21));
+        let refused = [
+            t.insert(ctx, &[("name", long())]).await.is_err(),
+            t.insert_many(ctx, &[vec![("name", long())]]).await.is_err(),
+            t.query().update(ctx, &[("name", long())]).await.is_err(),
+        ];
+        if refused != [true; 3] {
+            return Err(StepError::Message(format!("written: {refused:?}")));
+        }
+        Ok(batch.done())
+    }
+}
+
+/// The historical writers check a field's limits like the app's own.
+async fn a_step_refuses_a_value_past_its_limit(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let (_root, dir) = st_project(&db.pool, json!([st_write("too_long_v1")])).await;
+    migrate(&db.pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+}
+
+/// Copies one user per batch, and goes on after a failed read.
+#[cfg(feature = "postgres")]
+#[crate::data_step(app = "steps", id = "slow_read_v1")]
+impl SlowReadV1 {
+    async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        if ctx.table("ed_user")?.query().fetch(ctx).await.is_err() {
+            return Ok(batch.done());
+        }
+        MoveAddressV1::up(ctx, batch).await
+    }
+}
+
+/// A read a lock holds past the timeout is retried, like a write, also when
+/// the step swallows the error.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_read_blocked_by_a_lock_is_retried() {
+    bounded(async {
+        let Some(db) = fresh(B::Pg).await else { return };
+        let pool = &db.pool;
+        let (_root, dir) = ed_project(pool, &[1, 2, 3]).await;
+        example_d(&dir, 1);
+        fs::remove_file(dir.join("0004_contract.json")).unwrap();
+        let path = dir.join("0003_backfill.json");
+        let mut f: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        f["operations"][0]["id"] = json!("slow_read_v1");
+        f["operations"][0]["batch"]["sleep_ms"] = json!(300);
+        put(&dir, "0003_backfill", &f);
+        let url = db.url.clone();
+        let holder = tokio::spawn(async move {
+            let hp = Pool::connect(&url).await.unwrap();
+            for _ in 0..500 {
+                if batch_events(&hp, "0003_backfill").await >= 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let mut hconn = hp.acquire().await.unwrap();
+            let mut htx = hconn.begin().await.unwrap();
+            sql::raw_execute_tx("LOCK TABLE ed_user", Vec::new(), &mut htx)
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            htx.rollback().await.unwrap();
+            drop(hconn);
+            hp.close().await;
+        });
+        let opts = opts();
+        let run = migrate(pool, &dir, &opts);
+        let rep = migrate::with_table_lock_timeout(lock_secs(1), run).await;
+        holder.await.unwrap();
+        rep.unwrap();
+        assert_eq!(count(pool, "SELECT COUNT(*) FROM ed_address").await, 3);
+    })
+    .await;
+}
+
+/// The catalog finds a table in a schema whose name has capitals.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_schema_name_with_capitals_is_read_as_written() {
+    bounded(async {
+        let Some(db) = fresh(B::Pg).await else { return };
+        let pool = &db.pool;
+        for sql in [
+            "CREATE SCHEMA \"MyApp\"",
+            "CREATE TABLE \"MyApp\".cs_t (id bigint PRIMARY KEY)",
+        ] {
+            raw_execute_pool(sql, Vec::new(), pool).await.unwrap();
+        }
+        let at = TableRef {
+            table: "cs_t".into(),
+            schema: Some("MyApp".into()),
+        };
+        assert!(catalog::read_table(pool, at).await.unwrap().is_some());
+        let taken = catalog::taken_in(pool, "MyApp", &["cs_t".to_owned()]).await;
+        assert!(!taken.unwrap().is_empty());
+    })
+    .await;
+}
+
+/// A database that does not answer is a failed run, not a refusal.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_catalog_read_on_a_dead_database_is_a_failure() {
+    let pool: Pool = sql::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_secs(2))
+        .connect_lazy("postgres://u:p@127.0.0.1:1/none")
+        .unwrap()
+        .into();
+    let e = catalog::read_table(&pool, "any").await.expect_err("dead");
+    let e = migrate::MigrateError::from(e);
+    assert_eq!(MigrateExit::of(&e).code(), 1, "{e}");
+    assert!(e.to_string().contains("catalog read"), "{e}");
 }

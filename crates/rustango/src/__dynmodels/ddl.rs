@@ -509,7 +509,7 @@ async fn read(
     schema: Option<&str>,
     names: &[&str],
 ) -> Result<Vec<Option<Found>>, ChangeError> {
-    let error = |e: catalog::CatalogError| ChangeError::Failed(e.0);
+    let error = |e: catalog::CatalogError| ChangeError::Failed(e.0.to_string());
     let mut out = Vec::with_capacity(names.len());
     for name in names {
         let at = TableRef {
@@ -576,7 +576,7 @@ async fn steps_around(
         };
         let (FunctionChange::Make { name, .. } | FunctionChange::Drop { name }) = f;
         let there = catalog::own_functions(pool, name, like.as_ref()).await;
-        let there = there.map_err(|e| e.0)?;
+        let there = there.map_err(|e| e.0.to_string())?;
         let others = there.iter().filter(|(_, same)| !same);
         first.extend(others.map(|(args, _)| routines::drop_function(d, name, args)));
         match f {
@@ -608,7 +608,7 @@ async fn steps_around(
 /// The query failed.
 pub async fn own_function(target: &DdlTarget, name: &str) -> Result<Option<bool>, String> {
     let found = catalog::own_function(&target.rows, name).await;
-    found.map_err(|e| e.0)
+    found.map_err(|e| e.0.to_string())
 }
 
 /// The triggers `t` makes on `target`, by name.

@@ -642,3 +642,31 @@ async fn a_pending_fill_contract_shows_in_status_drift_and_apply() {
     let out = cli(&pool, &dir, &["dbmigrate", "status"]).await.unwrap();
     assert!(out.ends_with("[X] project:0004_q_contract\n"), "{out}");
 }
+
+/// `--app project` is the flat folder, for `make --data-rust` as for `make`:
+/// the file goes beside the others, with the next number.
+#[tokio::test]
+async fn app_project_means_the_flat_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    v2_project(&dir);
+    let pool = sqlite(tmp.path()).await;
+    cli(
+        &pool,
+        &dir,
+        &[
+            "dbmigrate",
+            "make",
+            "--app",
+            "project",
+            "--data-rust",
+            "fill_n",
+            "--tables",
+            "cl_t",
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(dir.join("0003_fill_n.json").exists());
+    assert!(!tmp.path().join("project").exists());
+}

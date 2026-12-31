@@ -234,7 +234,7 @@ impl From<ExecError> for RunError {
 
 impl From<CatalogError> for RunError {
     fn from(e: CatalogError) -> Self {
-        Self::Db(MigrateError::Validation(e.to_string()))
+        Self::Db(e.into())
     }
 }
 
@@ -5581,13 +5581,20 @@ fn blocker(e: &RunError) -> bool {
 pub(crate) fn error_class(e: &RunError) -> &'static str {
     match e {
         RunError::Load(l) => l.code.as_str(),
-        RunError::Db(MigrateError::Driver(_) | MigrateError::Exec(_)) => "driver",
-        RunError::Db(
-            MigrateError::Validation(_) | MigrateError::V2 { .. } | MigrateError::Stopped(_),
-        ) => "refused",
-        RunError::Db(MigrateError::DataStep(_)) => "step",
-        RunError::Db(_) => "other",
+        RunError::Db(e) => db_class(e),
         RunError::Stopped(_) => "stopped",
+    }
+}
+
+fn db_class(e: &MigrateError) -> &'static str {
+    match e {
+        MigrateError::Context { source, .. } => db_class(source),
+        MigrateError::Driver(_) | MigrateError::Exec(_) => "driver",
+        MigrateError::Validation(_) | MigrateError::V2 { .. } | MigrateError::Stopped(_) => {
+            "refused"
+        }
+        MigrateError::DataStep(_) => "step",
+        _ => "other",
     }
 }
 

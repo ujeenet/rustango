@@ -286,6 +286,14 @@ Most apps change nothing, but read the list. There is no migration.
   nullable and store `NULL`.
 - **Turning on two-factor sign-in** in the operator console or the bare admin
   signs the user out everywhere else.
+- **`RUSTANGO_TENANT_MIGRATOR`** that is set but is not `user:password` stops
+  every `dbmigrate` command and the boot migration. Correct it or unset it.
+- **Data steps (migrations v2)** refuse a text longer than the column's
+  `max_length`, also on SQLite. Cut it in the step first.
+- **Merges (migrations v2):** two branches that touch the same column through an
+  index filter, an included column or a generated column are now a conflict.
+  Put one file after the other.
+- **Exit codes:** a database that is away during `dbmigrate` gives 1, not 65.
 
 ## 0.99.4
 

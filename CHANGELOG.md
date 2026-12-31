@@ -375,6 +375,24 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Tenant create, setup, edit, deactivate and purge, and changes to hostnames and saved servers, write one audit row from the registry admin, the command line and the provisioning webhook too. Before, only the operator console wrote one.
 - `Range<T>`: reading an empty PostgreSQL range is an error. Before, it was read as a range with no limits, which holds every value.
 - Two-factor sign-in: turning it on in the operator console or the bare admin ends the user's other sessions, as in the tenant console. This browser stays signed in.
+- Migrations v2: `RUSTANGO_TENANT_MIGRATOR` that is set but is not `user:password` is refused. Before, tenants were migrated as their own login without a word.
+- Migrations v2: a rollback with `undo` puts back a deleted row that has a generated or a sealed column. Before, the rollback failed.
+- PostgreSQL: after `insert_ignore` or `upsert` with an explicit key in a data step, the sequence moves past that key, as after `insert`.
+- Migrations v2: a data step refuses a text longer than its column's `max_length` on every database. Before, SQLite stored it.
+- Migrations v2: a data step writes an automatic creation or update time that it leaves out. Before, the insert could fail on an old SQLite table.
+- Migrations v2: a data step that goes on after a read hit a lock timeout or a deadlock is tried again, as after a write.
+- Migrations v2: `squash --prune` only reads. Before, it made the missing schema of a new tenant.
+- Migrations v2: a `dbmigrate down` over tenants stops waiting for another run on SIGTERM, and exits 75.
+- Migrations v2: a database that is away during `dbmigrate` gives exit code 1, not 65, and the error names the tenant.
+- Migrations v2: a merge of two branches finds a conflict on a column that an index includes or filters by, or that a generated column is computed from.
+- Migrations v2: `make` writes an index for a foreign key that has only a partial index, and `adopt` knows the index MySQL adds for a composite foreign key.
+- Migrations v2: `squash` and `make` see a table that a `state_only` or `raw_sql` operation makes.
+- Migrations v2: `--app project` means the `migrations/` folder for every command, and `make --data-rust` writes no migration file when its stub exists.
+- Migrations v2: `make --fill` refuses a uuid for a project that also runs on SQLite, which could not read it back.
+- Migrations v2: `check` accepts number defaults such as `+1`, `.5` and `1e5`.
+- PostgreSQL: a tenant schema or a `db_schema` with capital letters is found.
+- MySQL: `ensure-tenant-roles` under a new secret keeps the previous password while `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` is set.
+- PostgreSQL: a start that waits over 30 seconds for another process to build an index says so in the log.
 
 ## [0.99.4] — 2026-12-28
 

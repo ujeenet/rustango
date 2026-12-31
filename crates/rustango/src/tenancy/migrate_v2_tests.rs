@@ -15,6 +15,8 @@ use crate::migrate::v2::squash::PruneGate;
 use crate::migrate::v2::state::Backend;
 use crate::migrate::v2::{adopt, catalog, ledger, make, squash};
 #[cfg(feature = "sqlite")]
+use crate::migrate::MigrateExit;
+#[cfg(feature = "sqlite")]
 use crate::server::Builder;
 #[cfg(feature = "mysql")]
 use crate::sql::MySqlPool;
@@ -30,7 +32,7 @@ use crate::testkit;
 #[cfg(feature = "sqlite")]
 use axum::http::StatusCode;
 use rustango::sql::DbPool;
-#[cfg(feature = "mysql")]
+#[cfg(any(feature = "mysql", feature = "sqlite"))]
 use std::env;
 use std::fs;
 use std::future::Future;
@@ -41,6 +43,8 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 #[cfg(feature = "postgres")]
 use std::sync::atomic::AtomicUsize;
+#[cfg(feature = "sqlite")]
+use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::sync::{oneshot, Mutex};
@@ -4174,6 +4178,28 @@ async fn requires_tenants_waits_for_an_unreachable_tenant() {
         .await
         .expect_err("t2 was never read");
     assert!(e.to_string().contains("t2 (unreachable)"), "{e}");
+    // `down` over a tenant whose database does not open names it, as a
+    // failure to retry.
+    let broken = tmp.path().join("t2.db");
+    fs::write(
+        &broken,
+        "not a database, but long enough to be read as one".repeat(100),
+    )
+    .unwrap();
+    let sql = format!(
+        "UPDATE rustango_orgs SET database_url = 'sqlite:{}?mode=rw' WHERE slug = 't2'",
+        broken.display()
+    );
+    raw_execute_pool(&sql, Vec::new(), &registry).await.unwrap();
+    let args = ["dbmigrate", "down", "1", "--all-tenants"];
+    let e = tenancy_cli(&pools, &registry_url, &dir, &args)
+        .await
+        .expect_err("t2 is away");
+    assert!(e.to_string().contains("`t2`"), "{e}");
+    let TenancyError::Migrate(e) = e else {
+        panic!("{e:?}");
+    };
+    assert_eq!(MigrateExit::of(&e).code(), 1, "{e}");
     registry.close().await;
 }
 
@@ -7378,4 +7404,112 @@ async fn fleet_drift_covers_every_database_tables() {
             .any(|l| l.starts_with("tenant t1:") && l.contains("stray")),
         "{e}"
     );
+}
+
+/// `RUSTANGO_TENANT_MIGRATOR` that is set but unusable stops the run; before,
+/// tenants were migrated as their own login without a word.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_malformed_migrator_is_refused() {
+    let _g = serial().lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let url = format!("sqlite:{}?mode=rwc", tmp.path().join("r.db").display());
+    let pools = TenantPools::new(SqlitePool::connect(&url).await.unwrap());
+    let dir = tmp.path().join("migrations");
+    fs::create_dir_all(&dir).unwrap();
+    for (value, ok) in [
+        ("", true),
+        ("  ", true),
+        ("mig:pw", true),
+        ("mig", false),
+        (":s3cret", false),
+    ] {
+        env::set_var(MigratorLogin::ENV, value);
+        let read = MigratorLogin::from_env();
+        let run = tenancy_cli(&pools, &url, &dir, &["dbmigrate", "apply"]).await;
+        env::remove_var(MigratorLogin::ENV);
+        assert_eq!(read.is_ok(), ok, "{value:?}");
+        assert_eq!(run.is_ok(), ok, "{value:?}: {run:?}");
+        if let Err(e) = run {
+            let e = e.to_string();
+            assert!(
+                e.contains(MigratorLogin::ENV) && !e.contains("s3cret"),
+                "{e}"
+            );
+        }
+    }
+    env::set_var(MigratorLogin::ENV, " ");
+    let blank = MigratorLogin::from_env();
+    env::remove_var(MigratorLogin::ENV);
+    assert!(blank.unwrap().is_none());
+}
+
+/// Asking whether a checkpoint may be pruned only reads: a tenant without its
+/// schema does not get one, and has nothing to catch up with.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn the_prune_gate_makes_no_schema() {
+    let _g = serial().lock().await;
+    let Some(f) = PgFleet::new("gate").await else {
+        return;
+    };
+    f.with_orgs(&[]).await;
+    let table = |name: &str| {
+        json!([{"op": "create_table", "v": 1, "table": {"name": name, "scope": "tenant",
+            "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}])
+    };
+    put(
+        &f.dir(),
+        "0001_a",
+        &file("0001_a", &[], "tenant", table("pg_a")),
+    );
+    put(
+        &f.dir(),
+        "0002_b",
+        &file("0002_b", &["0001_a"], "tenant", table("pg_b")),
+    );
+    squash::squash(&f.dir(), &f.dir(), "project", "0001_a", "0002_b").unwrap();
+    f.add_org("late").await;
+    let gate = prune_gate(&f.pools(), &f.dir(), &f.dir(), &f.db.url, "0002_squash")
+        .await
+        .unwrap();
+    let schemas = "SELECT COUNT(*) FROM pg_namespace WHERE nspname = 's_late'";
+    assert_eq!(
+        count(&f.registry(), schemas).await,
+        0,
+        "a read made a schema"
+    );
+    assert_eq!(gate, PruneGate::Fleet { behind: Vec::new() });
+}
+
+/// A shutdown ends the wait for another run's fleet lock.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_stop_ends_the_wait_for_the_fleet_lock() {
+    let _g = serial().lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let url = format!("sqlite:{}?mode=rwc", tmp.path().join("r.db").display());
+    let registry = Pool::connect(&url).await.unwrap();
+    let stop = AtomicBool::new(false);
+    let waited = run::fleet_locked(&registry, || async {
+        let waiter = Pool::connect(&url).await.unwrap();
+        let wait = under_fleet_lock(&waiter, Some(&stop), None, || async { Ok(()) });
+        // The signal comes while it waits.
+        let signal = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            stop.store(true, Ordering::SeqCst);
+        };
+        let wait = tokio::time::timeout(Duration::from_secs(20), wait);
+        let (r, ()) = tokio::join!(wait, signal);
+        waiter.close().await;
+        Ok(r)
+    })
+    .await
+    .unwrap();
+    let e = waited.expect("the wait ended").expect_err("stopped");
+    assert!(
+        matches!(e, TenancyError::Migrate(MigrateError::Stopped(_))),
+        "{e:?}"
+    );
+    registry.close().await;
 }
