@@ -102,12 +102,30 @@ pub fn alias_of(model: &'static ModelSchema) -> Option<&'static str> {
     model.table_schema.filter(|n| *n != schema_alias::mark())
 }
 
+/// Why the links were not found.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum LinksError {
+    Database(ExecError),
+    /// For the log only.
+    Logged(String),
+}
+
 /// Finds the links below one runtime table, now.
 pub trait FindLinks: Send + Sync {
     fn links<'a>(
         &'a self,
         pool: &'a Pool,
     ) -> Pin<Box<dyn Future<Output = Result<RowLinks, String>> + Send + 'a>>;
+
+    /// [`Self::links`], with the database's own error. Provided, so an add-on
+    /// released before this patch still builds.
+    fn links_or_why<'a>(
+        &'a self,
+        pool: &'a Pool,
+    ) -> Pin<Box<dyn Future<Output = Result<RowLinks, LinksError>> + Send + 'a>> {
+        Box::pin(async move { self.links(pool).await.map_err(LinksError::Logged) })
+    }
 }
 
 impl<'c, E: SqlExecutor<'c>> Pinned<E> {

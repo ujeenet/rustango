@@ -667,7 +667,7 @@ mod lite {
                     expr: p.and_then(|c| c.generated.clone()).unwrap_or_default(),
                     stored: hidden == 3,
                 });
-                let rowid = pk == 1 && pk_count == 1 && raw_type.eq_ignore_ascii_case("INTEGER");
+                let rowid = pk == 1 && typemap::is_rowid(&raw_type, pk_count);
                 LiveColumn {
                     facts: TypeFacts {
                         name: raw_type.clone(),

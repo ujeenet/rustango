@@ -367,6 +367,7 @@ fn refused(table: &str, e: AdminTableError) -> AdminError {
         AdminTableError::Changing => AdminError::TableChanging {
             table: table.to_owned(),
         },
+        AdminTableError::Database(e) => e.into(),
         AdminTableError::Logged(e) => AdminError::Internal(e),
     }
 }

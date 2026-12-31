@@ -1,6 +1,7 @@
 //! A `manage` run's exit code: [`MigrateExit`](crate::migrate::MigrateExit)
 //! for a migrate error or a usage mistake anywhere in the chain, else 1.
 
+use crate::error::RustangoError;
 use crate::migrate::{MigrateError, MigrateExit};
 #[cfg(feature = "tenancy")]
 use crate::tenancy::TenancyError;
@@ -35,6 +36,9 @@ pub(super) fn class(e: &(dyn error::Error + 'static)) -> MigrateExit {
             return MigrateExit::Refused;
         }
         // Transparent variants: their source skips the inner error.
+        if let Some(RustangoError::Migrate(m)) = e.downcast_ref::<RustangoError>() {
+            return MigrateExit::of(m);
+        }
         #[cfg(feature = "tenancy")]
         match e.downcast_ref::<TenancyError>() {
             Some(TenancyError::Migrate(m)) => return MigrateExit::of(m),
@@ -56,6 +60,8 @@ mod tests {
     fn a_boxed_migrate_error_keeps_its_class() {
         let e: Box<dyn error::Error> = Box::new(MigrateError::Stopped("x".into()));
         assert_eq!(class(&*e), MigrateExit::Resumable);
+        let e = RustangoError::from(MigrateError::Stopped("x".into()));
+        assert_eq!(class(&e), MigrateExit::Resumable);
         let usage = || crate::manage::ArgError::new("x");
         let e: Box<dyn error::Error> = usage().into();
         assert_eq!(class(&*e), MigrateExit::Refused);

@@ -2923,15 +2923,16 @@ impl ViewSetState {
         #[cfg(feature = "_dynmodels")]
         if let Some(pin) = &self.vs.pinned {
             if self.vs.schema.soft_delete_column.is_none() {
-                return match pin.links.links(pool).await {
-                    Ok(links) => links.scope(delete).await,
-                    Err(e) => ApiError::logged(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "viewset::destroy::links",
-                        &e,
-                    )
-                    .into_response(),
+                use crate::__dynmodels::LinksError;
+                const AT: &str = "viewset::destroy::links";
+                let e = match pin.links.links_or_why(pool).await {
+                    Ok(links) => return links.scope(delete).await,
+                    Err(LinksError::Database(e)) => ApiError::fault(AT, &e),
+                    Err(LinksError::Logged(e)) => {
+                        ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, AT, &e)
+                    }
                 };
+                return e.into_response();
             }
         }
         let _ = pool;

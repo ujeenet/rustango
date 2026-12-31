@@ -929,8 +929,7 @@ impl ExecError {
             return false;
         };
         // PG and MySQL SQLSTATEs; SQLite has one code for every error, so its text.
-        matches!(db.code().as_deref(), Some("42703" | "42S22"))
-            || (db.code().as_deref() == Some("1") && db.message().starts_with("no such column"))
+        matches!(db.code().as_deref(), Some("42703" | "42S22")) || sqlite_lacks_column(db.as_ref())
     }
 
     /// A statement names a table that does not exist.
@@ -940,8 +939,7 @@ impl ExecError {
             return false;
         };
         // PG and MySQL SQLSTATEs; SQLite has one code for every error, so its text.
-        matches!(db.code().as_deref(), Some("42P01" | "42S02"))
-            || (db.code().as_deref() == Some("1") && db.message().starts_with("no such table"))
+        matches!(db.code().as_deref(), Some("42P01" | "42S02")) || sqlite_lacks_table(db.as_ref())
     }
 
     /// The table or a column is not what the model was read as: a missing
@@ -964,10 +962,8 @@ impl ExecError {
             db.code().as_deref(),
             Some("42P01" | "42703" | "42804" | "42S02" | "42S22")
         ) || (db.code().as_deref() == Some("0A000") && db.message().starts_with("cached plan"))
-            || (db.code().as_deref() == Some("1")
-                && ["no such table", "no such column"]
-                    .iter()
-                    .any(|m| db.message().starts_with(m)))
+            || sqlite_lacks_table(db.as_ref())
+            || sqlite_lacks_column(db.as_ref())
     }
 
     /// A cell did not decode because its column has another type by now, not
@@ -1056,6 +1052,21 @@ impl ExecError {
     pub(crate) fn is_try_later(&self) -> bool {
         self.is_transient() || self.is_lock_wait() || self.is_outage()
     }
+}
+
+/// SQLite's words for a missing table, under the code of any error (1).
+#[cfg(any(feature = "tenancy", feature = "_dynmodels"))]
+fn sqlite_lacks_table(db: &dyn sqlx::error::DatabaseError) -> bool {
+    db.code().as_deref() == Some("1") && db.message().starts_with("no such table")
+}
+
+/// The same for a missing column; an `INSERT` says `table t has no column named c`.
+#[cfg(any(feature = "tenancy", feature = "_dynmodels"))]
+fn sqlite_lacks_column(db: &dyn sqlx::error::DatabaseError) -> bool {
+    let said = db.message();
+    db.code().as_deref() == Some("1")
+        && (said.starts_with("no such column")
+            || (said.starts_with("table ") && said.contains(" has no column named ")))
 }
 
 /// [`ExecError::is_outage`] on the driver's error.

@@ -1473,6 +1473,13 @@ mod tests {
             set.pool_tuning().sqlite_synchronous,
             Some(SqliteSynchronous::Full)
         );
+        // As the environment variable: any letter case.
+        let upper: DatabaseSettings =
+            toml::from_str("sqlite_synchronous = \"FULL\"").expect("valid TOML");
+        assert_eq!(
+            upper.pool_tuning().sqlite_synchronous,
+            Some(SqliteSynchronous::Full)
+        );
         assert!(toml::from_str::<DatabaseSettings>("sqlite_synchronous = \"fast\"").is_err());
     }
 

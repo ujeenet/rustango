@@ -73,6 +73,9 @@ pub(crate) fn write_startapp_report<W: Write>(
     for line in extra {
         writeln!(w, "  {line}")?;
     }
+    if report.written.iter().any(|f| f.ends_with("bin/manage.rs")) {
+        generate::note_default_run(w, project_root)?;
+    }
     if !report.written.is_empty() {
         writeln!(w, "next:")?;
         for cmd in crate::migrate::scaffold::startapp_next(project_root) {

@@ -23,6 +23,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::error::MigrateError;
+use crate::core::{inventory, ModelEntry};
 
 /// Options for [`startapp`].
 #[derive(Debug, Clone, Default)]
@@ -132,7 +133,7 @@ pub fn startapp(
         ("mod.rs", mod_body),
         (
             "models.rs",
-            render_models_template(&opts.app_name, crate_root),
+            render_models_template(&starter_table(&opts.app_name, is_registered), crate_root),
         ),
         ("views.rs", VIEWS_TEMPLATE.into()),
         ("urls.rs", URLS_TEMPLATE.into()),
@@ -744,10 +745,9 @@ fn render_mod_template(app_name: &str) -> String {
 /// default, so `migrate` seeds its four CRUD codenames and a new
 /// superuser sees it in the admin sidebar with no extra step.
 ///
-/// See [`singularize`] for how the singular name is picked.
-fn render_models_template(app_name: &str, crate_root: &str) -> String {
-    let singular = singularize(app_name);
-    let struct_name = crate::text::snake_to_pascal(&singular);
+/// See [`starter_table`] for how the name is picked.
+fn render_models_template(singular: &str, crate_root: &str) -> String {
+    let struct_name = free_type_name(crate::text::snake_to_pascal(singular));
     format!(
         "//! App models. Every `#[derive(Model)]` lives here.
 //!
@@ -786,6 +786,35 @@ pub struct {struct_name} {{
 }}
 "
     )
+}
+
+/// The starter model's table: the singular of the app's name, or another name
+/// when a model of the project has that table already.
+fn starter_table(app_name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let singular = singularize(app_name);
+    let names = [singular, app_name.to_owned()];
+    let free = names.into_iter().find(|n| !taken(n));
+    free.unwrap_or_else(|| format!("{app_name}_entry"))
+}
+
+/// Whether a model of the project has `table`. The framework's are left out:
+/// all of theirs start with `rustango_`.
+fn is_registered(table: &str) -> bool {
+    inventory::iter::<ModelEntry>
+        .into_iter()
+        .any(|e| e.schema.table == table && !e.module_path.starts_with("rustango::"))
+}
+
+/// `name` for a generated struct, with a `_` when the file it goes in means
+/// something else by that name.
+pub(super) fn free_type_name(mut name: String) -> String {
+    if matches!(
+        name.as_str(),
+        "Self" | "Model" | "Auto" | "Option" | "String" | "Vec"
+    ) {
+        name.push('_');
+    }
+    name
 }
 
 /// Strip a trailing `s` from a plural app name: `posts` gives
@@ -918,6 +947,7 @@ pub const SINGLE_TENANT_MANAGE_BIN: &str =
 // `rustango::main` runs on an 8 MiB stack: Windows' main thread has 1 MiB.
 #[rustango::main]
 async fn main() -> std::process::ExitCode {
+    rustango::env::load_dotenv();
     if let Err(e) = rustango::manage::Cli::new().run().await {
         eprintln!(\"Error: {e}\");
         // 75: a migrate run stopped and resumes; 69: its lock; 65: refused.
@@ -1205,6 +1235,8 @@ mod tests {
     fn manage_bin_goes_through_cli() {
         let bin = SINGLE_TENANT_MANAGE_BIN;
         assert!(bin.contains("rustango::manage::Cli::new()"), "{bin}");
+        // Else its verbs find no database where `main.rs` does.
+        assert!(bin.contains("rustango::env::load_dotenv();"), "{bin}");
         assert!(!bin.contains("env::var("), "{bin}");
         assert!(!bin.contains("manage::migrate::run"), "{bin}");
     }
@@ -1260,8 +1292,18 @@ mod tests {
     }
 
     #[test]
+    fn a_starter_model_takes_a_free_name() {
+        assert_eq!(starter_table("items", |_| false), "item");
+        assert_eq!(starter_table("items", |t| t == "item"), "items");
+        assert_eq!(starter_table("item", |t| t == "item"), "item_entry");
+        let body = render_models_template(&starter_table("options", |_| false), "rustango");
+        assert!(body.contains("pub struct Option_ {"), "{body}");
+        assert!(body.contains("table = \"option\""), "{body}");
+    }
+
+    #[test]
     fn rendered_models_template_singularizes_app_name() {
-        let body = render_models_template("posts", "rustango");
+        let body = render_models_template("post", "rustango");
         assert!(
             body.contains("pub struct Post {"),
             "expected singular `Post` struct, got: {body}"
@@ -1311,7 +1353,7 @@ mod tests {
     #[test]
     fn rendered_models_template_threads_default_crate_root() {
         // With no override the template must still say `rustango::`.
-        let body = render_models_template("posts", "rustango");
+        let body = render_models_template("post", "rustango");
         assert!(
             body.contains("use rustango::sql::Auto;"),
             "default crate root must emit `use rustango::sql::Auto;`, got: {body}"
@@ -1327,7 +1369,7 @@ mod tests {
         // A renamed crate root must reach the `use` lines, while the
         // `#[rustango(...)]` attribute name stays as it is: the
         // proc-macro expects that token whatever the crate is called.
-        let body = render_models_template("posts", "rustango_orm");
+        let body = render_models_template("post", "rustango_orm");
         assert!(
             body.contains("use rustango_orm::sql::Auto;"),
             "renamed crate root must propagate, got: {body}"

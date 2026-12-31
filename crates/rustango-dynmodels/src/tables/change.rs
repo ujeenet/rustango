@@ -11,6 +11,7 @@ use rustango::__dynmodels::{
     TableChange, ViewChange,
 };
 use rustango::core::{Column as _, FieldType, SqlValue};
+use rustango::orm::shortcuts::PkShortcuts as _;
 use rustango::sql::{atomic, CounterPool as _, DialectKind, FetcherPool as _, Pool};
 use rustango::Auto;
 use serde_json::Value;
@@ -455,6 +456,11 @@ impl Changer for Run<'_> {
             .take()
             .unwrap_or_else(|| DynTable::blank(self.table.as_str()));
         if let (Some(label), Some(spec)) = (label, &pending.new) {
+            // Only here: `store` leaves the label of a row alone.
+            if claimed.id.get().is_some() {
+                claimed.label.clone_from(&label);
+                claimed.save_partial(&["label"], self.pool()).await?;
+            }
             claimed.label = label;
             claimed.spec = json(spec);
             kind_of(spec).clone_into(&mut claimed.kind);
@@ -1277,6 +1283,16 @@ impl Run<'_> {
             let there = there.filter(|r| r.table_spec().is_ok_and(keeps));
             by.extend(there.map(|r| format!("the old rows of {}", r.name)));
         }
+        if drops || renames {
+            // A newer version wrote them, so only their text can tell.
+            let unread = rows.iter().filter(|r| r.table_spec().is_err());
+            let named_there = unread.filter(|r| {
+                r.state != DynState::Dropped
+                    && r.name != self.table.as_str()
+                    && names(&r.spec, self.table.as_str())
+            });
+            by.extend(named_there.map(named));
+        }
         for r in pointing_to(rows, self.table) {
             // Its old rows stay when it goes.
             if drops && r.kind != KINDS[3] {
@@ -1597,6 +1613,16 @@ pub(super) fn named(row: &DynTable) -> String {
     format!("{what} {}", row.name)
 }
 
+/// `v` has the text `name` somewhere.
+fn names(v: &Value, name: &str) -> bool {
+    match v {
+        Value::String(s) => s == name,
+        Value::Array(all) => all.iter().any(|v| names(v, name)),
+        Value::Object(all) => all.values().any(|v| names(v, name)),
+        _ => false,
+    }
+}
+
 /// The other tables with a relation to `table`, by their stored specs, and that
 /// of its old rows.
 fn pointing_to<'r>(
@@ -1672,10 +1698,26 @@ pub(super) fn json(v: &impl serde::Serialize) -> Value {
     serde_json::to_value(v).expect("specs and steps serialise")
 }
 
-async fn store(row: &mut DynTable, pool: &Pool) -> Result<(), DynModelError> {
+/// What a change writes. Not the label: people may set it meanwhile.
+const OWN: [&str; 9] = [
+    "name",
+    "kind",
+    "format",
+    "state",
+    "version",
+    "spec",
+    "formulas",
+    "pending",
+    "updated_at",
+];
+
+pub(super) async fn store(row: &mut DynTable, pool: &Pool) -> Result<(), DynModelError> {
     let deep = depth(&row.spec).max(row.pending.as_ref().map_or(0, depth));
-    let saved = row.save(pool).await;
-    saved.map(drop).map_err(|e| match deep > MARIADB_JSON {
+    let saved = match row.id.get() {
+        Some(_) => row.save_partial(&OWN, pool).await.map(drop),
+        None => row.insert(pool).await.map(drop),
+    };
+    saved.map_err(|e| match deep > MARIADB_JSON {
         true => DynModelError::InvalidSpec {
             table: row.name.clone(),
             why: "a formula is nested deeper than this database stores: put a part of it in a \

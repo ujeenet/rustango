@@ -23,7 +23,7 @@ use http_body_util::BodyExt;
 use rustango::admin::access::ConsoleAccess;
 use rustango::admin::staff::{AdminRole, AdminRolePermission, AdminUserPermission, AdminUserRole};
 use rustango::admin::{AdminHtml, AdminPage, AdminUser, AdminViewCtx, Builder};
-use rustango::sql::{Auto, FetcherPool as _, Pool};
+use rustango::sql::{atomic, Auto, ExecError, FetcherPool as _, Pool};
 use rustango::{testkit, tri_dialect_test, Model};
 use tower::ServiceExt as _;
 
@@ -1294,6 +1294,26 @@ async fn a_form_offers_only_what_its_user_may_do(pool: &Pool) {
     assert!(to.ends_with("/edit?_notice=created"), "{to}");
 }
 
+/// A grant that is there already is no error, and the block around it goes on.
+async fn the_same_grant_twice_is_fine(pool: &Pool) {
+    let mut role = AdminRole::new("twice", "");
+    role.insert(pool).await.unwrap();
+    let role = *role.id.get().unwrap();
+    let on = pool.clone();
+    let saved = atomic(pool, move |_tx| {
+        Box::pin(async move {
+            let grant = |name: &str| AdminRolePermission::new(role, name);
+            let first = grant("ast_note.view").insert_new(&on).await?;
+            let again = grant("ast_note.view").insert_new(&on).await?;
+            let other = grant("ast_note.add").insert_new(&on).await?;
+            Ok::<_, ExecError>((first, again, other))
+        })
+    });
+    assert_eq!(saved.await.unwrap(), (true, false, true));
+    let rows = AdminRolePermission::objects().filter("role_id", role);
+    assert_eq!(rows.fetch(pool).await.unwrap().len(), 2);
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
@@ -1317,5 +1337,6 @@ tri_dialect_test!(
         sso_errors_show_on_the_login_page,
         a_view_asks_what_its_user_holds,
         own_pages_close_the_generic_ones,
+        the_same_grant_twice_is_fine,
     ],
 );

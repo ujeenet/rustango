@@ -1123,8 +1123,7 @@ impl SqliteCheckpoint {
 }
 
 /// SQLite's `synchronous` pragma: how often a commit waits for `fsync`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SqliteSynchronous {
     /// Never fsync: an OS crash or power cut can corrupt the database.
@@ -1135,6 +1134,16 @@ pub enum SqliteSynchronous {
     Full,
     /// `Full`, plus fsync the directory after a rollback journal is deleted.
     Extra,
+}
+
+/// Read as the environment variable is, in any letter case.
+impl<'de> serde::Deserialize<'de> for SqliteSynchronous {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let s = String::deserialize(d)?;
+        let known = &["off", "normal", "full", "extra"];
+        s.parse().map_err(|()| D::Error::unknown_variant(&s, known))
+    }
 }
 
 impl FromStr for SqliteSynchronous {

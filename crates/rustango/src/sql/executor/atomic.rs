@@ -1470,6 +1470,15 @@ pub trait RetryError: From<ExecError> {
     fn __is_outage(&self) -> bool {
         self.exec_error().is_some_and(ExecError::is_outage)
     }
+
+    /// Whether the database is busy or away, so a page answers `503`. For the
+    /// add-on crates; not public API.
+    #[cfg(any(feature = "_axum", feature = "_dynmodels", feature = "jobs"))]
+    #[doc(hidden)]
+    fn __is_try_later(&self) -> bool {
+        let waits = self.exec_error().is_some_and(ExecError::is_lock_wait);
+        waits || self.is_transient() || self.__is_outage()
+    }
 }
 
 impl RetryError for ExecError {

@@ -35,6 +35,7 @@
 //! # fn main() {}
 //! ```
 
+use axum::http::header::RETRY_AFTER;
 use axum::http::{Extensions, StatusCode};
 use axum::response::{Html, IntoResponse as _, Response};
 use serde_json::{json, Value};
@@ -339,7 +340,11 @@ pub(crate) fn render_in_frame(
         map.extend(extra);
     }
     let html = render_with_chrome(template, ctx, chrome_context(state, Some(active)));
-    (page.status, Html(html)).into_response()
+    let mut res = (page.status, Html(html)).into_response();
+    if page.status == StatusCode::SERVICE_UNAVAILABLE {
+        res.headers_mut().insert(RETRY_AFTER, 1.into());
+    }
+    res
 }
 
 #[cfg(test)]

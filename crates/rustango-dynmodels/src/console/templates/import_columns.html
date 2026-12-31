@@ -1,6 +1,7 @@
 {% include "style.html" %}
 {% if error %}<div class="error error-summary" role="alert"><div>{{ error }}</div></div>{% endif %}
-<form method="post" action="{{ to }}" class="change-form">
+<form method="post" action="{{ to }}" class="change-form">{# Enter presses the first button of a form: look, never throw away. #}
+<button type="submit" name="act" value="look" class="sr-only" tabindex="-1" aria-hidden="true"></button>
 {{ csrf | safe }}<input type="hidden" name="was_split" value="{{ split }}">
 <div class="record-main">
 <fieldset class="form-fieldset">
