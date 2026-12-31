@@ -727,6 +727,7 @@ mod tests {
     use crate::cache::Weakness;
     #[cfg(feature = "sqlite")]
     use crate::sql::Pool;
+    use std::sync::atomic;
 
     fn lockout(max: u32) -> Lockout {
         let cache: Arc<dyn Cache> = Arc::new(InMemoryCache::new());
