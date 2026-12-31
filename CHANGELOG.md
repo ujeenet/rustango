@@ -239,6 +239,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Live events: a clean-up of old events that fails no longer makes every client load everything again.
 - Live reload: the documented setup no longer reloads the page for ever. Compressed, partial and very large pages are sent unchanged.
 - `DebugPanelState::default()` keeps 100 requests, as `new()` does.
+- Account lockout: when the cache does not store a lock, the failed sign-ins stay counted and the error is logged. Before, the account got a new set of tries.
+- A locked sign-in's `Retry-After` is the time the lock has left, not its full length.
+- Failed API keys have their own limit per IP address. Before, a program with a dead key could lock out the people who share its address.
 - A `401` from the JSON sign-in, the route gates, the `Principal` extractor, the media routes, HMAC and the agent token has a `WWW-Authenticate` header.
 - Operator console: a form address opened as a page, and a sign-in after a form, go to the page the form is on.
 - Operator console: "Test connection" says why a new tenant's database or name cannot be used.

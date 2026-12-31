@@ -254,14 +254,7 @@ impl Lockout {
         };
         let next = u32::try_from(counted).unwrap_or(u32::MAX);
         if next >= self.max_attempts {
-            // Lock flag with TTL = lockout_duration.
-            let _ = self
-                .cache()
-                .set(&self.lock_key(account), "1", Some(self.lockout_duration))
-                .await;
-            // Start from zero once the lock ends, so one more failure
-            // does not lock again at once.
-            self.clear_window(account).await;
+            self.lock_and_reset(account).await;
         }
         next
     }
@@ -391,11 +384,7 @@ impl Lockout {
             }
         };
         if failures >= i64::from(self.max_attempts) {
-            let _ = self
-                .cache()
-                .set(&self.lock_key(account), "1", Some(self.lockout_duration))
-                .await;
-            self.clear_window(account).await;
+            self.lock_and_reset(account).await;
         }
     }
 
@@ -511,10 +500,47 @@ impl Lockout {
 
     /// Force-lock an account (e.g. by an admin action).
     pub async fn force_lock(&self, account: &str) {
-        let _ = self
-            .cache()
-            .set(&self.lock_key(account), "1", Some(self.lockout_duration))
-            .await;
+        self.lock(account).await;
+    }
+
+    /// Lock `account` until its stored end. `false`, and a log line, when the
+    /// cache did not take the lock.
+    async fn lock(&self, account: &str) -> bool {
+        let lasts = i64::try_from(self.lockout_duration.as_millis()).unwrap_or(i64::MAX);
+        let end = Utc::now().timestamp_millis().saturating_add(lasts);
+        let (key, end) = (self.lock_key(account), end.to_string());
+        let ttl = Some(self.lockout_duration);
+        match self.cache().set(&key, &end, ttl).await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::error!(target: "rustango::account_lockout", account, error = %e, "account NOT locked: the lock could not be stored; its failures stay counted");
+                false
+            }
+        }
+    }
+
+    /// Lock `account`, then start from zero, so one more failure once the lock
+    /// ends does not lock again at once. A lock not stored keeps the failures.
+    async fn lock_and_reset(&self, account: &str) {
+        if self.lock(account).await {
+            self.clear_window(account).await;
+        }
+    }
+
+    /// How long `account` stays locked; zero when it is not.
+    #[cfg(feature = "admin")]
+    pub(crate) async fn lock_left(&self, account: &str) -> Duration {
+        let Ok(Some(stored)) = self.cache().get(&self.lock_key(account)).await else {
+            return Duration::ZERO;
+        };
+        match stored.parse::<i64>() {
+            // `1` is a lock of an older release, which stored no end.
+            Ok(end) if end > 1 => {
+                let left = end.saturating_sub(Utc::now().timestamp_millis());
+                Duration::from_millis(u64::try_from(left).unwrap_or(0)).min(self.lockout_duration)
+            }
+            _ => self.lockout_duration,
+        }
     }
 
     // Resolved-user variants. Their `uid:` keys are not an isolation
@@ -880,6 +906,73 @@ mod tests {
         assert!(!l.is_locked("alice").await, "a failure extended the lock");
         l.record_failure("alice").await;
         assert!(!l.is_locked("alice").await, "one failure locked again");
+    }
+
+    /// An in-memory cache whose `set` fails while `down`.
+    #[derive(Default)]
+    struct FailingSets {
+        inner: InMemoryCache,
+        down: atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl Cache for FailingSets {
+        async fn touch(&self, k: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
+            self.inner.touch(k, ttl).await
+        }
+        async fn get(&self, k: &str) -> Result<Option<String>, CacheError> {
+            self.inner.get(k).await
+        }
+        async fn set(&self, k: &str, v: &str, ttl: Option<Duration>) -> Result<(), CacheError> {
+            if self.down.load(atomic::Ordering::SeqCst) {
+                return Err(CacheError::Connection("away".into()));
+            }
+            self.inner.set(k, v, ttl).await
+        }
+        async fn delete(&self, k: &str) -> Result<(), CacheError> {
+            self.inner.delete(k).await
+        }
+        async fn exists(&self, k: &str) -> Result<bool, CacheError> {
+            self.inner.exists(k).await
+        }
+        async fn clear(&self) -> Result<(), CacheError> {
+            self.inner.clear().await
+        }
+        async fn incr(&self, k: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
+            self.inner.incr(k, by, ttl).await
+        }
+        async fn decr(&self, k: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
+            self.inner.decr(k, by, ttl).await
+        }
+    }
+
+    /// A lock the cache did not take keeps the failures, so the next one locks.
+    #[tokio::test]
+    async fn a_lock_not_stored_keeps_the_failures() {
+        let cache = Arc::new(FailingSets::default());
+        let l = Lockout::new(cache.clone()).max_attempts(2);
+        l.record_failure("alice").await;
+        cache.down.store(true, atomic::Ordering::SeqCst);
+        l.record_failure("alice").await;
+        assert!(!l.is_locked("alice").await);
+        cache.down.store(false, atomic::Ordering::SeqCst);
+        l.record_failure("alice").await;
+        assert!(l.is_locked("alice").await, "the failures were forgotten");
+    }
+
+    /// The time a lock has left counts down; one of an older release says `1`.
+    #[cfg(feature = "admin")]
+    #[tokio::test]
+    async fn a_lock_knows_the_time_it_has_left() {
+        let l = lockout(1);
+        assert_eq!(l.lock_left("alice").await, Duration::ZERO);
+        l.record_failure("alice").await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let left = l.lock_left("alice").await;
+        assert!(left < Duration::from_secs(60) && left > Duration::from_secs(50));
+        let old = l.lock_key("bob");
+        l.cache().set(&old, "1", None).await.unwrap();
+        assert_eq!(l.lock_left("bob").await, Duration::from_secs(60));
     }
 
     /// Three failures spaced 150ms apart never share one 200ms window, so

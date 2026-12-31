@@ -22,8 +22,8 @@
 //!   on its own account lock, so a guesser elsewhere cannot lock it out;
 //!   its per-IP limit still applies.
 //!
-//! Shared across scopes: the per-IP buckets (agent secrets have their
-//! own), the account-lock store and the password-hashing queue
+//! Shared across scopes: the per-IP buckets (agent secrets, API keys and SSO
+//! have their own), the account-lock store and the password-hashing queue
 //! ([`crate::auth::passwords`]).
 //!
 //! State: the per-IP and global buckets are in-process unless built
@@ -40,6 +40,7 @@ use crate::boot_slot::BootSlot;
 use crate::cache;
 #[cfg(feature = "tenancy")]
 use crate::cache::CacheError;
+use crate::core::clock::ceil_secs;
 #[cfg(feature = "tenancy")]
 use crate::core::tenant::TenantSlug;
 use crate::http::api_errors::ApiError;
@@ -207,12 +208,14 @@ impl LoginScope {
         }
     }
 
-    /// The per-IP bucket key. Agent secrets count apart, so a looping
-    /// agent cannot spend the IP's human logins.
+    /// The per-IP bucket key. Agent secrets and API keys count apart, so a
+    /// program looping on a dead one cannot spend the IP's human logins.
     fn ip_bucket(&self, ip: &str) -> String {
         match self {
             #[cfg(feature = "tenancy")]
             Self::TenantAgent(_) => format!("agent/{ip}"),
+            #[cfg(feature = "tenancy")]
+            Self::TenantApiKey(_) => format!("apikey/{ip}"),
             Self::Sso(_) => format!("sso/{ip}"),
             _ => ip.to_owned(),
         }
@@ -589,6 +592,13 @@ impl Buckets {
     }
 }
 
+/// The refusal of a locked account, for the time its lock has left.
+async fn locked_out(lockout: &Lockout, key: &str) -> LoginRefused {
+    LoginRefused::Throttled {
+        retry_after_secs: ceil_secs(lockout.lock_left(key).await).max(1),
+    }
+}
+
 fn known_key(account_key: &str, ip: &str) -> String {
     format!("login-known:{account_key}:{ip}")
 }
@@ -930,9 +940,7 @@ impl LoginThrottle {
                 .lock_key(&account_key(&scope_key, username), ip.0.as_deref())
                 .await;
             if lockout.is_locked(&key).await {
-                return Err(LoginRefused::Throttled {
-                    retry_after_secs: lockout.lock_duration().as_secs().max(1),
-                });
+                return Err(locked_out(lockout, &key).await);
             }
         }
         let b = &self.0;
@@ -1224,7 +1232,6 @@ impl LoginAttempt {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CodeStep {
     /// The code that completes a sign-in.
-    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     SignIn,
     /// An account page: enroll, re-enroll or turn the device off.
     Account,
@@ -1423,9 +1430,7 @@ impl Held {
                 self.locks.push((key, slot));
                 Ok(())
             }
-            Reservation::Locked => Err(Blocked::Refused(LoginRefused::Throttled {
-                retry_after_secs: lockout.lock_duration().as_secs().max(1),
-            })),
+            Reservation::Locked => Err(Blocked::Refused(locked_out(lockout, &key).await)),
             _ => Err(Blocked::Full {
                 gate: key,
                 retry_after_secs: 1,
@@ -2132,6 +2137,48 @@ mod tests {
         a.expect("human failures locked an agent out")
             .succeeded()
             .await;
+    }
+
+    #[cfg(feature = "tenancy")]
+    /// A program looping on a dead API key does not spend the logins of the
+    /// people behind the same address.
+    #[tokio::test]
+    async fn api_key_failures_spare_human_logins_on_the_same_ip() {
+        let t = LoginThrottle::new(LoginLimits {
+            ip_limit: 2,
+            ..LoginLimits::default()
+        });
+        let (key, human) = (LoginScope::TenantApiKey(ts("t-keys")), tenant("t-keys"));
+        let shared_ip = ip("10.9.42.1");
+        for _ in 0..2 {
+            let a = t.begin(&key, &shared_ip, "").await;
+            a.unwrap().failed().await;
+        }
+        assert!(t.begin(&key, &shared_ip, "").await.is_err());
+        let a = t.begin(&human, &shared_ip, "bob").await;
+        a.expect("a dead API key locked a human out").failed().await;
+    }
+
+    #[cfg(feature = "tenancy")]
+    /// `Retry-After` says how long the lock still lasts, not its full length.
+    #[tokio::test]
+    async fn retry_after_counts_down() {
+        let cache: BoxedCache = Arc::new(InMemoryCache::new());
+        let t = on_cache(&cache, LoginLimits::default());
+        let s = tenant("t-left");
+        for n in 0..5 {
+            let from = ip(&format!("10.9.43.{n}"));
+            t.begin(&s, &from, "dan").await.unwrap().failed().await;
+        }
+        let left = |r: Result<LoginAttempt, LoginRefused>| match r {
+            Err(LoginRefused::Throttled { retry_after_secs }) => retry_after_secs,
+            _ => panic!("not locked"),
+        };
+        let from = ip("10.9.43.9");
+        let first = left(t.begin(&s, &from, "dan").await);
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        let later = left(t.begin(&s, &from, "dan").await);
+        assert!(later + 2 <= first, "{first} then {later}");
     }
 
     #[cfg(feature = "tenancy")]
