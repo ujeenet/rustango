@@ -283,6 +283,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Purge: on PostgreSQL a purge that cannot tell which database a tenant uses is refused, as on MySQL and SQLite. Before, it went on, and could drop a database another tenant uses.
 - Tenancy: a database URL template without `{slug}` is refused, by the provisioning webhook and by the tenant pools. Before, every tenant opened the same database.
 - Tenant create, setup, edit, deactivate and purge, and changes to hostnames and saved servers, write one audit row from the registry admin, the command line and the provisioning webhook too. Before, only the operator console wrote one.
+- `Range<T>`: reading an empty PostgreSQL range is an error. Before, it was read as a range with no limits, which holds every value.
 
 ## [0.99.4] — 2026-12-28
 

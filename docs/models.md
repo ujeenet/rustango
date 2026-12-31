@@ -159,7 +159,7 @@ PostgreSQL deployments:
 | Rust type | PostgreSQL | Notes |
 |---|---|---|
 | `Array<T>` | `text[]` / `integer[]` / `bigint[]` | native arrays |
-| `Range<T>` | `int4range` / `int8range` / `numrange` / `daterange` / `tstzrange` | range types |
+| `Range<T>` | `int4range` / `int8range` / `numrange` / `daterange` / `tstzrange` | range types; reading an empty range is an error, so leave such rows out with `NOT isempty(column)` |
 | `HStore` | `hstore` | flat string→string map (needs the extension) |
 | `Vector` + `#[rustango(vector(dims = N))]` | `vector(N)` | pgvector embeddings |
 | `Point` + `#[rustango(geometry(srid = N))]` | `geometry(Point, N)` | PostGIS |

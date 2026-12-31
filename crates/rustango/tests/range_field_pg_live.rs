@@ -13,7 +13,7 @@ use std::ops::Bound;
 use std::sync::OnceLock;
 
 use rustango::core::case::case;
-use rustango::core::{Column as _, SqlValue, F};
+use rustango::core::{Column as _, Model as _, SelectQuery, SqlValue, F};
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool, Range, UpdaterPool as _};
 use rustango::{sql, Model};
 use tokio::sync::Mutex;
@@ -194,6 +194,56 @@ async fn a_range_keeps_its_type_in_case_and_null_safe_compare() {
     let same = Event::seats.eq_expr(SqlValue::from(Range::closed_open(1, 99)));
     let names = Event::objects().where_(same).pluck::<String>("name", &pool);
     assert_eq!(names.await.expect("eq_expr"), ["a"]);
+}
+
+/// An empty range has no bounds, so every read says so; it was read as one
+/// open on both sides, which holds every value.
+#[tokio::test]
+async fn an_empty_range_is_a_read_error() {
+    let _g = live_lock().lock().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
+    fresh(&pool).await;
+    let days = || Range::closed_open(date(2025, 1, 1), date(2025, 2, 1));
+    let full = insert(&pool, "full", Range::closed_open(1, 10), days()).await;
+    let empty = insert(&pool, "none", Range::closed_open(5, 5), days()).await;
+    let says = |what: &str, e: String| assert!(e.contains("range is empty"), "{what}: {e}");
+    let the_empty = || Event::objects().filter("id", empty);
+
+    says(
+        "typed",
+        the_empty().fetch(&pool).await.unwrap_err().to_string(),
+    );
+    let one = the_empty().values_list_flat("seats");
+    let one: Result<Vec<Range<i32>>, _> = one.fetch(&pool).await;
+    says("flat", one.unwrap_err().to_string());
+    let list = the_empty().values_list(&["seats"]).fetch(&pool).await;
+    says("values_list", list.unwrap_err().to_string());
+    let dict = the_empty().values(&["seats"]).fetch(&pool).await;
+    says("values", dict.unwrap_err().to_string());
+    let sql = "SELECT seats FROM rng_event ORDER BY id";
+    let raw = sql::raw_query_rows(sql, Vec::new(), &pool).await;
+    says("raw", raw.unwrap_err().to_string());
+    let fields: Vec<_> = Event::SCHEMA.fields.iter().collect();
+    let select = SelectQuery::by_pk(Event::SCHEMA, "id", SqlValue::I64(empty));
+    let json = sql::select_one_row_as_json(&select, &fields, &pool).await;
+    says("admin", json.unwrap_err().to_string());
+    // The text protocol spells it `empty`.
+    let pg = pool.as_postgres().unwrap();
+    let row = sqlx::raw_sql("SELECT 'empty'::int4range AS r")
+        .fetch_one(pg)
+        .await
+        .unwrap();
+    let text = sqlx::Row::try_get::<Range<i32>, _>(&row, "r");
+    says("text", text.unwrap_err().to_string());
+
+    // The other rows still read, and the empty ones can be left out.
+    let rest = Event::objects().filter("id", full).fetch(&pool).await;
+    assert_eq!(rest.unwrap()[0].seats, Range::closed_open(1, 10));
+    let sql = "SELECT seats FROM rng_event WHERE NOT isempty(seats)";
+    let raw = sql::raw_query_rows(sql, Vec::new(), &pool).await.unwrap();
+    assert_eq!(raw.rows().len(), 1);
 }
 
 /// `values()` read a range as NULL.

@@ -134,13 +134,7 @@ async fn fetch_values_dict_on<'c, E: SqlExecutor<'c>>(
 ) -> Result<Vec<HashMap<String, SqlValue>>, ExecError> {
     let stmt = exec.render(|d| d.compile_select(query))?;
     let mut reader = RowReader::new(|| select_model_cols(query), values_width(query));
-    run_on(
-        exec,
-        &stmt.sql,
-        stmt.params,
-        move |row| Ok(reader.dict(row)),
-    )
-    .await
+    run_on(exec, &stmt.sql, stmt.params, move |row| reader.dict(row)).await
 }
 
 /// `fetch_values_dict` for an [`AggregateQuery`]: each row comes
@@ -166,13 +160,7 @@ pub(super) async fn fetch_aggregate_dict_on<'c, E: SqlExecutor<'c>>(
 ) -> Result<Vec<HashMap<String, SqlValue>>, ExecError> {
     let stmt = exec.render(|d| d.compile_aggregate(query))?;
     let mut reader = RowReader::new(|| aggregate_cols(query), usize::MAX);
-    run_on(
-        exec,
-        &stmt.sql,
-        stmt.params,
-        move |row| Ok(reader.dict(row)),
-    )
-    .await
+    run_on(exec, &stmt.sql, stmt.params, move |row| reader.dict(row)).await
 }
 
 /// [`fetch_aggregate_dict_on`], where a cell that does not read is an error.
@@ -208,13 +196,7 @@ pub(crate) async fn fetch_values_list_on<'c, E: SqlExecutor<'c>>(
 ) -> Result<Vec<Vec<SqlValue>>, ExecError> {
     let stmt = exec.render(|d| d.compile_select(query))?;
     let mut reader = RowReader::new(|| select_model_cols(query), values_width(query));
-    run_on(
-        exec,
-        &stmt.sql,
-        stmt.params,
-        move |row| Ok(reader.list(row)),
-    )
-    .await
+    run_on(exec, &stmt.sql, stmt.params, move |row| reader.list(row)).await
 }
 
 /// The bound `.values_list_flat::<U>(…)` needs on Postgres. With the

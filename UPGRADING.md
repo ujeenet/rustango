@@ -251,6 +251,10 @@ Most apps change nothing, but read the list. There is no migration.
 - **The audit log** also has rows from the command line (source `cli`), the
   registry admin (`user:<id>`) and the provisioning webhook (`webhook`). A
   `manage` command fails when it cannot write its row.
+- **An empty PostgreSQL range** is an error when read, by `Range<T>`,
+  `values()`, raw queries, the admin and the REST API; a list that holds one
+  fails too. Leave such rows out with `NOT isempty(column)`, or make the column
+  nullable and store `NULL`.
 
 ## 0.99.4
 
