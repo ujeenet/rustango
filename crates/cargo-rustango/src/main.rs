@@ -2343,6 +2343,11 @@ mod tests {
                 "{docker}"
             );
             assert!(docker.contains("-e RUSTANGO_SECRET_KEY="), "{docker}");
+            assert_eq!(
+                docker.contains("RUSTANGO_TENANT_ROLE_SECRET"),
+                template == Template::Tenant,
+                "{docker}"
+            );
         }
     }
 
@@ -2354,6 +2359,7 @@ mod tests {
             let tenant = template == Template::Tenant;
             assert_eq!(env.contains("RUSTANGO_APEX_DOMAIN"), tenant, "{env}");
             assert_eq!(env.contains("reseal-tenant-secrets"), tenant, "{env}");
+            assert_eq!(env.contains("RUSTANGO_TENANT_ROLE_SECRET"), tenant, "{env}");
             // Tenant links name the dev server's port.
             assert_eq!(env.contains("RUSTANGO_TENANT_PORT=8080"), tenant, "{env}");
         }

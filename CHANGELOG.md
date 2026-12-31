@@ -306,6 +306,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `check --settings` marks database parts that the environment replaces, shows `RUST_LOG`, and says correctly who reads `[cache]`, `[mail]` and `[admin]`.
 - Commands and the operator console use the settings the app changed in code.
 - The start warning about settings that do nothing also names `[server] trusted_proxies` and `[routes] account_totp_url`.
+- New projects: the example environment file and the Dockerfile name `RUSTANGO_TENANT_ROLE_SECRET`.
 
 ## [0.99.4] — 2026-12-28
 
