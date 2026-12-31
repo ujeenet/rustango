@@ -280,6 +280,16 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Operator console: pages fit the width of a phone.
 - `SessionUser` and `SessionOperator` log an error when the database cannot be read. The visitor still counts as signed out.
 - Generated passwords use every allowed character equally often.
+- Runtime tables: a write that sets the soft-delete mark returns the row. Before, the row was saved and the write answered with an error.
+- Runtime tables: a change to a table keeps a label that was set while the change ran.
+- Runtime tables: a table that a newer version of the app points at cannot be dropped or renamed by an older one.
+- Runtime tables: a formula that ends after `round(` or another function's `(` gets an error message. Before, the request panicked.
+- SQLite: an insert into a column that was dropped meanwhile reports a changed table.
+- Table and schedule pages: a busy or lost database answers `503` with `Retry-After`, not `500`. The REST API does so for the links of a runtime table too.
+- Table and schedule pages: Enter in a text field saves the form, or looks at the file again. Before, it pressed the first button of the form.
+- Table import: the upload time says it is UTC, and file sizes are rounded.
+- Admin staff: giving the same role or permission twice at the same moment is no error.
+- Telemetry: spans name the table of every framework query, not only of some.
 
 ## [0.99.4] — 2026-12-28
 

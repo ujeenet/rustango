@@ -240,6 +240,8 @@ Most apps change nothing, but read the list. There is no migration.
   a whole number first.
 - **Many-to-many `where_has`, `where_doesnt_have` and counts** leave out targets
   that a soft delete or a global scope hides.
+- **Runtime tables:** a drop or rename of a table is refused while a table that a
+  newer version of the app wrote names it. Do it from the newer version.
 
 ## 0.99.4
 
