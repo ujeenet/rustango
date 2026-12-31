@@ -38,6 +38,9 @@ pub(crate) fn value_words(field: &FieldSchema, value: &str) -> &'static str {
         FieldType::HStore => " must be a JSON object of texts.",
         FieldType::Vector(_) => " must be a JSON list of numbers.",
         FieldType::Geometry(_) => " must be a JSON point with x and y.",
+        FieldType::String if super::is_unreachable_key(value) => {
+            " cannot be `.` or `..`: no page could show the row."
+        }
         _ => " is not a valid value.",
     }
 }

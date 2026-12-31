@@ -2166,11 +2166,9 @@ async fn plan_target(
                 let claims = AdminClaims::of(table, &mut values, None)
                     .map_err(|e| refused_row(idx, &shown, e.to_string().into()))?;
                 if let Some(pk) = natural_pk {
-                    if let Some(why) = FormRefusal::unreachable_key(pk, &raw_pk) {
-                        return Err(refused_row(idx, &shown, why));
-                    }
-                    let value =
-                        forms::parse_pk_string(pk, &raw_pk).map_err(|e| bad_row(idx, e))?;
+                    let value = forms::parse_pk_string(pk, &raw_pk)
+                        .and_then(|v| forms::new_row_value(pk, v))
+                        .map_err(|e| bad_row(idx, e))?;
                     values.push((pk.column, value));
                 }
                 views::stamp_readonly_timestamps(target.child, &target.readonly, &mut values);

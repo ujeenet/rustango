@@ -2771,12 +2771,6 @@ pub(crate) async fn create_submit(
             return Ok(refused(FormRefusal::of_value(model, &e)).await);
         }
     };
-    if let Some(why) = form
-        .get(pk_field.name)
-        .and_then(|pk| FormRefusal::unreachable_key(pk_field, pk))
-    {
-        return Ok(refused(why).await);
-    }
     stamp_readonly_timestamps(model, admin_cfg.readonly_fields, &mut collected);
     object_permissions::default_locked_flags(model, &locked.superuser_only, &mut collected);
     if let Err(msg) = derive_and_check(&state, &parts, model, None, &mut collected).await {
