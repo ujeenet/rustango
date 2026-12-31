@@ -29,6 +29,8 @@ use crate::tenancy::logins::{LoginDeriver, LoginGeneration};
 #[cfg(feature = "postgres")]
 use crate::tenancy::{pools, TenantPoolsConfig};
 use crate::testkit;
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+use crate::testkit::matrix::{Backend as Server, ScratchDb};
 #[cfg(feature = "sqlite")]
 use axum::http::StatusCode;
 use rustango::sql::DbPool;
@@ -39,8 +41,6 @@ use std::future::Future;
 use std::path::Path;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 use std::path::PathBuf;
-#[cfg(any(feature = "postgres", feature = "mysql"))]
-use std::sync::atomic::AtomicU64;
 #[cfg(feature = "postgres")]
 use std::sync::atomic::AtomicUsize;
 #[cfg(feature = "sqlite")]
@@ -81,76 +81,75 @@ fn items() -> Value {
         "indexes": [{"name": "items_code_key", "columns": ["code"], "unique": true}]}])
 }
 
-/// A database of the test's own on a server; dropped (and the roles the
-/// test made) on drop.
+/// A [`ScratchDb`] with its name and URL at hand.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 struct Scratch {
-    admin: String,
     name: String,
     url: String,
-    roles: Vec<String>,
+    db: ScratchDb,
 }
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 impl Scratch {
     async fn create(admin: &str, tag: &str) -> Self {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let name = format!("rv5_{tag}_{}_{n}", std::process::id());
-        let a = Pool::connect(admin).await.unwrap();
-        let sql = format!("CREATE DATABASE {}", a.dialect().quote_ident(&name));
-        raw_execute_pool(&sql, Vec::new(), &a).await.unwrap();
-        a.close().await;
-        let (base, _) = admin.rsplit_once('/').unwrap();
-        Self {
-            admin: admin.to_owned(),
-            url: format!("{base}/{name}"),
-            name,
-            roles: Vec::new(),
-        }
+        let db = ScratchDb::create(admin, &format!("rv5_{tag}")).await;
+        let (name, url) = (db.name().to_owned(), db.url().to_owned());
+        Self { name, url, db }
+    }
+
+    /// See [`ScratchDb::owns_login`].
+    fn owns_login(&mut self, login: &str) {
+        self.db.owns_login(login);
     }
 }
 
+/// The scratch URL opens the scratch database, also with a `/` in its query,
+/// and the login a test made goes with the database.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let (admin, name, roles, url) = (
-            self.admin.clone(),
-            self.name.clone(),
-            self.roles.clone(),
-            self.url.clone(),
-        );
-        let _ = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            rt.block_on(async {
-                #[cfg_attr(not(feature = "postgres"), allow(unused_mut))]
-                let mut roles = roles;
-                #[cfg(feature = "postgres")]
-                roles.extend(crate::testkit::matrix::tenant_roles_in(&url).await);
-                #[cfg(not(feature = "postgres"))]
-                let _ = &url;
-                let Ok(a) = Pool::connect(&admin).await else {
-                    return;
-                };
-                let d = a.dialect();
-                let force = if d.kind() == crate::sql::DialectKind::Postgres {
-                    " WITH (FORCE)"
-                } else {
-                    ""
-                };
-                let sql = format!("DROP DATABASE IF EXISTS {}{force}", d.quote_ident(&name));
-                let _ = raw_execute_pool(&sql, Vec::new(), &a).await;
-                for r in roles {
-                    let sql = format!("DROP ROLE IF EXISTS {}", d.quote_ident(&r));
-                    let _ = raw_execute_pool(&sql, Vec::new(), &a).await;
-                }
-                a.close().await;
-            });
-        })
-        .join();
+#[tokio::test]
+async fn a_scratch_database_takes_its_login_with_it() {
+    let _g = serial().lock().await;
+    for backend in [
+        #[cfg(feature = "postgres")]
+        Server::Postgres,
+        #[cfg(feature = "mysql")]
+        Server::MySql,
+    ] {
+        let Some(mut admin_url) = backend.admin_url("a_scratch_database_takes_its_login_with_it")
+        else {
+            continue;
+        };
+        let postgres = backend == Server::Postgres;
+        if postgres {
+            let sep = if admin_url.contains('?') { '&' } else { '?' };
+            admin_url = format!("{admin_url}{sep}application_name=a/b");
+        }
+        let mut db = Scratch::create(&admin_url, "own").await;
+        let login = format!("rv5_own_{}", std::process::id());
+        db.owns_login(&login);
+        let (here, make, logins) = if postgres {
+            (
+                "SELECT current_database()::text",
+                format!("CREATE ROLE {login}"),
+                format!("SELECT COUNT(*) FROM pg_roles WHERE rolname = '{login}'"),
+            )
+        } else {
+            (
+                "SELECT DATABASE()",
+                format!("CREATE USER '{login}'@'%' IDENTIFIED BY 'pw'"),
+                format!("SELECT COUNT(*) FROM mysql.user WHERE User = '{login}'"),
+            )
+        };
+        let own = Pool::connect(&db.url).await.unwrap();
+        let at: Vec<(String,)> = raw_query_pool(here, Vec::new(), &own).await.unwrap();
+        assert_eq!(at[0].0, db.name, "{backend:?}");
+        own.close().await;
+        let admin = Pool::connect(&admin_url).await.unwrap();
+        raw_execute_pool(&make, Vec::new(), &admin).await.unwrap();
+        assert_eq!(count(&admin, &logins).await, 1, "{backend:?}");
+        drop(db);
+        assert_eq!(count(&admin, &logins).await, 0, "{backend:?}");
+        admin.close().await;
     }
 }
 
@@ -656,7 +655,7 @@ async fn the_tenant_login_cannot_write_the_ledger() {
         .unwrap()
         .expect("roles on");
     let mut db = f.db;
-    db.roles.push(role.name().to_owned());
+    db.owns_login(role.name());
     let opts: sqlx::postgres::PgConnectOptions = db.url.parse().unwrap();
     let mut conn =
         <sqlx::PgConnection as sqlx::Connection>::connect_with(&pools::pg_login(&role, opts))
@@ -685,7 +684,7 @@ async fn a_separate_migrator_role_runs_the_fleet() {
         return;
     };
     let role = format!("rv5_mig_{}", std::process::id());
-    f.db.roles.push(role.clone());
+    f.db.owns_login(&role);
     let reg = f.registry();
     for sql in [
         // CREATEROLE: schema tenants get login roles of their own.
@@ -772,7 +771,9 @@ impl TwoLogins {
             format!("rv5_{tag}_mig_{}", std::process::id()),
             format!("rv5_{tag}_app_{}", std::process::id()),
         );
-        f.db.roles.extend([mig_role.clone(), app_role.clone()]);
+        for role in [&mig_role, &app_role] {
+            f.db.owns_login(role);
+        }
         let reg = f.registry();
         for sql in [
             format!("CREATE ROLE {mig_role} LOGIN CREATEROLE PASSWORD 'pw'"),
@@ -3242,8 +3243,8 @@ async fn mysql_revoke_case(wide_case: bool) {
     ] {
         raw_execute_pool(&sql, Vec::new(), &root).await.unwrap();
     }
-    a.roles.push(narrow.clone());
-    b.roles.push(wide.clone());
+    a.owns_login(&narrow);
+    b.owns_login(&wide);
     let (user, rest) = admin
         .strip_prefix("mysql://")
         .unwrap()
@@ -3749,7 +3750,7 @@ async fn every_database_runs_once_for_schema_tenants() {
     assert_eq!(count(&reg, home).await, 1);
 }
 
-/// Counts `sqlx::query` events process-wide (each test runs in its own process).
+/// `sqlx::query` events of the threads a [`QueryCounter`] is set on.
 #[cfg(feature = "postgres")]
 static QUERIES: AtomicUsize = AtomicUsize::new(0);
 
@@ -3846,7 +3847,8 @@ async fn a_no_op_fleet_is_cheap_per_tenant() {
     let Some(f) = PgFleet::new("noop").await else {
         return;
     };
-    let _ = tracing::subscriber::set_global_default(QueryCounter);
+    // For this thread, which runs the whole fleet: other tests query too.
+    let _counting = tracing::subscriber::set_default(QueryCounter);
     let slugs: Vec<String> = (0..8).map(|i| format!("t{i}")).collect();
     let refs: Vec<&str> = slugs.iter().map(String::as_str).collect();
     f.with_orgs(&refs).await;
@@ -3907,7 +3909,7 @@ async fn pg_database_tenant_under_a_migrator_keeps_rows_only() {
         Scratch::create(&admin, "pma").await,
     );
     let login = format!("rv5t_{}", std::process::id());
-    a.roles.push(login.clone());
+    a.owns_login(&login);
     let root = Pool::connect(&a.url).await.unwrap();
     for sql in [
         format!("CREATE ROLE {login} LOGIN PASSWORD 'pw'"),
@@ -5170,7 +5172,7 @@ async fn a_shared_app_login_keeps_what_it_owns_elsewhere() {
             Scratch::create(&admin, "sho").await,
         );
         let app = format!("rv6a_{}_{derived}", std::process::id());
-        a.roles.push(app.clone());
+        a.owns_login(&app);
         let root = Pool::connect(&admin).await.unwrap();
         for sql in [
             format!("CREATE ROLE {app} LOGIN PASSWORD 'pw'"),
@@ -5268,7 +5270,9 @@ async fn a_migrator_refuses_a_database_its_tenant_login_owns() {
         format!("rv5ot_{}", std::process::id()),
         format!("rv5om_{}", std::process::id()),
     );
-    a.roles.extend([mig.clone(), login.clone()]);
+    for role in [&mig, &login] {
+        a.owns_login(role);
+    }
     let root = Pool::connect(&a.url).await.unwrap();
     for sql in [
         format!("CREATE ROLE {login} LOGIN PASSWORD 'pw'"),
@@ -6598,7 +6602,7 @@ async fn a_tenant_login_gets_rows_in_its_sibling<DB: TenantDb>(admin: &str, kind
     )
     .await;
     let login = format!("rv8t_{}", std::process::id());
-    r.roles.push(login.clone());
+    r.owns_login(&login);
     let a = Pool::connect(admin).await.unwrap();
     let d = a.dialect();
     let force = if pg { " WITH (FORCE)" } else { "" };

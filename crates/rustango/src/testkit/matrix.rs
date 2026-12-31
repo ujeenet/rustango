@@ -232,6 +232,21 @@ fn required_url(
     url
 }
 
+/// `url` cut around its database: the server part, the database name, and
+/// the query with its `?`, which may hold a `/` (`sslrootcert=/ca.pem`).
+fn split_database(url: &str) -> Option<(&str, &str, &str)> {
+    let (main, query) = url.split_at(url.find('?').unwrap_or(url.len()));
+    let host = main.find("://")? + "://".len();
+    let slash = host + main[host..].find('/')?;
+    Some((&main[..slash], &main[slash + 1..], query))
+}
+
+/// `url` with `name` as its database; `None` when it names none.
+fn with_database(url: &str, name: &str) -> Option<String> {
+    let (server, _, query) = split_database(url)?;
+    Some(format!("{server}/{name}{query}"))
+}
+
 /// nextest's global slot: unique among the tests running at one moment,
 /// across every binary. Unset under `cargo test`.
 fn nextest_slot() -> Option<u64> {
@@ -250,21 +265,13 @@ impl SlotDatabase {
     /// # Panics
     /// When `url` names no database, or one that cannot become a slug.
     fn of(var: &str, url: &str, slot: u64) -> Self {
-        let (scheme, rest) = url
-            .split_once("://")
-            .unwrap_or_else(|| panic!("{var} `{url}` has no scheme"));
-        let (main, query) = rest
-            .split_once('?')
-            .map_or((rest, None), |(m, q)| (m, Some(q)));
-        let (authority, db) = main
-            .split_once('/')
-            .filter(|(_, db)| !db.is_empty())
+        let (server, db, query) = split_database(url)
+            .filter(|(_, db, _)| !db.is_empty())
             .unwrap_or_else(|| panic!("{var} `{url}` must name a database"));
         let slug = format!("{}-s{slot}", db.to_ascii_lowercase().replace('_', "-"));
         let name = DatabaseName::new(slug)
             .unwrap_or_else(|e| panic!("{var}: no slot database for `{db}`: {e}"));
-        let query = query.map_or(String::new(), |q| format!("?{q}"));
-        let url = format!("{scheme}://{authority}/{}{query}", name.as_str());
+        let url = format!("{server}/{}{query}", name.as_str());
         Self { name, url }
     }
 
@@ -569,10 +576,8 @@ impl OwnDatabase {
         sql::raw_execute_pool(&sql, Vec::new(), pool)
             .await
             .expect("create database");
-        let (base, _) = admin_url.rsplit_once('/').expect("URL names a database");
-        let own = Pool::connect(&format!("{base}/{}", name.as_str()))
-            .await
-            .expect("connect own database");
+        let url = with_database(&admin_url, name.as_str()).expect("URL names a database");
+        let own = Pool::connect(&url).await.expect("connect own database");
         let drop = pool
             .dialect()
             .force_drop_database_sql(&name)
@@ -1029,6 +1034,7 @@ pub struct ScratchDb {
     name: String,
     admin_url: String,
     url: String,
+    logins: Vec<String>,
 }
 
 impl ScratchDb {
@@ -1064,10 +1070,8 @@ impl ScratchDb {
     }
 
     async fn try_named(admin_url: &str, name: &str) -> Result<Self, FixtureError> {
-        let (base, _) = admin_url
-            .rsplit_once('/')
+        let url = with_database(admin_url, name)
             .ok_or_else(|| FixtureError::NoDatabaseInUrl(admin_url.to_owned()))?;
-        let url = format!("{base}/{name}");
         let admin = Pool::connect(admin_url).await?;
         let quoted = admin.dialect().quote_ident(name);
         for sql in [
@@ -1085,6 +1089,7 @@ impl ScratchDb {
             url,
             name: name.to_owned(),
             admin_url: admin_url.to_owned(),
+            logins: Vec::new(),
         })
     }
 
@@ -1102,6 +1107,12 @@ impl ScratchDb {
             .expect("drop database");
         admin.close().await;
         made
+    }
+
+    /// Drops `login`, a PG role or a MySQL user, with the database. Call it
+    /// before the login is made, so a test that fails leaves none behind.
+    pub fn owns_login(&mut self, login: &str) {
+        self.logins.push(login.to_owned());
     }
 
     /// The database's name.
@@ -1140,6 +1151,7 @@ async fn end_mysql_sessions(admin: &Pool, database: &str) {
 impl Drop for ScratchDb {
     fn drop(&mut self) {
         let (admin_url, name, url) = (self.admin_url.clone(), self.name.clone(), self.url.clone());
+        let logins = std::mem::take(&mut self.logins);
         // Own thread and runtime: this may run inside a test's runtime or its unwind.
         let dropped = thread::spawn(move || {
             let rt = Builder::new_current_thread()
@@ -1167,10 +1179,18 @@ impl Drop for ScratchDb {
                 );
                 end_mysql_sessions(&admin, &name).await;
                 let res = sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
-                // Roles are server-wide; once the database is gone nothing holds them.
-                for role in roles {
-                    let sql = format!("DROP ROLE IF EXISTS {}", dialect.quote_ident(&role));
-                    let _ = sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
+                // MySQL refuses `DROP ROLE` as a prepared statement.
+                let login_kind = match dialect.kind() {
+                    DialectKind::Mysql => "USER",
+                    _ => "ROLE",
+                };
+                // Logins are server-wide; once the database is gone nothing holds them.
+                for login in roles.into_iter().chain(logins) {
+                    let quoted = dialect.quote_ident(&login);
+                    let sql = format!("DROP {login_kind} IF EXISTS {quoted}");
+                    if let Err(e) = sql::raw_execute_pool(&sql, Vec::new(), &admin).await {
+                        eprintln!("could not drop the login {login}: {e}");
+                    }
                 }
                 admin.close().await;
                 res.map(drop).map_err(|e| e.to_string())
@@ -1234,6 +1254,21 @@ mod tests {
         );
         let db = SlotDatabase::of("V", "postgres://u@h/Live_Iso", 0);
         assert_eq!(db.url, "postgres://u@h/live-iso-s0");
+    }
+
+    /// A `/` in the query does not start the database name.
+    #[test]
+    fn a_path_in_the_query_stays_there() {
+        let url = "postgres://u:p@h:5432/app?sslrootcert=/etc/ca.pem";
+        assert_eq!(
+            with_database(url, "own").as_deref(),
+            Some("postgres://u:p@h:5432/own?sslrootcert=/etc/ca.pem")
+        );
+        assert_eq!(
+            with_database("mysql://h/app", "own").as_deref(),
+            Some("mysql://h/own")
+        );
+        assert_eq!(with_database("postgres://u@h:5432?a=/b", "own"), None);
     }
 
     #[test]
