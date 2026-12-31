@@ -225,6 +225,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::sso::landing` | Reglas de destino SSO: una regla saltada (solo id y tenant) o una tabla de reglas ilegible |
 | `rustango::stamped_cache` | `StampedCache`: la caché compartida falló, o se perdió una invalidación |
 | `rustango::static_files` | Montajes de archivos estáticos |
+| `rustango::storage` | Discos de la configuración: un disco S3 sin claves |
 | `rustango::template_views` | Vistas basadas en plantillas |
 | `rustango::tenancy` | Multi-tenancy, general |
 | `rustango::tenancy::admin` | Admin de inquilino |

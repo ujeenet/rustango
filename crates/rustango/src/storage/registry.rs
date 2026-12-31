@@ -227,10 +227,12 @@ fn build_disk(
     disk: &crate::config::DiskSettings,
     endpoint: Option<&str>,
 ) -> Result<BoxedStorage, StorageError> {
+    let missing_key =
+        |key: &str| StorageError::Io(format!("driver `{}` needs `{key}`", disk.driver));
     let need = |v: &Option<String>, key: &str| {
         v.clone()
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| StorageError::Io(format!("driver `{}` needs `{key}`", disk.driver)))
+            .ok_or_else(|| missing_key(key))
     };
     #[cfg(not(all(feature = "storage-s3", feature = "storage-azure")))]
     let missing = |feature: &str| {
@@ -256,11 +258,25 @@ fn build_disk(
             )
             .with_path_style(disk.path_style.unwrap_or(false));
             cfg.endpoint = endpoint.map(str::to_owned);
-            let creds = S3Credentials::new(
-                disk.access_key_id.clone().unwrap_or_default(),
-                disk.secret_access_key.clone().unwrap_or_default(),
-            );
-            Ok(Arc::new(S3Storage::new(cfg, creds)))
+            let key = |v: &Option<String>| v.clone().filter(|s| !s.is_empty());
+            let (id, secret) = match (key(&disk.access_key_id), key(&disk.secret_access_key)) {
+                (Some(id), Some(secret)) => (id, secret),
+                (None, None) => {
+                    tracing::warn!(
+                        target: "rustango::storage",
+                        bucket = %cfg.bucket,
+                        "an s3 disk has no `access_key_id` and `secret_access_key`: \
+                         every request is signed with an empty key"
+                    );
+                    Default::default()
+                }
+                (Some(_), None) => return Err(missing_key("secret_access_key")),
+                (None, Some(_)) => return Err(missing_key("access_key_id")),
+            };
+            Ok(Arc::new(S3Storage::new(
+                cfg,
+                S3Credentials::new(id, secret),
+            )))
         }
         #[cfg(not(feature = "storage-s3"))]
         "s3" => Err(missing("storage-s3")),
@@ -739,6 +755,17 @@ mod tests {
         );
         let e = err("[disks.x]\ndriver = \"local\"");
         assert!(e.contains("needs `root`"), "{e}");
+        #[cfg(feature = "storage-s3")]
+        for (has, lacks) in [
+            ("access_key_id", "secret_access_key"),
+            ("secret_access_key", "access_key_id"),
+        ] {
+            let e = err(&format!(
+                "[disks.x]\ndriver = \"s3\"\nbucket = \"b\"\nregion = \"r\"\n{has} = \"HALF\""
+            ));
+            assert!(e.contains("disk `x`") && e.contains(lacks), "{e}");
+            assert!(!e.contains("HALF"), "{e}");
+        }
         let e = err("default = \"nope\"");
         assert!(e.contains("`nope` is not a disk"), "{e}");
     }

@@ -74,6 +74,22 @@ impl Http {
     }
 }
 
+/// `req` with `body`. An empty write names its length: hyper sends none for an
+/// empty body, and S3 and Azure answer such a PUT with 411.
+pub(super) fn with_bytes(
+    req: reqwest::RequestBuilder,
+    method: &reqwest::Method,
+    body: &[u8],
+) -> reqwest::RequestBuilder {
+    if !body.is_empty() {
+        req.body(body.to_vec())
+    } else if matches!(*method, reqwest::Method::PUT | reqwest::Method::POST) {
+        req.header(reqwest::header::CONTENT_LENGTH, 0)
+    } else {
+        req
+    }
+}
+
 /// The read timeout plus the time to send `len` bytes at [`MIN_UPLOAD_RATE`].
 pub(super) fn upload_timeout(read_timeout: Duration, len: u64) -> Duration {
     read_timeout + Duration::from_millis(len.saturating_mul(1000) / MIN_UPLOAD_RATE)

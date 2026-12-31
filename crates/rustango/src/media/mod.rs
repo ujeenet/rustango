@@ -772,7 +772,8 @@ impl MediaManager {
 
     // --------- delete
 
-    /// Soft-delete: set `deleted_at`. The storage object stays. Purge
+    /// Soft-delete: set `deleted_at`; a second call keeps the first time.
+    /// The storage object stays. Purge
     /// it later with [`Self::purge`], or let the `purge_orphans`
     /// sweep take it.
     pub async fn delete(&self, m: &Media) -> Result<(), MediaError> {
@@ -783,6 +784,8 @@ impl MediaManager {
         use crate::sql::UpdaterPool as _;
         Media::objects()
             .where_(Media::id.eq(id))
+            // A new time would put off the purge.
+            .where_(Media::deleted_at.is_null())
             .update()
             .set("deleted_at", Utc::now())
             .execute(&self.pool)
@@ -2088,6 +2091,8 @@ fn stored_content_type(mime: &str) -> &str {
     });
     // Parameters can't change the type; just keep them header-safe.
     let params_ok = params.bytes().all(|b| (0x20..0x7f).contains(&b));
+    // `openxml` is only the vendor's name: a docx, xlsx or pptx is a zip file.
+    let named = main.replace("vnd.openxmlformats-", "");
     let active = [
         "html",
         "xml",
@@ -2100,7 +2105,7 @@ fn stored_content_type(mime: &str) -> &str {
         "css",
     ]
     .iter()
-    .any(|t| main.contains(t));
+    .any(|t| named.contains(t));
     if well_formed && params_ok && !active {
         mime
     } else {
@@ -2285,6 +2290,8 @@ mod tests {
             "text/vbscript",
             "text/css",
             "text/plain; charset=utf-8\u{1}",
+            "application/vnd.openxmlformats-x+xml",
+            "application/vnd.openxmlformats-html",
             "",
             "image/",
         ] {
@@ -2295,6 +2302,9 @@ mod tests {
             "text/plain; charset=utf-8",
             "application/vnd.ms-excel",
             "audio/x-wav",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         ] {
             assert_eq!(stored_content_type(ok), ok);
         }

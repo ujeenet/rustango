@@ -37,6 +37,7 @@ use std::collections::HashSet;
 
 use axum::extract::Multipart;
 
+pub use crate::storage::ACTIVE_EXTENSIONS;
 use crate::storage::{BoxedStorage, StorageError};
 
 #[derive(Debug, thiserror::Error)]
@@ -68,12 +69,6 @@ impl From<MultipartError> for UploadError {
         }
     }
 }
-
-/// Extensions refused when `allowed_extensions` is empty: served from
-/// the app origin, they run script with the viewer's session.
-pub const ACTIVE_EXTENSIONS: &[&str] = &[
-    "html", "htm", "xhtml", "xht", "shtml", "svg", "svgz", "xml", "xsl", "xslt", "js", "mjs",
-];
 
 /// Per-upload configuration. Cheap to clone.
 #[derive(Clone, Debug)]

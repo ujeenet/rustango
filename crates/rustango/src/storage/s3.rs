@@ -95,7 +95,8 @@ use async_trait::async_trait;
 
 use super::transport::{
     body_error, canonical_header_value, meta_headers, quoted_etag, send_error, status_error,
-    stream_body, with_version, xml_blocks, xml_text, Http, Parts, Split, MAX_PRESIGN_SECS,
+    stream_body, with_bytes, with_version, xml_blocks, xml_text, Http, Parts, Split,
+    MAX_PRESIGN_SECS,
 };
 #[cfg(test)]
 use super::transport::{upload_timeout, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT};
@@ -514,19 +515,15 @@ impl S3Storage {
             key_id = creds.access_key_id,
         );
 
-        let mut req = self.http.request(
-            reqwest::Method::from_bytes(method.as_bytes())
-                .map_err(|e| StorageError::Io(format!("method: {e}")))?,
-            &url,
-            sent,
-        );
+        let method = reqwest::Method::from_bytes(method.as_bytes())
+            .map_err(|e| StorageError::Io(format!("method: {e}")))?;
+        let mut req = self.http.request(method.clone(), &url, sent);
         for (name, value) in headers {
             req = req.header(name, value);
         }
         req = req.header("authorization", auth);
         match body {
-            Body::Bytes([]) => {}
-            Body::Bytes(b) => req = req.body(b.to_vec()),
+            Body::Bytes(b) => req = with_bytes(req, &method, b),
             Body::Unsigned(body, len) => req = req.body(stream_body(body, len)),
             Body::Chunked(body, len) => {
                 let signer = ChunkSigner {
@@ -1764,6 +1761,20 @@ mod tests {
         );
         assert!(
             lower.contains("signedheaders=content-type;host;x-amz-content-sha256;x-amz-date"),
+            "{head}"
+        );
+        verify_sigv4(&head);
+    }
+
+    /// Without the header an endpoint may refuse an empty file.
+    #[tokio::test]
+    async fn an_empty_file_says_it_is_empty() {
+        let (ep, req) = mock(200).await;
+        mock_storage(ep).save("empty.txt", b"").await.unwrap();
+        let head = req.await.unwrap();
+        assert_eq!(
+            header(&head, "content-length").as_deref(),
+            Some("0"),
             "{head}"
         );
         verify_sigv4(&head);

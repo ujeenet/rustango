@@ -280,6 +280,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Operator console: pages fit the width of a phone.
 - `SessionUser` and `SessionOperator` log an error when the database cannot be read. The visitor still counts as signed out.
 - Generated passwords use every allowed character equally often.
+- Azure: a link to a file that a browser would run, such as `.xht` or `.shtml`, downloads it. Before, only some of these types did.
+- Azure: links of 7 days share one signing key. Before, each link asked Azure for a new one.
+- Azure: `create_container` returns an error for a container that is still being deleted. Before, it said the container exists.
+- S3 and Azure: an empty file can be saved on servers that need a `Content-Length`.
+- S3: a disk with only one of `access_key_id` and `secret_access_key` is refused at start.
+- Media: Word, Excel and PowerPoint files keep their type. Before, they were stored as unknown data.
+- Media: deleting a deleted file again keeps the first delete time, so the clean-up is not put off.
 
 ## [0.99.4] — 2026-12-28
 

@@ -903,3 +903,24 @@ async fn a_deleted_subtrees_slugs_can_be_reused() {
         .expect("child"));
     assert_eq!(mgr.collection_path(child).await.unwrap(), "root/child");
 }
+
+/// The trash time is the first delete's: a second one must not keep the file
+/// past the purge.
+#[tokio::test]
+async fn a_second_delete_keeps_the_first_time() {
+    let (mgr, _pool) = manager_with_pool().await;
+    let media = seed(&mgr, None).await;
+    let id = id_of(&media);
+    let mut times = Vec::new();
+    for _ in 0..2 {
+        mgr.delete(&media).await.expect("delete");
+        let row = mgr
+            .get_including_deleted(id)
+            .await
+            .expect("get")
+            .expect("row");
+        times.push(row.deleted_at.expect("deleted"));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(times[0], times[1]);
+}

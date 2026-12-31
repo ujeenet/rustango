@@ -70,6 +70,12 @@ use tokio::io::AsyncWriteExt;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
 
+/// Extensions of files that run script when a browser opens them. Uploads
+/// refuse them unless listed; a link to Azure makes them a download.
+pub const ACTIVE_EXTENSIONS: &[&str] = &[
+    "html", "htm", "xhtml", "xht", "shtml", "svg", "svgz", "xml", "xsl", "xslt", "js", "mjs",
+];
+
 /// Re-exported so implementing [`Storage`] needs no `async-trait`
 /// entry in your own `Cargo.toml`, and cannot end up on a different
 /// version from the one the trait was declared with.

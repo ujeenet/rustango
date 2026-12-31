@@ -70,12 +70,12 @@ use base64::Engine as _;
 
 use super::transport::{
     body_error, canonical_header_value, http_date, meta_headers, quoted_etag, send_error,
-    split_endpoint, status_error, stream_body, with_version, xml_blocks, xml_text, Http, Parts,
-    Split, MAX_PRESIGN_SECS,
+    split_endpoint, status_error, stream_body, with_bytes, with_version, xml_blocks, xml_text,
+    Http, Parts, Split, MAX_PRESIGN_SECS,
 };
 use super::{
     already_exists, check_declared_len, list_limit, validate_key, validate_prefix, ByteStream,
-    ListPage, ListedObject, ObjectMeta, PutConditions, Storage, StorageError,
+    ListPage, ListedObject, ObjectMeta, PutConditions, Storage, StorageError, ACTIVE_EXTENSIONS,
 };
 use super::{encode_key, encode_query};
 use crate::azure::{AccessToken, AzureAuthError, AzureCredential, AzureIdentity};
@@ -414,15 +414,22 @@ impl AzureBlobStorage {
             .await?;
         match resp.status() {
             reqwest::StatusCode::CREATED => Ok(true),
-            reqwest::StatusCode::CONFLICT => Ok(false),
-            status => Err(status_error(
-                status,
-                format!(
-                    "Azure create container {} -> {status}: {}",
-                    self.container,
-                    resp.text().await.unwrap_or_default()
-                ),
-            )),
+            status => {
+                let body = resp.text().await.unwrap_or_default();
+                // Any other 409, such as `ContainerBeingDeleted`, leaves no container.
+                if status == reqwest::StatusCode::CONFLICT
+                    && delegation::error_code(&body) == "ContainerAlreadyExists"
+                {
+                    return Ok(false);
+                }
+                Err(status_error(
+                    status,
+                    format!(
+                        "Azure create container {} -> {status}: {body}",
+                        self.container
+                    ),
+                ))
+            }
         }
     }
 
@@ -541,7 +548,7 @@ impl AzureBlobStorage {
         if !q.is_empty() {
             url = format!("{url}?{}", q.join("&"));
         }
-        let mut req = self.http.request(method, &url, len);
+        let mut req = self.http.request(method.clone(), &url, len);
         if let Some(auth) = auth {
             req = req.header("authorization", auth);
         }
@@ -556,7 +563,7 @@ impl AzureBlobStorage {
         }
         match body {
             Payload::None => {}
-            Payload::Bytes(b) => req = req.body(b.to_vec()),
+            Payload::Bytes(b) => req = with_bytes(req, &method, b),
             Payload::Stream(body, len) => {
                 req = req
                     .header("content-length", len)
@@ -986,11 +993,8 @@ fn delegation_sas_string(
 /// opened from the storage origin: served as an untyped download.
 fn download_override(key: &str) -> Option<(&'static str, &'static str)> {
     let ext = key.rsplit_once('.')?.1.to_ascii_lowercase();
-    matches!(
-        ext.as_str(),
-        "html" | "htm" | "xhtml" | "svg" | "xml" | "js" | "mjs" | "css" | "wasm"
-    )
-    .then_some(("attachment", "application/octet-stream"))
+    (ACTIVE_EXTENSIONS.contains(&ext.as_str()) || matches!(ext.as_str(), "css" | "wasm"))
+        .then_some(("attachment", "application/octet-stream"))
 }
 
 #[async_trait]
@@ -1423,6 +1427,27 @@ mod tests {
         );
     }
 
+    /// Only "it is there" is a no; a container still being deleted is an error.
+    #[tokio::test]
+    async fn a_container_being_deleted_does_not_exist_already() {
+        let create = |code: &'static str| async move {
+            let body = format!("<?xml version=\"1.0\"?><Error><Code>{code}</Code></Error>");
+            let (ep, _req) = serve(409, String::new(), body.into_bytes()).await;
+            mock_storage(ep).create_container().await
+        };
+        assert!(!create("ContainerAlreadyExists").await.unwrap());
+        let err = create("ContainerBeingDeleted").await.unwrap_err();
+        assert!(err.to_string().contains("ContainerBeingDeleted"), "{err}");
+    }
+
+    /// Azure refuses a PUT without the header.
+    #[tokio::test]
+    async fn an_empty_file_says_it_is_empty() {
+        let (ep, req) = mock(201).await;
+        mock_storage(ep).save("empty.txt", b"").await.unwrap();
+        assert_eq!(header(&req.await.unwrap(), "content-length"), "0");
+    }
+
     fn header(head: &str, name: &str) -> String {
         testing::header(head, name).unwrap_or_else(|| panic!("no {name} in {head}"))
     }
@@ -1473,6 +1498,13 @@ mod tests {
             Some(("attachment", "application/octet-stream")),
         ));
         assert_eq!(query(&url, "sig").unwrap(), want);
+        for ext in crate::storage::ACTIVE_EXTENSIONS {
+            let url = s
+                .presigned_get_url(&format!("up/a.{ext}"), Duration::from_secs(60))
+                .await
+                .unwrap();
+            assert_eq!(query(&url, "rscd").as_deref(), Some("attachment"), "{ext}");
+        }
         let csv = s
             .presigned_get_url("up/a.csv", Duration::from_secs(60))
             .await
@@ -2476,7 +2508,7 @@ mod entra_tests {
         assert_eq!(sig, "pPGyTa8sSrL+Hd1RH+av/XFXG5MdAcR2d16HHWUTJSk=");
     }
 
-    fn key_xml() -> String {
+    fn key_xml(lives: i64) -> String {
         let now = Utc::now();
         let ts = |d: i64| {
             (now + chrono::Duration::seconds(d))
@@ -2489,7 +2521,7 @@ mod entra_tests {
              <SignedExpiry>{}</SignedExpiry><SignedService>b</SignedService>\
              <SignedVersion>2021-08-06</SignedVersion><Value>{KEY_B64}</Value></UserDelegationKey>",
             ts(0),
-            ts(6 * 86_400)
+            ts(lives)
         )
     }
     const TS_FMT: &str = "%Y-%m-%dT%H:%M:%SZ";
@@ -2497,6 +2529,14 @@ mod entra_tests {
     /// Token endpoint at `/token` (a new token per call, `expires_in` as a
     /// string like IMDS), key endpoint at `/`, blobs reject `tok1`.
     async fn cloud(reject_first_token: bool) -> (String, Arc<Mutex<Vec<Served>>>) {
+        cloud_with_keys(reject_first_token, 6 * 86_400).await
+    }
+
+    /// [`cloud`], its delegation keys ending `lives` seconds from now.
+    async fn cloud_with_keys(
+        reject_first_token: bool,
+        lives: i64,
+    ) -> (String, Arc<Mutex<Vec<Served>>>) {
         let n = Arc::new(AtomicUsize::new(0));
         serve_many(
             move |head: &str| -> Reply {
@@ -2508,7 +2548,7 @@ mod entra_tests {
                 } else if reject_first_token && head.contains("bearer tok1") {
                     (401, String::new(), Vec::new())
                 } else if head.starts_with("post /?comp=userdelegationkey") {
-                    (200, String::new(), key_xml().into_bytes())
+                    (200, String::new(), key_xml(lives).into_bytes())
                 } else {
                     (201, String::new(), Vec::new())
                 }
@@ -2674,6 +2714,17 @@ mod entra_tests {
             ..AzureConfig::with_credential("acct", cred, "media")
         };
         assert!(AzureBlobStorage::new(both).is_err());
+    }
+
+    /// No key lives as long as a 7-day link, so each link fetched its own.
+    #[tokio::test]
+    async fn seven_day_links_share_one_key() {
+        let (ep, log) = cloud_with_keys(false, 7 * 86_400 - 3_600).await;
+        let s = storage(&ep, AzureIdentity::managed_identity());
+        let week = Duration::from_secs(7 * 86_400);
+        s.presigned_get_url("a.csv", week).await.unwrap();
+        s.presigned_get_url("b.csv", week).await.unwrap();
+        assert_eq!(heads(&log, "post /?comp=userdelegationkey").len(), 1);
     }
 
     #[tokio::test]
