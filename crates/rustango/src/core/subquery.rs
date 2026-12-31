@@ -63,7 +63,9 @@ use super::expr::{CaseBranch, Expr};
 use super::query::{
     AggregateExpr, AggregateQuery, CtFilter, Op, RelAggKind, RelCorrelation, SelectQuery, WhereExpr,
 };
-use super::schema::{GenericReverseRelation, M2MRelation, ModelSchema, ReverseRelation};
+use super::schema::{
+    GenericReverseRelation, M2MRelation, ModelEntry, ModelSchema, ReverseRelation,
+};
 use super::SqlValue;
 
 /// `EXISTS (subquery)` — true when the subquery returns at least one
@@ -258,25 +260,52 @@ pub fn outer_ref(column: &'static str) -> Expr {
 
 // ----------------------------------------------------------------- M2M
 
+/// The table that says which targets `m2m` links, and how it hangs on the
+/// parent: the junction, or the target itself when some of its rows are
+/// hidden, by a global scope or a soft delete.
+fn m2m_links(m2m: &M2MRelation, self_pk: &'static str) -> (&'static str, RelCorrelation) {
+    let hidden =
+        ModelEntry::for_table(m2m.to).is_some_and(|e| !e.schema.global_scope_exprs(&[]).is_empty());
+    if hidden {
+        return (m2m.to, m2m_targets(m2m, self_pk));
+    }
+    let links = RelCorrelation::Fk {
+        fk_column: m2m.src_col,
+        outer_column: self_pk,
+        ct: None,
+    };
+    (m2m.through, links)
+}
+
+/// The target rows `m2m` links to the parent.
+fn m2m_targets(m2m: &M2MRelation, self_pk: &'static str) -> RelCorrelation {
+    RelCorrelation::Membership {
+        target_pk: m2m.target_pk_column(),
+        through: m2m.through,
+        dst_col: m2m.dst_col,
+        src_col: m2m.src_col,
+        outer_column: self_pk,
+    }
+}
+
 /// `[NOT ]EXISTS (SELECT 1 FROM <through> WHERE <src_col> =
 /// <outer>.<self_pk>)` — many-to-many existence, checked on the
-/// junction table. `self_pk` is the parent model's primary-key
-/// column. Backs [`crate::query::QuerySet::where_has`] for M2M.
+/// junction table, or on the target table when the target model has a
+/// global scope or a soft delete. `self_pk` is the parent model's
+/// primary-key column. Backs [`crate::query::QuerySet::where_has`] for M2M.
 #[must_use]
 pub fn m2m_has_exists(m2m: &M2MRelation, self_pk: &'static str, negated: bool) -> WhereExpr {
+    let (table, correlation) = m2m_links(m2m, self_pk);
     WhereExpr::RelExists {
-        table: m2m.through,
-        correlation: RelCorrelation::Fk {
-            fk_column: m2m.src_col,
-            outer_column: self_pk,
-            ct: None,
-        },
+        table,
+        correlation,
         negated,
     }
 }
 
 /// Correlated many-to-many aggregate. `Count` counts **junction rows**
-/// (`SELECT COUNT(*) FROM <through> WHERE <src_col> = <outer>.<self_pk>`);
+/// (`SELECT COUNT(*) FROM <through> WHERE <src_col> = <outer>.<self_pk>`),
+/// or the visible targets when the target model hides some;
 /// `Sum`/`Avg`/`Max`/`Min` aggregate `column` on the **target** table,
 /// reached through the junction:
 ///
@@ -294,29 +323,15 @@ pub fn m2m_has_aggregate(
     kind: RelAggKind,
     column: Option<&'static str>,
 ) -> Expr {
-    match kind {
-        RelAggKind::Count => Expr::RelAggregate {
-            kind: RelAggKind::Count,
-            column: None,
-            table: m2m.through,
-            correlation: RelCorrelation::Fk {
-                fk_column: m2m.src_col,
-                outer_column: self_pk,
-                ct: None,
-            },
-        },
-        _ => Expr::RelAggregate {
-            kind,
-            column,
-            table: m2m.to,
-            correlation: RelCorrelation::Membership {
-                target_pk: m2m.target_pk_column(),
-                through: m2m.through,
-                dst_col: m2m.dst_col,
-                src_col: m2m.src_col,
-                outer_column: self_pk,
-            },
-        },
+    let (column, (table, correlation)) = match kind {
+        RelAggKind::Count => (None, m2m_links(m2m, self_pk)),
+        _ => (column, (m2m.to, m2m_targets(m2m, self_pk))),
+    };
+    Expr::RelAggregate {
+        kind,
+        column,
+        table,
+        correlation,
     }
 }
 
@@ -329,7 +344,7 @@ pub fn m2m_has_aggregate(
 /// contenttypes app module.
 fn ct_filter(rel: &GenericReverseRelation, parent: &'static ModelSchema) -> CtFilter {
     // The natural key `get_for_model` reads: proxies share the table.
-    let app_label = crate::core::ModelEntry::for_schema(parent)
+    let app_label = ModelEntry::for_schema(parent)
         .and_then(|e| e.resolved_app_label())
         .unwrap_or("project");
     CtFilter {

@@ -230,6 +230,8 @@ Nothing to change in your code. There is no migration.
 - **SQLite `%`** on a `Decimal` or a float is refused with
   `SqlError::OpNotSupportedInDialect`; it gave a wrong rest. `cast` both sides to
   a whole number first.
+- **Many-to-many `where_has`, `where_doesnt_have` and counts** leave out targets
+  that a soft delete or a global scope hides.
 
 ## 0.99.4
 
