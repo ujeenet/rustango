@@ -836,3 +836,48 @@ async fn a_text_passes_its_validators() {
         refused!(e, InvalidSpec, at);
     }
 }
+
+/// A write that sets the soft-delete mark is saved, and says so.
+#[tokio::test]
+async fn a_write_may_set_the_mark() {
+    let _g = live_lock().lock().await;
+    for p in places("a_write_may_set_the_mark").await {
+        let (at, pool) = (p.label, p.editor.pool());
+        let m = codes(&p).await;
+        let gone = json!("2026-01-02T03:04:05Z");
+        let new = row(json!({"code": "a", "n": 1, "gone": gone}));
+        let made = m.insert(&new, pool).await;
+        let made = made.unwrap_or_else(|e| panic!("{at}: {e:?}"));
+        assert_eq!(made.get("code"), Some(&json!("a")), "{at}");
+
+        let made = m.insert(&code("b", 1), pool).await.unwrap();
+        let key = made.get("id").and_then(Value::as_i64).unwrap();
+        let mark = row(json!({ "gone": gone }));
+        let marked = m.update(key, &mark, pool).await.unwrap();
+        let marked = marked.unwrap_or_else(|| panic!("{at}: it was saved"));
+        assert!(marked.get("gone").is_some_and(Value::is_string), "{at}");
+        // It is no live row any more.
+        let late = m.update(key, &row(json!({"n": 2})), pool).await.unwrap();
+        assert_eq!(late, None, "{at}");
+        assert_eq!(m.get(key, pool).await.unwrap(), None, "{at}");
+    }
+}
+
+/// An insert into a column that is gone tells of a changed table, as a read does.
+#[tokio::test]
+async fn an_insert_into_a_dropped_column_is_a_changed_table() {
+    let _g = live_lock().lock().await;
+    for p in places("an_insert_into_a_dropped_column_is_a_changed_table").await {
+        let (e, at, pool) = (&p.editor, p.label, p.editor.pool());
+        let old = table("ud_goods", vec![col("n", DynType::I32), text("about", 20)]);
+        e.create(&old, "").await.unwrap();
+        let was = model(e, "ud_goods").await;
+        let gone = id("n");
+        e.drop_column(&id("ud_goods"), &gone, DataLoss::Allow)
+            .await
+            .unwrap();
+        let new = row(json!({"n": 1, "about": "red"}));
+        let err = was.insert(&new, pool).await.expect_err(at);
+        assert!(err.table_changed(), "{at}: {err:?}");
+    }
+}

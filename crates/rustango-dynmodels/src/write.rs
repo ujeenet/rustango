@@ -205,7 +205,9 @@ impl DynModel {
             let q = InsertQuery::new(self.schema, columns, values);
             let pk = self.on(exec.again())?.insert(q, key).await;
             let pk = pk.map_err(|e| self.refused(e))?;
+            // The values may set the soft-delete mark.
             self.objects()
+                .every_row()
                 .filter(key.name, pk)
                 .first_on(exec.again())
                 .await?
@@ -249,16 +251,17 @@ impl DynModel {
             let where_clause = self.by_pk(pk.clone())?;
             // A patch that moves the key reads the row back by its new one.
             let read_pk = members.read(key)?.unwrap_or(pk);
+            let mut rows = self.objects();
             if !set.is_empty() {
                 let q = UpdateQuery::new(self.schema, set, where_clause);
                 let done = self.on(exec.again())?.update(&q).await;
-                done.map_err(|e| self.refused(e))?;
+                if done.map_err(|e| self.refused(e))? == 0 {
+                    return Ok(None);
+                }
+                // The patch may have set the soft-delete mark.
+                rows = rows.every_row();
             }
-            Ok(self
-                .objects()
-                .filter(key.name, read_pk)
-                .first_on(exec.again())
-                .await?)
+            rows.filter(key.name, read_pk).first_on(exec.again()).await
         })
     }
 

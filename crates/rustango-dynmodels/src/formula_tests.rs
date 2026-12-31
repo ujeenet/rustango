@@ -82,6 +82,7 @@ fn a_wrong_text_says_where() {
         ("price qty", 7, "expected a sign such as `+`, found `qty`"),
         ("sum(price)", 1, "there is no function `sum`"),
         ("round(price", 12, "expected `)`, found the end"),
+        ("round(", 7, "expected a column or a value, found the end"),
         ("price; drop table x", 6, "`;` has no meaning here"),
         ("'open", 1, "the ' is not closed"),
         (
