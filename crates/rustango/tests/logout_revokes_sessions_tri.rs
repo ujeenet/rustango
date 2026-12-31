@@ -14,6 +14,7 @@ use rustango::testkit::matrix::Backend;
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
 use std::sync::Arc;
+use tokio::sync::Mutex;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
@@ -660,6 +661,76 @@ async fn a_tenant_admin_logout_ends_every_session(pool: &Pool) {
     }
 }
 
+/// What the auth signals of these tests said: username, path.
+static SIGNALLED: Mutex<Vec<(Option<String>, Option<String>)>> = Mutex::const_new(Vec::new());
+
+/// The paths signalled for `name`, in order.
+async fn signalled(name: &str) -> Vec<String> {
+    let seen = SIGNALLED.lock().await;
+    let of = seen.iter().filter(|(n, _)| n.as_deref() == Some(name));
+    of.map(|(_, path)| path.clone().unwrap()).collect()
+}
+
+/// Sign-in and logout signals name the user and the path the client called,
+/// on all three consoles and under a mount prefix.
+async fn auth_signals_name_the_user_and_the_real_path(pool: &Pool) {
+    use rustango::orm::signals::auth::{connect_user_logged_in, connect_user_logged_out};
+    connect_user_logged_in(|ctx| async move {
+        let said = (Some(ctx.username), ctx.request.path);
+        SIGNALLED.lock().await.push(said);
+    });
+    connect_user_logged_out(|ctx| async move {
+        SIGNALLED
+            .lock()
+            .await
+            .push((ctx.username, ctx.request.path));
+    });
+
+    let mut env = tenancy(pool).await;
+    let user = env.user().await;
+    let cookie = env.login(&user).await;
+    assert!(env.tenant_logout(&cookie).await.is_redirection());
+    assert_eq!(signalled(&user.username).await, ["/__login", "/__logout"]);
+
+    let op = env.operator().await;
+    let cookie = env.console_login(&op).await;
+    assert!(env.console_logout(&cookie).await.is_redirection());
+    assert_eq!(signalled(&op.username).await, ["/login", "/logout"]);
+
+    env.console = Router::new().nest("/ops", env.console);
+    let op = env.operator().await;
+    let form = format!(
+        "username={}&password={}",
+        op.username,
+        secrets::password("operator-password-1855")
+    );
+    let res = send(&env.console, "POST", "/ops/login", "console.test", form, "").await;
+    let cookie = set_cookie(&res, OP_COOKIE);
+    let out = "/ops/logout";
+    send(
+        &env.console,
+        "POST",
+        out,
+        "console.test",
+        String::new(),
+        &cookie,
+    )
+    .await;
+    assert_eq!(signalled(&op.username).await, ["/ops/login", out]);
+
+    let bare = bare(pool).await;
+    let app = Router::new().nest("/back", bare.app);
+    let form = format!(
+        "username={}&password={}&_csrf=t",
+        bare.admin.username,
+        secrets::password("admin-password-1855")
+    );
+    let res = send(&app, "POST", "/back/login", "admin.test", form, "").await;
+    let (cookie, out) = (set_cookie(&res, ADMIN_COOKIE), "/back/logout");
+    send(&app, "POST", out, "admin.test", "_csrf=t".into(), &cookie).await;
+    assert_eq!(signalled(&bare.admin.username).await, ["/back/login", out]);
+}
+
 /// A tenant login gets `iat` = cut-off + 1.
 async fn a_tenant_admin_login_lands_after_the_cutoff(pool: &Pool) {
     let env = tenancy(pool).await;
@@ -1056,6 +1127,7 @@ tri_dialect_test! {
         a_bare_admin_logout_that_cannot_read_fails,
         a_bare_admin_login_db_error_is_503_and_not_a_failure,
         a_tenant_admin_logout_ends_every_session,
+        auth_signals_name_the_user_and_the_real_path,
         a_tenant_admin_login_lands_after_the_cutoff,
         a_tenant_admin_logout_ends_a_cookie_from_a_faster_clock,
         a_stale_tenant_admin_cookie_cannot_revoke,

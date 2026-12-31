@@ -147,7 +147,7 @@ async fn verify_current(
     account: &Account<'_>,
     current: &str,
 ) -> Result<(), TenancyError> {
-    if password::verify_async(current, account.password_hash).await? {
+    if password::is_current(current, account.password_hash).await? {
         return Ok(());
     }
     Err(TenancyError::Validation(format!(

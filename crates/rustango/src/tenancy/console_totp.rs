@@ -55,9 +55,6 @@ pub(super) struct Page<'a> {
 struct Pending {
     #[serde(flatten)]
     factor: PendingSecondFactor,
-    /// Checked against `sessions_revoked_at`, which an SSO user's
-    /// unchanging password hash cannot stand in for.
-    iat: i64,
     via: Via,
 }
 
@@ -105,14 +102,18 @@ pub(super) async fn prompt(s: &ConsoleSignIn<'_>) -> Result<Option<Response>, Ex
     {
         return Ok(None);
     }
-    let mut factor = PendingSecondFactor::new(s.secret, uid, &s.user.password_hash);
+    let mut factor = PendingSecondFactor::new(
+        s.secret,
+        uid,
+        &s.user.password_hash,
+        s.user.sessions_revoked_at,
+    );
     let new = s.upgrade.as_ref().map(Upgrade::hash);
     factor.carry_upgrade(s.secret, &tag(s.tenant), new);
     factor.session_ttl = Some(s.ttl_secs);
     factor.next = Some(s.landing.clone());
     let pending = Pending {
         factor,
-        iat: signed_cookie::issued_at(s.user.sessions_revoked_at),
         via: s.via.clone(),
     };
     let mut resp = Redirect::to(&code_url(s.routes)).into_response();
@@ -127,11 +128,16 @@ pub(super) async fn prompt(s: &ConsoleSignIn<'_>) -> Result<Option<Response>, Ex
     Ok(Some(resp))
 }
 
+impl Page<'_> {
+    fn flash(&self) -> flash::Signer<'_> {
+        flash::Signer::tenant(self.secret, self.org)
+    }
+}
+
 /// Back to the password form: the pending step is gone or no longer holds.
 fn restart(p: &Page<'_>) -> Response {
     clear_pending(
-        flash::signed_redirect(
-            p.secret,
+        p.flash().redirect(
             &p.routes.login_url,
             flash::Flash::Error("Your sign-in expired. Please sign in again."),
         ),
@@ -163,10 +169,8 @@ async fn pending_user(p: &Page<'_>, parts: &Parts) -> Result<Option<(Pending, Us
         return Ok(None);
     };
     let holds = user.active
-        && super::session::session_survives(
+        && pending.factor.survives(
             p.secret,
-            &pending.factor.pwf,
-            pending.iat,
             &user.password_hash,
             user.password_changed_at,
             user.sessions_revoked_at,
@@ -218,7 +222,7 @@ pub(super) async fn code_step(mut p: Page<'_>, parts: &Parts, body: Body) -> Res
             let error = parts
                 .uri
                 .query()
-                .and_then(|q| flash::read(p.secret, &url, q).error);
+                .and_then(|q| p.flash().read(&url, q).error);
             let set_cookie = admin::seed_csrf(&mut p.ctx, &parts.headers, &parts.extensions);
             p.ctx.insert("code_url", &url);
             p.ctx.insert("error", &error);
@@ -234,7 +238,7 @@ pub(super) async fn code_step(mut p: Page<'_>, parts: &Parts, body: Body) -> Res
 }
 
 async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
-    use crate::orm::signals::auth::{meta_from_parts, AuthFailureReason};
+    use crate::orm::signals::auth::{meta_of, AuthFailureReason};
     let form = match admin::read_form::<CodeForm>(body).await {
         Ok(f) => f,
         Err(refused) => return refused,
@@ -244,7 +248,10 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
         &parts.extensions,
         form.csrf.as_deref(),
     ) {
-        return (StatusCode::FORBIDDEN, "CSRF token missing or mismatched").into_response();
+        return p.flash().redirect(
+            &code_url(p.routes),
+            flash::Flash::Error(admin::FORM_EXPIRED),
+        );
     }
     let (pending, user) = match pending_user(p, parts).await {
         Ok(Some(found)) => found,
@@ -257,7 +264,7 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
     let url = code_url(p.routes);
     let door = LoginDoor {
         source: pending.via.signal_source(),
-        request: meta_from_parts(&parts.extensions, &parts.headers, Some(url.as_str())),
+        request: meta_of(&parts.uri, &parts.extensions, &parts.headers),
         tenant: Some(p.org.slug.clone()),
     };
     let scope = LoginScope::Tenant(p.tenant.clone());
@@ -301,7 +308,7 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
         } else {
             "That code was not accepted: it is wrong or was already used. Enter the current code from your authenticator app."
         };
-        return flash::signed_redirect(p.secret, &url, flash::Flash::Error(message));
+        return p.flash().redirect(&url, flash::Flash::Error(message));
     }
     let landing = pending
         .factor
@@ -365,7 +372,8 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
                 door.failed(&user.username, AuthFailureReason::NoAccess)
                     .await;
                 let text = console_access::refusal_text(p.pool).await;
-                flash::signed_redirect(p.secret, &p.routes.login_url, flash::Flash::Error(&text))
+                p.flash()
+                    .redirect(&p.routes.login_url, flash::Flash::Error(&text))
             }
         },
         Err(e) => {
@@ -416,7 +424,7 @@ fn otpauth(p: &Page<'_>, user: &User, secret: &TotpSecret) -> String {
 
 /// What a write on the account page leaves for the next GET.
 fn back(p: &Page<'_>, flash: flash::Flash<'_>) -> Response {
-    flash::signed_redirect(p.secret, &p.routes.account_totp_url, flash)
+    p.flash().redirect(&p.routes.account_totp_url, flash)
 }
 
 /// `GET/POST {account_totp_url}` and `POST {account_totp_url}/disable`.
@@ -450,7 +458,7 @@ pub(super) async fn account(
     let messages = parts
         .uri
         .query()
-        .map(|q| flash::read(p.secret, &p.routes.account_totp_url, q))
+        .map(|q| p.flash().read(&p.routes.account_totp_url, q))
         .unwrap_or_default();
     p.ctx.insert("error", &messages.error);
     p.ctx.insert("success", &messages.ok);
@@ -657,8 +665,7 @@ mod tests {
 
     fn pending() -> Pending {
         Pending {
-            factor: PendingSecondFactor::new(&secret(), 7, "hash"),
-            iat: 1,
+            factor: PendingSecondFactor::new(&secret(), 7, "hash", None),
             via: Via::Password,
         }
     }

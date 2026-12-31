@@ -82,7 +82,7 @@ use super::routes::RouteConfig;
 use crate::admin::shown;
 use crate::api::pagination::PageMark;
 use crate::auth::login_throttle::{ClientIp, LoginDoor, LoginRefused, LoginScope};
-use crate::auth::signed_cookie;
+use crate::auth::{passwords, signed_cookie};
 use crate::core::tenant::Org;
 use crate::core::Column as _;
 use crate::core::{Assignment, ModelSchema, SqlValue, WhereExpr};
@@ -90,6 +90,7 @@ use crate::error::body;
 use crate::forms::csrf;
 use crate::http::{cookies, local_path, Form};
 use crate::middleware::access_log::AccessLogLayer;
+use crate::orm::signals::auth::meta_of;
 use crate::server::{welcome, DocsLink};
 use crate::tenancy::provision::TenantProvisioner;
 use crate::tenancy::server::LinkApex;
@@ -453,7 +454,6 @@ where
     crate::http::api_errors::ApiError::page_fault(context, e)
 }
 
-/// Operator text for a failure whose cause is logged, not shown.
 /// `e`'s own text when the operator can act on it, else `what` with the cause
 /// logged and withheld.
 fn explained(context: &str, slug: &str, what: &str, e: &TenancyError) -> String {
@@ -461,6 +461,7 @@ fn explained(context: &str, slug: &str, what: &str, e: &TenancyError) -> String 
         .unwrap_or_else(|| withheld(context, slug, what, e))
 }
 
+/// Operator text for a failure whose cause is logged, not shown.
 /// The log line names the org, so the operator can find it.
 fn withheld(context: &str, slug: &str, what: &str, e: &dyn fmt::Display) -> String {
     withheld_in(
@@ -1462,10 +1463,10 @@ struct LoginSubmit {
 }
 
 /// The operator sign-in's door. Operators live in the registry, outside any tenant.
-fn login_door(extensions: &Extensions, headers: &HeaderMap, path: &str) -> LoginDoor {
+fn login_door(uri: &Uri, extensions: &Extensions, headers: &HeaderMap) -> LoginDoor {
     LoginDoor {
         source: "operator",
-        request: crate::orm::signals::auth::meta_from_parts(extensions, headers, Some(path)),
+        request: meta_of(uri, extensions, headers),
         tenant: None,
     }
 }
@@ -1473,12 +1474,13 @@ fn login_door(extensions: &Extensions, headers: &HeaderMap, path: &str) -> Login
 async fn login_submit(
     State(state): State<ConsoleState>,
     ip: ClientIp,
+    uri: Uri,
     extensions: Extensions,
     headers: HeaderMap,
     Form(form): Form<LoginSubmit>,
 ) -> Response<Body> {
     use crate::orm::signals::auth::AuthFailureReason;
-    let door = login_door(&extensions, &headers, "/login");
+    let door = login_door(&uri, &extensions, &headers);
     let next = sanitize_next(form.next.as_deref());
 
     // Rate limits and the account lock, before the lookup.
@@ -1573,18 +1575,20 @@ async fn start_session(
 
 async fn logout(
     State(state): State<ConsoleState>,
+    uri: Uri,
     extensions: Extensions,
     headers: HeaderMap,
 ) -> Response<Body> {
-    use crate::orm::signals::auth::{meta_from_parts, send_user_logged_out, UserLoggedOutContext};
-    // Best-effort: decode the session cookie so the signal carries
-    // operator_id. Receivers tolerate `None`.
+    use crate::orm::signals::auth::{send_user_logged_out, UserLoggedOutContext};
+    // For the signal; a dead cookie still names its operator's id.
     let oid = decode_operator_session(&headers, &state.session_secret);
-    let meta = meta_from_parts(&extensions, &headers, Some("/logout"));
+    let mut username = None;
+    let meta = meta_of(&uri, &extensions, &headers);
     // End the operator's sessions everywhere, impersonation ones included.
     let revoked = match live_session(&state, &headers).await {
         Ok(Some((op, payload))) => match operator_id(&op) {
             Ok(id) => {
+                username = Some(op.username);
                 signed_cookie::revoke_sessions::<auth::Operator>(
                     &state.registry,
                     id,
@@ -1610,7 +1614,7 @@ async fn logout(
     send_user_logged_out(UserLoggedOutContext {
         source: "operator",
         user_id: oid,
-        username: None,
+        username,
         request: meta,
         // Operators live in the registry, outside any tenant.
         tenant: None,
@@ -1763,7 +1767,9 @@ async fn change_password_submit(
             return registry_fault("operator_console: change-password lookup", &e);
         }
     };
-    let verify = password::verify_current(&form.current_password, &op_row.password_hash);
+    let (current, stored) = (&form.current_password, &op_row.password_hash);
+    let model = <auth::Operator as crate::core::Model>::SCHEMA;
+    let verify = passwords::verify_current(current, stored, model, op_id);
     let ok = match crate::auth::login_throttle::shared()
         .verify_current_password(&LoginScope::Operator, &ip, &op_row.username, verify)
         .await
@@ -1788,7 +1794,7 @@ async fn change_password_submit(
             ));
         }
     };
-    match crate::auth::passwords::store_password_change(
+    match passwords::store_password_change(
         &state.registry,
         <auth::Operator as crate::core::Model>::SCHEMA,
         &op_row.id,
@@ -2775,7 +2781,7 @@ mod flash_tests {
         use axum::http::HeaderMap;
         let secret = SessionSecret::from_bytes(vec![3; 32]);
         let refused = flash::Flash::Error("Invalid credentials");
-        let resp = flash::signed_redirect(&secret, "/login", refused);
+        let resp = flash::Signer::operator(&secret).redirect("/login", refused);
         let to = resp.headers()[header::LOCATION]
             .to_str()
             .unwrap()
@@ -3065,12 +3071,6 @@ mod sanitize_next_method_tests {
         );
     }
 
-    #[test]
-    fn unknown_post_path_falls_back_to_root() {
-        assert_eq!(
-            sanitize_next_for_method(&Method::POST, "/some/random/post"),
-            "/"
-        );
     /// Every POST-only route lands on the page its form is on.
     #[test]
     fn a_form_route_leads_back_to_its_page() {
@@ -3098,6 +3098,12 @@ mod sanitize_next_method_tests {
         }
     }
 
+    #[test]
+    fn unknown_post_path_falls_back_to_root() {
+        assert_eq!(
+            sanitize_next_for_method(&Method::POST, "/some/random/post"),
+            "/"
+        );
     }
 
     #[test]

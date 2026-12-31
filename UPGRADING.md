@@ -221,6 +221,12 @@ Nothing to change in your code. There is no migration.
 - **Feature flags** are off while the cache cannot be read, also for users with
   their own "on".
 - **Flash messages** need a secret that is not empty.
+- **`authenticate_user` and `authenticate_operator`** return `Ok(None)` for a
+  stored hash that cannot be read, not an error. The error is in the log.
+- **Tenant admin forms:** a sign-in or code POST without a valid CSRF token gets
+  a redirect back to the form (303), not `403`.
+- **Two-factor sign-ins:** nobody is signed out by the upgrade. A person who
+  enters a code during it may have to start that sign-in again.
 - **`CacheScope::global(..).app()`** refuses `delete_prefix("")`, `"t"` and other
   beginnings of `tenant`. Use the root cache if you mean every tenant.
 

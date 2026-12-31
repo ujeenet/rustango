@@ -53,7 +53,7 @@ use crate::auth::sso::{
 };
 #[cfg(feature = "admin-sso")]
 use crate::orm::signals::auth::{
-    meta_from_parts, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
+    meta_of, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
 };
 #[cfg(feature = "admin-sso")]
 use axum::{
@@ -476,9 +476,7 @@ pub(crate) async fn admit_on(a: AdmitOn<'_>) -> Result<Admitted, NotAdmitted> {
                 key: a.key,
                 identity: a.identity,
                 tenant: Some(a.org.slug.clone()),
-                extensions: &a.parts.extensions,
-                headers: &a.parts.headers,
-                path: a.parts.uri.path(),
+                request: meta_of(&a.parts.uri, &a.parts.extensions, &a.parts.headers),
             };
             refuse(&ctx, &r).await;
             Err(NotAdmitted::Refused)
@@ -994,7 +992,7 @@ pub(super) async fn tenant_sso_callback(
         }
     };
     let normalized = &identity.profile;
-    let meta = || meta_from_parts(&parts.extensions, &parts.headers, Some(parts.uri.path()));
+    let meta = || meta_of(&parts.uri, &parts.extensions, &parts.headers);
     let policy = found.policy;
     let admitted = admit_on(AdmitOn {
         org,
@@ -1058,9 +1056,7 @@ pub(super) async fn tenant_sso_callback(
         key,
         identity: &identity,
         tenant: Some(org.slug.clone()),
-        extensions: &parts.extensions,
-        headers: &parts.headers,
-        path: parts.uri.path(),
+        request: meta(),
     };
     let mut resp = finish_admin_sso(
         AdminFinish {
@@ -1260,11 +1256,7 @@ pub(super) fn login_door(
 ) -> LoginDoor {
     LoginDoor {
         source,
-        request: crate::orm::signals::auth::meta_from_parts(
-            &parts.extensions,
-            &parts.headers,
-            Some(parts.uri.path()),
-        ),
+        request: meta_of(&parts.uri, &parts.extensions, &parts.headers),
         tenant: Some(org.slug.clone()),
     }
 }
@@ -1321,13 +1313,7 @@ enum RefusalWho<'a> {
 #[cfg(feature = "admin-sso")]
 /// The console finish for both SSO paths: access rule, then the session.
 async fn finish_admin_sso(f: AdminFinish<'_>, attempt: LoginAttempt) -> Response {
-    let meta = || {
-        meta_from_parts(
-            &f.parts.extensions,
-            &f.parts.headers,
-            Some(f.parts.uri.path()),
-        )
-    };
+    let meta = || meta_of(&f.parts.uri, &f.parts.extensions, &f.parts.headers);
     let signed_in = console_access::finish_tenant_admin(
         ConsoleSignIn {
             org: f.org,
@@ -1409,9 +1395,7 @@ pub(super) async fn refuse_console_linked(
                 key,
                 identity: &identity,
                 tenant: Some(org.slug.clone()),
-                extensions: &parts.extensions,
-                headers: &parts.headers,
-                path: parts.uri.path(),
+                request: meta_of(&parts.uri, &parts.extensions, &parts.headers),
             };
             refuse(&ctx, &Refusal::NoConsoleAccess).await;
         }
@@ -1422,7 +1406,7 @@ pub(super) async fn refuse_console_linked(
                     SIGNAL_SOURCE,
                     Some(user.username.clone()),
                     AuthFailureReason::NoAccess,
-                    meta_from_parts(&parts.extensions, &parts.headers, Some(parts.uri.path())),
+                    meta_of(&parts.uri, &parts.extensions, &parts.headers),
                 )
                 .with_tenant(Some(org.slug.clone())),
             )

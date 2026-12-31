@@ -2952,7 +2952,7 @@ pub(crate) mod resolver_tests {
         assert_eq!(status, 404);
         assert!(page(&body), "unknown host: {body}");
 
-        let (status, body) = send(&app, html("POST", "acme.localhost", "/login")).await;
+        let (status, body) = send(&app, html("POST", "acme.localhost", "/logout")).await;
         assert_eq!(status, 403);
         assert!(
             page(&body) && body.contains("CSRF token missing or mismatched"),
@@ -2979,7 +2979,7 @@ pub(crate) mod resolver_tests {
         for (method, host, path) in [
             ("GET", "localhost", "/nowhere"),
             ("GET", "acme.localhost", "/nowhere"),
-            ("POST", "acme.localhost", "/login"),
+            ("POST", "acme.localhost", "/logout"),
         ] {
             let (_, page) = send(&app, html(method, host, path)).await;
             assert!(page.contains("<!doctype html>"), "{host}{path}: {page}");
@@ -3010,7 +3010,7 @@ pub(crate) mod resolver_tests {
         };
         let (status, body) = send(&app, html("GET", "acme.localhost", "/nowhere")).await;
         assert_eq!((status, code(&body).as_str()), (404, "not_found"));
-        let (status, body) = send(&app, html("POST", "acme.localhost", "/login")).await;
+        let (status, body) = send(&app, html("POST", "acme.localhost", "/logout")).await;
         assert_eq!((status, code(&body).as_str()), (403, "csrf_failed"));
         assert!(body.contains("CSRF token missing or mismatched"), "{body}");
     }

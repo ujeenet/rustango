@@ -482,6 +482,10 @@ pub(crate) struct PendingSecondFactor {
     /// Bound to the password hash, so a password change in between ends it.
     pub(crate) pwf: PasswordFingerprint,
     pub(crate) exp: i64,
+    /// Checked against the logout cut-off, which the password hash cannot stand
+    /// in for. A cookie without it is older than every logout.
+    #[serde(default)]
+    pub(crate) iat: i64,
     /// The flow's encrypted rehash of the password, stored after the code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) upgrade: Option<String>,
@@ -498,15 +502,40 @@ impl PendingSecondFactor {
     /// How long the code step stays open.
     pub(crate) const TTL_SECS: i64 = 300;
 
-    pub(crate) fn new(secret: &SessionSecret, uid: i64, password_hash: &str) -> Self {
+    pub(crate) fn new(
+        secret: &SessionSecret,
+        uid: i64,
+        password_hash: &str,
+        sessions_revoked_at: Option<DateTime<chrono::Utc>>,
+    ) -> Self {
         Self {
             uid,
             pwf: PasswordFingerprint::of(secret, password_hash),
             exp: chrono::Utc::now().timestamp() + Self::TTL_SECS,
+            iat: issued_at(sessions_revoked_at),
             upgrade: None,
             session_ttl: None,
             next: None,
         }
+    }
+
+    /// [`session_survives`] for the sign-in waiting here: a password change or
+    /// a logout meanwhile ends it.
+    pub(crate) fn survives(
+        &self,
+        secret: &SessionSecret,
+        password_hash: &str,
+        password_changed_at: Option<DateTime<chrono::Utc>>,
+        sessions_revoked_at: Option<DateTime<chrono::Utc>>,
+    ) -> bool {
+        session_survives(
+            secret,
+            &self.pwf,
+            self.iat,
+            password_hash,
+            password_changed_at,
+            sessions_revoked_at,
+        )
     }
 
     /// Carry the rehash of the password to the code step, encrypted for the
@@ -762,7 +791,7 @@ mod tests {
     #[test]
     fn pending_second_factor_uses_the_shared_codec() {
         let secret = SessionSecret::from_bytes(vec![4; 32]);
-        let p = PendingSecondFactor::new(&secret, 9, "$argon2id$h");
+        let p = PendingSecondFactor::new(&secret, 9, "$argon2id$h", None);
         let sealed = p.seal(&secret, b"flow-a");
         let opened = SealedToken::<PendingSecondFactor>::open(secret.key(), b"flow-a", &sealed);
         assert_eq!(opened.map(|o| o.uid), Ok(9));

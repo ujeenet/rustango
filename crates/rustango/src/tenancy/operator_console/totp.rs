@@ -11,7 +11,7 @@ use crate::crypto::aead::KeyStatus;
 use crate::sql::{ExecError, Pool};
 use axum::body::Body;
 use axum::extract::{Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, Response};
+use axum::http::{header, HeaderMap, HeaderValue, Response, Uri};
 use axum::response::{IntoResponse as _, Redirect};
 use axum::Extension;
 use serde::Deserialize;
@@ -136,7 +136,12 @@ pub(super) fn challenge(
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    let mut pending = Pending::new(&state.session_secret, oid, &op.password_hash);
+    let mut pending = Pending::new(
+        &state.session_secret,
+        oid,
+        &op.password_hash,
+        op.sessions_revoked_at,
+    );
     pending.carry_upgrade(&state.session_secret, TAG, op.upgrade());
     let mut resp = Redirect::to(&code_url(next)).into_response();
     resp.headers_mut().append(
@@ -146,8 +151,8 @@ pub(super) fn challenge(
     resp
 }
 
-/// The active operator behind a valid pending cookie, whose password has
-/// not changed since, with the rehash the password step carried.
+/// The active operator behind a valid pending cookie, with no password change
+/// or logout since, and the rehash the password step carried.
 async fn pending_operator(
     state: &ConsoleState,
     headers: &HeaderMap,
@@ -167,9 +172,12 @@ async fn pending_operator(
     };
     let upgrade = pending.carried_upgrade(&state.session_secret, TAG);
     let holds = op.active
-        && pending
-            .pwf
-            .matches(&state.session_secret, &op.password_hash);
+        && pending.survives(
+            &state.session_secret,
+            &op.password_hash,
+            op.password_changed_at,
+            op.sessions_revoked_at,
+        );
     Ok(holds.then(|| auth::PasswordVerified::resume(op, upgrade)))
 }
 
@@ -302,6 +310,7 @@ pub(super) struct CodeInput {
 pub(super) async fn code_submit(
     State(state): State<ConsoleState>,
     ip: ClientIp,
+    uri: Uri,
     extensions: axum::http::Extensions,
     headers: HeaderMap,
     Form(form): Form<CodeInput>,
@@ -318,7 +327,7 @@ pub(super) async fn code_submit(
         Err(resp) => return resp,
     };
     // The same lock and limits as the password step.
-    let door = super::login_door(&extensions, &headers, "/login/totp");
+    let door = super::login_door(&uri, &extensions, &headers);
     let scope = LoginScope::Operator;
     let attempt = match door.begin(&scope, &ip, &op.username).await {
         Ok(a) => a,

@@ -38,7 +38,7 @@
 //! `rustango::manage::Cli`.)
 
 #[cfg(feature = "totp")]
-use super::user_totp::Owner;
+use super::user_totp::{self, Owner};
 #[cfg(feature = "admin")]
 use crate::admin::derived_fields;
 #[cfg(feature = "admin")]
@@ -371,7 +371,9 @@ pub(crate) async fn check_operator_password(
     };
     // Verify before the active check so active vs inactive accounts
     // take the same time (audit H1).
-    let outcome = password::verify_login_in(HashLane::Login, password, &op.password_hash).await?;
+    let stored = &op.password_hash;
+    let outcome =
+        password::check_login_in::<Operator>(HashLane::Login, password, stored, &op.id).await?;
     if !op.active || !outcome.is_match() {
         return Ok(None);
     }
@@ -418,9 +420,8 @@ pub async fn authenticate_user(
     };
     #[cfg(feature = "totp")]
     {
-        use super::user_totp::owed;
         let owner = Owner::new(tenant, verified.id.require()?);
-        if let Some(device) = owed(pool, owner).await? {
+        if let Some(device) = user_totp::owed(pool, owner).await? {
             return Ok(Some(Authenticated::NeedsCode(CodeOwed {
                 verified,
                 tenant: tenant.clone(),
@@ -494,15 +495,15 @@ impl CodeOwed {
             .await
             .map_err(CodeError::Refused)?;
         let code = code.trim();
-        let ok = !code.is_empty()
-            && match super::user_totp::redeem(pool, self.owner, &self.device, code).await {
-                Ok(ok) => ok,
-                Err(e) => {
-                    drop(attempt);
-                    return Err(CodeError::Tenancy(e.into()));
-                }
-            };
+        let redeem = user_totp::redeem(pool, self.owner, &self.device, code);
+        let (attempt, ok) = attempt
+            .check_code(code, redeem)
+            .await
+            .map_err(|e| CodeError::Tenancy(e.into()))?;
         attempt.settle_code(Some(ok), code, CodeStep::SignIn).await;
+        if !ok && !code.is_empty() {
+            user_totp::audit(pool, self.owner, "totp_failed").await;
+        }
         Ok(ok.then_some(self.verified))
     }
 }
@@ -561,7 +562,9 @@ async fn check_user_password(
         password::verify_dummy_async(password).await?;
         return Ok(None);
     };
-    let outcome = password::verify_login_in(HashLane::Login, password, &user.password_hash).await?;
+    let stored = &user.password_hash;
+    let outcome =
+        password::check_login_in::<User>(HashLane::Login, password, stored, &user.id).await?;
     if !user.active || !outcome.is_match() {
         return Ok(None);
     }
@@ -711,7 +714,7 @@ mod tests {
         else {
             panic!("no password_hash: {values:?}");
         };
-        let ok = password::verify_async("typed-pw-1158", hash).await;
+        let ok = password::is_current("typed-pw-1158", hash).await;
         assert!(ok.unwrap(), "{hash}");
     }
 

@@ -34,7 +34,7 @@ use super::user::AdminUser;
 use super::{login_view, session, sso_provider};
 use crate::auth::sso::link::{signal_refused, Account, AccountLookup, EmailLookup};
 use crate::orm::signals::auth::{
-    meta_from_parts, send_user_logged_in, AuthFailureReason, AuthRequestMeta, UserLoggedInContext,
+    meta_of, send_user_logged_in, AuthFailureReason, AuthRequestMeta, UserLoggedInContext,
 };
 
 /// The auth-signal `source` for a bare-admin SSO sign-in.
@@ -200,8 +200,8 @@ async fn sso_callback(
         Err(_) => return login_error(&state, "expired"),
     };
     let scope = sso_scope(&state);
-    let path = format!("/login/sso/{slug}");
-    let door = login_door(&state, meta_from_parts(&extensions, &headers, Some(&path)));
+    let meta = || meta_of(&uri, &extensions, &headers);
+    let door = login_door(&state, meta());
     let attempt = match crate::auth::sso::policy::throttle_begin(
         &scope,
         &door,
@@ -250,7 +250,6 @@ async fn sso_callback(
     // so a verified email never creates a link here.
     let key = cfg.key(LinkSource::Admin);
     let accounts = AdminAccounts(&state.pool);
-    let meta = || meta_from_parts(&extensions, &headers, Some(&path));
     let policy = crate::auth::sso::policy::EffectivePolicy::new(cfg.policy.clone(), false)
         .with_lifecycle(cfg.lifecycle.clone());
     let request = crate::auth::sso::policy::AdmitRequest::new(
@@ -283,9 +282,7 @@ async fn sso_callback(
                 key: &key,
                 identity: &identity,
                 tenant: state.config.tenant.clone(),
-                extensions: &extensions,
-                headers: &headers,
-                path: &path,
+                request: meta(),
             };
             crate::auth::sso::policy::refuse(&ctx, &r).await;
             attempt.failed().await;
@@ -471,7 +468,7 @@ mod second_factor {
             tracing::error!(target: "rustango::admin::sso", "signed-in user has no id");
             return login_error(state, "config");
         };
-        let mut pending = Pending::new(secret, uid, &user.password_hash);
+        let mut pending = Pending::new(secret, uid, &user.password_hash, user.sessions_revoked_at);
         // Signed with the rest, so the code step keeps the provider's lifetime.
         pending.session_ttl = Some(session_ttl);
         pending.next = next;
@@ -509,7 +506,7 @@ mod second_factor {
         headers: HeaderMap,
         Form(form): Form<CodeInput>,
     ) -> Response {
-        use crate::auth::login_throttle::LoginScope;
+        use crate::auth::login_throttle::{CodeStep, LoginScope};
         let Some(secret) = state.config.session_secret.as_ref() else {
             return login_error(&state, "disabled");
         };
@@ -536,12 +533,12 @@ mod second_factor {
             Ok(None) => return login_error(&state, "nouser"),
             Err(e) => return ApiError::page_outage("admin SSO: reading the user", &e),
         };
-        if !user.active || !pending.pwf.matches(secret, &user.password_hash) {
+        let revoked = user.sessions_revoked_at;
+        if !user.active || !pending.survives(secret, &user.password_hash, None, revoked) {
             return login_error(&state, "expired");
         }
         // Same lock and limits as the password login's code check.
-        let meta = meta_from_parts(&extensions, &headers, Some("/login/sso-totp"));
-        let door = super::login_door(&state, meta);
+        let door = super::login_door(&state, meta_of(&uri, &extensions, &headers));
         let attempt = match door.begin(&LoginScope::Admin, &ip, &user.username).await {
             Ok(a) => a,
             Err(refused) => return refused,
@@ -564,10 +561,10 @@ mod second_factor {
             Err(e) => return ApiError::page_outage("admin SSO: redeeming a code", &e),
         };
         if !accepted {
-            if code.is_empty() {
-                attempt.prompted().await;
-            } else {
-                attempt.failed().await;
+            attempt
+                .settle_code(Some(false), code, CodeStep::SignIn)
+                .await;
+            if !code.is_empty() {
                 let source = crate::orm::audit::AuditSource::User {
                     id: pending.uid.to_string(),
                 };

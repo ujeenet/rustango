@@ -30,6 +30,8 @@
 // This module owns the sync calls the lint bans elsewhere.
 #![allow(clippy::disallowed_methods)]
 
+#[cfg(feature = "admin")]
+use crate::auth::login_throttle::LoginRefused;
 use crate::auth::password_hashers::VerifyOutcome;
 use crate::boot_slot::BootSlot;
 use crate::core::{ModelSchema, SqlValue, UpdateQuery};
@@ -98,7 +100,7 @@ pub fn verify(password: &str, stored_hash: &str) -> Result<bool, PasswordError> 
 
 /// Generate a random password of the requested length.
 ///
-/// Uses an alphabet of 58 characters (a–z, A–Z, 2–9; ambiguous
+/// Uses an alphabet of 57 characters (a–z, A–Z, 2–9; ambiguous
 /// characters `0`, `O`, `1`, `l`, `I` are excluded so the password
 /// can be read aloud or transcribed without confusion). The generator
 /// is `OsRng`-backed; output is suitable for one-shot operator-driven
@@ -113,7 +115,7 @@ pub fn verify(password: &str, stored_hash: &str) -> Result<bool, PasswordError> 
 pub fn generate(length: usize) -> String {
     assert!(length > 0, "password length must be > 0");
     use argon2::password_hash::rand_core::{OsRng, RngCore};
-    // 58 unambiguous chars (no 0/O, 1/l/I).
+    // 57 unambiguous chars (no 0/O, 1/l/I).
     const ALPHABET: &[u8] = b"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let mut rng = OsRng;
     let mut out = String::with_capacity(length);
@@ -126,13 +128,18 @@ pub fn generate(length: usize) -> String {
         }
         let byte = buf[buf.len() - filled];
         filled -= 1;
-        // Reject-and-retry to avoid modulo bias.
-        let max = u8::try_from(ALPHABET.len() - 1).expect("alphabet < 256 chars");
-        if byte <= max.saturating_mul(255 / max) {
-            out.push(ALPHABET[(byte as usize) % ALPHABET.len()] as char);
+        if let Some(c) = pick(byte, ALPHABET) {
+            out.push(c as char);
         }
     }
     out
+}
+
+/// The character `byte` stands for; `None` for one past the last whole round
+/// of `alphabet`, which would favour the first characters.
+fn pick(byte: u8, alphabet: &[u8]) -> Option<u8> {
+    let whole = 256 - 256 % alphabet.len();
+    (usize::from(byte) < whole).then(|| alphabet[usize::from(byte) % alphabet.len()])
 }
 
 /// A valid argon2id hash of a random throwaway password at the current
@@ -321,6 +328,49 @@ pub(crate) async fn verify_login_in(
             HasherError::Busy => PasswordError::Busy,
             e => PasswordError::Verify(e.to_string()),
         })
+}
+
+/// [`verify_login_in`] at a sign-in door: a hash no hasher reads is logged and
+/// matches nothing, at the cost of a verify, so the answer does not show that
+/// the account exists. `model` and `id` name the row in the log.
+///
+/// # Errors
+/// [`PasswordError::Busy`] only.
+#[cfg(feature = "admin")]
+pub(crate) async fn check_login_in(
+    lane: HashLane,
+    password: &str,
+    stored: &str,
+    model: &'static ModelSchema,
+    id: i64,
+) -> Result<VerifyOutcome, PasswordError> {
+    match verify_login_in(lane, password, stored).await {
+        Err(PasswordError::Busy) => Err(PasswordError::Busy),
+        Err(e) => {
+            tracing::error!(target: "rustango::passwords", table = model.table, id, error = %e, "cannot read the stored password hash; the sign-in is refused");
+            let password = password.to_owned();
+            off_runtime_in(lane, move || verify_dummy(&password)).await?;
+            Ok(VerifyOutcome::Mismatch)
+        }
+        ok => ok,
+    }
+}
+
+/// Whether `password` is the current one, for a change-password form.
+///
+/// # Errors
+/// [`LoginRefused::Busy`] when no hashing slot frees up in time.
+#[cfg(feature = "admin")]
+pub(crate) async fn verify_current(
+    password: &str,
+    stored: &str,
+    model: &'static ModelSchema,
+    id: i64,
+) -> Result<bool, LoginRefused> {
+    check_login_in(HashLane::Login, password, stored, model, id)
+        .await
+        .map(|outcome| outcome.is_match())
+        .map_err(|_| LoginRefused::Busy)
 }
 
 /// A fresh hash of `password` when `stored` is below today's cost. Call
@@ -767,6 +817,19 @@ mod tests {
     fn verify_rejects_wrong_password() {
         let h = hash(&secrets::password("user")).unwrap();
         assert!(!verify(&secrets::password("wrong"), &h).unwrap());
+    }
+
+    /// Every character of a generated password is as likely as any other.
+    #[test]
+    fn every_character_is_equally_likely() {
+        for size in [57, 10, 256] {
+            let alphabet: Vec<u8> = (0..=255).take(size).collect();
+            let mut hits = vec![0; size];
+            for c in (0..=255).filter_map(|byte| pick(byte, &alphabet)) {
+                hits[usize::from(c)] += 1;
+            }
+            assert!(hits.iter().all(|n| *n == 256 / size), "{size}: {hits:?}");
+        }
     }
 
     #[test]

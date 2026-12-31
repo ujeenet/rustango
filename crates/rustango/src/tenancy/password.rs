@@ -15,9 +15,11 @@
 #![allow(clippy::disallowed_methods)]
 
 use super::error::TenancyError;
-use crate::auth::login_throttle::LoginRefused;
+use crate::auth::password_hashers::VerifyOutcome;
 use crate::auth::passwords;
 use crate::auth::passwords::PasswordError;
+use crate::core::Model;
+use crate::sql::Auto;
 
 /// Hash a plaintext password with the configured Argon2id parameters.
 ///
@@ -66,15 +68,29 @@ fn verify_error(e: PasswordError) -> TenancyError {
     }
 }
 
-/// [`crate::auth::passwords::verify_login`] in `lane`: the configured
-/// hasher chain, with the upgrade to store on a match.
-pub(crate) async fn verify_login_in(
+/// [`passwords::check_login_in`] for row `id` of `T`: the configured hasher
+/// chain, with the upgrade to store on a match.
+///
+/// # Errors
+/// [`TenancyError::Busy`] only.
+pub(crate) async fn check_login_in<T: Model>(
     lane: HashLane,
     plaintext: &str,
     stored: &str,
-) -> Result<crate::auth::password_hashers::VerifyOutcome, TenancyError> {
-    passwords::verify_login_in(lane, plaintext, stored)
+    id: &Auto<i64>,
+) -> Result<VerifyOutcome, TenancyError> {
+    let id = id.get().copied().unwrap_or_default();
+    passwords::check_login_in(lane, plaintext, stored, T::SCHEMA, id)
         .await
+        .map_err(verify_error)
+}
+
+/// Whether `plaintext` is the current password, by the login's hasher chain.
+/// For a command, which says why a stored hash cannot be read.
+pub(crate) async fn is_current(plaintext: &str, stored: &str) -> Result<bool, TenancyError> {
+    passwords::verify_login(plaintext, stored)
+        .await
+        .map(|outcome| outcome.is_match())
         .map_err(verify_error)
 }
 
@@ -98,23 +114,6 @@ pub async fn hash_async(plaintext: &str) -> Result<String, TenancyError> {
         .map_err(|_| TenancyError::Busy)?
 }
 
-/// [`verify`] on the blocking pool. Use this from async code.
-///
-/// # Errors
-/// As [`verify`], or [`TenancyError::Busy`].
-pub async fn verify_async(plaintext: &str, phc_hash: &str) -> Result<bool, TenancyError> {
-    verify_async_in(HashLane::Login, plaintext, phc_hash).await
-}
-
-/// [`verify_async`] for a change-password form: an unreadable hash is a wrong password.
-pub(crate) async fn verify_current(plaintext: &str, phc_hash: &str) -> Result<bool, LoginRefused> {
-    match verify_async(plaintext, phc_hash).await {
-        Ok(ok) => Ok(ok),
-        Err(TenancyError::Busy) => Err(LoginRefused::Busy),
-        Err(_) => Ok(false),
-    }
-}
-
 /// The checks of a change-password form that need no row; the error is
 /// shown to the user. An empty `confirm` is one the client did not send.
 pub(crate) fn check_change(current: &str, new: &str, confirm: &str) -> Result<(), String> {
@@ -133,14 +132,14 @@ pub(crate) fn check_change(current: &str, new: &str, confirm: &str) -> Result<()
 /// [`verify_dummy`] on the blocking pool. Use this from async code.
 ///
 /// # Errors
-/// [`TenancyError::Busy`], exactly when [`verify_async`] would be busy.
+/// [`TenancyError::Busy`], exactly when a verify would be busy.
 pub async fn verify_dummy_async(plaintext: &str) -> Result<(), TenancyError> {
     verify_dummy_async_in(HashLane::Login, plaintext).await
 }
 
 pub(crate) use crate::auth::passwords::HashLane;
 
-/// [`verify_async`] in `lane`.
+/// [`verify`] on the blocking pool, in `lane`.
 pub(crate) async fn verify_async_in(
     lane: HashLane,
     plaintext: &str,
@@ -209,9 +208,9 @@ mod tests {
     async fn async_variants_do_not_block_the_runtime() {
         let (h, n) = ticks_while(hash_async("hunter2")).await;
         assert!(n >= 2, "hash_async stalled the runtime ({n} ticks)");
-        let (ok, n) = ticks_while(verify_async("hunter2", &h.unwrap())).await;
+        let (ok, n) = ticks_while(verify_async_in(HashLane::Login, "hunter2", &h.unwrap())).await;
         assert!(ok.unwrap());
-        assert!(n >= 2, "verify_async stalled the runtime ({n} ticks)");
+        assert!(n >= 2, "verify_async_in stalled the runtime ({n} ticks)");
         let (r, n) = ticks_while(verify_dummy_async("hunter2")).await;
         assert!(r.is_ok());
         assert!(n >= 2, "verify_dummy_async stalled the runtime ({n} ticks)");

@@ -772,7 +772,7 @@ async fn finish_member(
         user_id: member_id,
         username: s.user.username.clone(),
         is_superuser: s.user.is_superuser,
-        request: auth::meta_from_parts(&parts.extensions, &parts.headers, Some(parts.uri.path())),
+        request: auth::meta_of(&parts.uri, &parts.extensions, &parts.headers),
         tenant: Some(t.org.slug.clone()),
     })
     .await;

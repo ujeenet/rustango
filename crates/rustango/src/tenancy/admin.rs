@@ -58,19 +58,20 @@ use crate::auth::login_throttle::{ClientIp, LoginRefused, LoginScope};
 use crate::auth::sso::approval;
 #[cfg(feature = "admin-sso")]
 use crate::auth::sso::policy::TenantSettings;
-use crate::auth::{password_validators, signed_cookie};
+use crate::auth::{password_validators, passwords, signed_cookie};
 use crate::core::{Model, UserId};
-use crate::forms::csrf;
-use crate::http::{cookies, error_pages};
+use crate::forms::csrf::{self, CsrfConfig};
+use crate::http::{cookies, error_pages, local_path};
 use crate::middleware::csp_nonce;
 use crate::orm::audit::AuditSource;
-use crate::orm::signals::auth::meta_from_parts;
+use crate::orm::signals::auth::meta_of;
 use crate::styles;
 use chrono::Utc;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
 use axum::body::Body;
+use axum::http::request::Parts;
 use axum::http::{header, Extensions, HeaderMap, HeaderValue, Method, Request, StatusCode, Uri};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::Router;
@@ -78,6 +79,7 @@ use tera::{Context, Tera};
 use tower::ServiceExt;
 use tracing::warn;
 
+use super::auth::User;
 pub use super::console_access::ConsoleAccess;
 use super::console_access::{session_cookie, ConsoleRefused, ConsoleSignIn};
 use super::extractors::TenantRejection;
@@ -511,6 +513,16 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
         // pair as the console: the layer checks token and Origin, and
         // inside it `csrf_context` sets the token every form renders.
         // `layer`, not `route_layer`: everything here is the fallback.
+        // The sign-in forms check the token themselves, to show an expired
+        // form again instead of the layer's 403.
+        let mut csrf_config = CsrfConfig::default();
+        if session.is_some() {
+            csrf_config = csrf_config.exempt_path(TenantPage::Login.mount(&routes).path());
+            #[cfg(feature = "totp")]
+            {
+                csrf_config = csrf_config.exempt_path(TenantPage::LoginTotp.mount(&routes).path());
+            }
+        }
         let router = Router::new().fallback(move |req: Request<Body>| {
             let pools = pools.clone();
             let registry_url = registry_url.clone();
@@ -556,7 +568,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
                 .layer(axum::middleware::from_fn(
                     crate::admin::csrf_context::csrf_context,
                 ))
-                .layer(csrf::layer()),
+                .layer(csrf::layer_with_session_policy(csrf_config)),
         )
     }
 }
@@ -836,14 +848,10 @@ async fn handle_request<DB: TenantDb>(
         if is(TenantPage::Logout) && method == Method::POST {
             use crate::orm::signals::auth::send_user_logged_out;
             use crate::orm::signals::auth::UserLoggedOutContext;
-            // Best-effort: decode the session cookie so the signal
-            // carries user_id / username. Receivers tolerate `None`.
-            let (uid, uname) = decode_session_user(&parts.headers, cfg, &org);
-            let meta = meta_from_parts(
-                &parts.extensions,
-                &parts.headers,
-                Some(routes.logout_url.as_str()),
-            );
+            // For the signal; a dead cookie still names its user's id.
+            let uid = decode_session_user(&parts.headers, cfg, &org);
+            let mut username = None;
+            let meta = meta_of(&parts.uri, &parts.extensions, &parts.headers);
             // End the user's sessions everywhere. An impersonation logout
             // ends only that impersonation.
             end_impersonation_session(&parts.headers, cfg, &org).await;
@@ -855,18 +863,22 @@ async fn handle_request<DB: TenantDb>(
                         actor:
                             SessionActor::User {
                                 id,
+                                username: name,
                                 sessions_revoked_at,
                                 ..
                             },
                         payload,
-                    } => signed_cookie::revoke_sessions::<super::auth::User>(
-                        &pool,
-                        id,
-                        sessions_revoked_at,
-                        payload.iat,
-                    )
-                    .await
-                    .map_err(TenancyError::from),
+                    } => {
+                        username = Some(name);
+                        signed_cookie::revoke_sessions::<User>(
+                            &pool,
+                            id,
+                            sessions_revoked_at,
+                            payload.iat,
+                        )
+                        .await
+                        .map_err(TenancyError::from)
+                    }
                     // Never report a logout that did not happen.
                     SessionCheck::Error(e) => Err(e),
                     _ => Ok(()),
@@ -878,7 +890,7 @@ async fn handle_request<DB: TenantDb>(
             send_user_logged_out(UserLoggedOutContext {
                 source: "tenant_admin",
                 user_id: uid,
-                username: uname,
+                username,
                 request: meta,
                 tenant: Some(org.slug.clone()),
             })
@@ -909,14 +921,14 @@ async fn handle_request<DB: TenantDb>(
                 if let Some(limit) = routes.idle_limit() {
                     match limit.check(payload.seen, Utc::now().timestamp()) {
                         Idle::Ended => {
+                            let to = tenant_login_url(&parts, routes, cookie_path);
                             return idle_sign_out(
                                 limit,
-                                &path,
+                                &to,
                                 &parts.headers,
-                                cfg,
-                                routes,
+                                &flash::Signer::tenant(&cfg.secret, &org),
                                 cookie_path,
-                            )
+                            );
                         }
                         Idle::Stale => {
                             *active = Some(ActiveSession {
@@ -931,7 +943,8 @@ async fn handle_request<DB: TenantDb>(
                 actor = Some(who);
             }
             SessionCheck::Anonymous => {
-                return redirect_to_tenant_login(&path, routes, cookie_path).into_response();
+                return Redirect::to(&tenant_login_url(&parts, routes, cookie_path))
+                    .into_response();
             }
             SessionCheck::Error(e) => {
                 return TenantRejection::page("tenancy::admin::session", e);
@@ -1190,27 +1203,15 @@ impl SessionActor {
     }
 }
 
-/// Read the user id out of a session cookie, so the logout signal can
-/// name the user without a database query.
-///
-/// The cookie holds only `uid`, so the username is always `None`; look
-/// it up separately if you need it. Any decode problem — missing
-/// cookie, bad signature, expired, wrong slug — gives `(None, None)`.
-fn decode_session_user(
-    headers: &HeaderMap,
-    cfg: &TenantSessionConfig,
-    org: &Org,
-) -> (Option<i64>, Option<String>) {
-    let Some(cookie_value) = read_cookie(headers, tenant_console::COOKIE_NAME) else {
-        return (None, None);
-    };
-    let Some(tenant) = TenantSlug::of(org) else {
-        return (None, None);
-    };
-    match tenant_console::decode(&cfg.secret, &tenant, &cookie_value) {
-        Ok(p) => (p.user_id().map(UserId::get), None),
-        Err(_) => (None, None),
-    }
+/// The user id in a session cookie, for the logout signal; `None` for a
+/// cookie this tenant did not sign or that expired.
+fn decode_session_user(headers: &HeaderMap, cfg: &TenantSessionConfig, org: &Org) -> Option<i64> {
+    let cookie_value = read_cookie(headers, tenant_console::COOKIE_NAME)?;
+    let tenant = TenantSlug::of(org)?;
+    tenant_console::decode(&cfg.secret, &tenant, &cookie_value)
+        .ok()?
+        .user_id()
+        .map(UserId::get)
 }
 
 async fn validate_session(
@@ -1291,8 +1292,8 @@ async fn validate_session(
     let Some(uid) = payload.user_id() else {
         return SessionCheck::Anonymous;
     };
-    let users: Vec<super::auth::User> = match super::auth::User::objects()
-        .where_(super::auth::User::id.eq(uid.get()))
+    let users: Vec<User> = match User::objects()
+        .where_(User::id.eq(uid.get()))
         .fetch(tenant_pool)
         .await
     {
@@ -1359,22 +1360,16 @@ impl ActiveSession {
     }
 }
 
-/// To the sign-in page, which says why. A script's request keeps the dead
+/// To the sign-in page `to`, which says why. A script's request keeps the dead
 /// cookie, so the next page load still learns the reason.
 fn idle_sign_out(
     limit: IdleLimit,
-    path: &str,
+    to: &str,
     headers: &HeaderMap,
-    cfg: &TenantSessionConfig,
-    routes: &RouteConfig,
+    signer: &flash::Signer<'_>,
     cookie_path: &str,
 ) -> Response {
-    let to = tenant_login_url(path, routes, cookie_path);
-    let mut resp = flash::signed_redirect(
-        &cfg.secret,
-        &to,
-        flash::Flash::Error(&limit.ended_message()),
-    );
+    let mut resp = signer.redirect(to, flash::Flash::Error(&limit.ended_message()));
     if error_pages::is_page_load(headers) {
         resp.headers_mut().append(
             header::SET_COOKIE,
@@ -1382,10 +1377,6 @@ fn idle_sign_out(
         );
     }
     resp
-}
-
-fn redirect_to_tenant_login(next_path: &str, routes: &RouteConfig, cookie_path: &str) -> Redirect {
-    Redirect::to(&tenant_login_url(next_path, routes, cookie_path))
 }
 
 /// Read a small console form. These pages take a raw body, which axum's own
@@ -1404,11 +1395,26 @@ pub(super) async fn read_form<T: serde::de::DeserializeOwned>(body: Body) -> Res
         .map_err(|_| (StatusCode::BAD_REQUEST, "malformed form").into_response())
 }
 
-/// The sign-in page that comes back to `next_path`.
-fn tenant_login_url(next_path: &str, routes: &RouteConfig, cookie_path: &str) -> String {
-    let next = tenant_next(Some(next_path), routes, cookie_path)
-        .unwrap_or_else(|| tenant_home(cookie_path));
-    format!("{}?next={}", routes.login_url, urlencoding_lite(&next))
+/// The sign-in page that comes back to what `parts` asked for. With no page
+/// to come back to it names none, so the landing rules decide.
+fn tenant_login_url(parts: &Parts, routes: &RouteConfig, cookie_path: &str) -> String {
+    let asked = parts.uri.path_and_query().map_or("/", |p| p.as_str());
+    match local_path::wanted_page(&parts.method, asked) {
+        Some(page) => {
+            let next = tenant_next(Some(page), routes, cookie_path)
+                .unwrap_or_else(|| tenant_home(cookie_path));
+            login_url_to(Some(&next), routes)
+        }
+        None => login_url_to(None, routes),
+    }
+}
+
+/// The sign-in page carrying `next`.
+fn login_url_to(next: Option<&str>, routes: &RouteConfig) -> String {
+    match next {
+        Some(n) => format!("{}?next={}", routes.login_url, urlencoding_lite(n)),
+        None => routes.login_url.clone(),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1425,8 +1431,9 @@ async fn login_form(
     #[cfg(feature = "admin-sso")] registry_pool: &Pool,
 ) -> Response {
     let mut next: Option<String> = None;
+    let signer = flash::Signer::tenant(&cfg.secret, org);
     // Only a message this admin signed shows: a crafted link puts no text here.
-    let error = query.and_then(|q| flash::read(&cfg.secret, &routes.login_url, q).error);
+    let error = query.and_then(|q| signer.read(&routes.login_url, q).error);
     if let Some(q) = query {
         for pair in q.split('&') {
             let Some((k, v)) = pair.split_once('=') else {
@@ -1552,6 +1559,11 @@ async fn login_form(
     resp
 }
 
+/// Shown on the form again when its token is gone, instead of a bare 403.
+#[cfg(feature = "csrf")]
+pub(super) const FORM_EXPIRED: &str =
+    "Your session expired or the form was invalid. Please try again.";
+
 #[derive(serde::Deserialize)]
 struct LoginSubmitForm {
     username: String,
@@ -1580,7 +1592,7 @@ async fn login_submit(
     let ip = ClientIp::from_parts(extensions, &headers);
     let door = LoginDoor {
         source: "tenant_admin",
-        request: meta_from_parts(extensions, &headers, Some(routes.login_url.as_str())),
+        request: meta_of(uri, extensions, &headers),
         tenant: Some(org.slug.clone()),
     };
 
@@ -1589,6 +1601,11 @@ async fn login_submit(
         Err(refused) => return refused,
     };
     let next = tenant_next(form.next.as_deref(), routes, cookie_path);
+    let signer = flash::Signer::tenant(&cfg.secret, org);
+    let back_with = |msg: &str| -> Response {
+        let to = login_url_to(next.as_deref(), routes);
+        signer.redirect(&to, flash::Flash::Error(msg))
+    };
 
     // Login CSRF: reject before the user lookup, so a forged
     // POST costs nothing and cannot probe usernames by timing.
@@ -1597,7 +1614,7 @@ async fn login_submit(
     // makes "the victim is now inside the attacker's account" possible.
     #[cfg(feature = "csrf")]
     if !csrf::verify_form_token_under_layer((uri, &headers), extensions, form.csrf.as_deref()) {
-        return (StatusCode::FORBIDDEN, "CSRF token missing or mismatched").into_response();
+        return back_with(FORM_EXPIRED);
     }
 
     // Locks bind to the org id: a registry org always has one.
@@ -1619,15 +1636,8 @@ async fn login_submit(
             return TenantRejection::page("tenancy::admin::login", e.into());
         }
     };
-    let bad_creds = || -> Response {
-        let resp = flash::signed_redirect(
-            &cfg.secret,
-            &next.as_ref().map_or_else(
-                || routes.login_url.clone(),
-                |n| format!("{}?next={}", routes.login_url, urlencoding_lite(n)),
-            ),
-            flash::Flash::Error("Invalid credentials"),
-        );
+    let bad_creds = || {
+        let resp = back_with("Invalid credentials");
         flash::keep_username(resp, &form.username, cookie_path)
     };
     let fire_failed = |reason: AuthFailureReason| door.failed(&form.username, reason);
@@ -1653,19 +1663,19 @@ async fn login_submit(
 
     // Verify before the active check so active vs inactive accounts take
     // the same time (audit H1).
-    let (ok, upgrade) = match password::verify_login_in(
-        super::password::HashLane::Login,
+    let (ok, upgrade) = match password::check_login_in::<User>(
+        password::HashLane::Login,
         &form.password,
         &user.password_hash,
+        &user.id,
     )
     .await
     {
         Ok(outcome) => (
             outcome.is_match(),
-            crate::auth::passwords::Upgrade::of(&outcome, &form.password),
+            passwords::Upgrade::of(&outcome, &form.password),
         ),
-        Err(TenancyError::Busy) => return LoginRefused::Busy.into_response(),
-        Err(_) => (false, None),
+        Err(_) => return LoginRefused::Busy.into_response(),
     };
 
     // Only after a right password, so the refusal reads as a wrong one.
@@ -1725,7 +1735,7 @@ async fn login_submit(
         Err(ConsoleRefused::NoAccess) => {
             fire_failed(AuthFailureReason::NoAccess).await;
             let text = console_access::refusal_text(tenant_pool).await;
-            flash::signed_redirect(&cfg.secret, &routes.login_url, flash::Flash::Error(&text))
+            signer.redirect(&routes.login_url, flash::Flash::Error(&text))
         }
         Err(e) => {
             warn!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "console sign-in");
@@ -1982,7 +1992,7 @@ fn change_password_form(
     query: Option<&str>,
 ) -> Html<String> {
     let messages = query
-        .map(|q| flash::read(&cfg.secret, &routes.change_password_url, q))
+        .map(|q| flash::Signer::tenant(&cfg.secret, org).read(&routes.change_password_url, q))
         .unwrap_or_default();
     let mut ctx = password_page_ctx(org, brand_storage, routes);
     ctx.insert("error", &messages.error);
@@ -2039,6 +2049,7 @@ async fn pending_signups(
     use crate::auth::sso::approval::Decider;
     use crate::auth::sso::approval::SignupDecision;
     let url = pending_signups_url(routes);
+    let signer = flash::Signer::tenant(&cfg.secret, org);
     let user = match actor {
         Some(SessionActor::User { id, .. }) => member_auth::tenant_user(pool, *id).await,
         _ => None,
@@ -2091,7 +2102,7 @@ async fn pending_signups(
                     return ApiError::page_fault("decide sign-up", &e);
                 }
             };
-        return flash::signed_redirect(&cfg.secret, &url, flash);
+        return signer.redirect(&url, flash);
     }
     if *method != Method::GET {
         return (StatusCode::METHOD_NOT_ALLOWED, "method not allowed").into_response();
@@ -2117,9 +2128,7 @@ async fn pending_signups(
             "requested_at": r.requested_at.get().map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()),
         }));
     }
-    let messages = query
-        .map(|q| flash::read(&cfg.secret, &url, q))
-        .unwrap_or_default();
+    let messages = query.map(|q| signer.read(&url, q)).unwrap_or_default();
     let mut ctx = password_page_ctx(org, brand_storage, routes);
     ctx.insert("rows", &listed);
     ctx.insert("error", &messages.error);
@@ -2219,13 +2228,9 @@ async fn change_password_submit(
         Ok(f) => f,
         Err(refused) => return refused,
     };
-    let redir_err = |msg: &str| -> Response {
-        flash::signed_redirect(
-            secret,
-            &routes.change_password_url,
-            flash::Flash::Error(msg),
-        )
-    };
+    let signer = flash::Signer::tenant(secret, org);
+    let redir = |msg: flash::Flash<'_>| signer.redirect(&routes.change_password_url, msg);
+    let redir_err = |msg: &str| redir(flash::Flash::Error(msg));
     if let Err(msg) = password::check_change(
         &form.current_password,
         &form.new_password,
@@ -2237,8 +2242,8 @@ async fn change_password_submit(
         return redir_err("Session is missing a user id; please log in again.");
     }
     // Verify the current password, then write only the password columns.
-    let users: Vec<super::auth::User> = match super::auth::User::objects()
-        .where_(super::auth::User::id.eq(user_id))
+    let users: Vec<User> = match User::objects()
+        .where_(User::id.eq(user_id))
         .fetch(tenant_pool)
         .await
     {
@@ -2250,7 +2255,8 @@ async fn change_password_submit(
     let Some(mut user) = users.into_iter().next() else {
         return redir_err("Your account no longer exists; please log in again.");
     };
-    let verify = password::verify_current(&form.current_password, &user.password_hash);
+    let stored = &user.password_hash;
+    let verify = passwords::verify_current(&form.current_password, stored, User::SCHEMA, user_id);
     let Some(tenant) = TenantSlug::of(org) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
     };
@@ -2280,9 +2286,9 @@ async fn change_password_submit(
             return redir_err("Could not update the password; please try again.");
         }
     };
-    match crate::auth::passwords::store_password_change(
+    match passwords::store_password_change(
         tenant_pool,
-        <super::auth::User as Model>::SCHEMA,
+        User::SCHEMA,
         &user.id,
         &user.password_hash,
         &new_hash,
@@ -2302,11 +2308,7 @@ async fn change_password_submit(
     let Some(tenant) = TenantSlug::of(org) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
     };
-    let mut resp = flash::signed_redirect(
-        secret,
-        &routes.change_password_url,
-        flash::Flash::Ok("Password updated"),
-    );
+    let mut resp = redir(flash::Flash::Ok("Password updated"));
     resp.headers_mut().append(
         header::SET_COOKIE,
         // The same session, re-bound to the new hash: it keeps its expiry.
@@ -2329,7 +2331,7 @@ async fn change_password_submit(
 async fn audit_password(tenant_pool: &Pool, user_id: i64, action: &str) {
     crate::auth::account_audit::record_or_log(
         tenant_pool,
-        <super::auth::User as Model>::SCHEMA.table,
+        User::SCHEMA.table,
         user_id,
         AuditSource::User {
             id: user_id.to_string(),
@@ -2450,8 +2452,8 @@ async fn set_password(
 async fn link_unused(tenant_pool: &Pool, user_id: i64, issued_micros: i64) -> bool {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
-    let users: Vec<super::auth::User> = match super::auth::User::objects()
-        .where_(super::auth::User::id.eq(user_id))
+    let users: Vec<User> = match User::objects()
+        .where_(User::id.eq(user_id))
         .fetch(tenant_pool)
         .await
     {
@@ -2503,7 +2505,7 @@ pub(super) fn tenant_next(
 ) -> Option<String> {
     // `local_path::login_next` owns the shape check (`safe_next`)
     // and the login/logout loop guard. Do not hand-roll them here.
-    let s = crate::http::local_path::login_next(next, &routes.login_url, &routes.logout_url)?;
+    let s = local_path::login_next(next, &routes.login_url, &routes.logout_url)?;
     // A prefix tenant shares its host: `/` is the console, `/t2/` another tenant.
     routes::stays_under(&s, cookie_path).then_some(s)
 }
@@ -2720,7 +2722,6 @@ mod resolver_error_tests {
     use crate::error::test_env;
     use crate::sql::SqlitePool;
     use crate::tenancy::{HeaderResolver, TenancyError};
-    use axum::http::request::Parts;
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
     struct Failing;
@@ -2888,6 +2889,7 @@ mod resolver_error_tests {
 #[cfg(test)]
 mod sanitize_next_tests {
     use crate::tenancy::routes::RouteConfig;
+    use axum::http::{Method, Request};
 
     /// Where a password sign-in with this `next` and no landing rule lands.
     fn sanitize_next_with_routes(s: Option<&str>, routes: &RouteConfig, cp: &str) -> String {
@@ -2985,17 +2987,18 @@ mod sanitize_next_tests {
     /// which would loop, become the tenant home.
     #[test]
     fn the_gate_keeps_next_but_for_login_and_logout() {
-        let loc = |path: &str, routes: &RouteConfig, cp: &str| {
-            let r = axum::response::IntoResponse::into_response(super::redirect_to_tenant_login(
-                path, routes, cp,
-            ));
-            r.headers()["location"].to_str().unwrap().to_owned()
+        let to = |method: Method, path: &str, routes: &RouteConfig, cp: &str| {
+            let req = Request::builder().method(method).uri(path);
+            let (parts, ()) = req.body(()).unwrap().into_parts();
+            super::tenant_login_url(&parts, routes, cp)
         };
+        let loc = |path: &str, routes: &RouteConfig, cp: &str| to(Method::GET, path, routes, cp);
         let host = RouteConfig::default();
         for (p, next) in [
             ("/", "%2F"),
             ("/admin", "%2Fadmin"),
             ("/admin/posts", "%2Fadmin%2Fposts"),
+            ("/admin/posts?page=2", "%2Fadmin%2Fposts%3Fpage%3D2"),
         ] {
             assert_eq!(loc(p, &host, "/"), format!("/login?next={next}"), "{p}");
         }
@@ -3007,6 +3010,9 @@ mod sanitize_next_tests {
             assert_eq!(loc(p, &pre, "/t1"), format!("/t1/login?next={next}"), "{p}");
         }
         assert_eq!(loc("/t1/login", &pre, "/t1"), "/t1/login?next=%2Ft1%2F");
+        // A POST has no page to come back to: its path would answer 405.
+        let posted = to(Method::POST, "/admin/posts/1/delete", &host, "/");
+        assert_eq!(posted, "/login");
     }
 
     /// A rule path joins under a prefix, and never as `//` on a host.

@@ -232,6 +232,21 @@ async fn login_csrf(app: &Router, slug: &str) -> Option<String> {
     tokens.into_iter().next()
 }
 
+/// Back at the form with a message, and no session.
+#[cfg(feature = "csrf")]
+fn assert_form_refused(resp: &axum::response::Response, what: &str) {
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{what}");
+    let to = resp.headers()["location"].to_str().unwrap();
+    let form = to.starts_with("/__login?error=") && to.contains("expired");
+    assert!(form, "{what}: {to}");
+    let mut cookies = resp.headers().get_all("set-cookie").iter();
+    let session = |v: &str| v.starts_with("rustango_tenant_session=");
+    assert!(
+        !cookies.any(|v| v.to_str().is_ok_and(session)),
+        "{what}: a refused login must not mint a session"
+    );
+}
+
 /// A login POST with no CSRF token is refused, and refused *before*
 /// the credentials are looked at — so a third-party page cannot sign
 /// the victim's browser into an attacker-controlled account.
@@ -257,8 +272,8 @@ async fn login_without_a_csrf_token_is_refused() {
     let pools = Arc::new(TenantPools::new(pool.clone()));
     let app = build_app(pools, url);
 
-    // Correct credentials, no token. Must be 403 — not a 303 into a
-    // session, and not the invalid-credentials redirect either.
+    // Correct credentials, no token: neither a session nor the
+    // invalid-credentials redirect.
     let body = serde_urlencoded::to_string([
         ("username", "alice"),
         ("password", &secrets::password("hunter2")),
@@ -272,20 +287,7 @@ async fn login_without_a_csrf_token_is_refused() {
         .body(Body::from(body))
         .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(
-        resp.status(),
-        StatusCode::FORBIDDEN,
-        "a login POST with no CSRF token must be refused"
-    );
-    assert!(
-        !resp
-            .headers()
-            .get_all("set-cookie")
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .any(|v| v.starts_with("rustango_tenant_session=")),
-        "a refused login must not mint a session"
-    );
+    assert_form_refused(&resp, "no CSRF token");
 
     // A cookie without a matching form field is still refused — the
     // token has to be posted back, not merely held.
@@ -303,11 +305,8 @@ async fn login_without_a_csrf_token_is_refused() {
         .header("content-type", "application/x-www-form-urlencoded")
         .body(Body::from(body))
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "cookie alone is not enough; the form must echo the token"
-    );
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_form_refused(&resp, "a cookie alone; the form must echo the token");
 
     // A full pair from a foreign Origin is refused: tenants
     // share an apex, so another tenant's page can plant the cookie.
@@ -327,11 +326,8 @@ async fn login_without_a_csrf_token_is_refused() {
         .header("content-type", "application/x-www-form-urlencoded")
         .body(Body::from(body))
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "a matching pair from a foreign Origin must be refused"
-    );
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_form_refused(&resp, "a matching pair from a foreign Origin");
 
     // And the real flow still works.
     let body = serde_urlencoded::to_string([

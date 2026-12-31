@@ -39,6 +39,7 @@ use crate::core::SqlValue;
 use crate::env;
 use crate::orm::audit;
 use crate::orm::audit::{AuditOp, AuditSource, PendingEntry};
+use crate::orm::signals::auth::AuthRequestMeta;
 use crate::sql::{Pool, UnsavedRow};
 #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
 use axum::http::{Extensions, HeaderMap};
@@ -1479,9 +1480,7 @@ pub(crate) struct RefusalContext<'a> {
     pub key: &'a ProviderKey,
     pub identity: &'a Identity,
     pub tenant: Option<String>,
-    pub extensions: &'a Extensions,
-    pub headers: &'a HeaderMap,
-    pub path: &'a str,
+    pub request: AuthRequestMeta,
 }
 
 /// Record a refusal: server log, an audit row naming the rule, the
@@ -1528,7 +1527,7 @@ pub(crate) async fn refuse(ctx: &RefusalContext<'_>, refusal: &Refusal) {
         ctx.signal_source,
         &ctx.identity.profile,
         refusal.failure_reason(),
-        crate::orm::signals::auth::meta_from_parts(ctx.extensions, ctx.headers, Some(ctx.path)),
+        ctx.request.clone(),
         ctx.tenant.clone(),
     )
     .await;

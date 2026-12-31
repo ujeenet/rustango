@@ -344,10 +344,12 @@ impl AuthBackend for ModelBackend {
 
         // Verify before the active check so active vs inactive accounts
         // take the same time (audit H1/N4).
-        let ok = password::verify_login_in(HashLane::Credential, &password, &user.password_hash)
-            .await
-            .map_err(AuthError::from_hash)?
-            .is_match();
+        let stored = &user.password_hash;
+        let ok =
+            password::check_login_in::<User>(HashLane::Credential, &password, stored, &user.id)
+                .await
+                .map_err(AuthError::from_hash)?
+                .is_match();
         // Only after a right password, so the refusal reads as a wrong one.
         // Its extra reads are not timing-hidden; the caller knew the password.
         let ok = ok && basic_allowed(pool, registry.as_ref(), &tenant, &user).await?;

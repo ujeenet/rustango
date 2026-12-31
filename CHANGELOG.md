@@ -239,15 +239,26 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Live events: a clean-up of old events that fails no longer makes every client load everything again.
 - Live reload: the documented setup no longer reloads the page for ever. Compressed, partial and very large pages are sent unchanged.
 - `DebugPanelState::default()` keeps 100 requests, as `new()` does.
+- Sign-in: an account whose stored password hash cannot be read gets the same answer as a wrong password, and the cause is in the log. Before, some sign-in pages answered with an error.
+- Change password, in the pages and in the commands, accepts every password hash that sign-in accepts, such as PBKDF2 or bcrypt.
 - Account lockout: when the cache does not store a lock, the failed sign-ins stay counted and the error is logged. Before, the account got a new set of tries.
 - A locked sign-in's `Retry-After` is the time the lock has left, not its full length.
 - Failed API keys have their own limit per IP address. Before, a program with a dead key could lock out the people who share its address.
+- Admin: wrong two-factor codes at sign-in no longer count as wrong passwords, and a wrong code when setting up a new device is written to the audit log.
+- `CodeOwed::verify` writes a wrong code to the audit log.
+- Admin SSO and operator console: a logout also ends a sign-in that still waits for its two-factor code.
+- Admin: the session and the sign-in signal carry the username as it is stored, not as it was typed.
+- Tenant admin: a message on a page is bound to its tenant. Before, a link with a message from one tenant showed it on another.
+- Tenant admin: sign-in goes back to the page you asked for with its query, such as `?page=2`. After a form sent while signed out it goes to the start page, not to an address that answers `405`.
+- Tenant admin: a sign-in or code form left open too long is shown again with a message, not as a bare `403`.
+- `user_logged_out` carries the username for tenant admins and operators, and all auth signals carry the path the client asked for.
 - A `401` from the JSON sign-in, the route gates, the `Principal` extractor, the media routes, HMAC and the agent token has a `WWW-Authenticate` header.
 - Operator console: a form address opened as a page, and a sign-in after a form, go to the page the form is on.
 - Operator console: "Test connection" says why a new tenant's database or name cannot be used.
 - Operator console: the hosts page answers with an error, not `404`, when the registry cannot be read.
 - Operator console: pages fit the width of a phone.
 - `SessionUser` and `SessionOperator` log an error when the database cannot be read. The visitor still counts as signed out.
+- Generated passwords use every allowed character equally often.
 
 ## [0.99.4] — 2026-12-28
 
