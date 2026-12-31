@@ -27,7 +27,7 @@ use crate::auth::{login_throttle, password_validators, passwords, signed_cookie}
 use crate::forms::csrf;
 use crate::orm::audit::AuditSource;
 use crate::orm::signals::auth::meta_of;
-use crate::sql::Pool;
+use crate::sql::{ExecError, Pool};
 use crate::{sql, styles};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
@@ -738,27 +738,44 @@ async fn change_password_submit(
         None,
     ))
     .into_response();
-    // The same session, re-bound to the new hash: it keeps its expiry (an
-    // SSO sign-in may have minted a shorter one).
-    let minted = state.config.session_secret.as_ref().and_then(|secret| {
-        let val = cookies::cookie_from_headers(&headers, SESSION_COOKIE)?;
-        Some((secret, session::decode_full(secret, val)?.1.exp))
-    });
-    if let Some((secret, exp)) = minted {
-        let auth_hash = PasswordFingerprint::of(secret, &new_hash);
-        let cookie_value = session::encode_until(
-            secret,
-            session::CookieUser::new(user_id, session.username.clone(), session.is_superuser),
-            &auth_hash,
-            sessions_revoked_at(&row).unwrap_or_default(),
-            exp,
-            state.config.idle,
-        );
-        if let Some(v) = session::set_cookie(&cookie_value, state.config.secure_cookies()) {
-            resp.headers_mut().insert(header::SET_COOKIE, v);
-        }
+    if let Some((secret, own)) = own_cookie(&state, &headers) {
+        let bound = session::CookieAuth {
+            auth_hash: PasswordFingerprint::of(secret, &new_hash),
+            ..own
+        };
+        let revoked_at = sessions_revoked_at(&row).unwrap_or_default();
+        reissue_cookie(&state, &mut resp, secret, &session, &bound, revoked_at);
     }
     resp
+}
+
+/// The key and the session cookie this browser sent.
+fn own_cookie<'a>(
+    state: &'a AppState,
+    headers: &HeaderMap,
+) -> Option<(&'a AdminSessionSecret, session::CookieAuth)> {
+    let secret = state.config.session_secret.as_ref()?;
+    let value = cookies::cookie_from_headers(headers, SESSION_COOKIE)?;
+    Some((secret, session::decode_full(secret, value)?.1))
+}
+
+/// Set the same session's cookie again, bound to `own`'s hash and past
+/// `revoked_at`. It keeps its expiry: an SSO sign-in may have a shorter one.
+fn reissue_cookie(
+    state: &AppState,
+    resp: &mut Response,
+    secret: &AdminSessionSecret,
+    session: &AdminSession,
+    own: &session::CookieAuth,
+    revoked_at: Option<DateTime<Utc>>,
+) {
+    let user =
+        session::CookieUser::new(own.user_id, session.username.clone(), session.is_superuser);
+    let idle = state.config.idle;
+    let value = session::encode_until(secret, user, &own.auth_hash, revoked_at, own.exp, idle);
+    if let Some(v) = session::set_cookie(&value, state.config.secure_cookies()) {
+        resp.headers_mut().insert(header::SET_COOKIE, v);
+    }
 }
 
 fn render_change_password_form(
@@ -924,6 +941,7 @@ async fn totp_reenroll(
 async fn totp_enroll_submit(
     state: AppState,
     ip: ClientIp,
+    headers: HeaderMap,
     Form(form): Form<TotpEnrollInput>,
 ) -> Response {
     // An impersonation has no user row to act on.
@@ -999,15 +1017,30 @@ async fn totp_enroll_submit(
         .into_response();
     }
     totp_audit(&state, &session, user_id, "totp_enroll").await;
-    Html(render_totp_enroll(
-        &state,
-        true,
-        "",
-        "",
-        None,
-        Some("Two-factor authentication is now enabled."),
-    ))
-    .into_response()
+    let done = Some("Two-factor authentication is now enabled.");
+    let mut resp = Html(render_totp_enroll(&state, true, "", "", None, done)).into_response();
+    if let Err(e) = end_other_sessions(&state, &headers, &session, &mut resp).await {
+        return ApiError::page_fault("ending sessions after TOTP enrolment", &e);
+    }
+    resp
+}
+
+/// A new second factor ends the user's sessions that never gave one. This
+/// browser's lives on, set again in `resp` past the cut-off.
+#[cfg(feature = "totp")]
+async fn end_other_sessions(
+    state: &AppState,
+    headers: &HeaderMap,
+    session: &AdminSession,
+    resp: &mut Response,
+) -> Result<(), ExecError> {
+    let Some((secret, own)) = own_cookie(state, headers) else {
+        return Ok(());
+    };
+    if let Some(cutoff) = end_sessions(state, secret, &own).await? {
+        reissue_cookie(state, resp, secret, session, &own, Some(cutoff));
+    }
+    Ok(())
 }
 
 /// An audit row for a TOTP change on the signed-in user's own entry.
@@ -1097,6 +1130,26 @@ async fn totp_disable_submit(
 
 // ============================================================ Logout (POST)
 
+/// End every session of the user behind the still-live cookie `own`, and
+/// answer the cut-off. `None` when the cookie is dead: only a live one may.
+async fn end_sessions(
+    state: &AppState,
+    secret: &AdminSessionSecret,
+    own: &session::CookieAuth,
+) -> Result<Option<DateTime<Utc>>, ExecError> {
+    let before = match live_check(&state.pool, secret, own.user_id, own).await {
+        GateCheck::Live {
+            sessions_revoked_at,
+            ..
+        } => sessions_revoked_at,
+        GateCheck::Reject => return Ok(None),
+        GateCheck::DbError(e) => return Err(e),
+    };
+    signed_cookie::revoke_sessions::<AdminUser>(&state.pool, own.user_id, before, own.iat).await?;
+    // Read after the stamp, so it is never the earlier of the two.
+    Ok(Some(signed_cookie::logout_cutoff_at(before, own.iat)))
+}
+
 async fn logout_submit(
     State(state): State<AppState>,
     uri: Uri,
@@ -1118,24 +1171,8 @@ async fn logout_submit(
     });
     // End the user's sessions everywhere; only a live cookie may.
     if let Some((secret, (_, auth))) = &decoded {
-        let revoked = match live_check(&state.pool, secret, auth.user_id, auth).await {
-            GateCheck::Live {
-                sessions_revoked_at,
-                ..
-            } => {
-                signed_cookie::revoke_sessions::<AdminUser>(
-                    &state.pool,
-                    auth.user_id,
-                    sessions_revoked_at,
-                    auth.iat,
-                )
-                .await
-            }
-            GateCheck::Reject => Ok(()),
-            // Never report a logout that did not happen.
-            GateCheck::DbError(e) => Err(e),
-        };
-        if let Err(e) = revoked {
+        // Never report a logout that did not happen.
+        if let Err(e) = end_sessions(&state, secret, auth).await {
             return ApiError::page_fault("logout", &e);
         }
     }
@@ -1529,7 +1566,7 @@ enum GateCheck {
     /// account deactivated.
     Reject,
     /// The live state could not be read; the caller fails closed.
-    DbError(crate::sql::ExecError),
+    DbError(ExecError),
 }
 
 /// The row's logout cut-off; `Err` when it is set but unreadable.

@@ -24,11 +24,11 @@ use super::{
 };
 use crate::admin::totp_store::Stored;
 use crate::auth::login_throttle::{ClientIp, CodeStep, LoginScope};
-use crate::auth::signed_cookie::PendingSecondFactor as Pending;
+use crate::auth::signed_cookie::{self, PendingSecondFactor as Pending};
 use crate::auth::totp::TotpSecret;
 use crate::http::api_errors::ApiError;
-use crate::http::Form;
-use crate::tenancy::{auth, operator_totp};
+use crate::http::{cookies, Form};
+use crate::tenancy::{auth, operator_totp, session};
 
 const PENDING_COOKIE: &str = "rustango_op_totp";
 /// Domain tag: a pending cookie is never a valid MAC of a session.
@@ -118,7 +118,7 @@ impl Gate {
 }
 
 fn pending_cookie(value: &str, max_age: i64) -> HeaderValue {
-    crate::auth::signed_cookie::console_cookie(PENDING_COOKIE, value, "/", max_age)
+    signed_cookie::console_cookie(PENDING_COOKIE, value, "/", max_age)
 }
 
 fn code_url(next: &str) -> String {
@@ -158,7 +158,7 @@ async fn pending_operator(
     headers: &HeaderMap,
 ) -> Result<Option<auth::PasswordVerified<auth::Operator>>, ExecError> {
     use crate::core::Column as _;
-    let Some(pending) = crate::http::cookies::cookie_from_headers(headers, PENDING_COOKIE)
+    let Some(pending) = cookies::cookie_from_headers(headers, PENDING_COOKIE)
         .and_then(|v| Pending::open(&state.session_secret, TAG, v))
     else {
         return Ok(None);
@@ -251,6 +251,23 @@ async fn audit(state: &ConsoleState, op: &auth::Operator, verb: &str, step: &str
         detail,
     )
     .await;
+}
+
+/// A new second factor ends the operator's sessions that never gave one.
+/// `cookie_iat` is this browser's, or 0 for none; `op` then holds the
+/// cut-off, so a cookie made from it lives on.
+async fn end_sessions(
+    state: &ConsoleState,
+    id: i64,
+    op: &mut auth::Operator,
+    cookie_iat: i64,
+) -> Result<(), Response<Body>> {
+    let before = op.sessions_revoked_at;
+    signed_cookie::revoke_sessions::<auth::Operator>(&state.registry, id, before, cookie_iat)
+        .await
+        .map_err(|e| super::registry_fault("could not end the other sessions", &e))?;
+    op.sessions_revoked_at = Some(signed_cookie::logout_cutoff_at(before, cookie_iat));
+    Ok(())
 }
 
 // ----------------------------- /login/totp
@@ -380,7 +397,12 @@ pub(super) async fn code_submit(
     if enrolled {
         audit(&state, &op, "totp_enroll", "login").await;
     }
-    let op = op.complete(&state.registry).await;
+    let mut op = op.complete(&state.registry).await;
+    if enrolled {
+        if let Err(resp) = end_sessions(&state, oid, &mut op, 0).await {
+            return resp;
+        }
+    }
     let mut resp = start_session(&state, &op, &next, door.request).await;
     resp.headers_mut()
         .append(header::SET_COOKIE, pending_cookie("", 0));
@@ -451,8 +473,9 @@ async fn begin(
 /// `POST /account/totp`: confirm the enrollment with a code.
 pub(super) async fn account_confirm(
     State(state): State<ConsoleState>,
-    Extension(op): Extension<auth::Operator>,
+    Extension(mut op): Extension<auth::Operator>,
     ip: ClientIp,
+    headers: HeaderMap,
     Form(form): Form<AccountInput>,
 ) -> Response<Body> {
     let attempt = match begin(&op, &ip).await {
@@ -495,14 +518,18 @@ pub(super) async fn account_confirm(
         );
     }
     audit(&state, &op, "totp_enroll", "account").await;
-    account_page(
-        &state,
-        &op,
-        true,
-        None,
-        None,
-        Some("Two-factor sign-in is now on."),
-    )
+    let own = cookies::cookie_from_headers(&headers, session::COOKIE_NAME)
+        .and_then(|v| session::decode(&state.session_secret, v).ok());
+    if let Err(resp) = end_sessions(&state, oid, &mut op, own.map_or(0, |c| c.iat)).await {
+        return resp;
+    }
+    let done = Some("Two-factor sign-in is now on.");
+    let mut resp = account_page(&state, &op, true, None, None, done);
+    resp.headers_mut().append(
+        header::SET_COOKIE,
+        super::new_session_cookie(&state, oid, &op),
+    );
+    resp
 }
 
 /// `POST /account/totp/disable`: a current code turns the device off.

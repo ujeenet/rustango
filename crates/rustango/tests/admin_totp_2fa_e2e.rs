@@ -362,6 +362,53 @@ async fn the_enrollment_code_cannot_sign_in() {
     assert!(!sess, "the enrollment code signed in a second time");
 }
 
+/// Turning the second factor on ends the user's other sessions, which never
+/// gave one; this browser stays signed in, under its old expiry.
+#[tokio::test]
+async fn enrolling_ends_the_other_sessions() {
+    let (pool, _secret) = seed().await;
+    let password = secrets::password("correct horse");
+    let mut user = AdminUser::new_with_password("kira1801", &password, true).unwrap();
+    user.insert(&pool).await.unwrap();
+    let id = *user.id.get().unwrap();
+    let app = router(pool.clone());
+    let csrf = fetch_csrf(&app).await;
+    let other = session_cookie(&app, &csrf, "kira1801", "").await;
+    let first = session_cookie(&app, &csrf, "kira1801", "").await;
+    let send = |cookie: String, form: Option<String>| {
+        let req = Request::builder()
+            .method(if form.is_some() { "POST" } else { "GET" })
+            .uri(format!("{PREFIX}/account/totp"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header(header::COOKIE, format!("rustango_csrf={csrf}; {cookie}"))
+            .body(form.map_or_else(Body::empty, Body::from))
+            .unwrap();
+        app.clone().oneshot(req)
+    };
+    assert_eq!(
+        send(other.clone(), None).await.unwrap().status(),
+        StatusCode::OK
+    );
+    send(first.clone(), None).await.unwrap();
+    let device = totp_store::device(&pool, id).await.expect("pending");
+    let secret = TotpSecret::from_base32(&device.secret_base32).unwrap();
+    let code = totp::generate(&secret, Default::default());
+    let form = format!("_csrf={csrf}&totp_code={code}");
+    let done = send(first.clone(), Some(form)).await.unwrap();
+    assert_eq!(done.status(), StatusCode::OK);
+    let kept = done.headers().get_all(header::SET_COOKIE).iter();
+    let kept = kept
+        .filter_map(|v| v.to_str().ok()?.split(';').next())
+        .find(|v| v.starts_with("rustango_admin_session="))
+        .expect("this browser stays signed in")
+        .to_owned();
+    for old in [other, first] {
+        let resp = send(old, None).await.unwrap();
+        assert_ne!(resp.status(), StatusCode::OK, "an old session lives on");
+    }
+    assert_eq!(send(kept, None).await.unwrap().status(), StatusCode::OK);
+}
+
 /// A superuser with a confirmed device. Own user per test: the login
 /// lock is process-global.
 async fn enrolled_user(pool: &Pool, name: &str) -> (i64, TotpSecret) {

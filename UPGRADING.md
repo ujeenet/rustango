@@ -255,6 +255,8 @@ Most apps change nothing, but read the list. There is no migration.
   `values()`, raw queries, the admin and the REST API; a list that holds one
   fails too. Leave such rows out with `NOT isempty(column)`, or make the column
   nullable and store `NULL`.
+- **Turning on two-factor sign-in** in the operator console or the bare admin
+  signs the user out everywhere else.
 
 ## 0.99.4
 

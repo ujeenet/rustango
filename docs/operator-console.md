@@ -147,7 +147,7 @@ From the CLI: [`list-operators` / `set-operator-active`](manage.md#list-operator
 
 ## Two-factor sign-in
 
-With the `totp` feature, an operator can add an authenticator app under **Two-factor sign-in** (`/account/totp`). The page shows a setup key and an `otpauth://` link until a code confirms it. Turning it off takes a current code.
+With the `totp` feature, an operator can add an authenticator app under **Two-factor sign-in** (`/account/totp`). The page shows a setup key and an `otpauth://` link until a code confirms it. The confirming code also ends the operator's other sessions; this browser stays signed in. Turning it off takes a current code.
 
 Once it is on, the password alone only opens the code step (`/login/totp`); no console page answers until the code is right. Each code works once, and wrong codes count against the same limits and lock as wrong passwords. Enrolling, turning it off and every wrong code are written to the [audit log](#the-audit-log) as `totp_enroll`, `totp_disable` and `totp_failed`, never with the code.
 
