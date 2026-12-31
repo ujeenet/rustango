@@ -612,8 +612,8 @@ impl TenantUrls {
     }
 
     /// `org`'s `database_url` reference, else the template's.
-    fn database_url_ref<'o>(&self, org: &'o Org) -> Result<Cow<'o, str>, TenancyError> {
-        database_url_ref(org, self.template.as_deref()).ok_or_else(|| {
+    pub(crate) fn database_url_ref<'o>(&self, org: &'o Org) -> Result<Cow<'o, str>, TenancyError> {
+        database_url_ref(org, self.template.as_deref())?.ok_or_else(|| {
             TenancyError::MissingDatabaseUrl {
                 slug: org.slug.clone(),
             }
@@ -622,11 +622,38 @@ impl TenantUrls {
 }
 
 /// `org`'s `database_url` reference, else `template`'s; `None` without both.
-pub(super) fn database_url_ref<'o>(org: &'o Org, template: Option<&str>) -> Option<Cow<'o, str>> {
-    match org.database_url.as_deref() {
-        Some(url) => Some(url.into()),
-        None => template.map(|t| t.replace("{slug}", &org.slug).into()),
+///
+/// # Errors
+/// As [`fill_url_template`].
+pub(super) fn database_url_ref<'o>(
+    org: &'o Org,
+    template: Option<&str>,
+) -> Result<Option<Cow<'o, str>>, TenancyError> {
+    match (org.database_url.as_deref(), template) {
+        (Some(url), _) => Ok(Some(url.into())),
+        (None, Some(t)) => fill_url_template(t, &org.slug)
+            .map(|url| Some(url.into()))
+            .map_err(|why| TenancyError::Validation(format!("tenant `{}`: {why}", org.slug))),
+        (None, None) => Ok(None),
     }
+}
+
+/// What a tenant database URL template puts the slug in place of.
+const SLUG_PLACEHOLDER: &str = "{slug}";
+
+/// `template` as tenant `slug`'s own database URL.
+///
+/// # Errors
+/// Why a template without `{slug}` is refused. It never quotes the template,
+/// which may hold a password.
+pub(super) fn fill_url_template(template: &str, slug: &str) -> Result<String, &'static str> {
+    if !template.contains(SLUG_PLACEHOLDER) {
+        return Err(
+            "the tenant database URL template has no `{slug}`, so every tenant would share one \
+             database; put `{slug}` in the database name",
+        );
+    }
+    Ok(template.replace(SLUG_PLACEHOLDER, slug))
 }
 
 /// A schema role's refused connect, typed. The pool set the role up, so a
@@ -1207,8 +1234,8 @@ impl<DB: TenantDb> TenantPools<DB> {
 
     /// The URL of a database tenant whose `database_url` is empty, with
     /// `{slug}` replaced by its slug, such as
-    /// `"sqlite:./tenants/{slug}.db?mode=rwc"` for a file per tenant. Unset,
-    /// such a tenant is refused.
+    /// `"sqlite:./tenants/{slug}.db?mode=rwc"` for a file per tenant. Unset or
+    /// without `{slug}`, such a tenant is refused.
     #[must_use]
     pub fn url_template(mut self, template: impl Into<String>) -> Self {
         self.url_template = Some(template.into());
@@ -4153,6 +4180,12 @@ mod tests {
         });
         File::create(dir.path().join("tpl.db")).unwrap();
         pools.scoped_pool(&org).await.expect("templated pool");
+        // One file for every tenant is no template.
+        let shared = format!("sqlite:{}/tpl.db?mode=rwc", dir.path().display());
+        let fixed = TenantPools::new(registry.clone()).url_template(shared);
+        let err = fixed.scoped_pool(&org).await.map(drop).unwrap_err();
+        let err = err.to_string();
+        assert!(err.contains("{slug}") && !err.contains("tpl.db"), "{err}");
         assert!(matches!(
             TenantPools::new(registry).scoped_pool(&org).await,
             Err(TenancyError::MissingDatabaseUrl { .. })

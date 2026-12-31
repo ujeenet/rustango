@@ -606,8 +606,9 @@ impl DbServer {
         let mut out = Vec::new();
         for org in orgs {
             let verdict = match super::pools::database_url_ref(&org, template) {
-                None => Uses::Unknown("it has no database URL"),
-                Some(stored) => match secrets.resolve(&stored).await {
+                Err(_) => Uses::Unknown("the URL template has no `{slug}`"),
+                Ok(None) => Uses::Unknown("it has no database URL"),
+                Ok(Some(stored)) => match secrets.resolve(&stored).await {
                     Ok(url) => self.holds(backend, &url),
                     Err(_) => Uses::Unknown("its database URL does not resolve here"),
                 },

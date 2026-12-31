@@ -352,7 +352,8 @@ can change its tables; all three refuse a tenant in maintenance. The DDL pool is
 a small new one on each call, so take it for a table change and then
 `close().await` it: requests keep their own pool. A database
 tenant with no `database_url` opens `TenantPools::url_template`'s URL, `{slug}`
-replaced by its slug. `TenantPools::<DB>::with_registry(pool)` takes a registry on
+replaced by its slug. A template without `{slug}` is refused, since every tenant
+would open one database. `TenantPools::<DB>::with_registry(pool)` takes a registry on
 another backend than the tenants, such as SQLite tenants listed in Postgres.
 A tenant pool opens a SQLite file and never creates one, even with `mode=rwc`
 in the URL or template: provisioning and the tenant's migrations create it. A

@@ -71,6 +71,7 @@ use axum::{Json, Router};
 
 use crate::http::webhook::{verify_signature, SignatureFormat};
 
+use super::pools::fill_url_template;
 use super::preflight::Preflight;
 use super::provision::{DatabaseSource, ProvisionRequest, TenantProvisioner, TenantStorage};
 use super::provision_store::{self as store, RunState};
@@ -87,7 +88,7 @@ pub enum UrlPolicy {
     /// ```
     ///
     /// The default, and the safe one: the caller names a tenant, not a
-    /// host. See the module docs.
+    /// host. See the module docs. A template without `{slug}` is refused.
     Template(String),
 
     /// Take `database_url` from the payload.
@@ -617,7 +618,9 @@ fn build_request(
                     "no tenant database URL template is configured on this endpoint".to_owned(),
                 ));
             }
-            Some(template.replace("{slug}", &payload.slug))
+            let url = fill_url_template(template, &payload.slug)
+                .map_err(|why| Refusal::Policy(why.to_owned()))?;
+            Some(url)
         }
         (UrlPolicy::SchemaMode | UrlPolicy::Server(_), None) => None,
         (UrlPolicy::CallerSupplied, url) => {

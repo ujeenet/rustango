@@ -244,6 +244,10 @@ Most apps change nothing, but read the list. There is no migration.
   read which database it is on. By default every login may. On a locked-down
   server run `GRANT EXECUTE ON FUNCTION pg_control_system() TO <login>` in the
   tenant's database first.
+- **`url_template` and the webhook's `UrlPolicy::Template`** need `{slug}`.
+  Without it a tenant that uses the template does not open, and the webhook
+  answers `403`. Put `{slug}` in the template, or give each tenant its own URL
+  with `edit-tenant <slug> --database-url <url>`.
 
 ## 0.99.4
 

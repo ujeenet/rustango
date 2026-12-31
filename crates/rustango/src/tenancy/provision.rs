@@ -1754,14 +1754,18 @@ async fn resumed_on_registry<DB: TenantDb>(
     org: &Org,
 ) -> Result<(), TenancyError> {
     let Some(reference) = org.database_url.as_deref() else {
-        if org.storage_mode == StorageMode::Schema || pools.has_url_template() {
+        if org.storage_mode == StorageMode::Schema {
             return Ok(());
         }
-        return Err(TenancyError::Validation(format!(
-            "tenant `{}` has no database: its failed create was undone. Purge the tenant, then \
-             create it again",
-            org.slug
-        )));
+        return match pools.tenant_urls().database_url_ref(org) {
+            Ok(_) => Ok(()),
+            Err(TenancyError::MissingDatabaseUrl { .. }) => Err(TenancyError::Validation(format!(
+                "tenant `{}` has no database: its failed create was undone. Purge the tenant, \
+                 then create it again",
+                org.slug
+            ))),
+            Err(e) => Err(e),
+        };
     };
     // An unresolvable URL fails at migrate, with its own error.
     let Ok(url) = pools.resolve_secret(reference).await else {
