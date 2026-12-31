@@ -5092,6 +5092,8 @@ mod registry_endpoint_tests {
     #[cfg(feature = "sqlite")]
     use crate::sql::SqlitePool;
     #[cfg(feature = "sqlite")]
+    use crate::testkit::cwd::Cwd;
+    #[cfg(feature = "sqlite")]
     use std::fs;
 
     /// The registry's driver reads any URL as its own, so another
@@ -5265,6 +5267,7 @@ mod registry_endpoint_tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_relative_sqlite_path_is_the_same_file() {
+        let _cwd = Cwd::hold();
         let dir = tempfile::tempdir_in(".").expect("tempdir");
         let cwd = std::env::current_dir().unwrap();
         let abs = cwd.join(dir.path().file_name().unwrap()).join("reg.db");

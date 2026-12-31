@@ -12,11 +12,11 @@ use crate::core::{FieldSchema, FieldType, SqlValue};
 use crate::migrate::{MigrationScope, SchemaChange};
 #[cfg(feature = "sqlite")]
 use crate::sql;
+use crate::testkit::cwd::Cwd;
 use serde_json::{json, Value};
-use std::sync::{Mutex, OnceLock};
 #[cfg(feature = "cache")]
 use std::time::Duration;
-use std::{env, fs, io};
+use std::{fs, io};
 
 /// `start` reads its first quoted argument as a title: the URL must not be it.
 #[test]
@@ -583,7 +583,6 @@ fn make_verbs_name_the_feature_their_output_needs() {
 /// In a project that renamed the dependency to `rgo`, `make:*` writes `rgo::`.
 #[test]
 fn make_verbs_follow_a_renamed_dependency() {
-    let _guard = cwd_lock().lock().unwrap_or_else(|p| p.into_inner());
     let dir = tempfile::tempdir().unwrap();
     fs::write(
         dir.path().join("Cargo.toml"),
@@ -591,8 +590,7 @@ fn make_verbs_follow_a_renamed_dependency() {
              rgo = { package = \"rustango\", version = \"0.61\" }\n",
     )
     .unwrap();
-    let prev = env::current_dir().unwrap();
-    env::set_current_dir(dir.path()).unwrap();
+    let cwd = Cwd::change(dir.path());
     let run = make_cmd(
         "make:job",
         &["SendMail".to_owned()],
@@ -600,7 +598,7 @@ fn make_verbs_follow_a_renamed_dependency() {
         |_| true,
     );
     let body = fs::read_to_string("src/send_mail.rs");
-    let _ = env::set_current_dir(&prev);
+    drop(cwd);
     run.unwrap();
     let body = body.unwrap();
     assert!(
@@ -804,7 +802,6 @@ fn worker_records_its_runs() {
 
 /// Run `make:*` in a fresh project named `shop`; returns (output, files).
 fn run_make(cmd: &str, args: &[&str], dirs: &[&str], read: &[&str]) -> (String, Vec<String>) {
-    let _guard = cwd_lock().lock().unwrap_or_else(|p| p.into_inner());
     let dir = tempfile::tempdir().unwrap();
     fs::write(
         dir.path().join("Cargo.toml"),
@@ -815,8 +812,7 @@ fn run_make(cmd: &str, args: &[&str], dirs: &[&str], read: &[&str]) -> (String, 
         fs::create_dir_all(dir.path().join(d)).unwrap();
     }
     fs::write(dir.path().join("src/lib.rs"), "pub mod urls;\n").unwrap();
-    let prev = env::current_dir().unwrap();
-    env::set_current_dir(dir.path()).unwrap();
+    let cwd = Cwd::change(dir.path());
     let mut out = Vec::new();
     let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
     let run = make_cmd(cmd, &args, &mut out, |_| true);
@@ -824,7 +820,7 @@ fn run_make(cmd: &str, args: &[&str], dirs: &[&str], read: &[&str]) -> (String, 
         .iter()
         .map(|f| fs::read_to_string(f).unwrap_or_default())
         .collect();
-    let _ = env::set_current_dir(&prev);
+    drop(cwd);
     run.unwrap();
     (String::from_utf8(out).unwrap(), files)
 }
@@ -1725,16 +1721,6 @@ fn viewset_template_tenant_uses_tenant_router() {
     }
 }
 
-/// CWD is process-global; tests that chdir must be serialized
-/// or `cargo test`'s default thread-pool will race them and
-/// trip "No such file or directory" when one test's tempdir
-/// drop runs while another is restoring CWD. This static
-/// mutex serializes every chdir-based test in this module.
-fn cwd_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-}
-
 /// `make:worker` puts this name into the generated binary, so a
 /// wrong answer is a path that cannot compile.
 #[test]
@@ -1777,7 +1763,6 @@ fn package_name_tolerates_spacing_and_missing_tables() {
 /// asserting the result.
 #[test]
 fn project_uses_tenancy_detects_inline_features_array() {
-    let _guard = cwd_lock().lock().unwrap_or_else(|p| p.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let cargo = dir.path().join("Cargo.toml");
     fs::write(
@@ -1792,10 +1777,9 @@ rustango = { version = "0.30", features = ["tenancy", "manage"] }
 "#,
     )
     .unwrap();
-    let prev = env::current_dir().unwrap();
-    env::set_current_dir(dir.path()).unwrap();
+    let cwd = Cwd::change(dir.path());
     let detected = project_uses_tenancy();
-    let _ = env::set_current_dir(&prev);
+    drop(cwd);
     assert!(
         detected,
         "inline-table dep with `tenancy` in features should auto-detect"
@@ -1806,7 +1790,6 @@ rustango = { version = "0.30", features = ["tenancy", "manage"] }
 /// table form when `tenancy` isn't listed.
 #[test]
 fn project_uses_tenancy_false_when_feature_absent() {
-    let _guard = cwd_lock().lock().unwrap_or_else(|p| p.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let cargo = dir.path().join("Cargo.toml");
     fs::write(
@@ -1821,10 +1804,9 @@ rustango = { version = "0.30", features = ["postgres", "manage"] }
 "#,
     )
     .unwrap();
-    let prev = env::current_dir().unwrap();
-    env::set_current_dir(dir.path()).unwrap();
+    let cwd = Cwd::change(dir.path());
     let detected = project_uses_tenancy();
-    let _ = env::set_current_dir(&prev);
+    drop(cwd);
     assert!(
         !detected,
         "no tenancy feature → must default to single-tenant scaffold"
@@ -1834,17 +1816,15 @@ rustango = { version = "0.30", features = ["postgres", "manage"] }
 /// A relative `migrations` still finds the app folders beside it.
 #[test]
 fn check_dirs_scans_apps_beside_a_bare_migrations_dir() {
-    let _guard = cwd_lock().lock().unwrap_or_else(|p| p.into_inner());
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir_all(dir.path().join("migrations")).unwrap();
     fs::create_dir_all(dir.path().join("blog/migrations")).unwrap();
-    let prev = env::current_dir().unwrap();
-    env::set_current_dir(dir.path()).unwrap();
+    let cwd = Cwd::change(dir.path());
     let labels: Vec<String> = check_dirs(Path::new("migrations"), true)
         .into_iter()
         .map(|(app, _)| app)
         .collect();
-    let _ = env::set_current_dir(&prev);
+    drop(cwd);
     assert_eq!(labels, ["", "blog/"]);
 }
 
@@ -1853,12 +1833,10 @@ fn check_dirs_scans_apps_beside_a_bare_migrations_dir() {
 /// the safer single-tenant default.
 #[test]
 fn project_uses_tenancy_false_when_cargo_toml_missing() {
-    let _guard = cwd_lock().lock().unwrap_or_else(|p| p.into_inner());
     let dir = tempfile::tempdir().unwrap();
-    let prev = env::current_dir().unwrap();
-    env::set_current_dir(dir.path()).unwrap();
+    let cwd = Cwd::change(dir.path());
     let detected = project_uses_tenancy();
-    let _ = env::set_current_dir(&prev);
+    drop(cwd);
     assert!(!detected);
 }
 
@@ -3419,14 +3397,12 @@ fn settings_audit_tells_unset_mail_from_console() {
 
 /// Runs `f` in a project with this Cargo.toml.
 fn in_project<T>(manifest: &str, f: impl FnOnce() -> T) -> T {
-    let _guard = cwd_lock().lock().unwrap_or_else(|p| p.into_inner());
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir_all(dir.path().join("src/blog")).unwrap();
     fs::write(dir.path().join("Cargo.toml"), manifest).unwrap();
-    let prev = env::current_dir().unwrap();
-    env::set_current_dir(dir.path()).unwrap();
+    let cwd = Cwd::change(dir.path());
     let out = f();
-    let _ = env::set_current_dir(&prev);
+    drop(cwd);
     out
 }
 
