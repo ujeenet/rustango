@@ -93,9 +93,10 @@ use crate::http::{cookies, local_path, Form};
 use crate::middleware::access_log::AccessLogLayer;
 use crate::orm::signals::auth::meta_of;
 use crate::server::{welcome, DocsLink};
+use crate::tenancy::org_edit::DATABASE_URL_FIELD;
 use crate::tenancy::provision::TenantProvisioner;
 use crate::tenancy::server::LinkApex;
-use crate::tenancy::{server, TenantPoolInvalidator};
+use crate::tenancy::{registry_audit, server, TenantPoolInvalidator};
 use crate::{sql, styles};
 use chrono::Utc;
 use serde_json::{json, Map, Value};
@@ -1927,10 +1928,6 @@ const LOCKED_ORG_FIELDS: &[&str] = &[
     "favicon_path",
 ];
 
-/// `database_url` is editable but special: empty submit means "keep
-/// current", and we never render the existing value into the input.
-const DATABASE_URL_FIELD: &str = "database_url";
-
 /// The edit form's note on the stored `database_url`: an `env://` name is
 /// shown, a sealed or literal value never is.
 fn database_url_hint(stored: &str) -> String {
@@ -2178,24 +2175,7 @@ async fn org_edit_submit(
         pools.invalidate(&slug).await;
     }
 
-    // Audit row: operator-side config edits should leave a trail
-    // alongside impersonation. We record the columns touched,
-    // omitting `database_url` itself even on rotation (it's a
-    // credentialed URL — we record the FACT of rotation, not the
-    // value).
-    let mut detail = Map::new();
-    detail.insert("action".into(), Value::String("org.edit".into()));
-    let touched_cols: Vec<&str> = applied
-        .touched
-        .iter()
-        .copied()
-        .filter(|c| *c != DATABASE_URL_FIELD)
-        .collect();
-    detail.insert("fields".into(), json!(touched_cols));
-    if database_url_changed {
-        detail.insert("database_url_rotated".into(), json!(true));
-    }
-    emit_op_audit(&state.registry, &slug, &op, "edit", detail).await;
+    emit_op_audit(&state.registry, &slug, &op, "edit", applied.audit_detail()).await;
 
     let notice = if database_url_changed {
         format!(
@@ -2253,8 +2233,7 @@ async fn emit_op_audit(
     verb: &str,
     extra: Map<String, Value>,
 ) {
-    let mut changes = extra;
-    changes.insert("tenant_slug".into(), Value::String(slug.to_owned()));
+    let changes = registry_audit::tenant_detail(slug, extra);
     emit_registry_audit(registry, "rustango_orgs", slug, operator, verb, changes).await;
 }
 
@@ -2295,18 +2274,11 @@ async fn record_registry_audit(
     extra: Map<String, Value>,
 ) -> Result<(), UnsavedRow> {
     let operator_id = operator.id.require()?;
-    let mut changes = extra;
-    changes.insert("operator_id".into(), json!(operator_id));
-
     // Log the action here, not at each call site, so the log and the
     // audit trail always cover the same actions. Field *names* only:
     // logging the whole blob would leak a credential the day a caller
     // puts a value in it.
-    let fields: Vec<&str> = changes
-        .keys()
-        .filter(|k| k.as_str() != "operator_id")
-        .map(String::as_str)
-        .collect();
+    let fields: Vec<&str> = extra.keys().map(String::as_str).collect();
     tracing::info!(
         target: ACTION_TARGET,
         event = "operator_action",
@@ -2318,14 +2290,9 @@ async fn record_registry_audit(
         "operator action",
     );
 
-    let entry = crate::orm::audit::PendingEntry::new(
-        entity_table,
-        entity_pk.to_owned(),
-        crate::orm::audit::AuditOp::Action,
-        crate::orm::audit::AuditSource::Custom(format!("operator:{operator_id}:{verb}")),
-        Value::Object(changes),
-    );
-    if let Err(e) = crate::orm::audit::emit_one(registry, &entry).await {
+    let door = registry_audit::Door::Operator(operator_id);
+    let written = registry_audit::record(registry, door, entity_table, entity_pk, verb, extra);
+    if let Err(e) = written.await {
         // The action happened but was not recorded. Loud on purpose: a
         // trail with a silent hole in it is worse than a short one.
         tracing::error!(

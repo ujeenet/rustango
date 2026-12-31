@@ -637,7 +637,7 @@ one of two ways:
   (`username`, argon2 `password_hash`, `is_superuser`, `active`, `created_at`);
   changing a password revokes that user's other sessions. Optional TOTP
   two-factor is available behind the `totp` feature, with enrollment under
-  `/account/totp`.
+  `/account/totp`; enrolling also ends the user's other sessions.
 
   ```rust
   let admin = admin::Builder::new(pool)

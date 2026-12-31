@@ -14,13 +14,16 @@ use std::sync::Mutex;
 use crate::core::Column as _;
 
 use crate::core::tenant::{BackendKind, Org, StorageMode};
+use crate::sql::Pool;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::logins::{fleet, Discarded, Rotated};
 use crate::tenancy::manage::args::{flag_error, number, parse, positional_or_ask, Spec};
 use crate::tenancy::pools::TenantPools;
-use crate::tenancy::provision::{self, DatabaseSource, TenantStorage};
+use crate::tenancy::provision::{self, DatabaseSource, ProvisionOutcome, TenantStorage};
+use crate::tenancy::provision_store::ProvisioningRun;
 use crate::tenancy::TenantDb;
-use crate::tenancy::{manage_interactive, FirstAdminHandover, Handover};
+use crate::tenancy::{manage_interactive, registry_audit, FirstAdminHandover, Handover};
+use serde_json::Map;
 
 // ---------- create-tenant ----------
 
@@ -62,7 +65,7 @@ pub(super) async fn create_tenant<W: Write + Send, DB: TenantDb>(
     // dies halfway leaves a trace. Recording is
     // best-effort inside `provision_tenant_recorded`: bookkeeping must not
     // be what fails a tenant creation.
-    let (_run, mut outcome) = provision::provision_tenant_recorded_or_resume(
+    let made = provision::provision_tenant_recorded_or_resume(
         pools,
         registry_url,
         dir,
@@ -71,7 +74,18 @@ pub(super) async fn create_tenant<W: Write + Send, DB: TenantDb>(
         Some("cli"),
         resume,
     )
-    .await?;
+    .await;
+    let recorded = audit_create(&pools.registry_pool(), &request.slug, resume, &made).await;
+    let (_run, mut outcome) = match made {
+        Ok(made) => made,
+        Err(e) => {
+            // The create's own error is the one to show.
+            if let Err(lost) = &recorded {
+                tracing::error!(target: "rustango::tenancy::audit", slug = %request.slug, error = %lost, "a failed create was NOT written to the audit log");
+            }
+            return Err(e);
+        }
+    };
 
     let w = progress.into_inner();
     if let Some(handover) = &handover {
@@ -92,6 +106,8 @@ pub(super) async fn create_tenant<W: Write + Send, DB: TenantDb>(
             }
         }
     }
+    // After the link: it is shown only once.
+    recorded?;
     match &outcome.migrations {
         // The observer already printed the `--no-migrate` line; the
         // verb has never followed it with a summary.
@@ -116,6 +132,29 @@ pub(super) async fn create_tenant<W: Write + Send, DB: TenantDb>(
         }
     }
     Ok(())
+}
+
+/// The row of a `create-tenant`. A failed one has a row too: the org may be
+/// there all the same.
+async fn audit_create(
+    registry: &Pool,
+    slug: &str,
+    resume: bool,
+    made: &Result<(ProvisioningRun, ProvisionOutcome), TenancyError>,
+) -> Result<(), TenancyError> {
+    let verb = match (resume, made.is_ok()) {
+        (false, true) => "create",
+        (false, false) => "create_failed",
+        (true, true) => "resume",
+        (true, false) => "resume_failed",
+    };
+    let (slug, run) = match made {
+        // The run may have gone on under another slug than the one asked for.
+        Ok((run, done)) => (done.slug.as_str(), run.id.get().copied()),
+        Err(_) => (slug, None),
+    };
+    let detail = run.map_or_else(Map::new, |id| registry_audit::entry("run_id", id));
+    registry_audit::tenant_cli(registry, slug, verb, detail).await
 }
 
 /// Renders the engine's step events as the lines `create-tenant` has
@@ -573,6 +612,8 @@ pub(super) async fn drop_tenant<W: Write + Send, DB: TenantDb>(
         decommission::decommission(pools, &slug, super::super::decommission::Action::Deactivate)
             .await
             .map_err(|e| TenancyError::Validation(format!("drop-tenant: {e}")))?;
+    let registry = pools.registry_pool();
+    registry_audit::tenant_cli(&registry, &slug, "tenant_deactivate", Map::new()).await?;
     if report.no_change {
         writeln!(w, "tenant `{slug}` already inactive — no change")?;
         return Ok(());
@@ -666,6 +707,9 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
         )));
     }
 
+    // Before the outcome: a purge that stops half-way has destroyed something too.
+    let registry = pools.registry_pool();
+    registry_audit::tenant_cli(&registry, &slug, "tenant_purge", Map::new()).await?;
     let progress = OperationProgress::new(w);
     let purged =
         decommission::purge_recorded(pools, &slug, purge_database, Some(&progress), Some("cli"))

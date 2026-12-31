@@ -52,12 +52,22 @@ pub(crate) async fn record_cli(
     id: i64,
     action: &str,
 ) -> Result<(), crate::migrate::MigrateError> {
+    ensure_log(pool).await?;
+    record(pool, table, id, AuditSource::Custom("cli".into()), action).await?;
+    Ok(())
+}
+
+/// Makes the audit log where it is missing: a verb may run before the server
+/// did.
+///
+/// # Errors
+/// Driver failures.
+pub(crate) async fn ensure_log(pool: &Pool) -> Result<(), crate::migrate::MigrateError> {
     use crate::core::Model as _;
     // A tenant's own login may not create tables, so only a missing one is made.
     let log = crate::orm::audit::AuditLog::SCHEMA.table;
     if !crate::migrate::try_table_exists_here(pool, log).await? {
         audit::ensure_table(pool).await?;
     }
-    record(pool, table, id, AuditSource::Custom("cli".into()), action).await?;
     Ok(())
 }

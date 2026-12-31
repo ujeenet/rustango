@@ -399,6 +399,25 @@ impl DbServer {
         place_of(self.backend, self.host.as_deref(), self.port)
     }
 
+    /// The columns a new server was saved with, by name, for its audit row.
+    pub(super) fn set_fields(&self) -> Vec<&'static str> {
+        [
+            ("name", true),
+            ("backend", true),
+            ("host", self.host.is_some()),
+            ("port", self.port.is_some()),
+            ("admin_user", self.admin_user.is_some()),
+            ("admin_password", self.has_password()),
+            ("tls_mode", self.tls_mode.is_some()),
+            ("maintenance_db", self.maintenance_db.is_some()),
+            ("sqlite_dir", self.sqlite_dir.is_some()),
+            ("active", true),
+        ]
+        .into_iter()
+        .filter_map(|(field, set)| set.then_some(field))
+        .collect()
+    }
+
     /// Whether an admin password is saved.
     #[must_use]
     pub fn has_password(&self) -> bool {
@@ -606,8 +625,9 @@ impl DbServer {
         let mut out = Vec::new();
         for org in orgs {
             let verdict = match super::pools::database_url_ref(&org, template) {
-                None => Uses::Unknown("it has no database URL"),
-                Some(stored) => match secrets.resolve(&stored).await {
+                Err(_) => Uses::Unknown("the URL template has no `{slug}`"),
+                Ok(None) => Uses::Unknown("it has no database URL"),
+                Ok(Some(stored)) => match secrets.resolve(&stored).await {
                     Ok(url) => self.holds(backend, &url),
                     Err(_) => Uses::Unknown("its database URL does not resolve here"),
                 },

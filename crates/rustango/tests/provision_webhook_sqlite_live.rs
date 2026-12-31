@@ -22,6 +22,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::core::tenant::{BackendKind, Org};
 use rustango::http::webhook::{sign, SignatureFormat};
+use rustango::orm::audit::AuditLog;
 use rustango::sql::{sqlx, FetcherPool as _};
 use rustango::tenancy::provision::Provisioner;
 use rustango::tenancy::provision_store as store;
@@ -231,6 +232,57 @@ async fn a_signed_delivery_creates_a_tenant() {
         "url should come from the template: {:?}",
         orgs[0].database_url
     );
+}
+
+/// The door's row: made by the webhook, with its run and no URL.
+#[tokio::test]
+async fn a_delivery_is_on_the_audit_log() {
+    let holder = tempfile::tempdir().expect("tenants dir");
+    let b = boot(&holder).await;
+    let slug = unique("trail");
+    let body = body_for(&slug, "evt-trail", Utc::now().timestamp());
+    let signature = signed(&body);
+    let sent = b.app.clone().oneshot(post(body, Some(&signature))).await;
+    let run_id = json_of(sent.unwrap()).await["run_id"].as_i64().unwrap();
+    await_run(&b, run_id).await;
+    let registry = b.pools.registry_pool();
+    // Written just after the run ends.
+    let mut rows = Vec::new();
+    for _ in 0..200 {
+        let read = AuditLog::objects().filter("entity_table", "rustango_orgs");
+        rows = read.fetch(&registry).await.unwrap();
+        if !rows.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!((&*rows[0].source, &rows[0].entity_pk), ("webhook", &slug));
+    let want = json!({"action": "create", "run_id": run_id, "tenant_slug": slug});
+    assert_eq!(rows[0].changes, want);
+}
+
+/// Without `{slug}` every tenant would open one database.
+#[tokio::test]
+async fn a_template_without_the_slug_is_refused() {
+    let holder = tempfile::tempdir().expect("tenants dir");
+    let shared = holder.path().join("shared.db");
+    let template = format!("sqlite://{}?mode=rwc", shared.display());
+    let b = boot_with(UrlPolicy::Template(template)).await;
+    let body = body_for(&unique("fixed"), "evt-fixed", Utc::now().timestamp());
+    let signature = signed(&body);
+    let resp = b.app.clone().oneshot(post(body, Some(&signature))).await;
+    let resp = resp.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let said = json_of(resp).await.to_string();
+    assert!(said.contains("{slug}"), "{said}");
+    assert!(!said.contains("shared.db"), "the URL leaked: {said}");
+    let registry = b.pools.registry_pool();
+    let orgs = Org::objects().fetch(&registry).await.unwrap();
+    assert!(orgs.is_empty(), "an org was made");
+    let runs = store::ProvisioningRun::objects().fetch(&registry).await;
+    assert!(runs.unwrap().is_empty(), "a run was opened");
+    assert!(!shared.exists(), "the shared file was made");
 }
 
 #[tokio::test]

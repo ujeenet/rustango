@@ -5,16 +5,17 @@
 //! named by `--password-env`. No output shows it.
 
 use super::args;
-use crate::core::TextEnum as _;
+use crate::core::{Model as _, TextEnum as _};
 use crate::manage_interactive;
 use std::io::Write;
 use std::time::Duration;
 
 use crate::core::tenant::BackendKind;
-use crate::sql::LoginPassword;
-use crate::tenancy::db_server::{self, DbServerSpec, PasswordChange, TlsMode};
+use crate::sql::{LoginPassword, Pool};
+use crate::tenancy::db_server::{self, DbServer, DbServerSpec, PasswordChange, TlsMode};
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::registry_audit;
 use crate::tenancy::TenantDb;
 
 use super::args::{flag_error, parse, Parsed, Spec};
@@ -149,6 +150,16 @@ fn apply_common(spec: &mut DbServerSpec, p: &Parsed) -> Result<(), TenancyError>
     Ok(())
 }
 
+async fn audit(
+    registry: &Pool,
+    name: &str,
+    verb: &str,
+    fields: &[&str],
+) -> Result<(), TenancyError> {
+    let detail = registry_audit::names(fields);
+    registry_audit::record_cli(registry, DbServer::SCHEMA.table, name, verb, detail).await
+}
+
 pub(super) async fn add_db_server<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
@@ -179,6 +190,7 @@ pub(super) async fn add_db_server<W: Write + Send, DB: TenantDb>(
         (None, false) => password_from_prompt()?,
     };
     let row = db_server::add(&registry, &spec, password.as_ref()).await?;
+    audit(&registry, &row.name, "db_server_add", &row.set_fields()).await?;
     writeln!(w, "saved database server `{}`", row.name)?;
     if let Some(warning) = row.tls_warning() {
         writeln!(w, "  warning: {warning}")?;
@@ -225,6 +237,7 @@ pub(super) async fn edit_db_server<W: Write + Send, DB: TenantDb>(
     if changed.is_empty() {
         writeln!(w, "`{name}`: nothing changed")?;
     } else {
+        audit(&registry, &name, "db_server_edit", &changed).await?;
         writeln!(w, "updated `{name}`: {}", changed.join(", "))?;
     }
     Ok(())
@@ -275,7 +288,10 @@ pub(super) async fn test_db_server<W: Write + Send, DB: TenantDb>(
 ) -> Result<(), TenancyError> {
     let p = parse(args, &name_spec("test-db-server", "test-db-server <name>"))?;
     let name = name_arg(&p, "test-db-server <name>")?;
-    let row = db_server::get(&pools.registry_pool(), &name).await?;
+    let registry = pools.registry_pool();
+    let row = db_server::get(&registry, &name).await?;
+    // A probe logs in with the saved password, so it is on the trail too.
+    audit(&registry, &name, "db_server_test", &[]).await?;
     let report = row.probe(PROBE_TIMEOUT).await?;
     let yes = |b: bool| if b { "yes" } else { "no" };
     writeln!(w, "{name} ({})", report.backend)?;
@@ -320,6 +336,7 @@ pub(super) async fn remove_db_server<W: Write + Send, DB: TenantDb>(
     let name = name_arg(&p, "remove-db-server <name>")?;
     let registry = pools.registry_pool();
     db_server::remove_with(&registry, &name, pools.secrets(), pools.template()).await?;
+    audit(&registry, &name, "db_server_delete", &[]).await?;
     writeln!(w, "removed database server `{name}`")?;
     Ok(())
 }

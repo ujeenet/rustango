@@ -24,12 +24,11 @@ use super::flash::{redirect, Flash};
 use super::{inject_op_brand, render, urlencoding_lite, ConsoleState};
 use crate::core::tenant::BackendKind;
 use crate::sql::{DialectKind, LoginPassword};
-use crate::tenancy::auth;
 use crate::tenancy::db_server::{
     self, DbServer, DbServerError, DbServerSpec, PasswordChange, TlsMode,
 };
+use crate::tenancy::{auth, registry_audit};
 
-const TABLE: &str = "rustango_db_servers";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Why an edit was not saved.
@@ -215,11 +214,16 @@ fn explain(e: &DbServerError, name: &str) -> String {
 }
 
 async fn audit(state: &ConsoleState, op: &auth::Operator, name: &str, verb: &str, fields: &[&str]) {
-    let extra = fields
-        .iter()
-        .map(|f| ((*f).to_owned(), Value::Bool(true)))
-        .collect();
-    super::emit_registry_audit(&state.registry, TABLE, name, op, verb, extra).await;
+    let extra = registry_audit::names(fields);
+    super::emit_registry_audit(
+        &state.registry,
+        DbServer::SCHEMA.table,
+        name,
+        op,
+        verb,
+        extra,
+    )
+    .await;
 }
 
 pub(super) async fn create(
@@ -241,22 +245,7 @@ pub(super) async fn create(
     .await;
     match outcome {
         Ok(row) => {
-            let mut fields = vec!["name", "backend"];
-            for (f, set) in [
-                ("host", row.host.is_some()),
-                ("port", row.port.is_some()),
-                ("admin_user", row.admin_user.is_some()),
-                ("admin_password", row.has_password()),
-                ("tls_mode", row.tls_mode.is_some()),
-                ("maintenance_db", row.maintenance_db.is_some()),
-                ("sqlite_dir", row.sqlite_dir.is_some()),
-                ("active", true),
-            ] {
-                if set {
-                    fields.push(f);
-                }
-            }
-            audit(&state, &op, &row.name, "db_server_add", &fields).await;
+            audit(&state, &op, &row.name, "db_server_add", &row.set_fields()).await;
             redirect(
                 "/db-servers",
                 Flash::Notice(&format!("saved `{}` — test it before you use it", row.name)),

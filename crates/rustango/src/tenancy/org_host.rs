@@ -762,6 +762,15 @@ pub async fn remove_host(registry: &Pool, org_slug: &str, hostname: &str) -> Res
     Ok(())
 }
 
+/// The audit verb of [`set_host_enabled`].
+pub(super) const fn enabled_verb(enabled: bool) -> &'static str {
+    if enabled {
+        "host_enable"
+    } else {
+        "host_disable"
+    }
+}
+
 /// Enable or disable an extra host without unbinding it.
 ///
 /// # Errors

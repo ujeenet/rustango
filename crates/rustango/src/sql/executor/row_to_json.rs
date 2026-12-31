@@ -6,7 +6,7 @@
 
 use super::{run_on, DecodeModel, ExecError, RowRef, SqlExecutor};
 use crate::core::{joins, FieldSchema, Join, SelectQuery, SqlValue};
-use crate::sql::{Pool, PoolTx};
+use crate::sql::{range, Pool, PoolTx};
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 use chrono::NaiveDateTime;
 use serde_json::Value;
@@ -55,8 +55,11 @@ fn json_as_is(v: Value) -> Value {
 /// What a row decoder does with a cell it cannot read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OnBadCell {
-    /// `null`, so a page still renders a dirty row.
+    /// `null`, so a page still renders a dirty row. An empty range is still
+    /// the error: as `null`, a form would save it over the stored value.
     Null,
+    /// `null` for every bad cell, where no error can be returned.
+    AnyNull,
     /// The decode error: an export must not turn data into NULL.
     Fail,
 }
@@ -64,7 +67,8 @@ pub(crate) enum OnBadCell {
 impl OnBadCell {
     fn settle(self, cell: Result<Value, sqlx::Error>) -> Result<Value, sqlx::Error> {
         match (cell, self) {
-            (Err(_), Self::Null) => Ok(Value::Null),
+            (Err(e), Self::Null) if range::is_empty_range(&e) => Err(e),
+            (Err(_), Self::Null | Self::AnyNull) => Ok(Value::Null),
             (cell, _) => cell,
         }
     }
@@ -83,6 +87,12 @@ impl CellDecode {
         on_bad: OnBadCell::Null,
     };
 
+    /// For the public decoders, which return no error.
+    const INFALLIBLE: Self = Self {
+        json: json_as_is,
+        on_bad: OnBadCell::AnyNull,
+    };
+
     /// A bad cell is an error; JSON cells untouched (engine v2 data steps).
     pub(crate) const STRICT: Self = Self {
         json: json_as_is,
@@ -90,9 +100,9 @@ impl CellDecode {
     };
 }
 
-/// A [`OnBadCell::Null`] decode, which has no error to return.
-fn lenient(row: Result<Value, sqlx::Error>) -> Value {
-    row.unwrap_or_else(|e| unreachable!("a lenient row decode failed: {e}"))
+/// An [`OnBadCell::AnyNull`] decode, which has no error to return.
+fn infallible(row: Result<Value, sqlx::Error>) -> Value {
+    row.unwrap_or_else(|e| unreachable!("an infallible row decode failed: {e}"))
 }
 
 /// A float as JSON; NaN and infinity have no JSON form.
@@ -293,13 +303,15 @@ where
     Ok(Value::Object(map))
 }
 
+/// A Postgres row as a JSON object, a cell that does not read as `null`. That
+/// includes an empty range, which [`select_rows_as_json`] refuses.
 #[must_use]
 #[cfg(feature = "postgres")]
 pub fn row_to_json(row: &sqlx::postgres::PgRow, fields: &[&'static FieldSchema]) -> Value {
-    lenient(row_to_json_pg_with(
+    infallible(row_to_json_pg_with(
         row,
         cells_of(fields),
-        CellDecode::LENIENT,
+        CellDecode::INFALLIBLE,
     ))
 }
 
@@ -341,10 +353,10 @@ fn pg_only_cell(
 #[cfg(feature = "mysql")]
 #[must_use]
 pub fn row_to_json_my(row: &sqlx::mysql::MySqlRow, fields: &[&'static FieldSchema]) -> Value {
-    lenient(row_to_json_my_with(
+    infallible(row_to_json_my_with(
         row,
         cells_of(fields),
-        CellDecode::LENIENT,
+        CellDecode::INFALLIBLE,
     ))
 }
 
@@ -398,10 +410,10 @@ fn unsigned_my(
 #[cfg(feature = "sqlite")]
 #[must_use]
 pub fn row_to_json_sqlite(row: &sqlx::sqlite::SqliteRow, fields: &[&'static FieldSchema]) -> Value {
-    lenient(row_to_json_sqlite_with(
+    infallible(row_to_json_sqlite_with(
         row,
         cells_of(fields),
-        CellDecode::LENIENT,
+        CellDecode::INFALLIBLE,
     ))
 }
 
@@ -457,7 +469,7 @@ fn row_to_json_sqlite_with<'a>(
             FieldType::Json => row.try_get::<String, _>(col).and_then(|s| {
                 match (serde_json::from_str(&s), decode.on_bad) {
                     (Ok(v), _) => Ok((decode.json)(v)),
-                    (Err(_), OnBadCell::Null) => Ok(Value::String(s)),
+                    (Err(_), OnBadCell::Null | OnBadCell::AnyNull) => Ok(Value::String(s)),
                     (Err(e), OnBadCell::Fail) => Err(bad_cell(field, format!("not JSON: {e}"))),
                 }
             }),
@@ -511,8 +523,8 @@ fn row_to_json_sqlite_with<'a>(
 /// rendering of dirty rows.
 ///
 /// # Errors
-/// SQL compilation / driver failures only — per-cell decode errors
-/// are swallowed into `Value::Null`.
+/// SQL compilation / driver failures, and an empty Postgres range. Other
+/// per-cell decode errors are swallowed into `Value::Null`.
 pub async fn select_rows_as_json(
     query: &SelectQuery,
     fields: &[&'static FieldSchema],
@@ -638,11 +650,11 @@ impl super::InsertReturningPool {
         }
     }
 
-    /// Its `fields` as JSON, a bad cell as `null`.
+    /// Its `fields` as JSON, read as [`select_rows_as_json`] does.
     #[cfg(any(feature = "admin", feature = "tenancy"))]
-    pub(crate) fn json(&self, fields: &[&'static FieldSchema]) -> Option<Value> {
+    pub(crate) fn json(&self, fields: &[&'static FieldSchema]) -> Option<Result<Value, ExecError>> {
         self.row()
-            .map(|r| lenient(json_of(r, fields, CellDecode::LENIENT)))
+            .map(|r| Ok(json_of(r, fields, CellDecode::LENIENT)?))
     }
 
     /// The model it holds, when every column was returned.

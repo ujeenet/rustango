@@ -6705,11 +6705,11 @@ impl ReadBack {
         fields: &[&'static FieldSchema],
     ) -> Option<Result<Value, ExecError>> {
         if self.pk_only {
-            return row.json(&[pk_field]).map(Ok);
+            return row.json(&[pk_field]);
         }
         match &self.related.plan.bridge {
             Some(bridge) => bridge.render_written(row, &self.related),
-            None => row.json(fields).map(Ok),
+            None => row.json(fields),
         }
     }
 

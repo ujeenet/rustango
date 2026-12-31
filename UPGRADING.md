@@ -269,6 +269,23 @@ Most apps change nothing, but read the list. There is no migration.
   type with `QueryError::TypeMismatch`: `"author__age"` with a text,
   `"created__year"` with `"2026"`, `"created__date"` with a full time. Give a
   number, or a `NaiveDate`.
+- **`purge-tenant` on PostgreSQL** is refused when the tenant's login may not
+  read which database it is on. By default every login may. On a locked-down
+  server run `GRANT EXECUTE ON FUNCTION pg_control_system() TO <login>` in the
+  tenant's database first.
+- **`url_template` and the webhook's `UrlPolicy::Template`** need `{slug}`.
+  Without it a tenant that uses the template does not open, and the webhook
+  answers `403`. Put `{slug}` in the template, or give each tenant its own URL
+  with `edit-tenant <slug> --database-url <url>`.
+- **The audit log** also has rows from the command line (source `cli`), the
+  registry admin (`user:<id>`) and the provisioning webhook (`webhook`). A
+  `manage` command fails when it cannot write its row.
+- **An empty PostgreSQL range** is an error when read, by `Range<T>`,
+  `values()`, raw queries, the admin and the REST API; a list that holds one
+  fails too. Leave such rows out with `NOT isempty(column)`, or make the column
+  nullable and store `NULL`.
+- **Turning on two-factor sign-in** in the operator console or the bare admin
+  signs the user out everywhere else.
 
 ## 0.99.4
 

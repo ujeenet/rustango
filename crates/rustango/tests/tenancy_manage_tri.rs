@@ -9,6 +9,7 @@ use rustango::auth::User;
 use rustango::core::{BulkInsertQuery, Model};
 use rustango::migrate::MigrationScope::{Registry, Tenant};
 use rustango::migrate::{file, DataOp, Migration, MigrationScope, Operation};
+use rustango::orm::audit::AuditLog;
 #[cfg(feature = "casts")]
 use rustango::orm::casts::{Cast, EncryptedString};
 #[cfg(feature = "casts")]
@@ -2276,7 +2277,7 @@ async fn org_path_prefix_is_indexed(pool: &Pool) {
 
 /// The `action`s the shell did on `table`, oldest first.
 async fn cli_actions(pool: &Pool, table: &str) -> Vec<String> {
-    let mut rows = rustango::orm::audit::AuditLog::objects()
+    let mut rows = AuditLog::objects()
         .filter("entity_table", table)
         .fetch(pool)
         .await
@@ -2356,6 +2357,83 @@ async fn account_verbs_are_audited(pool: &Pool) {
         cli_actions(&tenant, "rustango_users").await,
         ["password_reset", "password_change"]
     );
+}
+
+/// The tenant, hostname and saved-server verbs leave the rows the console
+/// leaves, from `cli`, and never a password or a URL.
+async fn registry_verbs_are_audited(pool: &Pool) {
+    let mut env = Env::new(pool).await;
+    let dir = env.dir("migrations");
+    let url = env.tenant_db_url("aud").await;
+    let taken = env.tenant_db_url("aud2").await;
+    let servers = env.dir("servers").display().to_string();
+    let mode = ["--mode", "database", "--database-url", &url];
+    let create = [&["create-tenant", "aud"][..], &mode].concat();
+    for args in [
+        &create[..],
+        &["edit-tenant", "aud", "--display-name", "Audited"],
+        &["edit-tenant", "aud", "--database-url", &taken],
+        &["add-host", "aud", "aud.example.test"],
+        &["set-host-enabled", "aud", "aud.example.test", "--off"],
+        &["set-host-enabled", "aud", "aud.example.test", "--on"],
+        &["remove-host", "aud", "aud.example.test"],
+        &["drop-tenant", "aud", "--confirm", "aud"],
+    ] {
+        env.run(&dir, args)
+            .await
+            .unwrap_or_else(|e| panic!("{}: {e}", args[0]));
+    }
+    env.run(&dir, &create).await.expect_err("the slug is taken");
+    let purge = ["purge-tenant", "aud", "--confirm", "aud"];
+    let purge = [&purge[..], &["--purge-database"]].concat();
+    env.run(&dir, &purge).await.expect("purge-tenant");
+    assert_eq!(
+        cli_actions(&env.registry, "rustango_orgs").await,
+        [
+            "create",
+            "org.edit",
+            "org.edit",
+            "host_add",
+            "host_disable",
+            "host_enable",
+            "host_remove",
+            "tenant_deactivate",
+            "create_failed",
+            "tenant_purge",
+        ]
+    );
+    if env.backend() == BackendKind::Sqlite {
+        for args in [
+            &["add-db-server", "files", "--sqlite-dir", &servers][..],
+            &["test-db-server", "files"],
+            &["edit-db-server", "files", "--off"],
+            &["remove-db-server", "files"],
+        ] {
+            env.run(&dir, args)
+                .await
+                .unwrap_or_else(|e| panic!("{}: {e}", args[0]));
+        }
+        assert_eq!(
+            cli_actions(&env.registry, "rustango_db_servers").await,
+            [
+                "db_server_add",
+                "db_server_test",
+                "db_server_edit",
+                "db_server_delete",
+            ]
+        );
+    }
+    let rows = AuditLog::objects().fetch(&env.registry).await.unwrap();
+    for row in rows.iter().filter(|r| r.source == "cli") {
+        let said = row.changes.to_string();
+        assert!(!said.contains("://"), "a URL is in the log: {said}");
+        assert!(!said.contains(&servers), "a value is in the log: {said}");
+    }
+    let of_create = rows.iter().find(|r| r.changes["action"] == "create");
+    let of_create = of_create.expect("the create's row");
+    assert_eq!(of_create.entity_pk, "aud");
+    assert_eq!(of_create.changes["tenant_slug"], "aud");
+    assert!(of_create.changes["run_id"].is_i64(), "{of_create:?}");
 }
 
 /// A padded name is the same account, and two servers that boot together
@@ -2517,6 +2595,7 @@ tri_dialect_test! {
         ignored_tenancy_flags_are_refused,
         prune_refuses_an_unknown_tenant,
         account_verbs_are_audited,
+        registry_verbs_are_audited,
         org_path_prefix_is_indexed,
     ],
 }

@@ -32,6 +32,7 @@ use crate::sql::Pool;
 
 use super::provision::{self, ProvisionRequest, TenantProvisioner};
 use super::provision_store as store;
+use super::registry_audit::{self, Door};
 use super::{form_once, TenancyError};
 
 const TABLE: &str = "rustango_orgs";
@@ -341,6 +342,7 @@ async fn new_submit(_pool: Pool, req: Request<Body>) -> Response {
             if let Some(run_id) = form_once::twin(&registry, key.as_deref()).await {
                 return already_sent(&ctx, run_id);
             }
+            audit_failed_create(&registry, &request).await;
             let msg = e.user_facing().unwrap_or_else(|| {
                 tracing::warn!(target: "rustango::tenancy::admin", error = %e, "tenant create failed");
                 "Could not create the tenant. The run history has the details.".to_owned()
@@ -349,6 +351,7 @@ async fn new_submit(_pool: Pool, req: Request<Body>) -> Response {
         }
     };
     let run_id = run.id.get().copied().unwrap_or_default();
+    audit(&registry, &outcome.slug, "create", run_id).await;
     let mut body = html("<p>Tenant <code>")
         .push(text(&outcome.slug))
         .push(html("</code> is ready.</p>"));
@@ -378,6 +381,23 @@ async fn new_submit(_pool: Pool, req: Request<Body>) -> Response {
         super::first_admin::guard_link_page(resp.headers_mut());
     }
     resp
+}
+
+/// The row of an act on tenant `slug` in run `run_id`.
+async fn audit(registry: &Pool, slug: &str, verb: &str, run_id: i64) {
+    let detail = registry_audit::entry("run_id", run_id);
+    registry_audit::tenant_or_log(registry, Door::Admin, slug, verb, detail).await;
+}
+
+/// The row of a create that failed. The org may be there all the same.
+async fn audit_failed_create(registry: &Pool, request: &ProvisionRequest) {
+    let name = registry_audit::entry("name", request.display_name.clone());
+    // No slug was typed, and the one made from the name is not known here.
+    let slug = match request.slug.as_str() {
+        "" => "*",
+        slug => slug,
+    };
+    registry_audit::record_or_log(registry, Door::Admin, TABLE, slug, "create_failed", name).await;
 }
 
 /// The answer to a second send of one form.
@@ -547,6 +567,7 @@ async fn rerun_setup(pool: Pool, req: Request<Body>) -> Response {
         Err(e) => return done_page(&ctx, "Rerun setup", Err(e), None).await,
     };
     let run_id = run.id.get().copied().unwrap_or_default();
+    audit(&registry, &org.slug, "rerun_setup", run_id).await;
     let result = p.setup_in_run(run_id, &org.slug).await;
     done_page(&ctx, "Rerun setup", result, Some((&registry, run_id))).await
 }
@@ -584,6 +605,8 @@ async fn purge(pool: Pool, req: Request<Body>) -> Response {
         Err(e) => return done_page(&ctx, "Purge", Err(e), None).await,
     };
     let run_id = run.id.get().copied().unwrap_or_default();
+    // Before the outcome: a purge that stops half-way has destroyed something too.
+    audit(&registry, &org.slug, "tenant_purge", run_id).await;
     let purge_database = field(&form, "purge_database").is_some();
     let brand = p.brand_storage();
     let result = super::decommission::spawn_purge(p, run_id, org.slug, purge_database, brand)

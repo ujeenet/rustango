@@ -39,6 +39,10 @@ use std::time::Duration;
 #[cfg(feature = "postgres")]
 #[path = "support/reconnecting_pod.rs"]
 mod reconnecting_pod;
+#[cfg(feature = "postgres")]
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 
 async fn setup(pool: &Pool) {
     // Shared registry tables: create what is missing, never drop them.
@@ -987,6 +991,55 @@ async fn database_purge_ignores_an_autovacuum_worker() {
         !database_exists(&pool, &db).await,
         "the tenant database survived the purge"
     );
+}
+
+/// A login that may not read which database it is on: nobody can tell that no
+/// other tenant uses it, so the purge refuses and drops nothing.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn database_purge_refuses_a_database_it_cannot_identify() {
+    let _guard = testkit::matrix::live_lock().lock().await;
+    let Some(pool) = testkit::matrix::Backend::Postgres.pool().await else {
+        eprintln!("DATABASE_URL not set — skipping");
+        return;
+    };
+    setup(&pool).await;
+    let (mut org, db) = org_with_database(&pool, "noident").await;
+    let url = org.database_url.clone().unwrap();
+    let role = format!("purge_noident_{}", process::id());
+    let password = secrets::password("noident");
+    let run = |on: Pool, sql: String| async move {
+        let pg = on.as_postgres().expect("a Postgres pool");
+        testkit::sql::query(&sql).execute(pg).await.expect("setup")
+    };
+    let create = format!("CREATE ROLE \"{role}\" LOGIN PASSWORD '{password}'");
+    run(pool.clone(), create).await;
+    run(
+        pool.clone(),
+        format!("ALTER DATABASE \"{db}\" OWNER TO \"{role}\""),
+    )
+    .await;
+    // The catalog of this database alone.
+    let inside: Pool = PgPool::connect(&url).await.unwrap().into();
+    let revoke = "REVOKE EXECUTE ON FUNCTION pg_control_system() FROM PUBLIC";
+    run(inside.clone(), revoke.into()).await;
+    inside.as_postgres().unwrap().close().await;
+    let host = url.rsplit_once('@').unwrap().1;
+    org.database_url = Some(format!("postgres://{role}:{password}@{host}"));
+    org.save(&pool).await.unwrap();
+
+    let err = purge_on(&pool, &org.slug)
+        .await
+        .expect_err("a database nobody can identify must stay");
+    assert!(err.to_string().contains("cannot be identified"), "{err}");
+    assert!(database_exists(&pool, &db).await, "the database is gone");
+    assert!(org_active(&pool, &org.slug).await, "the tenant is off");
+
+    // Told apart again, it goes.
+    org.database_url = Some(url);
+    org.save(&pool).await.unwrap();
+    purge_on(&pool, &org.slug).await.expect("purge");
+    run(pool.clone(), format!("DROP ROLE \"{role}\"")).await;
 }
 
 /// A session the tenant's pools did not open blocks the drop, as before.
