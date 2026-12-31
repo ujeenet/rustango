@@ -470,3 +470,65 @@ mod joined {
         ],
     }
 }
+
+/// The reads a derive writes for itself: an audit's before-image and the
+/// generated column after an insert.
+mod written_back {
+    use super::*;
+    use rustango::orm::audit::{self, AuditLog};
+    use rustango::prelude::*;
+    use rustango::sql::Auto;
+    use rustango::testkit::matrix::fresh_table;
+
+    #[derive(Model, Debug, Clone)]
+    #[rustango(
+        table = "dec_places_audited",
+        app = "dec_places",
+        audit(track = "amount, rate")
+    )]
+    pub struct Audited {
+        #[rustango(primary_key)]
+        pub id: Auto<i64>,
+        #[rustango(max_digits = 10, decimal_places = 2)]
+        pub amount: Decimal,
+        pub rate: Option<Decimal>,
+        #[rustango(max_digits = 10, decimal_places = 2, generated_as = "amount + 1")]
+        pub next: Decimal,
+    }
+
+    async fn setup(pool: &Pool) {
+        fresh_table::<Audited>(pool).await;
+        audit::ensure_table(pool).await.expect("audit table");
+        let old = AuditLog::delete_where("entity_table", Audited::SCHEMA.table, pool);
+        old.await.expect("clear audit rows");
+    }
+
+    /// SQLite logged `null` for the old value, and an unchanged one as changed.
+    async fn an_audited_decimal_keeps_its_old_value(pool: &Pool) {
+        let mut row = Audited {
+            id: Auto::Unset,
+            amount: dec("12.50"),
+            rate: Some(dec("1.5")),
+            next: Decimal::ZERO,
+        };
+        row.insert(pool).await.expect("insert");
+        if pool.dialect().kind() != rustango::sql::DialectKind::Mysql {
+            assert_eq!(row.next.to_string(), "13.50", "the generated column");
+        }
+        row.amount = dec("20.00");
+        row.save(pool).await.expect("save");
+        let updates = AuditLog::objects()
+            .filter("entity_table", Audited::SCHEMA.table)
+            .filter("operation", "update");
+        let updates = updates.fetch(pool).await.expect("audit rows");
+        let changes = &updates[0].changes;
+        assert_eq!(changes["amount"]["before"], "12.50", "{changes}");
+        assert_eq!(changes["amount"]["after"], "20.00", "{changes}");
+        assert!(changes.get("rate").is_none(), "{changes}");
+    }
+
+    tri_dialect_test! {
+        setup: setup,
+        scenarios: [an_audited_decimal_keeps_its_old_value],
+    }
+}

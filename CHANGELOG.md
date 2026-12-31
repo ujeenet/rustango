@@ -283,6 +283,15 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `admin(...)`: a misspelled field or widget name, or an entry that cannot be read, is a compile error. Before, it was dropped.
 - Two `admin(...)` or two `audit(...)` attributes on one model add up. Before, the first was lost.
 - `ordering` in `admin(...)` and `#[viewset(...)]` takes `+field`, as `default_order` does.
+- A refused insert, upsert or `bulk_insert` puts the generated key and timestamps back. Before, a second try kept the old time.
+- `bulk_insert` fills `auto_now` and `auto_now_add` in the rows you gave it.
+- `find_or_insert` inserts a row that names its own key. Before, it answered `RowNotFound`.
+- `bulk_update` and `save_partial` take a field name or its column. Naming one twice is fine.
+- `delete_where` takes a lookup such as `"views__gte"`, as `update_where` does.
+- A model whose key is a Rust keyword (`r#type`) can use `fresh` and `increment`.
+- Audit log: an `auto_now_add` time changed only in memory is not logged as a change.
+- SQLite: the audit log has the old value of a `Decimal`, and a generated `Decimal` column is read back after an insert.
+- `reverse_has(child_fk_column = "...")` takes the child's field or its column everywhere.
 - A filter through a relation (`author__age`) and on part of a date (`created__year`) refuses a value of the wrong type.
 - `filter("views__icontains", "4")` works on a number, as `Q::like` does.
 - `where_raw`: a misspelled column in a comparison is an error before the query runs.

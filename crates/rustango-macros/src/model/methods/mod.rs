@@ -288,9 +288,9 @@ pub(crate) fn require_pk_tokens(
     }
 }
 
-/// Run `body` (of type `ret`) and put the `auto_now` fields back unless
-/// `keep` holds for `_saved`, so a failed or no-row write keeps the old stamp.
-pub(crate) fn restore_auto_now_unless(
+/// Run `body` (of type `ret`) and put the fields `idents` back unless `keep`
+/// holds for `_saved`, so a failed or no-row write leaves no stamp and no key.
+pub(crate) fn restore_unless(
     idents: &[syn::Ident],
     ret: &TokenStream2,
     keep: &TokenStream2,
@@ -300,13 +300,39 @@ pub(crate) fn restore_auto_now_unless(
         return body.clone();
     }
     let prev: Vec<syn::Ident> = (0..idents.len())
-        .map(|i| quote::format_ident!("__rustango_auto_now_prev_{}", i))
+        .map(|i| quote::format_ident!("__rustango_prev_{}", i))
         .collect();
     quote! {
         #( let #prev = ::core::clone::Clone::clone(&self.#idents); )*
         let _saved: #ret = async { #body }.await;
         if !(#keep) {
             #( self.#idents = #prev; )*
+        }
+        _saved
+    }
+}
+
+/// [`restore_unless`] for a write of `rows`: on an error every row gets its
+/// `idents` back.
+pub(crate) fn restore_rows_on_error(
+    root: &TokenStream2,
+    idents: &[syn::Ident],
+    body: &TokenStream2,
+) -> TokenStream2 {
+    if idents.is_empty() {
+        return body.clone();
+    }
+    quote! {
+        let _prev: ::std::vec::Vec<_> = rows
+            .iter()
+            .map(|_row| ( #( ::core::clone::Clone::clone(&_row.#idents), )* ))
+            .collect();
+        let _saved: ::core::result::Result<(), #root::__rt::sql::ExecError> =
+            async { #body }.await;
+        if _saved.is_err() {
+            for (_row, _prev) in rows.iter_mut().zip(_prev) {
+                ( #( _row.#idents, )* ) = _prev;
+            }
         }
         _saved
     }
