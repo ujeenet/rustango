@@ -160,13 +160,13 @@ async fn tagging_is_batched(pool: &Pool) {
     let first: Vec<String> = (0..50).map(|i| format!("s{i:02}")).collect();
     let first: Vec<&str> = first.iter().map(String::as_str).collect();
 
-    // Find, insert the missing, find again; then lock, delete + insert links.
+    // The media row; find, insert the missing, find again; then lock, delete + insert links.
     let queries = QueryCounter::scope(async {
         mgr.set_tags(media, &first).await.expect("set_tags");
         QueryCounter::current()
     })
     .await;
-    assert_eq!(queries, 6, "set_tags with 50 new slugs");
+    assert_eq!(queries, 7, "set_tags with 50 new slugs");
     assert_eq!(mgr.tags_for(media).await.unwrap().len(), 50);
 
     // 25 known + 25 new; a repeat slug is one tag.
@@ -178,16 +178,16 @@ async fn tagging_is_batched(pool: &Pool) {
         QueryCounter::current()
     })
     .await;
-    assert_eq!(queries, 4, "tag with 25 new slugs");
+    assert_eq!(queries, 5, "tag with 25 new slugs");
     assert_eq!(mgr.tags_for(media).await.unwrap().len(), 75);
 
-    // Every tag known: one find, one link insert.
+    // Every tag known: the media row, one find, one link insert.
     let queries = QueryCounter::scope(async {
         mgr.tag(media, &more).await.expect("re-tag");
         QueryCounter::current()
     })
     .await;
-    assert_eq!(queries, 2, "tag with no new slugs");
+    assert_eq!(queries, 3, "tag with no new slugs");
     assert_eq!(mgr.tags_for(media).await.unwrap().len(), 75);
 
     let too_many: Vec<String> = (0..1001).map(|i| format!("x{i}")).collect();

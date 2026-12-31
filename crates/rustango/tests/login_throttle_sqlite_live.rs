@@ -195,7 +195,13 @@ async fn unknown_username_locks_like_a_real_one() {
     let unknown = login(&app, "10.62.3.2", "thr_ghost", &secrets::password("wrong")).await;
     assert_eq!(known.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(unknown.status, known.status);
-    assert_eq!(unknown.retry_after, known.retry_after);
+    // It counts down, and the two locks started a moment apart.
+    let secs = |a: &Answer| a.retry_after.as_deref().unwrap().parse::<u64>().unwrap();
+    let (u, k) = (secs(&unknown), secs(&known));
+    assert!(
+        u.abs_diff(k) <= 10 && u.min(k) > 800,
+        "Retry-After {u} and {k}"
+    );
     assert_eq!(
         unknown.body, known.body,
         "the lock must not reveal which name exists"
