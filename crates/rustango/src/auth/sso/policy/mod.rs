@@ -39,6 +39,7 @@ use crate::core::SqlValue;
 use crate::env;
 use crate::orm::audit;
 use crate::orm::audit::{AuditOp, AuditSource, PendingEntry};
+#[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
 use crate::orm::signals::auth::AuthRequestMeta;
 use crate::sql::{Pool, UnsavedRow};
 #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
