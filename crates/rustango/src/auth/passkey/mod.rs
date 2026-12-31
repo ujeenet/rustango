@@ -62,6 +62,8 @@ pub use verify::Es256Key;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 use crate::auth::signed_cookie;
 use crate::migrate::SchemaSnapshot;
+#[cfg(all(feature = "admin", feature = "tenancy"))]
+use crate::sql::{self, PoolTx};
 use crate::sql::{Auto, ExecError, Pool};
 use crate::Model;
 use chrono::Utc;
@@ -159,6 +161,19 @@ pub async fn for_user(pool: &Pool, user_id: i64) -> Result<Vec<WebauthnCredentia
         .filter("user_id", user_id)
         .fetch(pool)
         .await
+}
+
+/// Delete the passkeys of `users`, in the transaction that deletes them.
+#[cfg(all(feature = "admin", feature = "tenancy"))]
+pub(crate) async fn delete_for_users_tx(
+    tx: &mut PoolTx<'_>,
+    users: &[i64],
+) -> Result<u64, ExecError> {
+    use crate::core::Column as _;
+    let query = WebauthnCredential::objects()
+        .where_(WebauthnCredential::user_id.is_in(users.to_vec()))
+        .compile_delete()?;
+    sql::delete_tx(&query, tx).await
 }
 
 /// Look a credential up by its (unique) base64url credential id — the

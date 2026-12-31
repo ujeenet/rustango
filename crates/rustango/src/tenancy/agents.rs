@@ -1316,6 +1316,33 @@ pub async fn delete_user_keys(pool: &Pool, user_id: i64) -> Result<(), AgentErro
     Ok(())
 }
 
+/// [`delete_user_keys`] for `users`, in the transaction that deletes them.
+#[cfg(feature = "admin")]
+pub(crate) async fn delete_user_keys_tx(
+    tx: &mut sql::PoolTx<'_>,
+    users: &[i64],
+) -> Result<(), ExecError> {
+    use crate::core::Column as _;
+    use crate::sql::FetcherTx as _;
+
+    let owned = || Agent::objects().where_(Agent::user_id.is_in(users.to_vec()));
+    let agents: Vec<i64> = owned()
+        .fetch_tx(tx)
+        .await?
+        .iter()
+        .map(|a| a.id.require())
+        .collect::<Result<_, _>>()?;
+    if agents.is_empty() {
+        return Ok(());
+    }
+    let grants = AgentGrant::objects()
+        .where_(AgentGrant::agent_id.is_in(agents))
+        .compile_delete()?;
+    sql::delete_tx(&grants, tx).await?;
+    sql::delete_tx(&owned().compile_delete()?, tx).await?;
+    Ok(())
+}
+
 /// The authorization-relevant state of an agent, as the database has
 /// it right now.
 ///

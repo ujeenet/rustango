@@ -408,7 +408,8 @@ claim; a tool handler reads it as `ctx.agent.user_id` to scope work to that
 member. Revoke fresh capabilities by changing the user's permissions (they
 re-resolve on the next request); revoke the key itself with
 `revoke_user_key(&pool, user_id, agent_id)`. List a member's keys with
-`list_user_keys(&pool, user_id)`.
+`list_user_keys(&pool, user_id)`. Deleting the user in the admin deletes the keys
+too; code that deletes users itself calls `delete_user_keys(&pool, user_id)`.
 
 **Per-key scope vs per-user entitlement.** Skills reach a key along two axes:
 the owner's **entitlement** (superuser → every skill; otherwise the skills
