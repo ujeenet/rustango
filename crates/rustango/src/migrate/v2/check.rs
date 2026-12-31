@@ -96,16 +96,14 @@ pub(crate) async fn check(
             let op_at = format!("{}#/operations/{i}", f.at);
             let mut after = state.clone();
             replay::apply(&mut after, &env.op, &op_at, ctx, &mut created)?;
-            let mut ops = vec![env.op.clone()];
-            ops.extend(env.op.nested(&f.at)?);
-            for op in &ops {
+            for op in env.op.flat(&f.at)? {
                 let mut col = |table: &str, c: &ColumnDef, text: &Option<String>| {
                     if let Some(t) = text {
                         let at = format!("{}: {table}.{}", f.at, c.column);
                         exprs.push((at, c.clone(), t.clone()));
                     }
                 };
-                match op {
+                match &*op {
                     Op::CreateTable {
                         table, checks: ks, ..
                     }
@@ -664,12 +662,6 @@ fn string_literal(t: &str) -> Option<&str> {
     Some(inner)
 }
 
-fn number(t: &str) -> bool {
-    let t = t.strip_prefix('-').unwrap_or(t);
-    let (a, b) = t.split_once('.').unwrap_or((t, "0"));
-    !a.is_empty() && a.bytes().all(|c| c.is_ascii_digit()) && b.bytes().all(|c| c.is_ascii_digit())
-}
-
 /// Outer parens off, repeatedly.
 fn bare(t: &str) -> &str {
     let mut t = t.trim();
@@ -735,10 +727,7 @@ fn classify(b: Backend, all: &[Backend], c: &ColumnDef, text: &str, at: &str) ->
              parenthesised form `({raw})`"
         ));
     }
-    let literal = string.is_some()
-        || number(lit)
-        || matches!(lit.to_ascii_uppercase().as_str(), "TRUE" | "FALSE" | "NULL");
-    if literal || known(b, raw) {
+    if string.is_some() || sql::is_plain_literal(lit) || known(b, raw) {
         return None;
     }
     // SQLite gets the real check in memory.

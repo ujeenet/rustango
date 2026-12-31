@@ -257,3 +257,18 @@ async fn the_same_table_in_two_databases_checks() {
         "{found:?}"
     );
 }
+
+/// Every plain number is known offline, also with a sign or an exponent.
+#[tokio::test]
+async fn a_plain_number_default_is_not_a_finding() {
+    let cols: Vec<_> = ["+1", ".5", "1e5", "-2.5e-3"]
+        .map(|d| ("f64", None, d.to_owned()))
+        .into();
+    for b in Backend::ALL {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        project_with(&dir, &cols);
+        let found = check(&dir, &[b], None, None).await.unwrap();
+        assert!(found.is_empty(), "{b:?}: {found:#?}");
+    }
+}

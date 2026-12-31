@@ -505,7 +505,10 @@ pub(crate) fn checkable(down: &[&OpEnvelope], now: &State) -> Planned {
             };
             written.push((lt.to_owned(), lc));
         }
-        names.step(&env.op);
+        // A nested op that does not decode fails the load elsewhere.
+        for op in env.op.flat("").unwrap_or_default() {
+            names.step(&op);
+        }
     }
     out
 }
@@ -823,5 +826,24 @@ mod tests {
                 folded: Some("email".into()),
             }]
         );
+    }
+
+    /// A rename inside `raw_sql.state` counts like a bare one.
+    #[test]
+    fn a_need_follows_a_nested_rename_back() {
+        let now = now(json!([col("title", "string")]), json!([]));
+        let ops = down(json!([
+            {"op": "raw_sql", "v": 1, "id": "by_hand", "up": {"any": "SELECT 1"}, "state": [
+                {"op": "rename_column", "v": 1, "table": "pf_t", "from": "title", "to": "name"}]},
+            {"op": "alter_column", "v": 1, "table": "pf_t", "column": "name",
+             "changes": {"max_length": {"from": 200, "to": 50}}}]));
+        let refs: Vec<&OpEnvelope> = ops.iter().collect();
+        let p = checkable(&refs, &now);
+        let want = Need::MaxLength {
+            table: "pf_t".into(),
+            column: "title".into(),
+            max: 50,
+        };
+        assert_eq!(p.now, [want]);
     }
 }

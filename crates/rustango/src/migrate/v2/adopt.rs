@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::state::{Backend, HashMemo, IndexDef, State, StateDoc};
-use super::{Code, LoadError};
+use super::{load, Code, LoadError};
 use crate::migrate::engine::ProjectEngine;
 use crate::migrate::file::{self, Migration, MigrationScope, Operation};
 use crate::migrate::snapshot::{SchemaSnapshot, TableSnapshot};
@@ -321,10 +321,10 @@ pub(crate) fn app_label(root: &Path, folder: &Path) -> String {
             parent
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or("project")
+                .unwrap_or(load::PROJECT_APP)
                 .to_owned()
         }
-        _ => "project".to_owned(),
+        _ => load::PROJECT_APP.to_owned(),
     }
 }
 
@@ -362,13 +362,8 @@ fn state_of(
     }
     if b == Backend::Mysql {
         for t in doc.tables.values_mut() {
-            let pk = t.primary_key().next().map(str::to_owned);
             for fk in t.fks.clone() {
-                let covered = pk.as_deref() == fk.columns.first().map(String::as_str)
-                    || t.indexes
-                        .iter()
-                        .any(|i| i.columns.first() == fk.columns.first());
-                if !covered {
+                if !super::replay::covered(t, &fk.columns, None) {
                     t.indexes.push(IndexDef {
                         name: fk.name.clone(),
                         columns: fk.columns.clone(),
@@ -385,4 +380,34 @@ fn state_of(
         }
     }
     Ok(doc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// MySQL adds its own index for a two-column FK when only the first
+    /// column has one; the adopted state knows it.
+    #[test]
+    fn the_index_mysql_adds_for_a_composite_fk_is_known() {
+        let col = |name: &str, pk: bool| {
+            json!({"name": name, "column": name, "ty": "i64", "nullable": false,
+                "primary_key": pk})
+        };
+        let snap: SchemaSnapshot = serde_json::from_value(json!({
+            "tables": [
+                {"name": "ad_a", "model": "AdA", "fields": [col("id", true), col("k", false)]},
+                {"name": "ad_b", "model": "AdB",
+                    "fields": [col("id", true), col("a_id", false), col("a_k", false)],
+                    "composite_fks": [{"name": "ad_fk", "to": "ad_a", "from": ["a_id", "a_k"],
+                        "on": ["id", "k"]}]}],
+            "indexes": [
+                {"name": "ad_a_key", "table": "ad_a", "columns": ["id", "k"], "unique": true},
+                {"name": "ad_b_first", "table": "ad_b", "columns": ["a_id"], "unique": false}]}))
+        .unwrap();
+        let doc = state_of(&snap, &[], Backend::Mysql, "test").unwrap();
+        let t = &doc.tables["ad_b"];
+        let added = t.indexes.iter().find(|i| i.columns == ["a_id", "a_k"]);
+        assert_eq!(added.map(|i| &i.name), Some(&t.fks[0].name), "{t:?}");
+    }
 }

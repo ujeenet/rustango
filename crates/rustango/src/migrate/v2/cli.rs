@@ -18,7 +18,7 @@ use super::run::{Options, Report, RunAs};
 use super::state::{Backend, Target};
 use super::{ledger, load, make, merge, probe, render, run, squash, LoadError};
 use crate::cli_args::{Parsed, Spec};
-use crate::migrate::{file, snapshot, MigrateError};
+use crate::migrate::{snapshot, MigrateError};
 use crate::sql::Pool;
 
 /// The verbs; `make`, `sql` and `check --offline` need no database (a
@@ -322,7 +322,9 @@ fn make<W: Write>(
     crate::migrate::make::check_models()?;
     // Its snapshots hold every scope at once.
     snapshot::check_unscoped_object_names()?;
-    let app = p.value("--app")?;
+    let folder = app_folder(dir, p)?;
+    // The flat folder takes every model, as without the flag.
+    let app = p.value("--app")?.filter(|_| folder != dir);
     // An app with migrations but no model is most likely one the linker dropped.
     let apps: Vec<String> = match app {
         Some(app) => vec![app.to_owned()],
@@ -331,7 +333,7 @@ fn make<W: Write>(
             .files
             .iter()
             .map(|f| f.file.app.clone())
-            .filter(|a| a != "project")
+            .filter(|a| a != load::PROJECT_APP)
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect(),
@@ -339,12 +341,9 @@ fn make<W: Write>(
     for line in super::make::seen_report(&make::models_seen(app), &apps) {
         writeln!(w, "{line}").map_err(io)?;
     }
-    let (folder, models): (PathBuf, _) = match app {
-        Some(app) => (
-            file::project_root_of(dir).join(app).join("migrations"),
-            SchemaSnapshot::from_registry_for_app(app),
-        ),
-        None => (dir.to_path_buf(), SchemaSnapshot::from_registry()),
+    let models = match app {
+        Some(app) => SchemaSnapshot::from_registry_for_app(app),
+        None => SchemaSnapshot::from_registry(),
     };
     match make::make(dir, &folder, &models, &opts).map_err(load)? {
         None => writeln!(w, "No changes detected.").map_err(io),
@@ -431,13 +430,7 @@ fn make_squash<W: Write>(dir: &Path, p: &Parsed, w: &mut W) -> Result<(), Migrat
     let (from, to) = range
         .split_once("..")
         .ok_or_else(|| usage("squash <app> <from>..<to>"))?;
-    let folder = if app.as_str() == "project" {
-        dir.to_path_buf()
-    } else {
-        file::project_root_of(dir)
-            .join(app.as_str())
-            .join("migrations")
-    };
+    let folder = load::app_dir(dir, app);
     let path = squash::squash(dir, &folder, app, from, to).map_err(load)?;
     writeln!(w, "Wrote {}", path.display()).map_err(io)
 }
@@ -445,7 +438,7 @@ fn make_squash<W: Write>(dir: &Path, p: &Parsed, w: &mut W) -> Result<(), Migrat
 /// The folder `--app` names, else the flat one.
 fn app_folder(dir: &Path, p: &Parsed) -> Result<PathBuf, MigrateError> {
     Ok(match p.value("--app")? {
-        Some(app) => file::project_root_of(dir).join(app).join("migrations"),
+        Some(app) => load::app_dir(dir, app),
         None => dir.to_path_buf(),
     })
 }
@@ -1036,16 +1029,15 @@ async fn check<W: Write>(
     snapshot::check_unscoped_object_names()?;
     // The project app, then each app with files of its own.
     let project = load::load_project(dir).map_err(load)?;
-    let root = file::project_root_of(dir);
     let apps: BTreeSet<&str> = project
         .files
         .iter()
         .map(|f| f.file.app.as_str())
-        .filter(|a| *a != "project")
+        .filter(|a| *a != load::PROJECT_APP)
         .collect();
     let mut models = vec![(dir.to_path_buf(), SchemaSnapshot::from_registry())];
     for app in apps {
-        let folder = root.join(app).join("migrations");
+        let folder = load::app_dir(dir, app);
         if folder.is_dir() {
             models.push((folder, SchemaSnapshot::from_registry_for_app(app)));
         }
@@ -1140,7 +1132,6 @@ pub(crate) async fn drift_report(
         .filter(|r| r.state == RowState::Applied)
         .collect();
     let placement = crate::migrate::places::Placement::for_run(pool).await?;
-    let catalog = |e: super::catalog::CatalogError| MigrateError::Validation(e.to_string());
     let mut out: Option<Drift> = None;
     // One state per chain, as the run keeps them.
     for &target in run_as.chains() {
@@ -1161,11 +1152,11 @@ pub(crate) async fn drift_report(
         let home = (target == Target::Registry).then_some(render::EXTENSIONS_SCHEMA);
         let mut found = probe::missing_extensions(pool, &state.extensions, home)
             .await
-            .map_err(catalog)?;
+            .map_err(MigrateError::from)?;
         found.extend(
             probe::drift(pool, &state, Place::Run(&placement))
                 .await
-                .map_err(catalog)?,
+                .map_err(MigrateError::from)?,
         );
         out.get_or_insert_with(Drift::default)
             .found

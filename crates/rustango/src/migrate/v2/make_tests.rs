@@ -1761,3 +1761,83 @@ fn a_generated_column_takes_no_fill() {
     assert!(e.to_string().contains("generated column"), "{e}");
     assert!(make(&dir, &dir, &m, &opts()).unwrap().is_some());
 }
+
+/// A partial index does not serve an FK, as replay says: `make` writes one
+/// that does.
+#[test]
+fn a_partial_index_does_not_cover_an_fk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let mut m = models(json!({}));
+    m.indexes = serde_json::from_value(json!([{"name": "mk_book_some", "table": "mk_book",
+        "columns": ["author_id"], "unique": false, "method": "btree",
+        "where_clause": "author_id > 10"}]))
+    .unwrap();
+    make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    let p = load::load_project(&dir).unwrap();
+    let book = &load::replay(&p).unwrap().states[&Target::Tenant].tables["mk_book"];
+    assert!(
+        book.indexes
+            .iter()
+            .any(|i| i.name == "mk_book_author_id_idx"),
+        "{book:?}"
+    );
+}
+
+/// A table a `state_only` op makes belongs to the app that wrote the file:
+/// another app's `make` leaves it alone.
+#[test]
+fn a_nested_create_table_is_owned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    fs::create_dir_all(&dir).unwrap();
+    let nested = |op: Value| {
+        json!({"engine": 2, "format": 1, "id": "0001_n", "app": "project", "target": "tenant",
+            "parents": [], "operations": [op]})
+    };
+    let create = json!({"op": "create_table", "v": 1, "table": {"name": "mk_nested",
+        "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}});
+    for op in [
+        json!({"op": "state_only", "v": 1, "reason": "made by hand", "ops": [create]}),
+        json!({"op": "raw_sql", "v": 1, "id": "by_hand", "up": {"any": "SELECT 1"},
+            "state": [create]}),
+    ] {
+        fs::write(dir.join("0001_n.json"), nested(op).to_string()).unwrap();
+        let p = load::load_project(&dir).unwrap();
+        let owned = load::owned_tables(&p.files).unwrap();
+        assert!(owned.contains("mk_nested"), "{owned:?}");
+    }
+}
+
+/// A stub that is there already is refused before the migration file is
+/// written, and a registry file's number is taken too.
+#[test]
+fn make_data_rust_writes_all_or_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("src/migrations");
+    make(&dir, &dir, &models(json!({})), &opts())
+        .unwrap()
+        .unwrap();
+    let reg = json!({"engine": 2, "format": 1, "id": "0002_reg", "app": "project",
+        "target": "registry", "parents": [], "operations": [{"op": "create_table", "v": 1,
+        "table": {"name": "mk_reg", "scope": "registry", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]});
+    fs::write(dir.join("0002_reg.json"), reg.to_string()).unwrap();
+    let read = ["mk_author".to_owned()];
+    let steps = tmp.path().join("src/data_steps");
+    fs::create_dir_all(&steps).unwrap();
+    fs::write(steps.join("fill_rank.rs"), "// mine").unwrap();
+    make_data_rust(&dir, &dir, "fill_rank", &read, &[]).unwrap_err();
+    assert!(!dir.join("0003_fill_rank.json").exists());
+    assert_eq!(
+        fs::read_to_string(steps.join("fill_rank.rs")).unwrap(),
+        "// mine"
+    );
+    let made = make_data_rust(&dir, &dir, "fill_name", &read, &[]).unwrap();
+    assert!(
+        made.path.ends_with("0003_fill_name.json"),
+        "{:?}",
+        made.path
+    );
+}

@@ -21,7 +21,7 @@ fn err(code: Code, at: impl Into<String>, msg: impl Into<String>) -> LoadError {
 /// names of replaced ids remapped), and the next free index on disk.
 fn graph_files(folder: &Path) -> Result<(Vec<Loaded>, u32), LoadError> {
     let files = folder_files(folder)?;
-    let next = next_index(&files);
+    let next = load::next_index(&files);
     let mut p = super::load::Project {
         files,
         ..Default::default()
@@ -63,14 +63,6 @@ fn leaves(files: &[Loaded]) -> BTreeMap<Target, Vec<&Loaded>> {
         }
     }
     out
-}
-
-fn next_index(files: &[Loaded]) -> u32 {
-    files
-        .iter()
-        .filter_map(|f| crate::migrate::file::extract_index(&f.file.id))
-        .max()
-        .map_or(1, |n| n + 1)
 }
 
 fn write(path: &Path, body: &Value) -> Result<(), LoadError> {

@@ -7,6 +7,8 @@
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use std::borrow::Cow;
+use std::iter;
 
 use super::state::{
     Backend, CheckBody, CheckDef, ColumnDef, ExternColumn, ExternOwner, FkDef, IndexDef, OnDelete,
@@ -859,6 +861,13 @@ impl Op {
                 Ok(env.op)
             })
             .collect()
+    }
+
+    /// The op and its nested state ops, in order: what a walk over a file's
+    /// tables, columns and expressions reads.
+    pub(crate) fn flat(&self, at: &str) -> Result<Vec<Cow<'_, Op>>, LoadError> {
+        let nested = self.nested(at)?.into_iter().map(Cow::Owned);
+        Ok(iter::once(Cow::Borrowed(self)).chain(nested).collect())
     }
 
     /// Whether a squash checkpoint keeps this op for a fresh install: what
