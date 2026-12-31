@@ -48,7 +48,7 @@ pub(crate) use expr::is_safe_json_key;
 pub use expr::{BinOp, CaseBranch, Expr, JsonAs, JsonPathStep, ScalarFn, VectorMetric, F};
 pub use field_type::{ArrayElem, FieldType, RangeElem};
 pub use identity::{AgentId, UserId};
-pub(crate) use query::{aggregate_field, check_value_type};
+pub(crate) use query::aggregate_field;
 pub use query::{
     escape_like, AggFunc, AggregateExpr, AggregateQuery, Assignment, BulkInsertQuery,
     BulkUpdateQuery, ColumnFilter, CompoundBranch, ConflictClause, CountQuery, CtFilter,

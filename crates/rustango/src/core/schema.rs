@@ -7,7 +7,7 @@
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
 use super::OrderItem;
 use super::{FieldType, QueryError, SqlValue};
-use crate::core::{Filter, WhereExpr};
+use crate::core::{Expr, Filter, Op, WhereExpr};
 use crate::orm::audit::{
     AuditedCascade, AuditedCreate, AuditedDelete, AuditedRow, AuditedUpdate, AuditedUpdateRecord,
 };
@@ -753,6 +753,32 @@ impl ReverseRelation {
             child_schema,
             child_fk_column,
             self_pk_column,
+        }
+    }
+
+    /// The child's FK field; [`Self::child_fk_column`] may name its field or column.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn child_fk(&self) -> Option<&'static FieldSchema> {
+        self.child_schema
+            .field_by_name_or_column(self.child_fk_column)
+    }
+
+    /// The name of [`Self::child_fk`]; an unknown one stays as written, so
+    /// the query built on it reports it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn child_fk_name(&self) -> &'static str {
+        self.child_fk().map_or(self.child_fk_column, |f| f.name)
+    }
+
+    /// `child.fk = <outer>.self_pk_column`, the correlation of every subquery
+    /// over this relation.
+    pub(crate) fn of_the_outer_row(&self) -> WhereExpr {
+        WhereExpr::ExprCompare {
+            lhs: Expr::Column(self.child_fk().map_or(self.child_fk_column, |f| f.column)),
+            op: Op::Eq,
+            rhs: Expr::OuterRef(self.self_pk_column),
         }
     }
 }

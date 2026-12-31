@@ -300,15 +300,12 @@ impl Named {
             if rel.child_schema.table != C::SCHEMA.table {
                 return Err(mismatch(rel.child_schema.table));
             }
-            let field = C::SCHEMA
-                .field(rel.child_fk_column)
-                .or_else(|| C::SCHEMA.field_by_column(rel.child_fk_column))
-                .ok_or_else(|| {
-                    ExecError::Query(QueryError::UnknownField {
-                        model: C::SCHEMA.name,
-                        field: rel.child_fk_column.to_owned(),
-                    })
-                })?;
+            let field = rel.child_fk().ok_or_else(|| {
+                ExecError::Query(QueryError::UnknownField {
+                    model: C::SCHEMA.name,
+                    field: rel.child_fk_column.to_owned(),
+                })
+            })?;
             let on =
                 (Some(rel.self_pk_column) != P::SCHEMA.pk_column()).then_some(rel.self_pk_column);
             return Ok(Self::Reverse {
@@ -579,9 +576,7 @@ pub fn __reverse_fk_key<P: Model + HasPkValue, C: Model>(
 /// The parent column `C.child_fk_column` points at, when not `P`'s pk.
 fn target_column<P: Model, C: Model>(child_fk_column: &str) -> Option<&'static str> {
     use crate::core::Relation;
-    let field = C::SCHEMA
-        .field(child_fk_column)
-        .or_else(|| C::SCHEMA.field_by_column(child_fk_column))?;
+    let field = C::SCHEMA.field_by_name_or_column(child_fk_column)?;
     let on = match field.relation? {
         Relation::Fk { on, .. } | Relation::O2O { on, .. } => on,
     };

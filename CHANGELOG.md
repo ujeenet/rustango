@@ -280,6 +280,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Operator console: pages fit the width of a phone.
 - `SessionUser` and `SessionOperator` log an error when the database cannot be read. The visitor still counts as signed out.
 - Generated passwords use every allowed character equally often.
+- A filter through a relation (`author__age`) and on part of a date (`created__year`) refuses a value of the wrong type.
+- `filter("views__icontains", "4")` works on a number, as `Q::like` does.
+- `where_raw`: a misspelled column in a comparison is an error before the query runs.
 - `SsoError` gives its cause in `source()`; `OperatorError` and `CodeError` pass on the cause of the error they show.
 
 ## [0.99.4] — 2026-12-28

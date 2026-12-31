@@ -240,6 +240,13 @@ Most apps change nothing, but read the list. There is no migration.
   a whole number first.
 - **Many-to-many `where_has`, `where_doesnt_have` and counts** leave out targets
   that a soft delete or a global scope hides.
+- **`where_raw` with `WhereExpr::ExprCompare`:** `Expr::Column` names a column of
+  the queried model. For a column of a table you joined yourself, write
+  `aliased("alias", "column")`; the bare name is now `QueryError::UnknownField`.
+- **Filters through a relation or on a date part** refuse a value of the wrong
+  type with `QueryError::TypeMismatch`: `"author__age"` with a text,
+  `"created__year"` with `"2026"`, `"created__date"` with a full time. Give a
+  number, or a `NaiveDate`.
 
 ## 0.99.4
 

@@ -460,19 +460,6 @@ impl WhereExpr {
                         field: f.column.to_owned(),
                     });
                 };
-                // A raw LIKE casts a non-text column, as `Q::like("n", "%4%")`.
-                let like = matches!(
-                    f.op,
-                    Op::Like
-                        | Op::NotLike
-                        | Op::LikeEscaped
-                        | Op::ILike
-                        | Op::NotILike
-                        | Op::ILikeEscaped
-                );
-                if like && matches!(f.value, SqlValue::String(_)) {
-                    return Ok(());
-                }
                 check_value_type(model, field, f.op, &f.value)
             }
             Self::ColumnCompare(cf) => {
@@ -512,18 +499,19 @@ impl WhereExpr {
                 }
                 Ok(())
             }
-            // ExprCompare is used in JOIN ON predicates, where both
-            // sides usually carry their own alias. `model` is the
-            // wrong schema for the alias side, and that schema is not
-            // reachable here, so a bad column shows up at runtime.
-            Self::ExprCompare { .. } => Ok(()),
+            // A column of a joined table is an `AliasedColumn`, whose
+            // schema is not reachable here: a bad one shows up at runtime.
+            Self::ExprCompare { lhs, rhs, .. } => {
+                validate_expr_columns(model, lhs)?;
+                validate_expr_columns(model, rhs)
+            }
         }
     }
 }
 
 /// A predicate value must have its field's type. `IsNull` carries a flag,
-/// `In` a list, `JsonHasKey` a text key, and a text pattern on a JSON
-/// column matches its text, so those skip the check.
+/// `In` a list, `JsonHasKey` a text key, and a text pattern matches any
+/// column's text (`"n", "%4%"`), so those skip the check.
 ///
 /// # Errors
 /// [`QueryError::TypeMismatch`] when the value has another type.
@@ -533,13 +521,12 @@ pub(crate) fn check_value_type(
     op: Op,
     value: &SqlValue,
 ) -> Result<(), QueryError> {
-    let json_text = field.ty == super::FieldType::Json
-        && matches!(value, SqlValue::String(_))
+    let pattern = matches!(value, SqlValue::String(_))
         && matches!(
             op,
             Op::Like | Op::NotLike | Op::LikeEscaped | Op::ILike | Op::NotILike | Op::ILikeEscaped
         );
-    if json_text || matches!(op, Op::IsNull | Op::In | Op::JsonHasKey) {
+    if pattern || matches!(op, Op::IsNull | Op::In | Op::JsonHasKey) {
         return Ok(());
     }
     match value.field_type() {
