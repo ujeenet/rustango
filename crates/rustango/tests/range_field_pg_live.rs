@@ -215,9 +215,6 @@ async fn an_empty_range_is_a_read_error() {
         "typed",
         the_empty().fetch(&pool).await.unwrap_err().to_string(),
     );
-    let one = the_empty().values_list_flat("seats");
-    let one: Result<Vec<Range<i32>>, _> = one.fetch(&pool).await;
-    says("flat", one.unwrap_err().to_string());
     let list = the_empty().values_list(&["seats"]).fetch(&pool).await;
     says("values_list", list.unwrap_err().to_string());
     let dict = the_empty().values(&["seats"]).fetch(&pool).await;

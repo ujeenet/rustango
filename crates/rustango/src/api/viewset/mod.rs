@@ -7914,7 +7914,6 @@ mod tenant_router_tests {
 #[cfg(all(test, feature = "mysql", feature = "tenancy"))]
 mod created_pk_tests {
     use super::*;
-    use crate::core::Model as _;
 
     #[test]
     fn a_submitted_string_pk_is_not_replaced_by_last_insert_id() {

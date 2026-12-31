@@ -1669,7 +1669,11 @@ mod tests {
             &mut buf,
             &col,
             Some("id"),
-            &[("author_id".into(), "users".into())],
+            &[FkTarget {
+                column: "author_id".into(),
+                table: "users".into(),
+                on: Some("id".into()),
+            }],
             DialectKind::Postgres,
         )
         .unwrap();
