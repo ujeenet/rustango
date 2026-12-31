@@ -392,13 +392,8 @@ async fn login_submit(
     let row = match sql::select_one_row_as_json(&select, &fields, &state.pool).await {
         Ok(row) => row,
         Err(e) => {
-            tracing::error!(target: "rustango::admin", error = %e, "admin login: user lookup failed");
             drop(attempt);
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "login temporarily unavailable",
-            )
-                .into_response();
+            return ApiError::page_outage("admin login: user lookup", e);
         }
     };
 
@@ -1407,18 +1402,12 @@ fn unavailable(e: &ReadError) -> Response {
         _ => None,
     };
     match missing {
-        Some(table) => tracing::error!(
-            target: "rustango::admin",
-            table = %table,
+        Some(table) => ApiError::page_outage(
             "the admin-staff tables are missing: run `migrate` (system app `rustango_admin_staff`)",
+            table,
         ),
-        None => tracing::error!(target: "rustango::admin", error = %e, "admin access unreadable"),
+        None => ApiError::page_outage("admin access unreadable", e),
     }
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        "admin temporarily unavailable",
-    )
-        .into_response()
 }
 
 /// The browser-facing URL of an inner `uri` under `prefix`. The inner root
@@ -1715,6 +1704,31 @@ mod outer_csrf_tests {
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt as _;
+
+    /// A users table that cannot be read says when to come back.
+    #[tokio::test]
+    async fn an_unreadable_users_table_says_try_again() {
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        let mut config = super::super::urls::Config::default();
+        config.session_secret = Some(crate::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7u8; 32],
+        ));
+        let state = AppState::new(
+            pool,
+            Arc::new(config),
+            super::super::access::AdminGrant::none(),
+        );
+        let req = Request::builder()
+            .method("POST")
+            .uri("/login")
+            .header(header::COOKIE, "rustango_csrf=t")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from("username=al&password=pw&_csrf=t"))
+            .unwrap();
+        let res = public_router(state).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(res.headers().contains_key(header::RETRY_AFTER));
+    }
 
     /// Under a custom cookie name the GET seeds that cookie and
     /// the POST passes both the outer layer and the login check.

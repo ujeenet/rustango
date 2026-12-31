@@ -226,14 +226,22 @@ impl ApiError {
         Self::logged(StatusCode::SERVICE_UNAVAILABLE, context, cause).with_retry_after(1)
     }
 
-    /// The same for a page. Used where a second factor cannot be checked: the
-    /// answer is always "try again", never a refusal of the code.
-    #[cfg(any(
-        feature = "tenancy",
-        all(feature = "admin", any(feature = "totp", feature = "sso"))
-    ))]
+    /// The same for a page, such as a sign-in whose user or second factor
+    /// cannot be read: "try again", never a refusal.
+    #[cfg(any(feature = "tenancy", feature = "admin"))]
     pub(crate) fn page_outage(context: &str, cause: impl fmt::Display) -> Response {
         crate::http::error_pages::with_page_words(Self::outage(context, cause).into_response())
+    }
+
+    /// The `413` for a body over a cap of `limit` bytes, where it is known.
+    #[cfg(feature = "_axum")]
+    #[must_use]
+    pub(crate) fn too_large(limit: Option<usize>) -> Self {
+        let e = Self::from_status(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
+        match limit {
+            Some(bytes) => e.with_details(json!({ "limit_bytes": bytes })),
+            None => e,
+        }
     }
 
     /// A failed database call: a lost conflict (deadlock, lock timeout,
@@ -516,9 +524,14 @@ impl ApiError {
         self
     }
 
-    /// An extractor's rejection: its plain-text body as before, tagged.
+    /// A refusal in plain text, tagged so the app's error format renders it.
     /// The tag's message is capped, since it can quote the request.
-    #[cfg(any(feature = "admin", feature = "template_views", feature = "csrf"))]
+    #[cfg(any(
+        feature = "admin",
+        feature = "template_views",
+        feature = "csrf",
+        feature = "_http_layers"
+    ))]
     pub(crate) fn rejection(status: StatusCode, text: &str) -> Response {
         let cap = crate::http::error_pages::MAX_MESSAGE_BYTES;
         let short = match text.char_indices().find(|(i, _)| *i >= cap) {

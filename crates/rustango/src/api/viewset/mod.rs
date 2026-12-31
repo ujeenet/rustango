@@ -4557,12 +4557,7 @@ async fn parse_query_body_params(
     );
     let bytes = match body::to_bytes(body, CAP).await {
         Ok(b) => b,
-        Err(_) => {
-            return Err(json_error(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "QUERY body too large",
-            ))
-        }
+        Err(_) => return Err(ApiError::too_large(Some(CAP)).into_response()),
     };
 
     if content_negotiation::is_json(&essence) {
@@ -6860,7 +6855,7 @@ impl From<&str> for BodyError {
 impl BodyError {
     fn into_response(self) -> Response {
         match self {
-            Self::TooLarge => json_error(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"),
+            Self::TooLarge => ApiError::too_large(None).into_response(),
             Self::UnsupportedMediaType(Bodies::Json) => json_error(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 "request body must be application/json",

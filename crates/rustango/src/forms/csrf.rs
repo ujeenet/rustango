@@ -886,7 +886,6 @@ async fn read_multipart_token(
     req: Request<Body>,
     boundary: String,
 ) -> Result<(Option<String>, Request<Body>), Response<Body>> {
-    use axum::response::IntoResponse as _;
     use http_body::Body as _;
     let (parts, mut rest) = req.into_parts();
     let (mut seen, mut read, mut failed) = (Vec::<Bytes>::new(), 0, None);
@@ -923,7 +922,7 @@ async fn read_multipart_token(
         return Err(if crate::http::body::over_cap(&e) {
             ApiError::refused_body(StatusCode::PAYLOAD_TOO_LARGE, "")
         } else {
-            StatusCode::BAD_REQUEST.into_response()
+            ApiError::rejection(StatusCode::BAD_REQUEST, "the form could not be read")
         });
     }
     // One chunk goes on as is; copying it would double a big one.

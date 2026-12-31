@@ -404,7 +404,8 @@ impl BearerRejection {
             Self::Unauthorized => unauthorized(headers, extensions, uri),
             Self::CheckFailed => rpc_fault("auth check failed"),
             Self::Unavailable => {
-                let mut r = rpc_fault("auth check not available, try again");
+                // `try_later` logged it: a busy database is no error of ours.
+                let mut r = rpc_failure("auth check not available, try again");
                 *r.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
                 r.headers_mut().insert(
                     header::RETRY_AFTER,
@@ -817,6 +818,10 @@ pub(crate) fn unauthorized(
 /// A `500` as JSON-RPC, as [`unauthorized`] is: the endpoint speaks nothing else.
 pub(crate) fn rpc_fault(why: &'static str) -> Response {
     tracing::error!(target: "rustango::mcp::auth", "{why}");
+    rpc_failure(why)
+}
+
+fn rpc_failure(why: &'static str) -> Response {
     let body = JsonRpcResponse::failure(Value::Null, JsonRpcError::new(codes::INTERNAL_ERROR, why));
     (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
 }
@@ -909,6 +914,32 @@ mod tests {
     }
 
     use axum::http::Uri;
+
+    /// `try_later` logged a busy database already; it is no error of ours.
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn a_busy_check_logs_no_second_line() {
+        let buf = crate::testkit::CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_ansi(false)
+            .finish();
+        let answer = |r: BearerRejection| {
+            r.into_response(
+                &HeaderMap::new(),
+                &Extensions::new(),
+                &Uri::from_static("/mcp"),
+            )
+        };
+        tracing::subscriber::with_default(subscriber, || {
+            let r = answer(BearerRejection::Unavailable);
+            assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(r.headers()[header::RETRY_AFTER], "1");
+            assert_eq!(buf.contents(), "");
+            answer(BearerRejection::CheckFailed);
+        });
+        assert!(buf.contents().contains("auth check failed"));
+    }
 
     /// The MCP router's lifecycle keeps revocations in the registry.
     #[test]

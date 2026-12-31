@@ -289,6 +289,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Media: deleting a deleted file again keeps the first delete time, so the clean-up is not put off.
 - `[audit] redact_paths` also hides path parts in the lines of failed request transactions and of CSP reports.
 - `Debug` of the token request and answer types, `DbTarget` and `DatabaseUrlBuilder` hides passwords and tokens. A `pass=` in a Redis address is hidden too.
+- The refusals of the allowed hosts, the HTTPS redirect and an unreadable upload form follow the app's error format.
+- A `413` has the same message everywhere, and names the limit when it is known.
+- Sign-in, the tenant admin and the operator console answer `503` with `Retry-After` when the database cannot be read.
+- Tenant pages answer `HEAD`, and a `405` has an `Allow` header.
+- MCP: a busy database is logged once, not also as an error.
 
 ## [0.99.4] — 2026-12-28
 

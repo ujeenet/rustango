@@ -81,7 +81,8 @@ impl IntoResponse for Message {
     feature = "template_views",
     feature = "tenancy",
     feature = "admin-sso",
-    feature = "csrf"
+    feature = "csrf",
+    feature = "_http_layers"
 ))]
 pub(crate) const MAX_MESSAGE_BYTES: usize = 2048;
 

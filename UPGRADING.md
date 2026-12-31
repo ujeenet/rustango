@@ -213,6 +213,7 @@ Most apps change nothing, but read the list. There is no migration.
   `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` is set. Finish the secret rotation first.
 - **S3 disks:** a disk in the settings with only one of `access_key_id` and
   `secret_access_key` is refused at start. Set both, or neither.
+- **`413` answers** say `request body too large`, not `payload too large`.
 - **Extra tenant hosts** answer 503, not 404, while `rustango_org_hosts` cannot
   be read. The registry login needs `SELECT` on it.
 - **Hand-built servers and command binaries:** `scoped_pool`, `acquire` and

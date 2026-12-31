@@ -238,8 +238,7 @@ fn too_large(limit: usize) -> Response {
     // The words let an error page dress this JSON for a browser.
     let words =
         crate::http::error_pages::Message::new(crate::http::error_pages::error_words(status).1);
-    let body = crate::http::api_errors::ApiError::from_status(status, "payload too large")
-        .with_details(serde_json::json!({ "limit_bytes": limit }));
+    let body = crate::http::api_errors::ApiError::too_large(Some(limit));
     (words, body).into_response()
 }
 
@@ -320,7 +319,7 @@ mod tests {
             .unwrap();
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(v["error"], "payload_too_large");
-        assert_eq!(v["message"], "payload too large");
+        assert_eq!(v["message"], "request body too large");
         assert_eq!(v["details"]["limit_bytes"], 10);
     }
 

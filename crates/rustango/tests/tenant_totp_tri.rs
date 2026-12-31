@@ -182,6 +182,7 @@ struct Reply {
     session: Option<String>,
     pending: Option<String>,
     retry_after: bool,
+    allow: String,
     body: String,
 }
 
@@ -231,9 +232,15 @@ impl Site {
         let session = set_cookie(&res, tenant_console::COOKIE_NAME);
         let pending = set_cookie(&res, PENDING);
         let retry_after = res.headers().contains_key(header::RETRY_AFTER);
+        let allow = res
+            .headers()
+            .get(header::ALLOW)
+            .map(|v| v.to_str().unwrap().to_owned())
+            .unwrap_or_default();
         let bytes = to_bytes(res.into_body(), 1 << 20).await.unwrap();
         Reply {
             status,
+            allow,
             location,
             session,
             pending,
@@ -573,6 +580,24 @@ async fn a_huge_form_is_refused(pool: &Pool) {
     }
 }
 
+/// A page answers HEAD as GET, and a wrong method learns the right ones.
+async fn a_page_names_its_methods(pool: &Pool) {
+    let _g = SUITE.lock().await;
+    for site in sites(pool).await {
+        let send = |method: &'static str, path: &'static str| {
+            site.send(&site.host, method, path, String::new(), "")
+        };
+        let head = send("HEAD", "/__login").await;
+        assert_eq!(head.status, StatusCode::OK);
+        let put = send("PUT", "/__login").await;
+        assert_eq!(put.status, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(put.allow, "GET,HEAD,POST");
+        let put = send("PUT", "/__login/totp").await;
+        assert_eq!(put.status, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(put.allow, "GET,HEAD,POST");
+    }
+}
+
 /// The JWT login of an enrolled user needs `totp_code`.
 async fn the_jwt_login_needs_the_code(pool: &Pool) {
     let _g = SUITE.lock().await;
@@ -783,6 +808,7 @@ impl Site {
             session: set_cookie(&res, tenant_console::COOKIE_NAME),
             pending: set_cookie(&res, PENDING),
             retry_after: false,
+            allow: String::new(),
             body: String::new(),
         }
     }
@@ -913,6 +939,7 @@ tri_dialect_test! {
         the_code_step_rechecks_what_a_mint_checks,
         the_jwt_login_needs_the_code,
         a_huge_form_is_refused,
+        a_page_names_its_methods,
         basic_auth_refuses_an_enrolled_user,
         the_form_and_jwt_share_the_code_lock,
         a_failing_database_does_not_judge_the_code,

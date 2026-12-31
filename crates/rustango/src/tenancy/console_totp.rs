@@ -212,7 +212,7 @@ struct CodeForm {
 /// `GET/POST {login_url}/totp`.
 pub(super) async fn code_step(mut p: Page<'_>, parts: &Parts, body: Body) -> Response {
     match parts.method {
-        Method::GET => {
+        Method::GET | Method::HEAD => {
             match pending_user(&p, parts).await {
                 Ok(Some(_)) => {}
                 Ok(None) => return restart(&p),
@@ -233,7 +233,7 @@ pub(super) async fn code_step(mut p: Page<'_>, parts: &Parts, body: Body) -> Res
             resp
         }
         Method::POST => code_submit(&p, parts, body).await,
-        _ => (StatusCode::METHOD_NOT_ALLOWED, "method not allowed").into_response(),
+        _ => admin::wrong_method(admin::PAGE_AND_FORM),
     }
 }
 
@@ -450,10 +450,11 @@ pub(super) async fn account(
     };
     let owner = Owner::new(&p.tenant, session.user_id);
     match (&parts.method, path == p.routes.account_totp_url) {
-        (&Method::GET, true) => {}
+        (&Method::GET | &Method::HEAD, true) => {}
         (&Method::POST, true) => return confirm_submit(&p, &session, &user, parts, body).await,
         (&Method::POST, false) => return disable_submit(&p, &user, parts, body).await,
-        _ => return (StatusCode::METHOD_NOT_ALLOWED, "method not allowed").into_response(),
+        (_, true) => return admin::wrong_method(admin::PAGE_AND_FORM),
+        (_, false) => return admin::wrong_method("POST"),
     }
     let messages = parts
         .uri
