@@ -3891,17 +3891,11 @@ async fn open_registry(url: &str, lazy: bool) -> Result<Pool, Box<dyn error::Err
 /// visible tables, the read-only ones and `require_access_admin`.
 #[cfg(all(feature = "config", feature = "tenancy"))]
 fn tenant_admin_settings<DB: TenantDb>(mut builder: Builder<DB>, s: &Settings) -> Builder<DB> {
-    let set = |t: &&String| !t.is_empty();
-    if let Some(title) = admin_title_setting(s) {
+    if let Some(title) = s.admin_title() {
         builder = builder.admin_title(title);
     }
-    if let Some(sub) = s.admin.subtitle.as_ref().filter(set).or(s
-        .brand
-        .tagline
-        .as_ref()
-        .filter(set))
-    {
-        builder = builder.admin_subtitle(sub.clone());
+    if let Some(sub) = s.admin_subtitle() {
+        builder = builder.admin_subtitle(sub);
     }
     if !s.admin.allowed_tables.is_empty() {
         builder = builder.admin_show_only(s.admin.allowed_tables.iter().cloned());
@@ -3915,18 +3909,6 @@ fn tenant_admin_settings<DB: TenantDb>(mut builder: Builder<DB>, s: &Settings) -
         );
     }
     builder
-}
-
-/// `[admin] title`, else `[brand] name`: the admin title the settings name.
-#[cfg(all(feature = "config", feature = "tenancy"))]
-fn admin_title_setting(s: &Settings) -> Option<String> {
-    let set = |t: &&String| !t.is_empty();
-    s.admin
-        .title
-        .as_ref()
-        .filter(set)
-        .or(s.brand.name.as_ref().filter(set))
-        .cloned()
 }
 
 /// `{path}/` answers 308 to `{path}`, query kept: a nested router does not
@@ -5598,13 +5580,13 @@ mod tests {
     #[test]
     fn the_admin_title_setting_falls_back_to_the_brand_name() {
         let mut s = Settings::default();
-        assert_eq!(admin_title_setting(&s), None);
+        assert_eq!(s.admin_title(), None);
         s.brand.name = Some("Acme".into());
-        assert_eq!(admin_title_setting(&s).as_deref(), Some("Acme"));
+        assert_eq!(s.admin_title(), Some("Acme"));
         s.admin.title = Some("Acme Admin".into());
-        assert_eq!(admin_title_setting(&s).as_deref(), Some("Acme Admin"));
+        assert_eq!(s.admin_title(), Some("Acme Admin"));
         s.admin.title = Some(String::new());
-        assert_eq!(admin_title_setting(&s).as_deref(), Some("Acme"));
+        assert_eq!(s.admin_title(), Some("Acme"));
     }
 
     /// What both tenancy paths hand the builder, checked
