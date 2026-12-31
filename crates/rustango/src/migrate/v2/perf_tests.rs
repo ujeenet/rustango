@@ -1,6 +1,6 @@
 //! The S2 budgets on a 2,000-file project: replay < 100 ms, and load plus
-//! replay with state hashes < 2 s. Timed in release builds only; a debug
-//! build still runs the fixture for correctness.
+//! replay with state hashes < 2 s. A debug build has loose budgets, which
+//! only a replay that grows with the square of the files misses.
 
 use std::fs;
 use std::path::Path;
@@ -16,9 +16,18 @@ const APPS: usize = 4;
 const FILES_PER_APP: usize = 500;
 const TABLES_PER_APP: usize = 40;
 
-/// The budgets from section 4.4 of the design.
-const REPLAY_BUDGET: Duration = Duration::from_millis(100);
-const PLAN_BUDGET: Duration = Duration::from_secs(2);
+/// The budgets from section 4.4 of the design, and the debug ones.
+const REPLAY_BUDGET: Duration = budget(Duration::from_millis(100), Duration::from_secs(10));
+const PLAN_BUDGET: Duration = budget(Duration::from_secs(2), Duration::from_secs(60));
+
+/// `release`, or `debug` in a build without optimizations: CI runs no other.
+pub(super) const fn budget(release: Duration, debug: Duration) -> Duration {
+    if cfg!(debug_assertions) {
+        debug
+    } else {
+        release
+    }
+}
 
 /// Deterministic LCG, so the fixture is the same on every run.
 pub(super) struct Rng(pub(super) u64);
@@ -190,9 +199,6 @@ fn s2_budgets_on_2000_files() {
         "S2: {ops} ops; load + replay + hashes {plan:?}; replay {replay_time:?}; \
          replay + hashes {hashed:?}; load + render {renders:?}"
     );
-    if cfg!(debug_assertions) {
-        return;
-    }
     assert!(replay_time < REPLAY_BUDGET, "replay took {replay_time:?}");
     assert!(plan < PLAN_BUDGET, "load + replay + hashes took {plan:?}");
     for (b, took) in renders {

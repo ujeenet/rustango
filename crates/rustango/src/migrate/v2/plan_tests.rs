@@ -1,6 +1,6 @@
 //! Reverse-from-tip == forward replay on random applied sets, and the
 //! 4.4 budget: 1,000 tenants at 1,000 distinct applied sets plan in < 5 s
-//! (release builds; a debug build checks a sample).
+//! (release builds; a debug build plans a sample in a loose budget).
 
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -8,12 +8,12 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use super::super::load::{load_project, Project};
-use super::super::perf_tests::{write_fixture_sized, Rng};
+use super::super::perf_tests::{budget, write_fixture_sized, Rng};
 use super::super::render::render_file;
 use super::super::state::{Backend, HashMemo, Target};
 use super::*;
 
-const FLEET_BUDGET: Duration = Duration::from_secs(5);
+const FLEET_BUDGET: Duration = budget(Duration::from_secs(5), Duration::from_secs(60));
 
 /// Each app's chain cut at `keep[a]` files: a set the DAG allows when app
 /// 0 keeps at least its first file (the others depend on it).
@@ -103,9 +103,7 @@ fn a_thousand_tenants_at_distinct_sets_plan_within_budget() {
     }
     let took = started.elapsed();
     eprintln!("planned {n} distinct applied sets ({statements} statements) in {took:?}");
-    if !cfg!(debug_assertions) {
-        assert!(took < FLEET_BUDGET, "{n} sets took {took:?}");
-    }
+    assert!(took < FLEET_BUDGET, "{n} sets took {took:?}");
 }
 
 /// Undoing a drop_table keeps the names forward replay gave the table: a
