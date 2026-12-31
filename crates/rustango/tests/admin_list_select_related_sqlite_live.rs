@@ -111,14 +111,14 @@ async fn build_pool() -> Pool {
     // Seed one author + one post in each table; author's name should
     // appear in the JOIN-on cells but NOT when joins are off.
     sql::raw_execute_pool(
-        r#"INSERT INTO "lsr_author" ("name") VALUES ('Asimov')"#,
+        r#"INSERT INTO "lsr_author" ("id", "name") VALUES (7, 'Asimov')"#,
         Vec::new(),
         &pool,
     )
     .await
     .expect("seed author");
     for table in ["lsr_default_post", "lsr_off_post"] {
-        let sql = format!(r#"INSERT INTO "{table}" ("title", "author_id") VALUES ('Hello', 1)"#);
+        let sql = format!(r#"INSERT INTO "{table}" ("title", "author_id") VALUES ('Hello', 7)"#);
         sql::raw_execute_pool(&sql, Vec::new(), &pool)
             .await
             .expect("seed");
@@ -141,6 +141,15 @@ async fn body_of(pool: Pool, uri: &str) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
+/// The HTML of every data cell of the list, row by row.
+fn cells(body: &str) -> Vec<&str> {
+    body.split("<td data-label=")
+        .skip(1)
+        .filter_map(|td| td.split_once('>')?.1.split_once("</td>"))
+        .map(|(cell, _)| cell)
+        .collect()
+}
+
 #[tokio::test]
 async fn default_renders_joined_display_value() {
     let pool = build_pool().await;
@@ -156,7 +165,8 @@ async fn default_renders_joined_display_value() {
 async fn none_renders_raw_pk() {
     let pool = build_pool().await;
     let body = body_of(pool, "/lsr_off_post").await;
-    // Opt-out → no JOIN, the cell shows the raw author_id (1), not "Asimov".
+    // Opt-out → no JOIN, the cell shows the raw author_id, not "Asimov".
+    assert_eq!(cells(&body), ["Hello", "7"], "{body}");
     assert!(
         !body.contains("Asimov"),
         "list_select_related=none should NOT render joined display value: {body}"

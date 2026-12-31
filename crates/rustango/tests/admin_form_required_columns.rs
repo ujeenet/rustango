@@ -32,15 +32,18 @@ async fn pool() -> Pool {
     Pool::connect("sqlite::memory:").await.unwrap()
 }
 
-/// The panic names the model and only the column nothing fills.
-#[tokio::test]
-async fn a_required_column_left_out_of_the_fieldsets_refuses_the_build() {
-    let builder = Builder::new(pool().await);
+/// The build panics, naming the model and only the column nothing fills.
+fn assert_refused(builder: Builder) {
     let err = panic::catch_unwind(AssertUnwindSafe(|| builder.build()))
         .expect_err("the build must refuse");
     let msg = err.downcast_ref::<String>().cloned().unwrap_or_default();
     assert!(msg.contains("OmitPost (slug)"), "{msg}");
     assert!(!msg.contains("kind") && !msg.contains("note"), "{msg}");
+}
+
+#[tokio::test]
+async fn a_required_column_left_out_of_the_fieldsets_refuses_the_build() {
+    assert_refused(Builder::new(pool().await));
 }
 
 /// A table this admin cannot add to has no create form to refuse.
@@ -61,6 +64,5 @@ async fn fixed_perms_without_add_are_not_refused() {
 
 #[tokio::test]
 async fn fixed_perms_with_add_are_refused() {
-    let builder = Builder::new(pool().await).with_user_perms(["adm_omit_post.add".to_owned()]);
-    assert!(panic::catch_unwind(AssertUnwindSafe(|| builder.build())).is_err());
+    assert_refused(Builder::new(pool().await).with_user_perms(["adm_omit_post.add".to_owned()]));
 }
