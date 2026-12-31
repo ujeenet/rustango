@@ -3004,16 +3004,29 @@ impl EscapeV1 {
     }
 }
 
-static PANICKED: AtomicBool = AtomicBool::new(false);
+/// Whether the step below panicked, one flag per backend: their tests run at once.
+static PANICKED: [AtomicBool; 3] = [
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+];
 
-/// Panics on its first run in this process, then succeeds.
+fn panicked(kind: DialectKind) -> &'static AtomicBool {
+    &PANICKED[match kind {
+        DialectKind::Postgres => 0,
+        DialectKind::Mysql => 1,
+        DialectKind::Sqlite => 2,
+    }]
+}
+
+/// Panics on its first run on each backend, then succeeds.
 #[crate::data_step(app = "steps", id = "panic_once_v1")]
 impl PanicOnceV1 {
     async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
         let t = ctx.table("st_user")?;
         t.query().update(ctx, &[("greeting", "p".into())]).await?;
         assert!(
-            PANICKED.swap(true, atomic::Ordering::SeqCst),
+            panicked(ctx.dialect().kind()).swap(true, atomic::Ordering::SeqCst),
             "first run panics"
         );
         Ok(batch.done())
@@ -3163,7 +3176,7 @@ async fn rust_step_guards(b: B) {
 async fn a_panicking_step_is_resumable(b: B) {
     let Some(db) = fresh(b).await else { return };
     let pool = &db.pool;
-    PANICKED.store(false, atomic::Ordering::SeqCst);
+    panicked(pool.dialect().kind()).store(false, atomic::Ordering::SeqCst);
     let (_root, dir) = st_project(
         pool,
         json!([rust_op("panic_once_v1", json!({"noop": "t"}))]),

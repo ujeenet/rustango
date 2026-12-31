@@ -443,9 +443,10 @@ mod tests {
         use super::{password_login_allowed, Pool, SsoLink};
         use crate::auth::sso::link::{create_link, ProviderKey};
         use crate::auth::sso::LinkSource;
+        use crate::crypto::aead;
         use crate::tenancy::sso::SharedSsoProvider;
         use crate::testkit::create_tables_for;
-        std::env::set_var("RUSTANGO_SECRET_KEY", "sso-lifecycle-test-key");
+        aead::set_test_key();
         let (dir, pools) = (tempfile::tempdir().unwrap(), ["tenant", "registry"]);
         let [tenant, registry] =
             pools.map(|name| format!("sqlite://{}?mode=rwc", dir.path().join(name).display()));

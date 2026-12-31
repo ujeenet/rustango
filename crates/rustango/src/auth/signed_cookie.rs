@@ -1031,14 +1031,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn persisting_a_secret_never_writes_through_a_planted_link() {
-        assert!(env::var_os("RUSTANGO_SESSION_SECRET").is_none());
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.key");
         let victim = dir.path().join("victim");
         fs::write(&victim, b"").unwrap();
         std::os::unix::fs::symlink(&victim, &path).unwrap();
 
-        let s = SessionSecret::from_env_or_disk(&path);
+        let s = SessionSecret::from_raw_or_disk(None, &path);
         assert!(fs::read(&victim).unwrap().is_empty(), "key leaked");
         assert!(fs::symlink_metadata(&path).unwrap().is_file());
         assert_eq!(fs::read(&path).unwrap(), s.key());
@@ -1050,13 +1049,12 @@ mod tests {
     #[test]
     fn a_loose_saved_secret_is_made_owner_only() {
         use std::os::unix::fs::PermissionsExt as _;
-        assert!(env::var_os("RUSTANGO_SESSION_SECRET").is_none());
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.key");
         fs::write(&path, [9u8; 32]).unwrap();
         fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
 
-        let s = SessionSecret::from_env_or_disk(&path);
+        let s = SessionSecret::from_raw_or_disk(None, &path);
         assert_eq!(s.key(), [9u8; 32]);
         assert_eq!(mode(&path), 0o600);
     }
@@ -1064,7 +1062,6 @@ mod tests {
     /// Concurrent first boots agree on one key, in memory and on disk.
     #[test]
     fn concurrent_first_boots_share_one_key() {
-        assert!(env::var_os("RUSTANGO_SESSION_SECRET").is_none());
         for _ in 0..20 {
             let dir = tempfile::tempdir().unwrap();
             let path = Arc::new(dir.path().join("var").join("s.key"));
@@ -1074,7 +1071,7 @@ mod tests {
                     let (path, barrier) = (path.clone(), barrier.clone());
                     std::thread::spawn(move || {
                         barrier.wait();
-                        SessionSecret::from_env_or_disk(&path).key().to_vec()
+                        SessionSecret::from_raw_or_disk(None, &path).key().to_vec()
                     })
                 })
                 .collect::<Vec<_>>()
@@ -1098,29 +1095,30 @@ mod tests {
     #[test]
     fn a_linked_secret_is_not_chmoded() {
         use std::os::unix::fs::PermissionsExt as _;
-        assert!(env::var_os("RUSTANGO_SESSION_SECRET").is_none());
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("mounted");
         fs::write(&target, [5u8; 32]).unwrap();
         fs::set_permissions(&target, Permissions::from_mode(0o644)).unwrap();
         let path = dir.path().join("s.key");
         std::os::unix::fs::symlink(&target, &path).unwrap();
-        assert_eq!(SessionSecret::from_env_or_disk(&path).key(), [5u8; 32]);
+        assert_eq!(
+            SessionSecret::from_raw_or_disk(None, &path).key(),
+            [5u8; 32]
+        );
         assert_eq!(mode(&target), 0o644);
     }
 
     /// A new key file is created owner-only, not chmod'ed after the fact.
     #[test]
     fn a_new_secret_file_holds_the_key() {
-        assert!(env::var_os("RUSTANGO_SESSION_SECRET").is_none());
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sub").join("s.key");
-        let s = SessionSecret::from_env_or_disk(&path);
+        let s = SessionSecret::from_raw_or_disk(None, &path);
         assert_eq!(fs::read(&path).unwrap(), s.key());
         assert!(!path.with_extension("tmp").exists());
         #[cfg(unix)]
         assert_eq!(mode(&path), 0o600);
         // Read back on the next boot.
-        assert_eq!(SessionSecret::from_env_or_disk(&path).key(), s.key());
+        assert_eq!(SessionSecret::from_raw_or_disk(None, &path).key(), s.key());
     }
 }

@@ -248,6 +248,8 @@ fn a_v1_project_is_refused_with_the_adopt_pointer() {
 /// chain then matches the models.
 #[test]
 fn adopt_keeps_a_table_in_another_database() {
+    #[cfg(feature = "tenancy")]
+    let _norule = test_rule::LOCK.blocking_lock();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
     let m: SchemaSnapshot = serde_json::from_value(json!({"tables": [
@@ -1156,6 +1158,8 @@ fn assert_format_1(paths: &[PathBuf]) {
 /// placed table keeps the schema in `was` (both v 2, file format 2).
 #[test]
 fn placed_models_write_their_schema_and_moves() {
+    #[cfg(feature = "tenancy")]
+    let _norule = test_rule::LOCK.blocking_lock();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
     let first = placed(Some("data_warehouse"), None, true);
@@ -1256,6 +1260,8 @@ fn writers_stamp_format_1_without_a_schema() {
 /// A squash checkpoint over placed tables keeps each `schema`: format 2.
 #[test]
 fn a_squash_keeps_the_schema_in_a_format_2_checkpoint() {
+    #[cfg(feature = "tenancy")]
+    let _norule = test_rule::LOCK.blocking_lock();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
     let m = placed(Some("data_warehouse"), None, false);
