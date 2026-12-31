@@ -125,6 +125,7 @@ fn sink(s: &LoggingSettings, format: &str, ansi: bool, writer: BoxMakeWriter) ->
 pub(crate) fn level(s: &LoggingSettings) -> EnvFilter {
     env::var(EnvFilter::DEFAULT_ENV)
         .ok()
+        .filter(|spec| !spec.trim().is_empty())
         .and_then(|spec| EnvFilter::try_new(level_names(&spec)).ok())
         .unwrap_or_else(|| {
             EnvFilter::new(level_names(s.level.as_deref().unwrap_or(DEFAULT_FILTER)))

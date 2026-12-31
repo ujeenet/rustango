@@ -296,8 +296,16 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - MCP: a busy database is logged once, not also as an error.
 - Translations: a second folder in `[i18n] locale_paths` adds to a language. Before, it replaced the whole language.
 - `pgettext` uses the text without a context in the reader's language before the text of another language.
+- Tenancy: a wrong setting stops the start before migrations and seeds run.
+- Tenancy: static files of the app get the CORS and compression settings.
 - Tenant admin: a custom view can read the mailer, the request id and the stop signal, and can upgrade to a WebSocket.
 - Stopping the server or the workers waits until the locks of stopped jobs are given back.
+- `run-workers` warns about caches that count in one process only, as the server does.
+- An environment variable with a blank value counts as not set for `RUST_LOG`, `RUSTANGO_PROBE_ADDR`, the tenant login secrets and the impersonation time.
+- `check --deploy` names a missing tenant login secret, and a `[database] backend` that is not the database in use.
+- `check --settings` marks database parts that the environment replaces, shows `RUST_LOG`, and says correctly who reads `[cache]`, `[mail]` and `[admin]`.
+- Commands and the operator console use the settings the app changed in code.
+- The start warning about settings that do nothing also names `[server] trusted_proxies` and `[routes] account_totp_url`.
 
 ## [0.99.4] — 2026-12-28
 

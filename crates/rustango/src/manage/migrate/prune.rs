@@ -134,7 +134,7 @@ pub(crate) fn audit_retention(
 fn configured_retention_days() -> Result<Option<i64>, String> {
     #[cfg(feature = "config")]
     {
-        match crate::config::Settings::load_from_env() {
+        match crate::config::in_use() {
             Ok(s) => Ok(s.audit.retention_days.map(i64::from)),
             Err(e) if e.is_missing_config() => Ok(None),
             Err(e) => Err(format!("audit-cleanup: {e}")),

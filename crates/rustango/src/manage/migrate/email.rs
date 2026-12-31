@@ -98,7 +98,7 @@ pub(super) async fn sendtestemail_cmd<W: Write>(
         )
     })?;
 
-    let settings = crate::config::Settings::load_from_env().map_err(|e| {
+    let settings = crate::config::in_use().map_err(|e| {
         MigrateError::Validation(format!(
             "sendtestemail: failed to load settings: {e} — check config/{{default,$tier}}.toml",
         ))

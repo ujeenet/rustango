@@ -69,7 +69,7 @@ fn default_dirs() -> Vec<PathBuf> {
     #[allow(unused_mut)]
     let mut dirs = vec![PathBuf::from("templates")];
     #[cfg(feature = "config")]
-    if let Some(d) = crate::config::Settings::load_from_env()
+    if let Some(d) = crate::config::in_use()
         .ok()
         .and_then(|s| s.errors.templates)
     {

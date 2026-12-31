@@ -15,6 +15,8 @@ pub(crate) enum Reader {
     App(&'static str),
     /// Only a tenancy app (`Cli::tenancy()`) reads it.
     Tenancy,
+    /// A tenancy app reads it, and the named constructor the app calls.
+    TenancyOrApp(&'static str),
 }
 
 /// One settings key.
@@ -59,9 +61,9 @@ const fn secret(path: &'static str, reader: Reader) -> Key {
 const F: Reader = Reader::Framework;
 const TENANCY: Reader = Reader::Tenancy;
 const ADMIN: Reader = Reader::App("admin::Builder::from_settings");
-const CACHE: Reader = Reader::App("cache::from_settings_async");
+const ANY_ADMIN: Reader = Reader::TenancyOrApp("admin::Builder::from_settings");
 const JOBS: Reader = Reader::App("jobs::inmemory_from_settings");
-const MAIL: Reader = Reader::App("email::from_settings");
+const MAIL_ADMINS: Reader = Reader::App("email::mail_admins and mail_managers");
 const JWT: Reader = Reader::App("auth_routes::Config::with_jwt_settings");
 const I18N: Reader = Reader::App("i18n::Translator::from_settings");
 const MCP: Reader = Reader::App("mcp::secure_tenant_router_from_settings");
@@ -87,6 +89,7 @@ pub(crate) fn tenancy_only_routes(s: &super::RoutesSettings) -> Vec<&'static str
         ("routes.login_url", s.login_url.is_some()),
         ("routes.logout_url", s.logout_url.is_some()),
         ("routes.brand_url", s.brand_url.is_some()),
+        ("routes.account_totp_url", s.account_totp_url.is_some()),
         (
             "routes.impersonation_handoff_url",
             s.impersonation_handoff_url.is_some(),
@@ -111,6 +114,20 @@ pub(crate) fn removed(path: &str) -> Option<(&'static str, &'static str)> {
                 .is_some_and(|rest| rest.starts_with('.'))
     })
 }
+
+/// The keys that name the database piece by piece. An address in the
+/// environment replaces them all.
+#[cfg(feature = "manage")]
+pub(crate) const DATABASE_PARTS: &[&str] = &[
+    "database.driver",
+    "database.host",
+    "database.port",
+    "database.user",
+    "database.password",
+    "database.password_file",
+    "database.name",
+    "database.params",
+];
 
 /// Every key of [`Settings`](super::Settings), in section order.
 pub(crate) const KEYS: &[Key] = &[
@@ -141,16 +158,16 @@ pub(crate) const KEYS: &[Key] = &[
     key("database.sqlite_synchronous", F),
     key("database.sqlite_memory_stats", F),
     key("database.sqlite_checkpoint_ms", F),
-    key("admin.allowed_tables", ADMIN),
-    key("admin.read_only_tables", ADMIN),
-    key("admin.title", ADMIN),
-    key("admin.subtitle", ADMIN),
+    key("admin.allowed_tables", ANY_ADMIN),
+    key("admin.read_only_tables", ANY_ADMIN),
+    key("admin.title", ANY_ADMIN),
+    key("admin.subtitle", ANY_ADMIN),
     key("admin.logo_url", ADMIN),
     key("admin.theme_mode", ADMIN),
-    key("admin.url_prefix", ADMIN),
+    key("admin.url_prefix", ANY_ADMIN),
     key("admin.require_access_admin", TENANCY),
-    key("admin.session_timeout_minutes", ADMIN),
-    key("admin.docs_link", ADMIN),
+    key("admin.session_timeout_minutes", ANY_ADMIN),
+    key("admin.docs_link", ANY_ADMIN),
     env_key("tenancy.apex_domain", F, &["RUSTANGO_APEX_DOMAIN"]),
     key("tenancy.schema_aliases", F),
     key("tenancy.provision", F),
@@ -163,30 +180,30 @@ pub(crate) const KEYS: &[Key] = &[
     key("tenancy.database_pool_max_connections", TENANCY),
     key("tenancy.max_cached_scoped_pools", TENANCY),
     key("tenancy.scoped_pool_max_connections", TENANCY),
-    key("cache.backend", CACHE),
-    secret("cache.redis_url", CACHE),
-    key("cache.file_cache_dir", CACHE),
-    key("cache.file_cache_max_entries", CACHE),
-    key("cache.file_cache_max_bytes", CACHE),
-    key("cache.redis_connect_timeout_ms", CACHE),
-    key("cache.redis_command_timeout_ms", CACHE),
+    key("cache.backend", F),
+    secret("cache.redis_url", F),
+    key("cache.file_cache_dir", F),
+    key("cache.file_cache_max_entries", F),
+    key("cache.file_cache_max_bytes", F),
+    key("cache.redis_connect_timeout_ms", F),
+    key("cache.redis_command_timeout_ms", F),
     key("jobs.backend", JOBS),
     key("jobs.concurrency", JOBS),
     env_key("workers.probe_addr", F, &["RUSTANGO_PROBE_ADDR"]),
-    key("mail.backend", MAIL),
-    key("mail.smtp_host", MAIL),
-    key("mail.smtp_port", MAIL),
-    key("mail.smtp_username", MAIL),
-    secret("mail.smtp_password", MAIL),
-    key("mail.smtp_tls", MAIL),
-    key("mail.smtp_timeout_secs", MAIL),
-    key("mail.from_address", MAIL),
-    key("mail.server_email", MAIL),
-    key("mail.email_subject_prefix", MAIL),
-    key("mail.admins", MAIL),
-    key("mail.managers", MAIL),
-    key("mail.allow_recipients", MAIL),
-    key("mail.file_email_dir", MAIL),
+    key("mail.backend", F),
+    key("mail.smtp_host", F),
+    key("mail.smtp_port", F),
+    key("mail.smtp_username", F),
+    secret("mail.smtp_password", F),
+    key("mail.smtp_tls", F),
+    key("mail.smtp_timeout_secs", F),
+    key("mail.from_address", F),
+    key("mail.server_email", MAIL_ADMINS),
+    key("mail.email_subject_prefix", MAIL_ADMINS),
+    key("mail.admins", MAIL_ADMINS),
+    key("mail.managers", MAIL_ADMINS),
+    key("mail.allow_recipients", F),
+    key("mail.file_email_dir", F),
     env_key("server.bind", F, &["RUSTANGO_BIND"]),
     key("server.request_timeout_secs", F),
     key("server.max_body_bytes", F),
@@ -256,7 +273,7 @@ pub(crate) const KEYS: &[Key] = &[
     key("audit.retention_days", F),
     key("audit.redact_query_params", F),
     key("audit.redact_paths", F),
-    key("logging.level", F),
+    env_key("logging.level", F, &["RUST_LOG"]),
     key("logging.format", F),
     key("logging.color", F),
     key("logging.with_thread_ids", F),
@@ -490,6 +507,15 @@ mod tests {
         );
         assert!(stale.is_empty(), "registry rows with no field: {stale:?}");
         assert_eq!(rows.len(), fields.len(), "duplicate registry rows");
+    }
+
+    /// The start warning names each page address a single-database app ignores.
+    #[cfg(feature = "manage")]
+    #[test]
+    fn the_two_factor_page_is_a_tenancy_route() {
+        let mut routes = crate::config::RoutesSettings::default();
+        routes.account_totp_url = Some("/me/two-factor".into());
+        assert_eq!(tenancy_only_routes(&routes), ["routes.account_totp_url"]);
     }
 
     #[test]

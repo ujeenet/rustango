@@ -623,10 +623,12 @@ fn default_env_filter(spec: &str) -> EnvFilter {
     EnvFilter::new(alias_levels(spec))
 }
 
-/// `RUST_LOG` when it parses, else `default`; both read level aliases.
+/// `RUST_LOG` when it parses, else `default`; both read level aliases. A
+/// blank one is not set: read as a filter, it hides all below `ERROR`.
 #[cfg(feature = "runtime")]
 fn env_filter_from(rust_log: Option<&str>, default: &str) -> EnvFilter {
     rust_log
+        .filter(|s| !s.trim().is_empty())
         .and_then(|s| EnvFilter::try_new(alias_levels(s)).ok())
         .unwrap_or_else(|| default_env_filter(default))
 }
@@ -685,6 +687,14 @@ mod tests {
         assert_eq!(hint(Some("warning")), Some(LevelFilter::WARN));
         assert_eq!(hint(Some("debug,sqlx=critical")), Some(LevelFilter::DEBUG));
         assert_eq!(hint(None), Some(LevelFilter::INFO));
+        // Blank is not set; as a filter it would show errors only.
+        assert_eq!(
+            EnvFilter::new("").max_level_hint(),
+            Some(LevelFilter::ERROR)
+        );
+        for blank in ["", " "] {
+            assert_eq!(hint(Some(blank)), Some(LevelFilter::INFO), "{blank:?}");
+        }
     }
 
     use crate::error::test_env::lock as env_lock;

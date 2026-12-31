@@ -39,6 +39,7 @@
 //! with `default-features = false` to use the ORM without `toml`.
 
 use std::path::Path;
+use std::sync::{PoisonError, RwLock};
 
 mod loader;
 pub(crate) mod registry;
@@ -111,6 +112,28 @@ impl Settings {
     }
 }
 
+/// See [`set_in_use`].
+static IN_USE: RwLock<Option<Settings>> = RwLock::new(None);
+
+/// Record the settings `Cli::run` runs with: the app may have changed them in
+/// code after it loaded them.
+#[cfg(feature = "manage")]
+pub(crate) fn set_in_use(s: Settings) {
+    *IN_USE.write().unwrap_or_else(PoisonError::into_inner) = Some(s);
+}
+
+/// The settings of the running `Cli`, else the files and the environment.
+#[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]
+pub(crate) fn in_use() -> Result<Settings, ConfigError> {
+    if crate::testkit::settings::overlay().is_none() {
+        let own = IN_USE.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(s) = own.as_ref() {
+            return Ok(s.clone());
+        }
+    }
+    Settings::load_from_env()
+}
+
 fn current_env_tier() -> String {
     crate::env::tier_from_env()
 }
@@ -118,6 +141,18 @@ fn current_env_tier() -> String {
 #[cfg(test)]
 mod tier_tests {
     use super::*;
+
+    /// What the app changed in code after it loaded its settings is seen.
+    #[cfg(feature = "manage")]
+    #[test]
+    fn the_settings_in_use_are_the_running_apps() {
+        let mut s = Settings::default();
+        s.brand.name = Some("Set in code".into());
+        set_in_use(s);
+        let seen = in_use().map(|s| s.brand.name);
+        *IN_USE.write().unwrap_or_else(PoisonError::into_inner) = None;
+        assert_eq!(seen.unwrap().as_deref(), Some("Set in code"));
+    }
 
     /// The tier is `dev` when `RUSTANGO_ENV` is unset or empty. This
     /// test sets no env var, because the workspace bans

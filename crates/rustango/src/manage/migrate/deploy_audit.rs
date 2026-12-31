@@ -24,6 +24,9 @@ pub(crate) struct DeployAuditEnv {
     pub database_style_conflict: Option<String>,
     pub apex_domain: ApexDomain,
     pub bind: Option<String>,
+    /// What is wrong with the secret of the tenants' database logins; only in
+    /// a tenancy project.
+    pub role_secret_problem: Option<String>,
     /// An admin was built without session auth.
     pub ungated_admin: bool,
     /// `RUSTANGO_DISCLOSE_ERRORS` is on: 5xx bodies carry driver errors and SQL.
@@ -64,6 +67,13 @@ pub(super) fn deploy_audit_env(tenancy: bool) -> DeployAuditEnv {
             ApexDomain::SingleTenant
         },
         bind: env::bind_from_env(),
+        #[cfg(feature = "tenancy")]
+        role_secret_problem: tenancy
+            .then(crate::tenancy::logins::LoginDeriver::prod_problem)
+            .flatten()
+            .map(|e| e.to_string()),
+        #[cfg(not(feature = "tenancy"))]
+        role_secret_problem: None,
         disclose_errors: crate::error::body::disclose_server_errors(),
         template_debug: std::env::var("RUSTANGO_TEMPLATE_DEBUG")
             .is_ok_and(|raw| env::parse_flag(&raw) == Some(true)),
@@ -239,6 +249,12 @@ pub(crate) fn run_deploy_audit(env: &DeployAuditEnv, out: &mut DeployAuditFindin
                 d.scheme()
             ));
         }
+        // Off by `TenantPoolsConfig::schema_tenant_roles`, which is code: a warning.
+        if let Some(problem) = &env.role_secret_problem {
+            if prod && driver == Some(DbDriver::Postgres) {
+                out.warnings.push(problem.clone());
+            }
+        }
     }
 
     // RUSTANGO_BIND — warn if loopback-only. Common typo in dev
@@ -300,7 +316,10 @@ pub(super) fn run_settings_audit(pool: &crate::sql::Pool, out: &mut DeployAuditF
     let env_tier = Settings::current_env_tier();
     out.info
         .push(format!("config tier resolved to `{env_tier}`"));
-    let loaded = Settings::load_from_env();
+    let loaded = crate::config::in_use();
+    if let Ok(s) = &loaded {
+        backend_audit(s.database.backend.as_deref(), pool.dialect().name(), out);
+    }
     // Without a usable file the server still reads the environment.
     #[cfg(feature = "manage")]
     {
@@ -311,6 +330,21 @@ pub(super) fn run_settings_audit(pool: &crate::sql::Pool, out: &mut DeployAuditF
     #[cfg(not(feature = "manage"))]
     let _ = pool;
     settings_audit_loaded(&env_tier, loaded, out);
+}
+
+/// `[database] backend` says which database this deploy expects; `used` is
+/// the one the address names.
+#[cfg(feature = "config")]
+pub(super) fn backend_audit(expected: Option<&str>, used: &str, out: &mut DeployAuditFindings) {
+    let Some(name) = expected else { return };
+    match DbDriver::parse(name) {
+        Ok(d) if d.scheme() == used => {}
+        Ok(d) => out.errors.push(format!(
+            "[database] backend = `{}` but the database address is for `{used}`: correct one of them",
+            d.scheme()
+        )),
+        Err(e) => out.errors.push(format!("[database] backend: {e}")),
+    }
 }
 
 /// What a start would refuse or warn about in the serve loop's options, on
@@ -359,7 +393,7 @@ pub(super) fn write_settings_report<W: Write>(
     loaded: Result<crate::config::Loaded, ConfigError>,
     get: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(), MigrateError> {
-    use crate::config::registry::{Reader, KEYS};
+    use crate::config::registry::{Reader, DATABASE_PARTS, KEYS};
     use crate::env::SettingSource;
 
     let loaded = match loaded {
@@ -383,20 +417,22 @@ pub(super) fn write_settings_report<W: Write>(
             .max_by_key(|s| matches!(s, SettingSource::Override(_)))
             .unwrap_or(SettingSource::Default)
     };
+    let file = loaded
+        .as_ref()
+        .map(|l| crate::env::FileDatabase::from(&l.settings.database))
+        .unwrap_or_default();
+    // The database in use, whichever style names it.
+    let database = env::resolve_database_from(get, &file).map(|r| r.source);
+    let env_names_database = matches!(database, Ok(SettingSource::Env(_)));
     for key in KEYS {
         let mut missing = None;
         let source = if key.path == "database.url" {
-            let file = loaded
-                .as_ref()
-                .map(|l| crate::env::FileDatabase::from(&l.settings.database))
-                .unwrap_or_default();
-            // The database in use, whichever style names it.
-            match env::resolve_database_from(get, &file).map(|r| r.source) {
+            match &database {
                 Ok(src @ SettingSource::File(_)) => match file_source(key.path) {
-                    SettingSource::Default => src,
+                    SettingSource::Default => src.clone(),
                     file => file,
                 },
-                Ok(src) => src,
+                Ok(src) => src.clone(),
                 Err(e) => {
                     let kind = match e {
                         crate::env::EnvError::MissingRequired { .. } => "MISSING (required)",
@@ -427,7 +463,11 @@ pub(super) fn write_settings_report<W: Write>(
         };
         let note = match (key.reader, set) {
             (_, false) if missing.is_some() => format!("  {}", missing.unwrap_or_default()),
+            (_, true) if DATABASE_PARTS.contains(&key.path) && env_names_database => {
+                "  (not used: the environment names the database)".to_owned()
+            }
             (Reader::App(by), true) => format!("  (read only by {by})"),
+            (Reader::TenancyOrApp(by), true) => format!("  (read by tenancy apps and {by})"),
             (Reader::Tenancy, true) => "  (tenancy apps only)".to_owned(),
             _ => String::new(),
         };
