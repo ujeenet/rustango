@@ -476,6 +476,9 @@ struct StoredModel(Box<dyn Any + Send>);
 type StoredRow<'a> =
     Pin<Box<dyn Future<Output = Result<Option<(Value, StoredModel)>, ExecError>> + Send + 'a>>;
 
+/// The model an INSERT writes and the encoding of its body.
+type Create = (&'static ModelSchema, Encoding);
+
 trait SerializerBridge: Send + Sync {
     /// Fetch every row matching `q`, its `related` rows loaded, and render
     /// it through the serializer (replaces the default field-level projection).
@@ -528,9 +531,9 @@ trait SerializerBridge: Send + Sync {
 
     /// Validate a JSON request body: parse the writable fields, then
     /// call the serializer's `validate()` hook. `Err` carries
-    /// per-field errors for a 400 response. `create` is the body's encoding
-    /// on an INSERT, which leaves an omitted defaulted field to its column.
-    fn validate_body(&self, body: &Value, create: Option<Encoding>) -> Result<(), FormErrors>;
+    /// per-field errors for a 400 response. `create` is set on an INSERT,
+    /// which leaves an omitted defaulted field to its column.
+    fn validate_body(&self, body: &Value, create: Option<Create>) -> Result<(), FormErrors>;
 
     /// The row `q` locks in `tx`, for the hooks and for [`Self::validate_patch`].
     fn read_stored<'a>(&'a self, tx: &'a mut PoolTx<'static>, q: &'a SelectQuery) -> StoredRow<'a>;
@@ -716,18 +719,18 @@ where
         S::shape()
     }
 
-    fn validate_body(&self, body: &Value, create: Option<Encoding>) -> Result<(), FormErrors> {
+    fn validate_body(&self, body: &Value, create: Option<Create>) -> Result<(), FormErrors> {
         // Parse the writable fields, surfacing per-field type errors,
         // then run the serializer's validation hook.
         let s = S::from_writable_json(body)?;
-        let Some(encoding) = create else {
+        let Some((model, encoding)) = create else {
             return s.validate();
         };
         let to_the_column = |key: &str| {
             let mut fields = S::writable_fields().iter().zip(S::writable_source_fields());
             let field = fields.find(|(name, _)| **name == key);
             field
-                .and_then(|(_, source)| <S::Model as Model>::SCHEMA.field(source))
+                .and_then(|(_, source)| model.field(source))
                 .is_some_and(|f| absent_takes_default(f, encoding))
         };
         s.validate_sent(&|key| body.get(key).is_some() || !to_the_column(key))
@@ -3124,11 +3127,11 @@ fn public_form_error(bridge: Option<&Bridged>, e: FormError) -> FormError {
 }
 
 /// Run the serializer's input validation on the body.
-/// `create` is an INSERT's encoding; `entry` is a bulk index, named in the error.
+/// `create` is set on an INSERT; `entry` is a bulk index, named in the error.
 fn serializer_validate(
     bridge: Option<&Bridged>,
     json: &Value,
-    create: Option<Encoding>,
+    create: Option<Create>,
     entry: Option<usize>,
 ) -> Result<(), Response> {
     if let Some(bridge) = bridge {
@@ -3502,7 +3505,7 @@ impl WriteSet {
     ) -> Result<Vec<(&'static str, SqlValue)>, Response> {
         let bridge = self.bridge.as_ref();
         self.refuse_perm_locked(json)?;
-        serializer_validate(bridge, json, Some(encoding), entry)?;
+        serializer_validate(bridge, json, Some((self.schema, encoding)), entry)?;
         // Translate `source`-renamed writable keys (serializer field name →
         // model column) so the client can POST the serializer field name.
         let renamed = serializer_input_renamed_form(bridge, form);
