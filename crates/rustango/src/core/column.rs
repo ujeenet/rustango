@@ -63,7 +63,9 @@ pub trait Column: Copy + 'static {
         TypedFilter::scalar(Self::COLUMN, Op::Gte, value.into().into())
     }
 
-    /// `column LIKE value` — case-sensitive.
+    /// `column LIKE value` — case-sensitive. In a pattern of your own a `\`
+    /// escapes on PostgreSQL and MySQL and is a plain letter on SQLite; for
+    /// text to find as it is, use the `__contains` lookup.
     fn like<V: Into<Self::Value>>(self, value: V) -> TypedFilter<Self::Model> {
         TypedFilter::scalar(Self::COLUMN, Op::Like, value.into().into())
     }
