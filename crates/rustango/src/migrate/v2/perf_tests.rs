@@ -2,6 +2,7 @@
 //! replay with state hashes < 2 s. Timed in release builds only; a debug
 //! build still runs the fixture for correctness.
 
+use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -79,7 +80,7 @@ pub(super) fn write_fixture_sized(
         } else {
             root.join(&app).join("migrations")
         };
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         let mut tables: Vec<String> = Vec::new();
         let mut plain: Vec<(String, String, u32)> = Vec::new();
         for i in 0..files_per_app {
@@ -129,7 +130,7 @@ pub(super) fn write_fixture_sized(
             let file = json!({"engine": 2, "format": 1, "id": id(i), "app": app,
                 "parents": parents, "depends_on": depends, "target": "tenant",
                 "created_at": "2026-11-24T00:00:00Z", "operations": ops});
-            std::fs::write(dir.join(format!("{}.json", id(i))), file.to_string()).unwrap();
+            fs::write(dir.join(format!("{}.json", id(i))), file.to_string()).unwrap();
         }
     }
 }

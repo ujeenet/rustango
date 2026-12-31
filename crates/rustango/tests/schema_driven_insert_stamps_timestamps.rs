@@ -19,10 +19,11 @@
 
 use chrono::{DateTime, Utc};
 use rustango::core::Model as _;
-use rustango::core::SqlValue;
+use rustango::core::{InsertQuery, SqlValue};
 use rustango::forms::{collect_insert_values, collect_values};
 use rustango::sql::{Auto, Pool};
-use rustango::Model;
+use rustango::{sql, Model};
+use std::collections::HashMap;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "schema_insert_stamp", display = "label")]
@@ -38,8 +39,8 @@ pub struct Note {
     pub updated_at: Auto<DateTime<Utc>>,
 }
 
-fn form(label: &str) -> std::collections::HashMap<String, String> {
-    let mut f = std::collections::HashMap::new();
+fn form(label: &str) -> HashMap<String, String> {
+    let mut f = HashMap::new();
     f.insert("label".to_owned(), label.to_owned());
     f
 }
@@ -80,7 +81,7 @@ fn the_insert_collector_supplies_what_the_payload_cannot() {
 #[tokio::test]
 async fn a_schema_driven_insert_writes_canonical_text() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "CREATE TABLE schema_insert_stamp (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             label TEXT NOT NULL,
@@ -96,13 +97,12 @@ async fn a_schema_driven_insert_writes_canonical_text() {
     let collected =
         collect_insert_values(Note::SCHEMA, &form("through-the-viewset"), &[]).expect("collect");
     let (columns, values): (Vec<_>, Vec<_>) = collected.into_iter().unzip();
-    let query =
-        rustango::core::InsertQuery::new(Note::SCHEMA, columns, values).returning(vec!["id"]);
-    rustango::sql::insert_returning_pool(&query, &pool)
+    let query = InsertQuery::new(Note::SCHEMA, columns, values).returning(vec!["id"]);
+    sql::insert_returning_pool(&query, &pool)
         .await
         .expect("insert");
 
-    let rows: Vec<(String, String)> = rustango::sql::raw_query_pool(
+    let rows: Vec<(String, String)> = sql::raw_query_pool(
         "SELECT created_at, updated_at FROM schema_insert_stamp",
         Vec::new(),
         &pool,
@@ -147,7 +147,7 @@ async fn a_schema_driven_insert_writes_canonical_text() {
 #[tokio::test]
 async fn the_newest_row_sorts_first() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "CREATE TABLE schema_insert_stamp (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             label TEXT NOT NULL,
@@ -162,8 +162,8 @@ async fn the_newest_row_sorts_first() {
 
     let collected = collect_insert_values(Note::SCHEMA, &form("new"), &[]).expect("collect");
     let (columns, values): (Vec<_>, Vec<_>) = collected.into_iter().unzip();
-    rustango::sql::insert_returning_pool(
-        &rustango::core::InsertQuery::new(Note::SCHEMA, columns, values).returning(vec!["id"]),
+    sql::insert_returning_pool(
+        &InsertQuery::new(Note::SCHEMA, columns, values).returning(vec!["id"]),
         &pool,
     )
     .await
@@ -172,7 +172,7 @@ async fn the_newest_row_sorts_first() {
     // Seed an older row on the *same calendar day* as the fresh one, so
     // the comparison is decided at the separator rather than inside the
     // date. Canonical spelling — what the migrate sweep leaves behind.
-    let stored: Vec<(String,)> = rustango::sql::raw_query_pool(
+    let stored: Vec<(String,)> = sql::raw_query_pool(
         "SELECT created_at FROM schema_insert_stamp",
         Vec::new(),
         &pool,
@@ -180,7 +180,7 @@ async fn the_newest_row_sorts_first() {
     .await
     .expect("read the fresh row");
     let same_day_midnight = format!("{}T00:00:00.000000+00:00", &stored[0].0[..10]);
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "INSERT INTO schema_insert_stamp (label, created_at, updated_at) VALUES ('old', ?, ?)",
         vec![
             SqlValue::String(same_day_midnight.clone()),
@@ -191,7 +191,7 @@ async fn the_newest_row_sorts_first() {
     .await
     .expect("seed the swept row");
 
-    let page: Vec<(String,)> = rustango::sql::raw_query_pool(
+    let page: Vec<(String,)> = sql::raw_query_pool(
         "SELECT label FROM schema_insert_stamp ORDER BY created_at DESC",
         Vec::new(),
         &pool,

@@ -4,9 +4,9 @@
 
 use rustango::orm::prunable::Prunable;
 use rustango::query::QuerySet;
-use rustango::sql::{sqlx, Auto};
-use rustango::tenancy::TenantPools;
-use rustango::Model;
+use rustango::sql::{sqlx, Auto, SqlitePool};
+use rustango::tenancy::{manage, TenantPools};
+use rustango::{testkit, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "tpr_note")]
@@ -31,23 +31,17 @@ async fn run(
     args: &[&str],
 ) -> Result<String, String> {
     let mut buf: Vec<u8> = Vec::new();
-    rustango::tenancy::manage::run_with_writer(
-        pools,
-        url,
-        dir,
-        rustango::testkit::routed_args(args),
-        &mut buf,
-    )
-    .await
-    .map(|()| String::from_utf8_lossy(&buf).into_owned())
-    .map_err(|e| e.to_string())
+    manage::run_with_writer(pools, url, dir, testkit::routed_args(args), &mut buf)
+        .await
+        .map(|()| String::from_utf8_lossy(&buf).into_owned())
+        .map_err(|e| e.to_string())
 }
 
 #[tokio::test]
 async fn prune_runs_tenant_models_on_the_tenants() {
     let tmp = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let raw = rustango::sql::SqlitePool::connect(&url).await.unwrap();
+    let raw = SqlitePool::connect(&url).await.unwrap();
     let pools = TenantPools::<sqlx::Sqlite>::new(raw.clone());
     let dir = tmp.path().join("migrations");
     std::fs::create_dir_all(&dir).unwrap();
@@ -56,11 +50,11 @@ async fn prune_runs_tenant_models_on_the_tenants() {
     let db = tmp.path().join("acme.db");
     let db_url = format!("sqlite://{}?mode=rwc", db.display());
     let mut buf = Vec::new();
-    rustango::tenancy::manage::run_with_writer(
+    manage::run_with_writer(
         &pools,
         &url,
         &dir,
-        rustango::testkit::routed_args(&[
+        testkit::routed_args(&[
             "create-tenant",
             "acme",
             "--mode",
@@ -74,7 +68,7 @@ async fn prune_runs_tenant_models_on_the_tenants() {
     )
     .await
     .expect("create the tenant");
-    let tenant = rustango::sql::SqlitePool::connect(&db_url).await.unwrap();
+    let tenant = SqlitePool::connect(&db_url).await.unwrap();
     for sql in [
         "CREATE TABLE tpr_note (id INTEGER PRIMARY KEY, age INTEGER NOT NULL)",
         "INSERT INTO tpr_note (age) VALUES (1), (20), (30)",

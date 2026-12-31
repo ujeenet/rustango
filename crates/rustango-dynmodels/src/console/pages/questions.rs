@@ -1,6 +1,7 @@
 //! Views and summary tables: a question over tables, typed in one form, with
 //! a look at the first rows. A person asks only what they may see themselves.
 
+use chrono::{Duration, Utc};
 use rustango::__dynmodels::app_judges_rows;
 
 use super::super::form::{table_label, table_name};
@@ -16,7 +17,7 @@ use crate::{
 };
 
 /// A refresh that says nothing for so long has lost its worker.
-const SILENT: chrono::Duration = chrono::Duration::minutes(15);
+const SILENT: Duration = Duration::minutes(15);
 
 /// The tables a person may ask, with their names for people.
 struct Sources {
@@ -401,7 +402,7 @@ impl Fill {
         };
         let runs = note.started_at > note.finished_at.max(note.failed_at);
         if runs {
-            let old = chrono::Utc::now() - SILENT;
+            let old = Utc::now() - SILENT;
             return match note.started_at.is_some_and(|t| t < old) {
                 true => Self::Lost,
                 false => Self::Runs,
@@ -425,7 +426,7 @@ impl Fill {
     }
 }
 
-pub(super) fn time_text(t: Option<chrono::DateTime<chrono::Utc>>) -> Option<String> {
+pub(super) fn time_text(t: Option<chrono::DateTime<Utc>>) -> Option<String> {
     t.map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
 }
 

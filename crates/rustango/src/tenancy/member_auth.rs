@@ -50,25 +50,33 @@
 //!   app's own last step, e.g. a one-time code for its own frontend
 //!   ([`SsoSignIn::redirect_with_code`]).
 
+use super::sso::NotAdmitted;
+use super::sso_central::Purpose;
+use super::{routes, sso, TenancyError};
+use crate::auth::oauth2::OAuthError;
+use crate::http::{local_path, Path};
+use crate::orm::signals::auth;
+use crate::text;
 use axum::body::Body;
 use axum::extract::{Extension, FromRequestParts, Query, Request};
 use axum::http::request::Parts;
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, MethodRouter};
 use axum::Router;
 use serde::Deserialize;
+use std::sync::Arc;
 
 use crate::auth::signed_cookie::{secure_cookies, SessionSecret};
 use crate::auth::sso::link::{Account, AccountLookup, EmailLookup, LinkSource, ProviderKey};
 use crate::auth::sso::policy::{Identity, LoginPage, SignupMode, Surface};
 use crate::auth::sso::{
-    build_provider_for, finish_handshake, open_flow, seal_flow, CallbackParams, FlowPurpose,
-    FlowScope, NoCode,
+    build_provider_for, finish_handshake, open_flow, policy, seal_flow, CallbackParams, FlowCookie,
+    FlowPurpose, FlowScope, NoCode,
 };
 use crate::auth::User;
-use crate::core::tenant::TenantSlug;
-use crate::sql::Pool;
+use crate::core::tenant::{Org, TenantSlug};
+use crate::sql::{ExecError, Pool};
 use crate::tenancy::extractors::{Tenant, TenantScope};
 use crate::tenancy::middleware::session_keys;
 use crate::tenancy::sso::{resolve_provider, TenantProvider};
@@ -164,14 +172,14 @@ impl MemberAuthConfig {
     ///
     /// # Errors
     /// [`super::TenancyError::Validation`] naming the problem.
-    pub fn check(&self) -> Result<(), super::TenancyError> {
+    pub fn check(&self) -> Result<(), TenancyError> {
         check_config(self, super::sso_central::cookies_ok())
     }
 }
 
-fn check_config(config: &MemberAuthConfig, cookies_ok: bool) -> Result<(), super::TenancyError> {
+fn check_config(config: &MemberAuthConfig, cookies_ok: bool) -> Result<(), TenancyError> {
     if config.on_sign_in.is_some() && !cookies_ok {
-        return Err(super::TenancyError::Validation(
+        return Err(TenancyError::Validation(
             "member SSO with an on_sign_in hook needs Secure cookies outside the dev tier \
              ([security] secure_cookies = true, served over HTTPS)"
                 .into(),
@@ -188,7 +196,7 @@ pub struct SsoSignIn {
     pub user: User,
     /// Sign-up made the account in this sign-in.
     pub created: bool,
-    pub org: crate::core::tenant::Org,
+    pub org: Org,
     pub tenant: TenantSlug,
     /// The tenant's pool.
     pub pool: Pool,
@@ -219,7 +227,7 @@ pub type SignInFuture = std::pin::Pin<Box<dyn Future<Output = Response> + Send>>
 /// The last step of a member SSO sign-in, chosen by the app: e.g. redirect
 /// to its frontend with a one-time code ([`SsoSignIn::redirect_with_code`]).
 #[derive(Clone)]
-pub struct OnSignIn(std::sync::Arc<dyn Fn(SsoSignIn) -> SignInFuture + Send + Sync>);
+pub struct OnSignIn(Arc<dyn Fn(SsoSignIn) -> SignInFuture + Send + Sync>);
 
 impl OnSignIn {
     /// Wrap an async closure.
@@ -228,7 +236,7 @@ impl OnSignIn {
         F: Fn(SsoSignIn) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Response> + Send + 'static,
     {
-        Self(std::sync::Arc::new(move |s| Box::pin(f(s))))
+        Self(Arc::new(move |s| Box::pin(f(s))))
     }
 }
 
@@ -263,10 +271,10 @@ pub fn member_sso_router(config: MemberAuthConfig) -> Router<()> {
 
 /// The member router's handlers, for one tenant extractor.
 struct Handlers {
-    begin: axum::routing::MethodRouter<()>,
-    callback: axum::routing::MethodRouter<()>,
-    providers: axum::routing::MethodRouter<()>,
-    handoff: axum::routing::MethodRouter<()>,
+    begin: MethodRouter<()>,
+    callback: MethodRouter<()>,
+    providers: MethodRouter<()>,
+    handoff: MethodRouter<()>,
 }
 
 /// The member routes, plain and under a tenant's path prefix.
@@ -355,9 +363,9 @@ impl Mount {
     }
 
     /// The mount `org` is served under at `request_path`.
-    fn at(org: &crate::core::tenant::Org, request_path: &str, login_base: &str) -> Self {
+    fn at(org: &Org, request_path: &str, login_base: &str) -> Self {
         Self {
-            path: super::routes::cookie_path(org, request_path).to_owned(),
+            path: routes::cookie_path(org, request_path).to_owned(),
             login: login_base.trim_end_matches('/').to_owned(),
             error_url: None,
         }
@@ -386,8 +394,7 @@ impl Mount {
     /// A post-login `?next` this mount may land on: same-origin, and under
     /// the prefix on a path-prefix tenant (another tenant shares the origin).
     fn next(&self, raw: &str) -> Option<String> {
-        crate::http::local_path::safe_next(raw)
-            .filter(|n| super::routes::stays_under(n, &self.path))
+        local_path::safe_next(raw).filter(|n| routes::stays_under(n, &self.path))
     }
 
     fn login_url(&self) -> String {
@@ -429,7 +436,7 @@ pub(crate) fn external_base(parts: &Parts) -> Option<String> {
 /// sign-in never disagree.
 fn sso_providers<T: Into<TenantScope>>(
     t: T,
-    crate::http::Path(path): crate::http::Path<ListPath>,
+    Path(path): Path<ListPath>,
     Extension(config): Extension<MemberAuthConfig>,
     req: Request,
 ) -> impl Future<Output = Response> + Send {
@@ -447,7 +454,7 @@ async fn sso_providers_in(
         return StatusCode::NOT_FOUND.into_response();
     };
     let registry = config.shared_providers.then(|| t.registry());
-    let listed = super::sso::list_providers(
+    let listed = sso::list_providers(
         t.pool(),
         registry,
         Some(config.page),
@@ -474,7 +481,7 @@ async fn sso_providers_in(
 /// the IdP, seal the flow into the transient flow cookie.
 fn sso_begin<T: Into<TenantScope>>(
     t: T,
-    crate::http::Path(sso): crate::http::Path<SsoPath>,
+    Path(sso): Path<SsoPath>,
     Extension(config): Extension<MemberAuthConfig>,
     req: Request,
 ) -> impl Future<Output = Response> + Send {
@@ -492,10 +499,8 @@ async fn sso_begin_in(
         return StatusCode::NOT_FOUND.into_response();
     };
     let slug = sso.slug.as_str();
-    let scope = crate::auth::sso::policy::org_throttle_scope(&t.org);
-    if let Err(refused) =
-        crate::auth::sso::policy::throttle_check(&scope, &parts.extensions, &parts.headers).await
-    {
+    let scope = policy::org_throttle_scope(&t.org);
+    if let Err(refused) = policy::throttle_check(&scope, &parts.extensions, &parts.headers).await {
         return refused;
     }
     let secret = t.session_secret().clone();
@@ -508,7 +513,7 @@ async fn sso_begin_in(
         Ok(f) => f,
         Err(failure) => return sso_error(failure, &mount),
     };
-    use super::sso_central::{self as central, Purpose};
+    use super::sso_central as central;
     match central::uses_central(t.registry(), found.key.source(), found.resolved.id).await {
         Ok(false) => {}
         Ok(true) => {
@@ -582,7 +587,7 @@ async fn member_provider(
 /// find-or-provision the member, mint the member session cookie.
 fn sso_callback<T: Into<TenantScope>>(
     t: T,
-    crate::http::Path(sso): crate::http::Path<SsoPath>,
+    Path(sso): Path<SsoPath>,
     Extension(config): Extension<MemberAuthConfig>,
     Query(params): Query<CallbackParams>,
     req: Request,
@@ -635,19 +640,13 @@ async fn sso_callback_in(
     }
 
     let pool = t.pool();
-    let scope = crate::auth::sso::policy::org_throttle_scope(&t.org);
-    let door = super::sso::login_door(&t.org, MEMBER_SIGNAL_SOURCE, &parts);
-    let attempt = match crate::auth::sso::policy::throttle_begin(
-        &scope,
-        &door,
-        &parts.extensions,
-        &parts.headers,
-    )
-    .await
-    {
-        Ok(a) => a,
-        Err(refused) => return refused,
-    };
+    let scope = policy::org_throttle_scope(&t.org);
+    let door = sso::login_door(&t.org, MEMBER_SIGNAL_SOURCE, &parts);
+    let attempt =
+        match policy::throttle_begin(&scope, &door, &parts.extensions, &parts.headers).await {
+            Ok(a) => a,
+            Err(refused) => return refused,
+        };
     // Claimed only past the throttle, so a throttled callback can be retried.
     if !crate::auth::sso::claim_flow(&flow) {
         tracing::warn!(target: "rustango::tenancy::member_auth", slug, "SSO flow already used");
@@ -676,8 +675,7 @@ async fn sso_callback_in(
         Err(e) => {
             tracing::error!(target: "rustango::tenancy::member_auth", error = %e, "oauth2 complete failed");
             let failure = match e {
-                crate::auth::oauth2::OAuthError::StateMismatch
-                | crate::auth::oauth2::OAuthError::FlowExpired => SsoFailure::Expired,
+                OAuthError::StateMismatch | OAuthError::FlowExpired => SsoFailure::Expired,
                 _ => SsoFailure::Upstream,
             };
             return clear_flow(sso_error(failure, &mount));
@@ -688,7 +686,7 @@ async fn sso_callback_in(
         .policy
         .clone()
         .default_signup(default_signup(config.auto_provision));
-    let outcome = super::sso::admit_on(super::sso::AdmitOn {
+    let outcome = sso::admit_on(super::sso::AdmitOn {
         org: &t.org,
         pool,
         surface: Surface::Member,
@@ -703,16 +701,16 @@ async fn sso_callback_in(
     let admitted = match outcome {
         Ok(a) => a,
         // A finished sign-in that waits for approval: not a failed login.
-        Err(super::sso::NotAdmitted::Pending) => {
+        Err(NotAdmitted::Pending) => {
             attempt.prompted().await;
             return clear_flow(sso_error(SsoFailure::Pending, &mount));
         }
-        Err(super::sso::NotAdmitted::Refused) => {
+        Err(NotAdmitted::Refused) => {
             attempt.failed().await;
             // One answer for every refusal: the rule stays in the log and audit.
             return clear_flow(sso_error(SsoFailure::Refused, &mount));
         }
-        Err(super::sso::NotAdmitted::Failed) => {
+        Err(NotAdmitted::Failed) => {
             return clear_flow(sso_error(SsoFailure::Incomplete, &mount));
         }
     };
@@ -769,20 +767,14 @@ async fn finish_member(
     let Some(member_id) = s.user.id.get().copied() else {
         return sso_error(SsoFailure::Incomplete, mount);
     };
-    crate::orm::signals::auth::send_user_logged_in(
-        crate::orm::signals::auth::UserLoggedInContext {
-            source: MEMBER_SIGNAL_SOURCE,
-            user_id: member_id,
-            username: s.user.username.clone(),
-            is_superuser: s.user.is_superuser,
-            request: crate::orm::signals::auth::meta_from_parts(
-                &parts.extensions,
-                &parts.headers,
-                Some(parts.uri.path()),
-            ),
-            tenant: Some(t.org.slug.clone()),
-        },
-    )
+    auth::send_user_logged_in(crate::orm::signals::auth::UserLoggedInContext {
+        source: MEMBER_SIGNAL_SOURCE,
+        user_id: member_id,
+        username: s.user.username.clone(),
+        is_superuser: s.user.is_superuser,
+        request: auth::meta_from_parts(&parts.extensions, &parts.headers, Some(parts.uri.path())),
+        tenant: Some(t.org.slug.clone()),
+    })
     .await;
     if let Some(hook) = &config.on_sign_in {
         let sign_in = SsoSignIn {
@@ -813,7 +805,7 @@ async fn finish_member(
 /// SSO host ran: check the hand-back, then the session or the app's hook.
 fn sso_handoff<T: Into<TenantScope>>(
     t: T,
-    crate::http::Path(sso): crate::http::Path<SsoPath>,
+    Path(sso): Path<SsoPath>,
     Extension(config): Extension<MemberAuthConfig>,
     req: Request,
 ) -> impl Future<Output = Response> + Send {
@@ -859,7 +851,7 @@ async fn handoff_member(
     token: &str,
     parts: &Parts,
 ) -> Response {
-    use super::sso_central::{self as central, Purpose};
+    use super::sso_central as central;
     let Some(tenant) = TenantSlug::of(&t.org) else {
         return sso_error(SsoFailure::Incomplete, mount);
     };
@@ -961,7 +953,7 @@ async fn holds_permissions(pool: &Pool, user_id: i64) -> bool {
 
 /// Whether some active user with an email is not privileged, so email
 /// linking could sign them in.
-pub(crate) async fn any_email_linkable(pool: &Pool) -> Result<bool, crate::sql::ExecError> {
+pub(crate) async fn any_email_linkable(pool: &Pool) -> Result<bool, ExecError> {
     let ids = crate::query::QuerySet::<User>::new()
         .filter("active", true)
         .filter("is_superuser", false)
@@ -1011,10 +1003,7 @@ impl AccountLookup for TenantAccounts<'_> {
 }
 
 /// The tenant user with this id; a driver error is an error, not "missing".
-pub(crate) async fn find_tenant_user(
-    pool: &Pool,
-    id: i64,
-) -> Result<Option<User>, crate::sql::ExecError> {
+pub(crate) async fn find_tenant_user(pool: &Pool, id: i64) -> Result<Option<User>, ExecError> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
     Ok(User::objects()
@@ -1047,7 +1036,7 @@ pub(crate) async fn tenant_user(pool: &Pool, id: i64) -> Option<User> {
 /// `//evil.example/x`, and the result goes straight into `LOCATION` via
 /// `redirect_with_cookie`.
 fn safe_landing(next: Option<&str>, landing: &str) -> String {
-    next.and_then(crate::http::local_path::safe_next)
+    next.and_then(local_path::safe_next)
         .unwrap_or_else(|| landing.to_owned())
 }
 
@@ -1078,8 +1067,8 @@ fn clear_flow(mut resp: Response, path: &str) -> Response {
 }
 
 /// The member flow cookie under `path`: `__Host-` at `/` over HTTPS.
-fn flow_cookie(path: &str) -> crate::auth::sso::FlowCookie<'_> {
-    crate::auth::sso::FlowCookie::new(FLOW_COOKIE, path, secure_cookies())
+fn flow_cookie(path: &str) -> FlowCookie<'_> {
+    FlowCookie::new(FLOW_COOKIE, path, secure_cookies())
 }
 
 /// Why a member sign-in stopped: picks the error page's status and text,
@@ -1199,8 +1188,8 @@ fn sso_error(failure: SsoFailure, mount: &Mount) -> Response {
         );
         return resp;
     }
-    let back = crate::text::html_escape(&mount.login_url());
-    let message = crate::text::html_escape(failure.message());
+    let back = text::html_escape(&mount.login_url());
+    let message = text::html_escape(failure.message());
     let title = failure.title();
     // The inlined theme carries the request's nonce: strict CSP.
     let style = crate::styles::inline_style();
@@ -1230,13 +1219,18 @@ mod tests {
         let plain = super::MemberAuthConfig::default();
         assert!(super::check_config(&plain, false).is_ok());
         let hook = plain.with_on_sign_in(Some(super::OnSignIn::new(|_| async {
-            axum::http::StatusCode::OK.into_response()
+            StatusCode::OK.into_response()
         })));
         assert!(super::check_config(&hook, true).is_ok());
         assert!(super::check_config(&hook, false).is_err());
     }
 
     use super::*;
+    use crate::middleware::real_ip::TrustedRealIp;
+    #[cfg(feature = "sqlite")]
+    use crate::testkit;
+    use axum::http::Request;
+    use axum::{body, Extension};
 
     #[cfg(feature = "sqlite")]
     fn secret() -> SessionSecret {
@@ -1259,9 +1253,7 @@ mod tests {
         };
         let resp = sso_error(SsoFailure::Pending, &mount);
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
+        let body = body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let html = String::from_utf8(body.to_vec()).unwrap();
         assert!(html.contains("<h1>Waiting for approval</h1>"), "{html}");
         assert!(
@@ -1276,10 +1268,10 @@ mod tests {
     async fn sso_error_page_passes_a_strict_csp() {
         use crate::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _, Nonce};
         use tower::ServiceExt as _;
-        let app = axum::Router::new()
+        let app = Router::new()
             .route(
                 "/",
-                axum::routing::get(|axum::Extension(n): axum::Extension<Nonce>| async move {
+                axum::routing::get(|Extension(n): Extension<Nonce>| async move {
                     let mount = Mount {
                         path: "/".into(),
                         login: "/login".into(),
@@ -1292,12 +1284,10 @@ mod tests {
                 }),
             )
             .csp_nonce(CspNonceLayer::default());
-        let req = axum::http::Request::new(Body::empty());
+        let req = Request::new(Body::empty());
         let resp = app.oneshot(req).await.unwrap();
         let nonce = resp.headers()["x-nonce"].to_str().unwrap().to_owned();
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
+        let body = body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let html = String::from_utf8(body.to_vec()).unwrap();
         assert!(!html.contains(" style="), "{html}");
         assert!(
@@ -1309,7 +1299,7 @@ mod tests {
     // ---- external_base (pure) ---------------------------------------
 
     fn parts_with(headers: &[(&str, &str)]) -> Parts {
-        let mut b = axum::http::Request::builder().uri("/auth/sso/google/callback");
+        let mut b = Request::builder().uri("/auth/sso/google/callback");
         for (k, v) in headers {
             b = b.header(*k, *v);
         }
@@ -1339,9 +1329,7 @@ mod tests {
         ]);
         parts
             .extensions
-            .insert(crate::middleware::real_ip::TrustedRealIp(
-                [203, 0, 113, 9].into(),
-            ));
+            .insert(TrustedRealIp([203, 0, 113, 9].into()));
         assert_eq!(
             external_base(&parts).as_deref(),
             Some("https://g.example.com")
@@ -1400,9 +1388,7 @@ mod tests {
         let mut parts = parts_with(&[("x-forwarded-host", "a@evil.com"), ("host", "gym.test")]);
         parts
             .extensions
-            .insert(crate::middleware::real_ip::TrustedRealIp(
-                [203, 0, 113, 9].into(),
-            ));
+            .insert(TrustedRealIp([203, 0, 113, 9].into()));
         assert_eq!(external_base(&parts), None);
     }
 
@@ -1411,12 +1397,10 @@ mod tests {
     #[tokio::test]
     async fn logout_clears_the_cookie_where_it_was_minted() {
         let pool = Pool::connect("sqlite::memory:").await.unwrap();
-        crate::testkit::create_tables_for::<User>(&pool)
-            .await
-            .unwrap();
-        let mut user = crate::testkit::user();
+        testkit::create_tables_for::<User>(&pool).await.unwrap();
+        let mut user = testkit::user();
         user.insert(&pool).await.unwrap();
-        let org = crate::testkit::org_with(|o| {
+        let org = testkit::org_with(|o| {
             o.id = crate::sql::Auto::Set(1);
             o.path_prefix = Some("/acme".into());
         });
@@ -1427,12 +1411,7 @@ mod tests {
                 .map(str::to_owned)
         };
         let minted = Mount::at(&org, "/acme/auth/sso/corp/callback", "/auth")
-            .mint_cookie(
-                &secret(),
-                &user,
-                &crate::core::tenant::TenantSlug::new(1, "acme"),
-                60,
-            )
+            .mint_cookie(&secret(), &user, &TenantSlug::new(1, "acme"), 60)
             .unwrap();
         let cleared = logout_at(&pool, &user, &org, "/acme/logout").await.unwrap();
         assert_eq!(path_of(&minted).as_deref(), Some("/acme"));
@@ -1441,7 +1420,7 @@ mod tests {
         let own = mint_cookie_for(&secret(), &user, &org, "/acme/login", 60).unwrap();
         assert_eq!(path_of(&own), path_of(&cleared));
         let value = own.split(['=', ';']).nth(1).unwrap();
-        let tenant = crate::core::tenant::TenantSlug::of(&org).unwrap();
+        let tenant = TenantSlug::of(&org).unwrap();
         assert!(decode(&secret(), &tenant, value).is_ok());
         let by_host = mint_cookie_for(&secret(), &user, &org, "/login", 60).unwrap();
         assert_eq!(path_of(&by_host).as_deref(), Some("/"));

@@ -14,7 +14,7 @@ use rustango::core::window::row_number;
 use rustango::core::{Filter, Join, Op, QueryError, SqlValue, WhereExpr, F};
 use rustango::prelude::*;
 use rustango::query::Q;
-use rustango::sql::{ExecError, ForeignKey, Pool, SqlError};
+use rustango::sql::{DialectKind, ExecError, ForeignKey, Pool, SqlError};
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -222,14 +222,14 @@ async fn like_against_a_column(pool: &Pool) {
         .fetch(pool)
         .await;
     match pool.dialect().kind() {
-        rustango::sql::DialectKind::Sqlite => assert!(
+        DialectKind::Sqlite => assert!(
             matches!(
                 got,
                 Err(ExecError::Sql(SqlError::OpNotSupportedInDialect { .. }))
             ),
             "SQLite LIKE ignores case: {got:?}"
         ),
-        rustango::sql::DialectKind::Postgres | rustango::sql::DialectKind::Mysql => {
+        DialectKind::Postgres | DialectKind::Mysql => {
             assert_eq!(ids(&got.expect("like")), [2, 3])
         }
         _ => unreachable!("unhandled variant"),

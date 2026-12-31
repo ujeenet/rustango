@@ -10,7 +10,16 @@
 //! there is no row to delete. Listing joins the two and marks which is
 //! which, so callers still see one list.
 
+use super::{provision, provision_store, TenancyError};
+#[cfg(feature = "admin")]
+use crate::core::{Model, SqlValue};
+use crate::sql;
+#[cfg(feature = "admin")]
+use crate::sql::WriteTx;
 use serde::Serialize;
+#[cfg(feature = "admin")]
+use serde_json::{json, Value};
+use std::fmt;
 
 /// One extra hostname bound to a tenant.
 #[derive(crate::Model, Debug, Clone, Serialize)]
@@ -111,8 +120,8 @@ pub enum HostError {
 }
 crate::sql::retry_error!(HostError, [Driver]);
 
-impl std::fmt::Display for HostError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for HostError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Invalid(h) => write!(f, "`{h}` is not a bare hostname"),
             Self::Taken(h) => write!(f, "`{h}` is already registered"),
@@ -172,7 +181,7 @@ pub fn normalize_hostname(raw: &str) -> Result<String, HostError> {
 
 use crate::core::tenant::Org;
 use crate::core::Column as _;
-use crate::sql::{Auto, ExecError, FetcherPool as _, Pool, PoolTx};
+use crate::sql::{Auto, ExecError, FetcherPool as _, Pool, PoolTx, UnsavedRow};
 
 /// Every hostname `org_slug` answers on — base first, then extras.
 ///
@@ -226,8 +235,7 @@ pub async fn add_host(
     if is_apex(&host, apex) {
         return Err(HostError::IsApex(host));
     }
-    super::provision::validate_host_pattern(&host)
-        .map_err(|_| HostError::Invalid(hostname.to_owned()))?;
+    provision::validate_host_pattern(&host).map_err(|_| HostError::Invalid(hostname.to_owned()))?;
     let Some(org) = Org::by_slug(registry, org_slug).await? else {
         return Err(HostError::NoSuchOrg(org_slug.to_owned()));
     };
@@ -310,7 +318,7 @@ async fn claim_extra_host_once(
 ) -> Result<Claimed, HostError> {
     let key = ClaimKey::Host(host.to_owned());
     // A routing claim commits on its own, never with a caller's block.
-    let mut tx = crate::sql::own_claim_transaction(registry).await?;
+    let mut tx = sql::own_claim_transaction(registry).await?;
     let (row, _) = lock_key(&mut tx, &key, org_id, false)
         .await
         .map_err(ClaimError::into_host)?;
@@ -342,8 +350,8 @@ impl ClaimKey {
     }
 }
 
-impl std::fmt::Display for ClaimKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for ClaimKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Host(h) => write!(f, "host `{h}`"),
             Self::PathPrefix(p) => write!(f, "path prefix `{p}`"),
@@ -388,17 +396,15 @@ impl ClaimError {
     }
 
     /// As the tenant-edit and provisioning paths report it.
-    pub(crate) fn into_tenancy(self) -> super::TenancyError {
+    pub(crate) fn into_tenancy(self) -> TenancyError {
         match self {
             Self::Taken(k) => {
-                super::TenancyError::Validation(format!("{k} is already used by another tenant"))
+                TenancyError::Validation(format!("{k} is already used by another tenant"))
             }
-            Self::Reserved(k) => {
-                super::TenancyError::Validation(format!("{k} is the central SSO host"))
-            }
+            Self::Reserved(k) => TenancyError::Validation(format!("{k} is the central SSO host")),
             #[cfg(feature = "admin")]
-            Self::HalfMade(why) => super::TenancyError::Validation(why),
-            Self::Driver(e) => super::TenancyError::Exec(e),
+            Self::HalfMade(why) => TenancyError::Validation(why),
+            Self::Driver(e) => TenancyError::Exec(e),
         }
     }
 }
@@ -469,7 +475,7 @@ async fn claim_routing_holding_once(
     claimant: &mut Claimant<'_>,
 ) -> Result<PoolTx<'static>, ClaimError> {
     // A routing claim commits on its own, never with a caller's block.
-    let mut tx = crate::sql::own_claim_transaction(registry).await?;
+    let mut tx = sql::own_claim_transaction(registry).await?;
     let org_id = claimant.begin(&mut tx).await?;
     lock_and_claim(&mut tx, keys, held, org_id).await?;
     Ok(tx)
@@ -634,21 +640,19 @@ pub(crate) async fn insert_org(
     registry: &Pool,
     org: &mut Org,
     run_id: Option<i64>,
-) -> Result<i64, super::TenancyError> {
+) -> Result<i64, TenancyError> {
     let keys = routing_keys(org);
     let claimed = claim_routing(registry, &keys, Claimant::NewOrg(org)).await;
     let mut tx = match claimed {
         Ok(tx) => tx,
         // A racing create's row: the slug, or the host made from it.
         Err(e) => {
-            return Err(
-                super::provision::slug_or(registry, &org.slug, ClaimError::into_tenancy(e)).await,
-            )
+            return Err(provision::slug_or(registry, &org.slug, ClaimError::into_tenancy(e)).await)
         }
     };
     let id = org.id.require()?;
     if let Some(run_id) = run_id {
-        super::provision_store::attach_org_tx(&mut tx, run_id, id).await?;
+        provision_store::attach_org_tx(&mut tx, run_id, id).await?;
     }
     tx.commit().await?;
     Ok(id)
@@ -891,8 +895,8 @@ pub struct Generation {
     pub enabled_id_sum: i64,
 }
 
-impl From<crate::sql::UnsavedRow> for HostError {
-    fn from(e: crate::sql::UnsavedRow) -> Self {
+impl From<UnsavedRow> for HostError {
+    fn from(e: UnsavedRow) -> Self {
         Self::Driver(e.into())
     }
 }
@@ -987,7 +991,7 @@ mod tests {
 /// `table`, so the next request sees the row the write committed.
 pub(crate) fn routing_written(table: &str) {
     use crate::core::Model as _;
-    if table == crate::core::tenant::Org::SCHEMA.table {
+    if table == Org::SCHEMA.table {
         super::invalidate_org_cache();
     } else if table == OrgHost::SCHEMA.table {
         super::invalidate_host_cache();
@@ -1000,7 +1004,7 @@ inventory::submit! { crate::orm::signals::admin::AdminWriteHook(routing_written)
 #[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) fn is_claimed_table(table: &str) -> bool {
     use crate::core::Model as _;
-    table == crate::core::tenant::Org::SCHEMA.table || table == OrgHost::SCHEMA.table
+    table == Org::SCHEMA.table || table == OrgHost::SCHEMA.table
 }
 
 /// What the generic admin's write of a `rustango_orgs` or
@@ -1041,28 +1045,27 @@ impl AdminClaims {
     /// The validator's message, for the form.
     pub(crate) fn of(
         table: &str,
-        values: &mut [(&'static str, crate::core::SqlValue)],
-        before: Option<&serde_json::Value>,
+        values: &mut [(&'static str, SqlValue)],
+        before: Option<&Value>,
     ) -> Result<Self, String> {
-        use crate::core::SqlValue;
         use crate::tenancy::provision::{
             validate_host_pattern, validate_new_host, validate_new_path_prefix, validate_port,
         };
-        let changed = |column: &str, now: &serde_json::Value| {
-            before.is_none_or(|row| row.get(column).unwrap_or(&serde_json::Value::Null) != now)
+        let changed = |column: &str, now: &Value| {
+            before.is_none_or(|row| row.get(column).unwrap_or(&Value::Null) != now)
         };
         let text = |v: &SqlValue| match v {
             SqlValue::String(s) if !s.trim().is_empty() => Some(s.clone()),
             _ => None,
         };
-        if table == <crate::core::tenant::Org as crate::core::Model>::SCHEMA.table {
+        if table == <Org as Model>::SCHEMA.table {
             let mut keys = Vec::new();
             for (column, value) in values.iter_mut() {
                 let key = match *column {
                     "host_pattern" => text(value)
                         .map(|h| {
                             let mut h = validate_host_pattern(&h)?;
-                            if changed(column, &serde_json::json!(h)) {
+                            if changed(column, &json!(h)) {
                                 h = validate_new_host(&h)?;
                             }
                             Ok::<_, String>(ClaimKey::Host(h))
@@ -1072,7 +1075,7 @@ impl AdminClaims {
                     "path_prefix" => text(value)
                         .map(|p| {
                             let p = p.trim().to_owned();
-                            if changed(column, &serde_json::json!(p)) {
+                            if changed(column, &json!(p)) {
                                 validate_new_path_prefix(&p)?;
                             }
                             Ok::<_, String>(ClaimKey::PathPrefix(p))
@@ -1096,9 +1099,9 @@ impl AdminClaims {
                     None => SqlValue::Null,
                 };
                 let now = match &key {
-                    Some(ClaimKey::Host(h) | ClaimKey::PathPrefix(h)) => serde_json::json!(h),
-                    Some(ClaimKey::Port(n)) => serde_json::json!(n),
-                    None => serde_json::Value::Null,
+                    Some(ClaimKey::Host(h) | ClaimKey::PathPrefix(h)) => json!(h),
+                    Some(ClaimKey::Port(n)) => json!(n),
+                    None => Value::Null,
                 };
                 if let Some(key) = key.filter(|_| changed(column, &now)) {
                     keys.push(key);
@@ -1118,20 +1121,18 @@ impl AdminClaims {
                 None => Self::OrgAfter(keys),
             });
         }
-        if table == <OrgHost as crate::core::Model>::SCHEMA.table {
+        if table == <OrgHost as Model>::SCHEMA.table {
             let mut host = None;
             let mut moved = false;
             for (column, value) in values.iter_mut() {
                 match (*column, &*value) {
                     ("hostname", SqlValue::String(h)) => {
                         let h = normalize_hostname(h).map_err(|e| e.to_string())?;
-                        moved |= changed(column, &serde_json::json!(h));
+                        moved |= changed(column, &json!(h));
                         *value = SqlValue::String(h.clone());
                         host = Some(h);
                     }
-                    ("org_id", SqlValue::I64(id)) => {
-                        moved |= changed(column, &serde_json::json!(id))
-                    }
+                    ("org_id", SqlValue::I64(id)) => moved |= changed(column, &json!(id)),
                     _ => {}
                 }
             }
@@ -1153,9 +1154,9 @@ impl AdminClaims {
     /// As [`Self::of`].
     pub(crate) fn of_edit(
         table: &str,
-        values: &mut [(&'static str, crate::core::SqlValue)],
+        values: &mut [(&'static str, SqlValue)],
     ) -> Result<Self, String> {
-        if table != <crate::core::tenant::Org as crate::core::Model>::SCHEMA.table {
+        if table != <Org as Model>::SCHEMA.table {
             return Self::of(table, values, None);
         }
         let keys = match Self::of(table, values, None)? {
@@ -1180,8 +1181,8 @@ impl AdminClaims {
     /// As [`claim_routing_tx`].
     pub(crate) async fn claim_in(
         &self,
-        tx: &mut crate::sql::PoolTx<'_>,
-        pk: &crate::core::SqlValue,
+        tx: &mut PoolTx<'_>,
+        pk: &SqlValue,
     ) -> Result<(), ClaimError> {
         match (self, pk_id(pk)) {
             (Self::OrgBefore { keys, .. }, Some(id)) => claim_routing_tx(tx, keys, id).await?,
@@ -1202,8 +1203,8 @@ impl AdminClaims {
     pub(crate) async fn begin(
         &self,
         registry: &Pool,
-        pk: &crate::core::SqlValue,
-    ) -> Result<crate::sql::WriteTx, ClaimError> {
+        pk: &SqlValue,
+    ) -> Result<WriteTx, ClaimError> {
         self.begin_holding(registry, pk, &[]).await
     }
 
@@ -1215,9 +1216,9 @@ impl AdminClaims {
     pub(crate) async fn begin_holding(
         &self,
         registry: &Pool,
-        pk: &crate::core::SqlValue,
+        pk: &SqlValue,
         hosts: &[String],
-    ) -> Result<crate::sql::WriteTx, ClaimError> {
+    ) -> Result<WriteTx, ClaimError> {
         let keys: &[ClaimKey] = match self {
             Self::OrgBefore { keys, .. } => keys,
             _ => &[],
@@ -1233,8 +1234,8 @@ impl AdminClaims {
                 )
             }
             // No claim yet: the write joins a caller's block.
-            _ if self.retries() => Ok(crate::sql::claim_write_tx(registry).await?),
-            _ => Ok(crate::sql::write_tx(registry).await?),
+            _ if self.retries() => Ok(sql::claim_write_tx(registry).await?),
+            _ => Ok(sql::write_tx(registry).await?),
         }
     }
 
@@ -1252,8 +1253,8 @@ impl AdminClaims {
     /// As [`claim_routing_tx`].
     pub(crate) async fn after_write(
         &self,
-        tx: &mut crate::sql::PoolTx<'_>,
-        pk: &crate::core::SqlValue,
+        tx: &mut PoolTx<'_>,
+        pk: &SqlValue,
     ) -> Result<(), ClaimError> {
         let Some(id) = pk_id(pk) else {
             return Ok(());
@@ -1272,13 +1273,12 @@ impl AdminClaims {
                 ..
             } => {
                 if *switch == Switch::On {
-                    if let Some(why) = super::provision_store::activation_refused_tx(tx, id).await?
-                    {
+                    if let Some(why) = provision_store::activation_refused_tx(tx, id).await? {
                         return Err(ClaimError::HalfMade(why));
                     }
                 }
-                let forget = super::provision_store::forget_unsucceeded_runs(id)?;
-                crate::sql::update_tx(&forget, tx).await?;
+                let forget = provision_store::forget_unsucceeded_runs(id)?;
+                sql::update_tx(&forget, tx).await?;
                 Ok(())
             }
             Self::Nothing | Self::OrgBefore { .. } => Ok(()),
@@ -1288,18 +1288,18 @@ impl AdminClaims {
 
 /// The `active` a write of `rustango_orgs` stores, if it writes one.
 #[cfg(feature = "admin")]
-fn written_active(values: &[(&'static str, crate::core::SqlValue)]) -> Option<bool> {
+fn written_active(values: &[(&'static str, SqlValue)]) -> Option<bool> {
     values.iter().find_map(|(c, v)| match v {
-        crate::core::SqlValue::Bool(b) if *c == "active" => Some(*b),
+        SqlValue::Bool(b) if *c == "active" => Some(*b),
         _ => None,
     })
 }
 
 #[cfg(feature = "admin")]
-fn pk_id(pk: &crate::core::SqlValue) -> Option<i64> {
+fn pk_id(pk: &SqlValue) -> Option<i64> {
     match pk {
-        crate::core::SqlValue::I64(n) => Some(*n),
-        crate::core::SqlValue::I32(n) => Some(i64::from(*n)),
+        SqlValue::I64(n) => Some(*n),
+        SqlValue::I32(n) => Some(i64::from(*n)),
         _ => None,
     }
 }

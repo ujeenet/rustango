@@ -6,26 +6,35 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::response::Response;
+use axum::Router;
+use rustango::testkit;
+use rustango::testkit::CaptureWriter;
+use std::env;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Mutex;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use rustango::auth::user::User;
 use rustango::core::tenant::Org;
 use rustango::core::Column as _;
-use rustango::sql::{sqlx, FetcherPool as _, UpdaterPool as _};
+use rustango::sql::{sqlx, FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::tenancy::operator_console::OperatorConsole;
-use rustango::tenancy::provision::Provisioner;
+use rustango::tenancy::provision::{ProvisionRequest, Provisioner};
 use rustango::tenancy::provision_store as store;
 use rustango::tenancy::tenant_console::{SessionSecret, COOKIE_NAME};
 use rustango::tenancy::{
-    admin::TenantAdminBuilder, ChainResolver, FirstAdminHandover, SubdomainResolver, TenantPools,
+    admin::TenantAdminBuilder, first_admin, ChainResolver, FirstAdmin, FirstAdminHandover,
+    SubdomainResolver, TenantPools,
 };
 use tower::ServiceExt;
 
 /// Log capture is thread-local, and the CLI reads the shared dev key file.
-static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static SUITE: Mutex<()> = Mutex::const_new(());
 static UNIQ: AtomicU64 = AtomicU64::new(0);
 
 const NEW_PASSWORD: &str = "Corr3ct-Horse-Battery";
@@ -68,7 +77,7 @@ impl Env {
         env
     }
 
-    fn registry(&self) -> rustango::sql::Pool {
+    fn registry(&self) -> Pool {
         self.pools.registry_pool()
     }
 
@@ -85,7 +94,7 @@ impl Env {
             self.pools.as_ref(),
             &self.url,
             &self.migrations,
-            rustango::testkit::routed_args(args),
+            testkit::routed_args(args),
             &mut out,
         )
         .await
@@ -94,7 +103,7 @@ impl Env {
     }
 
     /// The tenant admin on default routes, for `<slug>.app.test`.
-    fn tenant_admin(&self, secret: &SessionSecret) -> axum::Router {
+    fn tenant_admin(&self, secret: &SessionSecret) -> Router {
         TenantAdminBuilder::new(
             self.pools.clone(),
             self.url.clone(),
@@ -150,7 +159,7 @@ impl Env {
     }
 }
 
-async fn body_of(resp: axum::response::Response) -> String {
+async fn body_of(resp: Response) -> String {
     String::from_utf8_lossy(&to_bytes(resp.into_body(), 4 * 1024 * 1024).await.unwrap())
         .into_owned()
 }
@@ -207,32 +216,26 @@ fn signature_of(link: &str) -> String {
 
 /// The `Origin` a browser sends on a form POST from `page`: `null` under
 /// `Referrer-Policy: no-referrer`, the page's own origin otherwise.
-fn browser_origin(page: &axum::response::Response, host: &str) -> String {
+fn browser_origin(page: &Response, host: &str) -> String {
     match page.headers().get(header::REFERRER_POLICY) {
         Some(v) if v == "no-referrer" => "null".to_owned(),
         _ => format!("http://{host}"),
     }
 }
 
-async fn tenant_req(
-    admin: &axum::Router,
-    host: &str,
-    method: &str,
-    uri: &str,
-    body: &str,
-) -> axum::response::Response {
+async fn tenant_req(admin: &Router, host: &str, method: &str, uri: &str, body: &str) -> Response {
     tenant_req_with(admin, host, method, uri, body, "rustango_csrf=t").await
 }
 
 /// [`tenant_req`] with this `Cookie` header.
 async fn tenant_req_with(
-    admin: &axum::Router,
+    admin: &Router,
     host: &str,
     method: &str,
     uri: &str,
     body: &str,
     cookie: &str,
-) -> axum::response::Response {
+) -> Response {
     admin
         .clone()
         .oneshot(
@@ -252,12 +255,7 @@ async fn tenant_req_with(
 
 /// Set a password through `link`, check it works once, then sign in with
 /// it. Returns the tenant session cookie, `name=value`.
-async fn redeem_and_sign_in(
-    admin: &axum::Router,
-    host: &str,
-    link: &str,
-    username: &str,
-) -> String {
+async fn redeem_and_sign_in(admin: &Router, host: &str, link: &str, username: &str) -> String {
     let uri = path_and_query(link);
     let form = tenant_req(admin, host, "GET", &uri, "").await;
     assert_eq!(form.status(), StatusCode::OK);
@@ -297,7 +295,7 @@ async fn redeem_and_sign_in(
     format!("{COOKIE_NAME}={session}")
 }
 
-async fn operator_cookie(console: &axum::Router, registry: &rustango::sql::Pool) -> String {
+async fn operator_cookie(console: &Router, registry: &Pool) -> String {
     let username = unique("op");
     let mut op = rustango::tenancy::Operator::new(
         username.clone(),
@@ -330,11 +328,8 @@ async fn operator_cookie(console: &axum::Router, registry: &rustango::sql::Pool)
         .to_owned()
 }
 
-fn capture() -> (
-    rustango::testkit::CaptureWriter,
-    tracing::subscriber::DefaultGuard,
-) {
-    let buf = rustango::testkit::CaptureWriter::default();
+fn capture() -> (CaptureWriter, tracing::subscriber::DefaultGuard) {
+    let buf = CaptureWriter::default();
     let writer = buf.clone();
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
@@ -481,8 +476,7 @@ async fn the_cli_creates_a_first_admin_and_prints_the_link() {
     let host = format!("{slug}.app.test");
     // The CLI signs with the server's tenant key: the env var, or the file
     // a server writes on first boot. It only loads it.
-    let secret =
-        SessionSecret::from_env_or_disk(std::path::Path::new("./var/.rustango_tenant_session.key"));
+    let secret = SessionSecret::from_env_or_disk(Path::new("./var/.rustango_tenant_session.key"));
     let out = env
         .run(&[
             "create-tenant",
@@ -555,12 +549,9 @@ async fn the_cli_creates_a_first_admin_and_prints_the_link() {
 /// A tenant with a first admin `ann`, and a link for her from `handover`.
 async fn tenant_with_admin(env: &Env, handover: &FirstAdminHandover) -> (String, String) {
     let slug = unique("http");
-    let request =
-        rustango::tenancy::provision::ProvisionRequest::database(&slug, env.tenant_url(&slug))
-            .with_host_pattern(Some(format!("{slug}.app.test")))
-            .with_first_admin(Some(
-                rustango::tenancy::FirstAdmin::new("ann@acme.test", Some("ann")).unwrap(),
-            ));
+    let request = ProvisionRequest::database(&slug, env.tenant_url(&slug))
+        .with_host_pattern(Some(format!("{slug}.app.test")))
+        .with_first_admin(Some(FirstAdmin::new("ann@acme.test", Some("ann")).unwrap()));
     let outcome = rustango::tenancy::provision::provision_tenant(
         env.pools.as_ref(),
         &env.url,
@@ -572,10 +563,9 @@ async fn tenant_with_admin(env: &Env, handover: &FirstAdminHandover) -> (String,
     .expect("provision");
     assert!(outcome.first_admin.is_some());
     let org = env.org(&slug).await.unwrap();
-    let handed =
-        rustango::tenancy::first_admin::hand_over_user(env.pools.as_ref(), &org, "ann", handover)
-            .await
-            .unwrap();
+    let handed = first_admin::hand_over_user(env.pools.as_ref(), &org, "ann", handover)
+        .await
+        .unwrap();
     let link = handed
         .link()
         .expect("no mailer: a link")
@@ -585,7 +575,7 @@ async fn tenant_with_admin(env: &Env, handover: &FirstAdminHandover) -> (String,
 }
 
 /// The cookie value `name` set by `resp`.
-fn set_cookie(resp: &axum::response::Response, name: &str) -> Option<String> {
+fn set_cookie(resp: &Response, name: &str) -> Option<String> {
     resp.headers()
         .get_all(header::SET_COOKIE)
         .iter()
@@ -636,12 +626,11 @@ async fn a_set_password_link_holds_up_over_http() {
 
     // Expired.
     let org = env.org(&slug).await.unwrap();
-    let short = FirstAdminHandover::new(&secret).ttl(std::time::Duration::from_secs(1));
-    let expired =
-        rustango::tenancy::first_admin::hand_over_user(env.pools.as_ref(), &org, "ann", &short)
-            .await
-            .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+    let short = FirstAdminHandover::new(&secret).ttl(Duration::from_secs(1));
+    let expired = first_admin::hand_over_user(env.pools.as_ref(), &org, "ann", &short)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(2100)).await;
     let expired_uri = path_and_query(expired.link().unwrap().expose());
     assert!(dead(
         &body_of(tenant_req(&admin, &host, "GET", &expired_uri, "").await).await
@@ -801,10 +790,9 @@ async fn no_link_for_an_inactive_user() {
         .execute(&pool)
         .await
         .unwrap();
-    let err =
-        rustango::tenancy::first_admin::hand_over_user(env.pools.as_ref(), &org, "ann", &handover)
-            .await
-            .expect_err("refused");
+    let err = first_admin::hand_over_user(env.pools.as_ref(), &org, "ann", &handover)
+        .await
+        .expect_err("refused");
     assert!(err.to_string().contains("inactive"), "{err}");
 }
 
@@ -813,15 +801,14 @@ async fn no_link_for_an_inactive_user() {
 #[cfg(feature = "testkit")]
 #[tokio::test]
 async fn a_resumed_run_never_adds_a_second_superuser() {
-    use rustango::tenancy::provision::{provision_tenant_in_run, ProvisionRequest};
+    use rustango::tenancy::provision::provision_tenant_in_run;
     let _suite = SUITE.lock().await;
     let env = Env::new().await;
     let slug = unique("resume");
     let request = |email: &str, username: &str| {
-        rustango::testkit::routed(
-            ProvisionRequest::database(&slug, env.tenant_url(&slug)).with_first_admin(Some(
-                rustango::tenancy::FirstAdmin::new(email, Some(username)).unwrap(),
-            )),
+        testkit::routed(
+            ProvisionRequest::database(&slug, env.tenant_url(&slug))
+                .with_first_admin(Some(FirstAdmin::new(email, Some(username)).unwrap())),
         )
     };
     let run = |request: ProvisionRequest| {
@@ -850,11 +837,11 @@ async fn a_resumed_run_never_adds_a_second_superuser() {
             .await
         }
     };
-    std::env::set_var("RUSTANGO_PROVISION_FAIL_AT", "activate");
+    env::set_var("RUSTANGO_PROVISION_FAIL_AT", "activate");
     run(request("ann@acme.test", "ann"))
         .await
         .expect_err("activate fails");
-    std::env::remove_var("RUSTANGO_PROVISION_FAIL_AT");
+    env::remove_var("RUSTANGO_PROVISION_FAIL_AT");
     assert!(env.user(&slug, "ann").await.unwrap().is_superuser);
 
     let err = run(request("eve@evil.test", "eve"))
@@ -918,7 +905,7 @@ mod webhook {
 
     const HOOK_SECRET: &[u8] = b"shared-secret-at-least-32-bytes-long";
 
-    fn app(env: &Env, handover: Option<FirstAdminHandover>) -> axum::Router {
+    fn app(env: &Env, handover: Option<FirstAdminHandover>) -> Router {
         let mut provisioner =
             Provisioner::new(env.pools.clone(), env.url.clone(), env.migrations.clone());
         if let Some(h) = handover {
@@ -935,7 +922,7 @@ mod webhook {
         )
     }
 
-    async fn deliver(app: &axum::Router, slug: &str) -> axum::response::Response {
+    async fn deliver(app: &Router, slug: &str) -> Response {
         let body = serde_json::json!({
             "event_id": unique("evt"),
             "timestamp": chrono::Utc::now().timestamp(),
@@ -983,7 +970,7 @@ mod webhook {
             if !sent.is_empty() {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert_eq!(sent.len(), 1, "one mail");
         assert_eq!(sent[0].to, vec!["dee@acme.test".to_owned()]);
@@ -1030,10 +1017,9 @@ async fn a_path_prefix_tenant_first_admin_signs_in_end_to_end() {
     let env = Env::new().await;
     let slug = unique("pre");
     let prefix = format!("/{slug}");
-    let secret =
-        SessionSecret::from_env_or_disk(std::path::Path::new("./var/.rustango_tenant_session.key"));
+    let secret = SessionSecret::from_env_or_disk(Path::new("./var/.rustango_tenant_session.key"));
     // Read when the default host is filled in and when the link is built.
-    std::env::set_var("RUSTANGO_APEX_DOMAIN", "apex.test");
+    env::set_var("RUSTANGO_APEX_DOMAIN", "apex.test");
     let out = env
         .run(&[
             "create-tenant",
@@ -1052,7 +1038,7 @@ async fn a_path_prefix_tenant_first_admin_signs_in_end_to_end() {
             "pat",
         ])
         .await;
-    std::env::remove_var("RUSTANGO_APEX_DOMAIN");
+    env::remove_var("RUSTANGO_APEX_DOMAIN");
     let out = out.expect("create-tenant");
     let org = env.org(&slug).await.expect("the tenant exists");
     assert_eq!(org.host_pattern, None, "a prefix tenant gets no host");

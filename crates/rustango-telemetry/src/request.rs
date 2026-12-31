@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::fmt::Debug;
+use std::mem;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::{self, ThreadId};
@@ -302,7 +303,7 @@ impl Request {
     /// `trace` names the route, and the caller. `None` when another `trace` did.
     pub(crate) fn claim(&self, route: Option<&str>, caller: Caller) -> Option<Context> {
         let mut state = self.state();
-        if std::mem::replace(&mut state.claimed, true) {
+        if mem::replace(&mut state.claimed, true) {
             return None;
         }
         if let Some(route) = route {
@@ -331,7 +332,7 @@ impl Request {
 
     /// The span is there, or there will be none: the queries that waited follow.
     fn decided(&self, mut state: MutexGuard<'_, State>) -> Context {
-        let (context, waiting) = (state.context.clone(), std::mem::take(&mut state.waiting));
+        let (context, waiting) = (state.context.clone(), mem::take(&mut state.waiting));
         drop(state);
         if let Some(queries) = &self.rules.queries {
             for query in waiting {
@@ -447,7 +448,7 @@ impl Request {
     /// The first end counts. A task it started may hold rustango's span longer.
     pub(crate) fn end(&self, status: Option<u16>) {
         let mut state = self.state();
-        if std::mem::replace(&mut state.done, true) {
+        if mem::replace(&mut state.done, true) {
             return;
         }
         state.status = status.or(state.status);
@@ -462,7 +463,7 @@ impl Request {
             state.waiting.clear();
             let unserved = KeyValue::new(UNSERVED, true);
             state.context.span().set_attribute(unserved);
-        } else if std::mem::take(&mut state.unsure) {
+        } else if mem::take(&mut state.unsure) {
             state.own = true;
         }
         let took = match (state.status, state.cut) {

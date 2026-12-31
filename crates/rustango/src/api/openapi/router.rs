@@ -11,6 +11,7 @@
 //! offline, write the spec to a file at startup and host the viewer
 //! from your own static directory.
 
+use crate::text;
 use std::sync::Arc;
 
 use axum::extract::{OriginalUri, State};
@@ -48,12 +49,12 @@ fn spec_url(original: &Uri, inner: &Uri) -> String {
 
 async fn swagger_ui(OriginalUri(original): OriginalUri, inner: Uri) -> Html<String> {
     // A JS string that cannot close the script.
-    let url = crate::text::json_for_html(&spec_url(&original, &inner)).unwrap_or_default();
+    let url = text::json_for_html(&spec_url(&original, &inner)).unwrap_or_default();
     Html(SWAGGER_HTML.replace("{{SPEC_URL}}", &url))
 }
 
 async fn redoc(OriginalUri(original): OriginalUri, inner: Uri) -> Html<String> {
-    let url = crate::text::html_escape(&spec_url(&original, &inner));
+    let url = text::html_escape(&spec_url(&original, &inner));
     Html(REDOC_HTML.replace("{{SPEC_URL}}", &url))
 }
 
@@ -99,6 +100,7 @@ const REDOC_HTML: &str = r#"<!doctype html>
 mod tests {
     use super::*;
     use crate::api::openapi::{Operation, PathItem, Response as OpenApiResponse, Schema};
+    use axum::body;
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt;
@@ -134,9 +136,7 @@ mod tests {
                 .unwrap(),
             "application/json; charset=utf-8"
         );
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(v["info"]["title"], "Demo");
         assert_eq!(v["info"]["version"], "1.2.3");
@@ -151,9 +151,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), 200);
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let body = std::str::from_utf8(&bytes).unwrap();
         assert!(body.contains("swagger-ui"));
         assert!(body.contains("/openapi.json"));
@@ -165,9 +163,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), 200, "{uri}");
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         String::from_utf8(bytes.to_vec()).unwrap()
     }
 
@@ -207,9 +203,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), 200);
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let body = std::str::from_utf8(&bytes).unwrap();
         assert!(body.contains("redoc"));
         assert!(body.contains("/openapi.json"));

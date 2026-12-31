@@ -3,6 +3,8 @@
 
 #![cfg(all(feature = "sqlite", feature = "admin", feature = "jobs-postgres"))]
 
+use rustango::admin::Builder;
+use rustango::sql::Pool;
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
@@ -16,18 +18,12 @@ pub struct Clash {
 #[tokio::test]
 #[should_panic(expected = "which is the path of the Jobs page")]
 async fn a_served_table_named_like_the_jobs_page_refuses_the_build() {
-    let pool = rustango::sql::Pool::connect("sqlite::memory:")
-        .await
-        .unwrap();
-    let _ = rustango::admin::Builder::new(pool).build();
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    let _ = Builder::new(pool).build();
 }
 
 #[tokio::test]
 async fn an_unserved_one_builds() {
-    let pool = rustango::sql::Pool::connect("sqlite::memory:")
-        .await
-        .unwrap();
-    let _ = rustango::admin::Builder::new(pool)
-        .show_only(["other"])
-        .build();
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    let _ = Builder::new(pool).show_only(["other"]).build();
 }

@@ -120,6 +120,7 @@ use given::rights_given;
 
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 mod given {
+    use chrono::TimeDelta;
     use std::collections::HashMap;
 
     use rustango::core::funcs::json_path;
@@ -135,7 +136,7 @@ mod given {
     const ROWS: i64 = HISTORY * 4;
 
     /// Entries this close to each other are one save of a form.
-    const ONE_SAVE: chrono::TimeDelta = chrono::TimeDelta::seconds(2);
+    const ONE_SAVE: TimeDelta = TimeDelta::seconds(2);
 
     /// Who a right is for.
     #[derive(Clone, Copy, PartialEq, Eq)]

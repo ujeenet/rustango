@@ -4,7 +4,9 @@
 //! The password never comes from argv: a hidden prompt, or the variable
 //! named by `--password-env`. No output shows it.
 
+use super::args;
 use crate::core::TextEnum as _;
+use crate::manage_interactive;
 use std::io::Write;
 use std::time::Duration;
 
@@ -69,9 +71,9 @@ fn name_spec(verb: &'static str, usage: &'static str) -> Spec<'static> {
 }
 
 fn port(raw: &str) -> Result<u16, TenancyError> {
-    raw.trim().parse().map_err(|_| {
-        super::args::usage_error(format!("port `{raw}` is not a number from 1 to 65535"))
-    })
+    raw.trim()
+        .parse()
+        .map_err(|_| args::usage_error(format!("port `{raw}` is not a number from 1 to 65535")))
 }
 
 /// `none` clears an optional value.
@@ -91,13 +93,13 @@ fn password_from_env(var: &str) -> Result<LoginPassword, TenancyError> {
 
 /// Asked twice with echo off; `None` when the answer is blank.
 fn password_from_prompt() -> Result<Option<LoginPassword>, TenancyError> {
-    if !crate::manage_interactive::on_terminal() {
-        return Err(super::args::usage_error(
+    if !manage_interactive::on_terminal() {
+        return Err(args::usage_error(
             "no terminal to ask for the password: pass --password-env <VAR> or --no-password"
                 .into(),
         ));
     }
-    let ask = crate::manage_interactive::ask_password;
+    let ask = manage_interactive::ask_password;
     let Some(pw) = ask("Admin password (blank for none): ").map_err(TenancyError::Io)? else {
         return Ok(None);
     };
@@ -116,7 +118,7 @@ fn password_from_prompt() -> Result<Option<LoginPassword>, TenancyError> {
 /// The server name, or the answer to a prompt on a terminal (the menu
 /// runs these verbs without positionals).
 fn name_arg(p: &Parsed, usage: &str) -> Result<String, TenancyError> {
-    super::args::ask_required(p, 0, "Server name: ", usage)
+    args::ask_required(p, 0, "Server name: ", usage)
 }
 
 /// A blank prompt answer keeps the saved password; only
@@ -167,7 +169,7 @@ pub(super) async fn add_db_server<W: Write + Send, DB: TenantDb>(
     apply_common(&mut spec, &p)?;
     let password = match (p.value("--password-env")?, p.has("--no-password")) {
         (Some(_), true) => {
-            return Err(super::args::usage_error(
+            return Err(args::usage_error(
                 "--password-env and --no-password contradict each other — pass one".into(),
             ))
         }
@@ -205,7 +207,7 @@ pub(super) async fn edit_db_server<W: Write + Send, DB: TenantDb>(
         p.has("--clear-password"),
     ];
     if chosen.iter().filter(|c| **c).count() > 1 {
-        return Err(super::args::usage_error(
+        return Err(args::usage_error(
             "pass one of --password-env, --prompt-password and --clear-password".into(),
         ));
     }
@@ -233,7 +235,7 @@ pub(super) async fn list_db_servers<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    super::args::no_args(args, "list-db-servers")?;
+    args::no_args(args, "list-db-servers")?;
     let rows = db_server::list(&pools.registry_pool()).await?;
     if rows.is_empty() {
         writeln!(w, "(no database servers — add one with `add-db-server`)")?;

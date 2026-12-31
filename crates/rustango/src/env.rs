@@ -29,9 +29,17 @@
 //! }
 //! ```
 
+#[cfg(feature = "config")]
+use crate::config::DatabaseSettings;
+use crate::sql::connect_diagnosis;
+use crate::text_file;
+use std::collections::BTreeSet;
 use std::env::VarError;
 use std::str::FromStr;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
+use std::{any, env, fmt};
 
 use crate::http::url_codec::url_encode;
 use crate::sql::connect_diagnosis::{query_pairs, TLS_QUERY_KEYS};
@@ -59,7 +67,7 @@ pub enum EnvError {
 }
 
 fn lookup(name: &str) -> Option<String> {
-    match std::env::var(name) {
+    match env::var(name) {
         Ok(v) => Some(v),
         Err(VarError::NotPresent) => None,
         Err(VarError::NotUnicode(_)) => None,
@@ -68,13 +76,12 @@ fn lookup(name: &str) -> Option<String> {
 
 /// The names [`load_dotenv`] set. A variable the process was started with is
 /// never one of them, so a command line can win over the file.
-static FROM_DOTENV: std::sync::Mutex<std::collections::BTreeSet<String>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
+static FROM_DOTENV: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 fn is_from_dotenv(name: &str) -> bool {
     FROM_DOTENV
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .contains(name)
 }
 
@@ -92,7 +99,7 @@ fn is_from_dotenv(name: &str) -> bool {
 /// ```
 #[cfg(feature = "runtime")]
 pub fn load_dotenv() {
-    let Ok(cwd) = std::env::current_dir() else {
+    let Ok(cwd) = env::current_dir() else {
         return;
     };
     let Some(path) = cwd
@@ -102,7 +109,7 @@ pub fn load_dotenv() {
     else {
         return;
     };
-    let loaded = crate::text_file::read(&path)
+    let loaded = text_file::read(&path)
         .map_err(|e| e.to_string())
         .and_then(|text| set_from_dotenv(&text));
     if let Err(why) = loaded {
@@ -115,11 +122,11 @@ pub fn load_dotenv() {
 fn set_from_dotenv(text: &str) -> Result<(), String> {
     for item in dotenv_items(text) {
         let (name, value) = item?;
-        if std::env::var_os(&name).is_none() {
-            std::env::set_var(&name, value);
+        if env::var_os(&name).is_none() {
+            env::set_var(&name, value);
             FROM_DOTENV
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(PoisonError::into_inner)
                 .insert(name);
         }
     }
@@ -153,12 +160,12 @@ pub(crate) fn dotenv_items(
 pub fn required<T>(name: &str) -> Result<T, EnvError>
 where
     T: FromStr,
-    T::Err: std::fmt::Display,
+    T::Err: fmt::Display,
 {
     let raw = lookup(name).ok_or_else(|| EnvError::Missing(name.to_owned()))?;
     raw.parse::<T>().map_err(|e| EnvError::Parse {
         name: name.to_owned(),
-        ty: std::any::type_name::<T>(),
+        ty: any::type_name::<T>(),
         detail: e.to_string(),
     })
 }
@@ -172,14 +179,14 @@ where
 pub fn with_default<T>(name: &str, default: T) -> Result<T, EnvError>
 where
     T: FromStr,
-    T::Err: std::fmt::Display,
+    T::Err: fmt::Display,
 {
     let Some(raw) = lookup(name) else {
         return Ok(default);
     };
     raw.parse::<T>().map_err(|e| EnvError::Parse {
         name: name.to_owned(),
-        ty: std::any::type_name::<T>(),
+        ty: any::type_name::<T>(),
         detail: e.to_string(),
     })
 }
@@ -191,14 +198,14 @@ where
 pub fn optional<T>(name: &str) -> Result<Option<T>, EnvError>
 where
     T: FromStr,
-    T::Err: std::fmt::Display,
+    T::Err: fmt::Display,
 {
     let Some(raw) = lookup(name) else {
         return Ok(None);
     };
     raw.parse::<T>().map(Some).map_err(|e| EnvError::Parse {
         name: name.to_owned(),
-        ty: std::any::type_name::<T>(),
+        ty: any::type_name::<T>(),
         detail: e.to_string(),
     })
 }
@@ -212,7 +219,7 @@ where
 pub fn list<T>(name: &str) -> Result<Option<Vec<T>>, EnvError>
 where
     T: FromStr,
-    T::Err: std::fmt::Display,
+    T::Err: fmt::Display,
 {
     let Some(raw) = lookup(name) else {
         return Ok(None);
@@ -221,7 +228,7 @@ where
     for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let v = part.parse::<T>().map_err(|e| EnvError::Parse {
             name: name.to_owned(),
-            ty: std::any::type_name::<T>(),
+            ty: any::type_name::<T>(),
             detail: format!("entry `{part}`: {e}"),
         })?;
         out.push(v);
@@ -252,7 +259,7 @@ pub fn duration_millis(name: &str) -> Result<Duration, EnvError> {
 /// a word [`parse_flag`] does not know, with a warning.
 #[cfg(feature = "tenancy")]
 pub(crate) fn flag(name: &str) -> bool {
-    let Ok(raw) = std::env::var(name) else {
+    let Ok(raw) = env::var(name) else {
         return false;
     };
     parse_flag(&raw).unwrap_or_else(|| {
@@ -285,7 +292,7 @@ pub(crate) fn canonical_tier(raw: &str) -> String {
 
 /// `RUSTANGO_ENV` through [`canonical_tier`].
 pub(crate) fn tier_from_env() -> String {
-    canonical_tier(&std::env::var("RUSTANGO_ENV").unwrap_or_default())
+    canonical_tier(&env::var("RUSTANGO_ENV").unwrap_or_default())
 }
 
 /// `true` when `raw` names the production tier.
@@ -337,8 +344,8 @@ impl Tier {
     }
 }
 
-impl std::fmt::Display for Tier {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Tier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
@@ -346,7 +353,7 @@ impl std::fmt::Display for Tier {
 /// `RUSTANGO_BIND`; blank (an unset compose variable) counts as not set.
 #[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]
 pub(crate) fn bind_from_env() -> Option<String> {
-    std::env::var("RUSTANGO_BIND")
+    env::var("RUSTANGO_BIND")
         .ok()
         .filter(|b| !b.trim().is_empty())
 }
@@ -904,7 +911,7 @@ impl Parts {
             (None, Some(path)) => {
                 // A BOM must not become part of the password. The path is not
                 // shown: a password set here by mistake would be.
-                let raw = crate::text_file::read(std::path::Path::new(path)).map_err(|e| {
+                let raw = text_file::read(std::path::Path::new(path)).map_err(|e| {
                     file_error(format!("the file it names cannot be read ({})", e.kind()))
                 })?;
                 let pw = raw.trim_end_matches(['\n', '\r']);
@@ -932,7 +939,7 @@ fn query_value(chunk: &str) -> String {
 
 /// `url` as its userinfo and its query, either one empty when absent.
 fn userinfo_and_query(url: &str) -> (&str, &str) {
-    let (userinfo, rest) = match crate::sql::connect_diagnosis::split_userinfo(url) {
+    let (userinfo, rest) = match connect_diagnosis::split_userinfo(url) {
         Some((_, userinfo, rest)) => (userinfo, rest),
         None => ("", url),
     };
@@ -1031,8 +1038,8 @@ impl SettingSource {
     }
 }
 
-impl std::fmt::Display for SettingSource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for SettingSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Env(var) => write!(f, "env {var}"),
             Self::Override(var) => write!(f, "env {var}"),
@@ -1054,8 +1061,8 @@ pub(crate) struct FileDatabase {
 }
 
 #[cfg(feature = "config")]
-impl From<&crate::config::DatabaseSettings> for FileDatabase {
-    fn from(s: &crate::config::DatabaseSettings) -> Self {
+impl From<&DatabaseSettings> for FileDatabase {
+    fn from(s: &DatabaseSettings) -> Self {
         Self {
             url: s.url.clone().filter(|u| !u.trim().is_empty()),
             parts: Parts::read(|p| match p {
@@ -1074,7 +1081,7 @@ impl From<&crate::config::DatabaseSettings> for FileDatabase {
 }
 
 /// `[database]` as `Cli::with_settings` loaded it; first call wins.
-static SETTINGS_DATABASE: std::sync::OnceLock<FileDatabase> = std::sync::OnceLock::new();
+static SETTINGS_DATABASE: OnceLock<FileDatabase> = OnceLock::new();
 
 /// The URL [`set_settings_database`] recorded.
 #[cfg(all(test, feature = "manage", feature = "config"))]
@@ -1084,7 +1091,7 @@ pub(crate) fn settings_database_url() -> Option<&'static str> {
 
 /// Hand the settings' `[database]` address to the resolver, below every env var.
 #[cfg(all(feature = "manage", feature = "config"))]
-pub(crate) fn set_settings_database(s: &crate::config::DatabaseSettings) {
+pub(crate) fn set_settings_database(s: &DatabaseSettings) {
     let file = FileDatabase::from(s);
     if file.url.is_some() || !file.parts.is_empty() {
         let _ = SETTINGS_DATABASE.set(file);
@@ -1207,12 +1214,11 @@ pub(crate) fn database_url_or_advice() -> Result<String, String> {
         .map_err(|e| format!("{e}. Set it in your shell, or copy `.env.example` to `.env`."))
 }
 
-static DATABASE_URL_NOTED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static DATABASE_URL_NOTED: AtomicBool = AtomicBool::new(false);
 
 /// Log once per `noted` flag where the database URL came from, never the
 /// URL itself. `true` when this call logged; tests pass their own flag.
-fn note_database_url_source(noted: &std::sync::atomic::AtomicBool, source: &SettingSource) -> bool {
+fn note_database_url_source(noted: &AtomicBool, source: &SettingSource) -> bool {
     if noted.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return false;
     }
@@ -1223,11 +1229,10 @@ fn note_database_url_source(noted: &std::sync::atomic::AtomicBool, source: &Sett
 /// One warning per process and variable prefix: every pool open resolves
 /// the URL again.
 fn warn_once(prefix: &str, msg: &str) {
-    static WARNED: std::sync::Mutex<std::collections::BTreeSet<String>> =
-        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    static WARNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     let first = WARNED
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .insert(prefix.to_owned());
     if !first {
         return;
@@ -1335,7 +1340,7 @@ fn shown(url: &str) -> String {
     let scheme = url.split(':').next().unwrap_or_default();
     match DbDriver::parse(scheme) {
         Ok(d) if url.contains(if d == DbDriver::Sqlite { ":" } else { "://" }) => {
-            crate::sql::connect_diagnosis::redact(url)
+            connect_diagnosis::redact(url)
         }
         _ => "not a database URL".to_owned(),
     }
@@ -1531,6 +1536,8 @@ fn resolve_with(vars: &Vars<'_>, file: &FileDatabase) -> Result<ResolvedDatabase
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::test_env;
+    use std::fs;
 
     /// Every on/off variable takes the same words, in any case.
     #[cfg(feature = "tenancy")]
@@ -1548,10 +1555,10 @@ mod tests {
             ("", false),
             ("maybe", false),
         ] {
-            std::env::set_var(NAME, raw);
+            env::set_var(NAME, raw);
             assert_eq!(flag(NAME), on, "{raw:?}");
         }
-        std::env::remove_var(NAME);
+        env::remove_var(NAME);
     }
 
     /// An unset compose variable arrives as an empty one: not an address.
@@ -1564,13 +1571,13 @@ mod tests {
     }
 
     fn with_env<F: FnOnce()>(name: &str, value: &str, f: F) {
-        let mut g = crate::error::test_env::lock();
+        let mut g = test_env::lock();
         g.set(name, value);
         f();
     }
 
     fn without_env<F: FnOnce()>(name: &str, f: F) {
-        let mut g = crate::error::test_env::lock();
+        let mut g = test_env::lock();
         g.remove(name);
         f();
     }
@@ -1578,7 +1585,7 @@ mod tests {
     /// Lock, then clear the DB vars: the developer's shell may export
     /// `DATABASE_URL`. Restored on drop.
     fn db_env() -> crate::error::test_env::EnvGuard {
-        let mut g = crate::error::test_env::lock();
+        let mut g = test_env::lock();
         for n in DATABASE_ENV_VARS {
             g.remove(n);
         }
@@ -1710,7 +1717,7 @@ mod tests {
     #[test]
     fn validator_check_passes_when_all_required_set() {
         // Set both vars inline: nesting `with_env` would deadlock.
-        let mut g = crate::error::test_env::lock();
+        let mut g = test_env::lock();
         g.set("RUSTANGO_TEST_VALID_DB", "x");
         g.set("RUSTANGO_TEST_VALID_KEY", "y");
         let v = Validator::new()
@@ -1938,7 +1945,7 @@ mod tests {
         let mut utf16 = vec![0xFF, 0xFE];
         utf16.extend("secret\r\n".encode_utf16().flat_map(u16::to_le_bytes));
         for bytes in [b"\xEF\xBB\xBFsecret\n".to_vec(), utf16] {
-            std::fs::write(&path, bytes).unwrap();
+            fs::write(&path, bytes).unwrap();
             let path = path.to_string_lossy().into_owned();
             let get = vars(&[
                 ("DB_USER", "u"),
@@ -1956,7 +1963,7 @@ mod tests {
     fn database_url_reads_the_password_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pw");
-        std::fs::write(&path, "p@ss word\n").unwrap();
+        fs::write(&path, "p@ss word\n").unwrap();
         let path = path.to_string_lossy().into_owned();
         let get = vars(&[
             ("DB_USER", "u"),
@@ -1985,7 +1992,7 @@ mod tests {
         assert!(resolve_database_url(&missing).is_err());
         for empty in ["", "\r\n\n"] {
             let file = tempfile::NamedTempFile::new().unwrap();
-            std::fs::write(file.path(), empty).unwrap();
+            fs::write(file.path(), empty).unwrap();
             let path = file.path().to_str().unwrap();
             let get = vars(&[
                 ("DB_USER", "u"),
@@ -2332,7 +2339,7 @@ mod tests {
         assert_eq!(url(&pw, &DOTENV), "postgres://dev:real@dev:6000/devdb");
         // A secret file from the process replaces a password in the file.
         let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(file.path(), "mounted\n").unwrap();
+        fs::write(file.path(), "mounted\n").unwrap();
         let mounted = [("DB_PASSWORD_FILE", file.path().to_str().unwrap())];
         assert_eq!(
             url(&mounted, &DOTENV),
@@ -2378,7 +2385,7 @@ mod tests {
     fn load_dotenv_records_the_names_it_set() {
         const NEW: &str = "RUSTANGO_T_DOTENV_NEW";
         const OLD: &str = "RUSTANGO_T_DOTENV_OLD";
-        let mut g = crate::error::test_env::lock();
+        let mut g = test_env::lock();
         g.remove(NEW);
         g.set(OLD, "process");
         let text = format!("{NEW}=file\n{OLD}=file\nBAD LINE hunter2 '\n");
@@ -2702,7 +2709,7 @@ mod tests {
     /// fresh flag, so tests resolving the URL first can't burn it.
     #[test]
     fn the_database_url_source_is_noted_once() {
-        let noted = std::sync::atomic::AtomicBool::new(false);
+        let noted = AtomicBool::new(false);
         let src = SettingSource::File("settings file [database] url".into());
         assert_eq!(src.to_string(), "settings file [database] url");
         assert!(note_database_url_source(&noted, &src));

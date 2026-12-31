@@ -2,7 +2,9 @@
 
 #![cfg(all(feature = "tenancy", feature = "admin-sso", feature = "testkit"))]
 
+use rustango::orm::audit;
 use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
+use serde_json::json;
 #[path = "support/browser_form.rs"]
 mod browser;
 #[allow(dead_code)]
@@ -17,13 +19,13 @@ use axum::Router;
 use rustango::sql::{sqlx, FetcherPool as _, Pool};
 use rustango::tenancy::{Operator, TenantPools};
 use rustango::testkit::sso_check::SharedSsoProvider;
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
 use tower::ServiceExt;
 
 async fn setup(pool: &Pool) {
     std::env::set_var("RUSTANGO_SECRET_KEY", "sso-shared-console-tri-key");
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
     // The console lists every shared provider, and another suite's rows are
@@ -212,13 +214,9 @@ async fn an_edit_keeps_the_id_and_a_blank_secret(pool: &Pool) {
     assert_eq!(row.id.get().copied(), Some(id));
     assert_eq!(row.client_secret.as_str(), "second-secret");
 
-    let audit = rustango::orm::audit::fetch_for_entity(
-        pool,
-        "rustango_shared_sso_providers",
-        &id.to_string(),
-    )
-    .await
-    .unwrap();
+    let audit = audit::fetch_for_entity(pool, "rustango_shared_sso_providers", &id.to_string())
+        .await
+        .unwrap();
     let updates: Vec<_> = audit
         .iter()
         .filter(|e| e.source.ends_with(":sso_shared_update"))
@@ -247,7 +245,7 @@ async fn another_operators_edit_stays(pool: &Pool) {
     let mut theirs = c.row(&slug).await;
     theirs.sort_order = 9;
     theirs.enabled = false;
-    theirs.required_claims = serde_json::json!({"roles": ["App.User"]});
+    theirs.required_claims = json!({"roles": ["App.User"]});
     theirs.save(pool).await.unwrap();
 
     let refused = form
@@ -269,23 +267,16 @@ async fn another_operators_edit_stays(pool: &Pool) {
     let (_, html) = c.html("GET", &path, String::new()).await;
     let resp = c.send("POST", &path, browser_form(&html).body()).await;
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    let log = rustango::orm::audit::fetch_for_entity(
-        pool,
-        "rustango_shared_sso_providers",
-        &id.to_string(),
-    )
-    .await
-    .unwrap();
+    let log = audit::fetch_for_entity(pool, "rustango_shared_sso_providers", &id.to_string())
+        .await
+        .unwrap();
     let saves: Vec<_> = log
         .iter()
         .filter(|e| e.changes["slug"] == slug.as_str())
         .filter(|e| e.source.ends_with(":sso_shared_update"))
         .collect();
     assert_eq!(saves.len(), 1, "{log:?}");
-    assert_eq!(
-        saves[0].changes["fields"],
-        serde_json::json!(["label", "client_id"])
-    );
+    assert_eq!(saves[0].changes["fields"], json!(["label", "client_id"]));
     assert!(saves[0].changes.get("enabled").is_none(), "{saves:?}");
     let after = c.row(&slug).await;
     assert_eq!(after.updated_at.get(), row.updated_at.get());
@@ -296,7 +287,7 @@ async fn another_operators_tenant_edit_stays(pool: &Pool) {
     use rustango::core::tenant::Org;
     let c = console(pool).await;
     let slug = unique("t");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.clone();
         o.display_name = "Old".into();
         o.host_pattern = Some(format!("{slug}.example.com"));
@@ -328,7 +319,7 @@ async fn another_operators_tenant_edit_stays(pool: &Pool) {
     assert!(!row.active);
     let (_, html) = c.html("GET", &path, String::new()).await;
     c.send("POST", &path, browser_form(&html).body()).await;
-    let log = rustango::orm::audit::fetch_for_entity(pool, "rustango_orgs", &slug)
+    let log = audit::fetch_for_entity(pool, "rustango_orgs", &slug)
         .await
         .unwrap();
     let mut fields: Vec<_> = log

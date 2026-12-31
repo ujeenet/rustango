@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use rustango::orm::audit::AuditLog;
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
-use rustango::tenancy::TenantPools;
+use rustango::tenancy::{manage, TenantPools};
 
 static UNIQ: AtomicU64 = AtomicU64::new(0);
 
@@ -40,7 +40,7 @@ async fn boot() -> Booted {
     let migrations = tempfile::tempdir().expect("migrations dir");
 
     let mut buf: Vec<u8> = Vec::new();
-    rustango::tenancy::manage::run_with_writer(
+    manage::run_with_writer(
         pools.as_ref(),
         &url,
         migrations.path(),
@@ -64,7 +64,7 @@ impl Booted {
     async fn run(&self, args: &[&str]) -> Result<String, String> {
         let mut buf: Vec<u8> = Vec::new();
         let argv = rustango::testkit::routed_args(args);
-        rustango::tenancy::manage::run_with_writer(
+        manage::run_with_writer(
             self.pools.as_ref(),
             &self.url,
             self.migrations.path(),
@@ -209,7 +209,7 @@ async fn one_broken_tenant_does_not_stop_the_sweep() {
     let broken = b.unmigrated_tenant().await;
 
     let mut buf: Vec<u8> = Vec::new();
-    let res = rustango::tenancy::manage::run_with_writer(
+    let res = manage::run_with_writer(
         b.pools.as_ref(),
         &b.url,
         b.migrations.path(),

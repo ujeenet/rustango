@@ -2,6 +2,8 @@
 //! follows those of registered models; these are in the database only.
 
 use std::collections::{BTreeMap, HashMap};
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+use std::sync::Arc;
 use std::sync::{Mutex, PoisonError};
 
 use super::model::{lasting, plain};
@@ -47,8 +49,8 @@ fn any_remembered(pin: &TenantPin) -> bool {
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 #[derive(Clone)]
 pub(crate) enum Known {
-    Specs(std::sync::Arc<DynSpecs>),
-    Tables(std::sync::Arc<DynTables>),
+    Specs(Arc<DynSpecs>),
+    Tables(Arc<DynTables>),
 }
 
 /// The models of some tables, by name.

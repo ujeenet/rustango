@@ -1,6 +1,8 @@
 //! Paths on this site: which `?next=` a redirect may follow, and how a browser
 //! resolves a path. The one copy of these rules.
 
+use crate::http::url_codec;
+
 /// Open-redirect defence. Returns `Some(next)` only for a
 /// same-origin, root-relative path. Rejects:
 ///
@@ -42,7 +44,7 @@ pub fn safe_next(next: &str) -> Option<String> {
     // bytes is costly on a pre-auth path.
     const SHAPE_PREFIX: usize = 24;
     let head: String = trimmed.chars().take(SHAPE_PREFIX).collect();
-    if !is_safe_path(&crate::http::url_codec::url_decode(&head)) {
+    if !is_safe_path(&url_codec::url_decode(&head)) {
         return None;
     }
     // The raw form must be path-shaped too: decoding can only reveal
@@ -91,7 +93,7 @@ pub(crate) fn login_next(next: Option<&str>, login_url: &str, logout_url: &str) 
 #[cfg(any(feature = "tenancy", feature = "admin"))]
 pub(crate) fn resolved_path(next: &str) -> String {
     let raw = next.split(['?', '#']).next().unwrap_or_default();
-    crate::http::url_codec::url_decode(raw).replace('\\', "/")
+    url_codec::url_decode(raw).replace('\\', "/")
 }
 
 /// Whether a resolved path has a `.` or `..` segment a browser would collapse.

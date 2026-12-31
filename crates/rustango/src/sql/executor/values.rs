@@ -5,8 +5,11 @@
 //! functions shape the rows into dicts, tuples or a flat list.
 
 use super::{run_on, ExecError, RowRef, SqlExecutor};
-use crate::core::{AggregateQuery, SelectQuery, SqlValue};
-use crate::sql::Pool;
+use crate::core::{
+    AggregateExpr, AggregateQuery, ColumnOf, DecimalSpec, Model, SelectQuery, SqlValue, TextEnum,
+};
+use crate::query::{QuerySet, ValuesFlatQuerySet, ValuesQuerySet};
+use crate::sql::{model_shortcuts, Pool};
 use crate::sql::{DecodeModel, UpdaterPool as _};
 use std::collections::HashMap;
 
@@ -57,7 +60,9 @@ fn select_model_cols(query: &SelectQuery) -> Vec<TypedCol> {
 /// [`total_type`]: crate::core::value_type::total_type
 fn aggregate_cols(query: &AggregateQuery) -> Vec<TypedCol> {
     use crate::core::value_type::{read_type, total_type, ValueType};
-    use crate::core::{AggregateExpr, Expr, FieldType, RelAggKind};
+    use crate::core::Expr;
+    use crate::core::FieldType;
+    use crate::core::RelAggKind;
     let model = query.model;
     let derived = query.source.iter().flat_map(|s| s.joins.iter());
     let joins = query
@@ -271,7 +276,7 @@ pub trait FlatScalar: flat_sealed::Sealed + Send + Unpin + Sized {
     /// The value at a sized decimal column's scale; only a `Decimal` changes.
     #[doc(hidden)]
     #[must_use]
-    fn rescaled(self, _spec: crate::core::DecimalSpec) -> Self {
+    fn rescaled(self, _spec: DecimalSpec) -> Self {
         self
     }
 }
@@ -335,7 +340,7 @@ impl FlatScalar for rust_decimal::Decimal {
     fn from_null(column: &str) -> Result<Self, sqlx::Error> {
         Err(unexpected_null(column))
     }
-    fn rescaled(self, spec: crate::core::DecimalSpec) -> Self {
+    fn rescaled(self, spec: DecimalSpec) -> Self {
         spec.rescale(self)
     }
 }
@@ -347,7 +352,7 @@ impl FlatScalar for Option<rust_decimal::Decimal> {
     fn from_null(_: &str) -> Result<Self, sqlx::Error> {
         Ok(None)
     }
-    fn rescaled(self, spec: crate::core::DecimalSpec) -> Self {
+    fn rescaled(self, spec: DecimalSpec) -> Self {
         self.map(|d| spec.rescale(d))
     }
 }
@@ -497,11 +502,11 @@ impl FlatScalar for Option<uuid::Uuid> {
 }
 
 // A `TextEnum` decodes through its own sqlx impls, which the derive emits.
-impl<E: crate::core::TextEnum> flat_sealed::Sealed for E {}
-impl<E: crate::core::TextEnum> flat_sealed::Sealed for Option<E> {}
+impl<E: TextEnum> flat_sealed::Sealed for E {}
+impl<E: TextEnum> flat_sealed::Sealed for Option<E> {}
 impl<E> FlatScalar for E
 where
-    E: crate::core::TextEnum + MaybePgScalar + MaybeMyScalar + MaybeSqliteScalar,
+    E: TextEnum + MaybePgScalar + MaybeMyScalar + MaybeSqliteScalar,
 {
     type Cell = E;
     fn from_cell(cell: E) -> Self {
@@ -513,7 +518,7 @@ where
 }
 impl<E> FlatScalar for Option<E>
 where
-    E: crate::core::TextEnum + MaybePgScalar + MaybeMyScalar + MaybeSqliteScalar,
+    E: TextEnum + MaybePgScalar + MaybeMyScalar + MaybeSqliteScalar,
 {
     type Cell = E;
     fn from_cell(cell: E) -> Self {
@@ -707,11 +712,7 @@ where
 /// # Errors
 /// As [`try_get_flat`].
 #[doc(hidden)]
-pub fn try_get_flat_scaled<R, U>(
-    row: &R,
-    name: &str,
-    spec: crate::core::DecimalSpec,
-) -> Result<U, sqlx::Error>
+pub fn try_get_flat_scaled<R, U>(row: &R, name: &str, spec: DecimalSpec) -> Result<U, sqlx::Error>
 where
     R: sqlx::Row,
     for<'n> &'n str: sqlx::ColumnIndex<R>,
@@ -796,12 +797,12 @@ pub(crate) async fn fetch_values_flat_on<'c, U: FlatScalar, E: SqlExecutor<'c>>(
 }
 
 /// The decimal size of result column `i`'s field, if it has one.
-fn col_spec(cols: &[TypedCol], i: usize) -> Option<crate::core::DecimalSpec> {
+fn col_spec(cols: &[TypedCol], i: usize) -> Option<DecimalSpec> {
     cols.get(i).and_then(|(_, d)| d.and_then(|d| d.scale))
 }
 
 /// `v` at a sized decimal column's scale; one branch per row otherwise.
-fn at_scale<U: FlatScalar>(v: U, spec: Option<crate::core::DecimalSpec>) -> U {
+fn at_scale<U: FlatScalar>(v: U, spec: Option<DecimalSpec>) -> U {
     match spec {
         Some(spec) => v.rescaled(spec),
         None => v,
@@ -862,23 +863,20 @@ where
 
 // Bridge methods on the values builders so callers chain `.fetch(&pool)`.
 
-impl<T: crate::core::Model> crate::query::ValuesQuerySet<T> {
+impl<T: Model> ValuesQuerySet<T> {
     /// Run the projection and return one map per row.
     ///
     /// # Errors
     /// - [`ExecError::Query`] when the SQL fails to compile, for
     ///   example on a misspelled column.
     /// - [`ExecError::Driver`] for driver, network or decode failures.
-    pub async fn fetch(
-        self,
-        pool: &Pool,
-    ) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
+    pub async fn fetch(self, pool: &Pool) -> Result<Vec<HashMap<String, SqlValue>>, ExecError> {
         let q = self.compile()?;
         fetch_values_dict(&q, pool).await
     }
 }
 
-impl<T: crate::core::Model> crate::query::ValuesQuerySet<T> {
+impl<T: Model> ValuesQuerySet<T> {
     /// [`Self::fetch`] on a [`SqlExecutor`], e.g. a held [`crate::sql::PoolConn`]
     /// or a schema-mode tenant's connection, which holds its `search_path`.
     ///
@@ -887,13 +885,13 @@ impl<T: crate::core::Model> crate::query::ValuesQuerySet<T> {
     pub async fn fetch_on<'c, E: SqlExecutor<'c>>(
         self,
         exec: E,
-    ) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
+    ) -> Result<Vec<HashMap<String, SqlValue>>, ExecError> {
         let q = self.compile()?;
         fetch_values_dict_on(exec, &q).await
     }
 }
 
-impl<T: crate::core::Model> crate::query::AggregateBuilder<T> {
+impl<T: Model> crate::query::AggregateBuilder<T> {
     /// Run the aggregate query and return one map per row, keyed by
     /// output-column name.
     ///
@@ -906,10 +904,7 @@ impl<T: crate::core::Model> crate::query::AggregateBuilder<T> {
     /// - [`ExecError::Query`] when the SQL fails to compile, for
     ///   example on an unknown relation or a bad GROUP BY.
     /// - [`ExecError::Driver`] for driver, network or decode failures.
-    pub async fn fetch(
-        self,
-        pool: &Pool,
-    ) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
+    pub async fn fetch(self, pool: &Pool) -> Result<Vec<HashMap<String, SqlValue>>, ExecError> {
         let q = self.compile()?;
         fetch_aggregate_dict(&q, pool).await
     }
@@ -930,13 +925,13 @@ impl<T: crate::core::Model> crate::query::AggregateBuilder<T> {
     pub async fn fetch_on<'c, E: SqlExecutor<'c>>(
         self,
         exec: E,
-    ) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
+    ) -> Result<Vec<HashMap<String, SqlValue>>, ExecError> {
         let q = self.compile()?;
         fetch_aggregate_dict_on(exec, &q).await
     }
 }
 
-impl<T: crate::core::Model> crate::query::ValuesListQuerySet<T> {
+impl<T: Model> crate::query::ValuesListQuerySet<T> {
     /// Execute the projection and return rows as `Vec<Vec<SqlValue>>`.
     ///
     /// # Errors
@@ -959,7 +954,7 @@ impl<T: crate::core::Model> crate::query::ValuesListQuerySet<T> {
     }
 }
 
-impl<T: crate::core::Model> crate::query::QuerySet<T> {
+impl<T: Model> QuerySet<T> {
     /// Read one column from the matching rows into a `Vec<U>`.
     ///
     /// ```ignore
@@ -1122,13 +1117,13 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     /// has no such column.
     pub async fn sum<U>(
         self,
-        col: impl crate::core::ColumnOf<'_, T>,
+        col: impl ColumnOf<'_, T>,
         pool: &Pool,
     ) -> Result<Option<U>, ExecError>
     where
         Option<U>: FlatScalar,
     {
-        self.queryset_aggregate_one::<U>(col.field_name(), crate::core::AggregateExpr::Sum, pool)
+        self.queryset_aggregate_one::<U>(col.field_name(), AggregateExpr::Sum, pool)
             .await
     }
 
@@ -1154,10 +1149,10 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
         pool: &Pool,
     ) -> Result<(Vec<T>, i64), ExecError>
     where
-        T: crate::core::Model + crate::sql::DecodeModel,
+        T: Model + DecodeModel,
     {
         use crate::sql::{CounterPool as _, FetcherPool as _};
-        let total = <crate::query::QuerySet<T> as ::core::clone::Clone>::clone(&self)
+        let total = <QuerySet<T> as ::core::clone::Clone>::clone(&self)
             .count(pool)
             .await?;
         let rows = self
@@ -1174,13 +1169,13 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     /// As [`Self::sum`].
     pub async fn avg<U>(
         self,
-        col: impl crate::core::ColumnOf<'_, T>,
+        col: impl ColumnOf<'_, T>,
         pool: &Pool,
     ) -> Result<Option<U>, ExecError>
     where
         Option<U>: FlatScalar,
     {
-        self.queryset_aggregate_one::<U>(col.field_name(), crate::core::AggregateExpr::Avg, pool)
+        self.queryset_aggregate_one::<U>(col.field_name(), AggregateExpr::Avg, pool)
             .await
     }
 
@@ -1190,13 +1185,13 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     /// As [`Self::sum`].
     pub async fn min<U>(
         self,
-        col: impl crate::core::ColumnOf<'_, T>,
+        col: impl ColumnOf<'_, T>,
         pool: &Pool,
     ) -> Result<Option<U>, ExecError>
     where
         Option<U>: FlatScalar,
     {
-        self.queryset_aggregate_one::<U>(col.field_name(), crate::core::AggregateExpr::Min, pool)
+        self.queryset_aggregate_one::<U>(col.field_name(), AggregateExpr::Min, pool)
             .await
     }
 
@@ -1206,13 +1201,13 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     /// As [`Self::sum`].
     pub async fn max<U>(
         self,
-        col: impl crate::core::ColumnOf<'_, T>,
+        col: impl ColumnOf<'_, T>,
         pool: &Pool,
     ) -> Result<Option<U>, ExecError>
     where
         Option<U>: FlatScalar,
     {
-        self.queryset_aggregate_one::<U>(col.field_name(), crate::core::AggregateExpr::Max, pool)
+        self.queryset_aggregate_one::<U>(col.field_name(), AggregateExpr::Max, pool)
             .await
     }
 
@@ -1222,21 +1217,19 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     async fn queryset_aggregate_one<U>(
         self,
         col: &str,
-        build: fn(&'static str) -> crate::core::AggregateExpr,
+        build: fn(&'static str) -> AggregateExpr,
         pool: &Pool,
     ) -> Result<Option<U>, ExecError>
     where
         Option<U>: FlatScalar,
     {
-        let col_static = crate::sql::model_shortcuts::resolve_col::<T>(col)?;
+        let col_static = model_shortcuts::resolve_col::<T>(col)?;
         let Some(select_q) = self.compile_unless_none()? else {
             return Ok(None);
         };
         // One aggregate column, so the tuple decode lines up.
-        let aggregate_q = crate::core::AggregateQuery::over_select(
-            select_q,
-            vec![("v".into(), build(col_static))],
-        );
+        let aggregate_q =
+            AggregateQuery::over_select(select_q, vec![("v".into(), build(col_static))]);
         // Decoded as `FlatScalar`: sqlx-sqlite has no `Decimal`.
         let rows: Vec<Option<U>> = fetch_aggregate_flat_on(pool, &aggregate_q).await?;
         Ok(rows.into_iter().next().flatten())
@@ -1255,9 +1248,9 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     }
 }
 
-impl<T> crate::query::QuerySet<T>
+impl<T> QuerySet<T>
 where
-    T: crate::core::Model + DecodeModel,
+    T: Model + DecodeModel,
 {
     /// `UPDATE … SET col = col + by` over the matching rows.
     /// Returns the number of rows affected. Unlike
@@ -1279,12 +1272,9 @@ where
     /// plus [`ExecError::Query`] with `QueryError::UnknownField` when
     /// `col` is not a declared field on `T`.
     pub async fn increment(self, col: &str, by: i64, pool: &Pool) -> Result<u64, ExecError> {
-        let col_static = crate::sql::model_shortcuts::resolve_col::<T>(col)?;
+        let col_static = model_shortcuts::resolve_col::<T>(col)?;
         self.update()
-            .set_expr(
-                col,
-                crate::sql::model_shortcuts::add_signed_expr(col_static, by),
-            )
+            .set_expr(col, model_shortcuts::add_signed_expr(col_static, by))
             .execute(pool)
             .await
     }
@@ -1305,7 +1295,7 @@ where
     }
 }
 
-impl<T: crate::core::Model> crate::query::ValuesFlatQuerySet<T> {
+impl<T: Model> ValuesFlatQuerySet<T> {
     /// Run the one-column projection and decode each cell into `U`.
     ///
     /// # Errors
@@ -1363,7 +1353,7 @@ impl<T: crate::core::Model> crate::query::ValuesFlatQuerySet<T> {
         // the limit has to go on through the builder.
         let col = self.col;
         let qs = self.qs.limit(1);
-        let q = crate::query::ValuesFlatQuerySet { qs, col }.compile()?;
+        let q = ValuesFlatQuerySet { qs, col }.compile()?;
         let rows: Vec<U> = fetch_values_flat_on(exec, &q).await?;
         Ok(rows.into_iter().next())
     }

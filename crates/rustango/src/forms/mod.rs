@@ -73,11 +73,20 @@
 //! # fn main() {}
 //! ```
 
+use crate::orm::audit;
+use crate::query::list_params;
+use crate::sql::{ExecError, Pool};
+use crate::text::dateparse;
+use chrono::{NaiveDate, NaiveTime, Utc};
+use serde_json::value::RawValue;
+use serde_json::{json, Number, Value};
 use std::collections::HashMap;
+use std::fmt;
+use std::marker::PhantomData;
 
 use crate::core::{
-    Assignment, FieldSchema, FieldType, Filter, InsertQuery, ModelSchema, Op, SqlValue,
-    UpdateQuery, WhereExpr,
+    ArrayElem, Assignment, FieldSchema, FieldType, Filter, InsertQuery, Model, ModelSchema, Op,
+    SqlValue, UpdateQuery, WhereExpr, WriteKind,
 };
 use crate::text::json::{parse_max, JsonInputError, MAX_JSON_BYTES};
 
@@ -126,18 +135,15 @@ impl FormErrors {
 
     /// The `details` of a `422`: field to its messages, and `non_field_errors`.
     #[cfg(any(feature = "admin", feature = "tenancy"))]
-    pub(crate) fn to_details(&self) -> serde_json::Value {
+    pub(crate) fn to_details(&self) -> Value {
         let mut map = serde_json::Map::new();
         for (field, msgs) in self.fields() {
-            map.insert(field.clone(), serde_json::json!(msgs));
+            map.insert(field.clone(), json!(msgs));
         }
         if !self.non_field().is_empty() {
-            map.insert(
-                "non_field_errors".to_owned(),
-                serde_json::json!(self.non_field()),
-            );
+            map.insert("non_field_errors".to_owned(), json!(self.non_field()));
         }
-        serde_json::Value::Object(map)
+        Value::Object(map)
     }
 
     /// Add an error not tied to any specific field.
@@ -182,8 +188,8 @@ impl FormErrors {
     }
 }
 
-impl std::fmt::Display for FormErrors {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for FormErrors {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (field, msgs) in &self.fields {
             for msg in msgs {
                 writeln!(f, "{field}: {msg}")?;
@@ -266,7 +272,7 @@ impl From<FormError> for FormErrors {
 /// [`FormError::Parse`] when the string doesn't match the field's type.
 /// [`FormError::UnsupportedPk`] when the field type can't sit in a URL path.
 pub fn parse_pk_string(field: &FieldSchema, raw: &str) -> Result<SqlValue, FormError> {
-    let make_parse_err = |ty: &'static str, e: &dyn std::fmt::Display| FormError::Parse {
+    let make_parse_err = |ty: &'static str, e: &dyn fmt::Display| FormError::Parse {
         field: field.name.to_owned(),
         ty,
         value: raw.to_owned(),
@@ -286,7 +292,7 @@ pub fn parse_pk_string(field: &FieldSchema, raw: &str) -> Result<SqlValue, FormE
             .map(SqlValue::I64)
             .map_err(|e| make_parse_err("i64", &e)),
         // Postgres refuses NUL in text: no key may carry one to a query.
-        FieldType::String => crate::query::list_params::reject_nul(raw)
+        FieldType::String => list_params::reject_nul(raw)
             .map(|k| SqlValue::String(k.to_owned()))
             .map_err(|e| make_parse_err("String", &e)),
         FieldType::Uuid => uuid::Uuid::parse_str(raw)
@@ -442,7 +448,7 @@ fn parse_plain(
             field: field.name.to_owned(),
         });
     }
-    let make_parse_err = |ty: &'static str, e: &dyn std::fmt::Display| FormError::Parse {
+    let make_parse_err = |ty: &'static str, e: &dyn fmt::Display| FormError::Parse {
         field: field.name.to_owned(),
         ty,
         value: raw.to_owned(),
@@ -480,15 +486,15 @@ fn parse_plain(
         FieldType::Uuid => uuid::Uuid::parse_str(raw)
             .map(SqlValue::Uuid)
             .map_err(|e| make_parse_err("Uuid", &e)),
-        FieldType::Date => chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+        FieldType::Date => NaiveDate::parse_from_str(raw, "%Y-%m-%d")
             .map(SqlValue::Date)
             .map_err(|e| make_parse_err("Date", &e)),
-        FieldType::DateTime => crate::text::dateparse::form_datetime(raw)
+        FieldType::DateTime => dateparse::form_datetime(raw)
             .map(SqlValue::DateTime)
             .map_err(|e| make_parse_err("DateTime", &e)),
         FieldType::Json => {
             if raw.is_empty() {
-                Ok(SqlValue::Json(serde_json::json!({})))
+                Ok(SqlValue::Json(json!({})))
             } else {
                 json_text(raw)
                     .map_err(|e| make_parse_err("Json", &e))?
@@ -531,8 +537,8 @@ fn parse_plain(
             Ok(SqlValue::Binary(bytes))
         }
         // A time input may post milliseconds; a stored value has micros.
-        FieldType::Time => chrono::NaiveTime::parse_from_str(raw, "%H:%M:%S%.f")
-            .or_else(|_| chrono::NaiveTime::parse_from_str(raw, "%H:%M"))
+        FieldType::Time => NaiveTime::parse_from_str(raw, "%H:%M:%S%.f")
+            .or_else(|_| NaiveTime::parse_from_str(raw, "%H:%M"))
             .map(SqlValue::Time)
             .map_err(|e| make_parse_err("Time", &e)),
         // PG array column from a form field: comma-separated
@@ -542,14 +548,13 @@ fn parse_plain(
         FieldType::Array(elem) => {
             let json = json_text(raw.trim()).map_err(|e| make_parse_err("array", &e))?;
             let parts: Vec<String> = match json {
-                Ok(serde_json::Value::Array(items)) => items
+                Ok(Value::Array(items)) => items
                     .into_iter()
                     .map(|v| match v {
-                        serde_json::Value::String(s) => Ok(s),
+                        Value::String(s) => Ok(s),
                         other
                             if other.is_null()
-                                || (encoding == Encoding::Json
-                                    && elem == crate::core::ArrayElem::Text) =>
+                                || (encoding == Encoding::Json && elem == ArrayElem::Text) =>
                         {
                             Err(make_parse_err(
                                 "array",
@@ -563,16 +568,16 @@ fn parse_plain(
                 _ => raw.split(',').map(|p| p.trim().to_owned()).collect(),
             };
             match elem {
-                crate::core::ArrayElem::Text => Ok(SqlValue::Array(
+                ArrayElem::Text => Ok(SqlValue::Array(
                     parts.into_iter().map(SqlValue::String).collect(),
                 )),
-                crate::core::ArrayElem::Int => parts
+                ArrayElem::Int => parts
                     .into_iter()
                     .map(|s| s.parse::<i32>().map(SqlValue::I32))
                     .collect::<Result<Vec<_>, _>>()
                     .map(SqlValue::Array)
                     .map_err(|e| make_parse_err("array<i32>", &e)),
-                crate::core::ArrayElem::BigInt => parts
+                ArrayElem::BigInt => parts
                     .into_iter()
                     .map(|s| s.parse::<i64>().map(SqlValue::I64))
                     .collect::<Result<Vec<_>, _>>()
@@ -613,9 +618,9 @@ fn parse_plain(
 /// caller may store (Postgres refuses it); the inner one is text that is not JSON.
 fn json_text(
     raw: &str,
-) -> Result<Result<serde_json::Value, JsonInputError>, crate::query::list_params::NulInValue> {
-    match parse_max::<serde_json::Value>(raw, MAX_JSON_BYTES) {
-        Ok(v) => crate::query::list_params::reject_nul_json(&v).map(|()| Ok(v)),
+) -> Result<Result<Value, JsonInputError>, crate::query::list_params::NulInValue> {
+    match parse_max::<Value>(raw, MAX_JSON_BYTES) {
+        Ok(v) => list_params::reject_nul_json(&v).map(|()| Ok(v)),
         Err(e) => Ok(Err(e)),
     }
 }
@@ -699,7 +704,7 @@ pub(crate) fn collect_insert_values_with(
     read: impl FnMut(&FieldSchema) -> Result<SqlValue, FormError>,
 ) -> Result<Vec<(&'static str, SqlValue)>, FormError> {
     let mut out = collect_values_with(model, skip, read)?;
-    let now = chrono::Utc::now();
+    let now = Utc::now();
     for field in model.scalar_fields() {
         // `skip` drops form input; a server-filled value is stamped even when skipped.
         if out.iter().any(|(c, _)| *c == field.column) {
@@ -735,7 +740,7 @@ pub fn stamp_auto_timestamps(
 /// Restamp every `auto_now` column an UPDATE's `set` list does not
 /// already carry; `auto_now_add` is left alone.
 pub(crate) fn stamp_auto_now(model: &'static ModelSchema, set: &mut Vec<(&'static str, SqlValue)>) {
-    let now = chrono::Utc::now();
+    let now = Utc::now();
     for f in model.scalar_fields() {
         if f.auto_now && !set.iter().any(|(c, _)| *c == f.column) {
             set.push((f.column, SqlValue::DateTime(now)));
@@ -754,7 +759,7 @@ pub enum ModelFormError {
     /// Display is opaque, so `to_string()` is safe to show a client; the
     /// driver error is the `source()`, for logs.
     #[error("database error")]
-    Database(#[from] crate::sql::ExecError),
+    Database(#[from] ExecError),
 }
 crate::sql::retry_error!(ModelFormError, [Database]);
 
@@ -875,9 +880,9 @@ impl ModelForm {
 
     fn should_include(&self, field: &FieldSchema) -> bool {
         let kind = if self.pk_value.is_some() {
-            crate::core::WriteKind::Update
+            WriteKind::Update
         } else {
-            crate::core::WriteKind::Insert
+            WriteKind::Insert
         };
         if !field.accepts_input(kind) {
             return false;
@@ -887,7 +892,7 @@ impl ModelForm {
             return false;
         }
         // An omitted defaulted field takes the column default.
-        if kind == crate::core::WriteKind::Insert
+        if kind == WriteKind::Insert
             && absent_takes_default(field, Encoding::Form)
             && !self.data.contains_key(field.name)
         {
@@ -971,7 +976,7 @@ impl ModelForm {
     /// [`ModelFormError::Validation`] if any field is invalid.
     /// [`ModelFormError::Database`] for driver-level failures, and with
     /// `is_not_found()` when the row to update is gone.
-    pub async fn save(&self, pool: &crate::sql::Pool) -> Result<SqlValue, ModelFormError> {
+    pub async fn save(&self, pool: &Pool) -> Result<SqlValue, ModelFormError> {
         self.prepare_save()?.commit(pool).await
     }
 
@@ -1000,7 +1005,7 @@ impl ModelForm {
         }
 
         let pk_field = self.schema.primary_key().ok_or_else(|| {
-            ModelFormError::Database(crate::sql::ExecError::Driver(sqlx::Error::Protocol(
+            ModelFormError::Database(ExecError::Driver(sqlx::Error::Protocol(
                 "model has no primary key".into(),
             )))
         })?;
@@ -1135,7 +1140,7 @@ impl PreparedSave {
     /// # Errors
     /// [`ModelFormError::Database`] for driver-level failures, and with
     /// `is_not_found()` when the row to update is gone.
-    pub async fn commit(self, pool: &crate::sql::Pool) -> Result<SqlValue, ModelFormError> {
+    pub async fn commit(self, pool: &Pool) -> Result<SqlValue, ModelFormError> {
         if let Some(pk_val) = self.pk_value {
             let mut set: Vec<(&'static str, SqlValue)> =
                 self.columns.into_iter().zip(self.values).collect();
@@ -1157,7 +1162,7 @@ impl PreparedSave {
                 }),
                 table_lock_wait: None,
             };
-            if crate::orm::audit::update(pool, &query).await? == 0 {
+            if audit::update(pool, &query).await? == 0 {
                 return Err(crate::orm::shortcuts::not_found().into());
             }
             return Ok(pk_val);
@@ -1182,7 +1187,7 @@ impl PreparedSave {
             table_lock_wait: None,
         };
         // Audited models write their `create` row in the insert's transaction.
-        Ok(crate::orm::audit::insert(pool, &query, self.pk_field).await?)
+        Ok(audit::insert(pool, &query, self.pk_field).await?)
     }
 }
 
@@ -1311,7 +1316,7 @@ impl DynamicForm {
     ///
     /// # Errors
     /// [`serde_json::Error`] when the JSON doesn't match the schema format.
-    pub fn from_json(schema: serde_json::Value) -> Result<Self, serde_json::Error> {
+    pub fn from_json(schema: Value) -> Result<Self, serde_json::Error> {
         let fields: Vec<DynamicField> = serde_json::from_value(schema)?;
         Ok(Self::from_schema(fields))
     }
@@ -1479,14 +1484,14 @@ impl DynamicForm {
                 }
                 DynamicFieldType::Date => {
                     if !raw_str.is_empty() {
-                        if chrono::NaiveDate::parse_from_str(raw_str, "%Y-%m-%d").is_err() {
+                        if NaiveDate::parse_from_str(raw_str, "%Y-%m-%d").is_err() {
                             errors.add(&field.name, "Enter a valid date (YYYY-MM-DD).");
                         }
                     }
                 }
                 DynamicFieldType::Datetime => {
                     if !raw_str.is_empty() {
-                        if crate::text::dateparse::form_datetime(raw_str).is_err() {
+                        if dateparse::form_datetime(raw_str).is_err() {
                             errors.add(&field.name, "Enter a valid date/time.");
                         }
                     }
@@ -1516,7 +1521,7 @@ impl DynamicForm {
     /// # Errors
     /// Returns [`FormErrors`] if validation fails. Call [`is_valid`][Self::is_valid]
     /// first if you want to inspect errors separately.
-    pub fn cleaned_data(&self) -> Result<HashMap<String, serde_json::Value>, FormErrors> {
+    pub fn cleaned_data(&self) -> Result<HashMap<String, Value>, FormErrors> {
         let errors = self.validate();
         if !errors.is_empty() {
             return Err(errors);
@@ -1530,33 +1535,33 @@ impl DynamicForm {
             let value = match field.field_type {
                 DynamicFieldType::Integer => {
                     if raw.is_empty() {
-                        serde_json::Value::Null
+                        Value::Null
                     } else {
                         let n = raw.parse::<i64>().unwrap_or(0);
-                        serde_json::Value::Number(serde_json::Number::from(n))
+                        Value::Number(Number::from(n))
                     }
                 }
                 DynamicFieldType::Float => {
                     if raw.is_empty() {
-                        serde_json::Value::Null
+                        Value::Null
                     } else {
-                        serde_json::json!(raw.parse::<f64>().unwrap_or(0.0))
+                        json!(raw.parse::<f64>().unwrap_or(0.0))
                     }
                 }
-                DynamicFieldType::Boolean => serde_json::Value::Bool(checkbox(raw) == Some(true)),
+                DynamicFieldType::Boolean => Value::Bool(checkbox(raw) == Some(true)),
                 DynamicFieldType::MultiSelect => {
-                    let parts: Vec<serde_json::Value> = values
+                    let parts: Vec<Value> = values
                         .iter()
                         .filter(|s| !s.is_empty())
-                        .map(|s| serde_json::Value::String(s.to_owned()))
+                        .map(|s| Value::String(s.to_owned()))
                         .collect();
-                    serde_json::Value::Array(parts)
+                    Value::Array(parts)
                 }
                 _ => {
                     if raw.is_empty() && !field.required {
-                        serde_json::Value::Null
+                        Value::Null
                     } else {
-                        serde_json::Value::String(raw.to_owned())
+                        Value::String(raw.to_owned())
                     }
                 }
             };
@@ -1567,15 +1572,11 @@ impl DynamicForm {
 }
 
 /// A JSON object's top-level members as sent.
-pub(crate) type RawMembers<'a> = HashMap<String, &'a serde_json::value::RawValue>;
+pub(crate) type RawMembers<'a> = HashMap<String, &'a RawValue>;
 
 /// The text a JSON number is parsed from. A Decimal takes it as sent:
 /// serde_json has already rounded it through an f64.
-pub(crate) fn json_number_text(
-    field: &FieldSchema,
-    n: &serde_json::Number,
-    raw: Option<&serde_json::value::RawValue>,
-) -> String {
+pub(crate) fn json_number_text(field: &FieldSchema, n: &Number, raw: Option<&RawValue>) -> String {
     match raw {
         Some(raw) if field.ty == FieldType::Decimal => raw.get().to_owned(),
         _ => n.to_string(),
@@ -1606,15 +1607,15 @@ fn is_strict_email(s: &str) -> bool {
 mod dynamic_form_tests {
     use super::*;
 
-    fn form(schema: serde_json::Value) -> DynamicForm {
+    fn form(schema: Value) -> DynamicForm {
         DynamicForm::from_json(schema).unwrap()
     }
 
     /// A time input may post milliseconds; a template form the stored micros.
     #[test]
     fn time_accepts_fractional_seconds() {
-        let f = crate::core::FieldSchema::new("at", "at", FieldType::Time);
-        let t = |s| chrono::NaiveTime::parse_from_str(s, "%H:%M:%S%.f").unwrap();
+        let f = FieldSchema::new("at", "at", FieldType::Time);
+        let t = |s| NaiveTime::parse_from_str(s, "%H:%M:%S%.f").unwrap();
         for (raw, want) in [
             ("10:00:00.123", t("10:00:00.123")),
             ("10:00:00.123456", t("10:00:00.123456")),
@@ -1632,51 +1633,40 @@ mod dynamic_form_tests {
 
     #[test]
     fn multi_select_keeps_every_repeated_value() {
-        let mut f = form(
-            serde_json::json!([{"name": "tags", "field_type": "multi_select",
-            "choices": [["a", "A"], ["b", "B"], ["x,y", "XY"]]}]),
-        );
+        let mut f = form(json!([{"name": "tags", "field_type": "multi_select",
+            "choices": [["a", "A"], ["b", "B"], ["x,y", "XY"]]}]));
         f.bind_pairs([("tags", "a"), ("tags", "x,y")].map(|(k, v)| (k.into(), v.into())));
-        assert_eq!(
-            f.cleaned_data().unwrap()["tags"],
-            serde_json::json!(["a", "x,y"])
-        );
+        assert_eq!(f.cleaned_data().unwrap()["tags"], json!(["a", "x,y"]));
     }
 
     #[test]
     fn text_length_counts_characters() {
-        let mut f = form(serde_json::json!([{"name": "t", "field_type": "text", "max_length": 3}]));
+        let mut f = form(json!([{"name": "t", "field_type": "text", "max_length": 3}]));
         f.bind(HashMap::from([("t".into(), "ééé".into())]));
         assert!(f.is_valid(), "{:?}", f.errors());
         // Two bytes, one character.
-        let mut f = form(serde_json::json!([{"name": "t", "field_type": "text", "min_length": 2}]));
+        let mut f = form(json!([{"name": "t", "field_type": "text", "min_length": 2}]));
         f.bind(HashMap::from([("t".into(), "é".into())]));
         assert!(!f.is_valid(), "min_length counted bytes");
     }
 
     #[test]
     fn bind_splits_a_multi_select_on_commas() {
-        let mut f = form(
-            serde_json::json!([{"name": "tags", "field_type": "multi_select",
-            "choices": [["a", "A"], ["b", "B"]]}, {"name": "t", "field_type": "text"}]),
-        );
+        let mut f = form(json!([{"name": "tags", "field_type": "multi_select",
+            "choices": [["a", "A"], ["b", "B"]]}, {"name": "t", "field_type": "text"}]));
         f.bind(HashMap::from([
             ("tags".into(), "a, b".into()),
             ("t".into(), "x,y".into()),
         ]));
         let data = f.cleaned_data().unwrap();
-        assert_eq!(data["tags"], serde_json::json!(["a", "b"]));
-        assert_eq!(
-            data["t"],
-            serde_json::json!("x,y"),
-            "only multi-select splits"
-        );
+        assert_eq!(data["tags"], json!(["a", "b"]));
+        assert_eq!(data["t"], json!("x,y"), "only multi-select splits");
     }
 
     /// A script URL is stored XSS once rendered as a link.
     #[test]
     fn url_field_refuses_script_urls() {
-        let mut f = form(serde_json::json!([{"name": "u", "field_type": "url"}]));
+        let mut f = form(json!([{"name": "u", "field_type": "url"}]));
         for bad in [
             "javascript:alert(1)",
             " JaVa\tScRiPt:alert(1)",
@@ -1705,7 +1695,7 @@ mod dynamic_form_tests {
         // Only the `email` feature's address parser refuses the bracketed form.
         #[cfg(feature = "email")]
         assert!(!is_strict_email("<a@example.com>"));
-        let mut f = form(serde_json::json!([{"name": "e", "field_type": "email"}]));
+        let mut f = form(json!([{"name": "e", "field_type": "email"}]));
         f.bind(HashMap::from([("e".into(), "nope".into())]));
         assert!(!f.is_valid());
         // Loose but with an `@`: refused.
@@ -1715,7 +1705,7 @@ mod dynamic_form_tests {
 
     #[test]
     fn non_finite_floats_are_refused() {
-        let mut f = form(serde_json::json!([{"name": "n", "field_type": "float", "max": 5.0}]));
+        let mut f = form(json!([{"name": "n", "field_type": "float", "max": 5.0}]));
         for bad in ["NaN", "inf", "-inf"] {
             f.bind(HashMap::from([("n".into(), bad.into())]));
             assert!(!f.is_valid(), "{bad} accepted");
@@ -1724,7 +1714,7 @@ mod dynamic_form_tests {
 
     #[test]
     fn a_required_checkbox_must_be_ticked() {
-        let schema = serde_json::json!([{"name": "ok", "field_type": "boolean", "required": true}]);
+        let schema = json!([{"name": "ok", "field_type": "boolean", "required": true}]);
         let mut f = form(schema);
         f.bind(HashMap::new());
         assert!(!f.is_valid());
@@ -1735,21 +1725,20 @@ mod dynamic_form_tests {
     /// Junk in a checkbox is an error, not ticked.
     #[test]
     fn a_checkbox_refuses_an_unknown_value() {
-        let mut f = form(serde_json::json!([{"name": "ok", "field_type": "boolean"}]));
+        let mut f = form(json!([{"name": "ok", "field_type": "boolean"}]));
         f.bind(HashMap::from([("ok".into(), "nope".into())]));
         assert!(!f.errors().get("ok").is_empty(), "nope accepted");
-        let required =
-            serde_json::json!([{"name": "ok", "field_type": "boolean", "required": true}]);
+        let required = json!([{"name": "ok", "field_type": "boolean", "required": true}]);
         let mut f = form(required);
         f.bind(HashMap::from([("ok".into(), "nope".into())]));
         assert!(!f.is_valid(), "nope ticked a required box");
         f.bind(HashMap::from([("ok".into(), "Yes".into())]));
-        assert_eq!(f.cleaned_data().unwrap()["ok"], serde_json::json!(true));
+        assert_eq!(f.cleaned_data().unwrap()["ok"], json!(true));
     }
 
     #[test]
     fn a_checkbox_is_optional_by_default() {
-        let mut f = form(serde_json::json!([
+        let mut f = form(json!([
             {"name": "ok", "field_type": "boolean"},
             {"name": "t", "field_type": "text"},
         ]));
@@ -1783,16 +1772,16 @@ mod dynamic_form_tests {
 /// refuses a key that names no field; [`Self::parse`] ignores one, since
 /// an HTML form also posts its CSRF token and submit button.
 #[derive(Debug)]
-pub struct ModelFormFor<T: crate::core::Model> {
+pub struct ModelFormFor<T: Model> {
     /// Column names in the same declaration order as the model
     /// schema (sans `Auto<T>` PK on create).
     columns: Vec<&'static str>,
     /// Parsed `SqlValue`s, parallel to `columns`.
-    values: Vec<crate::core::SqlValue>,
-    _marker: std::marker::PhantomData<T>,
+    values: Vec<SqlValue>,
+    _marker: PhantomData<T>,
 }
 
-impl<T: crate::core::Model> ModelFormFor<T> {
+impl<T: Model> ModelFormFor<T> {
     /// Parse + validate a JSON object against `T::SCHEMA`. Convenience
     /// over [`Self::parse`] for apps with JSON request bodies (most
     /// REST handlers): each value keeps its JSON type, as a ViewSet body.
@@ -1808,7 +1797,7 @@ impl<T: crate::core::Model> ModelFormFor<T> {
     /// # Errors
     /// As [`Self::parse`], plus `FormErrors` with a non-field error
     /// when `value` isn't a JSON object at the top level.
-    pub fn from_json(value: &serde_json::Value) -> Result<Self, FormErrors> {
+    pub fn from_json(value: &Value) -> Result<Self, FormErrors> {
         Self::from_json_with(value, None)
     }
 
@@ -1818,7 +1807,7 @@ impl<T: crate::core::Model> ModelFormFor<T> {
     /// # Errors
     /// As [`Self::from_json`], plus a non-field error for invalid JSON.
     pub fn from_json_slice(body: &[u8]) -> Result<Self, FormErrors> {
-        let value: serde_json::Value = serde_json::from_slice(body).map_err(|e| {
+        let value: Value = serde_json::from_slice(body).map_err(|e| {
             let mut errors = FormErrors::default();
             errors.add_non_field(format!("invalid JSON body: {e}"));
             errors
@@ -1830,10 +1819,7 @@ impl<T: crate::core::Model> ModelFormFor<T> {
         Self::from_json_with(&value, raw.as_ref())
     }
 
-    fn from_json_with(
-        value: &serde_json::Value,
-        raw: Option<&RawMembers<'_>>,
-    ) -> Result<Self, FormErrors> {
+    fn from_json_with(value: &Value, raw: Option<&RawMembers<'_>>) -> Result<Self, FormErrors> {
         let obj = match value.as_object() {
             Some(o) => o,
             None => {
@@ -1854,7 +1840,7 @@ impl<T: crate::core::Model> ModelFormFor<T> {
             if v.is_null()
                 && !field.nullable
                 && !absent_is_missing(field)
-                && field.accepts_input(crate::core::WriteKind::Insert)
+                && field.accepts_input(WriteKind::Insert)
             {
                 rejected.add(k.clone(), "This field may not be null.");
                 continue;
@@ -1894,14 +1880,14 @@ impl<T: crate::core::Model> ModelFormFor<T> {
     }
 
     fn parse_with(
-        read: impl Fn(&FieldSchema) -> Result<crate::core::SqlValue, FormError>,
+        read: impl Fn(&FieldSchema) -> Result<SqlValue, FormError>,
     ) -> Result<Self, FormErrors> {
         let mut errors = FormErrors::default();
         let mut columns = Vec::new();
         let mut values = Vec::new();
         for field in T::SCHEMA.scalar_fields() {
             // Server-assigned and generated columns; `into_insert_query` stamps the former.
-            if !field.accepts_input(crate::core::WriteKind::Insert) {
+            if !field.accepts_input(WriteKind::Insert) {
                 continue;
             }
             match read(field) {
@@ -1924,7 +1910,7 @@ impl<T: crate::core::Model> ModelFormFor<T> {
             Ok(Self {
                 columns,
                 values,
-                _marker: std::marker::PhantomData,
+                _marker: PhantomData,
             })
         } else {
             Err(errors)
@@ -1941,7 +1927,7 @@ impl<T: crate::core::Model> ModelFormFor<T> {
 
     /// Borrow the parsed values.
     #[must_use]
-    pub fn values(&self) -> &[crate::core::SqlValue] {
+    pub fn values(&self) -> &[SqlValue] {
         &self.values
     }
 
@@ -1966,8 +1952,8 @@ impl<T: crate::core::Model> ModelFormFor<T> {
     /// failures land as a non-field error.
     pub async fn validate_unique_together(
         &self,
-        pool: &crate::sql::Pool,
-        pk_value: Option<&crate::core::SqlValue>,
+        pool: &Pool,
+        pk_value: Option<&SqlValue>,
     ) -> Result<(), FormErrors> {
         let mut errors = FormErrors::default();
         let pk_field = T::SCHEMA.primary_key();
@@ -1980,7 +1966,7 @@ impl<T: crate::core::Model> ModelFormFor<T> {
             // column in the composite index. If any column is absent
             // (skipped, missing) we can't pre-check — let the DB
             // surface the conflict.
-            let mut bound: Vec<(&'static str, crate::core::SqlValue)> = Vec::new();
+            let mut bound: Vec<(&'static str, SqlValue)> = Vec::new();
             let mut all_present = true;
             for col in idx.columns {
                 match self.columns.iter().position(|c| c == col) {
@@ -1996,32 +1982,24 @@ impl<T: crate::core::Model> ModelFormFor<T> {
             }
             // A NULL never collides in a unique index, and `= None` now
             // matches NULLs.
-            let has_null = bound
-                .iter()
-                .any(|(_, v)| matches!(v, crate::core::SqlValue::Null));
+            let has_null = bound.iter().any(|(_, v)| matches!(v, SqlValue::Null));
             if !all_present || has_null {
                 continue;
             }
-            let mut predicates: Vec<crate::core::WhereExpr> = bound
+            let mut predicates: Vec<WhereExpr> = bound
                 .into_iter()
-                .map(|(col, val)| {
-                    crate::core::WhereExpr::Predicate(crate::core::Filter::new(
-                        col,
-                        crate::core::Op::Eq,
-                        val,
-                    ))
-                })
+                .map(|(col, val)| WhereExpr::Predicate(Filter::new(col, Op::Eq, val)))
                 .collect();
             if let (Some(pk_field), Some(pk_v)) = (pk_field, pk_value) {
-                predicates.push(crate::core::WhereExpr::Predicate(crate::core::Filter::new(
+                predicates.push(WhereExpr::Predicate(Filter::new(
                     pk_field.column,
-                    crate::core::Op::Ne,
+                    Op::Ne,
                     pk_v.clone(),
                 )));
             }
             // Through the ORM, like the serializer's check.
-            let select = crate::core::SelectQuery::new(T::SCHEMA)
-                .where_clause(crate::core::WhereExpr::And(predicates));
+            let select =
+                crate::core::SelectQuery::new(T::SCHEMA).where_clause(WhereExpr::And(predicates));
             let hits =
                 crate::sql::count_rows_pool(&crate::core::CountQuery::exists(select), pool).await;
             match hits.map(|n| n > 0) {
@@ -2052,10 +2030,10 @@ impl<T: crate::core::Model> ModelFormFor<T> {
     /// upsert / RETURNING flows, build the InsertQuery yourself
     /// from `columns()` + `values()`.
     #[must_use]
-    pub fn into_insert_query(self) -> crate::core::InsertQuery {
+    pub fn into_insert_query(self) -> InsertQuery {
         let (mut columns, mut values) = (self.columns, self.values);
         stamp_auto_timestamps(T::SCHEMA, &mut columns, &mut values);
-        crate::core::InsertQuery {
+        InsertQuery {
             model: T::SCHEMA,
             columns,
             values,
@@ -2073,27 +2051,24 @@ impl<T: crate::core::Model> ModelFormFor<T> {
     /// Returns `None` when the model has no primary key (rare; the
     /// macro layer normally requires one).
     #[must_use]
-    pub fn into_update_query(
-        self,
-        pk_value: crate::core::SqlValue,
-    ) -> Option<crate::core::UpdateQuery> {
+    pub fn into_update_query(self, pk_value: SqlValue) -> Option<UpdateQuery> {
         let pk = T::SCHEMA.primary_key()?;
         let mut set: Vec<(&'static str, SqlValue)> =
             self.columns.into_iter().zip(self.values).collect();
         stamp_auto_now(T::SCHEMA, &mut set);
-        let assignments: Vec<crate::core::Assignment> = set
+        let assignments: Vec<Assignment> = set
             .into_iter()
-            .map(|(column, value)| crate::core::Assignment {
+            .map(|(column, value)| Assignment {
                 column,
                 value: value.into(),
             })
             .collect();
-        Some(crate::core::UpdateQuery {
+        Some(UpdateQuery {
             model: T::SCHEMA,
             set: assignments,
-            where_clause: crate::core::WhereExpr::Predicate(crate::core::Filter {
+            where_clause: WhereExpr::Predicate(Filter {
                 column: pk.column,
-                op: crate::core::Op::Eq,
+                op: Op::Eq,
                 value: pk_value,
             }),
             table_lock_wait: None,
@@ -2105,6 +2080,7 @@ impl<T: crate::core::Model> ModelFormFor<T> {
 mod model_form_tests {
     use super::*;
     use crate::sql::Auto;
+    use chrono::DateTime;
 
     #[derive(crate::Model, Debug)]
     #[rustango(table = "mf_post")]
@@ -2149,7 +2125,7 @@ mod model_form_tests {
 
     #[test]
     fn from_json_parses_object_body() {
-        let v = serde_json::json!({ "title": "from-json", "body": "x" });
+        let v = json!({ "title": "from-json", "body": "x" });
         let mf: ModelFormFor<Post> = ModelFormFor::<Post>::from_json(&v).expect("valid");
         assert!(mf.columns().contains(&"title"));
         assert!(mf.columns().contains(&"body"));
@@ -2158,17 +2134,17 @@ mod model_form_tests {
     /// A number on a string field is refused, not stored as its text; `"42"` fits.
     #[test]
     fn from_json_keeps_a_numbers_type() {
-        let v = serde_json::json!({ "title": 42 });
+        let v = json!({ "title": 42 });
         let err = ModelFormFor::<Post>::from_json(&v).expect_err("a number is no string");
         assert!(!err.get("title").is_empty(), "{err:?}");
-        let v = serde_json::json!({ "title": "42" });
+        let v = json!({ "title": "42" });
         let mf: ModelFormFor<Post> = ModelFormFor::<Post>::from_json(&v).expect("valid");
         assert_eq!(mf.values()[0], SqlValue::String("42".to_owned()));
     }
 
     #[test]
     fn from_json_rejects_non_object_root() {
-        let v = serde_json::json!(["title", "body"]);
+        let v = json!(["title", "body"]);
         let err = ModelFormFor::<Post>::from_json(&v).expect_err("array body should error");
         assert!(!err.non_field().is_empty());
     }
@@ -2178,25 +2154,24 @@ mod model_form_tests {
         // body is Option<String> — JSON null should land as
         // SqlValue::Null in the assignments (parse_form_value treats
         // missing-string for nullable as Null).
-        let v = serde_json::json!({ "title": "ok", "body": null });
+        let v = json!({ "title": "ok", "body": null });
         let mf: ModelFormFor<Post> = ModelFormFor::<Post>::from_json(&v).expect("valid");
         let body_value = mf
             .columns()
             .iter()
             .position(|c| *c == "body")
             .and_then(|i| mf.values().get(i));
-        assert!(matches!(body_value, Some(crate::core::SqlValue::Null)));
+        assert!(matches!(body_value, Some(SqlValue::Null)));
     }
 
     /// JSON spells NULL `null`, so an empty string stays a string.
     #[test]
     fn from_json_keeps_an_empty_string_apart_from_null() {
-        let mf = ModelFormFor::<Post>::from_json(&serde_json::json!({ "title": "t", "body": "" }))
-            .expect("valid");
+        let mf =
+            ModelFormFor::<Post>::from_json(&json!({ "title": "t", "body": "" })).expect("valid");
         assert_eq!(mf.values()[1], SqlValue::String(String::new()));
         let mf =
-            ModelFormFor::<Post>::from_json(&serde_json::json!({ "title": "t", "body": null }))
-                .expect("valid");
+            ModelFormFor::<Post>::from_json(&json!({ "title": "t", "body": null })).expect("valid");
         assert_eq!(mf.values()[1], SqlValue::Null);
     }
 
@@ -2240,7 +2215,7 @@ mod model_form_tests {
     /// A string key with a NUL byte never parses: Postgres would 500 on it.
     #[test]
     fn a_nul_in_a_string_key_is_refused() {
-        let f = crate::core::FieldSchema::new("code", "code", FieldType::String);
+        let f = FieldSchema::new("code", "code", FieldType::String);
         let err = parse_pk_string(&f, "a\0b").expect_err("nul").to_string();
         assert!(err.contains("NUL"), "{err}");
         assert!(parse_pk_string(&f, "ab").is_ok());
@@ -2250,7 +2225,6 @@ mod model_form_tests {
     /// text, jsonb and hstore cannot store it. Plain text still parses.
     #[test]
     fn a_nul_escape_in_json_text_is_refused() {
-        use crate::core::{ArrayElem, FieldSchema};
         let fields = [
             FieldSchema::new("meta", "meta", FieldType::Json),
             FieldSchema::new("tags", "tags", FieldType::Array(ArrayElem::Text)),
@@ -2270,7 +2244,7 @@ mod model_form_tests {
     /// NaN and inf pass every bound; no backend stores them as sent.
     #[test]
     fn non_finite_floats_are_refused() {
-        let schema = <Priced as crate::core::Model>::SCHEMA;
+        let schema = <Priced as Model>::SCHEMA;
         let (ratio, weight) = (
             schema.field("ratio").unwrap(),
             schema.field("weight").unwrap(),
@@ -2296,12 +2270,11 @@ mod model_form_tests {
     /// JSON null on a NOT NULL field is an error, not an unticked box.
     #[test]
     fn from_json_refuses_null_on_a_not_null_field() {
-        let err = ModelFormFor::<Flags>::from_json(&serde_json::json!({ "on": null }))
+        let err = ModelFormFor::<Flags>::from_json(&json!({ "on": null }))
             .expect_err("null on a NOT NULL bool");
         assert!(!err.get("on").is_empty(), "{err}");
-        let mf =
-            ModelFormFor::<Flags>::from_json(&serde_json::json!({ "on": true, "maybe": null }))
-                .expect("null on a nullable bool");
+        let mf = ModelFormFor::<Flags>::from_json(&json!({ "on": true, "maybe": null }))
+            .expect("null on a nullable bool");
         assert_eq!(mf.values(), [SqlValue::Bool(true), SqlValue::Null]);
     }
 
@@ -2324,9 +2297,9 @@ mod model_form_tests {
         #[rustango(max_length = 50)]
         pub title: String,
         #[rustango(auto_now_add)]
-        pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+        pub created_at: Auto<DateTime<Utc>>,
         #[rustango(auto_now)]
-        pub updated_at: Auto<chrono::DateTime<chrono::Utc>>,
+        pub updated_at: Auto<DateTime<Utc>>,
     }
 
     /// An update restamps `auto_now`, never `auto_now_add`.
@@ -2335,7 +2308,7 @@ mod model_form_tests {
         let p = HashMap::from([("title".to_owned(), "t".to_owned())]);
         let q = ModelFormFor::<Stamped>::parse(&p)
             .expect("valid")
-            .into_update_query(crate::core::SqlValue::I64(1))
+            .into_update_query(SqlValue::I64(1))
             .expect("pk");
         let cols: Vec<&str> = q.set.iter().map(|a| a.column).collect();
         assert_eq!(cols, ["title", "updated_at"]);
@@ -2360,9 +2333,9 @@ mod model_form_tests {
             ("name".to_owned(), "n".to_owned()),
         ]);
         let mf = ModelFormFor::<Blank>::parse(&p).expect("blank accepts empty");
-        assert_eq!(mf.values()[0], crate::core::SqlValue::String(String::new()));
-        assert!(ModelForm::new(<Blank as crate::core::Model>::SCHEMA, p.clone()).is_valid());
-        let name = <Blank as crate::core::Model>::SCHEMA.field("name").unwrap();
+        assert_eq!(mf.values()[0], SqlValue::String(String::new()));
+        assert!(ModelForm::new(<Blank as Model>::SCHEMA, p.clone()).is_valid());
+        let name = <Blank as Model>::SCHEMA.field("name").unwrap();
         assert!(matches!(
             parse_form_value(name, Some("")),
             Err(FormError::Missing { .. })
@@ -2380,23 +2353,22 @@ mod model_form_tests {
 
     #[test]
     fn from_json_rejects_an_unknown_key() {
-        let err = ModelFormFor::<Post>::from_json(&serde_json::json!({ "title": "t", "titel": 1 }))
+        let err = ModelFormFor::<Post>::from_json(&json!({ "title": "t", "titel": 1 }))
             .expect_err("unknown key");
         assert!(!err.get("titel").is_empty(), "{err}");
         // With a parse error too, both are reported.
-        let err = ModelFormFor::<Post>::from_json(&serde_json::json!({ "titel": 1 }))
+        let err = ModelFormFor::<Post>::from_json(&json!({ "titel": 1 }))
             .expect_err("unknown key and missing title");
         assert!(!err.get("titel").is_empty(), "{err}");
         assert!(!err.get("title").is_empty(), "{err}");
         // A server-assigned field is known, so it is ignored rather than refused.
-        ModelFormFor::<Post>::from_json(&serde_json::json!({ "id": 9, "title": "t" }))
-            .expect("known key");
+        ModelFormFor::<Post>::from_json(&json!({ "id": 9, "title": "t" })).expect("known key");
     }
 
     /// A Bool accepts only the known spellings; junk is not `true`.
     #[test]
     fn bool_parse_is_strict() {
-        let on = <Flags as crate::core::Model>::SCHEMA.field("on").unwrap();
+        let on = <Flags as Model>::SCHEMA.field("on").unwrap();
         for (raw, want) in [
             ("on", true),
             ("Yes", true),
@@ -2410,7 +2382,7 @@ mod model_form_tests {
         ] {
             assert_eq!(
                 parse_form_value(on, Some(raw)).unwrap(),
-                crate::core::SqlValue::Bool(want),
+                SqlValue::Bool(want),
                 "{raw:?}"
             );
         }
@@ -2419,14 +2391,13 @@ mod model_form_tests {
 
     #[test]
     fn absent_nullable_bool_is_null_not_false() {
-        let mf =
-            ModelFormFor::<Flags>::from_json(&serde_json::json!({ "maybe": null })).expect("valid");
+        let mf = ModelFormFor::<Flags>::from_json(&json!({ "maybe": null })).expect("valid");
         let get = |col: &str| {
             let i = mf.columns().iter().position(|c| *c == col).unwrap();
             mf.values()[i].clone()
         };
-        assert_eq!(get("on"), crate::core::SqlValue::Bool(false));
-        assert_eq!(get("maybe"), crate::core::SqlValue::Null);
+        assert_eq!(get("on"), SqlValue::Bool(false));
+        assert_eq!(get("maybe"), SqlValue::Null);
     }
 
     #[test]
@@ -2436,8 +2407,8 @@ mod model_form_tests {
             let i = mf.columns().iter().position(|c| *c == col).unwrap();
             mf.values()[i].clone()
         };
-        assert_eq!(get("on"), crate::core::SqlValue::Bool(false));
-        assert_eq!(get("maybe"), crate::core::SqlValue::Null);
+        assert_eq!(get("on"), SqlValue::Bool(false));
+        assert_eq!(get("maybe"), SqlValue::Null);
     }
 
     #[test]
@@ -2450,13 +2421,13 @@ mod model_form_tests {
         // title (edited) + body (NULL).
         let mf: ModelFormFor<Post> = ModelFormFor::<Post>::parse(&p).expect("valid");
         let q = mf
-            .into_update_query(crate::core::SqlValue::I64(42))
+            .into_update_query(SqlValue::I64(42))
             .expect("model has PK");
         assert_eq!(q.set.len(), 2);
         match &q.where_clause {
-            crate::core::WhereExpr::Predicate(f) => {
+            WhereExpr::Predicate(f) => {
                 assert_eq!(f.column, "id");
-                assert_eq!(f.value, crate::core::SqlValue::I64(42));
+                assert_eq!(f.value, SqlValue::I64(42));
             }
             _ => panic!("wrong where shape"),
         }
@@ -2466,8 +2437,8 @@ mod model_form_tests {
 
     /// `<Post as crate::core::Model>::SCHEMA` shorthand for the
     /// builder tests below.
-    fn post_schema() -> &'static crate::core::ModelSchema {
-        <Post as crate::core::Model>::SCHEMA
+    fn post_schema() -> &'static ModelSchema {
+        <Post as Model>::SCHEMA
     }
 
     #[test]
@@ -2491,7 +2462,7 @@ mod model_form_tests {
     /// A natural PK is form input on insert, and pinned on update.
     #[test]
     fn modelform_keeps_a_natural_pk_on_insert_only() {
-        let schema = <Tag as crate::core::Model>::SCHEMA;
+        let schema = <Tag as Model>::SCHEMA;
         let insert = ModelForm::new(schema, HashMap::new());
         assert_eq!(insert.included_field_names(), vec!["slug", "name"]);
         let update = ModelForm::for_update(schema, HashMap::new(), SqlValue::String("go".into()));
@@ -2552,7 +2523,7 @@ mod model_form_tests {
     #[cfg(feature = "admin")]
     #[test]
     fn modelform_locks_superuser_fields_for_a_non_superuser() {
-        let schema = <Account as crate::core::Model>::SCHEMA;
+        let schema = <Account as Model>::SCHEMA;
         let data: HashMap<String, String> = [("name", "a"), ("is_staff", "true"), ("owner", "o")]
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
@@ -2585,9 +2556,7 @@ mod model_form_tests {
     fn database_error_display_withholds_the_driver_text() {
         use std::error::Error as _;
         const LEAK: &str = "pg-prod-01.internal:5432 relation \"secret_ledger\"";
-        let err = ModelFormError::from(crate::sql::ExecError::Driver(sqlx::Error::Protocol(
-            LEAK.into(),
-        )));
+        let err = ModelFormError::from(ExecError::Driver(sqlx::Error::Protocol(LEAK.into())));
         let shown = err.to_string();
         for marker in ["pg-prod-01", "5432", "secret_ledger"] {
             assert!(!shown.contains(marker), "{shown}");

@@ -1,5 +1,8 @@
 //! The built-in `manage` verbs, and the hint for a mistyped one.
 
+use crate::migrate;
+use crate::migrate::MigrateError;
+
 /// The verbs a single-database project dispatches: `Cli` and `manage::migrate`.
 /// Includes verbs this build's features drop.
 pub(crate) const SINGLE_DB_VERBS: &[&str] = &[
@@ -85,12 +88,8 @@ pub(crate) const ENGINE_V1_VERBS: &[&str] = &[
 ///
 /// # Errors
 /// [`crate::migrate::MigrateError::EngineV2`] or `MixedEngine`.
-pub(crate) fn require_v1_for(
-    args: &[String],
-    dir: &std::path::Path,
-) -> Result<(), crate::migrate::MigrateError> {
-    use crate::migrate::MigrateError;
-    crate::migrate::require_v1_project(dir).map_err(|e| match e {
+pub(crate) fn require_v1_for(args: &[String], dir: &std::path::Path) -> Result<(), MigrateError> {
+    migrate::require_v1_project(dir).map_err(|e| match e {
         MigrateError::EngineV2 { origin, .. } => MigrateError::EngineV2 {
             origin,
             instead: v2_instead(args),
@@ -101,7 +100,7 @@ pub(crate) fn require_v1_for(
 
 /// The `dbmigrate` command for engine v1 `args`, as the refusal prints it.
 fn v2_instead(args: &[String]) -> String {
-    let dbm = crate::migrate::DBMIGRATE;
+    let dbm = migrate::DBMIGRATE;
     let rest = args.get(1..).unwrap_or_default();
     let has = |f: &str| rest.iter().any(|a| a == f);
     // The first positional, skipping the values of `--tenant` and `--fake`.

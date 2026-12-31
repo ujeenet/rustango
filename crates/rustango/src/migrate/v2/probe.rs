@@ -4,11 +4,16 @@
 //! state after the unit: `Present` = every compared property matches,
 //! `Absent` = the unit did not run, `Partial` = neither, with the diff.
 
-use super::catalog::{read_table, CatalogError, LiveColumn, LiveFk, LiveIndex, LiveTable};
+use super::catalog::{
+    read_table, CatalogError, ExprKind, LiveColumn, LiveFk, LiveIndex, LiveTable,
+};
 use super::norm::{self, DefaultCtx};
 use super::render::{snapshot, Expect, Place, TableRef};
 use super::state::{Backend, CheckDef, ColumnDef, FkDef, IndexDef, State, TableState};
-use crate::sql::{DialectKind, Pool};
+use super::{catalog, render};
+use crate::sql::{DialectKind, Pool, SchemaAliasError};
+use std::collections::BTreeMap;
+use std::fmt;
 
 /// One property that differs from what state says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,8 +24,8 @@ pub(crate) struct Mismatch {
     pub(crate) got: String,
 }
 
-impl std::fmt::Display for Mismatch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
             "{} {}: want {}, got {}",
@@ -322,7 +327,7 @@ pub(crate) async fn missing_extensions<'a>(
     if pool.dialect().kind() != DialectKind::Postgres {
         return Ok(Vec::new());
     }
-    let have = super::catalog::extensions(pool).await?;
+    let have = catalog::extensions(pool).await?;
     let mut out = Vec::new();
     for name in names {
         match (have.iter().find(|(e, _)| e == name), home) {
@@ -341,10 +346,10 @@ fn placed(
     place: Place<'_>,
     state: &State,
     t: &TableState,
-) -> Result<(TableRef, std::collections::BTreeMap<String, String>), CatalogError> {
-    let err = |e: crate::sql::SchemaAliasError| CatalogError(e.to_string());
+) -> Result<(TableRef, BTreeMap<String, String>), CatalogError> {
+    let err = |e: SchemaAliasError| CatalogError(e.to_string());
     let at = place.of(state, &t.name).map_err(err)?;
-    let parents = super::render::parents_of(place, state, t).map_err(err)?;
+    let parents = render::parents_of(place, state, t).map_err(err)?;
     Ok((at, parents))
 }
 
@@ -393,10 +398,9 @@ pub(crate) async fn renames(
         let rename = |old: String, to: Renamed| -> Result<Rename, CatalogError> {
             let (refs, parent) = match &to {
                 Renamed::Fk(f) => {
-                    let err = |e: crate::sql::SchemaAliasError| CatalogError(e.to_string());
+                    let err = |e: SchemaAliasError| CatalogError(e.to_string());
                     (
-                        super::render::refs_of(pool.dialect(), place, state, &at, &f.to)
-                            .map_err(err)?,
+                        render::refs_of(pool.dialect(), place, state, &at, &f.to).map_err(err)?,
                         place.of(state, &f.to).map_err(err)?.schema,
                     )
                 }
@@ -431,9 +435,7 @@ pub(crate) async fn renames(
             for l in &live.checks {
                 let Some(name) = &l.name else { continue };
                 let sql = k.body.sql(pool.dialect());
-                if c.expr_eq(&live, super::catalog::ExprKind::Check, &sql, &l.expr)
-                    .await?
-                {
+                if c.expr_eq(&live, ExprKind::Check, &sql, &l.expr).await? {
                     out.push(rename(name.clone(), Renamed::Check(k.clone()))?);
                     break;
                 }
@@ -477,7 +479,7 @@ impl Cmp<'_> {
         &self,
         t: &TableState,
         live: &LiveTable,
-        parents: &std::collections::BTreeMap<String, String>,
+        parents: &BTreeMap<String, String>,
     ) -> Result<Vec<Mismatch>, CatalogError> {
         let mut out = Vec::new();
         if self.d != DialectKind::Sqlite && t.comment != live.comment {
@@ -613,7 +615,7 @@ impl Cmp<'_> {
             (None, None) => {}
             (Some(w), Some(g)) => {
                 if !self
-                    .expr_eq(live, super::catalog::ExprKind::Default { column: c }, w, g)
+                    .expr_eq(live, ExprKind::Default { column: c }, w, g)
                     .await?
                 {
                     out.push(mm(&obj, "default", w.clone(), g.clone()));
@@ -625,12 +627,7 @@ impl Cmp<'_> {
             (None, None) => {}
             (Some(w), Some(g)) if g.stored => {
                 if !self
-                    .expr_eq(
-                        live,
-                        super::catalog::ExprKind::Generated { column: c },
-                        w,
-                        &g.expr,
-                    )
+                    .expr_eq(live, ExprKind::Generated { column: c }, w, &g.expr)
                     .await?
                 {
                     out.push(mm(&obj, "generated", w.clone(), g.expr.clone()));
@@ -713,7 +710,7 @@ impl Cmp<'_> {
                     if !self
                         .expr_eq(
                             live,
-                            super::catalog::ExprKind::Predicate {
+                            ExprKind::Predicate {
                                 columns: &ix.columns,
                             },
                             w,
@@ -746,10 +743,7 @@ impl Cmp<'_> {
             None if self.names == Names::Shape => {
                 let mut found = None;
                 for l in &live.checks {
-                    if self
-                        .expr_eq(live, super::catalog::ExprKind::Check, &sql, &l.expr)
-                        .await?
-                    {
+                    if self.expr_eq(live, ExprKind::Check, &sql, &l.expr).await? {
                         found = Some(l);
                         break;
                     }
@@ -762,10 +756,7 @@ impl Cmp<'_> {
             None => return Ok(vec![mm(&k.name, "check", "present", "absent")]),
         };
         let mut out = Vec::new();
-        if !self
-            .expr_eq(live, super::catalog::ExprKind::Check, &sql, &l.expr)
-            .await?
-        {
+        if !self.expr_eq(live, ExprKind::Check, &sql, &l.expr).await? {
             out.push(mm(&k.name, "check expr", sql, l.expr.clone()));
         }
         if self.d == DialectKind::Postgres && !l.validated {
@@ -841,12 +832,12 @@ impl Cmp<'_> {
     async fn expr_eq(
         &self,
         live: &LiveTable,
-        kind: super::catalog::ExprKind<'_>,
+        kind: ExprKind<'_>,
         declared: &str,
         got: &str,
     ) -> Result<bool, CatalogError> {
         let ctx = match &kind {
-            super::catalog::ExprKind::Default { column } => DefaultCtx {
+            ExprKind::Default { column } => DefaultCtx {
                 boolean: column.ty == "bool",
             },
             _ => DefaultCtx::default(),
@@ -855,7 +846,7 @@ impl Cmp<'_> {
         if norm::norm_default(self.d, declared, ctx)? == g {
             return Ok(true);
         }
-        match super::catalog::roundtrip(self.pool, live, &kind, declared).await? {
+        match catalog::roundtrip(self.pool, live, &kind, declared).await? {
             Some(canon) => Ok(norm::norm_default(self.d, &canon, ctx)? == g),
             None => Ok(false),
         }

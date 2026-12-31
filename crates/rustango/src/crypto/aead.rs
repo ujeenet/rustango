@@ -12,6 +12,15 @@ use base64::Engine as _;
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{Key, KeyInit, XChaCha20Poly1305, XNonce};
 use sha2::{Digest, Sha256};
+#[cfg(test)]
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::env;
+#[cfg(any(feature = "admin", feature = "tenancy", feature = "csrf"))]
+use std::path::Path;
+use std::sync::Once;
+#[cfg(any(feature = "admin", feature = "tenancy", feature = "csrf"))]
+use std::sync::OnceLock;
 
 /// 192-bit XChaCha nonce: random per write, so reuse is not a concern.
 const NONCE_LEN: usize = 24;
@@ -38,7 +47,7 @@ pub(crate) enum KeyStatus {
 /// Reads the env var and the tier only; never reads or creates the dev key file.
 #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
 pub(crate) fn key_status() -> KeyStatus {
-    status_of(std::env::var(KEY_VAR).ok(), dev_key_on())
+    status_of(env::var(KEY_VAR).ok(), dev_key_on())
 }
 
 #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
@@ -69,7 +78,7 @@ fn dev_key_on() -> bool {
 /// under `cargo test`, so differing values would race.
 #[cfg(test)]
 pub(crate) fn set_test_key() {
-    std::env::set_var(KEY_VAR, "unit-test-secret-key");
+    env::set_var(KEY_VAR, "unit-test-secret-key");
 }
 
 /// Why sealing or opening failed. Callers word their own message.
@@ -87,7 +96,7 @@ pub(crate) enum AeadError {
 /// The current key: the env var, read per call so rotation and tests see
 /// the live value (blank counts as unset), else the dev key file.
 pub(crate) fn env_key() -> Option<String> {
-    resolve_key(std::env::var(KEY_VAR).ok(), dev_key)
+    resolve_key(env::var(KEY_VAR).ok(), dev_key)
 }
 
 fn resolve_key(env: Option<String>, dev: impl FnOnce() -> Option<String>) -> Option<String> {
@@ -100,7 +109,7 @@ const DEV_KEY_FILE: &str = "var/.rustango_secret.key";
 
 /// The dev key, read (or generated) once per process.
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "csrf"))]
-static DEV_KEY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+static DEV_KEY: OnceLock<Option<String>> = OnceLock::new();
 
 /// On the dev and test tiers an unset key falls back to the saved one, so
 /// every binary of the project (server, worker, `manage`, tests) agrees.
@@ -112,7 +121,7 @@ fn dev_key() -> Option<String> {
     }
     DEV_KEY
         .get_or_init(|| {
-            let cwd = std::env::current_dir().ok()?;
+            let cwd = env::current_dir().ok()?;
             load_dev_key(&dev_key_path(&cwd))
         })
         .clone()
@@ -126,9 +135,9 @@ fn dev_key() -> Option<String> {
 /// The first saved [`DEV_KEY_FILE`] from `cwd` up to the Cargo workspace root
 /// (the nearest dir with `Cargo.lock`), else a new one there, else in `cwd`.
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "csrf"))]
-fn dev_key_path(cwd: &std::path::Path) -> std::path::PathBuf {
+fn dev_key_path(cwd: &Path) -> std::path::PathBuf {
     let root = cwd.ancestors().find(|d| d.join("Cargo.lock").is_file());
-    let searched: Vec<&std::path::Path> = match root {
+    let searched: Vec<&Path> = match root {
         Some(root) => cwd
             .ancestors()
             .take_while(|d| *d != root)
@@ -145,7 +154,7 @@ fn dev_key_path(cwd: &std::path::Path) -> std::path::PathBuf {
 
 /// The saved key as text, generated on first use; `None` when it cannot be saved.
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "csrf"))]
-fn load_dev_key(path: &std::path::Path) -> Option<String> {
+fn load_dev_key(path: &Path) -> Option<String> {
     use base64::Engine as _;
     match crate::private_file::load_or_create_key_file(path, "secret key", KEY_VAR) {
         Ok(bytes) => Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
@@ -199,13 +208,13 @@ const DERIVED_SLOTS: usize = 4;
 thread_local! {
     // Per thread, so no lock is shared. Perf: a hit is a scan of at most 4
     // entries and a 32-byte copy; a miss adds two SHA-256 runs (`benches/aead_key.rs`).
-    static DERIVED: std::cell::RefCell<Vec<(String, Derived)>> =
-        const { std::cell::RefCell::new(Vec::new()) };
+    static DERIVED: RefCell<Vec<(String, Derived)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 #[cfg(test)]
 thread_local! {
-    static DERIVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static DERIVES: Cell<usize> = const { Cell::new(0) };
 }
 
 fn derived(secret: &str) -> Derived {
@@ -255,14 +264,14 @@ fn cipher_for(key: &[u8]) -> XChaCha20Poly1305 {
 /// Encrypt `plaintext`, binding `aad` (empty for the cast).
 #[cfg_attr(not(any(feature = "casts", feature = "tenancy")), allow(dead_code))]
 pub(crate) fn encrypt(plaintext: &[u8], aad: &[u8]) -> Result<String, AeadError> {
-    warn_blank_previous(std::env::var(PREVIOUS_KEY_VAR).ok().as_deref());
+    warn_blank_previous(env::var(PREVIOUS_KEY_VAR).ok().as_deref());
     encrypt_with(env_key().as_deref(), plaintext, aad)
 }
 
 /// A blank previous key opens what anyone could seal: say so, once, while
 /// it is set. It still opens, so old values can be re-sealed.
 fn warn_blank_previous(previous: Option<&str>) -> bool {
-    static WARNED: std::sync::Once = std::sync::Once::new();
+    static WARNED: Once = Once::new();
     let blank = previous.is_some_and(|p| p.trim().is_empty());
     if blank {
         WARNED.call_once(|| {
@@ -282,7 +291,7 @@ pub(crate) const PREVIOUS_KEY_VAR: &str = "RUSTANGO_SECRET_KEY_PREVIOUS";
 /// previous key when the current one fails.
 #[cfg_attr(not(feature = "casts"), allow(dead_code))]
 pub(crate) fn decrypt(stored: &str, aad: &[u8]) -> Result<Vec<u8>, AeadError> {
-    let previous = std::env::var(PREVIOUS_KEY_VAR).ok();
+    let previous = env::var(PREVIOUS_KEY_VAR).ok();
     warn_blank_previous(previous.as_deref());
     decrypt_either(env_key().as_deref(), previous.as_deref(), stored, aad)
 }
@@ -356,6 +365,10 @@ fn open(key: AeadKey<'_>, stored: &str, aad: &[u8]) -> Result<Vec<u8>, AeadError
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::secrets;
+    use std::cell::Cell;
+    #[cfg(any(feature = "admin", feature = "tenancy", feature = "csrf"))]
+    use std::{fs, process};
 
     /// The env var wins; blank counts as unset and falls to the dev key.
     #[test]
@@ -378,7 +391,7 @@ mod tests {
     #[test]
     fn only_dev_and_test_generate_a_key() {
         use crate::env::is_dev_tier;
-        let dir = std::env::temp_dir().join(format!("rustango_aead_dev_{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("rustango_aead_dev_{}", process::id()));
         let path = dir.join("var/.rustango_secret.key");
         for tier in ["prod", "Production", "staging"] {
             assert!(!is_dev_tier(tier), "{tier}");
@@ -396,7 +409,7 @@ mod tests {
             decrypt_with(load_dev_key(&path).as_deref(), &sealed, b"").unwrap(),
             b"pw"
         );
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The status names the dev key file without reading or creating it.
@@ -414,23 +427,23 @@ mod tests {
     #[cfg(any(feature = "admin", feature = "tenancy", feature = "csrf"))]
     #[test]
     fn the_dev_key_path_does_not_depend_on_the_cwd() {
-        let root = std::env::temp_dir().join(format!("rustango_aead_path_{}", std::process::id()));
+        let root = env::temp_dir().join(format!("rustango_aead_path_{}", process::id()));
         let sub = root.join("crates/app/src");
-        std::fs::create_dir_all(&sub).unwrap();
-        std::fs::write(root.join("Cargo.lock"), "").unwrap();
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(root.join("Cargo.lock"), "").unwrap();
         let at_root = root.join(DEV_KEY_FILE);
         assert_eq!(dev_key_path(&sub), at_root);
         assert_eq!(dev_key_path(&root), at_root);
         let crate_key = root.join("crates/app").join(DEV_KEY_FILE);
-        std::fs::create_dir_all(crate_key.parent().unwrap()).unwrap();
-        std::fs::write(&crate_key, [0u8; 32]).unwrap();
+        fs::create_dir_all(crate_key.parent().unwrap()).unwrap();
+        fs::write(&crate_key, [0u8; 32]).unwrap();
         assert_eq!(dev_key_path(&sub), crate_key, "a saved key wins");
         assert_eq!(
             dev_key_path(&root.join("crates")),
             at_root,
             "never looks down"
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     const KEY: Option<&str> = Some("aead-unit-test-key");
@@ -440,9 +453,7 @@ mod tests {
     fn empty_aad_matches_the_plain_slice_api() {
         let digest = Sha256::digest(KEY.unwrap().as_bytes());
         let cipher = cipher_for(&digest);
-        let nonce: [u8; NONCE_LEN] = crate::testkit::secrets::key("nonce")[..NONCE_LEN]
-            .try_into()
-            .unwrap();
+        let nonce: [u8; NONCE_LEN] = secrets::key("nonce")[..NONCE_LEN].try_into().unwrap();
         let ct = cipher
             .encrypt(&XNonce::from(nonce), b"legacy".as_slice())
             .unwrap();
@@ -479,9 +490,7 @@ mod tests {
             ));
         }
         let digest = Sha256::digest(b"");
-        let nonce: [u8; NONCE_LEN] = crate::testkit::secrets::key("nonce")[..NONCE_LEN]
-            .try_into()
-            .unwrap();
+        let nonce: [u8; NONCE_LEN] = secrets::key("nonce")[..NONCE_LEN].try_into().unwrap();
         let ct = cipher_for(&digest)
             .encrypt(&XNonce::from(nonce), b"old".as_slice())
             .unwrap();
@@ -494,12 +503,12 @@ mod tests {
     /// Mid-rotation both keys stay derived: alternating them derives each once.
     #[test]
     fn the_current_and_previous_keys_stay_cached() {
-        let before = DERIVES.with(std::cell::Cell::get);
+        let before = DERIVES.with(Cell::get);
         for _ in 0..50 {
             let _ = derived("cache-current-key");
             let _ = derived("cache-previous-key");
         }
-        assert_eq!(DERIVES.with(std::cell::Cell::get) - before, 2);
+        assert_eq!(DERIVES.with(Cell::get) - before, 2);
     }
 
     /// One id per key, stable, and not the key.

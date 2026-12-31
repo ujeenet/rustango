@@ -5,6 +5,9 @@
 use super::error::TenancyError;
 use super::provision::StepStatus;
 use super::provision_store::{self as store, RunLog, RunState, RunText};
+use crate::sql::Pool;
+use std::sync::atomic::AtomicI64;
+use std::sync::{atomic, Mutex};
 
 /// One step of a purge or a password rotation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,12 +121,12 @@ pub(crate) struct OpReporter<'a> {
 }
 
 struct Store<'a> {
-    registry: &'a crate::sql::Pool,
+    registry: &'a Pool,
     run_id: i64,
     slug: String,
     log: RunLog,
-    seq: std::sync::atomic::AtomicI64,
-    failure: std::sync::Mutex<Option<RunText>>,
+    seq: AtomicI64,
+    failure: Mutex<Option<RunText>>,
 }
 
 impl<'a> OpReporter<'a> {
@@ -135,19 +138,14 @@ impl<'a> OpReporter<'a> {
     }
 
     /// Also record into run `run_id`.
-    pub(crate) fn persisting(
-        mut self,
-        registry: &'a crate::sql::Pool,
-        run_id: i64,
-        slug: &str,
-    ) -> Self {
+    pub(crate) fn persisting(mut self, registry: &'a Pool, run_id: i64, slug: &str) -> Self {
         self.store = Some(Store {
             registry,
             run_id,
             slug: slug.to_owned(),
             log: RunLog::new(run_id),
-            seq: std::sync::atomic::AtomicI64::new(1),
-            failure: std::sync::Mutex::new(None),
+            seq: AtomicI64::new(1),
+            failure: Mutex::new(None),
         });
         self
     }
@@ -166,7 +164,7 @@ impl<'a> OpReporter<'a> {
         text: &RunText,
     ) -> Result<(), TenancyError> {
         if let Some(s) = &self.store {
-            let seq = s.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let seq = s.seq.fetch_add(1, atomic::Ordering::Relaxed);
             store::append_event_text(
                 s.registry,
                 s.run_id,
@@ -207,7 +205,7 @@ impl<'a> OpReporter<'a> {
                 "a purge needs a run to keep its media list in".to_owned(),
             ));
         };
-        let seq = s.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let seq = s.seq.fetch_add(1, atomic::Ordering::Relaxed);
         store::append_media_list(s.registry, s.run_id, seq, list).await
     }
 
@@ -222,7 +220,7 @@ impl<'a> OpReporter<'a> {
         let Some(s) = &self.store else {
             return;
         };
-        let seq = s.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let seq = s.seq.fetch_add(1, atomic::Ordering::Relaxed);
         let text = RunText::fixed("the tenant's own storage is gone");
         let kept = store::append_event_text(
             s.registry,

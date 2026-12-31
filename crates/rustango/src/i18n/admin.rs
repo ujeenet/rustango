@@ -38,6 +38,22 @@
 //! until they call [`crate::i18n::db::refresh_overrides`].
 
 #[cfg(feature = "admin")]
+use crate::http::api_errors::ApiError;
+#[cfg(feature = "admin")]
+use crate::http::Form;
+#[cfg(feature = "admin")]
+use crate::i18n::db;
+#[cfg(feature = "admin")]
+use crate::sql::ExecError;
+#[cfg(feature = "admin")]
+use axum::body::Body;
+#[cfg(feature = "admin")]
+use axum::http::{Method, Request};
+#[cfg(feature = "admin")]
+use axum::response::{IntoResponse, Response};
+use std::collections::{BTreeMap, HashMap};
+
+#[cfg(feature = "admin")]
 use crate::i18n::db::{all, delete_key, delete_override, upsert};
 // Only the `admin`-gated functions below take a pool, so the import follows
 // the same gate — it was unconditional and warned in every admin-less build.
@@ -57,7 +73,7 @@ pub struct KeyRow {
 /// shape the editor renders. Locales are sorted; keys are sorted.
 #[must_use]
 pub fn pivot(rows: &[(String, String, String)]) -> (Vec<String>, Vec<KeyRow>) {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
     let mut locales: BTreeSet<String> = BTreeSet::new();
     // key -> locale -> value
     let mut by_key: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
@@ -237,7 +253,6 @@ pub fn parse_deletes(form: &[(String, String)]) -> Vec<String> {
 /// so the output is deterministic; pretty-printed.
 #[must_use]
 pub fn export_json(rows: &[(String, String, String)]) -> String {
-    use std::collections::BTreeMap;
     let mut by_locale: BTreeMap<&str, BTreeMap<&str, &str>> = BTreeMap::new();
     for (locale, key, value) in rows {
         by_locale
@@ -255,7 +270,7 @@ pub fn changed_edits<'a>(
     current: &[(String, String, String)],
     edits: &'a [(String, String, String)],
 ) -> Vec<&'a (String, String, String)> {
-    let current: std::collections::HashMap<(&str, &str), &str> = current
+    let current: HashMap<(&str, &str), &str> = current
         .iter()
         .map(|(l, k, v)| ((l.as_str(), k.as_str()), v.as_str()))
         .collect();
@@ -288,7 +303,7 @@ pub fn cleared_cells<'a>(
     shown: &[(String, String, String)],
     edits: &'a [(String, String, String)],
 ) -> Vec<(&'a str, &'a str)> {
-    let shown: std::collections::HashMap<(&str, &str), &str> = shown
+    let shown: HashMap<(&str, &str), &str> = shown
         .iter()
         .map(|(l, k, v)| ((l.as_str(), k.as_str()), v.as_str()))
         .collect();
@@ -315,7 +330,7 @@ pub async fn apply_edits(
     pool: &Pool,
     edits: &[(String, String, String)],
     updated_by: &str,
-) -> Result<usize, crate::sql::ExecError> {
+) -> Result<usize, ExecError> {
     let writes = storable_changes(&editor_rows(pool).await?, edits);
     write_edits(pool, &writes, updated_by).await?;
     Ok(writes.len())
@@ -329,7 +344,7 @@ fn storable_changes(
 ) -> Vec<(String, String, String)> {
     changed_edits(current, edits)
         .into_iter()
-        .filter(|(locale, key, _)| crate::i18n::db::storable(locale, key))
+        .filter(|(locale, key, _)| db::storable(locale, key))
         .cloned()
         .collect()
 }
@@ -340,7 +355,7 @@ async fn write_edits(
     pool: &Pool,
     writes: &[(String, String, String)],
     updated_by: &str,
-) -> Result<(), crate::sql::ExecError> {
+) -> Result<(), ExecError> {
     for (locale, key, value) in writes {
         upsert(pool, locale, key, value, updated_by).await?;
     }
@@ -353,10 +368,7 @@ async fn write_edits(
 /// # Errors
 /// As the ORM delete path ([`crate::sql::ExecError`]).
 #[cfg(feature = "admin")]
-pub async fn apply_clears(
-    pool: &Pool,
-    cells: &[(&str, &str)],
-) -> Result<u64, crate::sql::ExecError> {
+pub async fn apply_clears(pool: &Pool, cells: &[(&str, &str)]) -> Result<u64, ExecError> {
     let mut removed = 0;
     for (locale, key) in cells {
         removed += delete_override(pool, locale, key).await?;
@@ -369,7 +381,7 @@ pub async fn apply_clears(
 #[cfg(feature = "admin")]
 fn drop_untouched(shown: &[(String, String, String)], edits: &mut Vec<(String, String, String)>) {
     use crate::forms::input_value::{echoes_text, lf};
-    let shown: std::collections::HashMap<(&str, &str), &str> = shown
+    let shown: HashMap<(&str, &str), &str> = shown
         .iter()
         .map(|(l, k, v)| ((l.as_str(), k.as_str()), v.as_str()))
         .collect();
@@ -393,7 +405,7 @@ pub async fn apply_form(
     pool: &Pool,
     form: &[(String, String)],
     updated_by: &str,
-) -> Result<(), crate::sql::ExecError> {
+) -> Result<(), ExecError> {
     let mut edits = parse_edits(form);
     let shown = parse_shown(form);
     let clears: Vec<(String, String)> = cleared_cells(&shown, &edits)
@@ -430,7 +442,7 @@ pub async fn apply_form(
 /// # Errors
 /// As the ORM delete path ([`crate::sql::ExecError`]).
 #[cfg(feature = "admin")]
-pub async fn apply_deletes(pool: &Pool, keys: &[String]) -> Result<u64, crate::sql::ExecError> {
+pub async fn apply_deletes(pool: &Pool, keys: &[String]) -> Result<u64, ExecError> {
     let mut removed = 0;
     for key in keys {
         removed += delete_key(pool, key).await?;
@@ -444,10 +456,8 @@ pub async fn apply_deletes(pool: &Pool, keys: &[String]) -> Result<u64, crate::s
 /// # Errors
 /// As the ORM fetch path ([`crate::sql::ExecError`]).
 #[cfg(feature = "admin")]
-pub async fn editor_rows(
-    pool: &Pool,
-) -> Result<Vec<(String, String, String)>, crate::sql::ExecError> {
-    Ok(crate::i18n::db::effective_rows(all(pool).await?))
+pub async fn editor_rows(pool: &Pool) -> Result<Vec<(String, String, String)>, ExecError> {
+    Ok(db::effective_rows(all(pool).await?))
 }
 
 // ---- admin custom-view registration (GET grid + POST save) ----------
@@ -459,28 +469,22 @@ pub async fn editor_rows(
 use crate::text::html_escape;
 
 #[cfg(feature = "admin")]
-async fn editor_get(
-    pool: Pool,
-    _req: axum::http::Request<axum::body::Body>,
-) -> axum::response::Response {
-    use axum::response::{Html, IntoResponse};
+async fn editor_get(pool: Pool, _req: Request<Body>) -> Response {
+    use axum::response::Html;
     match editor_rows(&pool).await {
         Ok(triples) => {
             let (locales, rows) = pivot(&triples);
             Html(render_editor(&locales, &rows, "editor", html_escape)).into_response()
         }
-        Err(e) => crate::http::api_errors::ApiError::page_fault("translations editor", &e),
+        Err(e) => ApiError::page_fault("translations editor", &e),
     }
 }
 
 #[cfg(feature = "admin")]
-async fn editor_post(
-    pool: Pool,
-    req: axum::http::Request<axum::body::Body>,
-) -> axum::response::Response {
+async fn editor_post(pool: Pool, req: Request<Body>) -> Response {
     use axum::extract::FromRequest as _;
     use axum::http::StatusCode;
-    use axum::response::{IntoResponse, Redirect};
+    use axum::response::Redirect;
     // With session auth on, writes need a superuser. Both admins put the
     // session in extensions; the task-local is the fallback. No session
     // at all means an admin mounted without auth, so writes stay open.
@@ -497,35 +501,31 @@ async fn editor_post(
     };
 
     // The extractor, so a large catalog is held only to the app's body limit.
-    let form = match crate::http::Form::<Vec<(String, String)>>::from_request(req, &()).await {
-        Ok(crate::http::Form(form)) => form,
+    let form = match Form::<Vec<(String, String)>>::from_request(req, &()).await {
+        Ok(Form(form)) => form,
         Err(refused) => return refused.into_response(),
     };
 
     if let Err(e) = apply_form(&pool, &form, &updated_by).await {
-        return crate::http::api_errors::ApiError::page_fault("save translations", &e);
+        return ApiError::page_fault("save translations", &e);
     }
     // The rows are saved; a failed reload only delays them until the next one.
-    if let Err(e) = crate::i18n::db::refresh_live_translators(&pool).await {
+    if let Err(e) = db::refresh_live_translators(&pool).await {
         tracing::warn!(target: "rustango::i18n", error = %e, "translations saved, reload failed");
     }
     Redirect::to("editor").into_response()
 }
 
 #[cfg(feature = "admin")]
-async fn export_get(
-    pool: Pool,
-    _req: axum::http::Request<axum::body::Body>,
-) -> axum::response::Response {
+async fn export_get(pool: Pool, _req: Request<Body>) -> Response {
     use axum::http::header;
-    use axum::response::IntoResponse;
     match editor_rows(&pool).await {
         Ok(triples) => (
             [(header::CONTENT_TYPE, "application/json")],
             export_json(&triples),
         )
             .into_response(),
-        Err(e) => crate::http::api_errors::ApiError::page_fault("export translations", &e),
+        Err(e) => ApiError::page_fault("export translations", &e),
     }
 }
 
@@ -533,7 +533,7 @@ async fn export_get(
 crate::register_admin_view!(
     "rustango_translations",
     "editor",
-    axum::http::Method::GET,
+    Method::GET,
     "Edit translations",
     editor_get,
 );
@@ -542,7 +542,7 @@ crate::register_admin_view!(
 crate::register_admin_view!(
     "rustango_translations",
     "editor",
-    axum::http::Method::POST,
+    Method::POST,
     "",
     editor_post,
 );
@@ -551,7 +551,7 @@ crate::register_admin_view!(
 crate::register_admin_view!(
     "rustango_translations",
     "export.json",
-    axum::http::Method::GET,
+    Method::GET,
     "Export translations (JSON)",
     export_get,
 );
@@ -559,20 +559,32 @@ crate::register_admin_view!(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(feature = "admin", feature = "sqlite"))]
+    use crate::admin::session::AdminSession;
+    #[cfg(all(feature = "admin", feature = "sqlite"))]
+    use crate::i18n::db;
+    #[cfg(all(feature = "admin", feature = "sqlite"))]
+    use crate::sql::SqlitePoolOptions;
+    #[cfg(all(feature = "admin", feature = "sqlite"))]
+    use axum::body::Body;
+    #[cfg(all(feature = "admin", feature = "sqlite"))]
+    use axum::http::{Request, StatusCode};
+    #[cfg(all(feature = "admin", feature = "sqlite"))]
+    use tokio::sync::Mutex;
 
     /// `editor_post` reloads the process-wide live translators; one test at a time.
     #[cfg(all(feature = "admin", feature = "sqlite"))]
-    static EDITOR_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    static EDITOR_LOCK: Mutex<()> = Mutex::const_new(());
 
     #[cfg(all(feature = "admin", feature = "sqlite"))]
     async fn memory_pool() -> Pool {
-        let pool: Pool = crate::sql::SqlitePoolOptions::new()
+        let pool: Pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
             .unwrap()
             .into();
-        crate::i18n::db::ensure_table(&pool).await.unwrap();
+        db::ensure_table(&pool).await.unwrap();
         pool
     }
 
@@ -591,13 +603,13 @@ mod tests {
                     .collect(),
             ),
         );
-        crate::i18n::db::register_live_translator(&t);
-        let req = axum::http::Request::post("/editor")
+        db::register_live_translator(&t);
+        let req = Request::post("/editor")
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(axum::body::Body::from("tr:en:greeting=Hello"))
+            .body(Body::from("tr:en:greeting=Hello"))
             .unwrap();
         let res = editor_post(pool, req).await;
-        assert_eq!(res.status(), axum::http::StatusCode::SEE_OTHER);
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
         assert_eq!(t.translate("en", "greeting", &[]), "Hello");
     }
 
@@ -610,10 +622,10 @@ mod tests {
             .await
             .unwrap();
         for res in [
-            editor_get(pool.clone(), axum::http::Request::default()).await,
-            export_get(pool.clone(), axum::http::Request::default()).await,
+            editor_get(pool.clone(), Request::default()).await,
+            export_get(pool.clone(), Request::default()).await,
         ] {
-            assert_eq!(res.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
             let body = axum::body::to_bytes(res.into_body(), 1 << 16)
                 .await
                 .unwrap();
@@ -626,20 +638,19 @@ mod tests {
     #[cfg(all(feature = "admin", feature = "sqlite"))]
     #[tokio::test]
     async fn a_user_named_like_an_operator_is_recorded_as_a_user() {
-        use crate::admin::session::AdminSession;
         let _g = EDITOR_LOCK.lock().await;
         use crate::sql::FetcherPool as _;
-        let pool: Pool = crate::sql::SqlitePoolOptions::new()
+        let pool: Pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
             .unwrap()
             .into();
-        crate::i18n::db::ensure_table(&pool).await.unwrap();
+        db::ensure_table(&pool).await.unwrap();
         let operator = AdminSession::impersonation(7).actor().as_token();
-        let mut req = axum::http::Request::post("/editor")
+        let mut req = Request::post("/editor")
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(axum::body::Body::from("tr:en:greeting=Hi"))
+            .body(Body::from("tr:en:greeting=Hi"))
             .unwrap();
         req.extensions_mut()
             .insert(AdminSession::new(5, operator.clone(), true));
@@ -657,24 +668,23 @@ mod tests {
     #[cfg(all(feature = "admin", feature = "sqlite"))]
     #[tokio::test]
     async fn a_non_superuser_cannot_write_translations() {
-        use crate::admin::session::AdminSession;
         let _g = EDITOR_LOCK.lock().await;
-        let pool: Pool = crate::sql::SqlitePoolOptions::new()
+        let pool: Pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
             .unwrap()
             .into();
-        crate::i18n::db::ensure_table(&pool).await.unwrap();
-        let mut req = axum::http::Request::post("/editor")
+        db::ensure_table(&pool).await.unwrap();
+        let mut req = Request::post("/editor")
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(axum::body::Body::from("tr:en:greeting=pwned"))
+            .body(Body::from("tr:en:greeting=pwned"))
             .unwrap();
         req.extensions_mut()
             .insert(AdminSession::new(5, "u", false));
         let res = editor_post(pool.clone(), req).await;
-        assert_eq!(res.status(), axum::http::StatusCode::FORBIDDEN);
-        assert!(crate::i18n::db::all(&pool).await.unwrap().is_empty());
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        assert!(db::all(&pool).await.unwrap().is_empty());
     }
 
     fn rows() -> Vec<(String, String, String)> {

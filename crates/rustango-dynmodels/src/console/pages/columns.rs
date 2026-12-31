@@ -3,7 +3,7 @@
 use super::super::form::{column_name, Line, KINDS, ON_DELETE};
 use super::super::words::kind_of;
 use super::*;
-use crate::{DataLoss, DynColumn};
+use crate::{DataLoss, DynColumn, DynType};
 
 pub(super) async fn new_form(page: Page) -> Answer {
     let t = page.table().await?;
@@ -83,9 +83,9 @@ fn show(page: &Page, t: &Table, c: &DynColumn, line: &Line, wrong: Option<Refusa
     let values = json!({
         "l": line, "kinds": KINDS, "targets": [], "on_delete": ON_DELETE, "column": c.name,
         "kind": kind_of(c), "to": link.map(|r| &r.table), "lossy": lossy,
-        "is_text": link.is_none() && c.ty == crate::DynType::String, "is_link": link.is_some(),
+        "is_text": link.is_none() && c.ty == DynType::String, "is_link": link.is_some(),
         "has_size": link.is_none()
-            && matches!(c.ty, crate::DynType::String | crate::DynType::Decimal),
+            && matches!(c.ty, DynType::String | DynType::Decimal),
         "may_drop": page.may_lose(&t.row.name),
     });
     let title = format!("Column {}", c.name);

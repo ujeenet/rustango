@@ -32,6 +32,7 @@
 
 #![cfg(feature = "http-client")]
 
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -56,17 +57,15 @@ fn checked_callback(url: String, policy: fn() -> TargetPolicy) -> BroadcastFn {
     let url: Arc<str> = Arc::from(url);
     Arc::new(move |value: Value| {
         let url = Arc::clone(&url);
-        let fut: Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> =
-            Box::pin(async move {
-                let egress =
-                    outbound::shared(policy()).map_err(|e| format!("slack client: {e}"))?;
-                let target = egress
-                    .check(&url)
-                    .await
-                    .map_err(|e| format!("slack target refused: {e}"))?;
-                let req = target.request(reqwest::Method::POST);
-                send(req.timeout(Duration::from_secs(10)), value).await
-            });
+        let fut: Pin<Box<dyn Future<Output = Result<(), String>> + Send>> = Box::pin(async move {
+            let egress = outbound::shared(policy()).map_err(|e| format!("slack client: {e}"))?;
+            let target = egress
+                .check(&url)
+                .await
+                .map_err(|e| format!("slack target refused: {e}"))?;
+            let req = target.request(reqwest::Method::POST);
+            send(req.timeout(Duration::from_secs(10)), value).await
+        });
         fut
     })
 }
@@ -83,7 +82,7 @@ pub fn webhook_callback_with_client(
     Arc::new(move |value: Value| {
         let url = Arc::clone(&url);
         let client = client.clone();
-        let fut: Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> =
+        let fut: Pin<Box<dyn Future<Output = Result<(), String>> + Send>> =
             Box::pin(async move { send(client.post(&*url), value).await });
         fut
     })
@@ -117,7 +116,11 @@ fn build_payload(value: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
+    use axum::{routing, Router};
     use serde_json::json;
+    use std::sync::atomic;
+    use tokio::net::TcpListener;
 
     /// A failed POST must not echo the webhook URL.
     #[tokio::test]
@@ -164,8 +167,8 @@ mod tests {
         assert_eq!(build_payload(v.clone()), v);
     }
 
-    async fn serve(app: axum::Router) -> String {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    async fn serve(app: Router) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         base
@@ -175,10 +178,10 @@ mod tests {
     async fn private_target_is_refused() {
         let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let h = hits.clone();
-        let app = axum::Router::new().route(
+        let app = Router::new().route(
             "/hook",
-            axum::routing::post(move || {
-                h.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            routing::post(move || {
+                h.fetch_add(1, atomic::Ordering::SeqCst);
                 async { "ok" }
             }),
         );
@@ -186,16 +189,16 @@ mod tests {
         let cb = checked_callback(format!("{base}/hook"), TargetPolicy::public_only);
         let err = cb(json!("hi")).await.unwrap_err();
         assert!(err.contains("blocked address"), "{err}");
-        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(hits.load(atomic::Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
     async fn redirect_to_metadata_is_not_followed() {
-        let app = axum::Router::new().route(
+        let app = Router::new().route(
             "/hook",
-            axum::routing::post(|| async {
+            routing::post(|| async {
                 (
-                    axum::http::StatusCode::FOUND,
+                    StatusCode::FOUND,
                     [(
                         axum::http::header::LOCATION,
                         "http://169.254.169.254/latest/meta-data/",
@@ -216,14 +219,14 @@ mod tests {
         use std::net::SocketAddr;
         let peers = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
         let p = peers.clone();
-        let app = axum::Router::new().route(
+        let app = Router::new().route(
             "/hook",
-            axum::routing::post(move |ConnectInfo(a): ConnectInfo<SocketAddr>| {
+            routing::post(move |ConnectInfo(a): ConnectInfo<SocketAddr>| {
                 p.lock().unwrap().insert(a);
                 async { "ok" }
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/hook", listener.local_addr().unwrap());
         let svc = app.into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move { axum::serve(listener, svc).await.unwrap() });
@@ -235,11 +238,9 @@ mod tests {
 
     #[tokio::test]
     async fn error_body_is_bounded() {
-        let app = axum::Router::new().route(
+        let app = Router::new().route(
             "/hook",
-            axum::routing::post(|| async {
-                (axum::http::StatusCode::BAD_REQUEST, "x".repeat(1_000_000))
-            }),
+            routing::post(|| async { (StatusCode::BAD_REQUEST, "x".repeat(1_000_000)) }),
         );
         let base = serve(app).await;
         let cb = checked_callback(format!("{base}/hook"), || TargetPolicy::AllowPrivate);

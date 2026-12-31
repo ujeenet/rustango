@@ -81,7 +81,7 @@
 //! [`Expr::Function`]: crate::core::Expr::Function
 
 use super::expr::{Expr, ScalarFn};
-use super::{Bucket, DateKind, SqlValue};
+use super::{Bucket, DateKind, JsonAs, JsonPathStep, SqlValue};
 
 // ---------- Unary functions ----------
 
@@ -789,7 +789,6 @@ pub fn age(ts1: impl Into<Expr>, ts2: impl Into<Expr>) -> Expr {
 /// its time zone tables are not loaded; `check --deploy` warns.
 #[must_use]
 pub fn trunc_with_tz(ts: impl Into<Expr>, unit: &'static str, tz: &'static str) -> Expr {
-    use super::SqlValue;
     Expr::Function {
         kind: ScalarFn::TruncWithTz,
         args: vec![
@@ -822,8 +821,7 @@ pub fn trunc_with_tz(ts: impl Into<Expr>, unit: &'static str, tz: &'static str) 
 ///
 /// Use [`json_path_indexed`] when array indices are needed.
 #[must_use]
-pub fn json_path(source: impl Into<Expr>, keys: &[&str], as_: super::JsonAs) -> Expr {
-    use super::JsonPathStep;
+pub fn json_path(source: impl Into<Expr>, keys: &[&str], as_: JsonAs) -> Expr {
     Expr::JsonPath {
         source: Box::new(source.into()),
         path: keys
@@ -865,8 +863,8 @@ pub fn json_array_length(arg: impl Into<Expr>) -> Expr {
 #[must_use]
 pub fn json_path_indexed(
     source: impl Into<Expr>,
-    steps: impl IntoIterator<Item = super::JsonPathStep>,
-    as_: super::JsonAs,
+    steps: impl IntoIterator<Item = JsonPathStep>,
+    as_: JsonAs,
 ) -> Expr {
     Expr::JsonPath {
         source: Box::new(source.into()),

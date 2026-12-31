@@ -4,8 +4,17 @@
 // constructor, so it can grow without a breaking release.
 #![deny(clippy::exhaustive_structs)]
 
-use super::{FieldType, SqlValue};
-use crate::core::WhereExpr;
+#[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
+use super::OrderItem;
+use super::{FieldType, QueryError, SqlValue};
+use crate::core::{Filter, WhereExpr};
+use crate::orm::audit::{
+    AuditedCascade, AuditedCreate, AuditedDelete, AuditedRow, AuditedUpdate, AuditedUpdateRecord,
+};
+use crate::secret_keys;
+use chrono::Utc;
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
 /// Static description of a single column on a model.
 ///
@@ -490,8 +499,8 @@ impl FieldSchema {
     pub fn is_credential(&self) -> bool {
         matches!(self.cast, Some(FieldCast::Sealed))
             || self.secret.unwrap_or_else(|| {
-                crate::secret_keys::is_credential_column_name(self.name)
-                    || crate::secret_keys::is_credential_column_name(self.column)
+                secret_keys::is_credential_column_name(self.name)
+                    || secret_keys::is_credential_column_name(self.column)
             })
     }
 
@@ -540,7 +549,7 @@ impl FieldSchema {
 
     /// The value a schema-driven INSERT supplies for a server-assigned
     /// column: the clock for `auto_now*`, a fresh v7 for `default_uuid_v7`.
-    pub(crate) fn insert_stamp(&self, now: chrono::DateTime<chrono::Utc>) -> Option<SqlValue> {
+    pub(crate) fn insert_stamp(&self, now: chrono::DateTime<Utc>) -> Option<SqlValue> {
         if self.is_auto_timestamp() {
             Some(SqlValue::DateTime(now))
         } else if self.is_rust_side_uuid() {
@@ -1730,11 +1739,11 @@ impl ModelSchema {
 
     /// `<col> IS NULL` (live) or `IS NOT NULL` (trashed) on the
     /// `#[rustango(soft_delete)]` column; `None` without one.
-    pub(crate) fn liveness(&self, trashed: bool) -> Option<crate::core::Filter> {
-        Some(crate::core::Filter {
+    pub(crate) fn liveness(&self, trashed: bool) -> Option<Filter> {
+        Some(Filter {
             column: self.soft_delete_column?,
             op: crate::core::Op::IsNull,
-            value: crate::core::SqlValue::Bool(!trashed),
+            value: SqlValue::Bool(!trashed),
         })
     }
 
@@ -1848,7 +1857,7 @@ impl ModelSchema {
     /// Add the server-assigned columns a schema-built INSERT leaves out; a
     /// column already there keeps its value.
     pub(crate) fn stamp_insert(&self, columns: &mut Vec<&'static str>, values: &mut Vec<SqlValue>) {
-        let now = chrono::Utc::now();
+        let now = Utc::now();
         for field in self.scalar_fields() {
             if columns.contains(&field.column) {
                 continue;
@@ -2357,10 +2366,10 @@ impl ModelSchema {
     ///
     /// # Errors
     /// [`super::QueryError::UnknownField`] when no field matches.
-    pub fn resolve_column(&self, name: &str) -> Result<&'static str, super::QueryError> {
+    pub fn resolve_column(&self, name: &str) -> Result<&'static str, QueryError> {
         self.field_by_name_or_column(name)
             .map(|f| f.column)
-            .ok_or_else(|| super::QueryError::UnknownField {
+            .ok_or_else(|| QueryError::UnknownField {
                 model: self.name,
                 field: name.to_owned(),
             })
@@ -2431,13 +2440,10 @@ impl ModelSchema {
     /// model without a key has only its default order for that.
     #[must_use]
     #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
-    pub(crate) fn with_pk_tiebreak(
-        &self,
-        mut order: Vec<super::OrderItem>,
-    ) -> Vec<super::OrderItem> {
+    pub(crate) fn with_pk_tiebreak(&self, mut order: Vec<OrderItem>) -> Vec<OrderItem> {
         for pk in self.fields.iter().filter(|f| f.primary_key) {
             if !order.iter().any(|o| o.column_name() == Some(pk.column)) {
-                order.push(super::OrderItem::column(pk.column, false));
+                order.push(OrderItem::column(pk.column, false));
             }
         }
         if self.primary_key().is_none() {
@@ -2446,7 +2452,7 @@ impl ModelSchema {
                     continue;
                 };
                 if !order.iter().any(|o| o.column_name() == Some(f.column)) {
-                    order.push(super::OrderItem::column(f.column, *desc));
+                    order.push(OrderItem::column(f.column, *desc));
                 }
             }
         }
@@ -2649,38 +2655,38 @@ pub trait Model: Sized + Send + Sync + 'static {
     /// Audited runner for `QuerySet::update().execute`; the macro
     /// sets it on audited models.
     #[doc(hidden)]
-    fn __rustango_audited_update() -> Option<crate::orm::audit::AuditedUpdate> {
+    fn __rustango_audited_update() -> Option<AuditedUpdate> {
         None
     }
 
     /// Audited runner for a `DeleteQuery` built from a queryset, such as
     /// `Prunable`.
     #[doc(hidden)]
-    fn __rustango_audited_delete() -> Option<crate::orm::audit::AuditedDelete> {
+    fn __rustango_audited_delete() -> Option<AuditedDelete> {
         None
     }
 
     /// Audited `create` recorder for a schema-driven insert.
     #[doc(hidden)]
-    fn __rustango_audited_create() -> Option<crate::orm::audit::AuditedCreate> {
+    fn __rustango_audited_create() -> Option<AuditedCreate> {
         None
     }
 
     /// Audited `update` recorder for a one-row update in a transaction.
     #[doc(hidden)]
-    fn __rustango_audited_update_record() -> Option<crate::orm::audit::AuditedUpdateRecord> {
+    fn __rustango_audited_update_record() -> Option<AuditedUpdateRecord> {
         None
     }
 
     /// The audit entry of a row a write returned whole.
     #[doc(hidden)]
-    fn __rustango_audited_row() -> Option<crate::orm::audit::AuditedRow> {
+    fn __rustango_audited_row() -> Option<AuditedRow> {
         None
     }
 
     /// Audited reader for rows an FK cascade is about to delete.
     #[doc(hidden)]
-    fn __rustango_audited_cascade() -> Option<crate::orm::audit::AuditedCascade> {
+    fn __rustango_audited_cascade() -> Option<AuditedCascade> {
         None
     }
 }
@@ -2696,12 +2702,12 @@ pub struct ModelEntry {
     /// `"my_app::blog::models"`. [`Self::resolved_app_label`] infers
     /// the app label from it when none is set.
     pub module_path: &'static str,
-    audited_update: fn() -> Option<crate::orm::audit::AuditedUpdate>,
-    audited_delete: fn() -> Option<crate::orm::audit::AuditedDelete>,
-    audited_create: fn() -> Option<crate::orm::audit::AuditedCreate>,
-    audited_update_record: fn() -> Option<crate::orm::audit::AuditedUpdateRecord>,
-    audited_cascade: fn() -> Option<crate::orm::audit::AuditedCascade>,
-    audited_row: fn() -> Option<crate::orm::audit::AuditedRow>,
+    audited_update: fn() -> Option<AuditedUpdate>,
+    audited_delete: fn() -> Option<AuditedDelete>,
+    audited_create: fn() -> Option<AuditedCreate>,
+    audited_update_record: fn() -> Option<AuditedUpdateRecord>,
+    audited_cascade: fn() -> Option<AuditedCascade>,
+    audited_row: fn() -> Option<AuditedRow>,
 }
 
 impl ModelEntry {
@@ -2724,8 +2730,8 @@ impl ModelEntry {
     #[must_use]
     pub const fn with_audited(
         mut self,
-        update: fn() -> Option<crate::orm::audit::AuditedUpdate>,
-        delete: fn() -> Option<crate::orm::audit::AuditedDelete>,
+        update: fn() -> Option<AuditedUpdate>,
+        delete: fn() -> Option<AuditedDelete>,
     ) -> Self {
         self.audited_update = update;
         self.audited_delete = delete;
@@ -2734,10 +2740,7 @@ impl ModelEntry {
 
     /// The model's audited `create` recorder.
     #[must_use]
-    pub const fn with_audited_create(
-        mut self,
-        create: fn() -> Option<crate::orm::audit::AuditedCreate>,
-    ) -> Self {
+    pub const fn with_audited_create(mut self, create: fn() -> Option<AuditedCreate>) -> Self {
         self.audited_create = create;
         self
     }
@@ -2746,7 +2749,7 @@ impl ModelEntry {
     #[must_use]
     pub const fn with_audited_update_record(
         mut self,
-        record: fn() -> Option<crate::orm::audit::AuditedUpdateRecord>,
+        record: fn() -> Option<AuditedUpdateRecord>,
     ) -> Self {
         self.audited_update_record = record;
         self
@@ -2754,20 +2757,14 @@ impl ModelEntry {
 
     /// How the model records a row a write returned whole.
     #[must_use]
-    pub const fn with_audited_row(
-        mut self,
-        row: fn() -> Option<crate::orm::audit::AuditedRow>,
-    ) -> Self {
+    pub const fn with_audited_row(mut self, row: fn() -> Option<AuditedRow>) -> Self {
         self.audited_row = row;
         self
     }
 
     /// The model's audited cascade reader.
     #[must_use]
-    pub const fn with_audited_cascade(
-        mut self,
-        cascade: fn() -> Option<crate::orm::audit::AuditedCascade>,
-    ) -> Self {
+    pub const fn with_audited_cascade(mut self, cascade: fn() -> Option<AuditedCascade>) -> Self {
         self.audited_cascade = cascade;
         self
     }
@@ -2808,12 +2805,10 @@ impl ModelEntry {
     }
 
     /// The owner of every registered table, by [`Self::owner_rank`].
-    pub(crate) fn owners() -> &'static std::collections::HashMap<&'static str, &'static Self> {
-        static OWNERS: std::sync::OnceLock<
-            std::collections::HashMap<&'static str, &'static ModelEntry>,
-        > = std::sync::OnceLock::new();
+    pub(crate) fn owners() -> &'static HashMap<&'static str, &'static Self> {
+        static OWNERS: OnceLock<HashMap<&'static str, &'static ModelEntry>> = OnceLock::new();
         OWNERS.get_or_init(|| {
-            let mut owners = std::collections::HashMap::new();
+            let mut owners = HashMap::new();
             for e in inventory::iter::<Self> {
                 owners
                     .entry(e.schema.table)
@@ -2836,36 +2831,36 @@ impl ModelEntry {
 
     /// Audited `UPDATE` runner, `None` for a model without audit.
     #[must_use]
-    pub fn audited_update(&self) -> Option<crate::orm::audit::AuditedUpdate> {
+    pub fn audited_update(&self) -> Option<AuditedUpdate> {
         (self.audited_update)()
     }
 
     /// Audited `DELETE` runner, `None` for a model without audit.
     #[must_use]
-    pub fn audited_delete(&self) -> Option<crate::orm::audit::AuditedDelete> {
+    pub fn audited_delete(&self) -> Option<AuditedDelete> {
         (self.audited_delete)()
     }
 
     /// Audited one-row `update` recorder, `None` for a model without audit.
     #[must_use]
-    pub fn audited_update_record(&self) -> Option<crate::orm::audit::AuditedUpdateRecord> {
+    pub fn audited_update_record(&self) -> Option<AuditedUpdateRecord> {
         (self.audited_update_record)()
     }
 
     /// The entry of a returned row, `None` for a model without audit.
-    pub(crate) fn audited_row(&self) -> Option<crate::orm::audit::AuditedRow> {
+    pub(crate) fn audited_row(&self) -> Option<AuditedRow> {
         (self.audited_row)()
     }
 
     /// Audited cascade reader, `None` for a model without audit.
     #[must_use]
-    pub fn audited_cascade(&self) -> Option<crate::orm::audit::AuditedCascade> {
+    pub fn audited_cascade(&self) -> Option<AuditedCascade> {
         (self.audited_cascade)()
     }
 
     /// Audited `create` recorder, `None` for a model without audit.
     #[must_use]
-    pub fn audited_create(&self) -> Option<crate::orm::audit::AuditedCreate> {
+    pub fn audited_create(&self) -> Option<AuditedCreate> {
         (self.audited_create)()
     }
 
@@ -3309,6 +3304,7 @@ impl AdminConfig {
 #[cfg(test)]
 mod tests {
     use super::infer_app_label_from_module_path as infer;
+    use super::ModelSchema;
 
     #[test]
     fn infers_app_from_submodule() {
@@ -3358,14 +3354,15 @@ mod tests {
     #[should_panic(expected = "`tmp_` table prefix")]
     fn a_plain_schema_may_not_take_the_temp_prefix() {
         let table = std::hint::black_box("tmp_real");
-        let _ = super::ModelSchema::new("Real", table);
+        let _ = ModelSchema::new("Real", table);
     }
 
     /// Rows of a query's answer have no key, so its own order breaks a tie.
     #[test]
     #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
     fn a_sort_ends_with_the_key_or_the_default_order() {
-        use super::{FieldSchema, FieldType, ModelSchema};
+        use super::FieldSchema;
+        use super::FieldType;
         use crate::core::OrderItem;
         let field = |name, pk| {
             let mut f = FieldSchema::new(name, name, FieldType::I64);

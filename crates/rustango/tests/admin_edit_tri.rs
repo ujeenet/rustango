@@ -8,10 +8,17 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use axum::Router;
+use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
+use rustango::admin::Builder;
+use rustango::http::url_codec;
+use rustango::orm::audit::AuditLog;
 use rustango::prelude::*;
-use rustango::sql::{Auto, Pool};
+use rustango::sql::{Auto, ExecError, Pool};
 use rustango::{tri_dialect_test, Model};
+use serde_json::{json, Value};
+use std::sync::OnceLock;
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone)]
@@ -22,7 +29,7 @@ pub struct Doc {
     pub id: Auto<i64>,
     #[rustango(max_length = 32)]
     pub name: String,
-    pub meta: Option<serde_json::Value>,
+    pub meta: Option<Value>,
     #[rustango(max_length = 16, choices = "draft:Draft, live:Live")]
     pub status: String,
 }
@@ -67,7 +74,7 @@ pub struct Line {
     #[rustango(generated_as = "qty * 2")]
     pub twice: i64,
     #[rustango(auto_now_add)]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
 }
 
 rustango::register_admin_inline!(
@@ -177,7 +184,7 @@ pub struct DLine {
     pub qty: i64,
     #[rustango(max_length = 16, default = "'draft'")]
     pub status: String,
-    pub at: Option<chrono::DateTime<chrono::Utc>>,
+    pub at: Option<DateTime<Utc>>,
 }
 
 rustango::register_admin_inline!(
@@ -380,18 +387,18 @@ async fn detail_page_bounds_inline_rows_and_history(pool: &Pool) {
     rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
-    rustango::orm::audit::AuditLog::delete_where("entity_table", "aed_sorder", pool)
+    AuditLog::delete_where("entity_table", "aed_sorder", pool)
         .await
         .expect("clear audit rows");
     for i in 0..21 {
-        let mut e = rustango::orm::audit::AuditLog {
+        let mut e = AuditLog {
             id: Auto::default(),
             entity_table: "aed_sorder".into(),
             entity_pk: o.to_string(),
             operation: "update".into(),
             source: "test".into(),
-            changes: serde_json::json!({ "n": i }),
-            occurred_at: chrono::Utc::now(),
+            changes: json!({ "n": i }),
+            occurred_at: Utc::now(),
         };
         e.insert(pool).await.expect("audit row");
     }
@@ -460,7 +467,7 @@ async fn inline_save_reads_children_in_one_select(pool: &Pool) {
 
 /// Signal receivers are process-global; the SQLite arm takes no live lock.
 fn signal_lock() -> &'static tokio::sync::Mutex<()> {
-    static M: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    static M: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     M.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
@@ -609,9 +616,7 @@ async fn inline_rows_take_no_auto_or_generated_input(pool: &Pool) {
 }
 
 async fn send(pool: &Pool, method: &str, uri: &str, form: &str) -> (StatusCode, String) {
-    let app = rustango::admin::Builder::new(pool.clone())
-        .admin_prefix("")
-        .build();
+    let app = Builder::new(pool.clone()).admin_prefix("").build();
     let req = Request::builder()
         .method(method)
         .uri(uri)
@@ -664,17 +669,13 @@ fn shown(html: &str, name: &str) -> String {
 fn encode(pairs: &[(&str, String)]) -> String {
     pairs
         .iter()
-        .map(|(k, v)| format!("{k}={}", rustango::http::url_codec::url_encode(v)))
+        .map(|(k, v)| format!("{k}={}", url_codec::url_encode(v)))
         .collect::<Vec<_>>()
         .join("&")
 }
 
 /// Seed one doc, then rename it through the edit form as a browser would.
-async fn rename_through_the_form(
-    pool: &Pool,
-    meta: Option<serde_json::Value>,
-    legacy: bool,
-) -> Doc {
+async fn rename_through_the_form(pool: &Pool, meta: Option<Value>, legacy: bool) -> Doc {
     let mut d = Doc {
         id: Auto::default(),
         name: "a".into(),
@@ -714,7 +715,7 @@ async fn edit_rolls_back_with_the_callers_block(pool: &Pool) {
     d.insert(pool).await.expect("insert");
     let id = *d.id.get().expect("pk");
     let q = pool.clone();
-    let res: Result<(), rustango::sql::ExecError> = rustango::atomic!(pool, |_tx| {
+    let res: Result<(), ExecError> = rustango::atomic!(pool, |_tx| {
         let (status, html) = send(&q, "GET", &format!("/aed_doc/{id}/edit"), "").await;
         assert_eq!(status, StatusCode::OK, "{html}");
         let form = encode(&[
@@ -724,9 +725,7 @@ async fn edit_rolls_back_with_the_callers_block(pool: &Pool) {
         ]);
         let (status, body) = send(&q, "POST", &format!("/aed_doc/{id}"), &form).await;
         assert!(status.is_redirection(), "{status}: {body}");
-        Err(rustango::sql::ExecError::Sql(
-            rustango::sql::SqlError::EmptyInList,
-        ))
+        Err(ExecError::Sql(rustango::sql::SqlError::EmptyInList))
     })
     .await;
     assert!(res.is_err());
@@ -736,8 +735,8 @@ async fn edit_rolls_back_with_the_callers_block(pool: &Pool) {
 
 /// A nullable `{}` survives a save that only renames the row.
 async fn untouched_nullable_json_object_is_kept(pool: &Pool) {
-    let row = rename_through_the_form(pool, Some(serde_json::json!({})), false).await;
-    assert_eq!(row.meta, Some(serde_json::json!({})), "nullable {{}} lost");
+    let row = rename_through_the_form(pool, Some(json!({})), false).await;
+    assert_eq!(row.meta, Some(json!({})), "nullable {{}} lost");
 }
 
 /// A stored `""` and a NULL both survive a save that only renames the row.
@@ -1092,7 +1091,7 @@ async fn slug_name(pool: &Pool, slug: &str) -> Option<String> {
 async fn string_pk_links_are_encoded(pool: &Pool) {
     seed_slugs(pool).await;
     for slug in AWKWARD_SLUGS {
-        let enc = rustango::http::url_codec::url_encode(slug);
+        let enc = url_codec::url_encode(slug);
         let (status, html) = send(pool, "GET", &format!("/aed_slug/{enc}"), "").await;
         assert_eq!(status, StatusCode::OK, "{slug}: {html}");
         for link in [
@@ -1138,7 +1137,7 @@ async fn string_fk_cell_link_is_encoded(pool: &Pool) {
     let (status, html) = send(pool, "GET", "/aed_slugref", "").await;
     assert_eq!(status, StatusCode::OK, "{html}");
     for slug in AWKWARD_SLUGS {
-        let enc = rustango::http::url_codec::url_encode(slug);
+        let enc = url_codec::url_encode(slug);
         let link = format!(r#"href="/aed_slug/{enc}""#);
         assert!(html.contains(&link), "{slug}: no {link} in {html}");
     }
@@ -1148,10 +1147,10 @@ async fn string_fk_cell_link_is_encoded(pool: &Pool) {
 /// read-only detail page instead of a form whose save is refused.
 async fn read_only_edit_link_shows_detail(pool: &Pool) {
     seed_slugs(pool).await;
-    let enc = rustango::http::url_codec::url_encode("a/b");
+    let enc = url_codec::url_encode("a/b");
     let builders = [
-        rustango::admin::Builder::new(pool.clone()).with_user_perms(["aed_slug.view".to_owned()]),
-        rustango::admin::Builder::new(pool.clone()).read_only(["aed_slug"]),
+        Builder::new(pool.clone()).with_user_perms(["aed_slug.view".to_owned()]),
+        Builder::new(pool.clone()).read_only(["aed_slug"]),
     ];
     for builder in builders {
         let app = builder.admin_prefix("").build();
@@ -1189,9 +1188,9 @@ async fn inline_add_row_takes_the_column_default(pool: &Pool) {
 /// Editing one field of an inline row keeps a time the input shows only to ms.
 async fn inline_edit_keeps_microseconds(pool: &Pool) {
     let p = seed_dparent(pool).await;
-    let at = chrono::DateTime::parse_from_rfc3339("2026-01-02T03:04:05.123456Z")
+    let at = DateTime::parse_from_rfc3339("2026-01-02T03:04:05.123456Z")
         .unwrap()
-        .with_timezone(&chrono::Utc);
+        .with_timezone(&Utc);
     let mut line = DLine {
         id: Auto::default(),
         parent_id: p,
@@ -1525,10 +1524,8 @@ async fn inline_add_row_leaves_a_defaulted_field_optional(pool: &Pool) {
 
 /// The bare admin serves the favicon its pages link, outside the session gate.
 async fn bare_admin_serves_the_favicon_it_links(pool: &Pool) {
-    let admin = rustango::admin::Builder::new(pool.clone())
-        .admin_prefix("/admin")
-        .build();
-    let app = axum::Router::new().nest("/admin", admin);
+    let admin = Builder::new(pool.clone()).admin_prefix("/admin").build();
+    let app = Router::new().nest("/admin", admin);
     let get = |uri: String| {
         let app = app.clone();
         async move {
@@ -1554,12 +1551,12 @@ async fn bare_admin_serves_the_favicon_it_links(pool: &Pool) {
     assert_eq!(status, StatusCode::OK, "favicon");
     assert_eq!(kind.as_deref(), Some("image/png"));
     // Served before the session gate.
-    let gated = rustango::admin::Builder::new(pool.clone())
+    let gated = Builder::new(pool.clone())
         .with_session_auth(rustango::auth::signed_cookie::SessionSecret::from_bytes(
             vec![7u8; 32],
         ))
         .build();
-    let gated = axum::Router::new().nest("/__admin", gated);
+    let gated = Router::new().nest("/__admin", gated);
     let req = Request::builder()
         .uri("/__admin/__static__/icon.png")
         .body(Body::empty())
@@ -1584,10 +1581,8 @@ async fn bare_admin_serves_the_favicon_it_links(pool: &Pool) {
 /// Under a nested prefix, Home and the first breadcrumb open the index:
 /// axum's `nest` serves `/admin`, and `/admin/` is 404.
 async fn home_links_open_the_nested_index(pool: &Pool) {
-    let admin = rustango::admin::Builder::new(pool.clone())
-        .admin_prefix("/admin")
-        .build();
-    let app = axum::Router::new().nest("/admin", admin);
+    let admin = Builder::new(pool.clone()).admin_prefix("/admin").build();
+    let app = Router::new().nest("/admin", admin);
     let get = |uri: String| {
         let app = app.clone();
         async move {
@@ -1646,6 +1641,7 @@ tri_dialect_test! {
 #[cfg(feature = "sqlite")]
 mod sqlite_only {
     use super::*;
+    use rustango::testkit::matrix::{live_lock, Backend};
 
     /// A UUID key the column default writes as TEXT, not a bound BLOB.
     #[derive(Model, Debug, Clone)]
@@ -1661,7 +1657,6 @@ mod sqlite_only {
     /// The admin finds a TEXT-stored UUID key on detail, edit and delete.
     #[tokio::test]
     async fn text_uuid_key_is_found_by_change_and_delete() {
-        use rustango::testkit::matrix::{live_lock, Backend};
         let _guard = live_lock().lock().await;
         let pool = Backend::Sqlite.pool().await.expect("sqlite pool");
         rustango::testkit::matrix::fresh_table::<TextKey>(&pool).await;
@@ -1727,7 +1722,8 @@ mod sqlite_only {
     /// `delete_selected` and an inline edit find a TEXT-stored UUID key.
     #[tokio::test]
     async fn text_uuid_key_is_found_by_bulk_delete_and_inline_edit() {
-        use rustango::testkit::matrix::{drop_table, fresh_table, live_lock, Backend};
+        use rustango::testkit::matrix::drop_table;
+        use rustango::testkit::matrix::fresh_table;
         let _guard = live_lock().lock().await;
         let pool = Backend::Sqlite.pool().await.expect("sqlite pool");
         fresh_table::<TextKey>(&pool).await;

@@ -12,8 +12,6 @@ type Res = Result<(), Box<dyn std::error::Error>>;
 
 // "Member (end-user) SSO": the router.
 fn member_router() -> axum::Router {
-    use rustango::tenancy::member_auth::{member_sso_router, MemberAuthConfig};
-
     member_sso_router(
         MemberAuthConfig::default()
             .with_login_base("/auth".into())
@@ -24,7 +22,7 @@ fn member_router() -> axum::Router {
 }
 
 // "Member (end-user) SSO": the extractor.
-use rustango::tenancy::member_auth::CurrentMember;
+use rustango::tenancy::member_auth::{member_sso_router, CurrentMember, MemberAuthConfig};
 
 async fn dashboard(CurrentMember(member): CurrentMember) -> impl axum::response::IntoResponse {
     match member {
@@ -45,7 +43,7 @@ async fn buttons(tenant_pool: &Pool, registry_pool: &Pool) -> Res {
 
 // "Apps with their own frontend": the router with a sign-in hook.
 fn app_router() -> Res {
-    use rustango::tenancy::member_auth::{member_sso_router, MemberAuthConfig, OnSignIn};
+    use rustango::tenancy::member_auth::OnSignIn;
 
     let hook = OnSignIn::new(|s| async move {
         s.redirect_with_code("/login/sso-complete")

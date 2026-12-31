@@ -1,6 +1,8 @@
 //! An observer that keeps what it hears. There is one per process, so each
 //! test holds [`listen`]'s guard.
 
+#[cfg(feature = "_axum")]
+use axum::Router;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -64,7 +66,7 @@ impl Observer for Recorder {
     }
 
     #[cfg(feature = "_axum")]
-    fn routes(&self, router: axum::Router) -> axum::Router {
+    fn routes(&self, router: Router) -> Router {
         *ROUTERS.lock().unwrap() += 1;
         router
     }

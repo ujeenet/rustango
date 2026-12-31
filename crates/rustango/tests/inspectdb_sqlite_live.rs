@@ -6,8 +6,10 @@
 //! one with composite columns) and asserts that the emitted Rust
 //! source contains the expected `#[derive(Model)]` shape.
 
+use rustango::manage::migrate;
 use rustango::sql::{Auto, Pool};
 use rustango::Model;
+use std::path::Path;
 
 async fn make_pool() -> Pool {
     let tmp = tempfile::NamedTempFile::new().expect("tempfile");
@@ -48,9 +50,9 @@ async fn make_pool() -> Pool {
 async fn inspectdb_emits_model_with_auto_pk_max_length_and_fk_on_sqlite() {
     let pool = make_pool().await;
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &pool,
-        std::path::Path::new("./migrations"),
+        Path::new("./migrations"),
         vec!["inspectdb".to_owned()],
         &mut buf,
     )
@@ -99,9 +101,9 @@ async fn inspectdb_emits_model_with_auto_pk_max_length_and_fk_on_sqlite() {
 async fn inspectdb_filters_by_table_flag_on_sqlite() {
     let pool = make_pool().await;
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &pool,
-        std::path::Path::new("./migrations"),
+        Path::new("./migrations"),
         vec![
             "inspectdb".to_owned(),
             "--table".to_owned(),
@@ -169,9 +171,9 @@ async fn inspectdb_emits_compiling_models_for_awkward_names_on_sqlite() {
     .await
     .unwrap();
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &pool,
-        std::path::Path::new("./migrations"),
+        Path::new("./migrations"),
         vec!["inspectdb".into(), "--table".into(), "Order_Items".into()],
         &mut buf,
     )
@@ -205,9 +207,9 @@ async fn inspectdb_renames_a_model_table_on_sqlite() {
         .await
         .unwrap();
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &pool,
-        std::path::Path::new("./migrations"),
+        Path::new("./migrations"),
         vec!["inspectdb".into(), "--table".into(), "model".into()],
         &mut buf,
     )

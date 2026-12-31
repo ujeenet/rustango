@@ -33,7 +33,7 @@ pub struct Note {
     pub body: String,
 }
 
-use rustango::auth::Principal;
+use rustango::auth::{Principal, UserId};
 
 /// Stands in for an authenticated principal, injected as an extension the way
 /// an auth middleware would.
@@ -117,7 +117,7 @@ fn as_user(method: Method, uri: &str, uid: i64) -> Request<Body> {
         .unwrap();
     req.extensions_mut().insert(LocalPrincipal(uid));
     req.extensions_mut()
-        .insert(Principal::user(rustango::auth::UserId::new(uid)));
+        .insert(Principal::user(UserId::new(uid)));
     req
 }
 
@@ -130,7 +130,7 @@ fn patch_as(uri: &str, uid: i64, form: &'static str) -> Request<Body> {
         .unwrap();
     req.extensions_mut().insert(LocalPrincipal(uid));
     req.extensions_mut()
-        .insert(Principal::user(rustango::auth::UserId::new(uid)));
+        .insert(Principal::user(UserId::new(uid)));
     req
 }
 
@@ -252,6 +252,7 @@ mod owned_by {
     use super::{as_user, json, Note, Principal};
     use axum::http::{Method, StatusCode};
     use rustango::api::viewset::{OwnedBy, ViewSet};
+    use rustango::auth::UserId;
     use rustango::core::Model as _;
     use rustango::sql::{sqlx, Pool};
     use tower::ServiceExt as _;
@@ -303,7 +304,7 @@ mod owned_by {
         let app = router(OwnedBy::column("owner_id")).await;
         let mut req = as_user(Method::GET, "/notes", 2);
         req.extensions_mut()
-            .insert(Principal::admin(rustango::auth::UserId::new(2)));
+            .insert(Principal::admin(UserId::new(2)));
         assert_eq!(json(app.oneshot(req).await.unwrap()).await["count"], 1);
     }
 
@@ -312,7 +313,7 @@ mod owned_by {
         let app = router(OwnedBy::column("owner_id").superuser_sees_all()).await;
         let mut req = as_user(Method::GET, "/notes", 2);
         req.extensions_mut()
-            .insert(Principal::admin(rustango::auth::UserId::new(2)));
+            .insert(Principal::admin(UserId::new(2)));
         assert_eq!(json(app.oneshot(req).await.unwrap()).await["count"], 3);
     }
 

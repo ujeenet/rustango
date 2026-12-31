@@ -8,12 +8,19 @@
 ))]
 
 use axum::body::Body;
+use axum::http::request::Parts;
 use axum::http::{Request, StatusCode};
+use chrono::NaiveDate;
 use http_body_util::BodyExt;
-use rustango::core::{Filter, Op, SqlValue};
+use rustango::admin::Builder;
+use rustango::core::{Assignment, Filter, Op, SqlValue, UpdateQuery, WhereExpr};
+use rustango::orm::audit::AuditLog;
+use rustango::orm::signals::admin;
+use rustango::orm::signals::admin::ReceiverId;
 use rustango::prelude::*;
 use rustango::sql::{Auto, Pool};
-use rustango::{tri_dialect_test, Model};
+use rustango::{sql, tri_dialect_test, Model};
+use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone)]
@@ -31,13 +38,13 @@ pub struct Item {
     pub owner_id: i64,
 }
 
-fn owner_one(_: &axum::http::request::Parts) -> Vec<Filter> {
+fn owner_one(_: &Parts) -> Vec<Filter> {
     vec![Filter::new("owner_id", Op::Eq, SqlValue::I64(1))]
 }
 rustango::register_queryset_scope!("rowscope_item", owner_one);
 
-fn not_locked_title(_: &axum::http::request::Parts, row: Option<&serde_json::Value>) -> bool {
-    row.and_then(|r| r.get("title")) != Some(&serde_json::json!("locked"))
+fn not_locked_title(_: &Parts, row: Option<&Value>) -> bool {
+    row.and_then(|r| r.get("title")) != Some(&json!("locked"))
 }
 rustango::register_object_permission!("rowscope_item", "add", not_locked_title);
 rustango::register_object_permission!("rowscope_item", "change", not_locked_title);
@@ -96,19 +103,19 @@ rustango::register_admin_inline!(
     max_num = Some(2),
 );
 
-fn not_hidden(_: &axum::http::request::Parts, row: Option<&serde_json::Value>) -> bool {
+fn not_hidden(_: &Parts, row: Option<&Value>) -> bool {
     row.and_then(|r| r.get("hidden"))
-        .is_none_or(|v| !(v == &serde_json::json!(true) || v == &serde_json::json!(1)))
+        .is_none_or(|v| !(v == &json!(true) || v == &json!(1)))
 }
 rustango::register_object_permission!("rowscope_child", "view", not_hidden);
 
-fn not_out(_: &axum::http::request::Parts) -> Vec<Filter> {
+fn not_out(_: &Parts) -> Vec<Filter> {
     vec![Filter::new("label", Op::Ne, SqlValue::String("out".into()))]
 }
 rustango::register_queryset_scope!("rowscope_child", not_out);
 
-fn not_noadd(_: &axum::http::request::Parts, row: Option<&serde_json::Value>) -> bool {
-    row.and_then(|r| r.get("label")) != Some(&serde_json::json!("noadd"))
+fn not_noadd(_: &Parts, row: Option<&Value>) -> bool {
+    row.and_then(|r| r.get("label")) != Some(&json!("noadd"))
 }
 rustango::register_object_permission!("rowscope_child", "add", not_noadd);
 
@@ -213,10 +220,10 @@ pub struct Doc {
     pub title: String,
     #[rustango(max_length = 16)]
     pub kind: String,
-    pub filed_on: chrono::NaiveDate,
+    pub filed_on: NaiveDate,
 }
 
-fn not_hide_title(_: &axum::http::request::Parts, row: Option<&serde_json::Value>) -> bool {
+fn not_hide_title(_: &Parts, row: Option<&Value>) -> bool {
     row.and_then(|r| r["title"].as_str())
         .is_none_or(|t| !t.starts_with("hide"))
 }
@@ -288,7 +295,7 @@ async fn setup(pool: &Pool) {
     rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
-    rustango::orm::audit::AuditLog::delete_where("entity_table", "rowscope_item", pool)
+    AuditLog::delete_where("entity_table", "rowscope_item", pool)
         .await
         .expect("clear audit rows");
 }
@@ -301,9 +308,9 @@ async fn post_as(
     pool: &Pool,
     uri: &str,
     form: &str,
-    admin: impl FnOnce(rustango::admin::Builder) -> rustango::admin::Builder,
+    admin: impl FnOnce(Builder) -> Builder,
 ) -> (StatusCode, String) {
-    let app = admin(rustango::admin::Builder::new(pool.clone()).admin_prefix("")).build();
+    let app = admin(Builder::new(pool.clone()).admin_prefix("")).build();
     let req = Request::builder()
         .method("POST")
         .uri(uri)
@@ -323,9 +330,9 @@ async fn get(pool: &Pool, uri: &str) -> (StatusCode, String) {
 async fn get_as(
     pool: &Pool,
     uri: &str,
-    admin: impl FnOnce(rustango::admin::Builder) -> rustango::admin::Builder,
+    admin: impl FnOnce(Builder) -> Builder,
 ) -> (StatusCode, String) {
-    let app = admin(rustango::admin::Builder::new(pool.clone()).admin_prefix("")).build();
+    let app = admin(Builder::new(pool.clone()).admin_prefix("")).build();
     let res = app
         .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
         .await
@@ -368,7 +375,7 @@ async fn items(pool: &Pool) -> Vec<(String, i64)> {
 }
 
 async fn item_audit_rows(pool: &Pool) -> i64 {
-    rustango::orm::audit::AuditLog::objects()
+    AuditLog::objects()
         .filter("entity_table", "rowscope_item")
         .count(pool)
         .await
@@ -495,7 +502,7 @@ async fn audited_inline_child_outside_scope_is_refused(pool: &Pool) {
             .map(|c| c.label)
     };
     let audit_rows = || {
-        rustango::orm::audit::AuditLog::objects()
+        AuditLog::objects()
             .filter("entity_table", "rowscope_achild")
             .count(pool)
     };
@@ -540,7 +547,7 @@ async fn audited_inline_child_outside_scope_is_refused(pool: &Pool) {
 /// Totals, pages, facets, date buckets and search all leave out the rows
 /// the view hook denies.
 async fn view_hook_rows_are_uncounted(pool: &Pool) {
-    let day = |y| chrono::NaiveDate::from_ymd_opt(y, 5, 5).unwrap();
+    let day = |y| NaiveDate::from_ymd_opt(y, 5, 5).unwrap();
     for (title, kind, y) in [
         ("hide-1", "leaked", 2019),
         ("ok-1", "a", 2024),
@@ -1044,10 +1051,7 @@ async fn races(pool: &Pool) -> Vec<(String, i64)> {
 /// Sets `column = value` on a `rowscope_race` (or inline child) row titled `flip-…`
 /// (this backend's only) when an admin pre-save or pre-delete signal names it:
 /// the change lands after the admin's first read, before its write.
-struct Flip(
-    rustango::orm::signals::admin::ReceiverId,
-    rustango::orm::signals::admin::ReceiverId,
-);
+struct Flip(ReceiverId, ReceiverId);
 
 impl Flip {
     fn on(pool: &Pool, column: &'static str, value: SqlValue) -> Self {
@@ -1063,15 +1067,15 @@ impl Flip {
                         "rowscope_racechild" => RaceChild::SCHEMA,
                         _ => return,
                     };
-                    let q = rustango::core::UpdateQuery::new(
+                    let q = UpdateQuery::new(
                         schema,
-                        vec![rustango::core::Assignment::new(column, value)],
-                        rustango::core::WhereExpr::and_predicates(vec![
+                        vec![Assignment::new(column, value)],
+                        WhereExpr::and_predicates(vec![
                             Filter::new("id", Op::Eq, SqlValue::I64(pk)),
                             Filter::new("title", Op::Like, SqlValue::from("flip%")),
                         ]),
                     );
-                    rustango::sql::update_pool(&q, &pool).await.expect("flip");
+                    sql::update_pool(&q, &pool).await.expect("flip");
                 }
             }
         };
@@ -1085,8 +1089,8 @@ impl Flip {
 
 impl Drop for Flip {
     fn drop(&mut self) {
-        rustango::orm::signals::admin::disconnect_admin_pre_save(self.0);
-        rustango::orm::signals::admin::disconnect_admin_pre_delete(self.1);
+        admin::disconnect_admin_pre_save(self.0);
+        admin::disconnect_admin_pre_delete(self.1);
     }
 }
 
@@ -1221,7 +1225,6 @@ async fn admin_writes_stay_in_the_scope(pool: &Pool) {
 /// A concurrent change the admin's write waits on is judged once it lands.
 /// SQLite serializes writers.
 async fn admin_writes_judge_a_concurrent_change(pool: &Pool) {
-    use rustango::core::{Assignment, UpdateQuery, WhereExpr};
     if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
         return;
     }
@@ -1244,15 +1247,13 @@ async fn admin_writes_judge_a_concurrent_change(pool: &Pool) {
             "title=edited&owner_id=1".to_owned(),
         ),
     ] {
-        let mut tx = rustango::sql::write_transaction(pool).await.expect("tx");
+        let mut tx = sql::write_transaction(pool).await.expect("tx");
         let edit = UpdateQuery::new(
             Race::SCHEMA,
             vec![Assignment::new("title", SqlValue::from("locked"))],
             WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(id))),
         );
-        rustango::sql::update_tx(&edit, &mut tx)
-            .await
-            .expect("edit");
+        sql::update_tx(&edit, &mut tx).await.expect("edit");
         let call = tokio::spawn({
             let (pool, uri) = (pool.clone(), uri.clone());
             async move { post(&pool, &uri, &form).await.0 }

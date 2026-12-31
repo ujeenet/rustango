@@ -7,7 +7,7 @@
 
 #![cfg(all(feature = "postgres", feature = "mcp", feature = "testkit"))]
 
-use rustango::auth::permissions::set_user_perm;
+use rustango::auth::permissions::{set_user_perm, Grantor, UserId};
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::{
     create_skill, create_user_key, list_user_keys, map_skill_to_permission,
@@ -78,15 +78,9 @@ async fn user_key_capabilities_follow_permissions_on_pg() {
 
     // Owner holds the coaching permission; a mapped skill bundles the tool.
     let uid = make_user(&pool, "ukpg_alice").await;
-    set_user_perm(
-        rustango::auth::permissions::Grantor::System,
-        rustango::auth::permissions::UserId::new(uid),
-        "ukpg.coach",
-        true,
-        &pool,
-    )
-    .await
-    .expect("perm");
+    set_user_perm(Grantor::System, UserId::new(uid), "ukpg.coach", true, &pool)
+        .await
+        .expect("perm");
     create_skill(&pool, "ukpg_coach", "Coach", "", "", &["coach_log".into()])
         .await
         .expect("skill");
@@ -131,15 +125,9 @@ async fn a_user_key_request_reads_each_row_once() {
         return;
     };
     let uid = make_user(&pool, "ukpg_carol").await;
-    set_user_perm(
-        rustango::auth::permissions::Grantor::System,
-        rustango::auth::permissions::UserId::new(uid),
-        "ukpg.count",
-        true,
-        &pool,
-    )
-    .await
-    .expect("perm");
+    set_user_perm(Grantor::System, UserId::new(uid), "ukpg.count", true, &pool)
+        .await
+        .expect("perm");
     create_skill(&pool, "ukpg_count", "Count", "", "", &["coach_log".into()])
         .await
         .expect("skill");

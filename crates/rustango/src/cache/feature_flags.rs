@@ -242,8 +242,9 @@ fn bucket_for(name: &str, user_id: &str) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cache::InMemoryCache;
+    use crate::cache::{Cache, InMemoryCache};
     use std::sync::Arc as StdArc;
+    use std::sync::Mutex;
 
     fn flags() -> FeatureFlags {
         let cache: BoxedCache = StdArc::new(InMemoryCache::new());
@@ -425,37 +426,28 @@ mod tests {
     /// Records the TTL of every write, so a test sees what reaches the backend.
     struct TtlSpy {
         inner: InMemoryCache,
-        ttls: std::sync::Mutex<Vec<Option<Duration>>>,
+        ttls: Mutex<Vec<Option<Duration>>>,
     }
 
     #[async_trait::async_trait]
-    impl crate::cache::Cache for TtlSpy {
-        async fn touch(
-            &self,
-            k: &str,
-            ttl: Option<std::time::Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+    impl Cache for TtlSpy {
+        async fn touch(&self, k: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
             self.inner.touch(k, ttl).await
         }
-        async fn get(&self, k: &str) -> Result<Option<String>, crate::cache::CacheError> {
+        async fn get(&self, k: &str) -> Result<Option<String>, CacheError> {
             self.inner.get(k).await
         }
-        async fn set(
-            &self,
-            k: &str,
-            v: &str,
-            ttl: Option<Duration>,
-        ) -> Result<(), crate::cache::CacheError> {
+        async fn set(&self, k: &str, v: &str, ttl: Option<Duration>) -> Result<(), CacheError> {
             self.ttls.lock().unwrap().push(ttl);
             self.inner.set(k, v, ttl).await
         }
-        async fn delete(&self, k: &str) -> Result<(), crate::cache::CacheError> {
+        async fn delete(&self, k: &str) -> Result<(), CacheError> {
             self.inner.delete(k).await
         }
-        async fn exists(&self, k: &str) -> Result<bool, crate::cache::CacheError> {
+        async fn exists(&self, k: &str) -> Result<bool, CacheError> {
             self.inner.exists(k).await
         }
-        async fn clear(&self) -> Result<(), crate::cache::CacheError> {
+        async fn clear(&self) -> Result<(), CacheError> {
             self.inner.clear().await
         }
     }
@@ -491,7 +483,7 @@ mod tests {
     async fn opt_in_ttl_reaches_every_write_and_expires() {
         let spy = StdArc::new(TtlSpy {
             inner: InMemoryCache::new(),
-            ttls: std::sync::Mutex::new(Vec::new()),
+            ttls: Mutex::new(Vec::new()),
         });
         let ttl = Duration::from_millis(1);
         let f = FeatureFlags::new(spy.clone()).ttl(ttl);
@@ -506,7 +498,7 @@ mod tests {
     struct DownCache;
 
     #[async_trait::async_trait]
-    impl crate::cache::Cache for DownCache {
+    impl Cache for DownCache {
         async fn touch(&self, _: &str, _: Option<Duration>) -> Result<bool, CacheError> {
             Err(CacheError::Connection("down".into()))
         }
@@ -558,7 +550,7 @@ mod tests {
     struct OneKeyDown(InMemoryCache, &'static str);
 
     #[async_trait::async_trait]
-    impl crate::cache::Cache for OneKeyDown {
+    impl Cache for OneKeyDown {
         async fn touch(&self, k: &str, t: Option<Duration>) -> Result<bool, CacheError> {
             self.0.touch(k, t).await
         }

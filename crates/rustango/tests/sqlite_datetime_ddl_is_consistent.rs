@@ -28,6 +28,7 @@
 //! those backends and are not matched here: `MySQL` and Postgres have
 //! real datetime types and never had this defect.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 fn src_root() -> PathBuf {
@@ -36,7 +37,7 @@ fn src_root() -> PathBuf {
 
 /// Every `.rs` file under `src/`, recursively.
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for e in entries.flatten() {
@@ -62,7 +63,7 @@ fn no_sqlite_ddl_defaults_a_datetime_to_current_timestamp() {
 
     let mut hits = Vec::new();
     for path in &files {
-        let Ok(text) = std::fs::read_to_string(path) else {
+        let Ok(text) = fs::read_to_string(path) else {
             continue;
         };
         for (i, line) in text.lines().enumerate() {
@@ -158,7 +159,7 @@ fn every_sqlite_strftime_default_uses_the_canonical_format() {
 
     let mut hits = Vec::new();
     for path in &files {
-        let Ok(text) = std::fs::read_to_string(path) else {
+        let Ok(text) = fs::read_to_string(path) else {
             continue;
         };
         for (i, line) in text.lines().enumerate() {
@@ -202,7 +203,7 @@ fn every_sqlite_strftime_default_uses_the_canonical_format() {
 /// the failure mode it exists to prevent, one level up.
 #[test]
 fn the_canonical_format_is_still_what_the_crate_uses() {
-    let sqlite_rs = std::fs::read_to_string(src_root().join("sql/sqlite.rs")).expect("read");
+    let sqlite_rs = fs::read_to_string(src_root().join("sql/sqlite.rs")).expect("read");
     assert!(
         sqlite_rs.contains(&format!(
             "pub(crate) const SQLITE_DATETIME_FORMAT: &str = \"{CANONICAL}\";"

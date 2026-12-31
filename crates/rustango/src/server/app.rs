@@ -25,6 +25,13 @@
 //! run. The same code with `DATABASE_URL=postgres://...` boots
 //! against Postgres unchanged.
 
+use crate::http::error_format::ErrorFormat;
+#[cfg(feature = "template_views")]
+use crate::http::error_pages::ErrorPagesLayer;
+use crate::middleware::atomic_request::AtomicRequests;
+use crate::observe;
+use crate::server::shutdown;
+use std::error;
 use std::sync::Arc;
 
 use axum::Router;
@@ -39,9 +46,9 @@ pub struct AppBuilder {
     api: Option<Router>,
     schemas: Vec<&'static ModelSchema>,
     #[cfg(feature = "template_views")]
-    error_pages: Option<crate::http::error_pages::ErrorPagesLayer>,
-    atomic_requests: Option<crate::middleware::atomic_request::AtomicRequests>,
-    error_format: crate::http::error_format::ErrorFormat,
+    error_pages: Option<ErrorPagesLayer>,
+    atomic_requests: Option<AtomicRequests>,
+    error_format: ErrorFormat,
 }
 
 impl AppBuilder {
@@ -59,7 +66,7 @@ impl AppBuilder {
     /// # Errors
     /// No database configured, unsupported scheme for the active
     /// feature set, or driver connect failure.
-    pub async fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
+    pub async fn from_env() -> Result<Self, Box<dyn error::Error>> {
         // `bootstrap` may run before `serve` reads it.
         crate::server::shutdown::ServeRuntime::default().or_env()?;
         let url = crate::env::database_url_from_env().map_err(|e| {
@@ -85,9 +92,9 @@ impl AppBuilder {
             api: None,
             schemas: Vec::new(),
             #[cfg(feature = "template_views")]
-            error_pages: Some(crate::http::error_pages::ErrorPagesLayer::new().navigation_only()),
+            error_pages: Some(ErrorPagesLayer::new().navigation_only()),
             atomic_requests: None,
-            error_format: crate::http::error_format::ErrorFormat::default(),
+            error_format: ErrorFormat::default(),
         }
     }
 
@@ -122,7 +129,7 @@ impl AppBuilder {
     pub async fn bootstrap(
         mut self,
         schemas: &[&'static ModelSchema],
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    ) -> Result<Self, Box<dyn error::Error>> {
         use crate::migrate::ddl;
         let dialect = self.pool.dialect();
         for schema in schemas {
@@ -167,7 +174,7 @@ impl AppBuilder {
     /// ```
     #[must_use]
     pub fn api(mut self, router: Router) -> Self {
-        self.api = Some(crate::observe::routes(router));
+        self.api = Some(observe::routes(router));
         self
     }
 
@@ -175,10 +182,7 @@ impl AppBuilder {
     /// response that is not 2xx/3xx, or a panic, rolls back every write it
     /// made there. See [`crate::middleware::atomic_request`].
     #[must_use]
-    pub fn atomic_requests(
-        mut self,
-        requests: crate::middleware::atomic_request::AtomicRequests,
-    ) -> Self {
+    pub fn atomic_requests(mut self, requests: AtomicRequests) -> Self {
         self.atomic_requests = Some(requests);
         self
     }
@@ -189,10 +193,7 @@ impl AppBuilder {
     /// turns the pages off.
     #[cfg(feature = "template_views")]
     #[must_use]
-    pub fn error_pages(
-        mut self,
-        layer: impl Into<Option<crate::http::error_pages::ErrorPagesLayer>>,
-    ) -> Self {
+    pub fn error_pages(mut self, layer: impl Into<Option<ErrorPagesLayer>>) -> Self {
         self.error_pages = layer.into();
         self
     }
@@ -201,7 +202,7 @@ impl AppBuilder {
     /// rejected bodies, panics. Default
     /// [`ErrorFormat::Rustango`](crate::http::error_format::ErrorFormat::Rustango).
     #[must_use]
-    pub fn error_format(mut self, format: crate::http::error_format::ErrorFormat) -> Self {
+    pub fn error_format(mut self, format: ErrorFormat) -> Self {
         self.error_format = format;
         self
     }
@@ -218,7 +219,7 @@ impl AppBuilder {
     /// # Errors
     /// `bind` failure, or the underlying `axum::serve` returning
     /// an error.
-    pub async fn serve(self, addr: &str) -> Result<(), Box<dyn std::error::Error>> {
+    pub async fn serve(self, addr: &str) -> Result<(), Box<dyn error::Error>> {
         super::refuse_unsealed_key()?;
         // Its login routes were mounted when the app built its router.
         #[cfg(feature = "admin")]
@@ -227,17 +228,11 @@ impl AppBuilder {
         let options = crate::server::shutdown::ServeOptions::from_env()?;
         crate::server::pool_fit::warn_small_pool(options, &self.pool);
         let app = self.into_service();
-        crate::observe::announce();
+        observe::announce();
         let listener =
             crate::server::bind_announced(addr, None, crate::server::shutdown::AddrFrom::Code)
                 .await?;
-        crate::server::shutdown::serve_app(
-            options,
-            listener,
-            app,
-            crate::server::shutdown::DEFAULT_DRAIN_TIMEOUT,
-        )
-        .await?;
+        shutdown::serve_app(options, listener, app, shutdown::DEFAULT_DRAIN_TIMEOUT).await?;
         Ok(())
     }
 
@@ -302,6 +297,17 @@ impl Clone for OwnPool {
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "sqlite")]
+    use axum::body::Body;
+    #[cfg(feature = "sqlite")]
+    use axum::http::{Request, StatusCode};
+    #[cfg(feature = "sqlite")]
+    use axum::{body, routing, Extension};
+    #[cfg(feature = "sqlite")]
+    use serde_json::Value;
+    #[cfg(feature = "sqlite")]
+    use std::hint;
+
+    #[cfg(feature = "sqlite")]
     use super::*;
 
     #[cfg(feature = "sqlite")]
@@ -329,8 +335,8 @@ mod tests {
         let build = |pool: Pool| {
             AppBuilder::from_pool(pool).api(Router::new().route(
                 "/boom",
-                axum::routing::get(|| async {
-                    if std::hint::black_box(true) {
+                routing::get(|| async {
+                    if hint::black_box(true) {
                         panic!("boom password=hunter2");
                     }
                     "unreachable"
@@ -340,16 +346,14 @@ mod tests {
         let get = |app: &Router, path: &str, accept: &str| {
             let (app, req) = (
                 app.clone(),
-                axum::http::Request::get(path)
+                Request::get(path)
                     .header("accept", accept)
-                    .body(axum::body::Body::empty())
+                    .body(Body::empty())
                     .unwrap(),
             );
             async move {
                 let res = app.oneshot(req).await.unwrap();
-                let body = axum::body::to_bytes(res.into_body(), usize::MAX)
-                    .await
-                    .unwrap();
+                let body = body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
                 String::from_utf8(body.to_vec()).unwrap()
             }
         };
@@ -362,7 +366,7 @@ mod tests {
             assert!(!page.contains("hunter2"), "{path}: {page}");
             for (app, accept) in [(&app, "application/json"), (&off, "text/html")] {
                 let body = get(app, path, accept).await;
-                let json = serde_json::from_str::<serde_json::Value>(&body);
+                let json = serde_json::from_str::<Value>(&body);
                 assert!(json.is_ok(), "{path} {accept}: {body}");
             }
         }
@@ -376,22 +380,19 @@ mod tests {
         let pool = Pool::connect("sqlite::memory:").await.unwrap();
         let api = Router::new().route(
             "/boom",
-            axum::routing::get(|| async {
-                if std::hint::black_box(true) {
+            routing::get(|| async {
+                if hint::black_box(true) {
                     panic!("boom-2069");
                 }
                 "unreachable"
             }),
         );
         let app = AppBuilder::from_pool(pool).api(api).into_app();
-        let req = axum::http::Request::builder()
-            .uri("/boom")
-            .body(axum::body::Body::empty())
-            .unwrap();
+        let req = Request::builder().uri("/boom").body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
-        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["message"], crate::error::body::OPAQUE_SERVER_ERROR);
         assert!(!v.to_string().contains("boom-2069"), "{v}");
     }
@@ -406,22 +407,18 @@ mod tests {
         let sink = seen.clone();
         let api = Router::new().route(
             "/",
-            axum::routing::get(move |axum::Extension(pool): axum::Extension<Arc<Pool>>| {
+            routing::get(move |Extension(pool): Extension<Arc<Pool>>| {
                 sink.lock().unwrap().push(pool);
                 async { "ok" }
             }),
         );
         let app = AppBuilder::from_pool(pool).api(api).into_service();
-        let get = || {
-            axum::http::Request::get("/")
-                .body(axum::body::Body::empty())
-                .unwrap()
-        };
+        let get = || Request::get("/").body(Body::empty()).unwrap();
         let mut one = app.clone();
         for _ in 0..2 {
             let resp = one.ready().await.unwrap();
             let resp = tower::Service::call(resp, get()).await.unwrap();
-            assert_eq!(resp.status(), axum::http::StatusCode::OK);
+            assert_eq!(resp.status(), StatusCode::OK);
         }
         app.clone().oneshot(get()).await.unwrap();
         let seen = seen.lock().unwrap();
@@ -435,17 +432,14 @@ mod tests {
     async fn the_builder_renders_framework_errors() {
         use tower::ServiceExt as _;
         let pool = Pool::connect("sqlite::memory:").await.unwrap();
-        let api = Router::new().route("/a", axum::routing::get(|| async { "a" }));
+        let api = Router::new().route("/a", routing::get(|| async { "a" }));
         let app = AppBuilder::from_pool(pool)
             .api(api)
             .error_format(crate::http::error_format::ErrorFormat::ProblemDetails)
             .into_app();
-        let req = axum::http::Request::builder()
-            .uri("/nope")
-            .body(axum::body::Body::empty())
-            .unwrap();
+        let req = Request::builder().uri("/nope").body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             resp.headers()[axum::http::header::CONTENT_TYPE],
             "application/problem+json"
@@ -460,8 +454,8 @@ mod tests {
         let pool = Pool::connect("sqlite::memory:").await.unwrap();
         let routes = Router::new().route(
             "/boom",
-            axum::routing::get(|| async {
-                if std::hint::black_box(true) {
+            routing::get(|| async {
+                if hint::black_box(true) {
                     panic!("boom-2168");
                 }
                 "unreachable"
@@ -475,12 +469,9 @@ mod tests {
             },
         ));
         let app = AppBuilder::from_pool(pool).api(api).into_app();
-        let req = axum::http::Request::builder()
-            .uri("/boom")
-            .body(axum::body::Body::empty())
-            .unwrap();
+        let req = Request::builder().uri("/boom").body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(resp.headers().get("x-user-layer").unwrap(), "1");
     }
 }

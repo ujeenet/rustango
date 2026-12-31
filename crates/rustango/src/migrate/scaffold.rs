@@ -18,6 +18,8 @@
 //! [`SINGLE_TENANT_MANAGE_BIN`] for a plain `Cli`; `crate::tenancy`
 //! ships a tenancy-aware template of its own.
 
+use super::ProjectEngine;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::error::MigrateError;
@@ -77,8 +79,8 @@ pub struct StartAppReport {
 /// scaffolded image ships.
 pub(crate) fn startapp_next(project_root: &Path) -> Vec<String> {
     let migrations = project_root.join("migrations");
-    match super::ProjectEngine::of_project(&migrations) {
-        Ok(super::ProjectEngine::V2 { .. }) => vec![
+    match ProjectEngine::of_project(&migrations) {
+        Ok(ProjectEngine::V2 { .. }) => vec![
             "cargo run -- dbmigrate make".to_owned(),
             "cargo run -- dbmigrate apply".to_owned(),
         ],
@@ -111,7 +113,7 @@ pub fn startapp(
     let base_label = slash_path(&base_dir);
     let app_dir = project_root.join(&base_dir).join(&opts.app_name);
     if !app_dir.exists() {
-        std::fs::create_dir_all(&app_dir)?;
+        fs::create_dir_all(&app_dir)?;
     }
 
     let mod_body = render_mod_template(&opts.app_name);
@@ -168,7 +170,7 @@ pub fn startapp(
     if let Some(template) = opts.manage_bin {
         let bin_dir = project_root.join(&crate_src).join("bin");
         if !bin_dir.exists() {
-            std::fs::create_dir_all(&bin_dir)?;
+            fs::create_dir_all(&bin_dir)?;
         }
         let path = bin_dir.join("manage.rs");
         let rel = format!("{}/bin/manage.rs", slash_path(&crate_src));
@@ -322,13 +324,13 @@ fn register_in_crate_root(
 /// A member's `rgo = { workspace = true }` takes the rename from the
 /// workspace root's `[workspace.dependencies]`.
 pub(crate) fn renamed_dep(root: &Path) -> Option<String> {
-    let toml = std::fs::read_to_string(root.join("Cargo.toml")).ok()?;
+    let toml = fs::read_to_string(root.join("Cargo.toml")).ok()?;
     renamed_dep_in(&toml)
         .or_else(|| {
             let ws = root
                 .ancestors()
                 .skip(1)
-                .filter_map(|d| std::fs::read_to_string(d.join("Cargo.toml")).ok())
+                .filter_map(|d| fs::read_to_string(d.join("Cargo.toml")).ok())
                 .find(|t| t.lines().any(|l| l.trim() == "[workspace]"))?;
             renamed_dep_in(&ws).filter(|k| inherits_dep(&toml, k))
         })
@@ -338,7 +340,7 @@ pub(crate) fn renamed_dep(root: &Path) -> Option<String> {
 /// Whether `root`'s Cargo.toml turns `feature` on for its rustango dependency,
 /// under any key, in any layout.
 pub(crate) fn dep_has_feature(root: &Path, feature: &str) -> bool {
-    let Ok(toml) = std::fs::read_to_string(root.join("Cargo.toml")) else {
+    let Ok(toml) = fs::read_to_string(root.join("Cargo.toml")) else {
         return false;
     };
     let dep = renamed_dep(root).unwrap_or_else(|| "rustango".to_owned());
@@ -460,7 +462,7 @@ fn write_or_skip(
         report.skipped.push(rel.to_owned());
         return Ok(());
     }
-    std::fs::write(path, body)?;
+    fs::write(path, body)?;
     report.written.push(rel.to_owned());
     Ok(())
 }
@@ -512,7 +514,7 @@ pub(crate) fn add_cli_nest(
     call: &str,
 ) -> Result<bool, MigrateError> {
     let path = project_root.join("src/main.rs");
-    let Ok(body) = std::fs::read_to_string(&path) else {
+    let Ok(body) = fs::read_to_string(&path) else {
         return Ok(false);
     };
     let is_code = |l: &&str| !l.trim_start().starts_with("//");
@@ -539,7 +541,7 @@ pub(crate) fn add_cli_nest(
         out.push_str(line);
         out.push('\n');
     }
-    std::fs::write(path, out)?;
+    fs::write(path, out)?;
     Ok(true)
 }
 
@@ -559,7 +561,7 @@ pub(crate) fn copy_dir_in_dockerfile(
     dir: &str,
 ) -> Result<DockerCopy, MigrateError> {
     let path = project_root.join("Dockerfile");
-    let Ok(body) = std::fs::read_to_string(&path) else {
+    let Ok(body) = fs::read_to_string(&path) else {
         return Ok(DockerCopy::NoDockerfile);
     };
     let line = format!("COPY {dir} /app/{dir}");
@@ -570,7 +572,7 @@ pub(crate) fn copy_dir_in_dockerfile(
     if !body.contains(anchor) {
         return Ok(DockerCopy::NoPlace);
     }
-    std::fs::write(path, body.replacen(anchor, &format!("{anchor}{line}\n"), 1))?;
+    fs::write(path, body.replacen(anchor, &format!("{anchor}{line}\n"), 1))?;
     Ok(DockerCopy::Added)
 }
 
@@ -584,7 +586,7 @@ fn try_register_app_in_entry(
     path: &Path,
     app_name: &str,
 ) -> Result<EntryEditOutcome, MigrateError> {
-    let body = std::fs::read_to_string(path)?;
+    let body = fs::read_to_string(path)?;
     // In a library the module must be `pub`, or the binaries that
     // reach it as `my_app::<name>` cannot see it. A binary-only
     // layout wants a plain `mod`.
@@ -638,7 +640,7 @@ fn try_register_app_in_entry(
         out.push_str(&needle);
         out.push('\n');
     }
-    std::fs::write(path, out)?;
+    fs::write(path, out)?;
     Ok(EntryEditOutcome::Patched)
 }
 
@@ -649,7 +651,7 @@ fn try_register_app_in_entry(
 /// Without a `Router::new()` call, returns `CouldNotFindAnchor` and
 /// the caller prints a manual-step hint.
 fn try_merge_into_urls(path: &Path, router: &str) -> Result<EntryEditOutcome, MigrateError> {
-    let body = std::fs::read_to_string(path)?;
+    let body = fs::read_to_string(path)?;
     let merge_call = format!(".merge({router})");
     if body.contains(&merge_call) {
         return Ok(EntryEditOutcome::AlreadyRegistered);
@@ -681,7 +683,7 @@ fn try_merge_into_urls(path: &Path, router: &str) -> Result<EntryEditOutcome, Mi
             out.push('\n');
         }
     }
-    std::fs::write(path, out)?;
+    fs::write(path, out)?;
     Ok(EntryEditOutcome::Patched)
 }
 
@@ -937,8 +939,8 @@ mod tests {
         let pid = std::process::id();
         let mut p = std::env::temp_dir();
         p.push(format!("rustango_scaffold_{label}_{pid}_{n}"));
-        let _ = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(&p).unwrap();
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
         p
     }
 
@@ -947,8 +949,8 @@ mod tests {
     #[test]
     fn registering_into_lib_rs_uses_pub_mod() {
         let root = fresh_root("reg_lib");
-        std::fs::create_dir_all(root.join("src")).unwrap();
-        std::fs::write(
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
             root.join("src/lib.rs"),
             "//! probe\n\npub mod settings;\npub mod urls;\n",
         )
@@ -963,7 +965,7 @@ mod tests {
         )
         .unwrap();
 
-        let body = std::fs::read_to_string(root.join("src/lib.rs")).unwrap();
+        let body = fs::read_to_string(root.join("src/lib.rs")).unwrap();
         assert!(
             body.contains("pub mod blog;"),
             "a private `mod blog;` in lib.rs is invisible to src/bin/: {body}"
@@ -974,15 +976,15 @@ mod tests {
             body.find("pub mod blog;") > body.find("pub mod settings;"),
             "the new module should join the existing `pub mod` run: {body}"
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A binary-only project (no lib.rs) keeps the plain `mod`.
     #[test]
     fn registering_into_main_rs_uses_plain_mod() {
         let root = fresh_root("reg_main");
-        std::fs::create_dir_all(root.join("src")).unwrap();
-        std::fs::write(
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
             root.join("src/main.rs"),
             "//! probe\n\nmod urls;\n\nfn main() {}\n",
         )
@@ -997,13 +999,13 @@ mod tests {
         )
         .unwrap();
 
-        let body = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+        let body = fs::read_to_string(root.join("src/main.rs")).unwrap();
         assert!(body.contains("mod blog;"), "{body}");
         assert!(
             !body.contains("pub mod blog;"),
             "a binary crate has nothing to export to: {body}"
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Re-running must not add a second declaration, whichever
@@ -1015,8 +1017,8 @@ mod tests {
             ("src/main.rs", "//! probe\n\nmod blog;\n\nfn main() {}\n"),
         ] {
             let root = fresh_root("reg_idem");
-            std::fs::create_dir_all(root.join("src")).unwrap();
-            std::fs::write(root.join(entry), existing).unwrap();
+            fs::create_dir_all(root.join("src")).unwrap();
+            fs::write(root.join(entry), existing).unwrap();
 
             startapp(
                 &root,
@@ -1027,13 +1029,13 @@ mod tests {
             )
             .unwrap();
 
-            let body = std::fs::read_to_string(root.join(entry)).unwrap();
+            let body = fs::read_to_string(root.join(entry)).unwrap();
             assert_eq!(
                 body.matches("mod blog;").count(),
                 1,
                 "{entry} gained a duplicate declaration: {body}"
             );
-            let _ = std::fs::remove_dir_all(&root);
+            let _ = fs::remove_dir_all(&root);
         }
     }
 
@@ -1063,7 +1065,7 @@ mod tests {
             let p = root.join("src").join("blog").join(f);
             assert!(p.exists(), "{}", p.display());
         }
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A project whose Cargo.toml renames the dependency to `rgo` gets
@@ -1071,8 +1073,8 @@ mod tests {
     #[test]
     fn renamed_dependency_reaches_every_file() {
         let root = fresh_root("alias");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = \"short\"\n\n[dependencies]\n\
              rgo = { package = \"rustango\", version = \"0.61\" }\n",
@@ -1093,16 +1095,16 @@ mod tests {
             .into_iter()
             .chain([root.join("src").join("bin").join("manage.rs")]);
         for p in files {
-            let body = std::fs::read_to_string(&p).unwrap();
+            let body = fs::read_to_string(&p).unwrap();
             assert!(!body.contains("rustango::"), "{}: {body}", p.display());
             assert!(!body.contains("#[rustango("), "{}: {body}", p.display());
         }
-        let models = std::fs::read_to_string(blog.join("models.rs")).unwrap();
+        let models = fs::read_to_string(blog.join("models.rs")).unwrap();
         assert!(
             models.contains("use rgo::Model;") && models.contains("#[rgo("),
             "{models}"
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// `rgo = { workspace = true }` reads the rename from the workspace root.
@@ -1110,32 +1112,32 @@ mod tests {
     fn renamed_dep_follows_a_workspace_dependency() {
         let ws = fresh_root("alias_ws");
         let member = ws.join("crates").join("app");
-        std::fs::create_dir_all(&member).unwrap();
-        std::fs::write(
+        fs::create_dir_all(&member).unwrap();
+        fs::write(
             ws.join("Cargo.toml"),
             "[workspace]\nmembers = [\"crates/app\"]\n\n[workspace.dependencies]\n\
              rgo = { package = \"rustango\", version = \"0.61\" }\n",
         )
         .unwrap();
-        std::fs::write(
+        fs::write(
             member.join("Cargo.toml"),
             "[package]\nname = \"app\"\n\n[dependencies]\nrgo = { workspace = true }\n",
         )
         .unwrap();
         assert_eq!(renamed_dep(&member).as_deref(), Some("rgo"));
-        std::fs::write(
+        fs::write(
             member.join("Cargo.toml"),
             "[package]\nname = \"app\"\n\n[dependencies.rgo]\nworkspace = true\n",
         )
         .unwrap();
         assert_eq!(renamed_dep(&member).as_deref(), Some("rgo"));
-        std::fs::write(
+        fs::write(
             member.join("Cargo.toml"),
             "[package]\nname = \"app\"\n\n[dependencies]\nrustango = \"0.61\"\n",
         )
         .unwrap();
         assert_eq!(renamed_dep(&member), None);
-        let _ = std::fs::remove_dir_all(&ws);
+        let _ = fs::remove_dir_all(&ws);
     }
 
     #[test]
@@ -1176,7 +1178,7 @@ mod tests {
         .unwrap();
         assert!(second.written.is_empty());
         assert_eq!(second.skipped.len(), 5);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1192,9 +1194,9 @@ mod tests {
         )
         .unwrap();
         assert!(report.written.contains(&"src/bin/manage.rs".to_owned()));
-        let body = std::fs::read_to_string(root.join("src/bin/manage.rs")).unwrap();
+        let body = fs::read_to_string(root.join("src/bin/manage.rs")).unwrap();
         assert!(body.contains("rustango::manage::Cli::new()"), "{body}");
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// The bin resolves the URL like `Cli` (DB_* too) and serves
@@ -1219,7 +1221,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, MigrateError::Validation(_)));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// `mod type;` does not compile, so `startapp type` must refuse.
@@ -1371,13 +1373,12 @@ mod tests {
             },
         )
         .unwrap();
-        let body =
-            std::fs::read_to_string(root.join("src").join("blog").join("models.rs")).unwrap();
+        let body = fs::read_to_string(root.join("src").join("blog").join("models.rs")).unwrap();
         assert!(body.contains("use rustango_orm::sql::Auto;"));
         assert!(body.contains("use rustango_orm::Model;"));
         // Per-app `tests.rs` also picks up the rename.
         let tests_body =
-            std::fs::read_to_string(root.join("src").join("blog").join("tests.rs")).unwrap();
+            fs::read_to_string(root.join("src").join("blog").join("tests.rs")).unwrap();
         assert!(tests_body.contains("use rustango_orm::core::ModelEntry;"));
     }
 
@@ -1395,28 +1396,26 @@ mod tests {
             },
         )
         .unwrap();
-        let models =
-            std::fs::read_to_string(root.join("src").join("posts").join("models.rs")).unwrap();
+        let models = fs::read_to_string(root.join("src").join("posts").join("models.rs")).unwrap();
         assert!(models.contains("pub struct Post {"), "models: {models}");
         assert!(models.contains("table = \"post\""), "models: {models}");
         assert!(models.contains("admin("), "models: {models}");
         assert!(models.contains("auto_now_add"), "models: {models}");
-        let tests =
-            std::fs::read_to_string(root.join("src").join("posts").join("tests.rs")).unwrap();
+        let tests = fs::read_to_string(root.join("src").join("posts").join("tests.rs")).unwrap();
         assert!(
             tests.contains("starter_model_registered_in_inventory"),
             "tests: {tests}"
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn auto_mount_inserts_mod_after_existing_mods() {
         let root = fresh_root("automount_main");
         let src = root.join("src");
-        std::fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&src).unwrap();
         let main = src.join("main.rs");
-        std::fs::write(
+        fs::write(
             &main,
             "//! example main.rs\n\
              \n\
@@ -1434,7 +1433,7 @@ mod tests {
             },
         )
         .unwrap();
-        let body = std::fs::read_to_string(&main).unwrap();
+        let body = fs::read_to_string(&main).unwrap();
         assert!(body.contains("mod shop;"), "body was {body}");
         assert!(report.patched.iter().any(|p| p.contains("main.rs")));
         // Re-running is idempotent; no double-add.
@@ -1447,9 +1446,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(report2.patched.len(), 0, "second run should not patch");
-        let body2 = std::fs::read_to_string(&main).unwrap();
+        let body2 = fs::read_to_string(&main).unwrap();
         assert_eq!(body2.matches("mod shop;").count(), 1);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// With no entry file to patch, the `mod` step is a manual one; the
@@ -1457,7 +1456,7 @@ mod tests {
     #[test]
     fn no_entry_file_leaves_a_manual_mod_step() {
         let root = fresh_root("automount_no_entry");
-        std::fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
         let report = startapp(
             &root,
             &StartAppOptions {
@@ -1474,18 +1473,18 @@ mod tests {
             "{:?}",
             report.manual_steps
         );
-        let mod_rs = std::fs::read_to_string(root.join("src/shop/mod.rs")).unwrap();
+        let mod_rs = fs::read_to_string(root.join("src/shop/mod.rs")).unwrap();
         assert!(!mod_rs.contains("Add `mod shop;`"), "{mod_rs}");
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn auto_mount_appends_merge_call_to_urls_router() {
         let root = fresh_root("automount_urls");
         let src = root.join("src");
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(src.join("main.rs"), "fn main() {}\n").unwrap();
-        std::fs::write(
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("main.rs"), "fn main() {}\n").unwrap();
+        fs::write(
             src.join("urls.rs"),
             "use axum::Router;\n\
              pub fn api() -> Router<()> {\n    \
@@ -1501,28 +1500,28 @@ mod tests {
             },
         )
         .unwrap();
-        let body = std::fs::read_to_string(src.join("urls.rs")).unwrap();
+        let body = fs::read_to_string(src.join("urls.rs")).unwrap();
         assert!(
             body.contains(".merge(crate::shop::urls::api())"),
             "urls.rs was: {body}"
         );
         assert!(report.patched.iter().any(|p| p.contains("urls.rs")));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn auto_mount_emits_manual_step_when_no_anchor() {
         let root = fresh_root("automount_bail");
         let src = root.join("src");
-        std::fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&src).unwrap();
         // A urls.rs with no router-construction anchor must be left
         // alone, with a manual-step hint instead.
-        std::fs::write(
+        fs::write(
             src.join("urls.rs"),
             "// hand-rolled aggregator with no recognisable anchor\npub fn api() {}\n",
         )
         .unwrap();
-        std::fs::write(src.join("main.rs"), "fn main() {}\n").unwrap();
+        fs::write(src.join("main.rs"), "fn main() {}\n").unwrap();
         let report = startapp(
             &root,
             &StartAppOptions {
@@ -1536,7 +1535,7 @@ mod tests {
             "expected a manual-step hint for urls.rs, got: {:?}",
             report.manual_steps
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// `--into apps` lands in `src/apps/`, and the hint names its mod file.
@@ -1545,9 +1544,9 @@ mod tests {
         assert_eq!(into_base_dir("apps"), PathBuf::from("src/apps"));
         assert_eq!(into_base_dir("src/apps"), PathBuf::from("src/apps"));
         let root = fresh_root("into_nested");
-        std::fs::create_dir_all(root.join("src")).unwrap();
-        std::fs::write(root.join("src/lib.rs"), "pub mod urls;\n").unwrap();
-        std::fs::write(
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/lib.rs"), "pub mod urls;\n").unwrap();
+        fs::write(
             root.join("src/urls.rs"),
             "pub fn api() -> axum::Router<()> {\n    Router::new()\n}\n",
         )
@@ -1583,8 +1582,8 @@ mod tests {
         );
         // Nothing patched: lib.rs and urls.rs name `apps`, which the user owns.
         assert!(report.patched.is_empty(), "{:?}", report.patched);
-        let lib = std::fs::read_to_string(root.join("src/lib.rs")).unwrap();
+        let lib = fs::read_to_string(root.join("src/lib.rs")).unwrap();
         assert_eq!(lib, "pub mod urls;\n");
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 }

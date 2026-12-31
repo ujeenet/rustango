@@ -19,10 +19,15 @@
 //! provisioning (where a migration run is seconds away and a table is
 //! nothing next to it) and can be turned off for a read-only look.
 
+use crate::sql;
+use crate::sql::server::SiblingName;
+use crate::tenancy::rights::RightsReport;
+use crate::tenancy::TenancyError;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use crate::sql::connect_diagnosis::{redact, ConnectDiagnosis, ConnectFault};
-use crate::sql::Pool;
+use crate::sql::{schema_alias, ExecError, Pool};
 
 /// How long to wait for the database to answer.
 ///
@@ -114,16 +119,16 @@ async fn probe(pool: &Pool, url: &str, opts: &Preflight) -> Result<Reachable, Co
 }
 
 /// One raw statement against whichever backend this is.
-async fn raw(pool: &Pool, sql: &str) -> Result<(), crate::sql::ExecError> {
-    crate::sql::raw_execute_pool(sql, Vec::new(), pool).await?;
+async fn raw(pool: &Pool, sql: &str) -> Result<(), ExecError> {
+    sql::raw_execute_pool(sql, Vec::new(), pool).await?;
     Ok(())
 }
 
 /// Classify an `ExecError` the same way a connect failure is
 /// classified, by reaching the `sqlx::Error` it wraps.
-fn diagnose(url: &str, e: &crate::sql::ExecError) -> ConnectDiagnosis {
+fn diagnose(url: &str, e: &ExecError) -> ConnectDiagnosis {
     match e {
-        crate::sql::ExecError::Driver(inner) => ConnectDiagnosis::of(url, inner),
+        ExecError::Driver(inner) => ConnectDiagnosis::of(url, inner),
         other => ConnectDiagnosis::new(ConnectFault::Other, url, other.to_string()),
     }
 }
@@ -135,7 +140,7 @@ fn diagnose(url: &str, e: &crate::sql::ExecError) -> ConnectDiagnosis {
 /// while a webhook provisions, say — must not collide, or a perfectly
 /// good database gets reported as broken.
 async fn verify_writes(pool: &Pool, url: &str) -> Result<(), ConnectDiagnosis> {
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let table = format!(
         "rustango_preflight_{}_{}",
         std::process::id(),
@@ -173,22 +178,17 @@ async fn verify_writes(pool: &Pool, url: &str) -> Result<(), ConnectDiagnosis> {
 pub(crate) async fn sibling_rights(
     url: &str,
     timeout: Duration,
-) -> Result<crate::tenancy::rights::RightsReport, crate::tenancy::TenancyError> {
-    use crate::tenancy::TenancyError;
+) -> Result<RightsReport, TenancyError> {
     let pool = Pool::connect_diagnosed(url, timeout)
         .await
         .map_err(|d| TenancyError::Validation(d.summary()))?;
     // The tenant's database: its names, as its own pools will have them.
-    crate::sql::tag_tenant_database(&pool);
+    sql::tag_tenant_database(&pool);
     let result = async {
         let siblings = managed_siblings(&pool)?;
-        crate::tenancy::rights::RightsReport::for_siblings(
-            &pool,
-            &siblings,
-            crate::sql::server::Rights::Migrate,
-        )
-        .await
-        .map_err(TenancyError::from)
+        RightsReport::for_siblings(&pool, &siblings, crate::sql::server::Rights::Migrate)
+            .await
+            .map_err(TenancyError::from)
     }
     .await;
     pool.close().await;
@@ -196,20 +196,18 @@ pub(crate) async fn sibling_rights(
 }
 
 /// The siblings `pool`'s tenant gets for the managed models' schemas.
-fn managed_siblings(
-    pool: &Pool,
-) -> Result<Vec<crate::sql::server::SiblingName>, crate::tenancy::TenancyError> {
-    if !crate::sql::schema_alias::schema_aliases_configured() {
+fn managed_siblings(pool: &Pool) -> Result<Vec<SiblingName>, TenancyError> {
+    if !schema_alias::schema_aliases_configured() {
         return Ok(Vec::new());
     }
     let snapshot = crate::migrate::SchemaSnapshot::from_registry();
-    let names = crate::sql::schema_alias::for_pool(pool);
-    let own = crate::sql::schema_alias::pool_target_name(pool);
+    let names = schema_alias::for_pool(pool);
+    let own = schema_alias::pool_target_name(pool);
     let mut out = Vec::new();
     for l in snapshot.tables.iter().filter_map(|t| t.schema.as_deref()) {
         let name = names.physical(l)?;
         if own.as_deref() != Some(name) {
-            out.push(crate::sql::server::SiblingName::new(name)?);
+            out.push(SiblingName::new(name)?);
         }
     }
     out.sort();

@@ -2,6 +2,7 @@
 //! file form), rendered with no pool, plus the render rules. The live
 //! apply-and-probe half is in `render_live_tests`.
 
+use std::fs;
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
@@ -10,7 +11,7 @@ use super::format::{decode, File};
 use super::render::{golden, render_file, strip_comments, Place, Unit, UnitKind};
 use super::replay::Ctx;
 use super::state::{Backend, State, Target};
-use super::{Code, LoadError};
+use super::{render, Code, LoadError};
 
 pub(super) const CTX: Ctx<'static> = Ctx {
     target: Target::Tenant,
@@ -655,11 +656,11 @@ fn goldens_render_without_a_pool() {
         }
         let path = golden_dir().join(format!("{name}.sql"));
         if bless {
-            std::fs::create_dir_all(golden_dir()).unwrap();
-            std::fs::write(&path, &text).unwrap();
+            fs::create_dir_all(golden_dir()).unwrap();
+            fs::write(&path, &text).unwrap();
             continue;
         }
-        let want = std::fs::read_to_string(&path)
+        let want = fs::read_to_string(&path)
             .unwrap_or_else(|_| panic!("missing golden {}; run with MV2_BLESS=1", path.display()));
         if want != text {
             failed.push(format!("{name}:\n--- want\n{want}--- got\n{text}"));
@@ -1136,7 +1137,7 @@ fn pg_and_sqlite_merge_consecutive_schema_units() {
     let f = file(&ops);
     let kinds = |b| {
         let (units, _) =
-            super::render::render_plan(&State::default(), &f, "case.json", &CTX, b, Place::Logical)
+            render::render_plan(&State::default(), &f, "case.json", &CTX, b, Place::Logical)
                 .unwrap();
         units
             .iter()
@@ -1176,7 +1177,7 @@ fn a_restore_indexes_its_archive() {
         for b in [Backend::Postgres, Backend::Mysql, Backend::Sqlite] {
             let run = |s: &State, f: &File| {
                 let (units, after) =
-                    super::render::render_plan(s, f, "case.json", &CTX, b, Place::Logical).unwrap();
+                    render::render_plan(s, f, "case.json", &CTX, b, Place::Logical).unwrap();
                 let sql: Vec<String> = units.into_iter().flat_map(|u| u.sql).collect();
                 (sql, after)
             };
@@ -1262,7 +1263,7 @@ fn tx_none_and_own_keep_units_apart() {
             {"op": "add_column", "v": 1, "table": "tx_t", "column": col("c", "i32", json!({}))}])
     };
     let count = |f: &File| {
-        super::render::render_plan(
+        render::render_plan(
             &State::default(),
             f,
             "case.json",
@@ -1318,7 +1319,7 @@ fn mysql_trigger_and_function_ops_are_found() {
                "up": {"mysql": sql, "postgres": null, "sqlite": null}})
     };
     let found = |sql: &str| {
-        super::render::mysql_trigger_or_function_ops(&file(&json!([raw("x", sql)])))
+        render::mysql_trigger_or_function_ops(&file(&json!([raw("x", sql)])))
             .into_iter()
             .map(|(_, kind)| kind)
             .collect::<Vec<_>>()
@@ -1363,5 +1364,5 @@ fn mysql_trigger_and_function_ops_are_found() {
     let other = json!([{"op": "raw_sql", "v": 1, "id": "p", "state": [],
         "up": {"postgres": "CREATE TRIGGER t BEFORE INSERT ON a EXECUTE FUNCTION f()",
                "mysql": null, "sqlite": null}}]);
-    assert!(super::render::mysql_trigger_or_function_ops(&file(&other)).is_empty());
+    assert!(render::mysql_trigger_or_function_ops(&file(&other)).is_empty());
 }

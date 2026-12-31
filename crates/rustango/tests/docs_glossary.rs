@@ -8,6 +8,7 @@
 //!
 //! Run: `cargo test -p rustango --test docs_glossary`
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 const MARKER: &str = "> **New to a term here?**";
@@ -94,7 +95,7 @@ fn covered(term: &str, names: &[String]) -> bool {
 #[test]
 fn every_glossary_box_term_has_an_entry() {
     let docs = docs_dir();
-    let glossary = std::fs::read_to_string(docs.join("glossary.md")).expect("read glossary.md");
+    let glossary = fs::read_to_string(docs.join("glossary.md")).expect("read glossary.md");
     let names = entry_names(&glossary);
     assert!(
         names.len() > 50,
@@ -104,7 +105,7 @@ fn every_glossary_box_term_has_an_entry() {
 
     let mut boxes = 0;
     let mut missing = Vec::new();
-    let mut entries: Vec<_> = std::fs::read_dir(&docs)
+    let mut entries: Vec<_> = fs::read_dir(&docs)
         .expect("read docs/")
         .map(|e| e.expect("dir entry").path())
         .filter(|p| p.extension().is_some_and(|x| x == "md"))
@@ -115,7 +116,7 @@ fn every_glossary_box_term_has_an_entry() {
         if page == "glossary.md" {
             continue;
         }
-        let text = std::fs::read_to_string(&path).expect("read page");
+        let text = fs::read_to_string(&path).expect("read page");
         let Some(found) = glossary_box(&text) else {
             continue;
         };

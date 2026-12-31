@@ -5,8 +5,10 @@
 //! pre-filled, blank on edit keeps it. Audit rows and logs name the
 //! fields that changed, never their values.
 
+use crate::core::Model;
 use crate::core::TextEnum as _;
 use crate::http::Path;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -57,7 +59,7 @@ fn registry_backend(state: &ConsoleState) -> BackendKind {
 }
 
 /// A row for the templates: no password, only whether one is saved.
-fn view(s: &DbServer) -> serde_json::Value {
+fn view(s: &DbServer) -> Value {
     serde_json::json!({
         "name": s.name,
         "backend": s.backend.as_str(),
@@ -134,10 +136,7 @@ fn render_list(
     ctx.insert("prefill", &prefill(form));
     ctx.insert("error", &error);
     ctx.insert("notice", &notice);
-    super::insert_field_text(
-        &mut ctx,
-        <crate::tenancy::DbServer as crate::core::Model>::SCHEMA,
-    );
+    super::insert_field_text(&mut ctx, <crate::tenancy::DbServer as Model>::SCHEMA);
     render(state, "op_db_servers.html", &ctx)
 }
 
@@ -218,7 +217,7 @@ fn explain(e: &DbServerError, name: &str) -> String {
 async fn audit(state: &ConsoleState, op: &auth::Operator, name: &str, verb: &str, fields: &[&str]) {
     let extra = fields
         .iter()
-        .map(|f| ((*f).to_owned(), serde_json::Value::Bool(true)))
+        .map(|f| ((*f).to_owned(), Value::Bool(true)))
         .collect();
     super::emit_registry_audit(&state.registry, TABLE, name, op, verb, extra).await;
 }
@@ -306,10 +305,7 @@ fn render_edit(
     ctx.insert("prefill", &form.map(prefill));
     ctx.insert("error", &error);
     ctx.insert("notice", &notice);
-    super::insert_field_text(
-        &mut ctx,
-        <crate::tenancy::DbServer as crate::core::Model>::SCHEMA,
-    );
+    super::insert_field_text(&mut ctx, <crate::tenancy::DbServer as Model>::SCHEMA);
     render(state, "op_db_server_edit.html", &ctx)
 }
 

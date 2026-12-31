@@ -14,7 +14,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustango::jobs::pg::PgJobQueue;
 use rustango::jobs::{Job, JobError, JobQueue, JobRegistry, JobSink};
@@ -75,8 +75,8 @@ async fn dispatch_persists_and_runs_on_sqlite() {
     q.dispatch(&SqliteDispatchInc).await.expect("dispatch");
 
     // Poll until the handler runs, with a 5s timeout.
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while RAN_DISPATCH.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while RAN_DISPATCH.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     q.shutdown().await;
@@ -155,8 +155,8 @@ async fn pending_count_decreases_as_workers_run() {
     assert_eq!(pending_before, 3, "three pending jobs before start");
 
     q.start().await;
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while q.pending_count().await > 0 && std::time::Instant::now() < deadline {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while q.pending_count().await > 0 && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     q.shutdown().await;

@@ -6,12 +6,15 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use rustango::api::viewset::{OwnedBy, ViewSet};
-use rustango::auth::Principal;
+use axum::Router;
+use chrono::{DateTime, Utc};
+use rustango::api::viewset::{OwnedBy, ViewSet, WritePin};
+use rustango::auth::{Principal, UserId};
 use rustango::core::Model as _;
-use rustango::sql::{sqlx, Auto, Pool};
+use rustango::core::ModelSchema;
+use rustango::sql::{sqlx, Auto, Pool, SqlitePool};
 use rustango::{Model, Serializer};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -46,8 +49,8 @@ struct DocSerializer {
     pub title: String,
 }
 
-async fn pool() -> rustango::sql::SqlitePool {
-    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
+async fn pool() -> SqlitePool {
+    let sq = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -73,7 +76,7 @@ async fn pool() -> rustango::sql::SqlitePool {
     sq
 }
 
-async fn row(sq: &rustango::sql::SqlitePool, id: i64) -> Option<(i64, String, i64)> {
+async fn row(sq: &SqlitePool, id: i64) -> Option<(i64, String, i64)> {
     sqlx::query_as("SELECT owner_id, title, salary FROM vs_wf_doc WHERE id = ?")
         .bind(id)
         .fetch_optional(sq)
@@ -81,7 +84,7 @@ async fn row(sq: &rustango::sql::SqlitePool, id: i64) -> Option<(i64, String, i6
         .expect("read")
 }
 
-async fn count(sq: &rustango::sql::SqlitePool) -> i64 {
+async fn count(sq: &SqlitePool) -> i64 {
     sqlx::query_scalar("SELECT COUNT(*) FROM vs_wf_doc")
         .fetch_one(sq)
         .await
@@ -96,13 +99,12 @@ fn req(method: Method, uri: &str, body: &str, uid: Option<i64>) -> Request<Body>
         .body(Body::from(body.to_owned()))
         .unwrap();
     if let Some(uid) = uid {
-        r.extensions_mut()
-            .insert(Principal::user(rustango::auth::UserId::new(uid)));
+        r.extensions_mut().insert(Principal::user(UserId::new(uid)));
     }
     r
 }
 
-async fn send(app: &axum::Router, r: Request<Body>) -> (StatusCode, Value) {
+async fn send(app: &Router, r: Request<Body>) -> (StatusCode, Value) {
     let resp = app.clone().oneshot(r).await.unwrap();
     let status = resp.status();
     let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
@@ -199,7 +201,7 @@ async fn a_form_body_is_415_unless_accept_forms() {
     assert_eq!(row(&sq, 1).await, Some((1, "g".into(), 30)));
 }
 
-fn owned(sq: &rustango::sql::SqlitePool) -> axum::Router {
+fn owned(sq: &SqlitePool) -> Router {
     ViewSet::for_model(Doc::SCHEMA, DOC_FIELDS)
         .allow_anonymous()
         .filter_backend(OwnedBy::column("owner_id"))
@@ -272,8 +274,7 @@ async fn owned_by_superuser_sees_all_may_set_the_owner() {
         .filter_backend(OwnedBy::column("owner_id").superuser_sees_all())
         .router("/docs", Pool::Sqlite(sq.clone()));
     let mut r = req(Method::PATCH, "/docs/1", r#"{"owner_id":2}"#, None);
-    r.extensions_mut()
-        .insert(Principal::admin(rustango::auth::UserId::new(9)));
+    r.extensions_mut().insert(Principal::admin(UserId::new(9)));
     let (status, _) = send(&app, r).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(row(&sq, 1).await, Some((2, "a".into(), 30)));
@@ -329,7 +330,7 @@ impl rustango::api::viewset::ViewSetFilter for PinOwner {
     fn filter(
         &self,
         _p: &std::collections::HashMap<String, String>,
-        _s: &'static rustango::core::ModelSchema,
+        _s: &'static ModelSchema,
     ) -> Vec<rustango::core::WhereExpr> {
         Vec::new()
     }
@@ -337,9 +338,9 @@ impl rustango::api::viewset::ViewSetFilter for PinOwner {
     fn write_pins(
         &self,
         _parts: &axum::http::request::Parts,
-        _s: &'static rustango::core::ModelSchema,
-    ) -> Vec<rustango::api::viewset::WritePin> {
-        vec![rustango::api::viewset::WritePin::field("owner_id", self.0)]
+        _s: &'static ModelSchema,
+    ) -> Vec<WritePin> {
+        vec![WritePin::field("owner_id", self.0)]
     }
 }
 
@@ -387,15 +388,15 @@ pub struct Item {
     pub note: Option<String>,
     #[rustango(default = "true")]
     pub is_public: bool,
-    pub settings: serde_json::Value,
+    pub settings: Value,
     #[rustango(auto_now_add)]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
     #[rustango(auto_now)]
-    pub updated_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub updated_at: Auto<DateTime<Utc>>,
 }
 
-async fn item_pool() -> rustango::sql::SqlitePool {
-    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
+async fn item_pool() -> SqlitePool {
+    let sq = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -416,7 +417,7 @@ async fn item_pool() -> rustango::sql::SqlitePool {
     sq
 }
 
-fn items(sq: &rustango::sql::SqlitePool) -> axum::Router {
+fn items(sq: &SqlitePool) -> Router {
     ViewSet::for_model(Item::SCHEMA, ITEM_FIELDS)
         .allow_anonymous()
         .accept_forms()
@@ -424,7 +425,7 @@ fn items(sq: &rustango::sql::SqlitePool) -> axum::Router {
 }
 
 /// Create one item through the API; returns its id.
-async fn new_item(app: &axum::Router) -> i64 {
+async fn new_item(app: &Router) -> i64 {
     let body = r#"{"title":"t","status":"live","note":"x","is_public":false,"settings":{"a":1}}"#;
     let (status, v) = send(app, req(Method::POST, "/items", body, None)).await;
     assert_eq!(status, StatusCode::CREATED, "{v}");
@@ -476,7 +477,7 @@ async fn model_validation_failure_is_a_422_field_error() {
     assert!(v["details"]["status"].is_array(), "{v}");
 }
 
-async fn updated_at(sq: &rustango::sql::SqlitePool, id: i64) -> String {
+async fn updated_at(sq: &SqlitePool, id: i64) -> String {
     sqlx::query_scalar("SELECT updated_at FROM vs_wf_item WHERE id = ?")
         .bind(id)
         .fetch_one(sq)
@@ -581,11 +582,7 @@ fn create_spec_does_not_require_defaulted_fields() {
         .unwrap();
     let v = serde_json::to_value(item).unwrap();
     let post = &v["post"]["requestBody"]["content"]["application/json"]["schema"];
-    assert_eq!(
-        post["required"],
-        serde_json::json!(["title", "settings"]),
-        "{post}"
-    );
+    assert_eq!(post["required"], json!(["title", "settings"]), "{post}");
 }
 
 /// JSON null on a NOT NULL field and a junk Bool are 400s, not coerced.
@@ -640,7 +637,7 @@ async fn json_body_is_decoded_by_field_type() {
 #[serializer(model = Item)]
 struct ItemSettingsSerializer {
     pub title: String,
-    pub settings: serde_json::Value,
+    pub settings: Value,
 }
 
 /// A JSON string sent for a Json field is stored as a string, not re-parsed
@@ -673,7 +670,7 @@ async fn a_json_field_stores_the_value_as_sent() {
         );
     }
     let form = rustango::forms::ModelFormFor::<Item>::from_json(
-        &serde_json::json!({"title": "t", "status": "draft", "settings": "dark"}),
+        &json!({"title": "t", "status": "draft", "settings": "dark"}),
     )
     .expect("parses");
     let at = form

@@ -9,6 +9,7 @@
 
 #![cfg(feature = "sqlite")]
 
+use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
@@ -16,8 +17,8 @@ use rustango::migrate::callbacks::MigrationCallbackFut;
 use rustango::migrate::{
     file, sqlmigrate_one, CallbackOp, MigrateError, Migration, Operation, SchemaSnapshot,
 };
-use rustango::register_migration_callback;
 use rustango::sql::Pool;
+use rustango::{migrate, register_migration_callback};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -26,8 +27,8 @@ fn fresh_dir(label: &str) -> PathBuf {
     let pid = std::process::id();
     let mut p = std::env::temp_dir();
     p.push(format!("rustango_runpython_{label}_{pid}_{n}"));
-    let _ = std::fs::remove_dir_all(&p);
-    std::fs::create_dir_all(&p).unwrap();
+    let _ = fs::remove_dir_all(&p);
+    fs::create_dir_all(&p).unwrap();
     p
 }
 
@@ -91,9 +92,7 @@ async fn migrate_fires_registered_callback() {
     let before = FIRED.load(Ordering::SeqCst);
 
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::migrate::migrate(&pool, &dir)
-        .await
-        .expect("migrate");
+    migrate::migrate(&pool, &dir).await.expect("migrate");
 
     let after = FIRED.load(Ordering::SeqCst);
     assert_eq!(
@@ -110,7 +109,7 @@ async fn migrate_with_unknown_callback_surfaces_validation_error() {
     file::write(&dir.join("0001_unknown_cb.json"), &mig).unwrap();
 
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    let err = rustango::migrate::migrate(&pool, &dir).await.unwrap_err();
+    let err = migrate::migrate(&pool, &dir).await.unwrap_err();
     let msg = format!("{err}");
     assert!(
         matches!(err, MigrateError::Validation(_)),

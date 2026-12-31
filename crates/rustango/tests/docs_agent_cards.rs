@@ -11,6 +11,7 @@
 //! Run: `cargo test -p rustango --test docs_agent_cards`
 
 use std::collections::BTreeSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// A card is read in one go. Say less, or link the guide.
@@ -42,12 +43,12 @@ fn root() -> PathBuf {
 }
 
 fn read(path: &Path) -> String {
-    std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
 /// `(file name, text)` of the Markdown files directly in `dir`.
 fn pages(dir: &Path) -> Vec<(String, String)> {
-    let mut out: Vec<_> = std::fs::read_dir(dir)
+    let mut out: Vec<_> = fs::read_dir(dir)
         .expect("the folder exists")
         .map(|e| e.expect("entry").path())
         .filter(|p| p.extension().is_some_and(|x| x == "md"))

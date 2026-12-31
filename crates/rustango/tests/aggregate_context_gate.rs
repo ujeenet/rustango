@@ -16,7 +16,7 @@
 //! SQLite — the underlying SQL standard rejection is universal.
 
 use rustango::core::aggregates::count_all;
-use rustango::core::{Column as _, Expr, Op, OrderItem};
+use rustango::core::{Column as _, ColumnFilter, Expr, Op, OrderItem, WhereExpr};
 use rustango::sql::{Dialect, MySql, Postgres, SqlError, Sqlite};
 use rustango::Model;
 
@@ -171,17 +171,14 @@ fn aggregate_in_aggregate_query_where_is_rejected() {
         .annotate("c", count_all().into())
         .compile()
         .unwrap();
-    q.where_clause = rustango::core::WhereExpr::Predicate(rustango::core::Filter::new(
+    q.where_clause = WhereExpr::Predicate(rustango::core::Filter::new(
         "views",
         Op::Eq,
         rustango::core::SqlValue::Null,
     ));
     // Stash an aggregate inside the WHERE via a ColumnCompare predicate.
-    q.where_clause = rustango::core::WhereExpr::ColumnCompare(rustango::core::ColumnFilter::new(
-        "views",
-        Op::Eq,
-        count_aggregate_expr(),
-    ));
+    q.where_clause =
+        WhereExpr::ColumnCompare(ColumnFilter::new("views", Op::Eq, count_aggregate_expr()));
     for d in &[
         &Postgres as &dyn Dialect,
         &MySql as &dyn Dialect,
@@ -243,9 +240,11 @@ fn aggregate_in_subquery_where_is_rejected_even_inside_having() {
     // Hand-build a HAVING that references the subquery — the only
     // way to be sure the gate's stack discipline holds across the
     // SELECT-subquery boundary.
-    q.having = Some(rustango::core::WhereExpr::ColumnCompare(
-        rustango::core::ColumnFilter::new("c", Op::Eq, Expr::Subquery(Box::new(inner))),
-    ));
+    q.having = Some(WhereExpr::ColumnCompare(ColumnFilter::new(
+        "c",
+        Op::Eq,
+        Expr::Subquery(Box::new(inner)),
+    )));
     for d in &[
         &Postgres as &dyn Dialect,
         &MySql as &dyn Dialect,

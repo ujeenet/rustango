@@ -24,7 +24,12 @@
 //! re-resolves on its own schedule). A standalone TTL-cached
 //! resolver wrapper is not provided.
 
+use crate::crypto::aead;
+use crate::crypto::aead::AeadError;
+use crate::env;
+use crate::sql::connect_diagnosis;
 use async_trait::async_trait;
+use std::sync::Arc;
 
 use crate::sql::connect_diagnosis::SEALED_SCHEME;
 
@@ -109,7 +114,7 @@ impl SecretsResolver for EnvSecretsResolver {
             ));
         }
         if let Some(prefix) = var.strip_suffix("DB_*") {
-            return crate::env::database_url_from_prefixed_env(prefix)
+            return env::database_url_from_prefixed_env(prefix)
                 .map_err(|e| SecretsError::Invalid(e.to_string()));
         }
         std::env::var(var).map_err(|_| SecretsError::NotFound(var.to_owned()))
@@ -160,7 +165,7 @@ impl ChainSecretsResolver {
 
 /// A shared resolver is a resolver, so one can be handed to several pools.
 #[async_trait]
-impl<R: SecretsResolver + ?Sized> SecretsResolver for std::sync::Arc<R> {
+impl<R: SecretsResolver + ?Sized> SecretsResolver for Arc<R> {
     async fn resolve(&self, reference: &str) -> Result<String, SecretsError> {
         (**self).resolve(reference).await
     }
@@ -182,21 +187,21 @@ const SEALED_AAD: &[u8] = b"rustango:tenancy-secret:v1";
 /// # Errors
 /// [`SecretsError::Backend`] when `RUSTANGO_SECRET_KEY` is not set.
 pub fn seal(plaintext: &str) -> Result<String, SecretsError> {
-    if crate::crypto::aead::key_status() == crate::crypto::aead::KeyStatus::Short {
+    if aead::key_status() == crate::crypto::aead::KeyStatus::Short {
         tracing::warn!(
             target: "rustango::tenancy::secrets",
-            min = crate::crypto::aead::MIN_KEY_LEN,
+            min = aead::MIN_KEY_LEN,
             "RUSTANGO_SECRET_KEY is shorter than the minimum; use 32 or more random bytes"
         );
     }
-    crate::crypto::aead::encrypt(plaintext.as_bytes(), SEALED_AAD)
+    aead::encrypt(plaintext.as_bytes(), SEALED_AAD)
         .map(|b64| format!("{SEALED_V1}{b64}"))
         .map_err(sealed_error)
 }
 
 /// Decrypt-only fallback key, so a rotation or rollback can still open
 /// values sealed under the old key until `reseal-tenant-secrets` runs.
-pub const PREVIOUS_KEY_VAR: &str = crate::crypto::aead::PREVIOUS_KEY_VAR;
+pub const PREVIOUS_KEY_VAR: &str = aead::PREVIOUS_KEY_VAR;
 
 /// Open an `enc:` reference made by [`seal`]. In the standard chain.
 /// Falls back to `RUSTANGO_SECRET_KEY_PREVIOUS` when the current key fails.
@@ -205,7 +210,7 @@ pub struct SealedSecretsResolver;
 #[async_trait]
 impl SecretsResolver for SealedSecretsResolver {
     async fn resolve(&self, reference: &str) -> Result<String, SecretsError> {
-        let current = crate::crypto::aead::env_key();
+        let current = aead::env_key();
         let previous = std::env::var(PREVIOUS_KEY_VAR).ok();
         open_sealed(reference, current.as_deref(), previous.as_deref())
     }
@@ -219,8 +224,7 @@ pub(crate) fn open_sealed(
     let b64 = reference.strip_prefix(SEALED_V1).ok_or_else(|| {
         SecretsError::Invalid("unsupported sealed secret; expected `enc:v1:`".into())
     })?;
-    let plain = crate::crypto::aead::decrypt_either(current, previous, b64, SEALED_AAD)
-        .map_err(sealed_error)?;
+    let plain = aead::decrypt_either(current, previous, b64, SEALED_AAD).map_err(sealed_error)?;
     String::from_utf8(plain).map_err(|_| SecretsError::Invalid("sealed secret is not UTF-8".into()))
 }
 
@@ -228,7 +232,7 @@ pub(crate) fn open_sealed(
 /// be stored unsealed. Owned by [`super::TenantPools`].
 #[derive(Clone)]
 pub struct TenantSecrets {
-    resolver: std::sync::Arc<dyn SecretsResolver>,
+    resolver: Arc<dyn SecretsResolver>,
     require_sealed: bool,
 }
 
@@ -240,8 +244,8 @@ impl TenantSecrets {
     #[must_use]
     pub fn new(resolver: impl SecretsResolver) -> Self {
         Self {
-            resolver: std::sync::Arc::new(resolver),
-            require_sealed: crate::env::flag(REQUIRE_SEALED_VAR),
+            resolver: Arc::new(resolver),
+            require_sealed: env::flag(REQUIRE_SEALED_VAR),
         }
     }
 
@@ -273,13 +277,12 @@ impl SecretsResolver for TenantSecrets {
 }
 
 /// Never carries the plaintext or the ciphertext.
-fn sealed_error(e: crate::crypto::aead::AeadError) -> SecretsError {
-    use crate::crypto::aead::AeadError;
+fn sealed_error(e: AeadError) -> SecretsError {
     match e {
         AeadError::MissingKey => SecretsError::Backend(
             format!(
                 "{} is not set or blank; it is needed to seal and open `enc:` secrets",
-                crate::crypto::aead::KEY_VAR
+                aead::KEY_VAR
             )
             .into(),
         ),
@@ -288,7 +291,7 @@ fn sealed_error(e: crate::crypto::aead::AeadError) -> SecretsError {
         AeadError::Short => SecretsError::Invalid("sealed secret is too short".into()),
         AeadError::Decrypt => SecretsError::Invalid(format!(
             "sealed secret does not open: wrong {} or a tampered value",
-            crate::crypto::aead::KEY_VAR
+            aead::KEY_VAR
         )),
     }
 }
@@ -306,7 +309,7 @@ pub(crate) async fn stored_form(
 ) -> Result<String, String> {
     // A reference the resolver passed through unchanged is the literal itself.
     let literal_with_password =
-        reference == resolved && crate::sql::connect_diagnosis::redact(reference) != reference;
+        reference == resolved && connect_diagnosis::redact(reference) != reference;
     if !literal_with_password {
         return Ok(reference.to_owned());
     }
@@ -334,7 +337,7 @@ pub(crate) fn shown_reference(stored: &str) -> String {
     if stored.starts_with(ENV_SCHEME) {
         stored.to_owned()
     } else if stored.starts_with(SEALED_SCHEME) {
-        crate::sql::connect_diagnosis::ENCRYPTED_LABEL.to_owned()
+        connect_diagnosis::ENCRYPTED_LABEL.to_owned()
     } else {
         "<literal connection URL — masked>".to_owned()
     }
@@ -404,7 +407,7 @@ mod tests {
     }
 
     fn with_key() {
-        crate::crypto::aead::set_test_key();
+        aead::set_test_key();
     }
 
     #[tokio::test]
@@ -442,7 +445,7 @@ mod tests {
 
     #[test]
     fn a_missing_key_names_the_variable() {
-        let err = sealed_error(crate::crypto::aead::AeadError::MissingKey);
+        let err = sealed_error(AeadError::MissingKey);
         assert!(err.to_string().contains("RUSTANGO_SECRET_KEY"), "{err}");
     }
 
@@ -500,9 +503,7 @@ mod tests {
     /// A value sealed under the previous key still opens after a rotation.
     #[test]
     fn the_previous_key_opens_what_the_old_key_sealed() {
-        let b64 =
-            crate::crypto::aead::encrypt_with(Some("old-key"), b"postgres://u:p@h/db", SEALED_AAD)
-                .unwrap();
+        let b64 = aead::encrypt_with(Some("old-key"), b"postgres://u:p@h/db", SEALED_AAD).unwrap();
         let sealed = format!("{SEALED_V1}{b64}");
         assert!(open_sealed(&sealed, Some("new-key"), None).is_err());
         assert_eq!(

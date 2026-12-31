@@ -4,6 +4,7 @@
 #![cfg(feature = "tables")]
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use serde_json::Value;
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -87,9 +88,9 @@ pub struct OldTable {
     #[rustango(max_length = 16)]
     state: String,
     version: i64,
-    spec: serde_json::Value,
-    query: Option<serde_json::Value>,
-    pending: Option<serde_json::Value>,
+    spec: Value,
+    query: Option<Value>,
+    pending: Option<Value>,
     #[rustango(auto_now_add)]
     created_at: Auto<DateTime<Utc>>,
     #[rustango(auto_now)]

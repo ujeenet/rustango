@@ -1,6 +1,8 @@
 //! Migration errors.
 
-use crate::sql::sqlx;
+use crate::sql::{sqlx, UnsavedRow};
+use std::path::PathBuf;
+use std::time::Duration;
 
 /// Raised while building or applying DDL, or while reading/writing
 /// migration files on disk.
@@ -39,7 +41,7 @@ pub enum MigrateError {
     /// Another run held the migrate lock longer than
     /// [`with_lock_timeout`](super::with_lock_timeout) allowed.
     #[error("another run held the migrate lock for over {0:?}; nothing was applied")]
-    LockTimeout(std::time::Duration),
+    LockTimeout(Duration),
     /// The migrate lock's connection goes through a transaction-mode pooler
     /// (PgBouncer), where its session lock and settings do not hold.
     #[error(
@@ -209,9 +211,9 @@ pub enum MigrateError {
     #[non_exhaustive]
     MixedEngine {
         /// The v1 files.
-        v1: Vec<std::path::PathBuf>,
+        v1: Vec<PathBuf>,
         /// The v2 files.
-        v2: Vec<std::path::PathBuf>,
+        v2: Vec<PathBuf>,
     },
 
     /// An engine v2 file in the `system` folder, which stays engine v1.
@@ -223,7 +225,7 @@ pub enum MigrateError {
     #[non_exhaustive]
     SystemChainV2 {
         /// The v2 files found there.
-        files: Vec<std::path::PathBuf>,
+        files: Vec<PathBuf>,
     },
 
     /// The database was switched to engine v2: it holds the v2 ledger.
@@ -309,7 +311,7 @@ pub enum MigrateError {
     #[non_exhaustive]
     MigrationsDirMissing {
         /// The configured dir.
-        dir: std::path::PathBuf,
+        dir: PathBuf,
         /// What says engine v2.
         why: String,
     },
@@ -339,7 +341,7 @@ pub enum MigrateError {
         /// The table it waited for, when the run knows it.
         table: Option<String>,
         /// The timeout it ran with.
-        waited: std::time::Duration,
+        waited: Duration,
     },
 
     /// Two models declare an index, CHECK or EXCLUDE under one name with
@@ -381,8 +383,8 @@ fn place(schema: &Option<String>) -> String {
     )
 }
 
-impl From<crate::sql::UnsavedRow> for MigrateError {
-    fn from(e: crate::sql::UnsavedRow) -> Self {
+impl From<UnsavedRow> for MigrateError {
+    fn from(e: UnsavedRow) -> Self {
         Self::Exec(e.into())
     }
 }

@@ -3,7 +3,7 @@
 //! pin the SQL string + the placeholder dialect shape + the
 //! transformed-value (e.g. `%rust%` wrapping for `__icontains`).
 
-use rustango::core::{Op, SqlValue};
+use rustango::core::{Op, QueryError, SqlValue};
 use rustango::sql::{Dialect, MySql, Postgres, Sqlite};
 use rustango::Model;
 
@@ -321,7 +321,6 @@ fn range_alias_emits_between_clause() {
 
 #[test]
 fn unknown_suffix_errors_at_compile() {
-    use rustango::core::QueryError;
     let r = Post::objects().filter("status__nope", "draft").compile();
     match r {
         Err(QueryError::UnknownLookup { field, suffix, .. }) => {
@@ -336,7 +335,6 @@ fn unknown_suffix_errors_at_compile() {
 fn chained_lookup_unknown_suffix_errors_at_compile() {
     // `author__name__icontains` — v1 doesn't support join-traversal,
     // so the suffix `"name__icontains"` is rejected as unknown.
-    use rustango::core::QueryError;
     let r = Post::objects()
         .filter("author__name__icontains", "alice")
         .compile();
@@ -349,7 +347,6 @@ fn chained_lookup_unknown_suffix_errors_at_compile() {
 
 #[test]
 fn in_with_non_list_value_errors_at_compile() {
-    use rustango::core::QueryError;
     let r = Post::objects()
         .filter("author_id__in", 42_i64) // not a list
         .compile();
@@ -411,7 +408,6 @@ fn not_ilike_emits_not_ilike_clause() {
 
 #[test]
 fn like_with_non_string_value_errors_at_compile() {
-    use rustango::core::QueryError;
     let r = Post::objects()
         .filter("title__like", 42_i64) // not a string
         .compile();
@@ -464,7 +460,6 @@ fn not_in_emits_not_in_clause() {
 
 #[test]
 fn not_in_with_non_list_value_errors_at_compile() {
-    use rustango::core::QueryError;
     let r = Post::objects()
         .filter("author_id__not_in", 42_i64) // not a list
         .compile();
@@ -479,7 +474,6 @@ fn not_in_with_non_list_value_errors_at_compile() {
 
 #[test]
 fn isnull_with_non_bool_errors_at_compile() {
-    use rustango::core::QueryError;
     let r = Post::objects()
         .filter("deleted_at__isnull", 0_i64) // not a bool
         .compile();
@@ -494,7 +488,6 @@ fn isnull_with_non_bool_errors_at_compile() {
 
 #[test]
 fn between_with_wrong_arity_errors_at_compile() {
-    use rustango::core::QueryError;
     let r = Post::objects()
         .filter(
             "views__between",
@@ -512,7 +505,6 @@ fn between_with_wrong_arity_errors_at_compile() {
 
 #[test]
 fn contains_with_non_string_value_errors_at_compile() {
-    use rustango::core::QueryError;
     let r = Post::objects()
         .filter("title__contains", 42_i64) // LIKE requires String
         .compile();
@@ -527,7 +519,6 @@ fn contains_with_non_string_value_errors_at_compile() {
 
 #[test]
 fn unknown_field_errors_at_compile() {
-    use rustango::core::QueryError;
     let r = Post::objects().filter("nope_field__eq", "x").compile();
     // Filter through to where_clause; resolve_pending catches it.
     assert!(matches!(

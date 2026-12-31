@@ -3,6 +3,7 @@
 
 #[cfg(feature = "_axum")]
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 #[cfg(feature = "_axum")]
@@ -15,7 +16,7 @@ fn crate_dir() -> &'static Path {
 /// `code -> status` of the table rows under "### Error codes".
 #[cfg(feature = "_axum")]
 fn documented() -> BTreeMap<String, String> {
-    let page = std::fs::read_to_string(crate_dir().join("../../docs/api-conventions.md")).unwrap();
+    let page = fs::read_to_string(crate_dir().join("../../docs/api-conventions.md")).unwrap();
     let section = page
         .split("\n### Error codes\n")
         .nth(1)
@@ -66,7 +67,7 @@ fn the_framework_makes_no_code_of_its_own() {
         if f.ends_with("http/api_errors.rs") {
             continue;
         }
-        let text = std::fs::read_to_string(f).unwrap();
+        let text = fs::read_to_string(f).unwrap();
         for (n, line) in text.lines().enumerate() {
             let code = line.split("//").next().unwrap();
             if code.contains("ApiError::new(") {

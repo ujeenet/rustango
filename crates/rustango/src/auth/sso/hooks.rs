@@ -13,6 +13,7 @@
 //! belong in the `sso_signed_up` signal. Under `panic = "abort"` a panic
 //! ends the process rather than refusing.
 
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
@@ -101,8 +102,8 @@ pub enum HookError {
     AlreadySet,
 }
 
-impl std::fmt::Display for HookError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for HookError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AlreadySet => f.write_str("a pre-sign-up hook is already set"),
         }

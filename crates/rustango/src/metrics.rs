@@ -35,6 +35,10 @@
 //! No summary type: histograms add up better across replicas, so compute
 //! quantiles at query time. No push gateway, since Prometheus pulls.
 
+#[cfg(feature = "admin")]
+use axum::body::Body;
+#[cfg(feature = "admin")]
+use axum::Router;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -418,10 +422,7 @@ impl Histogram {
 
 /// The `/metrics` scrape route, served to the callers `access` admits.
 #[cfg(feature = "admin")]
-pub fn metrics_router(
-    reg: MetricsRegistry,
-    access: crate::auth::access::RouteAccess,
-) -> axum::Router {
+pub fn metrics_router(reg: MetricsRegistry, access: crate::auth::access::RouteAccess) -> Router {
     use axum::extract::State;
     use axum::http::header;
     use axum::response::Response;
@@ -436,12 +437,12 @@ pub fn metrics_router(
                 header::CONTENT_TYPE,
                 "text/plain; version=0.0.4; charset=utf-8",
             )
-            .body(axum::body::Body::from(body))
-            .unwrap_or_else(|_| Response::new(axum::body::Body::empty()))
+            .body(Body::from(body))
+            .unwrap_or_else(|_| Response::new(Body::empty()))
     }
 
     access.guard(
-        axum::Router::new()
+        Router::new()
             .route("/metrics", get(handler))
             .with_state(StdArc::new(reg)),
     )
@@ -450,6 +451,7 @@ pub fn metrics_router(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::thread;
 
     /// The scrape route answers only the caller its access argument admits.
     #[cfg(feature = "tenancy")]
@@ -527,7 +529,7 @@ mod tests {
     #[test]
     fn gauge_changes_from_many_threads_add_up() {
         let g = MetricsRegistry::new().gauge("in_flight", &[]);
-        std::thread::scope(|s| {
+        thread::scope(|s| {
             for _ in 0..8 {
                 s.spawn(|| {
                     for _ in 0..20_000 {
@@ -602,7 +604,7 @@ mod tests {
         let r = MetricsRegistry::new();
         let h = r.histogram("op_duration_seconds", &[]);
         h.time(|| {
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            thread::sleep(std::time::Duration::from_millis(5));
         });
         assert_eq!(h.inner.total_count(), 1);
         // Sleep was at least 5 ms.

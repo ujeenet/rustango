@@ -1,6 +1,9 @@
 //! `DELETE` on the collection: many rows by key in one transaction, all or
 //! nothing unless the app's hook says to skip the missing ones.
 
+use crate::orm::audit;
+use crate::sql::{AfterCommit, PoolTx};
+use crate::{forms, sql};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -16,7 +19,7 @@ use super::write_hooks::{Event, Failed, OnMissing};
 use super::{destroy_failure, enter, json_error, json_server_error, no_content, perm_refusal};
 use super::{pk_field_or_500, read_capped, scope_filters, spend_throttle, wrote};
 use super::{AcquiredConn, ThrottleClient, ViewSet, ViewSetState, WriteAction};
-use crate::auth::object_permissions::Verdict;
+use crate::auth::object_permissions::{cascade, Verdict};
 use crate::core::{FieldSchema, Filter, Op, SelectQuery, SqlValue, WhereExpr};
 use crate::fk_target::narrow;
 
@@ -69,7 +72,7 @@ impl ViewSet {
             "ViewSet `{table}`: bulk_destroy needs the delete route; drop read_only, \
              without(Destroy) or singleton"
         );
-        if crate::orm::audit::outside_tx(self.schema, false, true).is_some() {
+        if audit::outside_tx(self.schema, false, true).is_some() {
             panic!(
                 "ViewSet `{table}`: its delete audit is written outside the transaction, so a \
                  bulk delete cannot undo it. Derive the model with #[rustango(audit(..))], or \
@@ -142,9 +145,9 @@ async fn destroy(
         denied: &denied,
         app: app.as_ref(),
     };
-    let mut retry = app.is_some() && !crate::sql::in_atomic(&acq.pool);
+    let mut retry = app.is_some() && !sql::in_atomic(&acq.pool);
     loop {
-        let mut tx = match crate::sql::write_tx(&acq.pool).await {
+        let mut tx = match sql::write_tx(&acq.pool).await {
             Ok(tx) => tx,
             Err(e) => {
                 return Failed::read(app.is_some(), "viewset::bulk_destroy::begin", &e)
@@ -153,7 +156,7 @@ async fn destroy(
         };
         let mut after = Vec::new();
         let failed = match bulk.attempt(&mut tx, &mut after).await {
-            Ok(missing) => match crate::sql::commit_then(&acq.pool, tx, after).await {
+            Ok(missing) => match sql::commit_then(&acq.pool, tx, after).await {
                 Ok(()) => {
                     wrote(state);
                     return bulk.answer(&missing);
@@ -216,7 +219,7 @@ async fn keys_of(
     let max = state.vs.bulk_destroy.unwrap_or(MAX_BULK_DESTROY);
     let (mut keys, mut seen) = (Vec::new(), HashSet::new());
     for raw in &raws {
-        let key = crate::forms::parse_pk_string(field, raw).map_err(|e| bad(&e.to_string()))?;
+        let key = forms::parse_pk_string(field, raw).map_err(|e| bad(&e.to_string()))?;
         if seen.insert(key.to_display_string()) {
             if keys.len() == max {
                 return Err(bad(&format!("a bulk delete takes at most {max} keys")));
@@ -241,7 +244,7 @@ async fn stored(
         .cloned()
         .zip(raws.iter().map(String::as_str))
         .collect();
-    let found = crate::sql::stored_keys(&acq.pool, state.vs.schema, field, pairs)
+    let found = sql::stored_keys(&acq.pool, state.vs.schema, field, pairs)
         .await
         .map_err(|e| json_server_error("viewset::bulk_destroy", &e))?;
     Ok(keys.into_iter().zip(found).collect())
@@ -266,8 +269,8 @@ impl Bulk<'_> {
     /// deleted and the skipped keys.
     async fn attempt(
         &self,
-        tx: &mut crate::sql::PoolTx<'static>,
-        after: &mut Vec<crate::sql::AfterCommit>,
+        tx: &mut PoolTx<'static>,
+        after: &mut Vec<AfterCommit>,
     ) -> Result<Outcome, Failed> {
         let (state, parts, hooked) = (self.state, self.parts, self.app.is_some());
         let schema = state.vs.schema;
@@ -336,8 +339,8 @@ impl Bulk<'_> {
     /// Delete the rows `pks` as one set, with the app's hooks around each.
     async fn remove(
         &self,
-        tx: &mut crate::sql::PoolTx<'static>,
-        after: &mut Vec<crate::sql::AfterCommit>,
+        tx: &mut PoolTx<'static>,
+        after: &mut Vec<AfterCommit>,
         (pk_field, pks): (&'static FieldSchema, &[SqlValue]),
         mut budget: Option<&mut super::write_hooks::Budget>,
     ) -> Result<(), Failed> {
@@ -385,7 +388,7 @@ impl Bulk<'_> {
             query
         });
         if stamp.is_none() {
-            let refusal = crate::auth::object_permissions::cascade::cascade_refusal(
+            let refusal = cascade::cascade_refusal(
                 tx,
                 (parts, state.vs.hooks),
                 schema,
@@ -396,12 +399,11 @@ impl Bulk<'_> {
                 .await
                 .map_err(|e| Failed::read(hooked, "viewset::bulk_destroy::cascade", &e))?;
             if let Some((table, how)) = refused {
-                let msg =
-                    crate::auth::object_permissions::cascade::refusal_message(table, how.perm());
+                let msg = cascade::refusal_message(table, how.perm());
                 return Err(json_error(StatusCode::FORBIDDEN, &msg).into());
             }
         }
-        let n = crate::orm::audit::remove_rows_tx(tx, schema, (rows, by_pk), stamp.as_ref())
+        let n = audit::remove_rows_tx(tx, schema, (rows, by_pk), stamp.as_ref())
             .await
             .map_err(|e| destroy_failure(hooked, &e))?;
         // MySQL and SQLite do not count a row a cascade from its parent took
@@ -409,7 +411,7 @@ impl Bulk<'_> {
         if usize::try_from(n).unwrap_or(0) != pks.len() {
             let left = match stamp {
                 Some(_) => 1,
-                None => crate::sql::count_rows_on(&mut *tx, &left)
+                None => sql::count_rows_on(&mut *tx, &left)
                     .await
                     .map_err(|e| Failed::read(hooked, "viewset::bulk_destroy::left", &e))?,
             };
@@ -464,7 +466,7 @@ impl<'a> RowsByKey<'a> {
         let any_case = item_key::ignores_case(field);
         for (i, (row, _)) in judged.iter().enumerate() {
             let text = row.get(field.name).and_then(key_text);
-            let Some(Ok(key)) = text.map(|t| crate::forms::parse_pk_string(field, &t)) else {
+            let Some(Ok(key)) = text.map(|t| forms::parse_pk_string(field, &t)) else {
                 continue;
             };
             let key = key.to_display_string();

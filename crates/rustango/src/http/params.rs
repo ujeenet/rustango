@@ -42,12 +42,14 @@
 //!
 //! [`Params<T>`]: crate::http::params::Params
 
+use crate::http::content_negotiation;
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Request};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::Method;
 use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
+use std::fmt;
 
 use crate::http::api_errors::{ApiError, ErrorCode};
 
@@ -112,10 +114,10 @@ fn body_kind(req: &Request) -> Result<BodyKind, ParamsRejection> {
             "<non-ascii Content-Type>".to_owned(),
         ));
     };
-    let essence = crate::http::content_negotiation::media_type(ct_str);
+    let essence = content_negotiation::media_type(ct_str);
     match essence.as_str() {
         "" | "application/x-www-form-urlencoded" => Ok(BodyKind::UrlEncoded),
-        json if crate::http::content_negotiation::is_json(json) => Ok(BodyKind::Json),
+        json if content_negotiation::is_json(json) => Ok(BodyKind::Json),
         other => Err(ParamsRejection::UnsupportedMediaType(other.to_owned())),
     }
 }
@@ -141,8 +143,8 @@ pub enum ParamsRejection {
 
 // Hand-written because the `BodyRead` payload is an axum `Response`,
 // which is not `Debug`.
-impl std::fmt::Debug for ParamsRejection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for ParamsRejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ParamsRejection::DeserializeQuery(m) => {
                 f.debug_tuple("DeserializeQuery").field(m).finish()

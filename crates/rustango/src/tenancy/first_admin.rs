@@ -7,6 +7,15 @@
 //! bound to this tenant's id. Neither the link nor a password is ever
 //! stored, audited or logged.
 
+use super::password;
+use super::server::LinkApex;
+#[cfg(feature = "email")]
+use crate::auth::login_field::LoginField;
+use crate::core::validators;
+#[cfg(feature = "email")]
+use crate::email::{BoxedMailer, Email};
+use crate::sql::Pool;
+use std::fmt;
 use std::time::Duration;
 
 use crate::core::Column as _;
@@ -41,7 +50,7 @@ impl FirstAdmin {
     /// An operator-readable reason when the email or username is unusable.
     pub fn new(email: &str, username: Option<&str>) -> Result<Self, String> {
         let email = email.trim();
-        if !crate::core::validators::is_email(email) {
+        if !validators::is_email(email) {
             return Err(format!("`{email}` is not a valid email address."));
         }
         let username = username
@@ -130,8 +139,8 @@ impl SetPasswordLink {
     }
 }
 
-impl std::fmt::Debug for SetPasswordLink {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for SetPasswordLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SetPasswordLink([redacted])")
     }
 }
@@ -182,7 +191,7 @@ pub struct FirstAdminHandover {
     key: [u8; 32],
     set_password_path: String,
     ttl: Duration,
-    apex: super::server::LinkApex,
+    apex: LinkApex,
     #[cfg(feature = "email")]
     mail: Option<Mail>,
 }
@@ -190,12 +199,12 @@ pub struct FirstAdminHandover {
 #[cfg(feature = "email")]
 #[derive(Clone)]
 struct Mail {
-    mailer: crate::email::BoxedMailer,
+    mailer: BoxedMailer,
     from: String,
 }
 
-impl std::fmt::Debug for FirstAdminHandover {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for FirstAdminHandover {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FirstAdminHandover")
             .field("set_password_path", &self.set_password_path)
             .field("ttl", &self.ttl)
@@ -215,7 +224,7 @@ impl FirstAdminHandover {
             key: link_key(tenant_secret),
             set_password_path: super::routes::RouteConfig::default().change_password_url,
             ttl: Self::DEFAULT_TTL,
-            apex: super::server::LinkApex::default(),
+            apex: LinkApex::default(),
             #[cfg(feature = "email")]
             mail: None,
         }
@@ -223,7 +232,7 @@ impl FirstAdminHandover {
 
     /// Link to this apex, the one the server dispatches on.
     #[must_use]
-    pub(crate) fn apex(mut self, apex: super::server::LinkApex) -> Self {
+    pub(crate) fn apex(mut self, apex: LinkApex) -> Self {
         self.apex = apex;
         self
     }
@@ -244,7 +253,7 @@ impl FirstAdminHandover {
     /// Mail links from `from` instead of returning them.
     #[cfg(feature = "email")]
     #[must_use]
-    pub fn mailer(mut self, mailer: crate::email::BoxedMailer, from: impl Into<String>) -> Self {
+    pub fn mailer(mut self, mailer: BoxedMailer, from: impl Into<String>) -> Self {
         self.mail = Some(Mail {
             mailer,
             from: from.into(),
@@ -328,7 +337,7 @@ impl FirstAdminHandover {
     /// Fill in `outcome`'s first admin handover, if it has one.
     pub async fn hand_over_outcome(
         &self,
-        registry: &crate::sql::Pool,
+        registry: &Pool,
         outcome: &mut super::provision::ProvisionOutcome,
         request_host: Option<&str>,
     ) -> Result<(), TenancyError> {
@@ -366,13 +375,7 @@ impl FirstAdminHandover {
     }
 
     #[cfg(feature = "email")]
-    fn email(
-        &self,
-        org: &Org,
-        admin: &CreatedAdmin,
-        from: &str,
-        link: &SetPasswordLink,
-    ) -> crate::email::Email {
+    fn email(&self, org: &Org, admin: &CreatedAdmin, from: &str, link: &SetPasswordLink) -> Email {
         // No CR/LF from a tenant name may reach a mail header.
         let name: String = org
             .brand_label()
@@ -381,11 +384,11 @@ impl FirstAdminHandover {
             .collect();
         let field = super::login_field();
         let sign_in_as = match field {
-            crate::auth::login_field::LoginField::Username => &admin.username,
+            LoginField::Username => &admin.username,
             #[cfg(feature = "sso")]
-            crate::auth::login_field::LoginField::Email => &admin.email,
+            LoginField::Email => &admin.email,
         };
-        crate::email::Email::new()
+        Email::new()
             .to(admin.email.clone())
             .from(from)
             .subject(format!("Set your password for {name}"))
@@ -460,7 +463,7 @@ pub(crate) async fn create<DB: TenantDb>(
         ));
     }
     // Generated and dropped here: the admin sets their own through the link.
-    let unusable = super::password::hash_async(&super::password::generate(32)).await?;
+    let unusable = password::hash_async(&password::generate(32)).await?;
     let user = NewUser {
         username: &admin.username,
         password_hash: unusable,
@@ -492,7 +495,7 @@ fn is_same_admin(user: &User, admin: &FirstAdmin) -> bool {
 
 /// Record the creation in the registry's audit log. Never the link.
 /// An app's admin is logged against the tenant: it is not a `rustango_users` row.
-pub(crate) async fn audit(registry: &crate::sql::Pool, org: &Org, admin: &CreatedAdmin) {
+pub(crate) async fn audit(registry: &Pool, org: &Org, admin: &CreatedAdmin) {
     let (table, source) = if admin.by_app {
         ("rustango_orgs", "provision:app_first_admin")
     } else {
@@ -549,7 +552,7 @@ pub async fn hand_over_user<DB: TenantDb>(
     // Rows an older build made without `sso` have no email.
     let email = match &user.email {
         Some(e) => e.clone(),
-        None if crate::core::validators::is_email(&user.username) => user.username.clone(),
+        None if validators::is_email(&user.username) => user.username.clone(),
         None => String::new(),
     };
     let admin = CreatedAdmin {
@@ -570,6 +573,7 @@ pub async fn hand_over_user<DB: TenantDb>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::flows::{LinkScope, PasswordReset};
 
     fn secret() -> SessionSecret {
         SessionSecret::from_bytes(vec![9; 32])
@@ -592,7 +596,7 @@ mod tests {
             (5400, "90 minutes"),
             (72 * 3600, "72 hours"),
         ] {
-            let ttl = std::time::Duration::from_secs(secs);
+            let ttl = Duration::from_secs(secs);
             let handover = FirstAdminHandover::new(&secret()).ttl(ttl);
             assert_eq!(handover.valid_for(), text);
         }
@@ -658,19 +662,15 @@ mod tests {
         );
         assert!(is_link_query(query));
         let key = link_key(&secret());
-        let scope = crate::auth::flows::LinkScope::from(&tenant);
+        let scope = LinkScope::from(&tenant);
         assert_eq!(
-            crate::auth::flows::PasswordReset::verify(&scope, &signed_link(query), &key),
+            PasswordReset::verify(&scope, &signed_link(query), &key),
             Ok(42)
         );
         // Same slug, new id: a purged and re-created tenant.
-        let other = crate::auth::flows::LinkScope::from(&org(8));
-        assert!(
-            crate::auth::flows::PasswordReset::verify(&other, &signed_link(query), &key).is_err()
-        );
+        let other = LinkScope::from(&org(8));
+        assert!(PasswordReset::verify(&other, &signed_link(query), &key).is_err());
         let wrong = link_key(&SessionSecret::from_bytes(vec![1; 32]));
-        assert!(
-            crate::auth::flows::PasswordReset::verify(&scope, &signed_link(query), &wrong).is_err()
-        );
+        assert!(PasswordReset::verify(&scope, &signed_link(query), &wrong).is_err());
     }
 }

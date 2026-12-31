@@ -5,6 +5,8 @@
 //! never opens as another under the same key. Callers keep only their own
 //! extra checks (tenant binding, audience, kind).
 
+use crate::core::clock;
+use crate::crypto::internal;
 use std::marker::PhantomData;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -18,7 +20,7 @@ pub trait Expiring {
     fn is_expired_at(&self, now: i64) -> bool;
 
     fn is_expired(&self) -> bool {
-        self.is_expired_at(crate::core::clock::unix_now_for_expiry())
+        self.is_expired_at(clock::unix_now_for_expiry())
     }
 }
 
@@ -51,7 +53,7 @@ impl<T: Serialize + DeserializeOwned + Expiring> SealedToken<T> {
     /// # Errors
     /// [`SealError`]: a bad shape, a signature mismatch, or an expired payload.
     pub fn open(key: &[u8], tag: &[u8], value: &str) -> Result<T, SealError> {
-        Self::open_at(key, tag, value, crate::core::clock::unix_now_for_expiry())
+        Self::open_at(key, tag, value, clock::unix_now_for_expiry())
     }
 
     /// [`Self::open`] with expiry judged at `now`, Unix seconds.
@@ -63,7 +65,7 @@ impl<T: Serialize + DeserializeOwned + Expiring> SealedToken<T> {
         let sig = URL_SAFE_NO_PAD
             .decode(sig)
             .map_err(|_| SealError::Malformed)?;
-        if !crate::crypto::internal::constant_time_compare(&mac(key, tag, body), &sig) {
+        if !internal::constant_time_compare(&mac(key, tag, body), &sig) {
             return Err(SealError::BadSignature);
         }
         let json = URL_SAFE_NO_PAD
@@ -79,7 +81,7 @@ impl<T: Serialize + DeserializeOwned + Expiring> SealedToken<T> {
 
 /// `HMAC(key, tag "." body)`: the tag and body cannot run into each other.
 pub(crate) fn mac(key: &[u8], tag: &[u8], body: &str) -> Vec<u8> {
-    crate::crypto::internal::hmac_sha256(key, &[tag, b".", body.as_bytes()].concat())
+    internal::hmac_sha256(key, &[tag, b".", body.as_bytes()].concat())
 }
 
 #[cfg(test)]
@@ -109,10 +111,9 @@ mod tests {
     #[test]
     fn a_broken_clock_refuses_a_live_token() {
         let t = SealedToken::<P>::seal(b"k", b"a", &live());
-        let refused =
-            crate::core::clock::with_broken_clock(|| SealedToken::<P>::open(b"k", b"a", &t));
+        let refused = clock::with_broken_clock(|| SealedToken::<P>::open(b"k", b"a", &t));
         assert_eq!(refused, Err(SealError::Expired));
-        assert!(crate::core::clock::with_broken_clock(|| live().is_expired()));
+        assert!(clock::with_broken_clock(|| live().is_expired()));
     }
 
     #[test]

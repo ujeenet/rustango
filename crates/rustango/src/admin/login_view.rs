@@ -9,24 +9,46 @@
 //! `crate::auth::passwords::verify`: the same primitives tenancy uses. Only
 //! the user model and the cookie shape differ.
 
+use super::access::{AccessRefused, ConsoleAccess};
+#[cfg(feature = "totp")]
+use super::totp_store;
+#[cfg(feature = "totp")]
+use super::totp_store::AdminTotp;
+use super::{helpers, templates};
+#[cfg(feature = "admin-staff")]
+use crate::auth::grants::ReadError;
+#[cfg(feature = "totp")]
+use crate::auth::login_throttle::LoginAttempt;
+use crate::auth::login_throttle::{ClientIp, LoginRefused, LoginScope};
+use crate::auth::passwords::PasswordError;
+#[cfg(feature = "totp")]
+use crate::auth::totp::TotpSecret;
+use crate::auth::{login_throttle, password_validators, passwords, signed_cookie};
+use crate::forms::csrf;
+use crate::orm::audit::AuditSource;
+use crate::orm::signals::auth::meta_from_parts;
+use crate::sql::Pool;
+use crate::{sql, styles};
+use chrono::{DateTime, Utc};
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{header, Extensions, HeaderMap, HeaderValue, Request, StatusCode};
+use axum::http::{header, Extensions, HeaderMap, HeaderValue, Request, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use axum::Router;
+use axum::{middleware, Router};
 
 use super::session::{self, AdminSession, AdminSessionSecret, SESSION_COOKIE};
 use super::templates::render_template;
 use super::urls::AppState;
 use super::user::AdminUser;
-use crate::auth::signed_cookie::{sets_cookie, Idle, IdleLimit};
-use crate::core::{Model, SelectQuery, SqlValue};
+use crate::auth::signed_cookie::{sets_cookie, Idle, IdleLimit, PasswordFingerprint};
+use crate::core::{FieldSchema, Model, SelectQuery, SqlValue};
 use crate::http::api_errors::ApiError;
-use crate::http::Form;
+use crate::http::{cookies, error_pages, local_path, url_codec, Form};
 
 /// Unauthenticated routes: `/login` and `/logout`. Merged into the
 /// admin router before the auth middleware, so the login form itself
@@ -35,7 +57,7 @@ pub(crate) fn public_router(state: AppState) -> Router {
     // Logout needs no session, but a forged one must still be refused.
     let logout = Router::new()
         .route("/logout", post(logout_submit))
-        .route_layer(crate::forms::csrf::layer());
+        .route_layer(csrf::layer());
     Router::new()
         .route("/login", get(login_form).post(login_submit))
         .merge(logout)
@@ -59,11 +81,11 @@ pub(crate) fn protected_router(state: AppState) -> Router {
             "/account/totp",
             get(totp_enroll_form)
                 .post(totp_enroll_submit)
-                .layer(axum::middleware::map_response(no_store)),
+                .layer(middleware::map_response(no_store)),
         )
         .route("/account/totp/disable", post(totp_disable_submit));
     router
-        .layer(axum::middleware::from_fn_with_state(
+        .layer(middleware::from_fn_with_state(
             source.clone(),
             super::urls::mark_admin_request,
         ))
@@ -75,7 +97,7 @@ pub(crate) fn protected_router(state: AppState) -> Router {
 #[cfg(feature = "totp")]
 async fn no_store(mut resp: Response) -> Response {
     resp.headers_mut().insert(
-        axum::http::header::CACHE_CONTROL,
+        header::CACHE_CONTROL,
         HeaderValue::from_static("no-store, max-age=0"),
     );
     resp
@@ -87,7 +109,7 @@ async fn login_form(
     State(state): State<AppState>,
     extensions: Extensions,
     headers: HeaderMap,
-    uri: axum::http::Uri,
+    uri: Uri,
 ) -> Response {
     let query: std::collections::HashMap<String, String> =
         serde_urlencoded::from_str(uri.query().unwrap_or("")).unwrap_or_default();
@@ -146,7 +168,7 @@ async fn login_response(
 /// A `next` this admin's sign-in may land on, as on the tenant admin.
 pub(super) fn admin_next(state: &AppState, next: Option<&str>) -> Option<String> {
     let p = &state.config.admin_prefix;
-    crate::http::local_path::login_next(next, &format!("{p}/login"), &format!("{p}/logout"))
+    local_path::login_next(next, &format!("{p}/login"), &format!("{p}/logout"))
 }
 
 /// Where a sign-in lands: a safe `next`, else the admin prefix.
@@ -197,9 +219,8 @@ async fn login_page(
     totp_step: bool,
     (next, username): (Option<&str>, Option<&str>),
 ) -> Response {
-    use crate::forms::csrf;
     // Under `protect_with_csrf` the outer layer already chose the token.
-    let (token, set_cookie) = match super::session::current_csrf_token() {
+    let (token, set_cookie) = match session::current_csrf_token() {
         Some(token) => (token, None),
         None => csrf::ensure_token_under_layer(headers, extensions),
     };
@@ -229,7 +250,7 @@ async fn render_login_form(
     // The SSO start seals the landing; pass on only one it accepts.
     #[cfg(feature = "admin-sso")]
     if let Some(n) = admin_next(state, next) {
-        let q = format!("?next={}", crate::http::url_codec::url_encode(&n));
+        let q = format!("?next={}", url_codec::url_encode(&n));
         for b in &mut sso_providers {
             b.login_url.push_str(&q);
         }
@@ -241,13 +262,13 @@ async fn render_login_form(
     #[cfg(not(feature = "admin-sso"))]
     let sso_enabled = false;
     #[cfg(not(feature = "admin-sso"))]
-    let sso_providers_json = serde_json::Value::Array(Vec::new());
+    let sso_providers_json = Value::Array(Vec::new());
     let login_facts = super::login_facts::LoginFacts {
         two_factor: Some(cfg!(feature = "totp")),
         sso_providers: sso_providers_json.as_array().map_or(0, Vec::len),
         secure_cookie: state.config.secure_cookies(),
     };
-    let mut ctx = serde_json::json!({
+    let mut ctx = json!({
         "title": "Sign in",
         "action": if totp_step {
             format!("{admin_prefix}/login/sso-totp")
@@ -280,10 +301,7 @@ async fn render_login_form(
         // build-time flag is enough and the login GET needs no lookup.
         "totp_enabled": cfg!(feature = "totp"),
     });
-    crate::styles::insert_vars(
-        &mut ctx,
-        crate::styles::linked_vars(&state.config.static_url),
-    );
+    styles::insert_vars(&mut ctx, styles::linked_vars(&state.config.static_url));
     render_template("login.html", ctx)
 }
 
@@ -312,16 +330,16 @@ struct LoginInput {
 
 async fn login_submit(
     State(state): State<AppState>,
-    ip: crate::auth::login_throttle::ClientIp,
-    uri: axum::http::Uri,
+    ip: ClientIp,
+    uri: Uri,
     extensions: Extensions,
     headers: HeaderMap,
     Form(form): Form<LoginInput>,
 ) -> Response {
-    use crate::auth::login_throttle::{LoginDoor, LoginRefused, LoginScope};
-    use crate::orm::signals::auth::{
-        meta_from_parts, send_user_logged_in, AuthFailureReason, UserLoggedInContext,
-    };
+    use crate::auth::login_throttle::LoginDoor;
+    use crate::orm::signals::auth::send_user_logged_in;
+    use crate::orm::signals::auth::AuthFailureReason;
+    use crate::orm::signals::auth::UserLoggedInContext;
     let door = LoginDoor {
         source: "admin",
         request: meta_from_parts(&extensions, &headers, Some("/login")),
@@ -339,7 +357,7 @@ async fn login_submit(
     // Check the double-submit CSRF token before any database work or
     // password check. A cross-site POST cannot read the SameSite=Lax
     // cookie to echo the token back, so it fails here.
-    if !crate::forms::csrf::verify_form_token_under_layer(
+    if !csrf::verify_form_token_under_layer(
         (&uri, &headers),
         &extensions,
         form.csrf_token.as_deref(),
@@ -363,7 +381,7 @@ async fn login_submit(
 
     // Schema-driven lookup: the bare admin compiles without `tenancy`,
     // so it cannot use tenancy's typed query helpers.
-    let fields: Vec<&'static crate::core::FieldSchema> = AdminUser::SCHEMA.fields.iter().collect();
+    let fields: Vec<&'static FieldSchema> = AdminUser::SCHEMA.fields.iter().collect();
     let select = SelectQuery::by_pk(
         AdminUser::SCHEMA,
         "username",
@@ -371,7 +389,7 @@ async fn login_submit(
     );
     // A failed lookup (e.g. schema not migrated yet) checked nothing:
     // 503, and the dropped attempt is given back, not counted.
-    let row = match crate::sql::select_one_row_as_json(&select, &fields, &state.pool).await {
+    let row = match sql::select_one_row_as_json(&select, &fields, &state.pool).await {
         Ok(row) => row,
         Err(e) => {
             tracing::error!(target: "rustango::admin", error = %e, "admin login: user lookup failed");
@@ -387,10 +405,7 @@ async fn login_submit(
     let Some(row) = row else {
         // Spend a verify's worth of work on the unknown-user path, so
         // timing does not reveal whether the username exists.
-        if crate::auth::passwords::verify_dummy_async(&form.password)
-            .await
-            .is_err()
-        {
+        if passwords::verify_dummy_async(&form.password).await.is_err() {
             return LoginRefused::Busy.into_response();
         }
         attempt.failed().await;
@@ -428,17 +443,14 @@ async fn login_submit(
 
     // Verify before the active check, so active and inactive accounts
     // take the same time.
-    let (password_ok, upgrade) =
-        match crate::auth::passwords::verify_login(&form.password, stored_hash).await {
-            Ok(outcome) => (
-                outcome.is_match(),
-                crate::auth::passwords::Upgrade::of(&outcome, &form.password),
-            ),
-            Err(crate::auth::passwords::PasswordError::Busy) => {
-                return LoginRefused::Busy.into_response()
-            }
-            Err(_) => (false, None),
-        };
+    let (password_ok, upgrade) = match passwords::verify_login(&form.password, stored_hash).await {
+        Ok(outcome) => (
+            outcome.is_match(),
+            crate::auth::passwords::Upgrade::of(&outcome, &form.password),
+        ),
+        Err(PasswordError::Busy) => return LoginRefused::Busy.into_response(),
+        Err(_) => (false, None),
+    };
     // Only after a right password, so the refusal reads as a wrong one.
     #[cfg(feature = "sso")]
     let password_ok = match password_ok {
@@ -492,7 +504,7 @@ async fn login_submit(
         // Fail closed. `device()` cannot tell "no device" from
         // "could not read", and reading the second as the first grants
         // the session on the password alone.
-        let enrolled = match super::totp_store::confirmed_secret_checked(&state.pool, id).await {
+        let enrolled = match totp_store::confirmed_secret_checked(&state.pool, id).await {
             Ok(secret) => secret,
             Err(e) => {
                 attempt.prompted().await;
@@ -502,7 +514,7 @@ async fn login_submit(
         if let Some(totp_secret) = enrolled {
             let code = form.totp_code.as_deref().unwrap_or("").trim();
             // Single use: a replayed code fails like a wrong one.
-            let redeem = super::totp_store::redeem_code(&state.pool, id, &totp_secret, code);
+            let redeem = totp_store::redeem_code(&state.pool, id, &totp_secret, code);
             let accepted;
             (attempt, accepted) = match attempt.check_code(code, redeem).await {
                 Ok(checked) => checked,
@@ -515,7 +527,7 @@ async fn login_submit(
                     attempt.prompted().await;
                 } else {
                     attempt.failed().await;
-                    let source = crate::orm::audit::AuditSource::User { id: id.to_string() };
+                    let source = AuditSource::User { id: id.to_string() };
                     account_audit_as(&state, id, source, "totp_failed").await;
                     door.failed(&form.username, AuthFailureReason::InvalidCredentials)
                         .await;
@@ -546,18 +558,12 @@ async fn login_submit(
         )
         .await;
     }
-    let stored_hash = &crate::auth::passwords::store_upgrade(
-        &state.pool,
-        AdminUser::SCHEMA,
-        id,
-        stored_hash,
-        upgrade,
-    )
-    .await;
+    let stored_hash =
+        &passwords::store_upgrade(&state.pool, AdminUser::SCHEMA, id, stored_hash, upgrade).await;
 
     // Bind the cookie to a fingerprint of the current password hash, so
     // a password change or reset invalidates it.
-    let auth_hash = crate::auth::signed_cookie::PasswordFingerprint::of(&secret, stored_hash);
+    let auth_hash = PasswordFingerprint::of(&secret, stored_hash);
     let cookie_value = session::encode(
         &secret,
         session::CookieUser::new(id, form.username.clone(), is_superuser),
@@ -604,15 +610,14 @@ struct ChangePasswordInput {
 
 async fn change_password_submit(
     state: AppState,
-    ip: crate::auth::login_throttle::ClientIp,
+    ip: ClientIp,
     headers: HeaderMap,
     Form(form): Form<ChangePasswordInput>,
 ) -> Response {
     // The middleware guarantees a session here. Reaching this handler
     // without one is a bug, so bail loudly.
     // An impersonation has no user row to act on.
-    let Some((session, user_id)) =
-        super::session::current().and_then(|s| s.user_id.map(|id| (s, id)))
+    let Some((session, user_id)) = session::current().and_then(|s| s.user_id.map(|id| (s, id)))
     else {
         return (StatusCode::UNAUTHORIZED, "session required").into_response();
     };
@@ -633,17 +638,15 @@ async fn change_password_submit(
         ))
         .into_response();
     }
-    if let Err(e) =
-        crate::auth::password_validators::check_builtin_form_password(&form.new_password)
-    {
+    if let Err(e) = password_validators::check_builtin_form_password(&form.new_password) {
         return Html(render_change_password_form(&state, None, Some(&e.message))).into_response();
     }
 
     // Load the row by the session's user_id, so the current password
     // can be verified before the hash is replaced.
-    let fields: Vec<&'static crate::core::FieldSchema> = AdminUser::SCHEMA.fields.iter().collect();
+    let fields: Vec<&'static FieldSchema> = AdminUser::SCHEMA.fields.iter().collect();
     let select = SelectQuery::by_pk(AdminUser::SCHEMA, "id", SqlValue::I64(user_id));
-    let row = match crate::sql::select_one_row_as_json(&select, &fields, &state.pool).await {
+    let row = match sql::select_one_row_as_json(&select, &fields, &state.pool).await {
         Ok(Some(row)) => row,
         Ok(None) => return (StatusCode::UNAUTHORIZED, "user not found").into_response(),
         Err(e) => return ApiError::page_fault("change password", &e),
@@ -657,21 +660,14 @@ async fn change_password_submit(
         .and_then(|v| v.as_str())
         .unwrap_or_default();
     let verify = async {
-        match crate::auth::passwords::verify_async(&form.current_password, stored_hash).await {
+        match passwords::verify_async(&form.current_password, stored_hash).await {
             Ok(ok) => Ok(ok),
-            Err(crate::auth::passwords::PasswordError::Busy) => {
-                Err(crate::auth::login_throttle::LoginRefused::Busy)
-            }
+            Err(PasswordError::Busy) => Err(LoginRefused::Busy),
             Err(_) => Ok(false),
         }
     };
-    let ok = match crate::auth::login_throttle::shared()
-        .verify_current_password(
-            &crate::auth::login_throttle::LoginScope::Admin,
-            &ip,
-            username,
-            verify,
-        )
+    let ok = match login_throttle::shared()
+        .verify_current_password(&LoginScope::Admin, &ip, username, verify)
         .await
     {
         Ok(ok) => ok,
@@ -686,11 +682,9 @@ async fn change_password_submit(
         .into_response();
     }
 
-    let new_hash = match crate::auth::passwords::hash_async(&form.new_password).await {
+    let new_hash = match passwords::hash_async(&form.new_password).await {
         Ok(h) => h,
-        Err(crate::auth::passwords::PasswordError::Busy) => {
-            return crate::auth::login_throttle::LoginRefused::Busy.into_response()
-        }
+        Err(PasswordError::Busy) => return LoginRefused::Busy.into_response(),
         Err(_) => {
             return Html(render_change_password_form(
                 &state,
@@ -703,14 +697,8 @@ async fn change_password_submit(
 
     // Only over the hash just verified: a reset or another change that
     // landed during the verify is not overwritten.
-    let q = crate::auth::passwords::rehash_update(
-        AdminUser::SCHEMA,
-        user_id,
-        stored_hash,
-        &new_hash,
-        None,
-    );
-    match crate::sql::update_pool(&q, &state.pool).await {
+    let q = passwords::rehash_update(AdminUser::SCHEMA, user_id, stored_hash, &new_hash, None);
+    match sql::update_pool(&q, &state.pool).await {
         Ok(1) => {}
         Ok(_) => {
             return Html(render_change_password_form(
@@ -747,11 +735,11 @@ async fn change_password_submit(
     // The same session, re-bound to the new hash: it keeps its expiry (an
     // SSO sign-in may have minted a shorter one).
     let minted = state.config.session_secret.as_ref().and_then(|secret| {
-        let val = crate::http::cookies::cookie_from_headers(&headers, SESSION_COOKIE)?;
+        let val = cookies::cookie_from_headers(&headers, SESSION_COOKIE)?;
         Some((secret, session::decode_full(secret, val)?.1.exp))
     });
     if let Some((secret, exp)) = minted {
-        let auth_hash = crate::auth::signed_cookie::PasswordFingerprint::of(secret, &new_hash);
+        let auth_hash = PasswordFingerprint::of(secret, &new_hash);
         let cookie_value = session::encode_until(
             secret,
             session::CookieUser::new(user_id, session.username.clone(), session.is_superuser),
@@ -773,17 +761,17 @@ fn render_change_password_form(
     error: Option<&str>,
 ) -> String {
     let admin_prefix = &state.config.admin_prefix;
-    let ctx = serde_json::json!({
+    let ctx = json!({
         "title": "Change password",
         "action": format!("{admin_prefix}/account/password"),
         "success": success,
         "error": error,
-        "password_min_length": crate::auth::password_validators::BUILTIN_FORM_MIN_LENGTH,
+        "password_min_length": password_validators::BUILTIN_FORM_MIN_LENGTH,
     });
-    super::templates::render_with_chrome(
+    templates::render_with_chrome(
         "change_password.html",
         ctx,
-        super::helpers::chrome_context(state, None),
+        helpers::chrome_context(state, None),
     )
 }
 
@@ -810,33 +798,29 @@ fn render_totp_enroll(
     success: Option<&str>,
 ) -> String {
     let admin_prefix = &state.config.admin_prefix;
-    let ctx = serde_json::json!({
+    let ctx = json!({
         "title": "Two-factor authentication",
         "action": format!("{admin_prefix}/account/totp"),
         "admin_title": state.config.title.as_deref().unwrap_or("Rustango Admin"),
         "admin_prefix": admin_prefix,
-        "admin_home": super::helpers::admin_home(admin_prefix),
+        "admin_home": helpers::admin_home(admin_prefix),
         "already_enabled": already_enabled,
         "secret_base32": secret_base32,
         "otpauth_url": otpauth_url,
         "error": error,
         "success": success,
-        "csrf_input": super::helpers::current_csrf_input(),
+        "csrf_input": helpers::current_csrf_input(),
     });
-    super::templates::render_with_chrome(
+    templates::render_with_chrome(
         "totp_enroll.html",
         ctx,
-        super::helpers::chrome_context(state, None),
+        helpers::chrome_context(state, None),
     )
 }
 
 /// Build an `otpauth://` URI for the session user against `secret`.
 #[cfg(feature = "totp")]
-fn enroll_otpauth(
-    state: &AppState,
-    account: &str,
-    secret: &crate::auth::totp::TotpSecret,
-) -> String {
+fn enroll_otpauth(state: &AppState, account: &str, secret: &TotpSecret) -> String {
     let issuer = state.config.title.as_deref().unwrap_or("Rustango Admin");
     crate::auth::totp::otpauth_url(issuer, account, secret, Default::default())
 }
@@ -844,13 +828,12 @@ fn enroll_otpauth(
 #[cfg(feature = "totp")]
 async fn totp_enroll_form(state: AppState) -> Response {
     // An impersonation has no user row to act on.
-    let Some((session, user_id)) =
-        super::session::current().and_then(|s| s.user_id.map(|id| (s, id)))
+    let Some((session, user_id)) = session::current().and_then(|s| s.user_id.map(|id| (s, id)))
     else {
         return (StatusCode::UNAUTHORIZED, "session required").into_response();
     };
-    let _ = super::totp_store::ensure_table(&state.pool).await;
-    let device = match super::totp_store::device_checked(&state.pool, user_id).await {
+    let _ = totp_store::ensure_table(&state.pool).await;
+    let device = match totp_store::device_checked(&state.pool, user_id).await {
         Ok(device) => device,
         Err(e) => return ApiError::page_outage("reading the TOTP device", &e),
     };
@@ -861,14 +844,12 @@ async fn totp_enroll_form(state: AppState) -> Response {
     }
     // Reuse a pending secret if there is one, else store a fresh
     // unconfirmed one, so a page reload shows the same setup.
-    let pending = device
-        .as_ref()
-        .and_then(super::totp_store::AdminTotp::pending_secret);
+    let pending = device.as_ref().and_then(AdminTotp::pending_secret);
     let secret = match pending {
         Some(s) => s,
         None => {
-            let s = crate::auth::totp::TotpSecret::generate();
-            if let Err(e) = super::totp_store::start_enrollment(&state.pool, user_id, &s).await {
+            let s = TotpSecret::generate();
+            if let Err(e) = totp_store::start_enrollment(&state.pool, user_id, &s).await {
                 return ApiError::page_fault("TOTP enrolment", &e);
             }
             s
@@ -888,11 +869,7 @@ async fn totp_enroll_form(state: AppState) -> Response {
 
 /// Report an account page's code check: it never clears password failures.
 #[cfg(feature = "totp")]
-async fn settle_code(
-    attempt: crate::auth::login_throttle::LoginAttempt,
-    ok: Option<bool>,
-    code: &str,
-) {
+async fn settle_code(attempt: LoginAttempt, ok: Option<bool>, code: &str) {
     use crate::auth::login_throttle::CodeStep;
     attempt.settle_code(ok, code, CodeStep::Account).await;
 }
@@ -903,12 +880,12 @@ async fn totp_reenroll(
     state: &AppState,
     session: &AdminSession,
     user_id: i64,
-    attempt: crate::auth::login_throttle::LoginAttempt,
+    attempt: LoginAttempt,
     code: &str,
 ) -> Response {
     use super::totp_store::Reenroll;
-    let s = crate::auth::totp::TotpSecret::generate();
-    let started = super::totp_store::start_reenrollment(&state.pool, user_id, code, &s).await;
+    let s = TotpSecret::generate();
+    let started = totp_store::start_reenrollment(&state.pool, user_id, code, &s).await;
     let ok = match &started {
         Ok(Reenroll::Verified) => Some(true),
         Ok(Reenroll::Refused) => Some(false),
@@ -938,24 +915,19 @@ async fn totp_reenroll(
 #[cfg(feature = "totp")]
 async fn totp_enroll_submit(
     state: AppState,
-    ip: crate::auth::login_throttle::ClientIp,
+    ip: ClientIp,
     Form(form): Form<TotpEnrollInput>,
 ) -> Response {
     // An impersonation has no user row to act on.
-    let Some((session, user_id)) =
-        super::session::current().and_then(|s| s.user_id.map(|id| (s, id)))
+    let Some((session, user_id)) = session::current().and_then(|s| s.user_id.map(|id| (s, id)))
     else {
         return (StatusCode::UNAUTHORIZED, "session required").into_response();
     };
-    let _ = super::totp_store::ensure_table(&state.pool).await;
+    let _ = totp_store::ensure_table(&state.pool).await;
 
     // Every code here goes through the login gate, so none can be brute-forced.
-    let attempt = match crate::auth::login_throttle::shared()
-        .begin(
-            &crate::auth::login_throttle::LoginScope::Admin,
-            &ip,
-            &session.username,
-        )
+    let attempt = match login_throttle::shared()
+        .begin(&LoginScope::Admin, &ip, &session.username)
         .await
     {
         Ok(a) => a,
@@ -968,7 +940,7 @@ async fn totp_enroll_submit(
     }
 
     // Confirm: verify the submitted code against the pending secret.
-    let device = match super::totp_store::device_checked(&state.pool, user_id).await {
+    let device = match totp_store::device_checked(&state.pool, user_id).await {
         Ok(device) => device,
         Err(e) => {
             attempt.prompted().await;
@@ -976,9 +948,7 @@ async fn totp_enroll_submit(
         }
     };
     let reenroll = device.as_ref().is_some_and(|d| d.confirmed);
-    let pending = device
-        .as_ref()
-        .and_then(super::totp_store::AdminTotp::pending_secret);
+    let pending = device.as_ref().and_then(AdminTotp::pending_secret);
     let Some(secret) = pending else {
         settle_code(attempt, None, code).await;
         return Html(render_totp_enroll(
@@ -993,7 +963,7 @@ async fn totp_enroll_submit(
     };
     // Confirms and redeems in one write, so the confirming code cannot
     // sign in again and a failed write does not burn it.
-    let confirm = super::totp_store::confirm_with_code(&state.pool, user_id, &secret, code);
+    let confirm = totp_store::confirm_with_code(&state.pool, user_id, &secret, code);
     let (attempt, confirmed) = match attempt.check_code(code, confirm).await {
         Ok(checked) => checked,
         Err(e) => return ApiError::page_outage("confirming a TOTP enrolment", &e),
@@ -1042,7 +1012,7 @@ async fn totp_audit(state: &AppState, session: &AdminSession, user_id: i64, acti
 pub(super) async fn account_audit_as(
     state: &AppState,
     user_id: i64,
-    source: crate::orm::audit::AuditSource,
+    source: AuditSource,
     action: &str,
 ) {
     let table = AdminUser::SCHEMA.table;
@@ -1053,22 +1023,19 @@ pub(super) async fn account_audit_as(
 #[cfg(feature = "totp")]
 async fn totp_disable_submit(
     state: AppState,
-    ip: crate::auth::login_throttle::ClientIp,
+    ip: ClientIp,
     Form(form): Form<TotpEnrollInput>,
 ) -> Response {
-    use super::totp_store::{confirmed_in, redeem_in, remove_in, AdminTotp};
+    use super::totp_store::confirmed_in;
+    use super::totp_store::redeem_in;
+    use super::totp_store::remove_in;
     // An impersonation has no user row to act on.
-    let Some((session, user_id)) =
-        super::session::current().and_then(|s| s.user_id.map(|id| (s, id)))
+    let Some((session, user_id)) = session::current().and_then(|s| s.user_id.map(|id| (s, id)))
     else {
         return (StatusCode::UNAUTHORIZED, "session required").into_response();
     };
-    let attempt = match crate::auth::login_throttle::shared()
-        .begin(
-            &crate::auth::login_throttle::LoginScope::Admin,
-            &ip,
-            &session.username,
-        )
+    let attempt = match login_throttle::shared()
+        .begin(&LoginScope::Admin, &ip, &session.username)
         .await
     {
         Ok(a) => a,
@@ -1127,11 +1094,12 @@ async fn logout_submit(
     extensions: Extensions,
     headers: HeaderMap,
 ) -> Response {
-    use crate::orm::signals::auth::{meta_from_parts, send_user_logged_out, UserLoggedOutContext};
+    use crate::orm::signals::auth::send_user_logged_out;
+    use crate::orm::signals::auth::UserLoggedOutContext;
     let meta = meta_from_parts(&extensions, &headers, Some("/logout"));
 
     let decoded = state.config.session_secret.as_ref().and_then(|secret| {
-        let val = crate::http::cookies::cookie_from_headers(&headers, SESSION_COOKIE)?;
+        let val = cookies::cookie_from_headers(&headers, SESSION_COOKIE)?;
         Some((secret, session::decode_full(secret, val)?))
     });
     // Best-effort, so the signal carries the user id and username when
@@ -1146,7 +1114,7 @@ async fn logout_submit(
                 sessions_revoked_at,
                 ..
             } => {
-                crate::auth::signed_cookie::revoke_sessions::<AdminUser>(
+                signed_cookie::revoke_sessions::<AdminUser>(
                     &state.pool,
                     auth.user_id,
                     sessions_revoked_at,
@@ -1192,14 +1160,14 @@ pub(crate) struct SessionGate {
     /// Where the 403 page loads the stylesheet from.
     pub(crate) static_url: String,
     /// Who may enter; the bare admin admits superusers only.
-    pub(crate) access: super::access::ConsoleAccess,
+    pub(crate) access: ConsoleAccess,
     /// How long a session may go without a request; `None` is no limit.
     pub(crate) idle: Option<IdleLimit>,
     /// The app's own choice of `Secure`; `None` follows the process policy.
     pub(crate) secure_cookies: Option<bool>,
     /// Pool for the per-request password-fingerprint check that rejects
     /// cookies minted before a password change.
-    pub(crate) pool: crate::sql::Pool,
+    pub(crate) pool: Pool,
 }
 
 /// Require a valid session cookie on every admin request but `/login`.
@@ -1240,7 +1208,7 @@ pub(crate) async fn require_session(
     let grant = match grant {
         Ok(g) => g,
         #[cfg(feature = "admin-staff")]
-        Err(super::access::AccessRefused::Unavailable(e)) => return unavailable(&e),
+        Err(AccessRefused::Unavailable(e)) => return unavailable(&e),
         // Render a 403 here instead of redirecting to /login. A
         // redirect would loop: login, 403, login again.
         Err(refused) => {
@@ -1292,7 +1260,7 @@ async fn live_session(gate: &SessionGate, cookie: Option<&str>) -> Result<Visito
         // Row found + fingerprint matches: trust the LIVE flag.
         GateCheck::Live { is_superuser, .. } => session.is_superuser = is_superuser,
         GateCheck::DbError(e) => {
-            return Err(crate::http::error_pages::with_page_words(
+            return Err(error_pages::with_page_words(
                 ApiError::outage("admin session check", e).into_response(),
             ))
         }
@@ -1301,7 +1269,7 @@ async fn live_session(gate: &SessionGate, cookie: Option<&str>) -> Result<Visito
         return Ok(Visitor::SignedIn(session, None));
     };
     Ok(
-        match limit.check(cookie_auth.seen, chrono::Utc::now().timestamp()) {
+        match limit.check(cookie_auth.seen, Utc::now().timestamp()) {
             Idle::Ended => Visitor::SignedOut(Some(Ended::Idle)),
             Idle::Fresh => Visitor::SignedIn(session, None),
             Idle::Stale => {
@@ -1326,7 +1294,7 @@ async fn run_as(
     // Scope the task-local so `chrome_context`, deep in the render
     // stack, can read the session without every handler passing it
     // down as an argument.
-    let run = super::session::CURRENT_SESSION.scope(session, next.run(request));
+    let run = session::CURRENT_SESSION.scope(session, next.run(request));
     let mut resp = crate::orm::audit::with_source(source, run).await;
     if let Some(renewal) = renewal {
         gate.renew(&mut resp, &renewal);
@@ -1346,9 +1314,9 @@ pub(crate) async fn require_superuser(
         Ok(Visitor::SignedIn(session, renewal)) if session.is_superuser => {
             run_as(&gate, session, renewal, request, next).await
         }
-        Ok(Visitor::SignedIn(..)) => crate::http::error_pages::with_page_words(
-            ApiError::forbidden("permission denied").into_response(),
-        ),
+        Ok(Visitor::SignedIn(..)) => {
+            error_pages::with_page_words(ApiError::forbidden("permission denied").into_response())
+        }
         Ok(Visitor::SignedOut(why)) => {
             let uri = crate::http::urls::original_uri(request.uri(), request.extensions());
             let wanted = uri.path_and_query().map_or("/", |p| p.as_str());
@@ -1361,13 +1329,14 @@ pub(crate) async fn require_superuser(
 /// What `rule` lets a bare-admin user do: a superuser everything; anyone
 /// else their staff grants (`admin-staff`), else nothing.
 pub(crate) async fn admin_access(
-    rule: super::access::ConsoleAccess,
+    rule: ConsoleAccess,
     is_superuser: bool,
     user_id: Option<i64>,
     ext: &mut Extensions,
-    pool: &crate::sql::Pool,
-) -> Result<super::access::AdminGrant, super::access::AccessRefused> {
-    use super::access::{resolve, AccessRefused, SignedIn};
+    pool: &Pool,
+) -> Result<super::access::AdminGrant, AccessRefused> {
+    use super::access::resolve;
+    use super::access::SignedIn;
     let who = if is_superuser {
         Some(SignedIn::Superuser)
     } else {
@@ -1385,14 +1354,14 @@ pub(crate) async fn sign_in_access(
     state: &AppState,
     id: i64,
     is_superuser: bool,
-) -> Result<(), super::access::AccessRefused> {
+) -> Result<(), AccessRefused> {
     let rule = state.config.access.rule();
     let mut ext = Extensions::new();
     let refused = match admin_access(rule, is_superuser, Some(id), &mut ext, &state.pool).await {
         Ok(_) => return Ok(()),
         Err(refused) => refused,
     };
-    let source = crate::orm::audit::AuditSource::User { id: id.to_string() };
+    let source = AuditSource::User { id: id.to_string() };
     account_audit_as(state, id, source, "sign_in_refused").await;
     Err(refused)
 }
@@ -1414,9 +1383,9 @@ fn staff_login(_: Option<i64>) -> Option<super::access::SignedIn> {
 
 /// A grant read that failed: 503, naming the migration when the staff tables are missing.
 #[cfg(feature = "admin-staff")]
-fn unavailable(e: &crate::auth::grants::ReadError) -> Response {
+fn unavailable(e: &ReadError) -> Response {
     let missing = match e {
-        crate::auth::grants::ReadError::Exec(e) => super::errors::missing_table(e),
+        ReadError::Exec(e) => super::errors::missing_table(e),
         #[allow(unreachable_patterns)]
         _ => None,
     };
@@ -1437,7 +1406,7 @@ fn unavailable(e: &crate::auth::grants::ReadError) -> Response {
 
 /// The browser-facing URL of an inner `uri` under `prefix`. The inner root
 /// `/` maps to the bare prefix: the router has no `{prefix}/` route.
-fn nested_target(prefix: &str, uri: &axum::http::Uri) -> String {
+fn nested_target(prefix: &str, uri: &Uri) -> String {
     let tail = uri.path_and_query().map_or(uri.path(), |pq| pq.as_str());
     match tail.strip_prefix('/') {
         Some(rest) if !prefix.is_empty() && (rest.is_empty() || rest.starts_with('?')) => {
@@ -1452,7 +1421,7 @@ impl SessionGate {
     /// `Config::secure_cookies`.
     fn secure_cookies(&self) -> bool {
         self.secure_cookies
-            .unwrap_or_else(crate::auth::signed_cookie::secure_cookies)
+            .unwrap_or_else(signed_cookie::secure_cookies)
     }
 
     /// The login page. A GET of `wanted`, the path as the browser sees it, goes
@@ -1466,17 +1435,11 @@ impl SessionGate {
         why: Option<Ended>,
     ) -> Response {
         let next = (request.method() == axum::http::Method::GET)
-            .then(|| {
-                crate::http::local_path::login_next(
-                    Some(wanted),
-                    &self.login_path,
-                    &self.logout_path,
-                )
-            })
+            .then(|| local_path::login_next(Some(wanted), &self.login_path, &self.logout_path))
             .flatten();
         let query: Vec<String> = next
             .iter()
-            .map(|n| format!("next={}", crate::http::url_codec::url_encode(n)))
+            .map(|n| format!("next={}", url_codec::url_encode(n)))
             .chain(why.map(|Ended::Idle| format!("{ENDED_KEY}={ENDED_IDLE}")))
             .collect();
         let to = if query.is_empty() {
@@ -1485,7 +1448,7 @@ impl SessionGate {
             format!("{}?{}", self.login_path, query.join("&"))
         };
         let mut resp = Redirect::to(&to).into_response();
-        if why.is_some() && crate::http::error_pages::is_page_load(request.headers()) {
+        if why.is_some() && error_pages::is_page_load(request.headers()) {
             if let Some(gone) = session::set_cookie("", self.secure_cookies()) {
                 resp.headers_mut().append(header::SET_COOKIE, gone);
             }
@@ -1510,19 +1473,19 @@ impl SessionGate {
 /// the chrome needs this same gate to have passed. The body offers a sign-out.
 fn forbidden_page(
     session: &AdminSession,
-    refused: &super::access::AccessRefused,
+    refused: &AccessRefused,
     logout_path: &str,
     static_url: &str,
 ) -> Response {
     // `/logout` sits behind the CSRF layer.
-    let mut ctx = serde_json::json!({
+    let mut ctx = json!({
         "username": session.username,
         "reason": refused.message(),
         "logout_path": logout_path,
         "static_url": static_url,
-        "csrf_input": super::helpers::current_csrf_input(),
+        "csrf_input": helpers::current_csrf_input(),
     });
-    crate::styles::insert_vars(&mut ctx, crate::styles::linked_vars(static_url));
+    styles::insert_vars(&mut ctx, styles::linked_vars(static_url));
     // Its sign-out form beats a generic error page.
     (
         StatusCode::FORBIDDEN,
@@ -1533,7 +1496,7 @@ fn forbidden_page(
 }
 
 fn cookie_value(req: &Request<Body>) -> Option<&str> {
-    crate::http::cookies::cookie_from_headers(req.headers(), SESSION_COOKIE)
+    cookies::cookie_from_headers(req.headers(), SESSION_COOKIE)
 }
 
 /// Outcome of the gate's per-request liveness lookup.
@@ -1542,7 +1505,7 @@ enum GateCheck {
     /// so the gate does not trust the cookie's copy, and the logout cut-off.
     Live {
         is_superuser: bool,
-        sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+        sessions_revoked_at: Option<DateTime<Utc>>,
     },
     /// Force a re-login: password changed, logged out, user deleted, or
     /// account deactivated.
@@ -1552,15 +1515,13 @@ enum GateCheck {
 }
 
 /// The row's logout cut-off; `Err` when it is set but unreadable.
-fn sessions_revoked_at(
-    row: &serde_json::Value,
-) -> Result<Option<chrono::DateTime<chrono::Utc>>, ()> {
-    match row.get(crate::auth::signed_cookie::SESSIONS_REVOKED_AT) {
-        None | Some(serde_json::Value::Null) => Ok(None),
+fn sessions_revoked_at(row: &Value) -> Result<Option<DateTime<Utc>>, ()> {
+    match row.get(signed_cookie::SESSIONS_REVOKED_AT) {
+        None | Some(Value::Null) => Ok(None),
         Some(v) => v
             .as_str()
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .map(|d| Some(d.with_timezone(&chrono::Utc)))
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| Some(d.with_timezone(&Utc)))
             .ok_or(()),
     }
 }
@@ -1569,14 +1530,14 @@ fn sessions_revoked_at(
 /// fingerprint and logout cut-off, which reject cookies minted before a
 /// password change or logout, plus live `active` and `is_superuser`.
 async fn live_check(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     secret: &AdminSessionSecret,
     user_id: i64,
     cookie: &session::CookieAuth,
 ) -> GateCheck {
-    let fields: Vec<&'static crate::core::FieldSchema> = AdminUser::SCHEMA.fields.iter().collect();
+    let fields: Vec<&'static FieldSchema> = AdminUser::SCHEMA.fields.iter().collect();
     let select = SelectQuery::by_pk(AdminUser::SCHEMA, "id", SqlValue::I64(user_id));
-    match crate::sql::select_one_row_as_json(&select, &fields, pool).await {
+    match sql::select_one_row_as_json(&select, &fields, pool).await {
         Ok(Some(row)) => {
             let current = row
                 .get("password_hash")
@@ -1585,7 +1546,7 @@ async fn live_check(
             let Ok(revoked_at) = sessions_revoked_at(&row) else {
                 return GateCheck::Reject;
             };
-            if !crate::auth::signed_cookie::session_survives(
+            if !signed_cookie::session_survives(
                 secret,
                 &cookie.auth_hash,
                 cookie.iat,
@@ -1621,6 +1582,7 @@ mod tests {
     use super::*;
     use crate::sql::PgPool;
     use crate::sql::Pool;
+    use axum::body;
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt as _;
@@ -1688,9 +1650,7 @@ mod tests {
             .to_str()
             .unwrap();
         assert!(set_cookie.contains("rustango_csrf="), "{set_cookie}");
-        let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
-            .await
-            .unwrap();
+        let body = body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let body = std::str::from_utf8(&body).unwrap();
         assert!(
             body.contains(r#"name="_csrf""#),
@@ -1722,9 +1682,7 @@ mod tests {
             !issued_session,
             "a CSRF-less POST must not establish a session"
         );
-        let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
-            .await
-            .unwrap();
+        let body = body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         assert!(std::str::from_utf8(&body).unwrap().contains("try again"));
     }
 }
@@ -1733,6 +1691,7 @@ mod tests {
 mod outer_csrf_tests {
     use super::*;
     use crate::forms::csrf::{with_config, CsrfConfig};
+    use axum::body;
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt as _;
@@ -1741,7 +1700,7 @@ mod outer_csrf_tests {
     /// the POST passes both the outer layer and the login check.
     #[tokio::test]
     async fn login_round_trip_uses_the_outer_layers_cookie() {
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
         // The lookup must find no row, not fail: a DB error is a 503.
         crate::testkit::create_tables_for::<AdminUser>(&pool)
             .await
@@ -1778,9 +1737,7 @@ mod outer_csrf_tests {
             .collect();
         assert_eq!(cookies.len(), 1, "{cookies:?}");
         assert!(cookies[0].starts_with("outer_csrf="), "{cookies:?}");
-        let body = axum::body::to_bytes(get.into_body(), 1 << 20)
-            .await
-            .unwrap();
+        let body = body::to_bytes(get.into_body(), 1 << 20).await.unwrap();
         let body = String::from_utf8_lossy(&body);
         let token = body
             .split(r#"name="_csrf" value=""#)
@@ -1804,9 +1761,7 @@ mod outer_csrf_tests {
             .await
             .unwrap();
         assert_eq!(post.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(post.into_body(), 1 << 20)
-            .await
-            .unwrap();
+        let body = body::to_bytes(post.into_body(), 1 << 20).await.unwrap();
         let body = String::from_utf8_lossy(&body);
         assert!(body.contains("Invalid credentials."), "{body}");
         assert!(body.contains(r#"value="nobody""#), "{body}");
@@ -1817,18 +1772,15 @@ mod outer_csrf_tests {
 #[cfg(test)]
 mod prefix_tests {
     use super::*;
+    use axum::body;
 
     /// The 403 page signs out under the admin prefix.
     #[tokio::test]
     async fn forbidden_page_signs_out_under_the_prefix() {
         let session = AdminSession::new(1, "u", false);
-        let refused = super::super::access::AccessRefused::by_rule(
-            super::super::access::ConsoleAccess::SuperusersOnly,
-        );
+        let refused = AccessRefused::by_rule(ConsoleAccess::SuperusersOnly);
         let res = forbidden_page(&session, &refused, "/adm/logout", "/adm/__static__");
-        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
-            .await
-            .unwrap();
+        let body = body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
         let body = String::from_utf8_lossy(&body);
         assert!(body.contains(r#"action="/adm/logout""#), "{body}");
     }
@@ -1841,17 +1793,13 @@ mod prefix_tests {
         let res = crate::middleware::csp_nonce::scoped(&nonce, async {
             forbidden_page(
                 &session,
-                &super::super::access::AccessRefused::by_rule(
-                    super::super::access::ConsoleAccess::SuperusersOnly,
-                ),
+                &AccessRefused::by_rule(ConsoleAccess::SuperusersOnly),
                 "/logout",
                 "/__static__",
             )
         })
         .await;
-        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
-            .await
-            .unwrap();
+        let body = body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
         crate::testkit::assert_strict_csp_html(&String::from_utf8_lossy(&body), &nonce, "403 page");
     }
 }

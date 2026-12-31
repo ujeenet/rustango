@@ -1,7 +1,34 @@
 //! The shipped system files match today's models. `RUSTANGO_WRITE_SYSTEM=1`
 //! rewrites them (and `files.rs`); a build with every feature checks them.
 
+#[cfg(all(
+    feature = "admin",
+    feature = "admin-sso",
+    feature = "admin-staff",
+    feature = "mcp",
+    feature = "media",
+    feature = "passkey",
+    feature = "sso",
+    feature = "tenancy",
+    feature = "totp"
+))]
+use super::gen;
 use super::*;
+use serde_json::Value;
+use std::collections::BTreeSet;
+#[cfg(all(
+    feature = "admin",
+    feature = "admin-sso",
+    feature = "admin-staff",
+    feature = "mcp",
+    feature = "media",
+    feature = "passkey",
+    feature = "sso",
+    feature = "tenancy",
+    feature = "totp"
+))]
+use std::fs;
+use std::path::Path;
 
 #[cfg(all(
     feature = "tenancy",
@@ -16,19 +43,19 @@ use super::*;
 ))]
 #[test]
 fn shipped_system_files_match_the_models() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/migrate/v2/system");
-    let generated = super::gen::generate().unwrap();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/migrate/v2/system");
+    let generated = gen::generate().unwrap();
     if std::env::var_os("RUSTANGO_WRITE_SYSTEM").is_some() {
         let mut index = String::from("&[\n");
         for (app, stem, text) in &generated {
-            std::fs::create_dir_all(dir.join(app)).unwrap();
-            std::fs::write(dir.join(app).join(format!("{stem}.json")), text).unwrap();
+            fs::create_dir_all(dir.join(app)).unwrap();
+            fs::write(dir.join(app).join(format!("{stem}.json")), text).unwrap();
             index.push_str(&format!(
                 "    (\"{app}\", \"{stem}\", include_str!(\"{app}/{stem}.json\")),\n"
             ));
         }
         index.push_str("]\n");
-        std::fs::write(dir.join("files.rs"), index).unwrap();
+        fs::write(dir.join("files.rs"), index).unwrap();
         return;
     }
     let shipped: Vec<(String, String, String)> = FILES
@@ -56,7 +83,7 @@ fn backfilled_columns_add_bare_then_default_then_copy_then_not_null() {
         ("rustango_admin_joined", "rustango_admin_users"),
     ] {
         let (_, _, text) = FILES.iter().find(|(a, _, _)| *a == app).expect(app);
-        let v: serde_json::Value = serde_json::from_str(text).unwrap();
+        let v: Value = serde_json::from_str(text).unwrap();
         let ops = v["operations"].as_array().unwrap();
         let kinds: Vec<&str> = ops.iter().map(|o| o["op"].as_str().unwrap()).collect();
         assert_eq!(
@@ -95,7 +122,7 @@ fn the_staff_chain_seeds_its_role_after_its_tables() {
         .iter()
         .find(|(a, _, _)| *a == "rustango_admin_staff")
         .expect("rustango_admin_staff");
-    let v: serde_json::Value = serde_json::from_str(text).unwrap();
+    let v: Value = serde_json::from_str(text).unwrap();
     assert_eq!(
         v["depends_on"],
         serde_json::json!(["rustango_admin_user:0001_initial"])
@@ -330,9 +357,7 @@ const SHIPPED_CHECKSUMS: &[(&str, &str)] = &[
 fn shipped_system_files_never_change() {
     let mut drift = Vec::new();
     for (app, stem, text) in FILES {
-        let path = std::path::Path::new("system")
-            .join(app)
-            .join(format!("{stem}.json"));
+        let path = Path::new("system").join(app).join(format!("{stem}.json"));
         let sum = super::super::load::load_file(&path, text).unwrap().checksum;
         let frozen = SHIPPED_CHECKSUMS.iter().find(|(a, _)| a == app);
         if frozen.is_some_and(|(_, s)| *s != sum) {
@@ -352,8 +377,8 @@ fn shipped_system_files_never_change() {
 
 #[test]
 fn shipped_system_app_ids_never_change() {
-    let shipped: std::collections::BTreeSet<&str> = FILES.iter().map(|(a, _, _)| *a).collect();
-    let frozen: std::collections::BTreeSet<&str> = SHIPPED_APPS.iter().copied().collect();
+    let shipped: BTreeSet<&str> = FILES.iter().map(|(a, _, _)| *a).collect();
+    let frozen: BTreeSet<&str> = SHIPPED_APPS.iter().copied().collect();
     assert_eq!(shipped, frozen);
 }
 
@@ -378,7 +403,7 @@ fn every_framework_table_has_a_system_app_id() {
             crate::migrate::library::TableOwner::is_framework(s.table) && s.managed && !s.is_view
         })
         .map(|s| s.table)
-        .filter(|t| super::gen::app_id(t).is_none())
+        .filter(|t| gen::app_id(t).is_none())
         .collect();
     assert!(
         missing.is_empty(),
@@ -391,7 +416,7 @@ fn every_framework_table_has_a_system_app_id() {
 #[test]
 fn shipped_system_files_are_format_1() {
     for (app, _, text) in FILES {
-        let v: serde_json::Value = serde_json::from_str(text).unwrap();
+        let v: Value = serde_json::from_str(text).unwrap();
         assert_eq!(v["format"], 1, "{app}");
         for op in v["operations"].as_array().unwrap() {
             assert_eq!(op["v"], 1, "{app}: {op}");
@@ -411,8 +436,7 @@ fn shipped_system_files_load() {
 #[cfg(feature = "tenancy")]
 #[test]
 fn email_column_apps_run_without_the_sso_features() {
-    let apps: std::collections::BTreeSet<String> =
-        files().unwrap().into_iter().map(|l| l.file.app).collect();
+    let apps: BTreeSet<String> = files().unwrap().into_iter().map(|l| l.file.app).collect();
     assert!(apps.contains("rustango_sso"), "{apps:?}");
     assert!(apps.contains("rustango_admin_sso"), "{apps:?}");
 }

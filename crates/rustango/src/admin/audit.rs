@@ -8,20 +8,24 @@
 //! An `audit(...)` model's create or edit writes its entry in the
 //! data write's transaction.
 
+use crate::http::Form;
+use crate::orm::audit;
+use crate::query::list_params;
+use crate::sql::ExecError;
 use std::collections::HashMap;
 
 use axum::extract::Query;
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::errors::AdminError;
 use super::helpers::{chrome_context, ListQuery};
-use super::render;
 use super::templates::render_with_chrome;
 use super::urls::AppState;
 use super::views::{fetch_capped_facet, FacetRow};
-use crate::core::ModelSchema;
-use crate::orm::audit::{AuditFilter, AuditPerm, PendingEntry};
+use super::{helpers, render};
+use crate::core::{AdminConfig, ModelSchema, SqlValue};
+use crate::orm::audit::{AuditEntry, AuditFilter, AuditOp, AuditPerm, PendingEntry};
 use crate::sql::row_total::{CountCap, RowTotal};
 
 /// Page size for the `/__audit` activity feed. Matches the per-table
@@ -54,9 +58,8 @@ impl AuditReader<'_> {
         filter: &AuditFilter,
         page_size: i64,
         offset: i64,
-    ) -> Result<Vec<crate::orm::audit::AuditEntry>, crate::sql::ExecError> {
-        crate::orm::audit::list_in(self.pool, filter, self.tables.as_deref(), page_size, offset)
-            .await
+    ) -> Result<Vec<AuditEntry>, ExecError> {
+        audit::list_in(self.pool, filter, self.tables.as_deref(), page_size, offset).await
     }
 
     /// Bounded by `cap`, so a big log is never scanned in full.
@@ -64,10 +67,9 @@ impl AuditReader<'_> {
         &self,
         filter: &AuditFilter,
         cap: CountCap,
-    ) -> Result<RowTotal, crate::sql::ExecError> {
+    ) -> Result<RowTotal, ExecError> {
         let limit = Some(cap.probe_limit());
-        let n =
-            crate::orm::audit::count_in(self.pool, filter, self.tables.as_deref(), limit).await?;
+        let n = audit::count_in(self.pool, filter, self.tables.as_deref(), limit).await?;
         Ok(cap.total(n))
     }
 
@@ -78,13 +80,13 @@ impl AuditReader<'_> {
         table: &str,
         pk: &str,
         limit: i64,
-    ) -> Result<Vec<crate::orm::audit::AuditEntry>, crate::sql::ExecError> {
+    ) -> Result<Vec<AuditEntry>, ExecError> {
         let filter = AuditFilter {
             entity_table: Some(table.to_owned()),
             entity_pk: Some(pk.to_owned()),
             ..Default::default()
         };
-        crate::orm::audit::list_in(self.pool, &filter, None, limit, 0).await
+        audit::list_in(self.pool, &filter, None, limit, 0).await
     }
 
     /// `column`'s most used values, at most `limit + 1` of them plus
@@ -96,7 +98,11 @@ impl AuditReader<'_> {
         limit: usize,
         active: Option<&str>,
     ) -> Result<(Vec<FacetRow>, usize), AdminError> {
-        use crate::core::{Filter, Model as _, Op, SelectQuery, SqlValue, WhereExpr};
+        use crate::core::Filter;
+        use crate::core::Model as _;
+        use crate::core::Op;
+        use crate::core::SelectQuery;
+        use crate::core::WhereExpr;
         let schema = crate::orm::audit::AuditLog::SCHEMA;
         let (Some(field), Some(table_field)) = (schema.field(column), schema.field("entity_table"))
         else {
@@ -141,7 +147,6 @@ impl AuditReader<'_> {
         active: Option<&str>,
         runtime: &[String],
     ) -> Option<Vec<FacetRow>> {
-        use crate::orm::audit::AuditOp;
         let mut values: Vec<String> = match column {
             "operation" => [
                 AuditOp::Create,
@@ -161,7 +166,7 @@ impl AuditReader<'_> {
                     .iter()
                     .map(String::as_str)
                     .chain(
-                        super::helpers::inventory_entries_dedup_by_table()
+                        helpers::inventory_entries_dedup_by_table()
                             .into_iter()
                             .map(|e| e.schema.table),
                     )
@@ -239,9 +244,9 @@ pub(crate) async fn audit_log_view(
     let reader = state
         .audit_reader()
         .ok_or_else(|| audit_forbidden("view"))?;
-    let mut page = crate::query::list_params::parse_page(&params);
-    let mut offset = crate::query::list_params::check_offset(
-        crate::query::list_params::page_offset(page, AUDIT_PAGE_SIZE),
+    let mut page = list_params::parse_page(&params);
+    let mut offset = list_params::check_offset(
+        list_params::page_offset(page, AUDIT_PAGE_SIZE),
         super::views::ADMIN_MAX_OFFSET,
     )
     .map_err(|e| AdminError::BadRequest(e.to_string()))?;
@@ -294,7 +299,7 @@ pub(crate) async fn audit_log_view(
     // Rows went since the link was made: the last page, not an empty one.
     if !capped {
         page = page.min((total.max(1) - 1) / AUDIT_PAGE_SIZE + 1);
-        offset = crate::query::list_params::page_offset(page, AUDIT_PAGE_SIZE);
+        offset = list_params::page_offset(page, AUDIT_PAGE_SIZE);
     }
     // Past the cap there is no last page: one extra row tells "next".
     let fetch = if capped {
@@ -368,7 +373,7 @@ pub(crate) async fn audit_log_view(
                     toggle = toggle.with(col, raw.clone());
                 }
                 let url = toggle.url();
-                serde_json::json!({
+                json!({
                     "raw": raw.clone(),
                     "display": render::escape(raw),
                     "count": count,
@@ -395,7 +400,7 @@ pub(crate) async fn audit_log_view(
             "source" => "Source",
             other => other,
         };
-        facets_ctx.push(serde_json::json!({
+        facets_ctx.push(json!({
             "field": col,
             "title": title,
             "counted": facets_counted,
@@ -430,10 +435,10 @@ pub(crate) async fn audit_log_view(
 
     let active_filters_ctx: Vec<Value> = active_field_filters
         .iter()
-        .map(|(k, v)| serde_json::json!({ "key": k, "value": v }))
+        .map(|(k, v)| json!({ "key": k, "value": v }))
         .collect();
 
-    let ctx = serde_json::json!({
+    let ctx = json!({
         "total": total,
         "plural": if total == 1 { "" } else { "s" },
         "total_label": row_total.label(("audit entry", "audit entries")),
@@ -460,7 +465,7 @@ pub(crate) async fn audit_log_view(
 /// entry, so the trail records that it ran.
 pub(crate) async fn audit_cleanup_submit(
     state: AppState,
-    crate::http::Form(form): crate::http::Form<HashMap<String, String>>,
+    Form(form): Form<HashMap<String, String>>,
 ) -> Result<Response, AdminError> {
     if !state.can_clean_audit() {
         return Err(audit_forbidden("delete"));
@@ -473,7 +478,7 @@ pub(crate) async fn audit_cleanup_submit(
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(50)
                 .max(0);
-            let removed = crate::orm::audit::cleanup_keep_last_n(&state.pool, keep)
+            let removed = audit::cleanup_keep_last_n(&state.pool, keep)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!(target: "rustango::admin::audit",
@@ -482,7 +487,7 @@ pub(crate) async fn audit_cleanup_submit(
                 });
             (
                 removed,
-                serde_json::json!({
+                json!({
                     ACTION_KEY: "audit_cleanup",
                     "mode": "keep_last",
                     "keep": keep,
@@ -496,7 +501,7 @@ pub(crate) async fn audit_cleanup_submit(
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(90)
                 .max(0);
-            let removed = crate::orm::audit::cleanup_older_than(&state.pool, days)
+            let removed = audit::cleanup_older_than(&state.pool, days)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!(target: "rustango::admin::audit",
@@ -505,7 +510,7 @@ pub(crate) async fn audit_cleanup_submit(
                 });
             (
                 removed,
-                serde_json::json!({
+                json!({
                     ACTION_KEY: "audit_cleanup",
                     "mode": "older_than",
                     "cutoff_days": days,
@@ -517,11 +522,11 @@ pub(crate) async fn audit_cleanup_submit(
     let entry = PendingEntry::new(
         "rustango_audit_log",
         "*".into(),
-        crate::orm::audit::AuditOp::Delete,
-        crate::orm::audit::current_source(),
+        AuditOp::Delete,
+        audit::current_source(),
         changes,
     );
-    if let Err(e) = crate::orm::audit::emit_security(&state.pool, &entry).await {
+    if let Err(e) = audit::emit_security(&state.pool, &entry).await {
         tracing::warn!(target: "rustango::admin::audit",
             error = %e, "audit_cleanup self-audit emit failed");
     }
@@ -537,7 +542,7 @@ pub(crate) fn admin_audit_diff_entry(
     row: &Value,
     form: &HashMap<String, String>,
 ) -> Option<PendingEntry> {
-    let row = &mask_secrets(model, &super::helpers::admin_config_or_default(model), row);
+    let row = &mask_secrets(model, &helpers::admin_config_or_default(model), row);
     // Both sides use typed JSON (numbers as numbers, bools as bools),
     // so an app-code write and an admin form POST produce the same
     // diff. `before` reads the SELECTed row; `after` coerces the form
@@ -575,9 +580,9 @@ pub(crate) fn admin_audit_diff_entry(
 /// marker for each secret written, and timestamps the server stamped.
 pub(super) fn audit_form(
     model: &'static ModelSchema,
-    admin_cfg: &crate::core::AdminConfig,
+    admin_cfg: &AdminConfig,
     form: &HashMap<String, String>,
-    written: &[(&'static str, crate::core::SqlValue)],
+    written: &[(&'static str, SqlValue)],
 ) -> HashMap<String, String> {
     // Only written fields: a POSTed readonly or hidden value is skipped,
     // so the diff must fall back to the row for it.
@@ -591,7 +596,7 @@ pub(super) fn audit_form(
         .filter(|(k, _)| {
             !model
                 .field(k)
-                .is_some_and(|f| super::helpers::is_secret_field(admin_cfg, f))
+                .is_some_and(|f| helpers::is_secret_field(admin_cfg, f))
                 && is_written(k)
         })
         .map(|(k, v)| (k.clone(), v.clone()))
@@ -600,17 +605,14 @@ pub(super) fn audit_form(
         let Some(f) = model.scalar_fields().find(|f| f.column == *column) else {
             continue;
         };
-        if super::helpers::is_secret_field(admin_cfg, f) {
-            out.insert(
-                f.name.to_owned(),
-                crate::orm::audit::SECRET_CHANGED.to_owned(),
-            );
-        } else if let crate::core::SqlValue::DateTime(at) = value {
+        if helpers::is_secret_field(admin_cfg, f) {
+            out.insert(f.name.to_owned(), audit::SECRET_CHANGED.to_owned());
+        } else if let SqlValue::DateTime(at) = value {
             out.insert(f.name.to_owned(), at.to_rfc3339());
         } else if !out.contains_key(f.name) {
             // Written but not sent, such as an unticked box: the value written.
             let shown = match value {
-                crate::core::SqlValue::Null => String::new(),
+                SqlValue::Null => String::new(),
                 v => v.to_display_string(),
             };
             out.insert(f.name.to_owned(), shown);
@@ -620,16 +622,12 @@ pub(super) fn audit_form(
 }
 
 /// `row` with each set secret replaced by a marker, for the audit log.
-fn mask_secrets(
-    model: &'static ModelSchema,
-    admin_cfg: &crate::core::AdminConfig,
-    row: &Value,
-) -> Value {
+fn mask_secrets(model: &'static ModelSchema, admin_cfg: &AdminConfig, row: &Value) -> Value {
     let mut row = row.clone();
     for f in model.scalar_fields() {
-        if super::helpers::is_secret_field(admin_cfg, f) {
+        if helpers::is_secret_field(admin_cfg, f) {
             if let Some(v) = row.get_mut(f.name) {
-                *v = crate::orm::audit::mask_secret(v);
+                *v = audit::mask_secret(v);
             }
         }
     }
@@ -638,7 +636,7 @@ fn mask_secrets(
 
 /// Write `entry` after its data write committed; a failure only warns.
 pub(crate) async fn emit_best_effort(state: &AppState, entry: &PendingEntry) {
-    if let Err(e) = crate::orm::audit::emit_one(&state.pool, entry).await {
+    if let Err(e) = audit::emit_one(&state.pool, entry).await {
         tracing::warn!(
             target: "rustango::admin::audit",
             error = %e,
@@ -658,7 +656,7 @@ pub(crate) async fn emit_many_best_effort(
     let Some(first) = entries.first() else {
         return;
     };
-    if let Err(e) = crate::orm::audit::emit_many(&state.pool, entries).await {
+    if let Err(e) = audit::emit_many(&state.pool, entries).await {
         tracing::warn!(
             target: "rustango::admin::audit",
             error = %e,
@@ -674,7 +672,7 @@ pub(crate) async fn emit_many_best_effort(
 pub(crate) fn admin_audit_entry(
     model: &'static ModelSchema,
     pk_str: &str,
-    op: crate::orm::audit::AuditOp,
+    op: AuditOp,
     form: &HashMap<String, String>,
 ) -> PendingEntry {
     // Snapshot every field the form carries and skip the rest, such as
@@ -696,8 +694,8 @@ pub(crate) fn admin_audit_entry(
         model.table,
         pk_str.to_owned(),
         op,
-        crate::orm::audit::current_source(),
-        crate::orm::audit::snapshot_changes(&pairs),
+        audit::current_source(),
+        audit::snapshot_changes(&pairs),
     )
 }
 
@@ -706,11 +704,11 @@ pub(crate) fn admin_audit_entry(
 pub(crate) fn admin_row_snapshot_entry(
     model: &'static ModelSchema,
     pk_str: String,
-    op: crate::orm::audit::AuditOp,
+    op: AuditOp,
     row: &Value,
     action: Option<&str>,
 ) -> PendingEntry {
-    let cfg = super::helpers::admin_config_or_default(model);
+    let cfg = helpers::admin_config_or_default(model);
     let row = mask_secrets(model, &cfg, row);
     let mut pairs: Vec<(&str, Value)> = model
         .scalar_fields()
@@ -723,8 +721,8 @@ pub(crate) fn admin_row_snapshot_entry(
         model.table,
         pk_str,
         op,
-        crate::orm::audit::current_source(),
-        crate::orm::audit::snapshot_changes(&pairs),
+        audit::current_source(),
+        audit::snapshot_changes(&pairs),
     )
 }
 
@@ -753,10 +751,10 @@ const VALUE_SHOWN: usize = 80;
 
 /// One audit entry for a template; `_audit_changes.html` draws `lines`,
 /// `more_lines` and `changes`, the whole JSON.
-pub(crate) fn entry_ctx(e: &crate::orm::audit::AuditEntry) -> Value {
+pub(crate) fn entry_ctx(e: &AuditEntry) -> Value {
     let action = e.changes.get(ACTION_KEY).and_then(Value::as_str);
     let (lines, more_lines) = change_lines(&e.changes);
-    serde_json::json!({
+    json!({
         "id": e.id,
         "entity_table": e.entity_table,
         "entity_pk": e.entity_pk,
@@ -808,7 +806,7 @@ fn change_lines(changes: &Value) -> (Vec<ChangeLine>, usize) {
 }
 
 fn change_line(field: &str, value: &Value) -> ChangeLine {
-    let (before, after) = match crate::orm::audit::before_after(value) {
+    let (before, after) = match audit::before_after(value) {
         Some((old, new)) => {
             let (old, new) = shown_pair(old, new);
             (Some(old), new)
@@ -882,12 +880,13 @@ use crate::http::url_codec::url_encode as url_encode_q;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::admin::user::AdminUser;
 
     /// A POSTed field the update skipped is not an audit "after".
     #[test]
     fn the_audit_form_holds_only_written_fields() {
         use crate::core::Model as _;
-        let model = crate::admin::user::AdminUser::SCHEMA;
+        let model = AdminUser::SCHEMA;
         let form: HashMap<String, String> = [
             ("username", "alice"),
             ("sessions_revoked_at", "2020-01-01T00:00"),
@@ -895,8 +894,8 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
-        let written = vec![("username", crate::core::SqlValue::String("alice".into()))];
-        let out = audit_form(model, &crate::core::AdminConfig::DEFAULT, &form, &written);
+        let written = vec![("username", SqlValue::String("alice".into()))];
+        let out = audit_form(model, &AdminConfig::DEFAULT, &form, &written);
         assert_eq!(out.get("username").map(String::as_str), Some("alice"));
         assert!(!out.contains_key("sessions_revoked_at"), "{out:?}");
     }
@@ -905,19 +904,16 @@ mod tests {
     #[test]
     fn the_audit_form_masks_a_password_without_the_widget() {
         use crate::core::Model as _;
-        let model = crate::admin::user::AdminUser::SCHEMA;
+        let model = AdminUser::SCHEMA;
         let form: HashMap<String, String> = [("password_hash", "typed-plaintext")]
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
             .collect();
-        let written = vec![(
-            "password_hash",
-            crate::core::SqlValue::String("$argon2id$h".into()),
-        )];
-        let out = audit_form(model, &crate::core::AdminConfig::DEFAULT, &form, &written);
+        let written = vec![("password_hash", SqlValue::String("$argon2id$h".into()))];
+        let out = audit_form(model, &AdminConfig::DEFAULT, &form, &written);
         assert_eq!(
             out.get("password_hash").map(String::as_str),
-            Some(crate::orm::audit::SECRET_CHANGED)
+            Some(audit::SECRET_CHANGED)
         );
     }
 
@@ -941,7 +937,6 @@ mod tests {
 
     #[test]
     fn an_entry_reads_as_one_line_per_field() {
-        use serde_json::json;
         assert_eq!(
             read(json!({"price": {"before": 10, "after": 12}})),
             ["price: 10 → 12"]
@@ -964,7 +959,6 @@ mod tests {
     /// An app may log any JSON; none of it fails or fills the page.
     #[test]
     fn odd_shapes_still_read() {
-        use serde_json::json;
         for empty in [json!(null), json!({}), json!({"__action": "ship"})] {
             assert!(read(empty).is_empty());
         }
@@ -988,7 +982,6 @@ mod tests {
     /// Two sides never read the same, and a long one shows what differs.
     #[test]
     fn a_change_shows_its_difference() {
-        use serde_json::json;
         let diff = |a: Value, b: Value| read(json!({"f": {"before": a, "after": b}})).remove(0);
         assert_eq!(diff(json!(1), json!("1")), r#"f: 1 → "1""#);
         assert_eq!(diff(json!("a"), json!("a ")), r#"f: "a" → "a ""#);
@@ -1007,16 +1000,16 @@ mod tests {
     #[test]
     fn the_changes_are_escaped() {
         let x = "<img src=x onerror=a()>";
-        let entry = crate::orm::audit::AuditEntry {
+        let entry = AuditEntry {
             id: 1,
             entity_table: "t".into(),
             entity_pk: "1".into(),
             operation: "update".into(),
             source: "system".into(),
-            changes: serde_json::json!({x: {"before": x, "after": [x]}}),
+            changes: json!({x: {"before": x, "after": [x]}}),
             occurred_at: chrono::Utc::now(),
         };
-        let ctx = serde_json::json!({ "e": entry_ctx(&entry) });
+        let ctx = json!({ "e": entry_ctx(&entry) });
         let html = crate::admin::templates::render_template("_audit_changes.html", ctx);
         assert!(!html.contains("<img"), "{html}");
         assert_eq!(html.matches("&lt;img").count(), 6, "{html}");

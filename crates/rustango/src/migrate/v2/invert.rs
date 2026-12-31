@@ -1,7 +1,7 @@
 //! The inverse of each op (3.8), from the state around it. Rollback
 //! inverts the stored `applied_body`, never the file on disk.
 
-use super::format::{Change, ColumnChanges, Field, InlineFk, Op, TableDef};
+use super::format::{Change, ColumnChanges, Field, InlineFk, Op, Restore, TableDef};
 use super::format::{DataDown, Owner, RustDown};
 use super::state::{State, TableState, Target};
 use super::{Code, LoadError};
@@ -133,7 +133,7 @@ pub(crate) fn invert(
         Op::CreateTable { table, .. } => vec![Op::DropTable {
             table: table.name.clone(),
             was: table_after(&table.name)?,
-            restore: super::format::Restore::ShapeOnly,
+            restore: Restore::ShapeOnly,
         }],
         Op::DropTable { was, .. } => {
             if !allow.data_loss {
@@ -170,13 +170,13 @@ pub(crate) fn invert(
                     column: was,
                     fk: None,
                 },
-                restore: super::format::Restore::ShapeOnly,
+                restore: Restore::ShapeOnly,
             }]
         }
         Op::DropColumn {
             table,
             was,
-            restore: super::format::Restore::Archive,
+            restore: Restore::Archive,
             ..
         } => {
             // Re-add nullable, refill from the archive, then NOT NULL again.

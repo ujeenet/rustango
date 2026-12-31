@@ -27,13 +27,14 @@
 //! `#[cfg(feature = "admin")]`. Without it this file would be a
 //! compile-out rather than a skip, and report `ok` while testing nothing.
 
+use rustango::testkit;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use rustango::media::router::{media_router_with, MediaAuthorizer, MediaDecision};
 use rustango::media::{MediaManager, SaveOpts};
-use rustango::sql::{Auto, Pool};
+use rustango::sql::{Auto, Pool, SqlitePoolOptions};
 use rustango::storage::{InMemoryStorage, StorageRegistry};
 use tower::ServiceExt as _;
 
@@ -43,14 +44,14 @@ async fn manager_with_cdn() -> MediaManager {
     // In-memory, and `min_connections(2)` so both connections are open
     // eagerly — a seed on one and a read on the other would fail loudly
     // if the pool did not share a single database.
-    let pool = rustango::sql::SqlitePoolOptions::new()
+    let pool = SqlitePoolOptions::new()
         .min_connections(2)
         .max_connections(2)
         .connect("sqlite::memory:")
         .await
         .expect("sqlite connect");
     let pool = Pool::Sqlite(pool);
-    rustango::testkit::migrate_framework(&pool)
+    testkit::migrate_framework(&pool)
         .await
         .expect("migrate framework media tables");
     let registry = StorageRegistry::new()
@@ -137,16 +138,14 @@ async fn public_url_is_none_for_a_missing_row_and_for_a_disk_with_no_base() {
 
     // No CDN prefix and a backend that exposes no URL — the page's
     // other None.
-    let pool = rustango::sql::SqlitePoolOptions::new()
+    let pool = SqlitePoolOptions::new()
         .min_connections(2)
         .max_connections(2)
         .connect("sqlite::memory:")
         .await
         .expect("sqlite connect");
     let pool = Pool::Sqlite(pool);
-    rustango::testkit::migrate_framework(&pool)
-        .await
-        .expect("migrate");
+    testkit::migrate_framework(&pool).await.expect("migrate");
     let bare = MediaManager::new(
         pool,
         StorageRegistry::new()

@@ -4,9 +4,18 @@
 //! to their `Default::default()`. New fields can be added without
 //! breaking older config files.
 
+use super::NoTenant;
+use crate::auth::login_field::LoginField;
+use crate::server::docs_link::DocsLink;
+#[cfg(all(feature = "manage", feature = "tenancy"))]
+use crate::sql::schema_alias::SchemaAliasRule;
+use crate::sql::PoolTuning;
 use serde::Deserialize;
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// The whole config. Every section is optional and falls back to its
 /// `Default`. The loader fills it from `config/default.toml`, then
@@ -359,9 +368,8 @@ impl DatabaseSettings {
     /// forgetting to forward it here is how a setting ends up parsed,
     /// tested, and applied to nothing.
     #[must_use]
-    pub fn pool_tuning(&self) -> crate::sql::PoolTuning {
-        use std::time::Duration;
-        crate::sql::PoolTuning {
+    pub fn pool_tuning(&self) -> PoolTuning {
+        PoolTuning {
             max_connections: self.pool_max_size,
             min_connections: self.pool_min_size,
             acquire_timeout: self.pool_acquire_timeout_secs.map(Duration::from_secs),
@@ -437,7 +445,7 @@ pub struct AdminSettings {
     pub session_timeout_minutes: Option<u32>,
     /// The "Docs" link signed-in users see: `false` hides it, a URL
     /// replaces it. `None` is the docs of this rustango version.
-    pub docs_link: Option<crate::server::docs_link::DocsLink>,
+    pub docs_link: Option<DocsLink>,
 }
 
 with_setters!(AdminSettings {
@@ -450,15 +458,15 @@ with_setters!(AdminSettings {
     with_url_prefix => url_prefix: Option<String>,
     with_require_access_admin => require_access_admin: Option<bool>,
     with_session_timeout_minutes => session_timeout_minutes: Option<u32>,
-    with_docs_link => docs_link: Option<crate::server::docs_link::DocsLink>,
+    with_docs_link => docs_link: Option<DocsLink>,
 });
 
 impl AdminSettings {
     /// `session_timeout_minutes` as a duration; zero is no limit.
     #[cfg(any(feature = "admin", feature = "tenancy"))]
-    pub(crate) fn session_timeout(&self) -> Option<std::time::Duration> {
+    pub(crate) fn session_timeout(&self) -> Option<Duration> {
         let minutes = self.session_timeout_minutes?;
-        Some(std::time::Duration::from_secs(u64::from(minutes) * 60))
+        Some(Duration::from_secs(u64::from(minutes) * 60))
     }
 }
 
@@ -547,10 +555,10 @@ pub struct SchemaAliasSettings {
     pub pattern: String,
     /// What aliased queries get with no tenant: `"error"` (the default;
     /// they fail) or `"logical"` (the logical names).
-    pub no_tenant: super::NoTenant,
+    pub no_tenant: NoTenant,
     /// Logical name to template; `{capture}` is replaced. A template with
     /// captures uses every one; one with none is a name all tenants share.
-    pub map: std::collections::BTreeMap<String, String>,
+    pub map: BTreeMap<String, String>,
 }
 
 impl SchemaAliasSettings {
@@ -565,21 +573,15 @@ impl SchemaAliasSettings {
 
     /// The checked rule.
     #[cfg(all(feature = "tenancy", feature = "manage"))]
-    pub(crate) fn rule(
-        &self,
-    ) -> Result<crate::sql::schema_alias::SchemaAliasRule, crate::sql::SchemaAliasError> {
-        crate::sql::schema_alias::SchemaAliasRule::new(
-            &self.pattern,
-            self.no_tenant,
-            self.map.clone(),
-        )
+    pub(crate) fn rule(&self) -> Result<SchemaAliasRule, crate::sql::SchemaAliasError> {
+        SchemaAliasRule::new(&self.pattern, self.no_tenant, self.map.clone())
     }
 }
 
 with_setters!(SchemaAliasSettings {
     with_pattern => pattern: String,
-    with_no_tenant => no_tenant: super::NoTenant,
-    with_map => map: std::collections::BTreeMap<String, String>,
+    with_no_tenant => no_tenant: NoTenant,
+    with_map => map: BTreeMap<String, String>,
 });
 
 with_setters!(TenancySettings {
@@ -767,7 +769,7 @@ pub struct StorageSettings {
     /// The disk `StorageRegistry::default_disk` returns.
     pub default: Option<String>,
     /// Disks by name.
-    pub disks: std::collections::BTreeMap<String, DiskSettings>,
+    pub disks: BTreeMap<String, DiskSettings>,
 }
 
 /// One storage disk. `driver` picks which of the other keys apply.
@@ -856,14 +858,14 @@ pub struct ServerSettings {
     pub max_connections: Option<NonZeroUsize>,
     /// Seconds a new connection gets to send its first request head. `None`
     /// means 30. `RUSTANGO_HEADER_READ_TIMEOUT_SECS` wins over it.
-    pub header_read_timeout_secs: Option<std::num::NonZeroU64>,
+    pub header_read_timeout_secs: Option<NonZeroU64>,
     /// Seconds an idle connection stays open for its next request. `None`
     /// means 75. Keep it above the proxy's idle timeout, or it answers 502.
     /// `RUSTANGO_KEEP_ALIVE_TIMEOUT_SECS` wins over it.
-    pub keep_alive_timeout_secs: Option<std::num::NonZeroU64>,
+    pub keep_alive_timeout_secs: Option<NonZeroU64>,
     /// Per-route body caps and timeouts, keyed by the route pattern as
     /// registered, e.g. `[server.routes."/api/uploads"]`.
-    pub routes: std::collections::BTreeMap<String, RouteLimits>,
+    pub routes: BTreeMap<String, RouteLimits>,
 }
 
 fn compression_level<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
@@ -890,10 +892,10 @@ pub struct RouteLimits {
 impl ServerSettings {
     /// The drain deadline `runserver` uses.
     #[must_use]
-    pub fn drain_timeout(&self) -> std::time::Duration {
+    pub fn drain_timeout(&self) -> Duration {
         self.shutdown_timeout_secs.map_or(
             crate::server::shutdown::DEFAULT_DRAIN_TIMEOUT,
-            std::time::Duration::from_secs,
+            Duration::from_secs,
         )
     }
 }
@@ -939,7 +941,7 @@ pub struct AuthSettings {
     pub hash_wait_ms: Option<u64>,
     /// What tenant users sign in with: `"username"` (default) or
     /// `"email"` (needs the `sso` feature). Emails must be unique per tenant.
-    pub login_field: Option<crate::auth::login_field::LoginField>,
+    pub login_field: Option<LoginField>,
 }
 
 with_setters!(AuthSettings {
@@ -954,7 +956,7 @@ with_setters!(AuthSettings {
     with_login_global_limit => login_global_limit: Option<u32>,
     with_login_global_window_secs => login_global_window_secs: Option<u64>,
     with_hash_wait_ms => hash_wait_ms: Option<u64>,
-    with_login_field => login_field: Option<crate::auth::login_field::LoginField>,
+    with_login_field => login_field: Option<LoginField>,
 });
 
 /// JWT lifetimes. The defaults match
@@ -1350,8 +1352,8 @@ fn redacted_url(v: &Option<String>) -> Option<String> {
     v.as_deref().map(crate::sql::connect_diagnosis::redact)
 }
 
-impl std::fmt::Debug for DatabaseSettings {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for DatabaseSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DatabaseSettings")
             .field("url", &redacted_url(&self.url))
             .field("driver", &self.driver)
@@ -1377,8 +1379,8 @@ impl std::fmt::Debug for DatabaseSettings {
     }
 }
 
-impl std::fmt::Debug for CacheSettings {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for CacheSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CacheSettings")
             .field("backend", &self.backend)
             .field("redis_url", &redacted_url(&self.redis_url))
@@ -1391,8 +1393,8 @@ impl std::fmt::Debug for CacheSettings {
     }
 }
 
-impl std::fmt::Debug for MailSettings {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for MailSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MailSettings")
             .field("backend", &self.backend)
             .field("smtp_host", &self.smtp_host)
@@ -1412,8 +1414,8 @@ impl std::fmt::Debug for MailSettings {
     }
 }
 
-impl std::fmt::Debug for DiskSettings {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for DiskSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DiskSettings")
             .field("driver", &self.driver)
             .field("cdn", &self.cdn)
@@ -1455,7 +1457,7 @@ mod tests {
         let set: DatabaseSettings = toml::from_str("pool_idle_ping_secs = 90").expect("valid TOML");
         assert_eq!(
             set.pool_tuning().idle_ping_after,
-            Some(std::time::Duration::from_secs(90))
+            Some(Duration::from_secs(90))
         );
     }
 
@@ -1478,7 +1480,6 @@ mod tests {
     #[test]
     fn sqlite_memory_stats_and_checkpoint_parse_into_the_tuning() {
         use crate::sql::SqliteCheckpoint;
-        use std::time::Duration;
         let unset: DatabaseSettings = toml::from_str("").expect("valid TOML");
         assert!(!unset.pool_tuning().sqlite_memory_stats);
         assert_eq!(unset.pool_tuning().sqlite_checkpoint, None);
@@ -1621,7 +1622,6 @@ mod tests {
 
     #[test]
     fn admin_docs_link_is_a_switch_or_a_checked_url() {
-        use crate::server::docs_link::DocsLink;
         let read = |line: &str| toml::from_str::<AdminSettings>(line);
         assert_eq!(
             read("docs_link = false").unwrap().docs_link,
@@ -1707,8 +1707,8 @@ pub struct MigrateSettings {
     pub database_url: Option<String>,
 }
 
-impl std::fmt::Debug for MigrateSettings {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for MigrateSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MigrateSettings")
             .field("engine", &self.engine)
             .field("boot", &self.boot)

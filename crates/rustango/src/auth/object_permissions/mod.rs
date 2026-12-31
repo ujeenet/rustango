@@ -61,7 +61,9 @@ pub use fields::{AdminSuperuserFields, AdminWrite};
 pub use scope::{for_table as queryset_scopes_for, QuerySetScope, QuerySetScopeFn};
 pub(crate) use scope::{row_pk, view_hook_rows, warn_scan_cap, ViewHookRows};
 
-use crate::core::WhereExpr;
+use crate::core::{LockMode, ModelSchema, SelectQuery, SqlValue, WhereExpr};
+use crate::sql;
+use crate::sql::{ExecError, PoolTx};
 use axum::http::request::Parts;
 use serde_json::Value;
 
@@ -181,11 +183,7 @@ impl Hooks {
 
     /// The rows of `model` this request reaches: its global scopes, live
     /// rows, and the queryset scopes, ANDed by the caller.
-    pub(crate) fn row_scope(
-        self,
-        model: &'static crate::core::ModelSchema,
-        parts: &Parts,
-    ) -> Vec<WhereExpr> {
+    pub(crate) fn row_scope(self, model: &'static ModelSchema, parts: &Parts) -> Vec<WhereExpr> {
         let mut all = model.global_scope_exprs(&[]);
         let scopes = self.scope_filters(model.table, parts);
         all.extend(scopes.into_iter().map(WhereExpr::Predicate));
@@ -250,11 +248,11 @@ impl Hooks {
     /// none matches. A write in `tx` then changes the row the hooks saw.
     pub(crate) async fn judge_locked(
         self,
-        tx: &mut crate::sql::PoolTx<'_>,
+        tx: &mut PoolTx<'_>,
         parts: &Parts,
-        q: crate::core::SelectQuery,
+        q: SelectQuery,
         action: Option<&str>,
-    ) -> Result<Option<Verdict>, crate::sql::ExecError> {
+    ) -> Result<Option<Verdict>, ExecError> {
         let rows = self.judge_locked_rows(tx, parts, q, action).await?;
         Ok(rows.into_iter().next().map(|(_, v)| v))
     }
@@ -262,17 +260,17 @@ impl Hooks {
     /// Every row `q` selects, locked in `tx` by one read, each [`Self::judge`]d.
     pub(crate) async fn judge_locked_rows(
         self,
-        tx: &mut crate::sql::PoolTx<'_>,
+        tx: &mut PoolTx<'_>,
         parts: &Parts,
-        mut q: crate::core::SelectQuery,
+        mut q: SelectQuery,
         action: Option<&str>,
-    ) -> Result<Vec<(Value, Verdict)>, crate::sql::ExecError> {
-        q.lock_mode = Some(crate::core::LockMode {
+    ) -> Result<Vec<(Value, Verdict)>, ExecError> {
+        q.lock_mode = Some(LockMode {
             silent_on_sqlite: true,
-            ..crate::core::LockMode::default()
+            ..LockMode::default()
         });
         let fields: Vec<_> = q.model.scalar_fields().collect();
-        let rows = crate::sql::select_rows_as_json_tx(tx, &q, &fields).await?;
+        let rows = sql::select_rows_as_json_tx(tx, &q, &fields).await?;
         Ok(rows
             .into_iter()
             .map(|row| {
@@ -302,25 +300,25 @@ impl Hooks {
     /// [`Self::judge`] allows it: a write may not put a row out of sight.
     pub(crate) async fn admits_written(
         self,
-        tx: &mut crate::sql::PoolTx<'_>,
+        tx: &mut PoolTx<'_>,
         parts: &Parts,
         (model, pk_field, pk): (
-            &'static crate::core::ModelSchema,
+            &'static ModelSchema,
             &'static crate::core::FieldSchema,
-            crate::core::SqlValue,
+            SqlValue,
         ),
         scope: &[WhereExpr],
         action: Option<&str>,
-    ) -> Result<bool, crate::sql::ExecError> {
+    ) -> Result<bool, ExecError> {
         if !self.checks_written(model.table, scope, action) {
             return Ok(true);
         }
-        let mut q = crate::core::SelectQuery::by_pk(model, pk_field.column, pk);
+        let mut q = SelectQuery::by_pk(model, pk_field.column, pk);
         for s in scope {
             q.where_clause.push_and(s.clone());
         }
         let fields: Vec<_> = model.scalar_fields().collect();
-        let row = crate::sql::select_one_row_as_json_tx(tx, &q, &fields).await?;
+        let row = sql::select_one_row_as_json_tx(tx, &q, &fields).await?;
         Ok(row.is_some_and(|row| self.judge(model.table, parts, &row, action) == Verdict::Allowed))
     }
 }
@@ -416,9 +414,9 @@ pub(crate) fn superuser_row_needs_superuser(parts: &Parts, row: Option<&Value>) 
 /// A locked NOT NULL flag with no column default stores `false`, as an
 /// unticked box would; anything else is left to the column default.
 pub(crate) fn default_locked_flags(
-    model: &'static crate::core::ModelSchema,
+    model: &'static ModelSchema,
     locked: &[&'static str],
-    values: &mut Vec<(&'static str, crate::core::SqlValue)>,
+    values: &mut Vec<(&'static str, SqlValue)>,
 ) {
     for f in model.scalar_fields() {
         if f.ty == crate::core::FieldType::Bool
@@ -427,7 +425,7 @@ pub(crate) fn default_locked_flags(
             && locked.contains(&f.name)
             && !values.iter().any(|(c, _)| *c == f.column)
         {
-            values.push((f.column, crate::core::SqlValue::Bool(false)));
+            values.push((f.column, SqlValue::Bool(false)));
         }
     }
 }
@@ -435,6 +433,7 @@ pub(crate) fn default_locked_flags(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn parts() -> Parts {
         axum::http::Request::builder()
@@ -469,9 +468,9 @@ mod tests {
 
     #[test]
     fn a_superuser_row_needs_a_superuser() {
-        let su = serde_json::json!({"is_superuser": true});
-        let su_int = serde_json::json!({"is_superuser": 1});
-        let member = serde_json::json!({"is_superuser": false});
+        let su = json!({"is_superuser": true});
+        let su_int = json!({"is_superuser": 1});
+        let member = json!({"is_superuser": false});
         let anon = parts();
         assert!(!superuser_row_needs_superuser(&anon, Some(&su)));
         assert!(!superuser_row_needs_superuser(&anon, Some(&su_int)));

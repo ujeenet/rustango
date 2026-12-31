@@ -13,9 +13,10 @@ use std::time::Duration;
 use chrono::Utc;
 use rustango::core::Column as _;
 use rustango::core::{BulkInsertQuery, Model as _, SqlValue};
-use rustango::media::{Media, MediaCollection, MediaError, MediaManager};
+use rustango::media::{Media, MediaCollection, MediaError, MediaManager, SaveOpts};
 use rustango::sql::{
-    bulk_insert_pool, sqlx, transaction_pool, update_tx, Auto, FetcherTx as _, Pool,
+    bulk_insert_pool, sqlx, transaction_pool, update_tx, Auto, DialectKind, ExecError,
+    FetcherTx as _, Pool,
 };
 use rustango::storage::{InMemoryStorage, StorageRegistry};
 use rustango::testkit::matrix::{drop_table, fresh_table};
@@ -77,12 +78,10 @@ fn is_deadlock(e: &MediaError) -> bool {
 /// Collection writes inside a caller's `atomic` block roll back with it.
 async fn writes_roll_back_with_the_callers_block(pool: &Pool) {
     let mgr = manager(pool);
-    let res: Result<(), rustango::sql::ExecError> = rustango::atomic!(pool, |_tx| {
+    let res: Result<(), ExecError> = rustango::atomic!(pool, |_tx| {
         let root = create(&mgr, "rb-root", None).await;
         create(&mgr, "rb-child", Some(root)).await;
-        Err(rustango::sql::ExecError::Sql(
-            rustango::sql::SqlError::EmptyInList,
-        ))
+        Err(ExecError::Sql(rustango::sql::SqlError::EmptyInList))
     })
     .await;
     assert!(res.is_err());
@@ -113,7 +112,7 @@ async fn dead_parent_is_refused(pool: &Pool) {
 
 async fn save_into(mgr: &MediaManager, collection_id: Option<i64>) -> Result<Media, MediaError> {
     mgr.save_bytes(
-        rustango::media::SaveOpts::new("default", b"x".to_vec(), "text/plain", "x.txt")
+        SaveOpts::new("default", b"x".to_vec(), "text/plain", "x.txt")
             .with_key_prefix("t/".into())
             .with_uploaded_by_id(None)
             .with_collection_id(collection_id)
@@ -154,7 +153,7 @@ async fn media_cannot_go_into_a_dead_collection(pool: &Pool) {
 
 /// A move that waits on a collection being deleted is refused.
 async fn move_waits_and_sees_the_deleted_collection(pool: &Pool) {
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         return; // One writer at a time; the sequential scenario covers it.
     }
     let mgr = manager(pool);
@@ -220,7 +219,7 @@ async fn insert_waits_and_sees_the_deleted_collection(pool: &Pool) {
 
 /// A child committed while the delete waits on its parent is deleted too.
 async fn delete_takes_a_child_created_meanwhile(pool: &Pool) {
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         return; // One writer at a time; `dead_parent_is_refused` covers it.
     }
     let mgr = manager(pool);
@@ -270,7 +269,7 @@ async fn delete_takes_a_child_created_meanwhile(pool: &Pool) {
 
 /// A create that waits on a parent being deleted is refused.
 async fn create_waits_and_sees_the_deleted_parent(pool: &Pool) {
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         return; // One writer at a time; `dead_parent_is_refused` covers it.
     }
     let mgr = manager(pool);
@@ -469,7 +468,7 @@ async fn a_missing_row_takes_no_tags_and_no_move(pool: &Pool) {
     fresh_table::<rustango::media::MediaTag>(pool).await;
     fresh_table::<rustango::media::MediaTagLink>(pool).await;
     let mgr = manager(pool);
-    let opts = rustango::media::SaveOpts::new("default", b"x".to_vec(), "text/plain", "x.txt");
+    let opts = SaveOpts::new("default", b"x".to_vec(), "text/plain", "x.txt");
     let gone = mgr.save_bytes(opts).await.expect("save");
     mgr.delete(&gone).await.expect("delete");
     let Auto::Set(deleted) = gone.id else {

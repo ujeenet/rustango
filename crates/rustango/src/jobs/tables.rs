@@ -5,12 +5,13 @@
 
 use super::pg::{Carried, GATE_TABLE};
 use crate::core::{
-    framework_table, Expr, FieldSchema, FieldType, Filter, InsertQuery, ModelSchema, Op,
-    OrderClause, OrderItem, SelectQuery, SqlValue, WhereExpr,
+    framework_table, Expr, FieldSchema, FieldType, Filter, InsertQuery, InsertSelectQuery,
+    ModelSchema, Op, OrderClause, OrderItem, SelectQuery, SqlValue, WhereExpr,
 };
 use crate::migrate::ensure::{idempotent_ddl, BootstrapHolder, BootstrapTable};
 use crate::migrate::{MySqlText, SchemaSnapshot};
 use crate::sql::{BootIndex, Dialect, ExecError, Pool};
+use crate::{migrate, sql};
 
 const fn col(name: &'static str, ty: FieldType) -> FieldSchema {
     FieldSchema::new(name, name, ty)
@@ -230,19 +231,19 @@ async fn ensure(
     indexes: &[BootIndex],
 ) -> Result<(), ExecError> {
     let made = made(table, pool.dialect());
-    crate::migrate::apply_idempotent(pool, &made).await?;
+    migrate::apply_idempotent(pool, &made).await?;
     // Look first: on PG even a no-op ADD COLUMN takes ACCESS EXCLUSIVE.
-    let cols = crate::sql::column_types(pool, table.table).await?;
+    let cols = sql::column_types(pool, table.table).await?;
     let missing: Vec<(&str, &str)> = added
         .iter()
         .filter(|col| !cols.contains_key(**col))
         .map(|col| (table.table, *col))
         .collect();
     if !missing.is_empty() {
-        crate::migrate::add_columns_idempotent(pool, &made, &missing).await?;
+        migrate::add_columns_idempotent(pool, &made, &missing).await?;
     }
     // After the columns exist; only the missing ones, so a boot takes no table lock.
-    crate::sql::ensure_indexes(pool, table.table, indexes).await
+    sql::ensure_indexes(pool, table.table, indexes).await
 }
 
 pub(super) async fn ensure_jobs_table(pool: &Pool) -> Result<(), ExecError> {
@@ -255,13 +256,13 @@ pub(super) async fn ensure_failed_table(pool: &Pool) -> Result<(), ExecError> {
 
 /// `rustango_job_gate` and its one row.
 pub(super) async fn ensure_gate_table(pool: &Pool) -> Result<(), ExecError> {
-    crate::migrate::apply_idempotent(pool, &made(&GATE, pool.dialect())).await?;
+    migrate::apply_idempotent(pool, &made(&GATE, pool.dialect())).await?;
     let row = crate::core::CountQuery::new(&GATE, is("id", GATE_ROW));
-    if crate::sql::count_rows_on(pool, &row).await? > 0 {
+    if sql::count_rows_on(pool, &row).await? > 0 {
         return Ok(());
     }
     let insert = InsertQuery::new(&GATE, vec!["id"], vec![GATE_ROW.into()]);
-    match crate::sql::insert_pool(&insert, pool).await {
+    match sql::insert_pool(&insert, pool).await {
         // Another `migrate` added it meanwhile.
         Err(e) if e.is_unique_violation() => Ok(()),
         done => done,
@@ -383,9 +384,9 @@ pub(super) fn copy(
     from: SelectQuery,
     to: &'static ModelSchema,
     columns: Vec<(&'static str, Expr)>,
-) -> crate::core::InsertSelectQuery {
+) -> InsertSelectQuery {
     let (columns, values): (Vec<_>, Vec<_>) = columns.into_iter().unzip();
-    crate::core::InsertSelectQuery {
+    InsertSelectQuery {
         model: to,
         columns,
         source: from.computed(values),
@@ -582,7 +583,7 @@ CREATE TABLE rustango_jobs_failed (
                        FROM sqlite_master WHERE type = 'table' AND name = '{table}'"
                 ),
             };
-            let lines: Vec<(String,)> = crate::sql::raw_query_pool(&read, Vec::new(), pool)
+            let lines: Vec<(String,)> = sql::raw_query_pool(&read, Vec::new(), pool)
                 .await
                 .expect("catalog");
             assert!(!lines.is_empty(), "{table} is not there");
@@ -598,7 +599,7 @@ CREATE TABLE rustango_jobs_failed (
         let new = catalog(pool).await;
         drop_all(pool).await;
         for ddl in as_released(pool.dialect()) {
-            crate::sql::raw_execute_pool(&ddl, Vec::new(), pool)
+            sql::raw_execute_pool(&ddl, Vec::new(), pool)
                 .await
                 .expect("the released table");
         }
@@ -607,17 +608,14 @@ CREATE TABLE rustango_jobs_failed (
         // The gate's row, once.
         ensure_all(pool).await;
         let gate = crate::core::CountQuery::new(&GATE, is("id", GATE_ROW));
-        assert_eq!(
-            crate::sql::count_rows_on(pool, &gate).await.expect("gate"),
-            1
-        );
+        assert_eq!(sql::count_rows_on(pool, &gate).await.expect("gate"), 1);
         drop_all(pool).await;
     }
 
     /// A table from before 0.60.1 gets every newer column with its type.
     async fn an_old_table_gets_the_new_columns(pool: &Pool) {
         ensure_all(pool).await;
-        let types = |table| crate::sql::column_types(pool, table);
+        let types = |table| sql::column_types(pool, table);
         let jobs = types(JOBS.table).await.expect("jobs");
         let failed = types(FAILED.table).await.expect("failed");
         drop_all(pool).await;
@@ -638,7 +636,7 @@ CREATE TABLE rustango_jobs_failed (
                 .collect();
             let kept = kept.join("\n");
             *ddl = kept.replace(",\n)", "\n)");
-            crate::sql::raw_execute_pool(ddl, Vec::new(), pool)
+            sql::raw_execute_pool(ddl, Vec::new(), pool)
                 .await
                 .expect("the old table");
         }

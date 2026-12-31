@@ -34,13 +34,36 @@
 //! schema-mode tenants silently eat a mixed deployment's database-mode
 //! capacity.
 
-use crate::sql::{DbPool, Pool, PoolId};
+use super::__sealed::Sealed;
+use super::decommission::{Action, Report};
+#[cfg(feature = "postgres")]
+use super::logins;
+use super::logins::{LoginDeriver, LoginError, LoginGeneration, PoolLogin};
+use super::preflight::Reachable;
+use super::provision_hooks::{HookError, NameRule, ProvisionHooks};
+use super::{decommission, MigratedHooks};
+#[cfg(feature = "postgres")]
+use crate::core::{ModelEntry, ModelScope};
+use crate::middleware::rate_limit::RateLimitLayer;
+#[cfg(feature = "postgres")]
+use crate::migrate;
+use crate::migrate::v2::ledger;
+use crate::migrate::MigrateError;
+use crate::sql;
+#[cfg(feature = "postgres")]
+use crate::sql::{audited, DbConn, ExecError, Postgres};
+use crate::sql::{schema_alias, DbPool, DbPoolOptions, Pool, PoolId, PoolRole};
+use crate::storage::StorageRegistry;
+#[cfg(feature = "postgres")]
+use std::any::Any;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
+use tokio::sync::watch::Sender;
 
 #[cfg(feature = "postgres")]
 use super::logins::{
@@ -50,7 +73,7 @@ use super::logins::{
 use crate::sql::sqlx::{self, Database};
 #[cfg(feature = "postgres")]
 use crate::sql::{PgPool, PgPoolOptions};
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, Semaphore};
 use tracing::Instrument as _;
 
 use super::error::TenancyError;
@@ -179,7 +202,7 @@ pub struct TenantPoolsConfig {
     /// The app's media disks. With the `media` feature, purging a tenant
     /// deletes its `rustango_media` objects from them first.
     /// Default: `None` (objects are counted and left).
-    pub media_storage: Option<crate::storage::StorageRegistry>,
+    pub media_storage: Option<StorageRegistry>,
 
     /// Schema tenants' pools log in as a role of their own with rights on
     /// their schema only, so tenant SQL naming another schema is refused.
@@ -222,7 +245,7 @@ with_setters!(TenantPoolsConfig {
     with_scoped_held_pool_max_connections => scoped_held_pool_max_connections: u32,
     with_max_concurrent_pool_builds => max_concurrent_pool_builds: usize,
     with_max_pool_builds_per_minute => max_pool_builds_per_minute: u32,
-    with_media_storage => media_storage: Option<crate::storage::StorageRegistry>,
+    with_media_storage => media_storage: Option<StorageRegistry>,
     with_schema_tenant_roles => schema_tenant_roles: bool,
 });
 
@@ -425,14 +448,14 @@ tenant_db!(
     sqlx::MySql,
     BackendKind::MySql,
     connect_mysql,
-    crate::sql::mysql_connect_options
+    sql::mysql_connect_options
 );
 tenant_db!(
     "sqlite",
     sqlx::Sqlite,
     BackendKind::Sqlite,
     connect_sqlite,
-    crate::sql::sqlite_connect_options
+    sql::sqlite_connect_options
 );
 
 /// Where a Postgres tenant's rows live. A schema tenant's are in a schema
@@ -518,11 +541,11 @@ impl LoginFingerprint {
 /// reading either.
 pub(super) struct LoginSecrets {
     id: u64,
-    deriver: OnceLock<Result<super::logins::LoginDeriver, super::logins::SecretError>>,
+    deriver: OnceLock<Result<LoginDeriver, super::logins::SecretError>>,
 }
 
 impl LoginSecrets {
-    fn new(deriver: Option<super::logins::LoginDeriver>) -> Self {
+    fn new(deriver: Option<LoginDeriver>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let cell = OnceLock::new();
         if let Some(d) = deriver {
@@ -535,11 +558,11 @@ impl LoginSecrets {
     }
 
     /// The deriver, its secrets read here on first use.
-    fn deriver(&self) -> Result<&super::logins::LoginDeriver, super::logins::LoginError> {
+    fn deriver(&self) -> Result<&LoginDeriver, LoginError> {
         self.deriver
-            .get_or_init(super::logins::LoginDeriver::from_env)
+            .get_or_init(LoginDeriver::from_env)
             .as_ref()
-            .map_err(|e| super::logins::LoginError::Secret(e.clone()))
+            .map_err(|e| LoginError::Secret(e.clone()))
     }
 }
 
@@ -569,13 +592,10 @@ impl TenantUrls {
     }
 
     /// See [`TenantPools::pool_login`].
-    pub(crate) async fn pool_login(
-        &self,
-        org: &Org,
-    ) -> Result<super::logins::PoolLogin, TenancyError> {
+    pub(crate) async fn pool_login(&self, org: &Org) -> Result<PoolLogin, TenancyError> {
         let url = self.url(org).await?;
-        let generation = super::logins::LoginGeneration::of(org)?;
-        let login = super::logins::PoolLogin::resolve(
+        let generation = LoginGeneration::of(org)?;
+        let login = PoolLogin::resolve(
             &org.slug,
             url,
             org.database_url.is_none(),
@@ -592,10 +612,7 @@ impl TenantUrls {
     }
 
     /// `org`'s `database_url` reference, else the template's.
-    fn database_url_ref<'o>(
-        &self,
-        org: &'o Org,
-    ) -> Result<std::borrow::Cow<'o, str>, TenancyError> {
+    fn database_url_ref<'o>(&self, org: &'o Org) -> Result<Cow<'o, str>, TenancyError> {
         database_url_ref(org, self.template.as_deref()).ok_or_else(|| {
             TenancyError::MissingDatabaseUrl {
                 slug: org.slug.clone(),
@@ -605,10 +622,7 @@ impl TenantUrls {
 }
 
 /// `org`'s `database_url` reference, else `template`'s; `None` without both.
-pub(super) fn database_url_ref<'o>(
-    org: &'o Org,
-    template: Option<&str>,
-) -> Option<std::borrow::Cow<'o, str>> {
+pub(super) fn database_url_ref<'o>(org: &'o Org, template: Option<&str>) -> Option<Cow<'o, str>> {
     match org.database_url.as_deref() {
         Some(url) => Some(url.into()),
         None => template.map(|t| t.replace("{slug}", &org.slug).into()),
@@ -620,10 +634,10 @@ pub(super) fn database_url_ref<'o>(
 #[cfg(feature = "postgres")]
 pub(crate) fn role_refused(role: &TenantLogin, err: sqlx::Error) -> TenancyError {
     let fault = crate::sql::connect_diagnosis::classify("", &err);
-    let secret_changed = || super::logins::LoginError::SecretMismatch {
+    let secret_changed = || LoginError::SecretMismatch {
         login: role.login().name().clone(),
     };
-    match super::logins::refused_login(role, fault, secret_changed) {
+    match logins::refused_login(role, fault, secret_changed) {
         Some(refused) => refused.into(),
         None => err.into(),
     }
@@ -673,7 +687,7 @@ impl<DB: Database> CachedPool<DB> {
 /// One build at a time per slug and source, so a cold tenant hit by many
 /// requests resolves its secret and connects once. Requests that wait get
 /// that build's outcome, its error included, so they fail together.
-pub(super) struct SingleFlight<T>(std::sync::Mutex<HashMap<FlightKey, Weak<Flight<T>>>>);
+pub(super) struct SingleFlight<T>(Mutex<HashMap<FlightKey, Weak<Flight<T>>>>);
 
 /// A request for a moved tenant must not join a build for its old source.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -687,7 +701,7 @@ type Flight<T> = tokio::sync::Mutex<Option<Result<T, TenancyError>>>;
 
 impl<T> Default for SingleFlight<T> {
     fn default() -> Self {
-        Self(std::sync::Mutex::default())
+        Self(Mutex::default())
     }
 }
 
@@ -797,27 +811,27 @@ pub(crate) enum BuildFor {
 /// Bounds cold database-mode pool builds: how many run at once and how
 /// many start per minute, from [`TenantPoolsConfig`].
 pub(crate) struct BuildGate {
-    slots: tokio::sync::Semaphore,
-    per_minute: Option<crate::middleware::rate_limit::RateLimitLayer>,
+    slots: Semaphore,
+    per_minute: Option<RateLimitLayer>,
     /// The background work's own budget, only beside the default one: a
     /// limit someone chose stays the total.
-    background: Option<crate::middleware::rate_limit::RateLimitLayer>,
+    background: Option<RateLimitLayer>,
     wait: Duration,
 }
 
 impl BuildGate {
     pub(crate) fn new(config: &TenantPoolsConfig) -> Self {
         let slots = match config.max_concurrent_pool_builds {
-            0 => tokio::sync::Semaphore::MAX_PERMITS,
-            n => n.min(tokio::sync::Semaphore::MAX_PERMITS),
+            0 => Semaphore::MAX_PERMITS,
+            n => n.min(Semaphore::MAX_PERMITS),
         };
         let limit = config.max_pool_builds_per_minute;
         let budget = || {
             let minute = Duration::from_secs(60);
-            crate::middleware::rate_limit::RateLimitLayer::global(limit, minute)
+            RateLimitLayer::global(limit, minute)
         };
         Self {
-            slots: tokio::sync::Semaphore::new(slots),
+            slots: Semaphore::new(slots),
             per_minute: (limit > 0).then(budget),
             background: (limit == POOL_BUILDS_PER_MINUTE).then(budget),
             wait: config.database_pool_acquire_timeout,
@@ -982,17 +996,17 @@ pub struct TenantPools<DB: TenantDb> {
     /// parked at. Per pools, never process-global.
     maintenance: std::sync::RwLock<std::collections::BTreeMap<String, Parked>>,
     /// Ticks when the maintenance set changes, so tenant workers stop at once.
-    maintenance_changed: tokio::sync::watch::Sender<()>,
+    maintenance_changed: Sender<()>,
     /// The registry cache table was there at the last read of it.
     maintenance_table_seen: AtomicBool,
     /// The watcher runs; else [`Self::background_pool`] keeps the set fresh.
     watching_maintenance: AtomicBool,
     /// When a background pool last read the set, with no watcher running.
-    maintenance_read: std::sync::Mutex<Option<Instant>>,
+    maintenance_read: Mutex<Option<Instant>>,
     /// Run on each tenant after its migrations.
-    migrated_hooks: super::MigratedHooks,
+    migrated_hooks: MigratedHooks,
     /// The app's provisioning hooks and database-name rule.
-    provision_hooks: super::provision_hooks::ProvisionHooks,
+    provision_hooks: ProvisionHooks,
 }
 
 /// A tenant in maintenance: the cache run id it was parked at, and when its
@@ -1109,8 +1123,8 @@ impl<DB: TenantDb> TenantPools<DB> {
     }
 
     fn from_registry(registry: Pool, secrets: TenantSecrets) -> Self {
-        registry.tag(crate::sql::PoolRole::Registry);
-        crate::sql::schema_alias::note_registry(&registry);
+        registry.tag(PoolRole::Registry);
+        schema_alias::note_registry(&registry);
         Self {
             registry,
             config: TenantPoolsConfig::default(),
@@ -1131,12 +1145,12 @@ impl<DB: TenantDb> TenantPools<DB> {
             secrets_for_logins: Arc::new(LoginSecrets::new(None)),
             database_name: Arc::default(),
             maintenance: std::sync::RwLock::default(),
-            maintenance_changed: tokio::sync::watch::Sender::new(()),
+            maintenance_changed: Sender::new(()),
             maintenance_table_seen: AtomicBool::new(false),
             watching_maintenance: AtomicBool::new(false),
-            maintenance_read: std::sync::Mutex::new(None),
-            migrated_hooks: super::MigratedHooks::default(),
-            provision_hooks: super::provision_hooks::ProvisionHooks::default(),
+            maintenance_read: Mutex::new(None),
+            migrated_hooks: MigratedHooks::default(),
+            provision_hooks: ProvisionHooks::default(),
         }
     }
 
@@ -1243,7 +1257,7 @@ impl<DB: TenantDb> TenantPools<DB> {
     /// Derive tenant login passwords with `deriver` instead of reading
     /// `RUSTANGO_TENANT_ROLE_SECRET`, as from a secret manager.
     #[must_use]
-    pub fn login_secrets(self, deriver: super::logins::LoginDeriver) -> Self {
+    pub fn login_secrets(self, deriver: LoginDeriver) -> Self {
         Self {
             secrets_for_logins: Arc::new(LoginSecrets::new(Some(deriver))),
             ..self
@@ -1251,14 +1265,12 @@ impl<DB: TenantDb> TenantPools<DB> {
     }
 
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
-    fn deriver(&self) -> Result<&super::logins::LoginDeriver, TenancyError> {
+    fn deriver(&self) -> Result<&LoginDeriver, TenancyError> {
         Ok(self.login_deriver()?)
     }
 
     /// The deriver, its secrets read here on first use.
-    pub(crate) fn login_deriver(
-        &self,
-    ) -> Result<&super::logins::LoginDeriver, super::logins::LoginError> {
+    pub(crate) fn login_deriver(&self) -> Result<&LoginDeriver, LoginError> {
         self.secrets_for_logins.deriver()
     }
 
@@ -1295,12 +1307,12 @@ impl<DB: TenantDb> TenantPools<DB> {
     }
 
     /// [`Self::on_tenant_migrated`] for hooks the caller collected.
-    pub(crate) fn with_migrated_hooks(mut self, hooks: &super::MigratedHooks) -> Self {
+    pub(crate) fn with_migrated_hooks(mut self, hooks: &MigratedHooks) -> Self {
         self.migrated_hooks.extend(hooks);
         self
     }
 
-    pub(crate) fn migrated_hooks(&self) -> &super::MigratedHooks {
+    pub(crate) fn migrated_hooks(&self) -> &MigratedHooks {
         &self.migrated_hooks
     }
 
@@ -1325,7 +1337,7 @@ impl<DB: TenantDb> TenantPools<DB> {
     pub fn on_tenant_provisioned<F, Fut>(mut self, hook: F) -> Self
     where
         F: Fn(super::ProvisionContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<(), super::provision_hooks::HookError>> + Send + 'static,
+        Fut: Future<Output = Result<(), HookError>> + Send + 'static,
     {
         self.provision_hooks.push_provisioned(hook);
         self
@@ -1340,7 +1352,7 @@ impl<DB: TenantDb> TenantPools<DB> {
     pub fn on_tenant_purged<F, Fut>(mut self, hook: F) -> Self
     where
         F: Fn(super::TenantPurged) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<(), super::provision_hooks::HookError>> + Send + 'static,
+        Fut: Future<Output = Result<(), HookError>> + Send + 'static,
     {
         self.provision_hooks.push_purged(hook);
         self
@@ -1355,9 +1367,7 @@ impl<DB: TenantDb> TenantPools<DB> {
     pub fn on_first_admin<F, Fut>(mut self, hook: F) -> Self
     where
         F: Fn(super::FirstAdminRequest) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<super::AppAdmin, super::provision_hooks::HookError>>
-            + Send
-            + 'static,
+        Fut: Future<Output = Result<super::AppAdmin, HookError>> + Send + 'static,
     {
         self.provision_hooks.set_first_admin(hook);
         self
@@ -1370,9 +1380,7 @@ impl<DB: TenantDb> TenantPools<DB> {
     pub fn tenant_status<F, Fut>(mut self, hook: F) -> Self
     where
         F: Fn(super::StatusRequest) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Vec<super::StatusLine>, super::provision_hooks::HookError>>
-            + Send
-            + 'static,
+        Fut: Future<Output = Result<Vec<super::StatusLine>, HookError>> + Send + 'static,
     {
         self.provision_hooks.set_status(hook);
         self
@@ -1387,7 +1395,7 @@ impl<DB: TenantDb> TenantPools<DB> {
         F: Fn(&super::provision::ProvisionRequest) -> String + Send + Sync + 'static,
     {
         self.provision_hooks
-            .set_database_name(super::provision_hooks::NameRule::Code(Arc::new(name)));
+            .set_database_name(NameRule::Code(Arc::new(name)));
         self
     }
 
@@ -1395,20 +1403,17 @@ impl<DB: TenantDb> TenantPools<DB> {
     #[must_use]
     pub fn tenant_database_name_template(mut self, template: super::DatabaseNameTemplate) -> Self {
         self.provision_hooks
-            .set_database_name(super::provision_hooks::NameRule::Template(template));
+            .set_database_name(NameRule::Template(template));
         self
     }
 
     /// The provisioning hooks the caller collected.
-    pub(crate) fn with_provision_hooks(
-        mut self,
-        hooks: &super::provision_hooks::ProvisionHooks,
-    ) -> Self {
+    pub(crate) fn with_provision_hooks(mut self, hooks: &ProvisionHooks) -> Self {
         self.provision_hooks.extend(hooks);
         self
     }
 
-    pub(crate) fn provision_hooks(&self) -> &super::provision_hooks::ProvisionHooks {
+    pub(crate) fn provision_hooks(&self) -> &ProvisionHooks {
         &self.provision_hooks
     }
 
@@ -1436,10 +1441,10 @@ impl<DB: TenantDb> TenantPools<DB> {
 /// schema shadows the registry. Returns `(schema, table)`.
 #[cfg(feature = "postgres")]
 pub(crate) async fn registry_shadow(pg: &PgPool) -> Result<Option<(String, String)>, sqlx::Error> {
-    let tables: Vec<String> = inventory::iter::<crate::core::ModelEntry>
+    let tables: Vec<String> = inventory::iter::<ModelEntry>
         .into_iter()
         .map(|e| e.schema)
-        .filter(|s| s.scope == crate::core::ModelScope::Registry && s.managed && !s.is_view)
+        .filter(|s| s.scope == ModelScope::Registry && s.managed && !s.is_view)
         .map(|s| s.table.to_owned())
         .collect();
     sqlx::query_as(
@@ -1490,7 +1495,7 @@ async fn run_boot_checks<DB: TenantDb>(
     pools: &TenantPools<DB>,
     hardening: Hardening,
 ) -> Result<(), TenancyError> {
-    crate::sql::schema_alias::check_registry(&pools.registry_pool())?;
+    schema_alias::check_registry(&pools.registry_pool())?;
     #[cfg(feature = "postgres")]
     pg_boot_checks(pools, hardening).await?;
     #[cfg(not(feature = "postgres"))]
@@ -1503,8 +1508,7 @@ async fn pg_boot_checks<DB: TenantDb>(
     pools: &TenantPools<DB>,
     hardening: Hardening,
 ) -> Result<(), TenancyError> {
-    let Some(pg) = (pools as &dyn std::any::Any).downcast_ref::<TenantPools<sqlx::Postgres>>()
-    else {
+    let Some(pg) = (pools as &dyn Any).downcast_ref::<TenantPools<sqlx::Postgres>>() else {
         return Ok(());
     };
     // Postgres tenants on another registry backend have no schema mode to check.
@@ -1550,7 +1554,7 @@ async fn pg_boot_checks<DB: TenantDb>(
 #[cfg(feature = "postgres")]
 pub(crate) async fn check_can_create_roles(registry: &PgPool) -> Result<(), TenancyError> {
     use crate::sql::Dialect as _;
-    let sql = crate::sql::Postgres
+    let sql = Postgres
         .login_privileges_sql()
         .expect("Postgres reads login privileges");
     let (superuser, _createdb, createrole): (bool, bool, bool) =
@@ -1613,7 +1617,7 @@ pub(crate) async fn drop_schema_role<DB: TenantDb>(
     pools: &TenantPools<DB>,
     schema: &str,
 ) -> Result<(), TenancyError> {
-    match (pools as &dyn std::any::Any).downcast_ref::<TenantPools<sqlx::Postgres>>() {
+    match (pools as &dyn Any).downcast_ref::<TenantPools<sqlx::Postgres>>() {
         Some(pg) => pg.drop_tenant_role(schema).await,
         None => Ok(()),
     }
@@ -1635,7 +1639,7 @@ async fn any_org(registry: &PgPool, mode: Option<StorageMode>) -> Result<bool, T
         .await;
     match found {
         Ok(rows) => Ok(!rows.is_empty()),
-        Err(crate::sql::ExecError::Driver(sqlx::Error::Database(d)))
+        Err(ExecError::Driver(sqlx::Error::Database(d)))
             if d.code().as_deref() == Some("42P01") =>
         {
             Ok(false)
@@ -1657,12 +1661,8 @@ impl<DB: TenantDb> TenantPools<DB> {
     ///
     /// # Errors
     /// Reading the registry cache.
-    pub(crate) async fn sync_maintenance(&self) -> Result<(), crate::migrate::MigrateError> {
-        let rows = crate::migrate::v2::ledger::cache_runs(
-            &self.registry_pool(),
-            &self.maintenance_table_seen,
-        )
-        .await?;
+    pub(crate) async fn sync_maintenance(&self) -> Result<(), MigrateError> {
+        let rows = ledger::cache_runs(&self.registry_pool(), &self.maintenance_table_seen).await?;
         let mut set = self
             .maintenance
             .write()
@@ -1722,11 +1722,8 @@ impl<DB: TenantDb> TenantPools<DB> {
     /// [`Self::sync_maintenance`] with a time limit; a failure keeps the set.
     async fn read_maintenance(&self) {
         let registry = self.registry_pool();
-        let read = crate::sql::within(&registry, self.sync_maintenance()).await;
-        if let Err(e) = read
-            .map_err(crate::migrate::MigrateError::from)
-            .and_then(|r| r)
-        {
+        let read = sql::within(&registry, self.sync_maintenance()).await;
+        if let Err(e) = read.map_err(MigrateError::from).and_then(|r| r) {
             tracing::warn!(
                 target: "rustango::tenancy",
                 error = %e,
@@ -1764,7 +1761,7 @@ impl<DB: TenantDb> TenantPools<DB> {
             (p.run.clone(), due)
         };
         if due {
-            let row = crate::migrate::v2::ledger::cache_one(&self.registry_pool(), slug)
+            let row = ledger::cache_one(&self.registry_pool(), slug)
                 .await
                 .ok()
                 .flatten();
@@ -1796,7 +1793,7 @@ impl<DB: TenantDb> TenantPools<DB> {
     pub(crate) async fn create_sqlite_file(&self, org: &Org) -> Result<(), TenancyError> {
         #[cfg(feature = "sqlite")]
         if org.backend_kind == BackendKind::Sqlite && org.storage_mode == StorageMode::Database {
-            if let super::logins::PoolLogin::File(url) = self.pool_login(org).await? {
+            if let PoolLogin::File(url) = self.pool_login(org).await? {
                 use sqlx::{ConnectOptions as _, Connection as _};
                 if !sqlite_file_missing(&url) {
                     return Ok(());
@@ -1831,7 +1828,7 @@ impl<DB: TenantDb> TenantPools<DB> {
             .where_(Org::active.eq(org.active))
             .exists(&self.registry_pool())
             .await
-            .map_err(|e| TenancyError::Migrate(crate::migrate::MigrateError::from(e)))
+            .map_err(|e| TenancyError::Migrate(MigrateError::from(e)))
     }
 
     /// Database-mode pool for `org`, maintenance not checked: for operator
@@ -1861,9 +1858,8 @@ impl<DB: TenantDb> TenantPools<DB> {
     pub async fn acquire(&self, org: &Org) -> Result<TenantConn<DB>, TenancyError> {
         self.refuse_maintenance(&org.slug).await?;
         #[cfg(feature = "postgres")]
-        if let Some(pg) = (self as &dyn std::any::Any).downcast_ref::<TenantPools<sqlx::Postgres>>()
-        {
-            let conn: Box<dyn std::any::Any> = Box::new(pg.pg_acquire(org).await?);
+        if let Some(pg) = (self as &dyn Any).downcast_ref::<TenantPools<sqlx::Postgres>>() {
+            let conn: Box<dyn Any> = Box::new(pg.pg_acquire(org).await?);
             return Ok(*conn
                 .downcast::<TenantConn<DB>>()
                 .expect("TenantPools<Postgres> holds TenantConn<Postgres>"));
@@ -1933,7 +1929,7 @@ impl<DB: TenantDb> TenantPools<DB> {
 /// being generic over `DB`. Implemented by every `TenantPools<DB>`.
 ///
 /// Sealed: only `TenantPools` implements it, so it can grow without a break.
-pub trait TenantPoolInvalidator: Send + Sync + super::__sealed::Sealed {
+pub trait TenantPoolInvalidator: Send + Sync + Sealed {
     /// Drop the cached pool for the given tenant slug. Idempotent.
     fn invalidate<'a>(&'a self, slug: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
@@ -1959,13 +1955,7 @@ pub trait TenantPoolInvalidator: Send + Sync + super::__sealed::Sealed {
     fn probe_tenant<'a>(
         &'a self,
         org: &'a Org,
-    ) -> Pin<
-        Box<
-            dyn Future<Output = Result<Result<super::preflight::Reachable, String>, TenancyError>>
-                + Send
-                + 'a,
-        >,
-    >;
+    ) -> Pin<Box<dyn Future<Output = Result<Result<Reachable, String>, TenancyError>> + Send + 'a>>;
     /// How tenant URLs are opened and stored, so an edit can check a new
     /// reference before it is written. No default: a fallback would drop
     /// the deployment's `require_sealed_secrets()`.
@@ -2007,9 +1997,7 @@ pub trait TenantPoolInvalidator: Send + Sync + super::__sealed::Sealed {
 
     /// The deriver tenant logins use, as [`TenantPools::login_secrets`] set it.
     #[doc(hidden)]
-    fn tenant_login_deriver(
-        &self,
-    ) -> Result<super::logins::LoginDeriver, super::logins::LoginError>;
+    fn tenant_login_deriver(&self) -> Result<LoginDeriver, LoginError>;
 
     /// Purge `slug`, its run naming who asked for it.
     fn purge_by<'a>(
@@ -2017,7 +2005,7 @@ pub trait TenantPoolInvalidator: Send + Sync + super::__sealed::Sealed {
         slug: &'a str,
         purge_database: bool,
         requested_by: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<super::decommission::Report, TenancyError>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<Report, TenancyError>> + Send + 'a>>;
 
     /// Take a tenant out of service — see
     /// [`crate::tenancy::decommission`].
@@ -2028,8 +2016,8 @@ pub trait TenantPoolInvalidator: Send + Sync + super::__sealed::Sealed {
     fn decommission<'a>(
         &'a self,
         slug: &'a str,
-        action: super::decommission::Action,
-    ) -> Pin<Box<dyn Future<Output = Result<super::decommission::Report, TenancyError>> + Send + 'a>>;
+        action: Action,
+    ) -> Pin<Box<dyn Future<Output = Result<Report, TenancyError>> + Send + 'a>>;
 
     /// Open a pool for every active database-mode tenant, up front.
     ///
@@ -2042,7 +2030,7 @@ pub trait TenantPoolInvalidator: Send + Sync + super::__sealed::Sealed {
     ) -> Pin<Box<dyn Future<Output = Result<PrewarmReport, TenancyError>> + Send + 'a>>;
 }
 
-impl<DB: TenantDb> super::__sealed::Sealed for TenantPools<DB> {}
+impl<DB: TenantDb> Sealed for TenantPools<DB> {}
 
 impl<DB: TenantDb> TenantPoolInvalidator for TenantPools<DB> {
     fn tenants_in_maintenance(&self) -> Vec<String> {
@@ -2067,22 +2055,15 @@ impl<DB: TenantDb> TenantPoolInvalidator for TenantPools<DB> {
         self.url_template.clone()
     }
 
-    fn tenant_login_deriver(
-        &self,
-    ) -> Result<super::logins::LoginDeriver, super::logins::LoginError> {
+    fn tenant_login_deriver(&self) -> Result<LoginDeriver, LoginError> {
         self.login_deriver().cloned()
     }
 
     fn probe_tenant<'a>(
         &'a self,
         org: &'a Org,
-    ) -> Pin<
-        Box<
-            dyn Future<Output = Result<Result<super::preflight::Reachable, String>, TenancyError>>
-                + Send
-                + 'a,
-        >,
-    > {
+    ) -> Pin<Box<dyn Future<Output = Result<Result<Reachable, String>, TenancyError>> + Send + 'a>>
+    {
         Box::pin(async move {
             let login = self.pool_login(org).await?;
             let opts = super::preflight::Preflight::default();
@@ -2104,12 +2085,10 @@ impl<DB: TenantDb> TenantPoolInvalidator for TenantPools<DB> {
         slug: &'a str,
         purge_database: bool,
         requested_by: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<super::decommission::Report, TenancyError>> + Send + 'a>>
-    {
+    ) -> Pin<Box<dyn Future<Output = Result<Report, TenancyError>> + Send + 'a>> {
         Box::pin(async move {
             let by = Some(requested_by);
-            let purged =
-                super::decommission::purge_recorded(self, slug, purge_database, None, by).await;
+            let purged = decommission::purge_recorded(self, slug, purge_database, None, by).await;
             Ok(purged?.1)
         })
     }
@@ -2117,10 +2096,9 @@ impl<DB: TenantDb> TenantPoolInvalidator for TenantPools<DB> {
     fn decommission<'a>(
         &'a self,
         slug: &'a str,
-        action: super::decommission::Action,
-    ) -> Pin<Box<dyn Future<Output = Result<super::decommission::Report, TenancyError>> + Send + 'a>>
-    {
-        Box::pin(async move { super::decommission::decommission(self, slug, action).await })
+        action: Action,
+    ) -> Pin<Box<dyn Future<Output = Result<Report, TenancyError>> + Send + 'a>> {
+        Box::pin(async move { decommission::decommission(self, slug, action).await })
     }
 
     fn prewarm<'a>(
@@ -2163,10 +2141,7 @@ impl<DB: TenantDb> TenantPools<DB> {
 
     /// `org`'s URL resolved and parsed once, with its derived login filled
     /// in and held to the tenant's database record, when one names a login.
-    pub(crate) async fn pool_login(
-        &self,
-        org: &Org,
-    ) -> Result<super::logins::PoolLogin, TenancyError> {
+    pub(crate) async fn pool_login(&self, org: &Org) -> Result<PoolLogin, TenancyError> {
         self.tenant_urls().pool_login(org).await
     }
 
@@ -2182,7 +2157,7 @@ impl<DB: TenantDb> TenantPools<DB> {
     async fn open_database_pool(
         &self,
         org: &Org,
-        login: &super::logins::PoolLogin,
+        login: &PoolLogin,
         config: &TenantPoolsConfig,
         min: u32,
     ) -> Result<DbPool<DB>, TenancyError> {
@@ -2389,7 +2364,7 @@ impl<DB: TenantDb> TenantPools<DB> {
                     // schema mode is refused below.
                     // Erase to `Pool::Postgres` if our DB happens to be PG.
                     if let Some(pg_pools) =
-                        (self as &dyn std::any::Any).downcast_ref::<TenantPools<sqlx::Postgres>>()
+                        (self as &dyn Any).downcast_ref::<TenantPools<sqlx::Postgres>>()
                     {
                         let scoped = pg_pools.pg_scoped_pool_with(org, setup).await?;
                         return Ok(Pool::Postgres(scoped));
@@ -2414,16 +2389,14 @@ impl<DB: TenantDb> TenantPools<DB> {
     pub(crate) async fn operator_pool_dyn(&self, org: &Org) -> Result<(Pool, bool), TenancyError> {
         #[cfg(feature = "postgres")]
         if self.config.schema_tenant_roles && org.storage_mode == StorageMode::Schema {
-            if let Some(pg) =
-                (self as &dyn std::any::Any).downcast_ref::<TenantPools<sqlx::Postgres>>()
-            {
+            if let Some(pg) = (self as &dyn Any).downcast_ref::<TenantPools<sqlx::Postgres>>() {
                 return Ok((pg.registry_scoped_pool(org).await?.into(), true));
             }
         }
         if org.storage_mode == StorageMode::Database
             && (org.database_url.is_some() || self.url_template.is_some())
         {
-            if let super::logins::PoolLogin::File(url) = self.pool_login(org).await? {
+            if let PoolLogin::File(url) = self.pool_login(org).await? {
                 let pool = Pool::connect(&sqlite_without_create(&url))
                     .await
                     .map_err(|e| TenancyError::Validation(e.to_string()))?;
@@ -2472,9 +2445,7 @@ impl<DB: TenantDb> TenantPools<DB> {
             }
             StorageMode::Schema => {
                 #[cfg(feature = "postgres")]
-                if let Some(pg) =
-                    (self as &dyn std::any::Any).downcast_ref::<TenantPools<sqlx::Postgres>>()
-                {
+                if let Some(pg) = (self as &dyn Any).downcast_ref::<TenantPools<sqlx::Postgres>>() {
                     return pg.pg_background_pool(org).await;
                 }
                 Err(TenancyError::SchemaModeUnsupported {
@@ -2893,7 +2864,7 @@ impl TenantPools<sqlx::Postgres> {
             Err(TenancyError::Driver(e)) => e,
             Err(e) => return Err(e),
         };
-        if super::logins::wrong_password(&err) {
+        if logins::wrong_password(&err) {
             if let Some(previous) = role.on_previous() {
                 if let Ok(pool) = path
                     .connect(base, options(), Some(&previous), Apply::Startup)
@@ -2939,7 +2910,7 @@ impl TenantPools<sqlx::Postgres> {
         schema: &str,
         setup: OnUnready,
     ) -> Result<Option<TenantLogin>, TenancyError> {
-        let generation = super::logins::LoginGeneration::of(org)?;
+        let generation = LoginGeneration::of(org)?;
         let Some(role) = self.tenant_role(generation, schema).await? else {
             return Ok(None);
         };
@@ -3005,7 +2976,7 @@ impl TenantPools<sqlx::Postgres> {
         .await;
         let rows = match rows {
             Ok(rows) => rows,
-            Err(crate::sql::ExecError::Driver(sqlx::Error::Database(d)))
+            Err(ExecError::Driver(sqlx::Error::Database(d)))
                 if d.code().as_deref() == Some("42P01") =>
             {
                 return Ok(Vec::new());
@@ -3080,7 +3051,7 @@ impl TenantPools<sqlx::Postgres> {
         let timeout = self.config.database_pool_acquire_timeout;
         let schema = org.effective_schema();
         let registry = self.pg_registry(&org.slug)?;
-        let generation = super::logins::LoginGeneration::of(org)?;
+        let generation = LoginGeneration::of(org)?;
         if let Some(role) = self.tenant_role(generation, schema).await? {
             // No role yet: this login's next pool after `ensure` covers it.
             let scope = self.schema_scope(schema).await?;
@@ -3120,7 +3091,7 @@ impl TenantPools<sqlx::Postgres> {
     /// [`TenantPoolsConfig::schema_tenant_roles`] off.
     pub(crate) async fn tenant_role(
         &self,
-        generation: super::logins::LoginGeneration,
+        generation: LoginGeneration,
         schema: &str,
     ) -> Result<Option<TenantLogin>, TenancyError> {
         if !self.config.schema_tenant_roles {
@@ -3134,13 +3105,13 @@ impl TenantPools<sqlx::Postgres> {
     /// The login scope of schema tenant `schema` in the registry's database.
     async fn schema_scope(&self, schema: &str) -> Result<LoginScope, TenancyError> {
         LoginScope::schema(self.database_name().await?, schema)
-            .map_err(|e| super::logins::LoginError::from(e).into())
+            .map_err(|e| LoginError::from(e).into())
     }
 
     /// Create or refresh `schema`'s role and its grants. Its name, or `None` when off.
     pub(crate) async fn ensure_tenant_role(
         &self,
-        generation: super::logins::LoginGeneration,
+        generation: LoginGeneration,
         schema: &str,
     ) -> Result<Option<String>, TenancyError> {
         if !self.config.schema_tenant_roles {
@@ -3155,7 +3126,7 @@ impl TenantPools<sqlx::Postgres> {
     /// ([`Self::schema_tenant_schemas`]).
     pub(crate) async fn ensure_tenant_role_beside(
         &self,
-        generation: super::logins::LoginGeneration,
+        generation: LoginGeneration,
         schema: &str,
         fleet: &[String],
     ) -> Result<Option<String>, TenancyError> {
@@ -3176,7 +3147,7 @@ impl TenantPools<sqlx::Postgres> {
         &self,
         org: &Org,
     ) -> Result<Option<(String, super::logins::LoginReport)>, TenancyError> {
-        let generation = super::logins::LoginGeneration::of(org)?;
+        let generation = LoginGeneration::of(org)?;
         let schema = org.effective_schema();
         let Some(role) = self.tenant_role(generation, schema).await? else {
             return Ok(None);
@@ -3238,10 +3209,10 @@ struct UncheckedPath {
 fn tenant_tables() -> &'static [String] {
     static TABLES: OnceLock<Vec<String>> = OnceLock::new();
     TABLES.get_or_init(|| {
-        inventory::iter::<crate::core::ModelEntry>
+        inventory::iter::<ModelEntry>
             .into_iter()
             .map(|e| e.schema)
-            .filter(|s| s.scope == crate::core::ModelScope::Tenant && s.managed && !s.is_view)
+            .filter(|s| s.scope == ModelScope::Tenant && s.managed && !s.is_view)
             .map(|s| s.table.to_owned())
             .collect()
     })
@@ -3297,7 +3268,7 @@ impl TenantSearchPath {
     ) -> Result<UncheckedPath, TenancyError> {
         use crate::core::Model as _;
         use crate::sql::Dialect as _;
-        let orgs = crate::sql::Postgres.quote_ident(Org::SCHEMA.table);
+        let orgs = Postgres.quote_ident(Org::SCHEMA.table);
         // An org's slug or schema_name, whichever names the schema.
         let named_by_org = format!(
             "AND n.nspname NOT IN (SELECT slug FROM {orgs} \
@@ -3373,10 +3344,10 @@ impl TenantSearchPath {
             Vec<String>,
             bool,
             bool,
-        ) = crate::sql::audited::query_as(sql)
+        ) = audited::query_as(sql)
             .bind(schema)
             .bind(tenant_tables())
-            .bind(crate::migrate::v2_ledger(crate::migrate::LEDGER_TABLE))
+            .bind(migrate::v2_ledger(migrate::LEDGER_TABLE))
             .fetch_one(registry)
             .await?;
         let mut schemas = vec![schema.to_owned()];
@@ -3394,7 +3365,7 @@ impl TenantSearchPath {
     fn list(&self) -> String {
         self.schemas
             .iter()
-            .map(|s| crate::sql::quote_with(s, '"'))
+            .map(|s| sql::quote_with(s, '"'))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -3404,8 +3375,8 @@ impl TenantSearchPath {
     }
 
     /// The tenant's schema: what its pools are tagged with.
-    fn place(&self) -> crate::sql::PoolRole {
-        crate::sql::PoolRole::Tenant(crate::sql::TenantPlace::Schema(self.schemas[0].clone()))
+    fn place(&self) -> PoolRole {
+        PoolRole::Tenant(crate::sql::TenantPlace::Schema(self.schemas[0].clone()))
     }
 
     /// The one way to open a pool on this path, tagged as the tenant's:
@@ -3414,7 +3385,7 @@ impl TenantSearchPath {
         &self,
         base: sqlx::postgres::PgConnectOptions,
         options: PgPoolOptions,
-        login: Option<&super::logins::TenantLogin>,
+        login: Option<&TenantLogin>,
         apply: Apply,
     ) -> Result<PgPool, TenancyError> {
         let base = match login {
@@ -3434,7 +3405,7 @@ impl TenantSearchPath {
                         let stmt = Arc::clone(&stmt);
                         Box::pin(async move {
                             use sqlx::Executor as _;
-                            conn.execute(crate::sql::audited::raw_sql(stmt.to_string()))
+                            conn.execute(audited::raw_sql(stmt.to_string()))
                                 .await
                                 .map(drop)
                         })
@@ -3443,7 +3414,7 @@ impl TenantSearchPath {
                     .await?
             }
         };
-        crate::sql::tag_role(&pool, self.place());
+        sql::tag_role(&pool, self.place());
         Ok(pool)
     }
 
@@ -3453,9 +3424,7 @@ impl TenantSearchPath {
         &self,
         conn: &mut TenantConn<sqlx::Postgres>,
     ) -> Result<(), TenancyError> {
-        crate::sql::audited::query(self.set_sql())
-            .execute(&mut ***conn)
-            .await?;
+        audited::query(self.set_sql()).execute(&mut ***conn).await?;
         conn.schema = Some(self.schemas[0].clone());
         Ok(())
     }
@@ -3604,7 +3573,7 @@ pub(crate) async fn create_tenant_schema(
 ) -> Result<bool, TenancyError> {
     TenantSearchPath::open(pg, schema.as_str(), FallThrough::BeforeCreate, timeout).await?;
     let sql = schema.create_sql();
-    match crate::sql::audited::query(sql).execute(pg).await {
+    match audited::query(sql).execute(pg).await {
         Ok(_) => Ok(true),
         // duplicate_schema, or a concurrent create's unique_violation.
         Err(sqlx::Error::Database(e))
@@ -3662,8 +3631,8 @@ pub(crate) fn tenant_pool_options<DB: Database>(
     config: &TenantPoolsConfig,
     max: u32,
     min: u32,
-) -> crate::sql::DbPoolOptions<DB> {
-    let mut opts = crate::sql::DbPoolOptions::<DB>::new()
+) -> DbPoolOptions<DB> {
+    let mut opts = DbPoolOptions::<DB>::new()
         .max_connections(max)
         .min_connections(min)
         .acquire_timeout(config.database_pool_acquire_timeout);
@@ -3673,7 +3642,7 @@ pub(crate) fn tenant_pool_options<DB: Database>(
     if let Some(lifetime) = config.database_pool_max_lifetime {
         opts = opts.max_lifetime(lifetime);
     }
-    crate::sql::checkout_check(opts, &crate::sql::pool_tuning())
+    sql::checkout_check(opts, &sql::pool_tuning())
 }
 
 /// Build a single database-mode tenant pool with the timeout /
@@ -3694,7 +3663,7 @@ pub(crate) async fn build_database_pool<DB: TenantDb>(
         Ok(pool) => pool,
         Err(e) => return Err(missing_sqlite_file(slug, &url, e)),
     };
-    crate::sql::tag_tenant_database(&DB::into_pool(pool.clone()));
+    sql::tag_tenant_database(&DB::into_pool(pool.clone()));
     Ok(pool)
 }
 
@@ -3784,21 +3753,21 @@ pub(crate) fn tenant_session_tag(org_id: i64) -> String {
 }
 
 /// `url` with `org`'s session tag, as every tenant connection carries it.
-pub(crate) fn tag_org_url<'a>(org: &Org, url: &'a str) -> std::borrow::Cow<'a, str> {
+pub(crate) fn tag_org_url<'a>(org: &Org, url: &'a str) -> Cow<'a, str> {
     let tag = org.id.get().map(|id| tenant_session_tag(*id));
     tag_postgres_url(url, tag.as_deref())
 }
 
 /// Add `application_name=<tag>` to a Postgres URL: a startup parameter, not
 /// a session `SET`, so it never leaks. Last in the query, so it wins.
-fn tag_postgres_url<'a>(url: &'a str, tag: Option<&str>) -> std::borrow::Cow<'a, str> {
+fn tag_postgres_url<'a>(url: &'a str, tag: Option<&str>) -> Cow<'a, str> {
     let pg = BackendKind::of_url(url) == Some(BackendKind::Postgres);
     match tag {
         Some(tag) if pg => {
             let sep = if url.contains('?') { '&' } else { '?' };
-            std::borrow::Cow::Owned(format!("{url}{sep}application_name={tag}"))
+            Cow::Owned(format!("{url}{sep}application_name={tag}"))
         }
-        _ => std::borrow::Cow::Borrowed(url),
+        _ => Cow::Borrowed(url),
     }
 }
 
@@ -3814,26 +3783,26 @@ fn tag_postgres_url<'a>(url: &'a str, tag: Option<&str>) -> std::borrow::Cow<'a,
 /// like `create_if_missing(true)`. `:memory:`, URIs that already
 /// pin `mode=`, and non-SQLite URLs pass through unchanged.
 #[cfg(feature = "sqlite")]
-pub(crate) fn ensure_sqlite_creates(url: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn ensure_sqlite_creates(url: &str) -> Cow<'_, str> {
     // SQLite scheme is `sqlite:` or `sqlite://`; PG is `postgres:`/
     // `postgresql:`; MySQL is `mysql:`/`mariadb:`. Match strictly so
     // we don't accidentally rewrite a non-SQLite URL that happens to
     // contain "sqlite" in a password.
     if !(url.starts_with("sqlite:") || url.starts_with("sqlite://")) {
-        return std::borrow::Cow::Borrowed(url);
+        return Cow::Borrowed(url);
     }
     // In-memory DB has no file to create; sqlx accepts it directly.
     if url.contains(":memory:") {
-        return std::borrow::Cow::Borrowed(url);
+        return Cow::Borrowed(url);
     }
     // Honor an operator-supplied `mode=` query param verbatim.
     // Match against `?mode=` or `&mode=` so we don't trigger on
     // adjacent params like `journal_mode=wal`.
     if url.contains("?mode=") || url.contains("&mode=") {
-        return std::borrow::Cow::Borrowed(url);
+        return Cow::Borrowed(url);
     }
     let sep = if url.contains('?') { '&' } else { '?' };
-    std::borrow::Cow::Owned(format!("{url}{sep}mode=rwc"))
+    Cow::Owned(format!("{url}{sep}mode=rwc"))
 }
 
 #[cfg(test)]
@@ -3901,14 +3870,14 @@ mod ensure_sqlite_creates_tests {
 /// be reused.
 #[cfg(feature = "postgres")]
 fn reset_pg_search_path(
-    conn: &mut crate::sql::DbConn<sqlx::Postgres>,
+    conn: &mut DbConn<sqlx::Postgres>,
 ) -> futures_util::future::BoxFuture<'_, bool> {
     Box::pin(run_reset(conn, "RESET search_path"))
 }
 
 /// Run `reset` on a released connection; `false` when that fails.
 #[cfg(feature = "postgres")]
-async fn run_reset(conn: &mut crate::sql::DbConn<sqlx::Postgres>, reset: &'static str) -> bool {
+async fn run_reset(conn: &mut DbConn<sqlx::Postgres>, reset: &'static str) -> bool {
     match sqlx::query(reset).execute(conn).await {
         Ok(_) => true,
         Err(error) => {
@@ -3930,7 +3899,7 @@ async fn run_reset(conn: &mut crate::sql::DbConn<sqlx::Postgres>, reset: &'stati
 /// statements in the one round trip `RESET search_path` took.
 #[cfg(feature = "postgres")]
 fn reset_pg_registry_conn(
-    conn: &mut crate::sql::DbConn<sqlx::Postgres>,
+    conn: &mut DbConn<sqlx::Postgres>,
 ) -> futures_util::future::BoxFuture<'_, bool> {
     Box::pin(async move {
         // sqlx's own cache must forget the statements `DISCARD ALL` drops.
@@ -3954,7 +3923,23 @@ fn reset_pg_registry_conn(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "sqlite")]
+    use super::super::secrets::SecretsError;
     use super::*;
+    #[cfg(feature = "sqlite")]
+    use crate::auth::signed_cookie::SessionSecret;
+    use crate::sql::Auto;
+    #[cfg(feature = "sqlite")]
+    use crate::sql::SqlitePool;
+    use crate::testkit;
+    #[cfg(feature = "sqlite")]
+    use std::fs::File;
+    #[cfg(feature = "postgres")]
+    use std::net::SocketAddr;
+    #[cfg(feature = "sqlite")]
+    use tokio::sync::{Barrier, Notify};
+    #[cfg(feature = "sqlite")]
+    use tokio::task;
 
     /// Tenant pools connect with the registry's MySQL options (collation included).
     #[cfg(feature = "mysql")]
@@ -3976,8 +3961,8 @@ mod tests {
         // without a size; either way the tuning is sealed from here on.
         let mut tuning = crate::sql::PoolTuning::default();
         tuning.max_connections = Some(3);
-        crate::sql::configure_pools(tuning);
-        let want = crate::sql::pool_tuning()
+        sql::configure_pools(tuning);
+        let want = sql::pool_tuning()
             .max_connections
             .unwrap_or_else(|| crate::sql::SqlitePoolOptions::new().get_max_connections());
         let pool = <sqlx::Sqlite as TenantDb>::connect_registry(&url)
@@ -4002,14 +3987,14 @@ mod tests {
     #[tokio::test]
     async fn cold_builds_past_the_budget_are_refused() {
         for (budget, built) in [(2, 2), (0, 3)] {
-            let registry = crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy");
+            let registry = SqlitePool::connect_lazy("sqlite::memory:").expect("lazy");
             let pools = TenantPools::new(registry).config(TenantPoolsConfig {
                 max_cached_database_pools: 1,
                 max_pool_builds_per_minute: budget,
                 ..TenantPoolsConfig::default()
             });
             let org = |slug: &str| {
-                crate::testkit::org_with(|o| {
+                testkit::org_with(|o| {
                     o.slug = slug.into();
                     o.backend_kind = BackendKind::Sqlite;
                     o.database_url = Some("sqlite::memory:".into());
@@ -4060,7 +4045,7 @@ mod tests {
     async fn concurrent_builds_wait_for_a_slot() {
         let gate = BuildGate::new(&TenantPoolsConfig {
             max_concurrent_pool_builds: 1,
-            database_pool_acquire_timeout: std::time::Duration::from_millis(50),
+            database_pool_acquire_timeout: Duration::from_millis(50),
             ..TenantPoolsConfig::default()
         });
         let held = gate.admit(BuildFor::Requests).await.expect("first slot");
@@ -4087,12 +4072,10 @@ mod tests {
                 .unwrap()
         };
         let pools = rt().block_on(async {
-            let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
-                .await
-                .unwrap();
+            let registry = SqlitePool::connect("sqlite::memory:").await.unwrap();
             let pools = Arc::new(TenantPools::new(registry));
             pools.watch_maintenance();
-            tokio::task::yield_now().await;
+            task::yield_now().await;
             assert!(pools.watching_maintenance.load(Ordering::Acquire));
             pools
         });
@@ -4128,12 +4111,10 @@ mod tests {
     #[tokio::test]
     async fn every_tenant_accessor_refuses_a_parked_tenant() {
         let dir = tempfile::tempdir().unwrap();
-        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let registry = SqlitePool::connect("sqlite::memory:").await.unwrap();
         let pools = TenantPools::new(registry);
-        std::fs::File::create(dir.path().join("t.db")).unwrap();
-        let org = crate::testkit::org_with(|o| {
+        File::create(dir.path().join("t.db")).unwrap();
+        let org = testkit::org_with(|o| {
             o.slug = "parked".into();
             o.backend_kind = BackendKind::Sqlite;
             o.database_url = Some(format!(
@@ -4163,22 +4144,20 @@ mod tests {
     #[tokio::test]
     async fn url_template_and_backend_check() {
         let dir = tempfile::tempdir().unwrap();
-        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let registry = SqlitePool::connect("sqlite::memory:").await.unwrap();
         let template = format!("sqlite:{}/{{slug}}.db?mode=rwc", dir.path().display());
         let pools = TenantPools::new(registry.clone()).url_template(template);
-        let org = crate::testkit::org_with(|o| {
+        let org = testkit::org_with(|o| {
             o.slug = "tpl".into();
             o.backend_kind = BackendKind::Sqlite;
         });
-        std::fs::File::create(dir.path().join("tpl.db")).unwrap();
+        File::create(dir.path().join("tpl.db")).unwrap();
         pools.scoped_pool(&org).await.expect("templated pool");
         assert!(matches!(
             TenantPools::new(registry).scoped_pool(&org).await,
             Err(TenancyError::MissingDatabaseUrl { .. })
         ));
-        let pg = crate::testkit::org_with(|o| {
+        let pg = testkit::org_with(|o| {
             o.slug = "pg".into();
             o.database_url = Some("postgres://u@h/d".into());
         });
@@ -4194,13 +4173,11 @@ mod tests {
     #[tokio::test]
     async fn a_tenant_pool_never_creates_a_missing_sqlite_file() {
         let dir = tempfile::tempdir().unwrap();
-        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let registry = SqlitePool::connect("sqlite::memory:").await.unwrap();
         let template = format!("sqlite:{}/{{slug}}.db?mode=rwc", dir.path().display());
         let pools = TenantPools::new(registry).url_template(template);
         let gone = |slug: &str, url: Option<String>| {
-            crate::testkit::org_with(|o| {
+            testkit::org_with(|o| {
                 o.slug = slug.into();
                 o.backend_kind = BackendKind::Sqlite;
                 o.database_url = url;
@@ -4242,27 +4219,25 @@ mod tests {
     #[tokio::test]
     async fn a_re_created_tenant_never_gets_the_old_tenants_pool() {
         let dir = tempfile::tempdir().unwrap();
-        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let registry = SqlitePool::connect("sqlite::memory:").await.unwrap();
         let template = format!("sqlite:{}/{{slug}}.db", dir.path().display());
         let pools = TenantPools::new(registry).url_template(template);
         let org = |id: i64| {
-            crate::testkit::org_with(|o| {
-                o.id = crate::sql::Auto::Set(id);
+            testkit::org_with(|o| {
+                o.id = Auto::Set(id);
                 o.slug = "reused".into();
                 o.backend_kind = BackendKind::Sqlite;
             })
         };
         let file = dir.path().join("reused.db");
-        std::fs::File::create(&file).unwrap();
+        File::create(&file).unwrap();
         let old = pools.scoped_pool(&org(1)).await.unwrap();
-        crate::sql::raw_execute_pool("CREATE TABLE secret (v TEXT)", Vec::new(), &old)
+        sql::raw_execute_pool("CREATE TABLE secret (v TEXT)", Vec::new(), &old)
             .await
             .unwrap();
         // `purge-tenant` and `create-tenant` in another process.
         std::fs::remove_file(&file).unwrap();
-        std::fs::File::create(&file).unwrap();
+        File::create(&file).unwrap();
         let new = pools.scoped_pool(&org(2)).await.unwrap();
         let tables: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master")
             .fetch_one(new.as_sqlite().unwrap())
@@ -4278,11 +4253,11 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[async_trait::async_trait]
     impl SecretsResolver for CountingSecrets {
-        async fn resolve(&self, r: &str) -> Result<String, super::super::secrets::SecretsError> {
+        async fn resolve(&self, r: &str) -> Result<String, SecretsError> {
             self.0.fetch_add(1, Ordering::SeqCst);
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
             if r == "fail" {
-                return Err(super::super::secrets::SecretsError::NotFound(r.to_owned()));
+                return Err(SecretsError::NotFound(r.to_owned()));
             }
             Ok(r.to_owned())
         }
@@ -4290,12 +4265,12 @@ mod tests {
 
     /// Lets a lookup through only once `n` of them run at the same time.
     #[cfg(feature = "sqlite")]
-    struct BarrierSecrets(Arc<tokio::sync::Barrier>);
+    struct BarrierSecrets(Arc<Barrier>);
 
     #[cfg(feature = "sqlite")]
     #[async_trait::async_trait]
     impl SecretsResolver for BarrierSecrets {
-        async fn resolve(&self, r: &str) -> Result<String, super::super::secrets::SecretsError> {
+        async fn resolve(&self, r: &str) -> Result<String, SecretsError> {
             self.0.wait().await;
             Ok(r.to_owned())
         }
@@ -4315,7 +4290,7 @@ mod tests {
     async fn a_failed_cold_build_fails_every_waiter_once() {
         let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let pools: TenantPools<sqlx::Sqlite> = TenantPools::with_secrets(
-            crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
+            SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
             CountingSecrets(n.clone()),
         );
         let org = failing_sqlite_org();
@@ -4343,13 +4318,13 @@ mod tests {
         };
         let org = cold_sqlite_org();
         let tenant = TenantPools::<sqlx::Sqlite>::with_secrets(
-            crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
-            BarrierSecrets(Arc::new(tokio::sync::Barrier::new(4))),
+            SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
+            BarrierSecrets(Arc::new(Barrier::new(4))),
         )
         .config(config);
         let all =
             futures_util::future::join_all((0..4).map(|_| tenant.pool_for_database_mode(&org)));
-        tokio::time::timeout(std::time::Duration::from_secs(5), all)
+        tokio::time::timeout(Duration::from_secs(5), all)
             .await
             .expect("cap 0 builds must not wait for each other");
     }
@@ -4358,13 +4333,10 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn login_secrets_reach_pools_on_every_backend() {
-        use super::super::logins::{LoginDeriver, LoginGeneration, LoginScope};
-        let d = LoginDeriver::new(
-            crate::auth::signed_cookie::SessionSecret::from_bytes(vec![9; 32]),
-            None,
-        );
+        use super::super::logins::LoginScope;
+        let d = LoginDeriver::new(SessionSecret::from_bytes(vec![9; 32]), None);
         let pools = TenantPools::<sqlx::Sqlite>::new(
-            crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
+            SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
         )
         .login_secrets(d.clone());
         let scope = LoginScope::schema("app", "acme").unwrap();
@@ -4382,9 +4354,9 @@ mod tests {
     #[cfg(all(feature = "sqlite", feature = "postgres"))]
     #[tokio::test]
     async fn only_derived_logins_read_the_secret() {
-        use super::super::logins::{LoginDeriver, LoginError, SecretError};
+        use super::super::logins::SecretError;
         let dir = tempfile::tempdir().unwrap();
-        let registry = crate::sql::SqlitePool::connect(&format!(
+        let registry = SqlitePool::connect(&format!(
             "sqlite://{}?mode=rwc",
             dir.path().join("r.db").display()
         ))
@@ -4393,20 +4365,20 @@ mod tests {
         let mut pools =
             TenantPools::<sqlx::Sqlite>::new(registry).url_template("postgres://h/{slug}");
         // A derived login is held to its record, so the registry has the table.
-        crate::testkit::migrate_framework(&pools.registry_pool())
+        testkit::migrate_framework(&pools.registry_pool())
             .await
             .unwrap();
         pools.secrets_for_logins = Arc::new(LoginSecrets {
             id: u64::MAX,
-            deriver: std::sync::OnceLock::from(Err(SecretError::Missing)),
+            deriver: OnceLock::from(Err(SecretError::Missing)),
         });
-        let mut shared = crate::core::tenant::Org::new("acme");
+        let mut shared = Org::new("acme");
         shared.database_url = Some("postgres://app:pw@h/acme".into());
         assert_eq!(
             pools.resolved_database_url(&shared).await.unwrap(),
             "postgres://app:pw@h/acme"
         );
-        let templated = crate::core::tenant::Org::new("beta");
+        let templated = Org::new("beta");
         assert!(matches!(
             pools.resolved_database_url(&templated).await,
             Err(TenancyError::Login(LoginError::Secret(
@@ -4414,7 +4386,7 @@ mod tests {
             )))
         ));
         let pools = pools.login_secrets(LoginDeriver::new(
-            crate::auth::signed_cookie::SessionSecret::from_bytes(vec![7; 32]),
+            SessionSecret::from_bytes(vec![7; 32]),
             None,
         ));
         let url = pools.resolved_database_url(&templated).await.unwrap();
@@ -4429,9 +4401,8 @@ mod tests {
     #[cfg(all(feature = "sqlite", feature = "postgres"))]
     #[tokio::test]
     async fn a_derived_login_is_held_to_its_record() {
-        use super::super::logins::LoginError;
         let dir = tempfile::tempdir().unwrap();
-        let registry = crate::sql::SqlitePool::connect(&format!(
+        let registry = SqlitePool::connect(&format!(
             "sqlite://{}?mode=rwc",
             dir.path().join("r.db").display()
         ))
@@ -4439,14 +4410,14 @@ mod tests {
         .unwrap();
         let pools = TenantPools::<sqlx::Sqlite>::new(registry)
             .url_template("postgres://h/{slug}")
-            .login_secrets(super::super::logins::LoginDeriver::new(
-                crate::auth::signed_cookie::SessionSecret::from_bytes(vec![7; 32]),
+            .login_secrets(LoginDeriver::new(
+                SessionSecret::from_bytes(vec![7; 32]),
                 None,
             ));
         let reg = pools.registry_pool();
-        crate::testkit::migrate_framework(&reg).await.unwrap();
+        testkit::migrate_framework(&reg).await.unwrap();
         let record = |slug: &str, login: String| super::super::db_server::TenantDatabase {
-            id: crate::sql::Auto::Unset,
+            id: Auto::Unset,
             org_slug: slug.into(),
             org_id: None,
             server_name: "main".into(),
@@ -4454,15 +4425,10 @@ mod tests {
             login_name: Some(login),
             created: true,
             made_by_app: false,
-            created_at: crate::sql::Auto::Unset,
+            created_at: Auto::Unset,
         };
-        let (beta, gamma) = (
-            crate::core::tenant::Org::new("beta"),
-            crate::core::tenant::Org::new("gamma"),
-        );
-        let super::super::logins::PoolLogin::Derived { login, .. } =
-            pools.pool_login(&beta).await.unwrap()
-        else {
+        let (beta, gamma) = (Org::new("beta"), Org::new("gamma"));
+        let PoolLogin::Derived { login, .. } = pools.pool_login(&beta).await.unwrap() else {
             panic!("a template with no user is derived")
         };
         record("beta", login.name().to_owned())
@@ -4483,7 +4449,7 @@ mod tests {
     /// A login rotation on another pod reaches this one as a source change.
     #[test]
     fn a_login_generation_bump_is_a_cache_miss() {
-        let old = crate::core::tenant::Org::new("acme");
+        let old = Org::new("acme");
         let mut new = old.clone();
         new.login_generation = 1;
         let s = LoginSecrets::new(None);
@@ -4495,9 +4461,9 @@ mod tests {
     /// Another org row under the same slug is a miss, in either mode.
     #[test]
     fn another_org_under_the_slug_is_a_cache_miss() {
-        let old = crate::testkit::org_with(|o| o.id = crate::sql::Auto::Set(1));
+        let old = testkit::org_with(|o| o.id = Auto::Set(1));
         let mut new = old.clone();
-        new.id = crate::sql::Auto::Set(2);
+        new.id = Auto::Set(2);
         let s = LoginSecrets::new(None);
         assert!(PoolSource::database(&old, &s) != PoolSource::database(&new, &s));
         assert!(PoolSource::schema(&old, "acme", &s) != PoolSource::schema(&new, "acme", &s));
@@ -4506,7 +4472,7 @@ mod tests {
     /// Pools built on other login secrets are a miss, read or not.
     #[test]
     fn other_login_secrets_are_a_cache_miss() {
-        let org = crate::core::tenant::Org::new("acme");
+        let org = Org::new("acme");
         let (a, b) = (LoginSecrets::new(None), LoginSecrets::new(None));
         assert!(PoolSource::database(&org, &a) != PoolSource::database(&org, &b));
         assert!(PoolSource::schema(&org, "acme", &a) != PoolSource::schema(&org, "acme", &b));
@@ -4526,11 +4492,9 @@ mod tests {
         };
         for slug in ["a", "b", "c", "d"] {
             let pending = flights.run(slug, &source, std::future::pending());
-            assert!(
-                tokio::time::timeout(std::time::Duration::from_millis(5), pending)
-                    .await
-                    .is_err()
-            );
+            assert!(tokio::time::timeout(Duration::from_millis(5), pending)
+                .await
+                .is_err());
         }
         assert_eq!(
             flights.run("e", &source, async { Ok(1) }).await.ok(),
@@ -4541,10 +4505,10 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     fn cold_sqlite_org() -> Org {
-        crate::testkit::org_with(|o| {
+        testkit::org_with(|o| {
             o.slug = "cold".into();
-            o.storage_mode = crate::core::tenant::StorageMode::Database;
-            o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
+            o.storage_mode = StorageMode::Database;
+            o.backend_kind = BackendKind::Sqlite;
             o.database_url = Some("sqlite::memory:".into());
         })
     }
@@ -4555,7 +4519,7 @@ mod tests {
     async fn a_cold_tenant_builds_its_pool_once() {
         let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let pools: TenantPools<sqlx::Sqlite> = TenantPools::with_secrets(
-            crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
+            SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
             CountingSecrets(n.clone()),
         );
         let org = cold_sqlite_org();
@@ -4574,15 +4538,14 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn an_expired_pool_is_rebuilt() {
-        let pools: TenantPools<sqlx::Sqlite> = TenantPools::new(
-            crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
-        );
+        let pools: TenantPools<sqlx::Sqlite> =
+            TenantPools::new(SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"));
         let org = cold_sqlite_org();
         let first = pools.pool_for_database_mode(&org).await.unwrap();
         let again = pools.pool_for_database_mode(&org).await.unwrap();
         assert!(Arc::ptr_eq(&first, &again), "a live entry is a hit");
         if let Some(entry) = pools.cache.write().await.get_mut("cold") {
-            entry.expires = Some(std::time::Instant::now());
+            entry.expires = Some(Instant::now());
         }
         let rebuilt = pools.pool_for_database_mode(&org).await.unwrap();
         assert!(
@@ -4598,9 +4561,9 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[async_trait::async_trait]
     impl SecretsResolver for SlowOldSecrets {
-        async fn resolve(&self, r: &str) -> Result<String, super::super::secrets::SecretsError> {
+        async fn resolve(&self, r: &str) -> Result<String, SecretsError> {
             if r.contains("old") {
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
             }
             Ok(r.to_owned())
         }
@@ -4613,7 +4576,7 @@ mod tests {
         let (old, new) = (file("old.db"), file("new.db"));
         // Provisioned: a tenant pool never creates its file.
         for path in [&old, &new] {
-            std::fs::File::create(path).unwrap();
+            File::create(path).unwrap();
         }
         let org = |path: &str| {
             let mut o = cold_sqlite_org();
@@ -4625,7 +4588,7 @@ mod tests {
     }
 
     #[cfg(feature = "sqlite")]
-    fn sqlite_file(pool: &crate::sql::SqlitePool) -> String {
+    fn sqlite_file(pool: &SqlitePool) -> String {
         pool.connect_options()
             .get_filename()
             .to_string_lossy()
@@ -4639,11 +4602,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (old_org, new_org, old, new) = moved_sqlite_orgs(dir.path());
         let pools: TenantPools<sqlx::Sqlite> = TenantPools::with_secrets(
-            crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
+            SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
             SlowOldSecrets,
         );
         let late_new = async {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
             pools.pool_for_database_mode(&new_org).await
         };
         let (a, b) = tokio::join!(pools.pool_for_database_mode(&old_org), late_new);
@@ -4669,9 +4632,9 @@ mod tests {
                 tokio::spawn(async move { p.scoped_pool(&org).await })
             })
             .collect();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while accepted.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while accepted.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let seen = accepted.load(Ordering::SeqCst);
         for c in calls {
@@ -4697,12 +4660,12 @@ mod tests {
                 tokio::spawn(async move { p.scoped_pool(&o).await })
             })
             .collect();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while accepted.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while accepted.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
         // Grace for any extra connect a waiter would open.
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
         let seen = accepted.load(Ordering::SeqCst);
         for c in calls {
             c.abort();
@@ -4717,7 +4680,7 @@ mod tests {
     #[tokio::test]
     async fn a_timed_out_schema_build_fails_every_waiter_together() {
         let (addr, _accepted, server) = silent_pg_server().await;
-        let timeout = std::time::Duration::from_millis(300);
+        let timeout = Duration::from_millis(300);
         let pools = Arc::new(TenantPools::new(lazy_pg(addr)).config(TenantPoolsConfig {
             database_pool_acquire_timeout: timeout,
             ..TenantPoolsConfig::default()
@@ -4725,7 +4688,7 @@ mod tests {
         // As on a server: no maintenance read of its own.
         pools.watching_maintenance.store(true, Ordering::Release);
         let org = cold_schema_org();
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         let calls = (0..8).map(|_| {
             let (p, o) = (pools.clone(), org.clone());
             tokio::spawn(async move { p.scoped_pool(&o).await })
@@ -4740,7 +4703,7 @@ mod tests {
     /// A Postgres address that accepts connections and never answers.
     #[cfg(feature = "postgres")]
     async fn silent_pg_server() -> (
-        std::net::SocketAddr,
+        SocketAddr,
         Arc<std::sync::atomic::AtomicUsize>,
         tokio::task::JoinHandle<()>,
     ) {
@@ -4759,7 +4722,7 @@ mod tests {
     }
 
     #[cfg(feature = "postgres")]
-    fn lazy_pg(addr: std::net::SocketAddr) -> PgPool {
+    fn lazy_pg(addr: SocketAddr) -> PgPool {
         PgPoolOptions::new()
             .connect_lazy(&format!("postgres://u:p@{addr}/db"))
             .unwrap()
@@ -4767,9 +4730,9 @@ mod tests {
 
     #[cfg(feature = "postgres")]
     fn cold_schema_org() -> Org {
-        crate::testkit::org_with(|o| {
+        testkit::org_with(|o| {
             o.slug = "cold".into();
-            o.storage_mode = crate::core::tenant::StorageMode::Schema;
+            o.storage_mode = StorageMode::Schema;
             o.schema_name = Some("cold".into());
         })
     }
@@ -4779,9 +4742,8 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn new_resolves_env_references() {
-        let pools: TenantPools<sqlx::Sqlite> = TenantPools::new(
-            crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
-        );
+        let pools: TenantPools<sqlx::Sqlite> =
+            TenantPools::new(SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"));
         let path = std::env::var("PATH").expect("PATH");
         assert_eq!(pools.resolve_secret("env://PATH").await.unwrap(), path);
     }
@@ -4824,9 +4786,8 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn each_cache_has_its_own_near_cap_latch() {
-        let pools: TenantPools<sqlx::Sqlite> = TenantPools::new(
-            crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
-        );
+        let pools: TenantPools<sqlx::Sqlite> =
+            TenantPools::new(SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"));
         assert!(pools.database_near_cap.claim(60, 64), "database crosses");
         assert!(!pools.schema_near_cap.claim(5, 64), "schema is low");
         assert!(
@@ -4842,15 +4803,12 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_pool_init_span_does_not_leak_onto_other_tasks() {
-        struct Parked(Arc<tokio::sync::Notify>);
+        struct Parked(Arc<Notify>);
         #[async_trait::async_trait]
         impl SecretsResolver for Parked {
-            async fn resolve(
-                &self,
-                r: &str,
-            ) -> Result<String, super::super::secrets::SecretsError> {
+            async fn resolve(&self, r: &str) -> Result<String, SecretsError> {
                 self.0.notified().await;
-                Err(super::super::secrets::SecretsError::NotFound(r.to_owned()))
+                Err(SecretsError::NotFound(r.to_owned()))
             }
         }
         let buf = crate::testkit::CaptureWriter::default();
@@ -4859,18 +4817,18 @@ mod tests {
             .with_ansi(false)
             .finish();
         let _g = tracing::subscriber::set_default(subscriber);
-        let gate = Arc::new(tokio::sync::Notify::new());
+        let gate = Arc::new(Notify::new());
         let pools: TenantPools<sqlx::Sqlite> = TenantPools::with_secrets(
-            crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
+            SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
             Parked(gate.clone()),
         );
-        let org = crate::testkit::org_with(|o| {
+        let org = testkit::org_with(|o| {
             o.slug = "leaky".into();
-            o.storage_mode = crate::core::tenant::StorageMode::Database;
+            o.storage_mode = StorageMode::Database;
             o.database_url = Some("ref".into());
         });
         let (res, ()) = tokio::join!(pools.pool_for_database_mode(&org), async {
-            tokio::task::yield_now().await;
+            task::yield_now().await;
             tracing::info!(target: "rustango::tenancy::pools::tests", "other-task-event");
             gate.notify_one();
         });
@@ -4968,7 +4926,7 @@ mod tests {
         let c = TenantPoolsConfig::default();
         assert!(!c.prewarm_active_tenants);
         assert_eq!(c.database_pool_min_connections, 0);
-        assert!(c.database_pool_acquire_timeout >= std::time::Duration::from_secs(5));
+        assert!(c.database_pool_acquire_timeout >= Duration::from_secs(5));
         assert!(c.database_pool_idle_timeout.is_some());
         assert!(c.database_pool_max_lifetime.is_some());
     }

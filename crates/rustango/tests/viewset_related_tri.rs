@@ -9,14 +9,21 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use axum::{body, Extension, Router};
+use chrono::{DateTime, Utc};
 use rustango::api::serializer::SerializerContext;
 use rustango::api::viewset::ViewSet;
-use rustango::auth::AuthenticatedUser;
+use rustango::auth::permissions::Grantor;
+use rustango::auth::{permissions, AuthenticatedUser, UserId};
+use rustango::core::tenant::Org;
 use rustango::core::{Filter, Model as _, Op, SqlValue};
+use rustango::query::QuerySet;
 use rustango::sql::{Auto, FetcherPool as _, ForeignKey, Pool};
+use rustango::tenancy::TenantDb;
 use rustango::testkit::assertions::QueryCounter;
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
 use serde_json::Value;
+use std::sync::Arc;
 use tower::ServiceExt as _;
 
 #[derive(rustango::Model, Debug, Clone)]
@@ -27,7 +34,7 @@ pub struct Country {
     #[rustango(max_length = 64)]
     pub name: String,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 #[derive(rustango::Model, Debug, Clone)]
@@ -42,7 +49,7 @@ pub struct Author {
     pub name: String,
     pub country: ForeignKey<Country>,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 #[derive(rustango::Model, Debug, Clone)]
@@ -209,7 +216,7 @@ impl PostOut {
 
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::{drop_table, fresh_table};
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
     drop_table(pool, Comment::SCHEMA.table).await;
@@ -233,7 +240,7 @@ async fn seed(pool: &Pool, posts: i64) {
         Country {
             id,
             name: format!("c{id}"),
-            deleted_at: deleted.then(chrono::Utc::now),
+            deleted_at: deleted.then(Utc::now),
         }
         .insert(pool)
         .await
@@ -244,7 +251,7 @@ async fn seed(pool: &Pool, posts: i64) {
             id,
             name: format!("a{id}"),
             country: ForeignKey::new(country),
-            deleted_at: deleted.then(chrono::Utc::now),
+            deleted_at: deleted.then(Utc::now),
         }
         .insert(pool)
         .await
@@ -293,7 +300,7 @@ async fn seed(pool: &Pool, posts: i64) {
     }
 }
 
-fn app(pool: &Pool) -> axum::Router {
+fn app(pool: &Pool) -> Router {
     ViewSet::for_model(Post::SCHEMA, &["id", "title", "author"])
         .read_only()
         .ordering(&[("id", false)])
@@ -303,16 +310,14 @@ fn app(pool: &Pool) -> axum::Router {
         .router("/posts", pool.clone())
 }
 
-async fn get(app: axum::Router, uri: &str, header: Option<(&str, &str)>) -> (StatusCode, Value) {
+async fn get(app: Router, uri: &str, header: Option<(&str, &str)>) -> (StatusCode, Value) {
     let mut req = Request::builder().uri(uri);
     if let Some((k, v)) = header {
         req = req.header(k, v);
     }
     let res = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
     let status = res.status();
-    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let bytes = body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
     (
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
@@ -395,17 +400,14 @@ async fn the_serializer_renders_for_the_caller(pool: &Pool) {
     use rustango::auth::permissions::set_user_perm;
     seed(pool, 1).await;
     // The users table is shared with other suites on a live server.
-    let name = format!(
-        "vrel-{}",
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-    );
-    let mut u = rustango::testkit::user();
+    let name = format!("vrel-{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let mut u = testkit::user();
     u.username = name.clone();
     u.insert(pool).await.expect("user");
     let uid = *u.id.get().expect("pk");
     let as_user = || {
-        app(pool).layer(axum::Extension(AuthenticatedUser::new(
-            rustango::auth::UserId::new(uid),
+        app(pool).layer(Extension(AuthenticatedUser::new(
+            UserId::new(uid),
             name.clone(),
         )))
     };
@@ -416,7 +418,7 @@ async fn the_serializer_renders_for_the_caller(pool: &Pool) {
     assert_eq!(member["viewer"], uid, "{member}");
     assert!(member.get("audit_title").is_none(), "{member}");
     set_user_perm(
-        rustango::auth::permissions::Grantor::System,
+        Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "vrel_post.audit",
         true,
@@ -430,7 +432,6 @@ async fn the_serializer_renders_for_the_caller(pool: &Pool) {
 
 /// A filtered child queryset narrows and orders the prefetched rows.
 async fn a_filtered_prefetch_narrows_the_children(pool: &Pool) {
-    use rustango::query::QuerySet;
     seed(pool, 1).await;
     let app = ViewSet::for_model(Post::SCHEMA, &["id", "title"])
         .read_only()
@@ -481,17 +482,14 @@ async fn a_hidden_strict_relation_renders_null(pool: &Pool) {
 
 /// A signed-in user named uniquely: the users table is shared on a live server.
 async fn signed_in(pool: &Pool, codename: Option<&str>) -> AuthenticatedUser {
-    let name = format!(
-        "vrel-{}",
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-    );
-    let mut u = rustango::testkit::user();
+    let name = format!("vrel-{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let mut u = testkit::user();
     u.username = name.clone();
     u.insert(pool).await.expect("user");
     let uid = *u.id.get().expect("pk");
     if let Some(codename) = codename {
-        rustango::auth::permissions::set_user_perm(
-            rustango::auth::permissions::Grantor::System,
+        permissions::set_user_perm(
+            Grantor::System,
             rustango::auth::permissions::UserId::new(uid),
             codename,
             true,
@@ -500,11 +498,11 @@ async fn signed_in(pool: &Pool, codename: Option<&str>) -> AuthenticatedUser {
         .await
         .expect("grant");
     }
-    AuthenticatedUser::new(rustango::auth::UserId::new(uid), name)
+    AuthenticatedUser::new(UserId::new(uid), name)
 }
 
 async fn send(
-    app: axum::Router,
+    app: Router,
     method: Method,
     uri: &str,
     body: &str,
@@ -521,9 +519,7 @@ async fn send(
     }
     let res = app.oneshot(req).await.unwrap();
     let status = res.status();
-    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let bytes = body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
     (
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
@@ -649,30 +645,28 @@ async fn seed_tenant(pool: &Pool, t: &str) {
         .await
         .expect("comment");
     }
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     u.username = format!("vrel-{t}");
     u.insert(pool).await.expect("user");
     assert_eq!(u.id.get().copied(), Some(1), "user 1 on every tenant");
 }
 
 /// `GET /posts/1` on `org`'s host as its user 1.
-async fn tenant_get(app: &axum::Router, org: &rustango::core::tenant::Org) -> Value {
+async fn tenant_get(app: &Router, org: &Org) -> Value {
     let mut req = Request::builder()
         .uri("/posts/1")
         .header("x-org", &org.slug)
         .body(Body::empty())
         .unwrap();
     req.extensions_mut().insert(AuthenticatedUser::new(
-        rustango::auth::UserId::new(1),
+        UserId::new(1),
         format!("vrel-{}", org.slug),
     ));
     req.extensions_mut()
         .insert(rustango::core::tenant::TenantSlug::of(org).expect("saved org"));
     let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
-    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let bytes = body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     assert_eq!(status, StatusCode::OK, "{}: {body}", org.slug);
     body
@@ -681,17 +675,17 @@ async fn tenant_get(app: &axum::Router, org: &rustango::core::tenant::Org) -> Va
 /// Tenants `a` and `b` both have post 1 and user 1; only `a`'s user 1 holds
 /// the codename. Each host shows its own tenant's post, author, tags and
 /// comments, and the `requires_perm` field follows that tenant's grants.
-async fn each_host_loads_its_own_relations<DB: rustango::tenancy::TenantDb>(
-    pools: std::sync::Arc<rustango::tenancy::TenantPools<DB>>,
-    a: &rustango::core::tenant::Org,
-    b: &rustango::core::tenant::Org,
+async fn each_host_loads_its_own_relations<DB: TenantDb>(
+    pools: Arc<rustango::tenancy::TenantPools<DB>>,
+    a: &Org,
+    b: &Org,
 ) {
     use rustango::tenancy::{session::SessionSecret, ChainResolver, HeaderResolver};
     for (o, t) in [(a, "a"), (b, "b")] {
         seed_tenant(&pools.scoped_pool(o).await.expect("tenant pool"), t).await;
     }
-    rustango::auth::permissions::set_user_perm(
-        rustango::auth::permissions::Grantor::System,
+    permissions::set_user_perm(
+        Grantor::System,
         rustango::auth::permissions::UserId::new(1),
         "vrel_post.audit",
         true,
@@ -699,7 +693,7 @@ async fn each_host_loads_its_own_relations<DB: rustango::tenancy::TenantDb>(
     )
     .await
     .expect("grant on a");
-    let ctx = std::sync::Arc::new(rustango::tenancy::extractors::TenantContext::new(
+    let ctx = Arc::new(rustango::tenancy::extractors::TenantContext::new(
         pools,
         ChainResolver::new().push(HeaderResolver::default()),
         SessionSecret::from_bytes(vec![3; 32]),
@@ -711,7 +705,7 @@ async fn each_host_loads_its_own_relations<DB: rustango::tenancy::TenantDb>(
         .select_related(&["author__country"])
         .prefetch_related(&["tags", "comments"])
         .tenant_router("/posts")
-        .layer(axum::Extension(ctx));
+        .layer(Extension(ctx));
     // `b` first: a cache keyed on the user alone would hand `a` its answer.
     for (o, t, other, audit) in [
         (b, "b", "a", false),
@@ -755,7 +749,7 @@ async fn each_host_loads_its_own_relations<DB: rustango::tenancy::TenantDb>(
 }
 
 /// Two tenants behind one router, in every mode and on every backend.
-async fn tenants_load_only_their_own_relations<DB: rustango::tenancy::TenantDb>(
+async fn tenants_load_only_their_own_relations<DB: TenantDb>(
     tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
 ) {
     use rustango::testkit::two_tenants::Side;
@@ -770,12 +764,8 @@ async fn tenants_load_only_their_own_relations<DB: rustango::tenancy::TenantDb>(
     ])
     .await
     .expect("tenant tables");
-    each_host_loads_its_own_relations(
-        std::sync::Arc::clone(tt.pools()),
-        tt.org(Side::A),
-        tt.org(Side::B),
-    )
-    .await;
+    each_host_loads_its_own_relations(Arc::clone(tt.pools()), tt.org(Side::A), tt.org(Side::B))
+        .await;
 }
 
 rustango::two_tenants_test! {
@@ -784,7 +774,7 @@ rustango::two_tenants_test! {
 
 /// The mount message of `build`, which must panic.
 #[cfg(feature = "sqlite")]
-fn mount_panic(build: impl FnOnce() -> axum::Router) -> String {
+fn mount_panic(build: impl FnOnce() -> Router) -> String {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(build)) {
         Ok(_) => panic!("mounted"),
         Err(e) => e
@@ -817,7 +807,7 @@ async fn relations_that_cannot_load_are_refused_at_mount() {
     let msg = mount_panic(|| {
         base()
             .serializer::<PostOut>()
-            .prefetch_related_filtered("tags", rustango::query::QuerySet::<Comment>::new())
+            .prefetch_related_filtered("tags", QuerySet::<Comment>::new())
             .router("/p", pool.clone())
     });
     assert!(msg.contains("not over `Tag`"), "{msg}");

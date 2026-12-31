@@ -8,6 +8,7 @@
 mod fixture;
 
 use std::time::Duration;
+use tokio::sync::Mutex;
 
 use fixture::Site;
 use rustango::auth::object_permissions::ObjectPermission;
@@ -29,7 +30,7 @@ use serde_json::Value;
 const ADMIN: &str = "auth.access_admin";
 
 /// All tests of a process have one storage.
-static STORAGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static STORAGE: Mutex<()> = Mutex::const_new(());
 
 /// Tenant A with cities (a code no two have, a name, a country), countries,
 /// and the queue the admins of `tt` use.
@@ -39,7 +40,7 @@ async fn world<DB: TenantDb>(tt: &TwoTenants<DB>) -> (Pool, TenantJobs) {
     for side in [Side::A, Side::B] {
         let ddl = tt.pools().ddl_pool(tt.org(side)).await.unwrap();
         DatabaseJobQueue::ensure_table(&ddl).await.unwrap();
-        rustango::orm::audit::ensure_table(&ddl).await.unwrap();
+        audit::ensure_table(&ddl).await.unwrap();
     }
     let tables = TableEditor::for_tenant(&fixture::rules(), tt.pools(), tt.org(Side::A)).await;
     let tables = tables.unwrap();

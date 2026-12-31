@@ -132,6 +132,8 @@ mod tests {
     use super::*;
     use axum::routing::get;
     use axum::Router;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
 
     fn echo_app() -> Router {
         Router::new()
@@ -174,9 +176,6 @@ mod tests {
     /// need an HTTP client crate.
     #[tokio::test]
     async fn serves_get_root_over_real_tcp() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpStream;
-
         let server = LiveServer::spawn(echo_app()).await;
         let mut stream = TcpStream::connect(server.addr()).await.unwrap();
         stream
@@ -195,8 +194,6 @@ mod tests {
     #[tokio::test]
     async fn handlers_see_the_peer_address() {
         use axum::extract::ConnectInfo;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpStream;
 
         let app = Router::new().route(
             "/ip",

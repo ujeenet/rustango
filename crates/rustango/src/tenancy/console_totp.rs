@@ -5,6 +5,11 @@
 //! tag bound to the org id and slug, so it never opens on another tenant or
 //! as a session. The code POST re-reads everything a mint checks.
 
+#[cfg(feature = "admin-sso")]
+use super::sso;
+use super::{admin, console_access};
+use crate::auth::passwords::Upgrade;
+use crate::auth::signed_cookie;
 use axum::body::Body;
 use axum::http::request::Parts;
 use axum::http::{header, HeaderValue, Method, StatusCode};
@@ -18,13 +23,13 @@ use super::operator_console::flash;
 use super::routes::{RouteConfig, TenantPage};
 use super::session::SessionSecret;
 use super::user_totp::{self, Owner};
-use crate::auth::login_throttle::{CodeStep, LoginAttempt, LoginDoor, LoginScope};
+use crate::auth::login_throttle::{ClientIp, CodeStep, LoginAttempt, LoginDoor, LoginScope};
 use crate::auth::signed_cookie::PendingSecondFactor;
 use crate::auth::totp::TotpSecret;
 use crate::core::tenant::{Org, TenantSlug};
 use crate::crypto::sealed::{Expiring, SealedToken};
 use crate::http::api_errors::ApiError;
-use crate::sql::Pool;
+use crate::sql::{ExecError, Pool};
 
 const PENDING_COOKIE: &str = "rustango_tenant_totp";
 const LOG: &str = "rustango::tenancy::totp";
@@ -81,7 +86,7 @@ pub(super) fn code_url(routes: &RouteConfig) -> String {
 }
 
 fn pending_cookie(cookie_path: &str, value: &str, max_age: i64) -> HeaderValue {
-    crate::auth::signed_cookie::console_cookie(PENDING_COOKIE, value, cookie_path, max_age)
+    signed_cookie::console_cookie(PENDING_COOKIE, value, cookie_path, max_age)
 }
 
 fn clear_pending(mut resp: Response, cookie_path: &str) -> Response {
@@ -92,9 +97,7 @@ fn clear_pending(mut resp: Response, cookie_path: &str) -> Response {
 
 /// The sign-in owes a code: the pending cookie and a redirect to the form,
 /// or `None` when the user has no confirmed device.
-pub(super) async fn prompt(
-    s: &ConsoleSignIn<'_>,
-) -> Result<Option<Response>, crate::sql::ExecError> {
+pub(super) async fn prompt(s: &ConsoleSignIn<'_>) -> Result<Option<Response>, ExecError> {
     let uid = s.user.id.require()?;
     if user_totp::owed(s.pool, Owner::new(s.tenant, uid))
         .await?
@@ -103,16 +106,13 @@ pub(super) async fn prompt(
         return Ok(None);
     }
     let mut factor = PendingSecondFactor::new(s.secret, uid, &s.user.password_hash);
-    let new = s
-        .upgrade
-        .as_ref()
-        .map(crate::auth::passwords::Upgrade::hash);
+    let new = s.upgrade.as_ref().map(Upgrade::hash);
     factor.carry_upgrade(s.secret, &tag(s.tenant), new);
     factor.session_ttl = Some(s.ttl_secs);
     factor.next = Some(s.landing.clone());
     let pending = Pending {
         factor,
-        iat: crate::auth::signed_cookie::issued_at(s.user.sessions_revoked_at),
+        iat: signed_cookie::issued_at(s.user.sessions_revoked_at),
         via: s.via.clone(),
     };
     let mut resp = Redirect::to(&code_url(s.routes)).into_response();
@@ -139,7 +139,7 @@ fn restart(p: &Page<'_>) -> Response {
     )
 }
 
-async fn user_by_id(pool: &Pool, id: i64) -> Result<Option<User>, crate::sql::ExecError> {
+async fn user_by_id(pool: &Pool, id: i64) -> Result<Option<User>, ExecError> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
     Ok(User::objects()
@@ -153,10 +153,7 @@ async fn user_by_id(pool: &Pool, id: i64) -> Result<Option<User>, crate::sql::Ex
 /// The user behind a valid pending cookie, if every check a mint makes
 /// still holds: active, same password, no logout or device reset since,
 /// and (for a password) the tenant's SSO rules still allow one.
-async fn pending_user(
-    p: &Page<'_>,
-    parts: &Parts,
-) -> Result<Option<(Pending, User)>, crate::sql::ExecError> {
+async fn pending_user(p: &Page<'_>, parts: &Parts) -> Result<Option<(Pending, User)>, ExecError> {
     let Some(pending) = crate::http::cookies::cookie_from_headers(&parts.headers, PENDING_COOKIE)
         .and_then(|v| open(p.secret, &p.tenant, v))
     else {
@@ -222,7 +219,7 @@ pub(super) async fn code_step(mut p: Page<'_>, parts: &Parts, body: Body) -> Res
                 .uri
                 .query()
                 .and_then(|q| flash::read(p.secret, &url, q).error);
-            let set_cookie = super::admin::seed_csrf(&mut p.ctx, &parts.headers, &parts.extensions);
+            let set_cookie = admin::seed_csrf(&mut p.ctx, &parts.headers, &parts.extensions);
             p.ctx.insert("code_url", &url);
             p.ctx.insert("error", &error);
             let mut resp = render(&p, "tenant_login_totp.html", &p.ctx);
@@ -238,7 +235,7 @@ pub(super) async fn code_step(mut p: Page<'_>, parts: &Parts, body: Body) -> Res
 
 async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
     use crate::orm::signals::auth::{meta_from_parts, AuthFailureReason};
-    let form = match super::admin::read_form::<CodeForm>(body).await {
+    let form = match admin::read_form::<CodeForm>(body).await {
         Ok(f) => f,
         Err(refused) => return refused,
     };
@@ -256,7 +253,7 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
     };
     let uid = pending.factor.uid;
     let owner = Owner::new(&p.tenant, uid);
-    let ip = crate::auth::login_throttle::ClientIp::from_parts(&parts.extensions, &parts.headers);
+    let ip = ClientIp::from_parts(&parts.extensions, &parts.headers);
     let url = code_url(p.routes);
     let door = LoginDoor {
         source: pending.via.signal_source(),
@@ -311,7 +308,7 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
         .next
         .clone()
         .unwrap_or_else(|| p.routes.admin_url.clone());
-    let signed_in = super::console_access::enter(
+    let signed_in = console_access::enter(
         ConsoleSignIn {
             org: p.org,
             tenant: &p.tenant,
@@ -324,11 +321,11 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
             upgrade: pending
                 .factor
                 .carried_upgrade(p.secret, &tag(&p.tenant))
-                .map(crate::auth::passwords::Upgrade::carried),
+                .map(Upgrade::carried),
             ttl_secs: pending
                 .factor
                 .session_ttl
-                .unwrap_or_else(|| super::admin::route_ttl(p.routes)),
+                .unwrap_or_else(|| admin::route_ttl(p.routes)),
             landing,
             via: pending.via.clone(),
             request: door.request.clone(),
@@ -342,7 +339,7 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
             // Audited as the SSO callback's refusal, against the user's link.
             #[cfg(feature = "admin-sso")]
             Via::Sso { provider } => {
-                let key = super::sso::resolve_provider(
+                let key = sso::resolve_provider(
                     p.pool,
                     Some(p.registry),
                     provider,
@@ -353,7 +350,7 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
                 .ok()
                 .flatten()
                 .map(|f| f.key);
-                super::sso::refuse_console_linked(
+                sso::refuse_console_linked(
                     p.pool,
                     p.org,
                     &user,
@@ -367,7 +364,7 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
             _ => {
                 door.failed(&user.username, AuthFailureReason::NoAccess)
                     .await;
-                let text = super::console_access::refusal_text(p.pool).await;
+                let text = console_access::refusal_text(p.pool).await;
                 flash::signed_redirect(p.secret, &p.routes.login_url, flash::Flash::Error(&text))
             }
         },
@@ -382,11 +379,7 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
 /// The tenant login's lock and limits, keyed by the stored login, so the
 /// form, the JWT login and the account page count one account's codes together.
 /// For the account page, which signs nobody in.
-async fn begin(
-    tenant: &TenantSlug,
-    ip: &crate::auth::login_throttle::ClientIp,
-    user: &User,
-) -> Result<LoginAttempt, Response> {
+async fn begin(tenant: &TenantSlug, ip: &ClientIp, user: &User) -> Result<LoginAttempt, Response> {
     crate::auth::login_throttle::shared()
         .begin(
             &LoginScope::Tenant(tenant.clone()),
@@ -464,7 +457,7 @@ pub(super) async fn account(
     p.ctx.insert("account_totp_url", &p.routes.account_totp_url);
     p.ctx.insert("disable_url", &disable_url(p.routes));
     p.ctx.insert("username", &user.username);
-    let set_cookie = super::admin::seed_csrf(&mut p.ctx, &parts.headers, &parts.extensions);
+    let set_cookie = admin::seed_csrf(&mut p.ctx, &parts.headers, &parts.extensions);
     let key_missing = crate::crypto::aead::key_status() == crate::crypto::aead::KeyStatus::Missing;
     p.ctx.insert("key_missing", &key_missing);
     match user_totp::confirmed(p.pool, owner).await {
@@ -497,7 +490,7 @@ pub(super) async fn account(
 }
 
 /// The secret the page shows: the enrolment in progress, else a new one.
-async fn enrolment_secret(p: &Page<'_>, owner: Owner) -> Result<TotpSecret, crate::sql::ExecError> {
+async fn enrolment_secret(p: &Page<'_>, owner: Owner) -> Result<TotpSecret, ExecError> {
     if let Some(s) = user_totp::pending(p.pool, owner).await? {
         return Ok(s.secret);
     }
@@ -522,12 +515,12 @@ async fn confirm_submit(
     parts: &Parts,
     body: Body,
 ) -> Response {
-    let form = match super::admin::read_form::<CodeForm>(body).await {
+    let form = match admin::read_form::<CodeForm>(body).await {
         Ok(f) => f,
         Err(refused) => return refused,
     };
     let owner = Owner::new(&p.tenant, session.user_id);
-    let ip = crate::auth::login_throttle::ClientIp::from_parts(&parts.extensions, &parts.headers);
+    let ip = ClientIp::from_parts(&parts.extensions, &parts.headers);
     let attempt = match begin(&p.tenant, &ip, user).await {
         Ok(a) => a,
         Err(resp) => return resp,
@@ -559,7 +552,7 @@ async fn confirm_submit(
         return back(p, flash::Flash::Error("That code didn't match. Try again."));
     }
     audit(p, user, "totp_enroll").await;
-    if let Err(e) = crate::auth::signed_cookie::revoke_sessions::<User>(
+    if let Err(e) = signed_cookie::revoke_sessions::<User>(
         p.pool,
         session.user_id,
         user.sessions_revoked_at,
@@ -574,13 +567,13 @@ async fn confirm_submit(
     match user_by_id(p.pool, session.user_id).await {
         Ok(Some(fresh)) => resp.headers_mut().append(
             header::SET_COOKIE,
-            super::console_access::session_cookie(
+            console_access::session_cookie(
                 p.secret,
                 &p.tenant,
                 session.user_id,
                 p.cookie_path,
                 &fresh,
-                super::admin::route_ttl(p.routes)
+                admin::route_ttl(p.routes)
                     .min(session.exp - chrono::Utc::now().timestamp())
                     .max(1),
                 p.routes.idle_limit(),
@@ -596,7 +589,7 @@ async fn confirm_submit(
 
 /// `POST {account_totp_url}/disable`: a current code turns the device off.
 async fn disable_submit(p: &Page<'_>, user: &User, parts: &Parts, body: Body) -> Response {
-    let form = match super::admin::read_form::<CodeForm>(body).await {
+    let form = match admin::read_form::<CodeForm>(body).await {
         Ok(f) => f,
         Err(refused) => return refused,
     };
@@ -604,7 +597,7 @@ async fn disable_submit(p: &Page<'_>, user: &User, parts: &Parts, body: Body) ->
         return (StatusCode::INTERNAL_SERVER_ERROR, "user has no id").into_response();
     };
     let owner = Owner::new(&p.tenant, uid);
-    let ip = crate::auth::login_throttle::ClientIp::from_parts(&parts.extensions, &parts.headers);
+    let ip = ClientIp::from_parts(&parts.extensions, &parts.headers);
     let attempt = match begin(&p.tenant, &ip, user).await {
         Ok(a) => a,
         Err(resp) => return resp,

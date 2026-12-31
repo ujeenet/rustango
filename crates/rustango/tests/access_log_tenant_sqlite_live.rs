@@ -14,7 +14,16 @@
 //! inside. These tests drive a real router through a real registry —
 //! the assertion is on the rendered log line, not on the plumbing.
 
-use std::sync::Arc;
+#[cfg(feature = "config")]
+use rustango::config::Settings;
+use rustango::middleware::tenant_log;
+#[cfg(feature = "admin")]
+use rustango::server::Builder;
+#[cfg(feature = "admin")]
+use rustango::sql::{sqlx, SqlitePool};
+use rustango::testkit;
+use std::sync::{Arc, OnceLock};
+use tokio::sync::Mutex;
 
 use axum::body::Body;
 use axum::routing::get;
@@ -30,21 +39,21 @@ use tower::ServiceExt;
 /// The host cache and the registry breaker are process-global, so these
 /// tests cannot run unserialised — a neighbour's `reset_org_cache()`
 /// lands between this test's seed and its resolve.
-fn lock() -> &'static tokio::sync::Mutex<()> {
-    static M: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    M.get_or_init(|| tokio::sync::Mutex::new(()))
+fn lock() -> &'static Mutex<()> {
+    static M: OnceLock<Mutex<()>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(()))
 }
 
 async fn registry() -> (Pool, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
     let pool = Pool::connect(&url).await.expect("sqlite");
-    rustango::testkit::migrate_framework(&pool)
+    testkit::migrate_framework(&pool)
         .await
         .expect("framework tables");
-    rustango::testkit::reset_org_cache();
-    rustango::testkit::reset_registry_breaker();
-    let mut org = rustango::testkit::org_with(|o| {
+    testkit::reset_org_cache();
+    testkit::reset_registry_breaker();
+    let mut org = testkit::org_with(|o| {
         o.id = rustango::sql::Auto::Unset;
         o.slug = "acme".into();
         o.display_name = "Acme".into();
@@ -134,13 +143,13 @@ async fn the_resolver_publishes_the_tenant_to_the_log_context() {
     let _g = lock().lock().await;
     let (pool, _dir) = registry().await;
 
-    let seen = rustango::middleware::tenant_log::scope(async {
+    let seen = tenant_log::scope(async {
         let org = ChainResolver::standard("app.test")
             .resolve(&parts_for_host("acme.app.test"), &pool)
             .await
             .expect("resolve");
         assert!(org.is_some(), "the seeded host must resolve");
-        rustango::middleware::tenant_log::current()
+        tenant_log::current()
     })
     .await;
 
@@ -278,15 +287,12 @@ async fn tenant_field_off_never_labels() {
 #[tokio::test]
 async fn the_builder_access_log_names_the_client_behind_a_trusted_proxy() {
     use rustango::middleware::real_ip::RealIpLayer;
-    use rustango::sql::sqlx;
     let _g = lock().lock().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
-    let pool = rustango::sql::SqlitePool::connect(&url)
-        .await
-        .expect("connect");
+    let pool = SqlitePool::connect(&url).await.expect("connect");
     let api = Router::new().route("/app", get(|| async { "ok" }));
-    let app = rustango::server::Builder::<sqlx::Sqlite>::from_pool(pool, url, "localhost")
+    let app = Builder::<sqlx::Sqlite>::from_pool(pool, url, "localhost")
         .api(api)
         .observability(Some(AccessLogLayer::default().use_real_ip(true)))
         .real_ip(
@@ -344,8 +350,8 @@ fn panicking_routes() -> Router {
 
 /// Settings that hide the token of both routes, with the access log off.
 #[cfg(feature = "config")]
-fn hiding_settings() -> rustango::config::Settings {
-    let mut s = rustango::config::Settings::default();
+fn hiding_settings() -> Settings {
+    let mut s = Settings::default();
     s.audit.redact_paths = vec!["/t/{token}".into(), "/own/t/{token}".into()];
     s.logging.access_log = Some(false);
     s
@@ -400,14 +406,11 @@ async fn a_cli_panic_line_hides_the_path_secret() {
 #[cfg(all(feature = "admin", feature = "config"))]
 #[tokio::test]
 async fn a_builder_panic_line_hides_the_path_secret() {
-    use rustango::sql::sqlx;
     let _g = lock().lock().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
-    let pool = rustango::sql::SqlitePool::connect(&url)
-        .await
-        .expect("connect");
-    let app = rustango::server::Builder::<sqlx::Sqlite>::from_pool(pool, url, "localhost")
+    let pool = SqlitePool::connect(&url).await.expect("connect");
+    let app = Builder::<sqlx::Sqlite>::from_pool(pool, url, "localhost")
         .api(panicking_routes())
         .observability(None)
         .span_redact_paths(hiding_settings().audit.redact_paths)

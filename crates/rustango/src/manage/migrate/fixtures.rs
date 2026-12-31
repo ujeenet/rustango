@@ -1,8 +1,19 @@
 //! `dumpdata` and `loaddata`.
 
+use super::flush;
 use super::*;
-use crate::core::ModelEntry;
-use std::collections::HashMap;
+use crate::core::{
+    Assignment, FieldSchema, FieldType, Filter, M2MRelation, ModelEntry, ModelSchema, ModelScope,
+    Op, Relation, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
+};
+use crate::migrate::inspectdb;
+use crate::sql;
+use crate::sql::{m2m, CellDecode};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::io::BufWriter;
+use std::path::PathBuf;
+use std::{fs, io, iter, mem};
 
 /// `manage dumpdata [--model app.Name] [--indent N]` — fixture
 /// export. Iterates every model registered in `inventory` and
@@ -153,7 +164,7 @@ pub(crate) async fn dumpdata_cmd<W: Write>(
     // Filter: if the user specified --model, only emit models
     // whose `app.Model` or bare `Model` matches.
     let selected: Vec<&ModelEntry> = inventory::iter::<ModelEntry>()
-        .filter(|e| in_scope(e.schema, scope) && !super::flush::registers_tables(e.schema))
+        .filter(|e| in_scope(e.schema, scope) && !flush::registers_tables(e.schema))
         .filter(|e| {
             let dotted = dotted_model_name(e);
             let matches = |f: &String| model_matches(f, &dotted, e.schema);
@@ -197,16 +208,16 @@ pub(crate) async fn dumpdata_cmd<W: Write>(
 
         // Identify the PK column for fixture `pk` extraction.
         let pk_field = schema.primary_key();
-        let fields: Vec<&'static crate::core::FieldSchema> = schema.scalar_fields().collect();
+        let fields: Vec<&'static FieldSchema> = schema.scalar_fields().collect();
         // Pages in pk order, so neither rows nor links are held whole.
         // `pk > last` skips ties, so only a real one-column key pages.
         let paged = match pk_field {
             Some(pk) => is_sole_pk(pool, schema.table, pk.column).await?,
             None => false,
         };
-        let mut after: Option<crate::core::SqlValue> = None;
+        let mut after: Option<SqlValue> = None;
         loop {
-            let mut query = crate::core::SelectQuery::new(schema);
+            let mut query = SelectQuery::new(schema);
             if let Some(pk) = pk_field {
                 query.order_by = vec![crate::core::OrderClause {
                     column: pk.column,
@@ -217,14 +228,14 @@ pub(crate) async fn dumpdata_cmd<W: Write>(
             if let Some(pk) = pk_field.filter(|_| paged) {
                 query.limit = Some(DUMP_PAGE);
                 if let Some(last) = after.take() {
-                    query.where_clause = crate::core::WhereExpr::Predicate(crate::core::Filter {
+                    query.where_clause = WhereExpr::Predicate(Filter {
                         column: pk.column,
-                        op: crate::core::Op::Gt,
+                        op: Op::Gt,
                         value: last,
                     });
                 }
             }
-            let rows = crate::sql::select_rows_as_json_with(pool, &query, &fields, DUMP_DECODE)
+            let rows = sql::select_rows_as_json_with(pool, &query, &fields, DUMP_DECODE)
                 .await
                 .map_err(|e| {
                     MigrateError::Validation(format!(
@@ -233,7 +244,7 @@ pub(crate) async fn dumpdata_cmd<W: Write>(
                     ))
                 })?;
             let full = paged && rows.len() == DUMP_PAGE as usize;
-            let pks: Vec<crate::core::SqlValue> = match pk_field {
+            let pks: Vec<SqlValue> = match pk_field {
                 Some(pk) => rows
                     .iter()
                     .filter_map(|r| r.get(pk.name))
@@ -259,8 +270,8 @@ pub(crate) async fn dumpdata_cmd<W: Write>(
                     Some(pk) => row
                         .as_object_mut()
                         .and_then(|m| m.remove(pk.name))
-                        .unwrap_or(serde_json::Value::Null),
-                    None => serde_json::Value::Null,
+                        .unwrap_or(Value::Null),
+                    None => Value::Null,
                 };
                 if let Some(map) = row.as_object_mut() {
                     for (name, by_src) in &links {
@@ -268,7 +279,7 @@ pub(crate) async fn dumpdata_cmd<W: Write>(
                         map.insert((*name).to_owned(), dsts.unwrap_or_default().into());
                     }
                 }
-                out.entry(&serde_json::json!({
+                out.entry(&json!({
                     "model": dotted_name,
                     "pk": pk_value,
                     "fields": row,
@@ -292,13 +303,13 @@ pub(crate) async fn dumpdata_cmd<W: Write>(
 /// every row, credentials included.
 pub(super) struct PendingFile {
     file: std::fs::File,
-    tmp: std::path::PathBuf,
-    dest: std::path::PathBuf,
+    tmp: PathBuf,
+    dest: PathBuf,
     done: bool,
 }
 
 impl PendingFile {
-    fn create(dest: &Path) -> std::io::Result<Self> {
+    fn create(dest: &Path) -> io::Result<Self> {
         let name = dest.file_name().unwrap_or_default().to_string_lossy();
         // Unguessable, and never opened through a link planted there.
         let rand = uuid::Uuid::new_v4().simple();
@@ -311,9 +322,9 @@ impl PendingFile {
         })
     }
 
-    fn commit(mut self) -> std::io::Result<()> {
+    fn commit(mut self) -> io::Result<()> {
         self.file.sync_all()?;
-        std::fs::rename(&self.tmp, &self.dest)?;
+        fs::rename(&self.tmp, &self.dest)?;
         self.done = true;
         Ok(())
     }
@@ -322,7 +333,7 @@ impl PendingFile {
 impl Drop for PendingFile {
     fn drop(&mut self) {
         if !self.done {
-            let _ = std::fs::remove_file(&self.tmp);
+            let _ = fs::remove_file(&self.tmp);
         }
     }
 }
@@ -334,14 +345,14 @@ pub(super) enum Sink<'a, W: Write> {
 }
 
 impl<W: Write> Write for Sink<'_, W> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
             Self::Out(w) => w.write(buf),
             Self::File(f) => f.file.write(buf),
         }
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
+    fn flush(&mut self) -> io::Result<()> {
         match self {
             Self::Out(w) => w.flush(),
             Self::File(f) => f.file.flush(),
@@ -355,22 +366,22 @@ pub(super) const JSON_TAG: &str = "$json";
 
 /// A JSON column value as dumpdata writes it: `null`, and any value that
 /// looks like a tag, go inside one.
-pub(super) fn fixture_json(v: serde_json::Value) -> serde_json::Value {
+pub(super) fn fixture_json(v: Value) -> Value {
     if v.is_null() || json_tagged(&v).is_some() {
-        serde_json::json!({ JSON_TAG: v })
+        json!({ JSON_TAG: v })
     } else {
         v
     }
 }
 
 /// dumpdata's read: a cell it cannot decode fails the dump, never `null`.
-pub(super) const DUMP_DECODE: crate::sql::CellDecode = crate::sql::CellDecode {
+pub(super) const DUMP_DECODE: CellDecode = CellDecode {
     json: fixture_json,
     on_bad: crate::sql::OnBadCell::Fail,
 };
 
 /// The value inside a [`JSON_TAG`] wrapper.
-pub(super) fn json_tagged(v: &serde_json::Value) -> Option<&serde_json::Value> {
+pub(super) fn json_tagged(v: &Value) -> Option<&Value> {
     v.as_object()
         .filter(|m| m.len() == 1)
         .and_then(|m| m.get(JSON_TAG))
@@ -379,18 +390,14 @@ pub(super) fn json_tagged(v: &serde_json::Value) -> Option<&serde_json::Value> {
 /// [`json_to_sql_value`] for a dumpdata fixture: a JSON column reads the
 /// [`JSON_TAG`] wrapper, and a bare `null` on a NOT NULL one is JSON `null`.
 /// Seed fixtures keep the plain reading.
-pub(super) fn loaddata_value(
-    v: &serde_json::Value,
-    field: &crate::core::FieldSchema,
-) -> Result<crate::core::SqlValue, String> {
-    use crate::core::{FieldType, SqlValue};
+pub(super) fn loaddata_value(v: &Value, field: &FieldSchema) -> Result<SqlValue, String> {
     if matches!(field.ty, FieldType::Json) {
         if let Some(inner) = json_tagged(v) {
             return Ok(SqlValue::Json(inner.clone()));
         }
         // Older dumps wrote JSON `null` untagged, as SQL NULL.
         if v.is_null() && !field.nullable {
-            return Ok(SqlValue::Json(serde_json::Value::Null));
+            return Ok(SqlValue::Json(Value::Null));
         }
     }
     json_to_sql_value(v, field)
@@ -413,11 +420,11 @@ pub(crate) enum DataScope<'a> {
 }
 
 /// Whether a data verb run for `scope` covers `s`.
-pub(super) fn in_scope(s: &crate::core::ModelSchema, scope: DataScope<'_>) -> bool {
+pub(super) fn in_scope(s: &ModelSchema, scope: DataScope<'_>) -> bool {
     match scope {
         DataScope::All => true,
-        DataScope::Registry => s.scope == crate::core::ModelScope::Registry,
-        DataScope::Tenant { .. } => s.scope == crate::core::ModelScope::Tenant,
+        DataScope::Registry => s.scope == ModelScope::Registry,
+        DataScope::Tenant { .. } => s.scope == ModelScope::Tenant,
     }
 }
 
@@ -426,7 +433,7 @@ pub(super) fn in_scope(s: &crate::core::ModelSchema, scope: DataScope<'_>) -> bo
 pub(super) async fn require_tenant_tables(
     pool: &Pool,
     scope: DataScope<'_>,
-    models: &[&'static crate::core::ModelSchema],
+    models: &[&'static ModelSchema],
     verb: &str,
 ) -> Result<(), MigrateError> {
     let DataScope::Tenant {
@@ -440,11 +447,10 @@ pub(super) async fn require_tenant_tables(
         .iter()
         .filter(|s| s.managed && !s.is_view)
         .flat_map(|s| {
-            std::iter::once(s.table)
-                .chain(s.m2m.iter().filter(|r| r.auto_create).map(|r| r.through))
+            iter::once(s.table).chain(s.m2m.iter().filter(|r| r.auto_create).map(|r| r.through))
         });
     for table in tables {
-        if crate::migrate::inspectdb::list_tables(pool, schema, Some(table))
+        if inspectdb::list_tables(pool, schema, Some(table))
             .await?
             .is_empty()
         {
@@ -457,9 +463,9 @@ pub(super) async fn require_tenant_tables(
 }
 
 /// The refusal for a model that lives on the other side of the registry.
-pub(super) fn out_of_scope(name: &str, owner: crate::core::ModelScope) -> String {
+pub(super) fn out_of_scope(name: &str, owner: ModelScope) -> String {
     let hint = match owner {
-        crate::core::ModelScope::Registry => "a registry model: run without `--tenant`",
+        ModelScope::Registry => "a registry model: run without `--tenant`",
         _ => "a tenant model: pass `--tenant <slug>`",
     };
     format!("`{name}` is {hint}")
@@ -475,14 +481,14 @@ pub(super) async fn is_sole_pk(
     let schema = crate::migrate::ensure::creation_schema(pool)
         .await?
         .unwrap_or_default();
-    let pk = crate::migrate::inspectdb::list_pk_columns(pool, &schema, table).await?;
+    let pk = inspectdb::list_pk_columns(pool, &schema, table).await?;
     Ok(matches!(pk.as_slice(), [c] if c == column))
 }
 
 /// Writes a fixture array an entry at a time, as `serde_json` would whole.
 /// Buffered: stdout flushes on every newline, twice per pretty entry.
 pub(super) struct FixtureWriter<'w, W: Write> {
-    w: std::io::BufWriter<&'w mut W>,
+    w: BufWriter<&'w mut W>,
     pretty: bool,
     started: bool,
 }
@@ -490,13 +496,13 @@ pub(super) struct FixtureWriter<'w, W: Write> {
 impl<'w, W: Write> FixtureWriter<'w, W> {
     pub(super) fn new(w: &'w mut W, indent: usize) -> Self {
         Self {
-            w: std::io::BufWriter::new(w),
+            w: BufWriter::new(w),
             pretty: indent != 0,
             started: false,
         }
     }
 
-    pub(super) fn entry(&mut self, v: &serde_json::Value) -> Result<(), MigrateError> {
+    pub(super) fn entry(&mut self, v: &Value) -> Result<(), MigrateError> {
         let json = |e| MigrateError::Validation(format!("dumpdata: serialize JSON: {e}"));
         let sep = match (self.started, self.pretty) {
             (false, false) => "[",
@@ -538,26 +544,23 @@ pub(super) fn dotted_model_name(entry: &ModelEntry) -> String {
 }
 
 /// The one rule `--model`, `--exclude` and the unknown-name check share.
-pub(super) fn model_matches(filter: &str, dotted: &str, schema: &crate::core::ModelSchema) -> bool {
+pub(super) fn model_matches(filter: &str, dotted: &str, schema: &ModelSchema) -> bool {
     filter == dotted || filter == schema.name
 }
 
 /// Target pks keyed by source pk (its JSON text).
-pub(super) type LinksBySource = HashMap<String, Vec<serde_json::Value>>;
+pub(super) type LinksBySource = HashMap<String, Vec<Value>>;
 
 /// `rel`'s auto-created junction as the emitters see it, and its two ends.
-pub(super) type Junction = (
-    &'static crate::core::ModelSchema,
-    [&'static crate::core::FieldSchema; 2],
-);
+pub(super) type Junction = (&'static ModelSchema, [&'static FieldSchema; 2]);
 
 /// Both ends take their model's pk type, so a text or UUID key decodes.
 pub(super) fn junction_of(
-    src: &'static crate::core::ModelSchema,
-    rel: &crate::core::M2MRelation,
+    src: &'static ModelSchema,
+    rel: &M2MRelation,
 ) -> Result<Junction, MigrateError> {
-    let pk_ty = |schema: Option<&'static crate::core::ModelSchema>, table: &str| {
-        schema.and_then(crate::sql::m2m::end_type).ok_or_else(|| {
+    let pk_ty = |schema: Option<&'static ModelSchema>, table: &str| {
+        schema.and_then(m2m::end_type).ok_or_else(|| {
             MigrateError::Validation(format!(
                 "M2M `{}`: `{table}` has no registered primary key",
                 rel.name
@@ -565,7 +568,7 @@ pub(super) fn junction_of(
         })
     };
     let dst = ModelEntry::for_table(rel.to).map(|e| e.schema);
-    let junction = crate::sql::m2m::typed_junction(
+    let junction = m2m::typed_junction(
         rel.through,
         &[
             (rel.src_col, pk_ty(Some(src), src.table)?),
@@ -584,8 +587,8 @@ pub(super) fn junction_of(
 /// Those junctions are no model, so the links ride on the source rows.
 pub(super) async fn m2m_links(
     pool: &Pool,
-    schema: &'static crate::core::ModelSchema,
-    src_pks: &[crate::core::SqlValue],
+    schema: &'static ModelSchema,
+    src_pks: &[SqlValue],
 ) -> Result<Vec<(&'static str, LinksBySource)>, MigrateError> {
     let mut out = Vec::new();
     if src_pks.is_empty() {
@@ -593,8 +596,8 @@ pub(super) async fn m2m_links(
     }
     for rel in schema.m2m.iter().filter(|r| r.auto_create) {
         let (junction, [src, dst]) = junction_of(schema, rel)?;
-        let query = crate::core::SelectQuery::by_pk_in(junction, rel.src_col, src_pks.to_vec());
-        let rows = crate::sql::select_rows_as_json_with(pool, &query, &[src, dst], DUMP_DECODE)
+        let query = SelectQuery::by_pk_in(junction, rel.src_col, src_pks.to_vec());
+        let rows = sql::select_rows_as_json_with(pool, &query, &[src, dst], DUMP_DECODE)
             .await
             .map_err(|e| {
                 MigrateError::Validation(format!(
@@ -617,14 +620,14 @@ pub(super) async fn m2m_links(
 }
 
 /// One fixture row's links of one relation: its entry line, pk and targets.
-pub(super) type RowLinks = (usize, serde_json::Value, Vec<serde_json::Value>);
+pub(super) type RowLinks = (usize, Value, Vec<Value>);
 
 /// Insert every row's links of `rel` in bind-sized batches; a link already
 /// there is kept.
 pub(super) async fn load_links(
     pool: &Pool,
-    schema: &'static crate::core::ModelSchema,
-    rel: &crate::core::M2MRelation,
+    schema: &'static ModelSchema,
+    rel: &M2MRelation,
     rows: &[RowLinks],
     on_error: OnRowError,
 ) -> Result<Vec<String>, String> {
@@ -633,7 +636,7 @@ pub(super) async fn load_links(
         let query =
             crate::core::BulkInsertQuery::new(junction, vec![rel.src_col, rel.dst_col], values)
                 .on_conflict(crate::core::ConflictClause::DoNothing);
-        crate::sql::bulk_insert_pool(&query, pool).await
+        sql::bulk_insert_pool(&query, pool).await
     };
     // Each failed row's message; a bad row skips only its own links.
     let mut failed = Vec::new();
@@ -777,21 +780,21 @@ pub(crate) async fn loaddata_cmd<W: Write>(
 
     let raw = crate::text_file::read(Path::new(&parsed.file))
         .map_err(|e| MigrateError::Validation(format!("loaddata: read `{}`: {e}", parsed.file)))?;
-    let entries: Vec<serde_json::Value> = serde_json::from_str(&raw).map_err(|e| {
+    let entries: Vec<Value> = serde_json::from_str(&raw).map_err(|e| {
         MigrateError::Validation(format!("loaddata: parse `{}` as JSON: {e}", parsed.file))
     })?;
 
     // Build a lookup map: "app.Model" + bare "Model" → &'static ModelSchema.
-    let mut schemas: HashMap<String, &'static crate::core::ModelSchema> = HashMap::new();
+    let mut schemas: HashMap<String, &'static ModelSchema> = HashMap::new();
     // Models of the other scope, refused rather than written to this pool.
     let mut elsewhere = HashMap::new();
     for entry in inventory::iter::<ModelEntry>() {
         let schema = entry.schema;
-        if super::flush::registers_tables(schema) {
+        if flush::registers_tables(schema) {
             continue;
         }
         let app = entry.resolved_app_label().unwrap_or("");
-        let names = std::iter::once(schema.name.to_owned())
+        let names = iter::once(schema.name.to_owned())
             .chain((!app.is_empty()).then(|| format!("{app}.{}", schema.name)));
         if in_scope(schema, scope) {
             schemas.extend(names.map(|n| (n, schema)));
@@ -814,19 +817,19 @@ pub(crate) async fn loaddata_cmd<W: Write>(
 
     let mut loaded = 0_usize;
     let mut skipped = 0_usize;
-    let mut touched: Vec<&'static crate::core::ModelSchema> = Vec::new();
+    let mut touched: Vec<&'static ModelSchema> = Vec::new();
     // `--fail-fast` stops here, but the rows already in still need their
     // sequences moved, so the error is raised after the reset.
     let mut abort: Option<String> = None;
     // M2M links load after every row, so both ends exist, one
     // batched insert per relation.
     let mut links: Vec<(
-        &'static crate::core::ModelSchema,
-        &'static crate::core::M2MRelation,
+        &'static ModelSchema,
+        &'static M2MRelation,
         String,
         Vec<RowLinks>,
     )> = Vec::new();
-    let mut relinks: Vec<(String, crate::core::UpdateQuery)> = Vec::new();
+    let mut relinks: Vec<(String, UpdateQuery)> = Vec::new();
     for (idx, entry) in entries.into_iter().enumerate() {
         let line = idx + 1;
         let model_name = entry.get("model").and_then(|v| v.as_str()).unwrap_or("");
@@ -855,7 +858,7 @@ pub(crate) async fn loaddata_cmd<W: Write>(
 
         // Build column/value vectors. PK rides at the top level of
         // the fixture entry, so we re-glue it into the fields map.
-        let mut fields_obj: serde_json::Map<String, serde_json::Value> = entry
+        let mut fields_obj: serde_json::Map<String, Value> = entry
             .get("fields")
             .and_then(|v| v.as_object())
             .cloned()
@@ -867,7 +870,7 @@ pub(crate) async fn loaddata_cmd<W: Write>(
         }
 
         let mut columns: Vec<&'static str> = Vec::new();
-        let mut values: Vec<crate::core::SqlValue> = Vec::new();
+        let mut values: Vec<SqlValue> = Vec::new();
         let mut row_err: Option<String> = None;
         // The database computes a generated column; an INSERT naming it fails.
         for f in schema.scalar_fields().filter(|f| f.generated_as.is_none()) {
@@ -906,11 +909,11 @@ pub(crate) async fn loaddata_cmd<W: Write>(
         let mut row_links = Vec::new();
         for rel in schema.m2m.iter().filter(|r| r.auto_create) {
             match fields_obj.get(rel.name) {
-                None | Some(serde_json::Value::Null) => {}
-                Some(serde_json::Value::Array(dsts)) if !dsts.is_empty() => {
+                None | Some(Value::Null) => {}
+                Some(Value::Array(dsts)) if !dsts.is_empty() => {
                     row_links.push((rel, dsts.clone()));
                 }
-                Some(serde_json::Value::Array(_)) => {}
+                Some(Value::Array(_)) => {}
                 Some(_) => row_err = Some(format!("field `{}`: expected a list of pks", rel.name)),
             }
         }
@@ -968,29 +971,28 @@ pub(crate) async fn loaddata_cmd<W: Write>(
             table_lock_wait: None,
         };
         let inserted = match pk_field.filter(|_| !relink.is_empty()) {
-            None => crate::sql::insert_pool(&query, pool).await.map(|()| None),
+            None => sql::insert_pool(&query, pool).await.map(|()| None),
             Some(pk) => {
                 async {
                     let returned = if query.returning.is_empty() {
-                        crate::sql::insert_pool(&query, pool).await?;
+                        sql::insert_pool(&query, pool).await?;
                         None
                     } else {
-                        Some(crate::sql::insert_returning_pool(&query, pool).await?)
+                        Some(sql::insert_returning_pool(&query, pool).await?)
                     };
                     let value = match &returned {
-                        Some(r) => crate::sql::inserted_pk(&query, r, pk)?,
+                        Some(r) => sql::inserted_pk(&query, r, pk)?,
                         None => {
                             let i = query.columns.iter().position(|c| *c == pk.column);
-                            i.map(|i| query.values[i].clone())
-                                .unwrap_or(crate::core::SqlValue::Null)
+                            i.map(|i| query.values[i].clone()).unwrap_or(SqlValue::Null)
                         }
                     };
-                    Ok(Some(crate::core::UpdateQuery {
+                    Ok(Some(UpdateQuery {
                         model: schema,
                         set: relink,
-                        where_clause: crate::core::WhereExpr::Predicate(crate::core::Filter {
+                        where_clause: WhereExpr::Predicate(Filter {
                             column: pk.column,
-                            op: crate::core::Op::Eq,
+                            op: Op::Eq,
                             value,
                         }),
                         table_lock_wait: None,
@@ -1033,7 +1035,7 @@ pub(crate) async fn loaddata_cmd<W: Write>(
 
     // Even after a `--fail-fast` stop: the rows already in get their links.
     for (what, update) in relinks {
-        let res = match crate::sql::update_pool(&update, pool).await {
+        let res = match sql::update_pool(&update, pool).await {
             Ok(0) => Err("no row has the inserted pk".to_owned()),
             r => r.map(drop).map_err(|e| e.to_string()),
         };
@@ -1085,7 +1087,7 @@ pub(crate) async fn loaddata_cmd<W: Write>(
 }
 
 /// `false` for the column types `select_rows_as_json` reads back as `null`.
-pub(super) fn dumpable(ty: crate::core::FieldType) -> bool {
+pub(super) fn dumpable(ty: FieldType) -> bool {
     use crate::core::FieldType as T;
     !matches!(
         ty,
@@ -1096,19 +1098,19 @@ pub(super) fn dumpable(ty: crate::core::FieldType) -> bool {
 /// The order `loaddata` inserts the fixture's tables in, parents first, and
 /// the nullable links it sets after every row is in.
 pub(super) struct LoadPlan {
-    order: Vec<&'static crate::core::ModelSchema>,
+    order: Vec<&'static ModelSchema>,
     deferred: DeferredLinks,
 }
 
 /// `(table, column)` of each FK column at least one row fills.
-pub(super) type UsedLinks = std::collections::HashSet<(&'static str, &'static str)>;
+pub(super) type UsedLinks = HashSet<(&'static str, &'static str)>;
 
 /// The fixture's tables in first-seen order, and the FK columns its rows fill.
 pub(super) fn fixture_tables(
-    entries: &[serde_json::Value],
-    schemas: &HashMap<String, &'static crate::core::ModelSchema>,
-) -> (Vec<&'static crate::core::ModelSchema>, UsedLinks) {
-    let mut nodes: Vec<&'static crate::core::ModelSchema> = Vec::new();
+    entries: &[Value],
+    schemas: &HashMap<String, &'static ModelSchema>,
+) -> (Vec<&'static ModelSchema>, UsedLinks) {
+    let mut nodes: Vec<&'static ModelSchema> = Vec::new();
     let mut used = UsedLinks::new();
     for e in entries {
         let Some(s) = schemas
@@ -1139,8 +1141,8 @@ pub(super) fn fixture_tables(
 /// still form a cycle, and then only one that points against the order the
 /// NOT NULL links give (as `flush_plan` breaks cycles). Self-links are left
 /// to [`self_parents_first`].
-pub(super) fn load_plan(nodes: &[&'static crate::core::ModelSchema], used: &UsedLinks) -> LoadPlan {
-    let used = |s: &crate::core::ModelSchema, col: Option<&'static str>| {
+pub(super) fn load_plan(nodes: &[&'static ModelSchema], used: &UsedLinks) -> LoadPlan {
+    let used = |s: &ModelSchema, col: Option<&'static str>| {
         col.is_none_or(|c| used.contains(&(s.table, c)))
     };
     let (mut children_first_order, cyclic) = children_first(nodes, used);
@@ -1164,28 +1166,27 @@ pub(super) fn load_plan(nodes: &[&'static crate::core::ModelSchema], used: &Used
 }
 
 /// Nullable links [`loaddata_cmd`] inserts as NULL and sets afterwards.
-pub(super) type DeferredLinks = std::collections::HashSet<(&'static str, &'static str)>;
+pub(super) type DeferredLinks = HashSet<(&'static str, &'static str)>;
 
 /// Swap this row's [`DeferredLinks`] values for NULL, returning them.
 pub(super) fn take_deferred(
-    schema: &'static crate::core::ModelSchema,
+    schema: &'static ModelSchema,
     columns: &[&'static str],
-    values: &mut [crate::core::SqlValue],
+    values: &mut [SqlValue],
     deferred: &DeferredLinks,
-) -> Vec<crate::core::Assignment> {
-    use crate::core::{Assignment, SqlValue};
+) -> Vec<Assignment> {
     columns
         .iter()
         .zip(values.iter_mut())
         .filter(|(c, v)| deferred.contains(&(schema.table, **c)) && !matches!(v, SqlValue::Null))
-        .map(|(c, v)| Assignment::new(c, std::mem::replace(v, SqlValue::Null)))
+        .map(|(c, v)| Assignment::new(c, mem::replace(v, SqlValue::Null)))
         .collect()
 }
 
 /// The nullable self-FK columns of `tables` that some row fills: rows that
 /// point at each other through them go in with NULL and are linked after.
 pub(super) fn self_link_columns(
-    tables: &[&'static crate::core::ModelSchema],
+    tables: &[&'static ModelSchema],
     used: &UsedLinks,
 ) -> DeferredLinks {
     tables
@@ -1196,8 +1197,8 @@ pub(super) fn self_link_columns(
                     f.nullable
                         && matches!(
                             f.relation,
-                            Some(crate::core::Relation::Fk { to, .. }
-                                | crate::core::Relation::O2O { to, .. }) if to == s.table
+                            Some(Relation::Fk { to, .. }
+                                | Relation::O2O { to, .. }) if to == s.table
                         )
                 })
                 .map(|f| (s.table, f.column))
@@ -1210,14 +1211,11 @@ pub(super) fn self_link_columns(
 /// parent before its child. Also the tables whose rows still wait on each
 /// other through self-FKs (a ring such as `prev` / `next`).
 pub(super) fn in_fk_order(
-    entries: Vec<serde_json::Value>,
-    schemas: &HashMap<String, &'static crate::core::ModelSchema>,
-    order: &[&'static crate::core::ModelSchema],
-) -> (
-    Vec<serde_json::Value>,
-    Vec<&'static crate::core::ModelSchema>,
-) {
-    let mut keyed: Vec<(usize, serde_json::Value)> = entries
+    entries: Vec<Value>,
+    schemas: &HashMap<String, &'static ModelSchema>,
+    order: &[&'static ModelSchema],
+) -> (Vec<Value>, Vec<&'static ModelSchema>) {
+    let mut keyed: Vec<(usize, Value)> = entries
         .into_iter()
         .map(|e| {
             let rank = e
@@ -1231,12 +1229,12 @@ pub(super) fn in_fk_order(
         .collect();
     keyed.sort_by_key(|(rank, _)| *rank);
     let mut out = Vec::with_capacity(keyed.len());
-    let mut cyclic: Vec<&'static crate::core::ModelSchema> = Vec::new();
-    let mut group: Vec<serde_json::Value> = Vec::new();
+    let mut cyclic: Vec<&'static ModelSchema> = Vec::new();
+    let mut group: Vec<Value> = Vec::new();
     let mut current = None;
     for (rank, e) in keyed {
         if current != Some(rank) {
-            let (sorted, stuck) = self_parents_first(std::mem::take(&mut group), schemas);
+            let (sorted, stuck) = self_parents_first(mem::take(&mut group), schemas);
             out.extend(sorted);
             cyclic.extend(stuck);
             current = Some(rank);
@@ -1246,7 +1244,7 @@ pub(super) fn in_fk_order(
     let (sorted, stuck) = self_parents_first(group, schemas);
     out.extend(sorted);
     cyclic.extend(stuck);
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     cyclic.retain(|s| seen.insert(s.table));
     (out, cyclic)
 }
@@ -1255,15 +1253,12 @@ pub(super) fn in_fk_order(
 /// waits for it (tree tables). Rows left in a cycle keep their order; their
 /// tables come back too.
 pub(super) fn self_parents_first(
-    entries: Vec<serde_json::Value>,
-    schemas: &HashMap<String, &'static crate::core::ModelSchema>,
-) -> (
-    Vec<serde_json::Value>,
-    Vec<&'static crate::core::ModelSchema>,
-) {
+    entries: Vec<Value>,
+    schemas: &HashMap<String, &'static ModelSchema>,
+) -> (Vec<Value>, Vec<&'static ModelSchema>) {
     struct Pending {
-        entry: serde_json::Value,
-        schema: Option<&'static crate::core::ModelSchema>,
+        entry: Value,
+        schema: Option<&'static ModelSchema>,
         key: Option<(&'static str, String)>,
         parents: Vec<(&'static str, String)>,
     }
@@ -1291,8 +1286,8 @@ pub(super) fn self_parents_first(
                 .filter(|f| {
                     matches!(
                         f.relation,
-                        Some(crate::core::Relation::Fk { to, .. }
-                            | crate::core::Relation::O2O { to, .. }) if to == schema.table
+                        Some(Relation::Fk { to, .. }
+                            | Relation::O2O { to, .. }) if to == schema.table
                     )
                 })
                 .filter_map(|f| entry.get("fields")?.get(f.name))
@@ -1311,7 +1306,7 @@ pub(super) fn self_parents_first(
     let mut out = Vec::with_capacity(pending.len());
     let mut stuck = Vec::new();
     while !pending.is_empty() {
-        let waiting: std::collections::HashSet<(&'static str, String)> =
+        let waiting: HashSet<(&'static str, String)> =
             pending.iter().filter_map(|p| p.key.clone()).collect();
         let (ready, rest): (Vec<Pending>, Vec<Pending>) = pending
             .into_iter()
@@ -1331,13 +1326,13 @@ pub(super) fn self_parents_first(
 /// or the next plain insert collides on Postgres.
 pub(super) async fn reset_sequences(
     pool: &Pool,
-    schemas: &[&'static crate::core::ModelSchema],
+    schemas: &[&'static ModelSchema],
 ) -> Result<(), MigrateError> {
     for schema in schemas {
         let Some((sql, binds)) = reset_sequence_stmt(pool.dialect(), schema) else {
             continue;
         };
-        crate::sql::raw_execute_pool(&sql, binds, pool)
+        sql::raw_execute_pool(&sql, binds, pool)
             .await
             .map_err(|e| {
                 MigrateError::Validation(format!(

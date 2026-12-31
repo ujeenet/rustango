@@ -10,18 +10,18 @@
 //! * a failed run leaves **nothing that resolves and serves**; and
 //! * the stored row **never contains a password**.
 
-use rustango::sql::{sqlx, FetcherPool as _};
+use chrono::{Duration, Utc};
+use rustango::sql::{sqlx, FetcherPool as _, SqlitePool};
 use rustango::tenancy::provision::{self, MigrationsOutcome, ProvisionRequest};
 use rustango::tenancy::provision_store::{self as store, RunState};
 use rustango::tenancy::TenantPools;
+use rustango::testkit;
 
 async fn registry() -> (TenantPools<sqlx::Sqlite>, String, tempfile::TempDir) {
     let tmpdir = tempfile::tempdir().expect("tempdir");
     let db_path = tmpdir.path().join("registry.db");
     let url = format!("sqlite://{}?mode=rwc", db_path.display());
-    let pool = rustango::sql::SqlitePool::connect(&url)
-        .await
-        .expect("sqlite connect");
+    let pool = SqlitePool::connect(&url).await.expect("sqlite connect");
     (TenantPools::<sqlx::Sqlite>::new(pool), url, tmpdir)
 }
 
@@ -46,9 +46,7 @@ async fn the_run_tables_come_from_the_registry_migration_chain() {
     let migrations = tempfile::tempdir().expect("migrations dir");
     migrate_registry(&pools, &url, migrations.path()).await;
 
-    let pool = rustango::sql::SqlitePool::connect(&url)
-        .await
-        .expect("connect");
+    let pool = SqlitePool::connect(&url).await.expect("connect");
     let names: Vec<(String,)> =
         sqlx::query_as("SELECT name FROM sqlite_master WHERE type = 'table'")
             .fetch_all(&pool)
@@ -86,7 +84,7 @@ async fn a_run_replays_in_order_for_a_subscriber_that_was_not_there() {
         &pools,
         &url,
         migrations.path(),
-        &rustango::testkit::routed(request.clone()),
+        &testkit::routed(request.clone()),
         None,
         Some("cli"),
         None,
@@ -141,7 +139,7 @@ async fn a_run_is_readable_from_a_separate_connection() {
         &pools,
         &url,
         migrations.path(),
-        &rustango::testkit::routed(request.clone()),
+        &testkit::routed(request.clone()),
         None,
         None,
         None,
@@ -152,11 +150,7 @@ async fn a_run_is_readable_from_a_separate_connection() {
 
     // A completely separate pool — as far as this process is
     // concerned, another pod.
-    let other = rustango::sql::Pool::Sqlite(
-        rustango::sql::SqlitePool::connect(&url)
-            .await
-            .expect("second pool"),
-    );
+    let other = rustango::sql::Pool::Sqlite(SqlitePool::connect(&url).await.expect("second pool"));
     let seen = store::run_by_id(&other, run_id)
         .await
         .expect("read")
@@ -256,7 +250,7 @@ async fn a_failed_migration_leaves_an_inactive_tenant_and_a_failed_run() {
         &pools,
         &url,
         broken.path(),
-        &rustango::testkit::routed(request.clone()),
+        &testkit::routed(request.clone()),
         None,
         None,
         None,
@@ -327,7 +321,7 @@ async fn a_run_that_fails_early_still_closes() {
         &pools,
         &url,
         migrations.path(),
-        &rustango::testkit::routed(request.clone()),
+        &testkit::routed(request.clone()),
         None,
         None,
         None,
@@ -441,7 +435,7 @@ async fn pruning_removes_finished_runs_and_keeps_unfinished_ones() {
     .expect("open");
     let stuck_id = stuck.id.get().copied().expect("id");
 
-    let cutoff = chrono::Utc::now() + chrono::Duration::minutes(1);
+    let cutoff = Utc::now() + Duration::minutes(1);
     let removed = store::prune_runs(&registry_pool, cutoff)
         .await
         .expect("prune");
@@ -472,7 +466,7 @@ async fn pruning_keeps_the_failed_run_of_a_half_made_tenant() {
     let migrations = tempfile::tempdir().expect("migrations dir");
     migrate_registry(&pools, &url, migrations.path()).await;
     let reg = pools.registry_pool();
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "half".into();
         o.active = false;
         o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
@@ -489,7 +483,7 @@ async fn pruning_keeps_the_failed_run_of_a_half_made_tenant() {
         .await
         .expect("finish");
 
-    let cutoff = chrono::Utc::now() + chrono::Duration::minutes(1);
+    let cutoff = Utc::now() + Duration::minutes(1);
     let removed = store::prune_runs(&reg, cutoff).await.expect("prune");
     assert_eq!(removed, 0);
     assert!(store::org_left_by_failed_run(&reg, org_id).await.unwrap());
@@ -519,10 +513,7 @@ async fn stale_running_runs_are_reaped() {
         store::ProvisioningRun::objects()
             .where_(store::ProvisioningRun::id.eq(id))
             .update()
-            .set(
-                "started_at",
-                chrono::Utc::now() - chrono::Duration::hours(2),
-            )
+            .set("started_at", Utc::now() - Duration::hours(2))
             .execute(&reg)
             .await
             .unwrap();
@@ -561,10 +552,7 @@ async fn a_reaped_run_is_not_flipped_back_by_its_task() {
     store::ProvisioningRun::objects()
         .where_(store::ProvisioningRun::id.eq(id))
         .update()
-        .set(
-            "started_at",
-            chrono::Utc::now() - chrono::Duration::hours(2),
-        )
+        .set("started_at", Utc::now() - Duration::hours(2))
         .execute(&reg)
         .await
         .unwrap();

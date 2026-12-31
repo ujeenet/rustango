@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{header, Request};
 use axum::Router;
 use rustango::auth::signed_cookie::{secure_cookies, SessionSecret};
+use std::env;
 use tower::ServiceExt as _;
 
 /// The apps whose first page sets a cookie, with the page to ask for.
@@ -54,8 +55,8 @@ async fn only_a_named_development_tier_sends_plain_cookies() {
         (Some("test"), false),
     ] {
         match env {
-            Some(v) => std::env::set_var("RUSTANGO_ENV", v),
-            None => std::env::remove_var("RUSTANGO_ENV"),
+            Some(v) => env::set_var("RUSTANGO_ENV", v),
+            None => env::remove_var("RUSTANGO_ENV"),
         }
         assert_eq!(secure_cookies(), secure, "{env:?}");
         for cookie in cookies(apps().await).await {
@@ -64,7 +65,7 @@ async fn only_a_named_development_tier_sends_plain_cookies() {
     }
     // The explicit choice beats the environment, also for an app that was
     // built before the settings were read.
-    std::env::set_var("RUSTANGO_ENV", "prod");
+    env::set_var("RUSTANGO_ENV", "prod");
     let built_first = apps().await;
     assert!(rustango::auth::signed_cookie::set_secure_cookies(false));
     for apps in [built_first, apps().await] {

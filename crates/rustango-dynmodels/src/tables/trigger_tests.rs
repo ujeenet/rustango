@@ -2,10 +2,11 @@
 
 use rustango::testkit::matrix::live_lock;
 use serde_json::{json, Value};
+use std::time::Duration;
 
 use super::tests::{col, crash, id, model, places, raw, refused, row, table, text, Place};
 use super::*;
-use crate::{DynOldRows, DynOnDelete, DynStep, DynType};
+use crate::{DynIndex, DynOldRows, DynOnDelete, DynStep, DynType};
 
 fn stamp(name: &str) -> DynColumn {
     col(name, DynType::DateTime).nullable()
@@ -79,7 +80,7 @@ async fn the_database_notes_the_time_and_keeps_old_rows() {
             "{at}: a time of my own"
         );
 
-        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        tokio::time::sleep(Duration::from_millis(1100)).await;
         let set = [("price", DynExpr::parse("price + 1").unwrap())];
         let some = prices.objects().filter("price__gte", 5_i64);
         assert_eq!(some.update(&set, e.pool()).await.unwrap(), 2, "{at}");
@@ -201,7 +202,7 @@ async fn old_rows_follow_every_change_of_the_table() {
         assert_eq!(old, want, "{at}");
 
         // An index changes no trigger; a new table name keeps the old rows.
-        let index = crate::DynIndex::new(id("ud_prices_i"), vec![id("price")]);
+        let index = DynIndex::new(id("ud_prices_i"), vec![id("price")]);
         e.add_index(&t, index).await.map_err(ok).unwrap();
         let shop = id("ud_costs");
         e.rename_table(&t, &shop).await.map_err(ok).unwrap();
@@ -433,7 +434,7 @@ async fn an_old_row_has_the_time_of_its_write() {
         let m = model(e, "ud_prices").await;
         let mut tx = rustango::sql::transaction_pool(e.pool()).await.unwrap();
         for price in [2, 3] {
-            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            tokio::time::sleep(Duration::from_millis(1100)).await;
             m.update_on(1_i64, &row(json!({"price": price})), &mut tx)
                 .await
                 .unwrap();
@@ -479,7 +480,7 @@ async fn a_wide_table_keeps_its_old_rows() {
             );
         }
         // Every other change still goes.
-        let index = crate::DynIndex::new(id("ud_wide_i"), vec![id("c1")]);
+        let index = DynIndex::new(id("ud_wide_i"), vec![id("c1")]);
         e.add_index(&t, index).await.map_err(ok).unwrap();
         e.rename_column(&t, &id("c1"), &id("first"))
             .await
@@ -527,7 +528,7 @@ async fn a_missing_trigger_is_found_and_made_again() {
         e.keep_old_rows(&t).await.map_err(ok).unwrap();
         e.check(&t).await.map_err(ok).unwrap();
         lose(&p).await;
-        let index = crate::DynIndex::new(id("ud_prices_i"), vec![id("price")]);
+        let index = DynIndex::new(id("ud_prices_i"), vec![id("price")]);
         e.add_index(&t, index).await.map_err(ok).unwrap();
         e.check(&t).await.map_err(ok).unwrap();
 

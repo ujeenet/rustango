@@ -41,12 +41,18 @@
 //!     .await;
 //! ```
 
+#[cfg(feature = "tenancy")]
+use crate::auth::signed_cookie;
+use crate::http::query_string;
+#[cfg(feature = "tenancy")]
+use crate::tenancy::session::SessionSecret;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use axum::body::{to_bytes, Body};
-use axum::http::{HeaderName, HeaderValue, Method, Request, StatusCode};
+use axum::http::{header, Extensions, HeaderName, HeaderValue, Method, Request, StatusCode};
 use axum::Router;
 use tower::ServiceExt;
 
@@ -167,7 +173,7 @@ impl TestClient {
     #[cfg(feature = "tenancy")]
     pub fn force_login_tenant_user(
         &self,
-        secret: &crate::tenancy::session::SessionSecret,
+        secret: &SessionSecret,
         tenant: &crate::core::tenant::TenantSlug,
         user: &crate::auth::User,
         ttl_secs: i64,
@@ -180,7 +186,7 @@ impl TestClient {
             ttl_secs,
             tenant_console::PasswordFingerprint::of(secret, &user.password_hash),
         );
-        payload.iat = crate::auth::signed_cookie::issued_at(user.sessions_revoked_at);
+        payload.iat = signed_cookie::issued_at(user.sessions_revoked_at);
         let cookie = tenant_console::encode(secret, &payload);
         self.set_cookie(tenant_console::COOKIE_NAME, cookie);
         self
@@ -199,7 +205,7 @@ impl TestClient {
     #[cfg(feature = "tenancy")]
     pub fn force_login_operator(
         &self,
-        secret: &crate::tenancy::session::SessionSecret,
+        secret: &SessionSecret,
         operator: &crate::tenancy::Operator,
         ttl_secs: i64,
     ) -> &Self {
@@ -213,7 +219,7 @@ impl TestClient {
             ttl_secs,
             session::PasswordFingerprint::of(secret, &operator.password_hash),
         );
-        payload.iat = crate::auth::signed_cookie::issued_at(operator.sessions_revoked_at);
+        payload.iat = signed_cookie::issued_at(operator.sessions_revoked_at);
         let cookie = session::encode(secret, &payload);
         self.set_cookie(session::COOKIE_NAME, cookie);
         self
@@ -292,7 +298,7 @@ impl TestClient {
     /// body; see [`crate::http::query_string`] and [`crate::http::params::Params`].
     #[must_use]
     pub fn query(&self, path: impl Into<String>) -> RequestBuilder<'_> {
-        self.request(crate::http::query_string::QUERY.clone(), path)
+        self.request(query_string::QUERY.clone(), path)
     }
 
     /// Build a request with the given method.
@@ -455,7 +461,6 @@ fn redirect_method(status: u16, method: &Method) -> Option<Method> {
 
 /// Headers describing the body, which a browser drops with it.
 fn is_body_header(name: &HeaderName) -> bool {
-    use axum::http::header;
     [
         header::CONTENT_TYPE,
         header::CONTENT_LENGTH,
@@ -495,20 +500,20 @@ impl TestClient {
         let host = out
             .headers
             .iter()
-            .find(|(k, _)| k == axum::http::header::HOST)
+            .find(|(k, _)| k == header::HOST)
             .and_then(|(_, v)| v.to_str().ok())
             .unwrap_or(TEST_HOST)
             .to_owned();
         let mut req = Request::builder().method(&out.method).uri(&out.path);
-        if !has(&axum::http::header::HOST) {
-            req = req.header(axum::http::header::HOST, TEST_HOST);
+        if !has(&header::HOST) {
+            req = req.header(header::HOST, TEST_HOST);
         }
         // Browsers send Origin on every request that is not GET/HEAD.
         let safe = matches!(
             out.method,
             Method::GET | Method::HEAD | Method::OPTIONS | Method::TRACE
         );
-        if !safe && !has(&axum::http::header::ORIGIN) {
+        if !safe && !has(&header::ORIGIN) {
             // Behind a TLS proxy the browser's origin is https.
             let scheme = out
                 .headers
@@ -523,7 +528,7 @@ impl TestClient {
                         .eq_ignore_ascii_case("https")
                 })
                 .map_or("http", |_| "https");
-            req = req.header(axum::http::header::ORIGIN, format!("{scheme}://{host}"));
+            req = req.header(header::ORIGIN, format!("{scheme}://{host}"));
         }
         if let Some(ct) = out.content_type {
             req = req.header("content-type", ct);
@@ -821,7 +826,7 @@ impl RequestFactory {
     /// Build a `QUERY` request to `path` (RFC 10008).
     #[must_use]
     pub fn query(self, path: &str) -> FactoryRequestBuilder {
-        FactoryRequestBuilder::new(crate::http::query_string::QUERY.clone(), path)
+        FactoryRequestBuilder::new(query_string::QUERY.clone(), path)
     }
 }
 
@@ -833,7 +838,7 @@ pub struct FactoryRequestBuilder {
     headers: Vec<(HeaderName, HeaderValue)>,
     body: Body,
     content_type: Option<&'static str>,
-    extensions: axum::http::Extensions,
+    extensions: Extensions,
 }
 
 impl FactoryRequestBuilder {
@@ -844,7 +849,7 @@ impl FactoryRequestBuilder {
             headers: Vec::new(),
             body: Body::empty(),
             content_type: None,
-            extensions: axum::http::Extensions::new(),
+            extensions: Extensions::new(),
         }
     }
 
@@ -997,8 +1002,8 @@ impl TestResponse {
 
     /// Body parsed as a generic JSON value (no panic — returns Value::Null on parse error).
     #[must_use]
-    pub fn json_value(&self) -> serde_json::Value {
-        serde_json::from_slice(&self.body).unwrap_or(serde_json::Value::Null)
+    pub fn json_value(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or(Value::Null)
     }
 
     /// Look up a response header value (case-insensitive).
@@ -1030,9 +1035,27 @@ use crate::http::url_codec::url_encode;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "tenancy")]
+    use crate::auth::User;
+    #[cfg(feature = "tenancy")]
+    use crate::core::tenant::TenantSlug;
+    use crate::forms::csrf;
     use crate::http::query_string::QueryRouterExt;
+    #[cfg(feature = "tenancy")]
+    use crate::sql::Auto;
+    #[cfg(feature = "tenancy")]
+    use crate::tenancy::session::SessionSecret;
+    #[cfg(feature = "tenancy")]
+    use crate::tenancy::tenant_console;
+    #[cfg(feature = "tenancy")]
+    use crate::testkit;
+    use axum::extract::Path;
+    use axum::http::HeaderMap;
+    use axum::response::IntoResponse;
     use axum::routing::{get, post};
+    use axum::{routing, Json};
     use serde_json::json;
+    use std::io;
 
     fn app() -> Router {
         Router::new()
@@ -1044,21 +1067,17 @@ mod tests {
             )
             .route(
                 "/json",
-                post(|body: axum::Json<serde_json::Value>| async move {
-                    axum::Json(json!({"received": body.0}))
-                }),
+                post(|body: Json<Value>| async move { Json(json!({"received": body.0})) }),
             )
             .route(
                 "/status/{code}",
-                get(
-                    |axum::extract::Path(code): axum::extract::Path<u16>| async move {
-                        axum::http::StatusCode::from_u16(code).unwrap_or(axum::http::StatusCode::OK)
-                    },
-                ),
+                get(|Path(code): Path<u16>| async move {
+                    StatusCode::from_u16(code).unwrap_or(StatusCode::OK)
+                }),
             )
             .route(
                 "/header_check",
-                get(|h: axum::http::HeaderMap| async move {
+                get(|h: HeaderMap| async move {
                     h.get("x-custom")
                         .map_or("missing".to_owned(), |v| v.to_str().unwrap().to_owned())
                 }),
@@ -1161,9 +1180,6 @@ mod tests {
     // ---------- cookie jar ----------
 
     fn cookie_app() -> Router {
-        use axum::http::{header, HeaderMap, HeaderValue};
-        use axum::response::IntoResponse;
-
         async fn login() -> impl IntoResponse {
             // Two cookies in one response. `append` (not `insert`)
             // stacks them so both arrive as separate Set-Cookie
@@ -1280,9 +1296,6 @@ mod tests {
     // ---------- browser parity ----------
 
     fn csrf_app() -> Router {
-        use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-        use axum::response::IntoResponse;
-
         async fn login() -> impl IntoResponse {
             let mut h = HeaderMap::new();
             h.insert(
@@ -1311,7 +1324,7 @@ mod tests {
             .route("/login", get(login))
             .route("/submit", post(|| async { "saved" }))
             .route("/logout", post(logout))
-            .layer(crate::forms::csrf::layer())
+            .layer(csrf::layer())
     }
 
     #[tokio::test]
@@ -1365,15 +1378,15 @@ mod tests {
                 get(|| async { "form" }).post(|body: String| async move {
                     // Handlers like the admin login read the form field.
                     if !body.contains("_csrf=") {
-                        (axum::http::StatusCode::FORBIDDEN, "no _csrf field")
+                        (StatusCode::FORBIDDEN, "no _csrf field")
                     } else if body.contains("password=right") {
-                        (axum::http::StatusCode::OK, "in")
+                        (StatusCode::OK, "in")
                     } else {
-                        (axum::http::StatusCode::UNAUTHORIZED, "bad password")
+                        (StatusCode::UNAUTHORIZED, "bad password")
                     }
                 }),
             )
-            .layer(crate::forms::csrf::layer());
+            .layer(csrf::layer());
         let c = TestClient::new(app);
         let ok = c.login("/signin", &[("password", "right")]).await;
         assert_eq!(ok.status, 200, "{}", ok.text());
@@ -1395,7 +1408,7 @@ mod tests {
     async fn unsafe_requests_carry_host_and_same_origin() {
         let app = Router::new().route(
             "/who",
-            post(|h: axum::http::HeaderMap| async move {
+            post(|h: HeaderMap| async move {
                 let get = |n: &str| {
                     h.get(n)
                         .and_then(|v| v.to_str().ok())
@@ -1441,7 +1454,6 @@ mod tests {
 
     #[tokio::test]
     async fn redirects_keep_or_drop_the_method_like_a_browser() {
-        use axum::http::{header, StatusCode};
         let app = Router::new()
             .route(
                 "/temp",
@@ -1480,19 +1492,17 @@ mod tests {
     /// Redirects to `/dest`, which echoes the method (also as `x-method`),
     /// body and content type it received.
     fn fetch_redirect_app() -> Router {
-        use axum::extract::Path;
-        use axum::http::{header, HeaderMap, Method, StatusCode};
         Router::new()
             .route(
                 "/r/{code}",
-                axum::routing::any(|Path(code): Path<u16>| async move {
+                routing::any(|Path(code): Path<u16>| async move {
                     let status = StatusCode::from_u16(code).expect("status");
                     (status, [(header::LOCATION, "/dest")])
                 }),
             )
             .route(
                 "/dest",
-                axum::routing::any(|m: Method, h: HeaderMap, body: String| async move {
+                routing::any(|m: Method, h: HeaderMap, body: String| async move {
                     let ct = h
                         .get("content-type")
                         .map_or("-", |v| v.to_str().unwrap_or("?"));
@@ -1630,7 +1640,6 @@ mod tests {
     /// The query is not part of the path, for the default path or matching.
     #[tokio::test]
     async fn cookie_paths_ignore_the_query() {
-        use axum::http::header;
         let app = Router::new()
             .route(
                 "/a/set",
@@ -1638,7 +1647,7 @@ mod tests {
             )
             .route(
                 "/a/me",
-                get(|h: axum::http::HeaderMap| async move {
+                get(|h: HeaderMap| async move {
                     h.get("cookie")
                         .map_or("-", |v| v.to_str().unwrap_or("?"))
                         .to_owned()
@@ -1669,9 +1678,6 @@ mod tests {
     // ---------- get_following_redirects ----------
 
     fn redirect_app() -> Router {
-        use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-        use axum::response::IntoResponse;
-
         async fn old() -> impl IntoResponse {
             let mut h = HeaderMap::new();
             h.insert(header::LOCATION, HeaderValue::from_static("/middle"));
@@ -1767,22 +1773,21 @@ mod tests {
     // ---------------- force_login (tenancy) ----------------
 
     #[cfg(feature = "tenancy")]
-    fn acme() -> crate::core::tenant::TenantSlug {
-        crate::core::tenant::TenantSlug::new(1, "acme")
+    fn acme() -> TenantSlug {
+        TenantSlug::new(1, "acme")
     }
 
     #[cfg(feature = "tenancy")]
-    fn user_with_id(id: i64) -> crate::auth::User {
-        crate::auth::User {
-            id: crate::sql::Auto::Set(id),
-            ..crate::testkit::user()
+    fn user_with_id(id: i64) -> User {
+        User {
+            id: Auto::Set(id),
+            ..testkit::user()
         }
     }
 
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn force_login_tenant_user_writes_decodable_cookie() {
-        use crate::tenancy::session::SessionSecret;
         use crate::tenancy::tenant_console::{decode, COOKIE_NAME};
 
         let secret = SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-x".to_vec());
@@ -1799,33 +1804,31 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn force_login_tenant_user_rejects_wrong_slug() {
-        use crate::tenancy::session::SessionSecret;
         use crate::tenancy::tenant_console::decode;
 
         let secret = SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-x".to_vec());
         let c = TestClient::new(Router::new());
         c.force_login_tenant_user(&secret, &acme(), &user_with_id(42), 3600);
-        let cookie = c
-            .cookie(crate::tenancy::tenant_console::COOKIE_NAME)
-            .unwrap();
+        let cookie = c.cookie(tenant_console::COOKIE_NAME).unwrap();
 
         // Cross-tenant replay fails — the slug binding holds.
-        let globex = crate::core::tenant::TenantSlug::new(2, "globex");
+        let globex = TenantSlug::new(2, "globex");
         assert!(decode(&secret, &globex, &cookie).is_err());
         // So does a tenant that reused the slug after a purge.
-        let heir = crate::core::tenant::TenantSlug::new(2, "acme");
+        let heir = TenantSlug::new(2, "acme");
         assert!(decode(&secret, &heir, &cookie).is_err());
     }
 
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn force_login_operator_writes_decodable_cookie() {
-        use crate::tenancy::session::{decode, SessionSecret, COOKIE_NAME};
+        use crate::tenancy::session::decode;
+        use crate::tenancy::session::COOKIE_NAME;
 
         let secret = SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-x".to_vec());
         let c = TestClient::new(Router::new());
         let op = crate::tenancy::Operator {
-            id: crate::sql::Auto::Set(7),
+            id: Auto::Set(7),
             username: "op".into(),
             password_hash: "$argon2id$test".into(),
             active: true,
@@ -1845,15 +1848,14 @@ mod tests {
     #[test]
     #[should_panic(expected = "saved user row")]
     fn force_login_tenant_user_refuses_an_unsaved_user() {
-        let secret = crate::tenancy::session::SessionSecret::from_bytes(vec![3u8; 32]);
+        let secret = SessionSecret::from_bytes(vec![3u8; 32]);
         let c = TestClient::new(Router::new());
-        c.force_login_tenant_user(&secret, &acme(), &crate::testkit::user(), 3600);
+        c.force_login_tenant_user(&secret, &acme(), &testkit::user(), 3600);
     }
 
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn force_login_bad_secret_does_not_validate() {
-        use crate::tenancy::session::SessionSecret;
         use crate::tenancy::tenant_console::decode;
 
         let mint_secret = SessionSecret::from_bytes(b"mint-secret-thirty-two-bytes-xxx".to_vec());
@@ -1861,9 +1863,7 @@ mod tests {
 
         let c = TestClient::new(Router::new());
         c.force_login_tenant_user(&mint_secret, &acme(), &user_with_id(1), 3600);
-        let cookie = c
-            .cookie(crate::tenancy::tenant_console::COOKIE_NAME)
-            .unwrap();
+        let cookie = c.cookie(tenant_console::COOKIE_NAME).unwrap();
 
         assert!(decode(&wrong_secret, &acme(), &cookie).is_err());
     }
@@ -1906,7 +1906,7 @@ mod tests {
             "application/json"
         );
         let body = read_body_bytes(req).await;
-        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let parsed: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(parsed["title"], "Hi");
         assert_eq!(parsed["draft"], true);
     }
@@ -1987,7 +1987,7 @@ mod tests {
         // End-to-end shape: build a request via the factory, then
         // dispatch it directly through a Router via tower::oneshot.
         // That is what this helper exists for.
-        let app = Router::new().route("/hello", axum::routing::get(|| async { "hi" }));
+        let app = Router::new().route("/hello", routing::get(|| async { "hi" }));
         let req = RequestFactory::new().get("/hello").build();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), 200);
@@ -2021,8 +2021,8 @@ mod tests {
         let broken = Router::new().route(
             "/broken",
             get(|| async {
-                let chunks: [Result<&'static [u8], std::io::Error>; 2] =
-                    [Ok(b"ok"), Err(std::io::Error::other("stream broke"))];
+                let chunks: [Result<&'static [u8], io::Error>; 2] =
+                    [Ok(b"ok"), Err(io::Error::other("stream broke"))];
                 Body::from_stream(futures_util::stream::iter(chunks))
             }),
         );

@@ -25,6 +25,13 @@
 //! }
 //! ```
 
+#[cfg(feature = "_axum")]
+use std::io;
+#[cfg(feature = "_axum")]
+use std::net::SocketAddr;
+#[cfg(feature = "_axum")]
+use tokio::net::{TcpListener, TcpSocket};
+
 #[cfg(feature = "runserver")]
 mod app;
 // `server::Builder` is generic over `DB: TenantDb` — the
@@ -77,7 +84,7 @@ pub mod shutdown;
 pub(crate) async fn bind(
     addr: &str,
     from: shutdown::AddrFrom,
-) -> Result<(tokio::net::TcpListener, std::net::SocketAddr), shutdown::BindError> {
+) -> Result<(TcpListener, SocketAddr), shutdown::BindError> {
     let fail = |source| shutdown::BindError {
         addr: addr.to_owned(),
         from,
@@ -95,12 +102,12 @@ const BACKLOG: u32 = 4096;
 /// `TcpListener::bind` with room for [`BACKLOG`] clients. Its own 128 are full
 /// when many connect at once, and a client turned away waits a second.
 #[cfg(feature = "_axum")]
-async fn listen(addr: &str) -> std::io::Result<tokio::net::TcpListener> {
-    let open = |addr: std::net::SocketAddr| {
+async fn listen(addr: &str) -> io::Result<TcpListener> {
+    let open = |addr: SocketAddr| {
         let socket = if addr.is_ipv4() {
-            tokio::net::TcpSocket::new_v4()?
+            TcpSocket::new_v4()?
         } else {
-            tokio::net::TcpSocket::new_v6()?
+            TcpSocket::new_v6()?
         };
         // On Windows it would let another program take the port.
         #[cfg(not(windows))]
@@ -116,8 +123,8 @@ async fn listen(addr: &str) -> std::io::Result<tokio::net::TcpListener> {
         }
     }
     Err(failed.unwrap_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
             "could not resolve to any address",
         )
     }))
@@ -134,7 +141,7 @@ pub(crate) async fn bind_announced(
     addr: &str,
     apex: Option<&str>,
     from: shutdown::AddrFrom,
-) -> Result<tokio::net::TcpListener, shutdown::BindError> {
+) -> Result<TcpListener, shutdown::BindError> {
     let (listener, bound) = bind(addr, from).await?;
     match apex {
         Some(apex) => tracing::info!(

@@ -25,6 +25,7 @@ mod gated {
     };
     use rustango::http::{Json, Path};
     use serde::{Deserialize, Serialize};
+    use serde_json::Value;
     use tower::ServiceExt as _;
 
     #[derive(Deserialize)]
@@ -104,7 +105,7 @@ mod gated {
             (s, ct.as_str()),
             (StatusCode::NOT_FOUND, "application/json")
         );
-        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let v: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v, page_body("Rustango "));
 
         let (s, ct, body) = send(
@@ -118,12 +119,12 @@ mod gated {
             (s, ct.as_str()),
             (StatusCode::NOT_FOUND, "application/problem+json")
         );
-        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let v: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v, page_body("ProblemDetails "));
     }
 
     /// The JSON body the page prints on the line for `format`.
-    fn page_body(format: &str) -> serde_json::Value {
+    fn page_body(format: &str) -> Value {
         let page = include_str!("../../../docs/api-conventions.md");
         let line = page
             .lines()

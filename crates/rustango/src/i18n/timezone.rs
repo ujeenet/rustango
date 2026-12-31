@@ -41,6 +41,12 @@
 //! `UTC-05:00`) and binds the task-local for the request's
 //! lifetime.
 
+#[cfg(feature = "template_views")]
+use crate::text::tera_adapter;
+#[cfg(feature = "_axum")]
+use axum::http::HeaderMap;
+#[cfg(feature = "template_views")]
+use serde_json::Value;
 use std::future::Future;
 
 use chrono::{DateTime, FixedOffset, Utc};
@@ -147,7 +153,7 @@ pub fn parse_offset(s: &str) -> Option<FixedOffset> {
 /// they gate on `_axum` rather than taking the module with them — offset
 /// parsing, activation and the task-local stay available everywhere.
 #[cfg(feature = "_axum")]
-pub fn from_cookie(headers: &axum::http::HeaderMap, cookie_name: &str) -> Option<FixedOffset> {
+pub fn from_cookie(headers: &HeaderMap, cookie_name: &str) -> Option<FixedOffset> {
     parse_offset(crate::http::cookies::cookie_from_headers(
         headers,
         cookie_name,
@@ -170,10 +176,7 @@ pub fn from_cookie(headers: &axum::http::HeaderMap, cookie_name: &str) -> Option
 /// </script>
 /// ```
 #[cfg(feature = "_axum")]
-pub fn from_request_headers(
-    headers: &axum::http::HeaderMap,
-    cookie_name: &str,
-) -> Option<FixedOffset> {
+pub fn from_request_headers(headers: &HeaderMap, cookie_name: &str) -> Option<FixedOffset> {
     from_cookie(headers, cookie_name).or_else(|| {
         headers
             .get("time-zone")
@@ -200,27 +203,24 @@ pub fn from_request_headers(
 /// passes through unchanged.
 #[cfg(feature = "template_views")]
 pub fn register_filters(tera: &mut tera::Tera) {
-    tera.register_filter(
-        "localtime",
-        crate::text::tera_adapter::adapt_filter(localtime_filter),
-    );
+    tera.register_filter("localtime", tera_adapter::adapt_filter(localtime_filter));
 }
 
 #[cfg(feature = "template_views")]
 fn localtime_filter(
-    value: &serde_json::Value,
-    args: &std::collections::HashMap<String, serde_json::Value>,
-) -> crate::text::tera_adapter::Result<serde_json::Value> {
+    value: &Value,
+    args: &std::collections::HashMap<String, Value>,
+) -> tera_adapter::Result<Value> {
     let format = args
         .get("format")
-        .and_then(serde_json::Value::as_str)
+        .and_then(Value::as_str)
         .unwrap_or("%Y-%m-%d %H:%M:%S %z");
     // Try string (RFC 3339) first, then numeric Unix-seconds.
     let utc_dt: Option<DateTime<Utc>> = match value {
-        serde_json::Value::String(s) => DateTime::parse_from_rfc3339(s)
+        Value::String(s) => DateTime::parse_from_rfc3339(s)
             .ok()
             .map(|d| d.with_timezone(&Utc)),
-        serde_json::Value::Number(n) => n
+        Value::Number(n) => n
             .as_i64()
             .and_then(|secs| Utc.timestamp_opt(secs, 0).single()),
         _ => None,
@@ -231,15 +231,16 @@ fn localtime_filter(
     let local = utc_dt.with_timezone(&current_offset());
     // `to_string()` panics on a bad specifier like `%Q`; `write!` reports it.
     let mut out = String::new();
-    std::fmt::Write::write_fmt(&mut out, format_args!("{}", local.format(format))).map_err(
-        |_| crate::text::tera_adapter::Error::msg(format!("localtime: invalid format {format:?}")),
-    )?;
-    Ok(serde_json::Value::String(out))
+    std::fmt::Write::write_fmt(&mut out, format_args!("{}", local.format(format)))
+        .map_err(|_| tera_adapter::Error::msg(format!("localtime: invalid format {format:?}")))?;
+    Ok(Value::String(out))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "_axum")]
+    use axum::http::{header, HeaderMap};
     use chrono::TimeZone;
 
     #[test]
@@ -356,9 +357,9 @@ mod tests {
     #[cfg(feature = "_axum")]
     #[test]
     fn from_cookie_finds_named_cookie() {
-        let mut headers = axum::http::HeaderMap::new();
+        let mut headers = HeaderMap::new();
         headers.insert(
-            axum::http::header::COOKIE,
+            header::COOKIE,
             axum::http::HeaderValue::from_static("foo=bar; tz_offset=+05:30; baz=qux"),
         );
         let off = from_cookie(&headers, "tz_offset").unwrap();
@@ -368,14 +369,14 @@ mod tests {
     #[cfg(feature = "_axum")]
     #[test]
     fn from_cookie_returns_none_when_absent() {
-        let headers = axum::http::HeaderMap::new();
+        let headers = HeaderMap::new();
         assert!(from_cookie(&headers, "tz_offset").is_none());
     }
 
     #[cfg(feature = "_axum")]
     #[test]
     fn from_request_headers_falls_back_to_time_zone_header() {
-        let mut headers = axum::http::HeaderMap::new();
+        let mut headers = HeaderMap::new();
         headers.insert("time-zone", "+09:00".parse().unwrap());
         let off = from_request_headers(&headers, "tz_offset").unwrap();
         assert_eq!(off.local_minus_utc(), 9 * 3600);
@@ -384,11 +385,8 @@ mod tests {
     #[cfg(feature = "_axum")]
     #[test]
     fn from_request_headers_prefers_cookie_over_header() {
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(
-            axum::http::header::COOKIE,
-            "tz_offset=+05:00".parse().unwrap(),
-        );
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, "tz_offset=+05:00".parse().unwrap());
         headers.insert("time-zone", "+09:00".parse().unwrap());
         let off = from_request_headers(&headers, "tz_offset").unwrap();
         assert_eq!(off.local_minus_utc(), 5 * 3600);

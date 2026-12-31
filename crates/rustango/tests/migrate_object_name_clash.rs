@@ -3,6 +3,7 @@
 
 use rustango::migrate::{make_migrations, MigrateError};
 use rustango::Model;
+use std::fs;
 
 #[derive(Model)]
 #[rustango(table = "nc_order")]
@@ -45,7 +46,7 @@ fn assert_clash(e: &MigrateError) {
 fn makemigrations_refuses_an_index_name_two_models_declare_differently() {
     let dir = tempfile::tempdir().unwrap();
     assert_clash(&make_migrations(dir.path(), None).expect_err("refused"));
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "no file");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "no file");
 }
 
 #[cfg(all(feature = "manage", feature = "sqlite"))]
@@ -53,11 +54,11 @@ fn makemigrations_refuses_an_index_name_two_models_declare_differently() {
 async fn dbmigrate_make_refuses_it_too() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let pool = rustango::sql::Pool::connect_lazy("sqlite::memory:").unwrap();
     let e = rustango::manage::migrate::run(&pool, &dir, ["dbmigrate".into(), "make".into()])
         .await
         .expect_err("refused");
     assert_clash(&e);
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "no file");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "no file");
 }

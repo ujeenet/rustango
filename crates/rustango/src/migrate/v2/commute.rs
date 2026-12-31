@@ -2,6 +2,7 @@
 //! only when no op of one writes what an op of the other reads or writes.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::{fmt, slice};
 
 use super::format::{op_name, Op, PerBackend};
 use super::load::Project;
@@ -20,8 +21,8 @@ pub(crate) enum Key {
     All,
 }
 
-impl std::fmt::Display for Key {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Table(t) => write!(f, "table `{t}`"),
             Self::Column(t, c) => write!(f, "column `{t}.{c}`"),
@@ -150,7 +151,7 @@ pub(crate) fn keys(op: &Op, at: &str) -> Result<Keys, LoadError> {
             for f in &t.fields {
                 if let Some(fk) = &f.fk {
                     k.writes.insert(name(&fk.name));
-                    k.fk_target(&fk.to, std::slice::from_ref(&fk.on));
+                    k.fk_target(&fk.to, slice::from_ref(&fk.on));
                 }
             }
             k.writes.extend(indexes.iter().map(|i| name(&i.name)));
@@ -188,7 +189,7 @@ pub(crate) fn keys(op: &Op, at: &str) -> Result<Keys, LoadError> {
             }
             if let Some(fk) = &column.fk {
                 k.writes.insert(name(&fk.name));
-                k.fk_target(&fk.to, std::slice::from_ref(&fk.on));
+                k.fk_target(&fk.to, slice::from_ref(&fk.on));
             }
         }
         Op::DropColumn {
@@ -212,7 +213,7 @@ pub(crate) fn keys(op: &Op, at: &str) -> Result<Keys, LoadError> {
         } => {
             k.writes.insert(name(&fk.name));
             k.reads.insert(col(t, column));
-            k.fk_target(&fk.to, std::slice::from_ref(&fk.on));
+            k.fk_target(&fk.to, slice::from_ref(&fk.on));
         }
         Op::DropFk {
             table: t,
@@ -221,7 +222,7 @@ pub(crate) fn keys(op: &Op, at: &str) -> Result<Keys, LoadError> {
         } => {
             k.writes.insert(name(&was.name));
             k.reads.insert(col(t, column));
-            k.fk_target(&was.to, std::slice::from_ref(&was.on));
+            k.fk_target(&was.to, slice::from_ref(&was.on));
         }
         Op::AddCompositeFk { table: t, fk: f } | Op::DropCompositeFk { table: t, was: f } => {
             k.writes.insert(name(&f.name));

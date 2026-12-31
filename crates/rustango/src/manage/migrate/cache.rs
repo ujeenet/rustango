@@ -1,6 +1,8 @@
 //! `clear-cache`, `clearsessions` and `createcachetable`.
 
 use super::*;
+#[cfg(feature = "cache")]
+use crate::cache::{CacheError, DatabaseCache};
 
 // =====================================================================
 // `manage clear-cache` / `clearsessions` — DatabaseCache GC, which
@@ -47,9 +49,9 @@ pub(super) fn parse_clear_cache_args(
 /// A cache error told by `verb`: a refusal stays one, a failed read or write
 /// is a failure to try again.
 #[cfg(feature = "cache")]
-fn failed(verb: &str, e: crate::cache::CacheError) -> MigrateError {
+fn failed(verb: &str, e: CacheError) -> MigrateError {
     let source = match &e {
-        crate::cache::CacheError::Refused(_) => MigrateError::Validation(e.to_string()),
+        CacheError::Refused(_) => MigrateError::Validation(e.to_string()),
         _ => MigrateError::Io(std::io::Error::other(e)),
     };
     MigrateError::during(verb, source)
@@ -95,7 +97,7 @@ pub(super) async fn clear_cache_cmd<W: Write>(
         )?;
         return Ok(());
     }
-    let cache = crate::cache::DatabaseCache::new(pool.clone(), &table);
+    let cache = DatabaseCache::new(pool.clone(), &table);
     let rows = cache.purge_expired().await.map_err(|e| failed(verb, e))?;
     writeln!(w, "{verb}: purged {rows} expired row(s) from {table}")?;
     Ok(())
@@ -134,7 +136,7 @@ pub(super) async fn createcachetable_cmd<W: Write>(
         return Ok(());
     }
     let table = parsed.table.unwrap_or_else(|| "rustango_cache".to_owned());
-    let cache = crate::cache::DatabaseCache::new(pool.clone(), &table);
+    let cache = DatabaseCache::new(pool.clone(), &table);
     cache
         .ensure_table()
         .await

@@ -7,6 +7,12 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::response::Response;
+#[cfg(feature = "totp")]
+use rustango::admin::totp_store;
+use rustango::auth::passwords;
+#[cfg(feature = "postgres")]
+use rustango::testkit::matrix::Backend;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -32,7 +38,7 @@ use rustango::tenancy::{
     ChainResolver, Operator, SubdomainResolver, TenantDb, TenantPools,
 };
 use rustango::testkit::two_tenants::{Side, TwoTenants};
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
 use tower::ServiceExt;
 
 static UNIQ: AtomicU64 = AtomicU64::new(0);
@@ -74,7 +80,7 @@ fn bcrypt_hash() -> String {
 }
 
 fn is_argon2id(hash: &str) -> bool {
-    hash.starts_with("$argon2id$") && !rustango::auth::passwords::needs_rehash(hash)
+    hash.starts_with("$argon2id$") && !passwords::needs_rehash(hash)
 }
 
 /// Process-wide; every scenario wants the same chain.
@@ -90,17 +96,15 @@ fn configure() {
 async fn setup(pool: &Pool) {
     configure();
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
     #[cfg(feature = "totp")]
-    rustango::admin::totp_store::ensure_table(pool)
-        .await
-        .expect("totp table");
+    totp_store::ensure_table(pool).await.expect("totp table");
 }
 
 async fn seed_user(pool: &Pool, hash: String) -> User {
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     u.username = unique("u");
     u.password_hash = hash;
     u.insert(pool).await.expect("seed user");
@@ -118,7 +122,7 @@ async fn user_hash(pool: &Pool, user: &User) -> String {
 }
 
 /// A form request with the double-submit CSRF pair set.
-async fn post(app: &Router, uri: &str, host: &str, body: String) -> axum::response::Response {
+async fn post(app: &Router, uri: &str, host: &str, body: String) -> Response {
     app.clone()
         .oneshot(
             Request::builder()
@@ -135,7 +139,7 @@ async fn post(app: &Router, uri: &str, host: &str, body: String) -> axum::respon
         .unwrap()
 }
 
-fn sets_cookie(res: &axum::response::Response, name: &str) -> bool {
+fn sets_cookie(res: &Response, name: &str) -> bool {
     res.headers()
         .get_all(header::SET_COOKIE)
         .iter()
@@ -147,7 +151,7 @@ fn sets_cookie(res: &axum::response::Response, name: &str) -> bool {
 async fn a_tenant_login_moves_bcrypt_to_argon2id(pool: &Pool) {
     let bcrypt = bcrypt_hash();
     let user = seed_user(pool, bcrypt.clone()).await;
-    let verified = rustango::testkit::password_verified(
+    let verified = testkit::password_verified(
         authenticate_user(
             pool,
             &slug(),
@@ -181,7 +185,7 @@ async fn two_logins_at_once_both_fit_the_new_hash(pool: &Pool) {
     let user = seed_user(pool, bcrypt_hash()).await;
     let login = || async {
         let found = authenticate_user(pool, &slug(), &user.username, &password).await;
-        rustango::testkit::password_verified(found.unwrap()).expect("signs in")
+        testkit::password_verified(found.unwrap()).expect("signs in")
     };
     let (first, second) = (login().await, login().await);
     let first = first.complete(pool).await.password_hash;
@@ -201,9 +205,8 @@ async fn two_logins_at_once_both_fit_the_new_hash(pool: &Pool) {
     let old = bcrypt_hash();
     let mut user = seed_user(pool, old.clone()).await;
     let found = authenticate_user(pool, &slug(), &user.username, &password).await;
-    let late = rustango::testkit::password_verified(found.unwrap()).expect("signs in");
-    user.password_hash =
-        rustango::auth::passwords::hash(&secrets::password("another-pass-456")).unwrap();
+    let late = testkit::password_verified(found.unwrap()).expect("signs in");
+    user.password_hash = passwords::hash(&secrets::password("another-pass-456")).unwrap();
     user.save(pool).await.expect("change the password");
     let late = late.complete(pool).await.password_hash;
     assert_eq!(late, old, "a session for the changed password");
@@ -246,7 +249,7 @@ async fn an_operator_login_moves_bcrypt_to_argon2id(pool: &Pool) {
 }
 
 async fn the_admin_login_moves_bcrypt_to_argon2id(pool: &Pool) {
-    let mut admin = rustango::testkit::admin_user();
+    let mut admin = testkit::admin_user();
     admin.username = unique("adm");
     admin.password_hash = bcrypt_hash();
     admin.insert(pool).await.expect("seed admin");
@@ -311,14 +314,12 @@ async fn the_tenant_admin_login_moves_bcrypt_to_argon2id<DB: TenantDb>(tt: &TwoT
     #[cfg(feature = "totp")]
     for side in [Side::A, Side::B] {
         let ddl = tt.pools().ddl_pool(tt.org(side)).await.unwrap();
-        rustango::admin::totp_store::ensure_table(&ddl)
-            .await
-            .expect("totp table");
+        totp_store::ensure_table(&ddl).await.expect("totp table");
     }
     let secret = SessionSecret::from_bytes(b"tenant-admin-session-secret-32b!".to_vec());
     let admin = tenant_admin(tt.pools().clone(), tt.registry_url(), &secret);
 
-    let mut user = rustango::testkit::user();
+    let mut user = testkit::user();
     user.username = unique("u");
     user.is_superuser = true;
     user.password_hash = bcrypt_hash();
@@ -383,14 +384,14 @@ rustango::two_tenants_test! {
 #[tokio::test]
 async fn a_schema_mode_tenant_login_moves_bcrypt_to_argon2id() {
     let _guard = rustango::testkit::matrix::live_lock().lock().await;
-    let Some(pool) = rustango::testkit::matrix::Backend::Postgres.pool().await else {
+    let Some(pool) = Backend::Postgres.pool().await else {
         eprintln!("skipping: no Postgres");
         return;
     };
     setup(&pool).await;
     let pg = pool.as_postgres().unwrap().clone();
     let schema = unique("s");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = schema.clone();
         o.storage_mode = rustango::core::tenant::StorageMode::Schema;
         o.schema_name = Some(schema.clone());
@@ -399,14 +400,14 @@ async fn a_schema_mode_tenant_login_moves_bcrypt_to_argon2id() {
     // Every tenant table, as `migrate-tenants` makes them: the strict path
     // refuses a schema whose missing tables `public` would serve.
     let pools = TenantPools::new(pg.clone());
-    let url = rustango::testkit::matrix::Backend::Postgres.url().unwrap();
-    rustango::testkit::migrate_schema_tenant(&pools, &org, &url)
+    let url = Backend::Postgres.url().unwrap();
+    testkit::migrate_schema_tenant(&pools, &org, &url)
         .await
         .expect("migrate tenant");
     let scoped = pools.scoped_pool(&org).await.unwrap();
     let user = seed_user(&scoped, bcrypt_hash()).await;
 
-    let verified = rustango::testkit::password_verified(
+    let verified = testkit::password_verified(
         authenticate_user(
             &scoped,
             &slug(),

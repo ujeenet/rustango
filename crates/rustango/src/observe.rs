@@ -45,7 +45,10 @@
     allow(dead_code)
 )]
 
+#[cfg(feature = "_axum")]
+use axum::Router;
 use std::future::Future;
+use std::mem;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -223,7 +226,7 @@ pub trait Observer: Send + Sync + 'static {
 
     /// Called once for each router of the app, before rustango's own layers.
     #[cfg(feature = "_axum")]
-    fn routes(&self, router: axum::Router) -> axum::Router {
+    fn routes(&self, router: Router) -> Router {
         router
     }
 }
@@ -328,7 +331,7 @@ impl Watch {
     }
 
     fn end(&mut self, end: &End) {
-        if !std::mem::replace(&mut self.ended, true) {
+        if !mem::replace(&mut self.ended, true) {
             ask(|observer| observer.end(&self.span, end));
         }
     }
@@ -374,7 +377,7 @@ pub(crate) fn link() -> Option<TraceLink> {
 
 /// The app's own `router`, observed. Each router goes through here once.
 #[cfg(feature = "_axum")]
-pub(crate) fn routes(router: axum::Router) -> axum::Router {
+pub(crate) fn routes(router: Router) -> Router {
     if !wants(Part::Routes) {
         return router;
     }
@@ -409,7 +412,7 @@ pub(crate) fn announce() {
     };
     let now = Some((parts, jobs.clone()));
     // A queue the app starts itself may run before its routes are there.
-    if std::mem::replace(
+    if mem::replace(
         &mut *SAID.lock().unwrap_or_else(PoisonError::into_inner),
         now.clone(),
     ) == now

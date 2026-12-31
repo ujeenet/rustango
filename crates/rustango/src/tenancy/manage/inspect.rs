@@ -8,6 +8,8 @@
 //! No new queries: `provision_store` and `crate::orm::audit` already answer
 //! these for the console pages, and these verbs render the same rows.
 
+use super::args;
+use crate::orm::audit;
 use std::io::Write;
 
 use crate::tenancy::error::TenancyError;
@@ -42,7 +44,7 @@ fn one_of(raw: &str, flag: &str, allowed: &[&str]) -> Result<String, TenancyErro
     if allowed.contains(&raw) {
         return Ok(raw.to_owned());
     }
-    Err(super::args::usage_error(format!(
+    Err(args::usage_error(format!(
         "`{raw}` is not a {flag} value — try {}",
         allowed.join(", ")
     )))
@@ -51,11 +53,11 @@ fn one_of(raw: &str, flag: &str, allowed: &[&str]) -> Result<String, TenancyErro
 fn parse_limit(parsed: &Parsed) -> Result<i64, TenancyError> {
     match parsed.value("--limit")? {
         None => Ok(DEFAULT_LIMIT),
-        Some(raw) => {
-            raw.parse::<i64>().ok().filter(|n| *n > 0).ok_or_else(|| {
-                super::args::usage_error("--limit expects a positive integer".into())
-            })
-        }
+        Some(raw) => raw
+            .parse::<i64>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| args::usage_error("--limit expects a positive integer".into())),
     }
 }
 
@@ -160,7 +162,7 @@ pub(super) async fn show_run<W: Write + Send, DB: TenantDb>(
     let raw = ask_required(&parsed, 0, "Run id: ", "show-run <id>")?;
     let run_id = raw
         .parse::<i64>()
-        .map_err(|_| super::args::usage_error(format!("`{raw}` is not a run id")))?;
+        .map_err(|_| args::usage_error(format!("`{raw}` is not a run id")))?;
 
     let registry = pools.registry_pool();
     let run = provision_store::run_by_id(&registry, run_id)
@@ -244,10 +246,10 @@ pub(super) async fn audit_log<W: Write + Send, DB: TenantDb>(
     // The registry's log, matching the console page: tenant-side rows are
     // the tenant's own history and have their own viewer.
     let registry = pools.registry_pool();
-    let total = crate::orm::audit::count(&registry, &filter)
+    let total = audit::count(&registry, &filter)
         .await
         .map_err(|e| TenancyError::Validation(e.to_string()))?;
-    let rows = crate::orm::audit::list(&registry, &filter, limit, 0)
+    let rows = audit::list(&registry, &filter, limit, 0)
         .await
         .map_err(|e| TenancyError::Validation(e.to_string()))?;
 

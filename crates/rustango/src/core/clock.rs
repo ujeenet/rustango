@@ -5,6 +5,8 @@
 //! "expired"; signers pick their fallback explicitly with
 //! [`unix_now_or`](crate::core::clock::unix_now_or).
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Earliest believable time, 2024-01-01: anything earlier is an unset clock.
@@ -27,7 +29,7 @@ pub struct ClockError;
 /// [`ClockError`] when the clock reads before [`CLOCK_FLOOR`].
 pub fn unix_now() -> Result<u64, ClockError> {
     #[cfg(test)]
-    if BROKEN.with(std::cell::Cell::get) {
+    if BROKEN.with(Cell::get) {
         return Err(ClockError);
     }
     checked(SystemTime::now().duration_since(UNIX_EPOCH))
@@ -72,7 +74,7 @@ fn checked<E>(elapsed: Result<Duration, E>) -> Result<u64, ClockError> {
 
 #[cfg(test)]
 thread_local! {
-    static BROKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BROKEN: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Run `f` with this thread's clock broken.

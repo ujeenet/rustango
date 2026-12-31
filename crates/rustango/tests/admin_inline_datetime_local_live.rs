@@ -16,8 +16,8 @@ use axum::http::{Request, StatusCode};
 use chrono::{TimeZone, Utc};
 use rustango::admin::inlines::InlineKind;
 use rustango::register_admin_inline;
-use rustango::sql::sqlx;
 use rustango::sql::Auto;
+use rustango::sql::{sqlx, PgPool};
 use rustango::Model;
 use tokio::sync::Mutex;
 use tower::ServiceExt;
@@ -28,10 +28,10 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
@@ -57,7 +57,7 @@ pub struct Session {
     pub event_id: i64,
     #[rustango(max_length = 200)]
     pub label: String,
-    pub starts_at: chrono::DateTime<chrono::Utc>,
+    pub starts_at: chrono::DateTime<Utc>,
 }
 
 register_admin_inline!(
@@ -69,7 +69,7 @@ register_admin_inline!(
     fields = &["label", "starts_at"],
 );
 
-async fn fresh(pool: &rustango::sql::PgPool) {
+async fn fresh(pool: &PgPool) {
     for t in ["idl_session", "idl_event"] {
         rustango::testkit::sql::query(&format!(r#"DROP TABLE IF EXISTS "{t}" CASCADE"#))
             .execute(pool)

@@ -13,6 +13,7 @@
 mod fixture;
 
 use std::fmt::Write as _;
+use std::fs;
 use std::path::PathBuf;
 
 use fixture::{RcChild, RcParent, RcTag};
@@ -23,12 +24,11 @@ fn assert_golden(name: &str, actual: &str) {
         .join("tests/golden/row_copies")
         .join(name);
     if std::env::var_os("RUSTANGO_UPDATE_GOLDEN").is_some() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, actual).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, actual).unwrap();
         return;
     }
-    let expected =
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let expected = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     if expected != actual {
         let at = expected
             .bytes()

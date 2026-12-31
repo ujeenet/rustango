@@ -2,10 +2,11 @@
 //! A single `_` after the prefix is never read, so a doc using it
 //! leaves the setting unset.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for e in entries.flatten() {
@@ -58,7 +59,7 @@ fn env_overrides_use_the_double_underscore() {
         if f.ends_with("CHANGELOG.md") || f.file_name() == Some(me) {
             continue;
         }
-        let text = std::fs::read_to_string(f).unwrap_or_default();
+        let text = fs::read_to_string(f).unwrap_or_default();
         for tok in bad_spellings(&text) {
             bad.push(format!("  {}: {tok}", f.display()));
         }

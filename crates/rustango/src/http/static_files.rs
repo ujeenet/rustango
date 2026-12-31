@@ -53,9 +53,11 @@
 //! [`StaticFiles::cache_control`]: crate::http::static_files::StaticFiles::cache_control
 
 use std::collections::HashMap;
+use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::pin::Pin;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::text::http_date::{http_date, parse_http_date};
 use axum::body::Body;
@@ -196,7 +198,7 @@ pub(crate) fn warn_if_uploads_prefix(prefix: &str) {
 #[must_use]
 pub fn static_router(files: StaticFiles) -> Router {
     let root = if files.canonicalize && files.embedded.is_none() {
-        std::fs::canonicalize(&files.root).ok()
+        fs::canonicalize(&files.root).ok()
     } else {
         None
     };
@@ -215,7 +217,7 @@ pub fn static_router(files: StaticFiles) -> Router {
         .route("/{*path}", get(serve))
         .with_state(Arc::new(Mount {
             files,
-            root: std::sync::RwLock::new(root.map(|r| (r, std::time::Instant::now()))),
+            root: RwLock::new(root.map(|r| (r, Instant::now()))),
             by_hashed,
             embedded,
         }))
@@ -224,7 +226,7 @@ pub fn static_router(files: StaticFiles) -> Router {
 /// A mount plus its canonical root, cached rather than resolved per request.
 struct Mount {
     files: StaticFiles,
-    root: std::sync::RwLock<Option<(PathBuf, std::time::Instant)>>,
+    root: RwLock<Option<(PathBuf, Instant)>>,
     /// Hashed name → plain name, from [`StaticFiles::manifest`].
     by_hashed: HashMap<String, String>,
     /// Embedded path → (bytes, ETag), from [`StaticFiles::embedded`].
@@ -413,10 +415,10 @@ impl http_body::Body for KnownLen {
     type Error = axum::Error;
 
     fn poll_frame(
-        mut self: std::pin::Pin<&mut Self>,
+        mut self: Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
-        std::pin::Pin::new(&mut self.inner).poll_frame(cx)
+        Pin::new(&mut self.inner).poll_frame(cx)
     }
 
     fn size_hint(&self) -> http_body::SizeHint {
@@ -566,16 +568,16 @@ fn resolve_path(mount: &Mount, rel: &str) -> Option<PathBuf> {
 
     // 3. Resolve the real path, so a symlink cannot lead out of the root.
     if files.canonicalize {
-        let canon = std::fs::canonicalize(&joined).ok()?;
+        let canon = fs::canonicalize(&joined).ok()?;
         let cached = mount.root.read().ok().and_then(|r| r.clone());
         let root = match cached {
             Some((root, at)) if at.elapsed() < ROOT_TTL && canon.starts_with(&root) => root,
             // Stale, missing, or a re-pointed root symlink: resolve it again.
             // A root that no longer resolves serves nothing.
             _ => {
-                let root_canon = std::fs::canonicalize(&files.root).ok();
+                let root_canon = fs::canonicalize(&files.root).ok();
                 if let Ok(mut w) = mount.root.write() {
-                    *w = root_canon.clone().map(|r| (r, std::time::Instant::now()));
+                    *w = root_canon.clone().map(|r| (r, Instant::now()));
                 }
                 root_canon.filter(|r| canon.starts_with(r))?
             }
@@ -683,8 +685,11 @@ fn loads_as_code(mime: &HeaderValue) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body;
     use axum::http::Request;
     use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs;
     use tempfile::TempDir;
     use tower::ServiceExt;
 
@@ -724,9 +729,7 @@ mod tests {
             "text/css; charset=utf-8"
         );
         assert!(resp.headers().get(header::CACHE_CONTROL).is_some());
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         assert_eq!(&bytes[..], b"body{}");
     }
 
@@ -797,7 +800,7 @@ mod tests {
     async fn serve_hidden_serves_an_alias_of_a_hidden_file() {
         let dir = TempDir::new().unwrap();
         let secret = write_file(&dir, ".well", b"ok");
-        std::os::unix::fs::symlink(&secret, dir.path().join("WELL~1")).unwrap();
+        fs::symlink(&secret, dir.path().join("WELL~1")).unwrap();
         let app = static_router(StaticFiles::new(dir.path().to_path_buf()).serve_hidden(true));
         let resp = app
             .oneshot(
@@ -818,7 +821,7 @@ mod tests {
     async fn rejects_an_alias_of_a_hidden_file() {
         let dir = TempDir::new().unwrap();
         let secret = write_file(&dir, ".env", b"SECRET=hunter2");
-        std::os::unix::fs::symlink(&secret, dir.path().join("ENV~1")).unwrap();
+        fs::symlink(&secret, dir.path().join("ENV~1")).unwrap();
         let resp = server(&dir)
             .oneshot(
                 Request::builder()
@@ -896,7 +899,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r2.status(), StatusCode::NOT_MODIFIED);
-        let bytes = axum::body::to_bytes(r2.into_body(), 1 << 16).await.unwrap();
+        let bytes = body::to_bytes(r2.into_body(), 1 << 16).await.unwrap();
         assert!(bytes.is_empty());
     }
 
@@ -916,9 +919,7 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), 200);
         assert!(resp.headers().get(header::CONTENT_LENGTH).is_some());
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         assert!(bytes.is_empty(), "HEAD must not return a body");
     }
 
@@ -1068,17 +1069,14 @@ mod tests {
         write_file(&dir, "a/x.txt", b"a");
         write_file(&dir, "b/x.txt", b"b");
         let cur = dir.path().join("current");
-        std::os::unix::fs::symlink(dir.path().join("a"), &cur).unwrap();
+        fs::symlink(dir.path().join("a"), &cur).unwrap();
         let app = static_router(StaticFiles::new(&cur));
         assert_eq!(get(app.clone(), "/x.txt").await.status(), 200);
         std::fs::remove_file(&cur).unwrap();
-        std::os::unix::fs::symlink(dir.path().join("b"), &cur).unwrap();
+        fs::symlink(dir.path().join("b"), &cur).unwrap();
         let r = get(app, "/x.txt").await;
         assert_eq!(r.status(), 200);
-        assert_eq!(
-            &axum::body::to_bytes(r.into_body(), 8).await.unwrap()[..],
-            b"b"
-        );
+        assert_eq!(&body::to_bytes(r.into_body(), 8).await.unwrap()[..], b"b");
     }
 
     async fn ranged(app: Router, range: &str) -> Response {
@@ -1107,7 +1105,7 @@ mod tests {
             assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT, "{spec}");
             assert_eq!(r.headers()[header::CONTENT_RANGE], cr, "{spec}");
             assert_eq!(r.headers()[header::CONTENT_LENGTH], want.len().to_string());
-            let b = axum::body::to_bytes(r.into_body(), 64).await.unwrap();
+            let b = body::to_bytes(r.into_body(), 64).await.unwrap();
             assert_eq!(&b[..], want, "{spec}");
         }
         let r = ranged(server(&dir), "bytes=10-").await;
@@ -1181,17 +1179,17 @@ mod tests {
         let dir = TempDir::new().unwrap();
         write_file(&dir, "a/secret.txt", b"s");
         write_file(&dir, "a/pub/x.txt", b"x");
-        std::os::unix::fs::symlink(
+        fs::symlink(
             dir.path().join("a/secret.txt"),
             dir.path().join("a/pub/leak"),
         )
         .unwrap();
         let cur = dir.path().join("current");
-        std::os::unix::fs::symlink(dir.path().join("a"), &cur).unwrap();
+        fs::symlink(dir.path().join("a"), &cur).unwrap();
         let app = static_router(StaticFiles::new(&cur));
         assert_eq!(get(app.clone(), "/secret.txt").await.status(), 200);
         std::fs::remove_file(&cur).unwrap();
-        std::os::unix::fs::symlink(dir.path().join("a/pub"), &cur).unwrap();
+        fs::symlink(dir.path().join("a/pub"), &cur).unwrap();
         tokio::time::sleep(ROOT_TTL * 2).await;
         assert_eq!(get(app.clone(), "/x.txt").await.status(), 200);
         assert_eq!(get(app, "/leak").await.status(), 404);

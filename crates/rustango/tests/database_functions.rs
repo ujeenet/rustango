@@ -13,7 +13,8 @@ use rustango::core::funcs::{
     round, round_to, rtrim, substr, trim, upper,
 };
 use rustango::core::{
-    Assignment, ColumnFilter, Expr, Filter, Model as _, Op, SqlValue, UpdateQuery, WhereExpr, F,
+    Assignment, ColumnFilter, Expr, Filter, Model as _, Op, ScalarFn, SqlValue, UpdateQuery,
+    WhereExpr, F,
 };
 use rustango::sql::{Dialect, MySql, Postgres, SqlError, Sqlite};
 use rustango::Model;
@@ -138,7 +139,7 @@ fn sqlite_concat_falls_back_to_double_pipe() {
 #[test]
 fn empty_concat_returns_arity_error() {
     let q = update_set_expr(Expr::Function {
-        kind: rustango::core::ScalarFn::Concat,
+        kind: ScalarFn::Concat,
         args: vec![],
     });
     let err = Postgres.compile_update(&q).unwrap_err();
@@ -308,7 +309,7 @@ fn nullif_emits_2_arg_call() {
 #[test]
 fn substr_with_wrong_arity_errors() {
     let q = update_set_expr(Expr::Function {
-        kind: rustango::core::ScalarFn::Substr,
+        kind: ScalarFn::Substr,
         args: vec![F("name").into(), 1_i64.into()], // only 2 args
     });
     let err = Postgres.compile_update(&q).unwrap_err();
@@ -324,7 +325,7 @@ fn substr_with_wrong_arity_errors() {
 #[test]
 fn nullif_with_wrong_arity_errors() {
     let q = update_set_expr(Expr::Function {
-        kind: rustango::core::ScalarFn::NullIf,
+        kind: ScalarFn::NullIf,
         args: vec![F("name").into()], // only 1
     });
     let err = Postgres.compile_update(&q).unwrap_err();
@@ -379,15 +380,15 @@ fn function_in_where_column_compare() {
 #[test]
 fn unary_function_with_zero_args_errors() {
     for (name, kind) in [
-        ("LOWER", rustango::core::ScalarFn::Lower),
-        ("UPPER", rustango::core::ScalarFn::Upper),
-        ("LENGTH", rustango::core::ScalarFn::Length),
-        ("TRIM", rustango::core::ScalarFn::Trim),
-        ("LTRIM", rustango::core::ScalarFn::LTrim),
-        ("RTRIM", rustango::core::ScalarFn::RTrim),
-        ("ABS", rustango::core::ScalarFn::Abs),
-        ("CEIL", rustango::core::ScalarFn::Ceil),
-        ("FLOOR", rustango::core::ScalarFn::Floor),
+        ("LOWER", ScalarFn::Lower),
+        ("UPPER", ScalarFn::Upper),
+        ("LENGTH", ScalarFn::Length),
+        ("TRIM", ScalarFn::Trim),
+        ("LTRIM", ScalarFn::LTrim),
+        ("RTRIM", ScalarFn::RTrim),
+        ("ABS", ScalarFn::Abs),
+        ("CEIL", ScalarFn::Ceil),
+        ("FLOOR", ScalarFn::Floor),
     ] {
         let q = update_set_expr(Expr::Function { kind, args: vec![] });
         let err = Postgres.compile_update(&q).unwrap_err();
@@ -401,7 +402,7 @@ fn unary_function_with_zero_args_errors() {
 #[test]
 fn unary_function_with_two_args_errors() {
     let q = update_set_expr(Expr::Function {
-        kind: rustango::core::ScalarFn::Lower,
+        kind: ScalarFn::Lower,
         args: vec![F("name").into(), F("name").into()],
     });
     let err = Postgres.compile_update(&q).unwrap_err();

@@ -47,9 +47,12 @@
 //! store.destroy(&id).await?;
 //! ```
 
+use crate::cache::keyspace::KeySpace;
+use chrono::{DateTime, Utc};
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
@@ -73,7 +76,7 @@ pub const MAX_SESSIONS_PER_USER: usize = 100;
 struct AuthMark {
     user: String,
     gen: i64,
-    at: chrono::DateTime<chrono::Utc>,
+    at: DateTime<Utc>,
 }
 
 /// A user's revocation state. Sessions of an older generation are dead,
@@ -152,8 +155,8 @@ impl From<&SessionOwner> for SessionOwner {
     }
 }
 
-impl std::fmt::Display for SessionOwner {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for SessionOwner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
@@ -164,7 +167,7 @@ impl std::fmt::Display for SessionOwner {
 #[non_exhaustive]
 pub struct SessionInfo {
     pub key: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: DateTime<Utc>,
 }
 
 /// A user's index entry: the id and when it was issued.
@@ -172,7 +175,7 @@ pub struct SessionInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct IndexEntry {
     id: String,
-    at: chrono::DateTime<chrono::Utc>,
+    at: DateTime<Utc>,
 }
 
 /// Per-request session bag: typed values under string keys, plus a
@@ -263,7 +266,7 @@ pub enum SessionError {
 #[derive(Clone)]
 pub struct SessionStore {
     cache: BoxedCache,
-    space: crate::cache::keyspace::KeySpace,
+    space: KeySpace,
     ttl: Arc<Duration>,
     owners: Arc<OwnerHints>,
 }
@@ -279,7 +282,7 @@ struct OwnerHints(std::sync::Mutex<HashMap<String, OwnerHint>>);
 struct OwnerHint {
     user: String,
     /// When this process last extended the user's index for the session.
-    index_extended: Option<std::time::Instant>,
+    index_extended: Option<Instant>,
 }
 
 impl OwnerHints {
@@ -316,7 +319,7 @@ impl OwnerHints {
         if hint.index_extended.is_some_and(|at| at.elapsed() < every) {
             return None;
         }
-        hint.index_extended = Some(std::time::Instant::now());
+        hint.index_extended = Some(Instant::now());
         Some(hint.user.clone())
     }
 
@@ -330,13 +333,13 @@ impl SessionStore {
     pub fn new(cache: BoxedCache) -> Self {
         Self {
             cache: crate::cache::unobserved(cache),
-            space: crate::cache::keyspace::KeySpace::Global,
+            space: KeySpace::Global,
             ttl: Arc::new(Duration::from_secs(DEFAULT_TTL_SECS)),
             owners: Arc::default(),
         }
     }
 
-    pub(crate) fn in_space(mut self, space: crate::cache::keyspace::KeySpace) -> Self {
+    pub(crate) fn in_space(mut self, space: KeySpace) -> Self {
         self.space = space;
         self
     }
@@ -346,7 +349,7 @@ impl SessionStore {
     #[cfg(feature = "tenancy")]
     #[must_use]
     pub fn for_tenant(self, tenant: &crate::core::tenant::TenantSlug) -> Self {
-        self.in_space(crate::cache::keyspace::KeySpace::Tenant(tenant.clone()))
+        self.in_space(KeySpace::Tenant(tenant.clone()))
     }
 
     /// Set the per-session TTL. Default is 2 weeks.
@@ -464,7 +467,7 @@ impl SessionStore {
         session: &Session,
     ) -> Result<(String, Session), SessionError> {
         let user = owner.as_str();
-        let at = chrono::Utc::now();
+        let at = Utc::now();
         // A session bound to someone else carries nothing over to `user`.
         let mut session = match session.user() {
             Some(prev) if prev != *owner => Session::default(),
@@ -785,8 +788,10 @@ fn generate_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cache::InMemoryCache;
+    use crate::cache::{Cache, InMemoryCache};
+    use std::sync::atomic::AtomicBool;
     use std::sync::Arc as StdArc;
+    use std::sync::{atomic, OnceLock};
 
     fn store() -> SessionStore {
         let cache: BoxedCache = StdArc::new(InMemoryCache::new());
@@ -910,7 +915,7 @@ mod tests {
     struct LogoutMidTouch(InMemoryCache);
 
     #[async_trait::async_trait]
-    impl crate::cache::Cache for LogoutMidTouch {
+    impl Cache for LogoutMidTouch {
         async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
             let v = self.0.get(key).await?;
             self.0.delete(key).await?;
@@ -997,7 +1002,7 @@ mod tests {
         s.set("ctx", payload.clone());
         let id = store.save(&s).await.unwrap();
         let loaded = store.load(&id).await.unwrap().unwrap();
-        assert_eq!(loaded.get::<serde_json::Value>("ctx"), Some(payload));
+        assert_eq!(loaded.get::<Value>("ctx"), Some(payload));
     }
 
     /// Unscoped keys stay `session:<id>`; a tenant's carry its org id and slug.
@@ -1131,12 +1136,12 @@ mod tests {
     /// Checks the kept session at every delete `revoke_all` makes.
     struct ProbeOnDelete {
         inner: BoxedCache,
-        probe: std::sync::OnceLock<(SessionStore, String)>,
-        lost: std::sync::atomic::AtomicBool,
+        probe: OnceLock<(SessionStore, String)>,
+        lost: AtomicBool,
     }
 
     #[async_trait::async_trait]
-    impl crate::cache::Cache for ProbeOnDelete {
+    impl Cache for ProbeOnDelete {
         async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
             self.inner.get(key).await
         }
@@ -1152,7 +1157,7 @@ mod tests {
         async fn delete(&self, key: &str) -> Result<(), CacheError> {
             if let Some((store, kept)) = self.probe.get() {
                 if store.load(kept).await.ok().flatten().is_none() {
-                    self.lost.store(true, std::sync::atomic::Ordering::SeqCst);
+                    self.lost.store(true, atomic::Ordering::SeqCst);
                 }
             }
             self.inner.delete(key).await
@@ -1171,8 +1176,8 @@ mod tests {
         let inner: BoxedCache = StdArc::new(InMemoryCache::new());
         let probe = StdArc::new(ProbeOnDelete {
             inner: inner.clone(),
-            probe: std::sync::OnceLock::new(),
-            lost: std::sync::atomic::AtomicBool::new(false),
+            probe: OnceLock::new(),
+            lost: AtomicBool::new(false),
         });
         let store = SessionStore::new(probe.clone());
         let keep = store.login("u", &Session::new()).await.unwrap();
@@ -1180,7 +1185,7 @@ mod tests {
         let _ = probe.probe.set((SessionStore::new(inner), keep.clone()));
         store.revoke_all("u", Some(&keep)).await.unwrap();
         assert!(
-            !probe.lost.load(std::sync::atomic::Ordering::SeqCst),
+            !probe.lost.load(atomic::Ordering::SeqCst),
             "kept session failed to load mid-call"
         );
         assert!(store.load(&keep).await.unwrap().is_some());

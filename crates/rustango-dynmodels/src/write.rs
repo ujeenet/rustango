@@ -1,6 +1,7 @@
 //! Single-row writes on a [`DynModel`], from JSON objects read as a JSON
 //! write body: typed per field, no form-string coercion.
 
+use rustango::forms::FormError;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -18,10 +19,10 @@ use rustango::sql::{ExecError, Pool, ReusableExecutor, SqlExecutor};
 type Write<'a, T> = Pin<Box<dyn Future<Output = Result<T, DynModelError>> + Send + 'a>>;
 
 /// A parsed JSON fraction went through an f64: a decimal takes it as text.
-fn exact_decimal(f: &FieldSchema, v: &Value) -> Result<(), rustango::forms::FormError> {
+fn exact_decimal(f: &FieldSchema, v: &Value) -> Result<(), FormError> {
     match v {
         Value::Number(n) if f.ty == rustango::core::FieldType::Decimal && n.is_f64() => {
-            Err(rustango::forms::FormError::Parse {
+            Err(FormError::Parse {
                 field: f.name.to_owned(),
                 ty: "decimal",
                 value: n.to_string(),
@@ -192,7 +193,7 @@ impl DynModel {
                 && !key.auto
                 && !members.has(key)
             {
-                return Err(rustango::forms::FormError::Missing {
+                return Err(FormError::Missing {
                     field: key.name.to_owned(),
                 }
                 .into());

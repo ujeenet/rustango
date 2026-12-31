@@ -10,6 +10,12 @@
 //! `&'static [&'static str]`.
 
 use rustango::sql::Dialect;
+#[cfg(feature = "mysql")]
+use rustango::sql::MySql;
+#[cfg(feature = "postgres")]
+use rustango::sql::Postgres;
+#[cfg(feature = "sqlite")]
+use rustango::sql::Sqlite;
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
@@ -60,7 +66,7 @@ fn plain_model_has_no_required_features() {
 #[cfg(feature = "postgres")]
 #[test]
 fn pg_supports_all_pg_heavy_tokens() {
-    let d = rustango::sql::Postgres;
+    let d = Postgres;
     let schema = <PgHeavy as rustango::core::Model>::SCHEMA;
     for token in schema.required_db_features {
         assert!(d.supports(token), "Postgres should advertise `{token}`");
@@ -70,7 +76,7 @@ fn pg_supports_all_pg_heavy_tokens() {
 #[cfg(feature = "sqlite")]
 #[test]
 fn sqlite_rejects_pg_only_tokens_but_accepts_portable_ones() {
-    let d = rustango::sql::Sqlite;
+    let d = Sqlite;
     // PG-only tokens — SQLite does not advertise.
     assert!(!d.supports("listen_notify"));
     assert!(!d.supports("gist_index"));
@@ -85,7 +91,7 @@ fn sqlite_rejects_pg_only_tokens_but_accepts_portable_ones() {
 #[cfg(feature = "mysql")]
 #[test]
 fn mysql_rejects_pg_only_and_partial_index() {
-    let d = rustango::sql::MySql;
+    let d = MySql;
     assert!(!d.supports("listen_notify"));
     assert!(!d.supports("array_type"));
     assert!(!d.supports("hstore"));
@@ -100,9 +106,9 @@ fn mysql_rejects_pg_only_and_partial_index() {
 #[test]
 fn unknown_capability_returns_false_on_every_dialect() {
     #[cfg(feature = "postgres")]
-    assert!(!rustango::sql::Postgres.supports("not_a_real_capability_xyz"));
+    assert!(!Postgres.supports("not_a_real_capability_xyz"));
     #[cfg(feature = "sqlite")]
-    assert!(!rustango::sql::Sqlite.supports("not_a_real_capability_xyz"));
+    assert!(!Sqlite.supports("not_a_real_capability_xyz"));
     #[cfg(feature = "mysql")]
-    assert!(!rustango::sql::MySql.supports("not_a_real_capability_xyz"));
+    assert!(!MySql.supports("not_a_real_capability_xyz"));
 }

@@ -4,19 +4,22 @@
 //! only its own statements, in place; defaults go out exactly as written;
 //! no `IF [NOT] EXISTS` except `create_extension`.
 
+use crate::migrate::snapshot;
+use serde_json::json;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::Arc;
 
-use super::format::{File, Kind, Op, OpTx, Probe as FileProbe, ProbeKind};
+use super::format::{BatchSpec, File, Kind, Op, OpTx, Probe as FileProbe, ProbeKind};
 use super::replay::{apply, Created, Ctx};
 use super::state::{
     Backend, CheckDef, ColumnDef, FkDef, IndexDef, OnDelete, State, TableState, Target,
 };
-use super::{Code, LoadError, MAX_IDENT};
+use super::{data, format, replay, Code, LoadError, MAX_IDENT};
 use crate::migrate::diff::{self, DefaultText, SchemaChange};
 use crate::migrate::rebuild::{TableRebuild, REBUILD_PREFIX};
 use crate::migrate::snapshot::{FieldSnapshot, IndexSnapshot, SchemaSnapshot, TableSnapshot};
-use crate::sql::{Dialect, TableTarget};
+use crate::sql::{Dialect, DialectKind, SchemaAliasError, TableTarget};
 
 /// How a unit runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -70,8 +73,8 @@ impl TableRef {
     }
 }
 
-impl std::fmt::Display for TableRef {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for TableRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.schema {
             Some(s) => write!(f, "{s}.{}", self.table),
             None => f.write_str(&self.table),
@@ -87,11 +90,7 @@ impl Place<'_> {
     ///
     /// # Errors
     /// As [`Place::schema`].
-    pub(crate) fn of(
-        &self,
-        st: &State,
-        table: &str,
-    ) -> Result<TableRef, crate::sql::SchemaAliasError> {
+    pub(crate) fn of(&self, st: &State, table: &str) -> Result<TableRef, SchemaAliasError> {
         let logical = match st.tables.get(table) {
             Some(t) => t.schema.as_deref(),
             None => st.externs.get(table).and_then(|e| e.schema.as_deref()),
@@ -227,7 +226,7 @@ impl Unit {
     /// `ADD INDEX` has no `IF NOT EXISTS`.
     pub(crate) fn indexes_an_archive(&self) -> bool {
         matches!(self.probe.as_deref(), Some([Expect::Index { table, .. }])
-            if table.table.starts_with(super::format::ARCHIVE_PREFIX))
+            if table.table.starts_with(format::ARCHIVE_PREFIX))
     }
 
     /// Name its ops through `to`: a reverse unit names the ops it undoes.
@@ -272,7 +271,7 @@ pub(crate) struct BatchPlan {
 }
 
 impl BatchPlan {
-    fn of(spec: &super::format::BatchSpec, state: &State, table: TableRef) -> Option<Self> {
+    fn of(spec: &BatchSpec, state: &State, table: TableRef) -> Option<Self> {
         let t = state.tables.get(spec.table.as_str())?;
         let c = t.column(&spec.key.0)?;
         Some(Self {
@@ -713,7 +712,7 @@ pub(crate) fn render_file(
     refuse_placed(file, at, b)?;
     if file.kind == Kind::Checkpoint {
         let mut after = state.clone();
-        super::replay::apply_file(&mut after, file, at, ctx)?;
+        replay::apply_file(&mut after, file, at, ctx)?;
         return Ok((Vec::new(), after));
     }
     let mut st = state.clone();
@@ -939,7 +938,7 @@ pub(crate) fn snapshot(c: &ColumnDef) -> FieldSnapshot {
 }
 
 pub(crate) fn table_snapshot(t: &TableState) -> TableSnapshot {
-    let mut snap: TableSnapshot = serde_json::from_value(serde_json::json!({
+    let mut snap: TableSnapshot = serde_json::from_value(json!({
         "name": t.name, "model": "", "fields": [],
     }))
     .expect("a minimal TableSnapshot");
@@ -949,7 +948,7 @@ pub(crate) fn table_snapshot(t: &TableState) -> TableSnapshot {
 }
 
 fn index_snapshot(table: &str, i: &IndexDef) -> IndexSnapshot {
-    serde_json::from_value(serde_json::json!({
+    serde_json::from_value(json!({
         "name": i.name, "table": table, "columns": i.columns, "unique": i.unique,
         "method": i.method, "where_clause": i.predicate, "include": i.include,
     }))
@@ -1020,7 +1019,7 @@ fn skipped(ix: &IndexDef, b: Backend) -> bool {
 fn is_serial_pk(d: &dyn Dialect, c: &ColumnDef) -> bool {
     c.auto
         && c.primary_key
-        && crate::migrate::snapshot::is_integer_ty(&c.ty)
+        && snapshot::is_integer_ty(&c.ty)
         && d.serial_type_includes_primary_key()
 }
 
@@ -1124,7 +1123,7 @@ fn table_sql(
         parts.push(fk_clause(d, f, r));
     }
     // MySQL takes every index inline; elsewhere a UNIQUE constraint lives here.
-    if d.kind() != crate::sql::DialectKind::Mysql {
+    if d.kind() != DialectKind::Mysql {
         for ix in t.indexes.iter().filter(|i| i.constraint) {
             parts.push(format!(
                 "CONSTRAINT {} UNIQUE ({})",
@@ -1412,12 +1411,9 @@ pub(crate) fn refs_of(
     st: &State,
     child: &TableRef,
     to: &str,
-) -> Result<String, crate::sql::SchemaAliasError> {
+) -> Result<String, SchemaAliasError> {
     let mut parent = place.of(st, to)?;
-    if d.kind() == crate::sql::DialectKind::Mysql
-        && child.schema.is_some()
-        && parent.schema.is_none()
-    {
+    if d.kind() == DialectKind::Mysql && child.schema.is_some() && parent.schema.is_none() {
         parent.schema = Some(place.own().to_owned());
     }
     Ok(parent.quoted(d))
@@ -1431,7 +1427,7 @@ pub(crate) fn parents_of(
     place: Place<'_>,
     st: &State,
     ts: &TableState,
-) -> Result<BTreeMap<String, String>, crate::sql::SchemaAliasError> {
+) -> Result<BTreeMap<String, String>, SchemaAliasError> {
     let mut out = BTreeMap::new();
     for f in &ts.fks {
         if let Some(s) = place.of(st, &f.to)?.schema {
@@ -1446,7 +1442,7 @@ impl Render<'_> {
         LoadError::new(code, self.at, msg)
     }
 
-    fn alias(&self, e: &crate::sql::SchemaAliasError) -> LoadError {
+    fn alias(&self, e: &SchemaAliasError) -> LoadError {
         self.err(Code::AliasRule, e.to_string())
     }
 
@@ -1525,7 +1521,7 @@ impl Render<'_> {
     fn keep_pg_names(&self, ts: &TableState) -> Result<Vec<String>, LoadError> {
         use super::state::pg_object_name;
         let d = self.d;
-        let taken = |n: &str| super::replay::taken_in(self.before, n, ts.schema.as_deref());
+        let taken = |n: &str| replay::taken_in(self.before, n, ts.schema.as_deref());
         let pk = pg_object_name(&ts.name, None, "pkey", taken);
         let mut sql = Vec::new();
         if let Some(want) = ts.pg_pkey.as_ref().filter(|w| **w != pk) {
@@ -1699,7 +1695,7 @@ impl Render<'_> {
             .table(self.before, table)?
             .column(key)
             .and_then(|c| {
-                let ty = crate::migrate::snapshot::field_type_from_name(&c.ty)?;
+                let ty = snapshot::field_type_from_name(&c.ty)?;
                 d.index_key_size(&[(ty, c.max_length)])
             })
             .is_some_and(|(bytes, cap)| bytes <= cap);
@@ -1743,7 +1739,7 @@ impl Render<'_> {
                 let owner = self
                     .owner
                     .ok_or_else(|| self.err(Code::State, "an archived drop outside a migration"))?;
-                let archive = super::format::archive_name(owner, table, column);
+                let archive = format::archive_name(owner, table, column);
                 let mut out = ddl(
                     format!(
                         "CREATE TABLE {} AS SELECT {} AS {}, {} AS {} FROM {}",
@@ -2163,7 +2159,7 @@ impl Render<'_> {
                 }
             }
             Op::DataSql { up, binds, .. } => {
-                let text = match super::data::sql_for(up, self.b) {
+                let text = match data::sql_for(up, self.b) {
                     None => {
                         return Err(self.err(
                             Code::Unresolved,
@@ -2177,7 +2173,7 @@ impl Render<'_> {
                     unreachable!()
                 };
                 let key = batch.as_ref().map(|b| b.key.0.as_str());
-                let sql = super::data::resolve_with(
+                let sql = data::resolve_with(
                     text,
                     self.b,
                     self.before,
@@ -2328,10 +2324,7 @@ impl Render<'_> {
     }
 
     /// A batched op's walk, frozen with the table's place.
-    fn batch(
-        &self,
-        spec: Option<&super::format::BatchSpec>,
-    ) -> Result<Option<BatchPlan>, LoadError> {
+    fn batch(&self, spec: Option<&BatchSpec>) -> Result<Option<BatchPlan>, LoadError> {
         let Some(spec) = spec else { return Ok(None) };
         let at = self.at_in(self.before, &spec.table)?;
         Ok(BatchPlan::of(spec, self.before, at))
@@ -2712,7 +2705,7 @@ impl Render<'_> {
                 format!("the temporary check `{name}` is longer than {MAX_IDENT} bytes"),
             ));
         }
-        if super::replay::taken(self.before, &name) {
+        if replay::taken(self.before, &name) {
             return Err(self.err(Code::State, format!("the name `{name}` is taken in state")));
         }
         Ok(name)

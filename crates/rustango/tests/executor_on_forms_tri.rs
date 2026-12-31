@@ -4,12 +4,13 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use chrono::DateTime;
 use rustango::core::{BulkUpdateQuery, SqlValue};
 use rustango::prelude::*;
 use rustango::query::DateKind;
 use rustango::sql::{
     bulk_update_on, fetch_dates_on, fetch_datetimes_on, model_shortcuts::increment_one_on,
-    transaction_pool, Pool,
+    transaction_pool, CompiledStatement, ExecError, Pool,
 };
 use rustango::{tri_dialect_test, Model};
 
@@ -22,7 +23,7 @@ pub struct Item {
     #[rustango(max_length = 20)]
     pub label: String,
     pub n: i64,
-    pub at: chrono::DateTime<chrono::Utc>,
+    pub at: DateTime<chrono::Utc>,
 }
 
 fn item(id: i64, label: &str) -> Item {
@@ -30,7 +31,7 @@ fn item(id: i64, label: &str) -> Item {
         id,
         label: label.into(),
         n: 0,
-        at: chrono::DateTime::from_timestamp(1_700_000_000 + id * 86_400, 0).unwrap(),
+        at: DateTime::from_timestamp(1_700_000_000 + id * 86_400, 0).unwrap(),
     }
 }
 
@@ -101,14 +102,14 @@ async fn date_buckets_read_on_the_transaction(pool: &Pool) {
 }
 
 /// `UPDATE eof_item SET n = <n> WHERE id = <id>` in the pool's dialect.
-fn set_n(pool: &Pool, id: i64, n: SqlValue) -> rustango::sql::CompiledStatement {
+fn set_n(pool: &Pool, id: i64, n: SqlValue) -> CompiledStatement {
     let d = pool.dialect();
     let sql = format!(
         "UPDATE eof_item SET n = {} WHERE id = {}",
         d.placeholder(1),
         d.placeholder(2)
     );
-    rustango::sql::CompiledStatement::new(d, sql, vec![n, SqlValue::I64(id)]).unwrap()
+    CompiledStatement::new(d, sql, vec![n, SqlValue::I64(id)]).unwrap()
 }
 
 /// Several batches run all or none on a pool and a held connection, and in
@@ -174,12 +175,12 @@ async fn audited_upserts_are_refused(pool: &Pool) {
     };
     let up = Audited::bulk_upsert_on(std::slice::from_ref(&row), &["id"], &["label"], pool).await;
     assert!(
-        matches!(up, Err(rustango::sql::ExecError::AuditUnsupported { .. })),
+        matches!(up, Err(ExecError::AuditUnsupported { .. })),
         "got {up:?}"
     );
     let ig = Audited::bulk_insert_or_ignore_on(&[row], pool).await;
     assert!(
-        matches!(ig, Err(rustango::sql::ExecError::AuditUnsupported { .. })),
+        matches!(ig, Err(ExecError::AuditUnsupported { .. })),
         "got {ig:?}"
     );
 }

@@ -24,7 +24,9 @@
 //!   (`RouteConfig::brand_url`) wire their own handlers; this
 //!   module just supplies the storage + content-type lookups.
 
-use std::path::PathBuf;
+use crate::styles::BrandColor;
+use std::env;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::storage::{BoxedStorage, LocalStorage, StorageError};
@@ -48,15 +50,14 @@ pub const DEFAULT_MAX_BRAND_BYTES: usize = 1_048_576;
 #[must_use]
 pub fn brand_storage_root() -> PathBuf {
     PathBuf::from(
-        std::env::var(BRAND_STORAGE_ROOT_ENV)
-            .unwrap_or_else(|_| DEFAULT_BRAND_STORAGE_ROOT.to_owned()),
+        env::var(BRAND_STORAGE_ROOT_ENV).unwrap_or_else(|_| DEFAULT_BRAND_STORAGE_ROOT.to_owned()),
     )
 }
 
 /// Read the configured per-asset byte cap.
 #[must_use]
 pub fn max_brand_bytes() -> usize {
-    std::env::var(MAX_BRAND_BYTES_ENV)
+    env::var(MAX_BRAND_BYTES_ENV)
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_MAX_BRAND_BYTES)
@@ -160,7 +161,7 @@ fn is_safe_filename(filename: &str) -> bool {
 /// allow-list — caller should 404.
 #[must_use]
 pub fn content_type_for(filename: &str) -> Option<&'static str> {
-    let ext = std::path::Path::new(filename)
+    let ext = Path::new(filename)
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase)?;
@@ -226,9 +227,7 @@ pub async fn prune_brand_asset(
     kept: &str,
     storage: &BoxedStorage,
 ) -> Result<(), BrandError> {
-    let keep_ext = std::path::Path::new(kept)
-        .extension()
-        .and_then(|e| e.to_str());
+    let keep_ext = Path::new(kept).extension().and_then(|e| e.to_str());
     delete_stem(slug, kind, keep_ext, storage).await
 }
 
@@ -323,7 +322,7 @@ pub(crate) async fn brand_asset_response(
 /// 6-digit form on success, or `None` for anything else.
 #[must_use]
 pub fn validate_hex_color(s: &str) -> Option<String> {
-    crate::styles::BrandColor::parse(s).map(crate::styles::BrandColor::hex)
+    BrandColor::parse(s).map(BrandColor::hex)
 }
 
 /// Validate a `theme_mode` string. Returns one of `"light"`,
@@ -399,12 +398,14 @@ pub(crate) fn brand_asset_url_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::test_env;
+    use crate::storage::InMemoryStorage;
     use std::path::PathBuf;
 
     #[tokio::test]
     async fn assets_are_streamed_not_buffered() {
         /// Storage whose whole-file `load` must not be called.
-        struct StreamOnly(crate::storage::InMemoryStorage);
+        struct StreamOnly(InMemoryStorage);
         #[async_trait::async_trait]
         impl crate::storage::Storage for StreamOnly {
             async fn save(&self, key: &str, data: &[u8]) -> Result<(), StorageError> {
@@ -429,7 +430,7 @@ mod tests {
                 None
             }
         }
-        let storage: BoxedStorage = Arc::new(StreamOnly(crate::storage::InMemoryStorage::new()));
+        let storage: BoxedStorage = Arc::new(StreamOnly(InMemoryStorage::new()));
         save_brand_asset(
             "acme",
             BrandAssetKind::Logo,
@@ -456,7 +457,7 @@ mod tests {
 
     #[tokio::test]
     async fn reupload_and_purge_leave_no_stale_brand_file() {
-        let storage: BoxedStorage = Arc::new(crate::storage::InMemoryStorage::new());
+        let storage: BoxedStorage = Arc::new(InMemoryStorage::new());
         let logo = BrandAssetKind::Logo;
         save_brand_asset("acme", logo, b"p", Some("image/png"), &storage)
             .await
@@ -573,7 +574,7 @@ mod tests {
     fn brand_asset_url_falls_back_to_path_when_storage_has_no_url() {
         // InMemoryStorage's url() returns None — the path-based
         // fallback handler is the only way to reach the asset.
-        let storage: BoxedStorage = Arc::new(crate::storage::InMemoryStorage::new());
+        let storage: BoxedStorage = Arc::new(InMemoryStorage::new());
         assert_eq!(
             brand_asset_url("acme", Some("logo.png"), &storage).as_deref(),
             Some("/__brand__/acme/logo.png"),
@@ -596,7 +597,7 @@ mod tests {
 
     #[test]
     fn brand_asset_url_drops_invalid() {
-        let storage: BoxedStorage = Arc::new(crate::storage::InMemoryStorage::new());
+        let storage: BoxedStorage = Arc::new(InMemoryStorage::new());
         assert_eq!(brand_asset_url("acme", None, &storage), None);
         assert_eq!(brand_asset_url("acme", Some(""), &storage), None);
         assert_eq!(
@@ -608,9 +609,8 @@ mod tests {
 
     #[tokio::test]
     async fn save_and_load_round_trip_in_memory() {
-        let mut g = crate::error::test_env::lock();
+        let mut g = test_env::lock();
         g.remove(MAX_BRAND_BYTES_ENV);
-        use crate::storage::InMemoryStorage;
         let storage: BoxedStorage = Arc::new(InMemoryStorage::new());
         let bytes = b"\x89PNG\r\n\x1a\nfake-png-bytes";
         let saved = save_brand_asset(
@@ -631,10 +631,10 @@ mod tests {
 
     #[tokio::test]
     async fn save_rejects_oversize() {
-        let mut g = crate::error::test_env::lock();
+        let mut g = test_env::lock();
         // Force a tiny cap.
         g.set(MAX_BRAND_BYTES_ENV, "10");
-        let storage: BoxedStorage = Arc::new(crate::storage::InMemoryStorage::new());
+        let storage: BoxedStorage = Arc::new(InMemoryStorage::new());
         let bytes = vec![0_u8; 100];
         let err = save_brand_asset(
             "acme",
@@ -651,7 +651,6 @@ mod tests {
 
     #[tokio::test]
     async fn save_rejects_unsupported_content_type() {
-        use crate::storage::InMemoryStorage;
         let storage: BoxedStorage = Arc::new(InMemoryStorage::new());
         let err = save_brand_asset(
             "acme",
@@ -670,7 +669,6 @@ mod tests {
 
     #[tokio::test]
     async fn save_rejects_path_traversal_slug() {
-        use crate::storage::InMemoryStorage;
         let storage: BoxedStorage = Arc::new(InMemoryStorage::new());
         let err = save_brand_asset(
             "../etc",

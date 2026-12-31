@@ -5,6 +5,8 @@
 //! `_pool` ORM helpers + `scoped_pool` for schema-mode-aware
 //! pool resolution.
 
+use crate::auth::permissions::Role;
+use crate::sql::Pool;
 use std::io::Write;
 
 use crate::auth::{permissions, User};
@@ -124,7 +126,7 @@ pub(super) async fn list_roles_cmd<W: Write + Send, DB: TenantDb>(
     // tiny per-tenant role count (usually < 10) the perf delta is
     // unnoticeable, and the code stays tri-dialect without per-
     // dialect SQL.
-    use crate::auth::permissions::{Role, RolePermission};
+    use crate::auth::permissions::RolePermission;
     let roles: Vec<Role> = Role::objects()
         .order_by(&[("name", false)])
         .fetch(&pool)
@@ -434,12 +436,12 @@ async fn seed_one<DB: TenantDb>(pools: &TenantPools<DB>, org: &Org) -> Result<()
 async fn tenant_pool_for_slug<DB: TenantDb>(
     pools: &TenantPools<DB>,
     slug: &str,
-) -> Result<crate::sql::Pool, TenancyError> {
+) -> Result<Pool, TenancyError> {
     let org = named_tenant(pools.registry(), slug).await?;
     Ok(pools.operator_pool_dyn(&org).await?.0)
 }
 
-async fn named_tenant(registry: &crate::sql::Pool, slug: &str) -> Result<Org, TenancyError> {
+async fn named_tenant(registry: &Pool, slug: &str) -> Result<Org, TenancyError> {
     Org::by_slug(registry, slug)
         .await?
         .ok_or_else(|| TenancyError::Validation(format!("tenant `{slug}` not found")))
@@ -447,7 +449,7 @@ async fn named_tenant(registry: &crate::sql::Pool, slug: &str) -> Result<Org, Te
 
 async fn user_id_by_username(
     username: &str,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
 ) -> Result<permissions::UserId, TenancyError> {
     let rows = User::objects()
         .where_(User::username.eq(username.to_owned()))
@@ -459,11 +461,7 @@ async fn user_id_by_username(
         .and_then(|u| u.user_id().map_err(Into::into))
 }
 
-async fn role_id_by_name(
-    name: &str,
-    pool: &crate::sql::Pool,
-) -> Result<permissions::RoleId, TenancyError> {
-    use crate::auth::permissions::Role;
+async fn role_id_by_name(name: &str, pool: &Pool) -> Result<permissions::RoleId, TenancyError> {
     let rows = Role::objects()
         .where_(Role::name.eq(name.to_owned()))
         .fetch(pool)

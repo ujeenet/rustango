@@ -59,8 +59,12 @@ pub use error::PasskeyError;
 pub use session::{open_challenge, seal_challenge, CeremonyPurpose, CHALLENGE_TTL};
 pub use verify::Es256Key;
 
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+use crate::auth::signed_cookie;
+use crate::migrate::SchemaSnapshot;
 use crate::sql::{Auto, ExecError, Pool};
 use crate::Model;
+use chrono::Utc;
 
 /// One registered WebAuthn credential (passkey). `public_key` holds the
 /// COSE-encoded public key bytes captured at registration; `sign_count`
@@ -107,7 +111,7 @@ pub struct WebauthnCredential {
     #[rustango(default = "now()")]
     #[rustango(help_text = "When the passkey was registered.")]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: chrono::DateTime<Utc>,
 }
 
 /// Idempotently create the `rustango_webauthn_credentials` table for the
@@ -129,9 +133,9 @@ pub async fn ensure_table(pool: &Pool) -> Result<(), ExecError> {
 }
 
 /// The table as [`ensure_table`] creates it.
-pub(crate) fn bootstrap_snapshot() -> crate::migrate::SchemaSnapshot {
+pub(crate) fn bootstrap_snapshot() -> SchemaSnapshot {
     use crate::core::Model as _;
-    crate::migrate::SchemaSnapshot::from_models_forced(&[WebauthnCredential::SCHEMA])
+    SchemaSnapshot::from_models_forced(&[WebauthnCredential::SCHEMA])
 }
 
 // Passkey sign-in reads it from the first login; each tenant holds its own.
@@ -196,7 +200,7 @@ pub async fn register(
         public_key,
         sign_count,
         label: label.to_owned(),
-        created_at: chrono::Utc::now(),
+        created_at: Utc::now(),
     };
     row.insert(pool).await?;
     Ok(())
@@ -221,7 +225,7 @@ pub async fn revoke<U: crate::core::Model + Send>(
     if crate::sql::delete_pool(&query, pool).await? == 0 {
         return Ok(false);
     }
-    crate::auth::signed_cookie::revoke_sessions::<U>(pool, user_id, None, 0).await?;
+    signed_cookie::revoke_sessions::<U>(pool, user_id, None, 0).await?;
     Ok(true)
 }
 
@@ -236,7 +240,7 @@ pub async fn revoke_all<U: crate::core::Model + Send>(
     user_id: i64,
 ) -> Result<u64, ExecError> {
     let n = WebauthnCredential::delete_where("user_id", user_id, pool).await?;
-    crate::auth::signed_cookie::revoke_sessions::<U>(pool, user_id, None, 0).await?;
+    signed_cookie::revoke_sessions::<U>(pool, user_id, None, 0).await?;
     Ok(n)
 }
 

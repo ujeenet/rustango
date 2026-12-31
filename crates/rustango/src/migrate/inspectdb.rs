@@ -42,6 +42,13 @@
 //! cargo run -- inspectdb > src/legacy/models.rs
 //! ```
 
+#[cfg(feature = "mysql")]
+use crate::sql::MySqlPool;
+#[cfg(feature = "postgres")]
+use crate::sql::PgPool;
+#[cfg(feature = "sqlite")]
+use crate::sql::SqlitePool;
+use std::io;
 use std::io::Write;
 
 use crate::sql::{DialectKind, Pool};
@@ -178,7 +185,7 @@ fn write_header<W: Write>(
     schema: &str,
     dialect: DialectKind,
     crate_root: &str,
-) -> std::io::Result<()> {
+) -> io::Result<()> {
     let schema_label = if dialect == DialectKind::Sqlite {
         "<sqlite file>".to_owned()
     } else {
@@ -453,7 +460,7 @@ async fn view_definition(
 
 #[cfg(feature = "postgres")]
 async fn list_tables_pg(
-    pool: &crate::sql::PgPool,
+    pool: &PgPool,
     schema: &str,
     only: Option<&str>,
 ) -> Result<Vec<String>, MigrateError> {
@@ -481,7 +488,7 @@ async fn list_tables_pg(
 
 #[cfg(feature = "postgres")]
 async fn list_columns_pg(
-    pool: &crate::sql::PgPool,
+    pool: &PgPool,
     schema: &str,
     table: &str,
 ) -> Result<Vec<ColumnRow>, MigrateError> {
@@ -531,7 +538,7 @@ async fn list_columns_pg(
 
 #[cfg(feature = "postgres")]
 async fn list_pk_columns_pg(
-    pool: &crate::sql::PgPool,
+    pool: &PgPool,
     schema: &str,
     table: &str,
 ) -> Result<Vec<String>, MigrateError> {
@@ -560,7 +567,7 @@ async fn list_pk_columns_pg(
 
 #[cfg(feature = "postgres")]
 async fn list_fks_pg(
-    pool: &crate::sql::PgPool,
+    pool: &PgPool,
     schema: &str,
     table: &str,
 ) -> Result<Vec<(String, String)>, MigrateError> {
@@ -594,7 +601,7 @@ async fn list_fks_pg(
 
 #[cfg(feature = "postgres")]
 async fn list_views_pg(
-    pool: &crate::sql::PgPool,
+    pool: &PgPool,
     schema: &str,
     only: Option<&str>,
 ) -> Result<Vec<String>, MigrateError> {
@@ -621,7 +628,7 @@ async fn list_views_pg(
 
 #[cfg(feature = "postgres")]
 async fn view_definition_pg(
-    pool: &crate::sql::PgPool,
+    pool: &PgPool,
     schema: &str,
     view: &str,
 ) -> Result<Option<String>, MigrateError> {
@@ -653,7 +660,7 @@ fn my_database(schema: &str) -> (&'static str, Option<&str>) {
 
 #[cfg(feature = "mysql")]
 async fn list_tables_my(
-    pool: &crate::sql::MySqlPool,
+    pool: &MySqlPool,
     schema: &str,
     only: Option<&str>,
 ) -> Result<Vec<String>, MigrateError> {
@@ -688,7 +695,7 @@ async fn list_tables_my(
 
 #[cfg(feature = "mysql")]
 async fn list_columns_my(
-    pool: &crate::sql::MySqlPool,
+    pool: &MySqlPool,
     schema: &str,
     table: &str,
 ) -> Result<Vec<ColumnRow>, MigrateError> {
@@ -750,7 +757,7 @@ async fn list_columns_my(
 
 #[cfg(feature = "mysql")]
 async fn list_pk_columns_my(
-    pool: &crate::sql::MySqlPool,
+    pool: &MySqlPool,
     schema: &str,
     table: &str,
 ) -> Result<Vec<String>, MigrateError> {
@@ -782,7 +789,7 @@ async fn list_pk_columns_my(
 
 #[cfg(feature = "mysql")]
 async fn list_fks_my(
-    pool: &crate::sql::MySqlPool,
+    pool: &MySqlPool,
     schema: &str,
     table: &str,
 ) -> Result<Vec<(String, String)>, MigrateError> {
@@ -816,7 +823,7 @@ async fn list_fks_my(
 
 #[cfg(feature = "mysql")]
 async fn list_views_my(
-    pool: &crate::sql::MySqlPool,
+    pool: &MySqlPool,
     schema: &str,
     only: Option<&str>,
 ) -> Result<Vec<String>, MigrateError> {
@@ -848,7 +855,7 @@ async fn list_views_my(
 
 #[cfg(feature = "mysql")]
 async fn view_definition_my(
-    pool: &crate::sql::MySqlPool,
+    pool: &MySqlPool,
     schema: &str,
     view: &str,
 ) -> Result<Option<String>, MigrateError> {
@@ -871,7 +878,7 @@ async fn view_definition_my(
 
 #[cfg(feature = "sqlite")]
 async fn list_tables_sqlite(
-    pool: &crate::sql::SqlitePool,
+    pool: &SqlitePool,
     only: Option<&str>,
 ) -> Result<Vec<String>, MigrateError> {
     use sqlx::Row as _;
@@ -894,7 +901,7 @@ async fn list_tables_sqlite(
 
 #[cfg(feature = "sqlite")]
 async fn list_columns_sqlite(
-    pool: &crate::sql::SqlitePool,
+    pool: &SqlitePool,
     table: &str,
 ) -> Result<Vec<ColumnRow>, MigrateError> {
     use sqlx::Row as _;
@@ -950,7 +957,7 @@ async fn list_columns_sqlite(
 
 #[cfg(feature = "sqlite")]
 async fn list_pk_columns_sqlite(
-    pool: &crate::sql::SqlitePool,
+    pool: &SqlitePool,
     table: &str,
 ) -> Result<Vec<String>, MigrateError> {
     use sqlx::Row as _;
@@ -979,7 +986,7 @@ async fn list_pk_columns_sqlite(
 
 #[cfg(feature = "sqlite")]
 async fn list_fks_sqlite(
-    pool: &crate::sql::SqlitePool,
+    pool: &SqlitePool,
     table: &str,
 ) -> Result<Vec<(String, String)>, MigrateError> {
     use sqlx::Row as _;
@@ -1002,7 +1009,7 @@ async fn list_fks_sqlite(
 
 #[cfg(feature = "sqlite")]
 async fn list_views_sqlite(
-    pool: &crate::sql::SqlitePool,
+    pool: &SqlitePool,
     only: Option<&str>,
 ) -> Result<Vec<String>, MigrateError> {
     use sqlx::Row as _;
@@ -1024,7 +1031,7 @@ async fn list_views_sqlite(
 
 #[cfg(feature = "sqlite")]
 async fn view_definition_sqlite(
-    pool: &crate::sql::SqlitePool,
+    pool: &SqlitePool,
     view: &str,
 ) -> Result<Option<String>, MigrateError> {
     let def: Option<String> =
@@ -1222,7 +1229,7 @@ fn write_model<W: Write>(
     columns: &[ColumnRow],
     pk_columns: &[String],
     fks: &[(String, String)],
-) -> std::io::Result<()> {
+) -> io::Result<()> {
     write_model_with_dialect(w, table, columns, pk_columns, fks, DialectKind::Postgres)
 }
 
@@ -1240,7 +1247,7 @@ fn write_view_model_with_dialect<W: Write>(
     columns: &[ColumnRow],
     definition: Option<&str>,
     dialect: DialectKind,
-) -> std::io::Result<()> {
+) -> io::Result<()> {
     let struct_name = table_to_struct_name(view);
     // A quoted identifier may hold a newline, which would end the comment.
     let view_doc = escape_for_comment(view);
@@ -1282,7 +1289,7 @@ fn write_model_with_dialect<W: Write>(
     pk_columns: &[String],
     fks: &[(String, String)],
     dialect: DialectKind,
-) -> std::io::Result<()> {
+) -> io::Result<()> {
     let struct_name = table_to_struct_name(table);
     writeln!(
         w,
@@ -1315,7 +1322,7 @@ fn emit_field<W: Write>(
     pk_column: Option<&str>,
     fks: &[(String, String)],
     dialect: DialectKind,
-) -> std::io::Result<()> {
+) -> io::Result<()> {
     emit_field_as(
         w,
         col,
@@ -1333,7 +1340,7 @@ fn emit_field_as<W: Write>(
     pk_column: Option<&str>,
     fks: &[(String, String)],
     dialect: DialectKind,
-) -> std::io::Result<()> {
+) -> io::Result<()> {
     let mapped = field_type_of(dialect, &col.raw_type, &col.facts);
     let (rust_ty, todo_note) = rust_type_for(mapped.as_ref());
     let is_pk = pk_column == Some(col.name.as_str());

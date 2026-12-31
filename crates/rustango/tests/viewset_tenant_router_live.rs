@@ -17,21 +17,24 @@
 //!
 //! Run: `DATABASE_URL=... cargo test --test viewset_tenant_router_live -- --test-threads=1`
 
+use axum::response::Response;
+use serde_json::{json, Value};
+use std::env;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Method, Request, StatusCode};
-use axum::Extension;
+use axum::{Extension, Router};
 use rustango::api::viewset::ViewSet;
 use rustango::core::tenant::StorageMode;
 use rustango::core::Model as _;
-use rustango::sql::{sqlx, Auto};
+use rustango::sql::{sqlx, Auto, PgPool};
 use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
     session::SessionSecret, ChainResolver, HeaderResolver, TenantPools, TenantPoolsConfig,
 };
-use rustango::{migrate as rmig, Model};
+use rustango::{migrate as rmig, testkit, Model};
 use tower::ServiceExt;
 
 static UNIQ: AtomicU64 = AtomicU64::new(0);
@@ -55,9 +58,9 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
-    Some(rustango::sql::PgPool::connect(&url).await.unwrap())
+async fn pool() -> Option<PgPool> {
+    let url = env::var("DATABASE_URL").ok()?;
+    Some(PgPool::connect(&url).await.unwrap())
 }
 
 /// The test model — single string field so list/retrieve/create/update/
@@ -84,7 +87,7 @@ pub struct Code {
     pub code: String,
 }
 
-async fn fresh_widget_table(pool: &rustango::sql::PgPool) {
+async fn fresh_widget_table(pool: &PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS ten_vs_widget CASCADE"#)
         .execute(pool)
         .await
@@ -100,12 +103,12 @@ async fn fresh_widget_table(pool: &rustango::sql::PgPool) {
     .unwrap();
 }
 
-async fn body_string(resp: axum::response::Response) -> String {
+async fn body_string(resp: Response) -> String {
     let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-async fn body_json(resp: axum::response::Response) -> serde_json::Value {
+async fn body_json(resp: Response) -> Value {
     let s = body_string(resp).await;
     serde_json::from_str(&s).unwrap_or_else(|_| panic!("non-JSON response: {s}"))
 }
@@ -113,8 +116,8 @@ async fn body_json(resp: axum::response::Response) -> serde_json::Value {
 /// Build the test fixture: registry tables + Org row + Widget table +
 /// TenantContext + tenant_router-mounted axum::Router. Returns the slug
 /// to put in the `x-org` header and the pool for direct seeding.
-async fn fixture(pool: rustango::sql::PgPool) -> (String, rustango::sql::PgPool, axum::Router) {
-    let url = std::env::var("DATABASE_URL").unwrap();
+async fn fixture(pool: PgPool) -> (String, PgPool, Router) {
+    let url = env::var("DATABASE_URL").unwrap();
 
     // Registry tables (rustango_orgs etc).
     rmig::drop_all(&pool.clone().into()).await.unwrap();
@@ -128,7 +131,7 @@ async fn fixture(pool: rustango::sql::PgPool) -> (String, rustango::sql::PgPool,
     // otherwise need to manage manually — and the per-request conn
     // path is exercised the same way for either mode.
     let slug = unique("vstest");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.clone();
         o.display_name = "VS Test".into();
         o.storage_mode = StorageMode::Database;
@@ -150,7 +153,7 @@ async fn fixture(pool: rustango::sql::PgPool) -> (String, rustango::sql::PgPool,
         .page_size(2)
         .tenant_router("/api/widgets");
 
-    let app = axum::Router::new().merge(vs_router);
+    let app = Router::new().merge(vs_router);
     #[cfg(feature = "template_views")]
     let app = app.merge(template_views_router());
     let app = app.layer(Extension(ctx));
@@ -159,7 +162,7 @@ async fn fixture(pool: rustango::sql::PgPool) -> (String, rustango::sql::PgPool,
 
 /// Header-based resolver so the test doesn't need DNS — same shape
 /// tenant_admin_live.rs uses.
-fn tenant_ctx(pool: &rustango::sql::PgPool) -> Arc<TenantContext<rustango::sql::sqlx::Postgres>> {
+fn tenant_ctx(pool: &PgPool) -> Arc<TenantContext<rustango::sql::sqlx::Postgres>> {
     Arc::new(TenantContext::new(
         Arc::new(TenantPools::new(pool.clone())),
         ChainResolver::new().push(HeaderResolver::default()),
@@ -175,10 +178,10 @@ async fn throttle_budgets_are_per_tenant() {
     let Some(pool) = pool().await else { return };
     let (slug_a, pool, _app) = fixture(pool).await;
     let slug_b = unique("vstest");
-    let mut org_b = rustango::testkit::org_with(|o| {
+    let mut org_b = testkit::org_with(|o| {
         o.slug = slug_b.clone();
         o.storage_mode = StorageMode::Database;
-        o.database_url = Some(std::env::var("DATABASE_URL").unwrap());
+        o.database_url = Some(env::var("DATABASE_URL").unwrap());
     });
     org_b.insert(&pool.clone().into()).await.unwrap();
     let app = ViewSet::for_model(Widget::SCHEMA, &["id", "label"])
@@ -202,11 +205,11 @@ async fn throttle_budgets_are_per_tenant() {
 }
 
 /// A throttled app with one tenant whose database is unreachable.
-async fn throttled_with_dead_tenant() -> Option<(String, axum::Router)> {
+async fn throttled_with_dead_tenant() -> Option<(String, Router)> {
     let pool = pool().await?;
     let (_slug, pool, _app) = fixture(pool).await;
     let dead = unique("vsdead");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = dead.clone();
         o.storage_mode = StorageMode::Database;
         o.database_url = Some("postgres://nobody:x@127.0.0.1:1/none".into());
@@ -259,7 +262,7 @@ async fn unknown_tenants_are_throttled() {
 
 /// Tenant template views on the same model, for the bad-URL-PK 404.
 #[cfg(feature = "template_views")]
-fn template_views_router() -> axum::Router {
+fn template_views_router() -> Router {
     use rustango::templates::views::{CreateView, DeleteView, DetailView, UpdateView};
     let mut t = rustango::templates::extensions::html_tera();
     t.add_raw_template("page.html", "page").unwrap();
@@ -342,7 +345,7 @@ fn req_get(uri: &str, slug: &str) -> Request<Body> {
         .unwrap()
 }
 
-fn req_json(method: Method, uri: &str, slug: &str, body: serde_json::Value) -> Request<Body> {
+fn req_json(method: Method, uri: &str, slug: &str, body: Value) -> Request<Body> {
     Request::builder()
         .method(method)
         .uri(uri)
@@ -374,14 +377,14 @@ async fn list_returns_paginated_payload_against_tenant_conn() {
     assert_eq!(resp.status(), StatusCode::OK);
     let v = body_json(resp).await;
     // page_size = 2 → first 2 rows of 3.
-    assert_eq!(v["count"], serde_json::json!(3));
-    assert_eq!(v["page"], serde_json::json!(1));
-    assert_eq!(v["page_size"], serde_json::json!(2));
-    assert_eq!(v["last_page"], serde_json::json!(2));
+    assert_eq!(v["count"], json!(3));
+    assert_eq!(v["page"], json!(1));
+    assert_eq!(v["page_size"], json!(2));
+    assert_eq!(v["last_page"], json!(2));
     let results = v["results"].as_array().expect("results array");
     assert_eq!(results.len(), 2);
-    assert_eq!(results[0]["label"], serde_json::json!("alpha"));
-    assert_eq!(results[1]["label"], serde_json::json!("beta"));
+    assert_eq!(results[0]["label"], json!("alpha"));
+    assert_eq!(results[1]["label"], json!("beta"));
 }
 
 #[tokio::test]
@@ -404,10 +407,10 @@ async fn search_param_narrows_via_tenant_router() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let v = body_json(resp).await;
-    assert_eq!(v["count"], serde_json::json!(1));
+    assert_eq!(v["count"], json!(1));
     let results = v["results"].as_array().unwrap();
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0]["label"], serde_json::json!("beta"));
+    assert_eq!(results[0]["label"], json!("beta"));
 }
 
 #[tokio::test]
@@ -431,7 +434,7 @@ async fn filter_param_exact_match_via_tenant_router() {
     let v = body_json(resp).await;
     let results = v["results"].as_array().unwrap();
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0]["label"], serde_json::json!("alpha"));
+    assert_eq!(results[0]["label"], json!("alpha"));
 }
 
 #[tokio::test]
@@ -452,8 +455,8 @@ async fn retrieve_by_pk_via_tenant_router() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let v = body_json(resp).await;
-    assert_eq!(v["id"], serde_json::json!(id));
-    assert_eq!(v["label"], serde_json::json!("solo"));
+    assert_eq!(v["id"], json!(id));
+    assert_eq!(v["label"], json!("solo"));
 }
 
 #[tokio::test]
@@ -468,14 +471,14 @@ async fn create_then_retrieve_via_tenant_router() {
             Method::POST,
             "/api/widgets",
             &slug,
-            serde_json::json!({ "label": "fresh" }),
+            json!({ "label": "fresh" }),
         ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED);
     let v = body_json(resp).await;
     let new_id = v["id"].as_i64().expect("returned id");
-    assert_eq!(v["label"], serde_json::json!("fresh"));
+    assert_eq!(v["label"], json!("fresh"));
 
     // Verify the row landed via direct SQL.
     let label: String = sqlx::query_scalar("SELECT label FROM ten_vs_widget WHERE id = $1")
@@ -505,13 +508,13 @@ async fn update_then_destroy_via_tenant_router() {
             Method::PUT,
             &format!("/api/widgets/{id}"),
             &slug,
-            serde_json::json!({ "label": "after" }),
+            json!({ "label": "after" }),
         ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let v = body_json(resp).await;
-    assert_eq!(v["label"], serde_json::json!("after"));
+    assert_eq!(v["label"], json!("after"));
 
     // DELETE.
     let resp = app

@@ -20,6 +20,7 @@
 
 #![cfg(feature = "sqlite")]
 
+use chrono::{Duration, Utc};
 use rustango::orm::audit::{
     self, cleanup_keep_last_n, cleanup_older_than, emit_many, emit_one, ensure_table,
     fetch_for_entity, AuditOp, AuditSource, PendingEntry,
@@ -148,7 +149,7 @@ async fn cleanup_older_than_compares_apples_to_apples_on_sqlite() {
 
     // Synthesize a row at the very end of today's UTC day (or tomorrow
     // if "now" is past 23:50 — pick a stamp safely after now).
-    let now = chrono::Utc::now();
+    let now = Utc::now();
     let future_today = now
         .date_naive()
         .and_hms_opt(23, 59, 59)
@@ -156,8 +157,8 @@ async fn cleanup_older_than_compares_apples_to_apples_on_sqlite() {
     let future_today_str = future_today.format("%Y-%m-%d %H:%M:%S").to_string();
     // If we ARE in the last 10 minutes of the day, bump to tomorrow so
     // the row genuinely sits in the future relative to "now".
-    let stamp = if now.naive_utc() >= future_today - chrono::Duration::minutes(10) {
-        (now + chrono::Duration::days(1))
+    let stamp = if now.naive_utc() >= future_today - Duration::minutes(10) {
+        (now + Duration::days(1))
             .date_naive()
             .and_hms_opt(12, 0, 0)
             .unwrap()
@@ -280,12 +281,9 @@ async fn list_pool_filters_by_entity_table() {
     let pool = pool().await;
     ensure_table(&pool).await.unwrap();
     for (table, pk) in [("post", "1"), ("post", "2"), ("author", "5")] {
-        emit_one(
-            &pool,
-            &entry(table, pk, AuditOp::Create, serde_json::json!({"x": 1})),
-        )
-        .await
-        .unwrap();
+        emit_one(&pool, &entry(table, pk, AuditOp::Create, json!({"x": 1})))
+            .await
+            .unwrap();
     }
     let filter = audit::AuditFilter::default().with_entity_table(Some("post".into()));
     let rows = audit::list(&pool, &filter, 50, 0).await.unwrap();
@@ -299,24 +297,15 @@ async fn list_pool_filters_by_entity_table() {
 async fn list_pool_combines_multiple_filters() {
     let pool = pool().await;
     ensure_table(&pool).await.unwrap();
-    emit_one(
-        &pool,
-        &entry("post", "1", AuditOp::Create, serde_json::json!({"v": 1})),
-    )
-    .await
-    .unwrap();
-    emit_one(
-        &pool,
-        &entry("post", "1", AuditOp::Update, serde_json::json!({"v": 2})),
-    )
-    .await
-    .unwrap();
-    emit_one(
-        &pool,
-        &entry("post", "2", AuditOp::Update, serde_json::json!({"v": 3})),
-    )
-    .await
-    .unwrap();
+    emit_one(&pool, &entry("post", "1", AuditOp::Create, json!({"v": 1})))
+        .await
+        .unwrap();
+    emit_one(&pool, &entry("post", "1", AuditOp::Update, json!({"v": 2})))
+        .await
+        .unwrap();
+    emit_one(&pool, &entry("post", "2", AuditOp::Update, json!({"v": 3})))
+        .await
+        .unwrap();
     // post + update + pk=1 → exactly one row.
     let filter = audit::AuditFilter::default()
         .with_entity_table(Some("post".into()))
@@ -334,12 +323,9 @@ async fn list_pool_paginates() {
     let pool = pool().await;
     ensure_table(&pool).await.unwrap();
     for i in 0..5 {
-        emit_one(
-            &pool,
-            &entry("post", "1", AuditOp::Update, serde_json::json!({"i": i})),
-        )
-        .await
-        .unwrap();
+        emit_one(&pool, &entry("post", "1", AuditOp::Update, json!({"i": i})))
+            .await
+            .unwrap();
     }
     let filter = audit::AuditFilter::default();
     let page1 = audit::list(&pool, &filter, 2, 0).await.unwrap();
@@ -363,7 +349,7 @@ async fn facet_counts_returns_groupby() {
         ("post", AuditOp::Update),
         ("author", AuditOp::Create),
     ] {
-        emit_one(&pool, &entry(table, "1", op, serde_json::json!({})))
+        emit_one(&pool, &entry(table, "1", op, json!({})))
             .await
             .unwrap();
     }
@@ -405,7 +391,7 @@ async fn the_retention_delete_uses_the_occurred_at_index() {
     let sq = pool.as_sqlite().expect("sqlite pool");
 
     // The renderer's own SQL, so this cannot drift from what runs.
-    let sql = rustango::orm::audit::__test_cleanup_older_than_sql(pool.dialect());
+    let sql = audit::__test_cleanup_older_than_sql(pool.dialect());
     let plan: Vec<String> = rustango::testkit::sql::query(&format!("EXPLAIN QUERY PLAN {sql}"))
         .bind("2026-01-01T00:00:00.000000+00:00")
         .bind("2026-01-01 00:00:00")
@@ -454,7 +440,7 @@ async fn a_fractional_legacy_row_after_the_cutoff_survives() {
     // and never reaches the separator at position 10 — which is the
     // whole defect. A fixture using tomorrow's date passes against the
     // broken predicate.
-    let now = chrono::Utc::now();
+    let now = Utc::now();
     if now.format("%H").to_string() == "23" {
         eprintln!("skipping: no room later today for a same-day future row");
         return;

@@ -8,7 +8,7 @@ use rustango::migrate::{detect_changes, render_changes_split_with_dialect, Schem
 use rustango::prelude::*;
 use rustango::sql::{ExecError, Pool};
 use rustango::testkit::matrix::drop_table;
-use rustango::{tri_dialect_test, Model};
+use rustango::{sql, tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "fkod_tri_author")]
@@ -95,7 +95,7 @@ async fn setup(pool: &Pool) {
         models.push(PostSetDefault::SCHEMA);
     }
     for stmt in render(pool, &models).expect("render") {
-        rustango::sql::raw_execute_pool(&stmt, Vec::new(), pool)
+        sql::raw_execute_pool(&stmt, Vec::new(), pool)
             .await
             .unwrap_or_else(|e| panic!("apply `{stmt}`: {e}"));
     }
@@ -124,7 +124,7 @@ async fn parent_delete_runs_the_declared_action(pool: &Pool) {
     }
 
     let parent = WhereExpr::Predicate(Filter::new("id", Op::Eq, 1_i64));
-    rustango::sql::delete_pool(&DeleteQuery::new(Author::SCHEMA, parent), pool)
+    sql::delete_pool(&DeleteQuery::new(Author::SCHEMA, parent), pool)
         .await
         .expect("the parent delete is allowed");
 

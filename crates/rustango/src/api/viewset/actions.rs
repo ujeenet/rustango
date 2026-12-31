@@ -1,6 +1,10 @@
 //! Routes beside the five: an action on one row, or on the list. The
 //! framework runs every check before app code sees a row.
 
+#[cfg(feature = "openapi")]
+use crate::api::openapi::{OpenApiSchema, Schema};
+use crate::auth::object_permissions;
+use crate::sql;
 use std::collections::HashMap;
 use std::future::Future;
 use std::marker::PhantomData;
@@ -8,7 +12,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Request, State};
 use axum::http::request::Parts;
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -16,7 +20,9 @@ use axum::routing::MethodRouter;
 use serde::de::DeserializeOwned;
 
 use super::write_hooks::{Failed, HookCaller, HookError};
-use super::{enter, gate_item, item_key, json_error, json_server_error, perm_refusal};
+use super::{
+    enter, gate_item, item_key, json_error, json_server_error, perm_refusal, AcquiredConn,
+};
 use super::{pk_field_or_500, read_capped, scope_filters, ItemPk, ItemRead, PermOutcome};
 use super::{ThrottleRule, ViewSet, ViewSetState};
 use crate::auth::access::{Gate, Need};
@@ -60,9 +66,9 @@ pub struct RouteAction {
     public: bool,
     object_action: Option<&'static str>,
     #[cfg(feature = "openapi")]
-    pub(super) request: Option<fn() -> crate::api::openapi::Schema>,
+    pub(super) request: Option<fn() -> Schema>,
     #[cfg(feature = "openapi")]
-    pub(super) response: Option<fn() -> crate::api::openapi::Schema>,
+    pub(super) response: Option<fn() -> Schema>,
 }
 
 impl RouteAction {
@@ -126,14 +132,14 @@ impl RouteAction {
 
     /// The body it reads, for the OpenAPI document.
     #[cfg(feature = "openapi")]
-    pub fn request<T: crate::api::openapi::OpenApiSchema>(mut self) -> Self {
+    pub fn request<T: OpenApiSchema>(mut self) -> Self {
         self.request = Some(T::openapi_schema);
         self
     }
 
     /// The body it answers, for the OpenAPI document.
     #[cfg(feature = "openapi")]
-    pub fn response<T: crate::api::openapi::OpenApiSchema>(mut self) -> Self {
+    pub fn response<T: OpenApiSchema>(mut self) -> Self {
         self.response = Some(T::openapi_schema);
         self
     }
@@ -304,14 +310,14 @@ impl<M: Model + DecodeModel + Send + Sync + 'static> DetailCtx<M> {
             &'t mut PoolTx<'static>,
         ) -> BoxFuture<'t, Result<T, HookError>>,
     {
-        let mut tx = crate::sql::write_tx(&self.req.pool).await?;
+        let mut tx = sql::write_tx(&self.req.pool).await?;
         let judged = self
             .hooks
             .judge_locked(&mut tx, &self.req.parts, self.q.clone(), self.hook)
             .await;
         let row = match judged {
             Ok(Some(Verdict::Allowed)) => {
-                crate::sql::select_rows_tx_with_related::<M>(&self.q, &mut tx).await
+                sql::select_rows_tx_with_related::<M>(&self.q, &mut tx).await
             }
             Ok(Some(Verdict::Refused)) => {
                 let _ = tx.rollback().await;
@@ -413,7 +419,7 @@ impl ViewSet {
                 else {
                     return json_server_error("viewset::action", &"a detail action without a row");
                 };
-                let rows = crate::sql::select_rows_scoped_related::<M>(&q, &call.req.pool).await;
+                let rows = sql::select_rows_scoped_related::<M>(&q, &call.req.pool).await;
                 let row = match rows.map(|rows| rows.into_iter().next()) {
                     Ok(Some(row)) => row,
                     Ok(None) => return json_error(StatusCode::NOT_FOUND, "not found"),
@@ -526,7 +532,7 @@ impl ViewSet {
                 // The built-in hooks are optional; any other name is a typo.
                 assert!(
                     ["view", "add", "change", "delete"].contains(&hook)
-                        || crate::auth::object_permissions::has_hook(table, hook),
+                        || object_permissions::has_hook(table, hook),
                     "{at}: no object-permission hook \"{hook}\" is registered for `{table}`; \
                      fix the name or add register_object_permission!"
                 );
@@ -594,10 +600,9 @@ impl ViewSet {
             let path = a.path(self, collection, item);
             let filter = axum::routing::MethodFilter::try_from(a.route.method.clone())
                 .expect("checked at mount");
-            let handler =
-                move |State(state): State<Arc<ViewSetState>>,
-                      ItemPk(pk): ItemPk,
-                      req: axum::extract::Request| handle(state, i, pk, req);
+            let handler = move |State(state): State<Arc<ViewSetState>>,
+                                ItemPk(pk): ItemPk,
+                                req: Request| handle(state, i, pk, req);
             match routes.iter_mut().find(|(p, _)| *p == path) {
                 Some((_, mr)) => *mr = std::mem::take(mr).on(filter, handler),
                 None => routes.push((path, axum::routing::on(filter, handler))),
@@ -655,7 +660,7 @@ async fn handle(
     state: Arc<ViewSetState>,
     i: usize,
     pk_raw: Option<String>,
-    req: axum::extract::Request,
+    req: Request,
 ) -> Response {
     let a = &state.vs.actions[i];
     let (need, base) = a.needs(&state.vs);
@@ -702,7 +707,7 @@ async fn handle(
 async fn row_target(
     state: &ViewSetState,
     a: &Mounted,
-    (parts, acq): (&Parts, &mut super::AcquiredConn),
+    (parts, acq): (&Parts, &mut AcquiredConn),
     raw: Option<&str>,
 ) -> Result<Target, Response> {
     let pk_field = pk_field_or_500(state)?;
@@ -725,7 +730,7 @@ async fn row_target(
 async fn rows_target(
     state: &ViewSetState,
     (parts, params): (&Parts, &HashMap<String, String>),
-    acq: &super::AcquiredConn,
+    acq: &AcquiredConn,
 ) -> Result<Target, Response> {
     let schema = state.vs.schema;
     let mut scope = narrow(
@@ -737,7 +742,7 @@ async fn rows_target(
     }
     use crate::auth::object_permissions::ViewHookRows;
     let budget = crate::query::list_params::in_values_budget(acq.pool.dialect().max_bind_params());
-    let read = crate::auth::object_permissions::view_hook_rows(
+    let read = object_permissions::view_hook_rows(
         &acq.pool,
         (parts, state.vs.hooks),
         schema,

@@ -2,12 +2,39 @@
 
 #![cfg(all(feature = "tenancy", feature = "testkit"))]
 
-use rustango::core::tenant::Org;
+#[cfg(feature = "postgres")]
+use rustango::core::tenant::StorageMode;
+use rustango::core::tenant::{BackendKind, Org};
 use rustango::core::Column as _;
+#[cfg(feature = "media")]
+use rustango::media::{Media, MediaManager, SaveOpts};
+#[cfg(feature = "postgres")]
+use rustango::sql::sqlx::PgConnection;
+#[cfg(feature = "postgres")]
+use rustango::sql::PgPool;
+#[cfg(all(feature = "media", feature = "sqlite"))]
+use rustango::sql::SqlitePool;
 use rustango::sql::{FetcherPool as _, Pool};
+#[cfg(all(feature = "media", feature = "sqlite"))]
+use rustango::storage::StorageError;
+#[cfg(feature = "media")]
+use rustango::storage::{BoxedStorage, InMemoryStorage, StorageRegistry};
 use rustango::tenancy::decommission::{decommission, Action, Report};
+#[cfg(all(feature = "media", feature = "sqlite"))]
+use rustango::tenancy::provision_store::events_since;
+use rustango::tenancy::provision_store::{ProvisioningRun, RunKind};
 use rustango::tenancy::{OrgHost, TenancyError, TenantPools};
-use rustango::tri_dialect_test;
+use rustango::{sql, testkit, tri_dialect_test};
+#[cfg(feature = "media")]
+use serde_json::json;
+#[cfg(feature = "postgres")]
+use std::future::Future;
+use std::process;
+#[cfg(all(feature = "media", feature = "sqlite"))]
+use std::sync::atomic;
+#[cfg(feature = "media")]
+use std::sync::Arc;
+use std::time::Duration;
 
 #[cfg(feature = "postgres")]
 #[path = "support/reconnecting_pod.rs"]
@@ -15,7 +42,7 @@ mod reconnecting_pod;
 
 async fn setup(pool: &Pool) {
     // Shared registry tables: create what is missing, never drop them.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
 }
@@ -44,13 +71,13 @@ async fn purge_on(pool: &Pool, slug: &str) -> Result<Report, TenancyError> {
 }
 
 async fn tenant_with_host(pool: &Pool, tag: &str) -> (String, i64) {
-    let slug = format!("purge-{tag}-{}", std::process::id());
-    let mut org = rustango::testkit::org_with(|o| {
+    let slug = format!("purge-{tag}-{}", process::id());
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.clone();
         o.display_name = slug.clone();
         // A database-mode org with a non-Postgres backend drops nothing;
         // the registry side is what this suite is about.
-        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.backend_kind = BackendKind::Sqlite;
         o.database_url = Some("sqlite::memory:".into());
     });
     org.save(pool).await.expect("insert org");
@@ -110,7 +137,8 @@ async fn a_reused_slug_gets_a_new_org_id(pool: &Pool) {
 /// run, sees it, and refuses. Without the lock, its id check saw nothing.
 async fn a_second_purge_open_waits_for_the_first(pool: &Pool) {
     use rustango::sql::FetcherTx as _;
-    use rustango::tenancy::provision_store::{self as store, ProvisioningRun, RunKind, RunState};
+    use rustango::tenancy::provision_store as store;
+    use rustango::tenancy::provision_store::RunState;
     let (slug, id) = tenant_with_host(pool, "two-opens").await;
     let org = Org::objects()
         .where_(Org::id.eq(id))
@@ -126,7 +154,7 @@ async fn a_second_purge_open_waits_for_the_first(pool: &Pool) {
         .await
         .unwrap();
     // The first open, half-way: the tenant locked, a running run not committed.
-    let mut tx = rustango::sql::own_transaction(pool).await.unwrap();
+    let mut tx = sql::own_transaction(pool).await.unwrap();
     Org::objects()
         .where_(Org::id.eq(id))
         .select_for_update()
@@ -139,12 +167,12 @@ async fn a_second_purge_open_waits_for_the_first(pool: &Pool) {
         .set("state", RunState::Running.as_str())
         .compile()
         .unwrap();
-    rustango::sql::update_tx(&running, &mut tx).await.unwrap();
+    sql::update_tx(&running, &mut tx).await.unwrap();
     let second = tokio::spawn({
         let (pool, org) = (pool.clone(), org.clone());
         async move { store::open_operation_run(&pool, RunKind::Purge, &org, None).await }
     });
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
     tx.commit().await.unwrap();
     let err = second.await.unwrap().expect_err("the first one runs");
     assert!(err.to_string().contains("is running"), "{err}");
@@ -170,15 +198,12 @@ tri_dialect_test!(
 #[cfg(all(feature = "sqlite", feature = "media"))]
 #[tokio::test]
 async fn a_purge_lists_files_saved_while_other_pods_still_serve_it() {
-    use rustango::media::{Media, MediaManager, SaveOpts};
     use rustango::sql::UpdaterPool as _;
     use rustango::storage::Storage as _;
     use rustango::tenancy::TenantPoolsConfig;
     let dir = tempfile::tempdir().unwrap();
     let url = |n: &str| format!("sqlite://{}?mode=rwc", dir.path().join(n).display());
-    let registry = rustango::sql::SqlitePool::connect(&url("reg.db"))
-        .await
-        .unwrap();
+    let registry = SqlitePool::connect(&url("reg.db")).await.unwrap();
     let reg = Pool::Sqlite(registry.clone());
     setup(&reg).await;
     let (disk, storage) = media_disk();
@@ -192,11 +217,11 @@ async fn a_purge_lists_files_saved_while_other_pods_still_serve_it() {
         .execute(&other)
         .await
         .unwrap();
-    let slug = format!("purge-drain-{}", std::process::id());
-    let mut org = rustango::testkit::org_with(|o| {
+    let slug = format!("purge-drain-{}", process::id());
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.clone();
         o.display_name = slug.clone();
-        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.backend_kind = BackendKind::Sqlite;
         o.database_url = Some(url("t.db"));
     });
     org.save(&reg).await.unwrap();
@@ -204,7 +229,7 @@ async fn a_purge_lists_files_saved_while_other_pods_still_serve_it() {
         TenantPoolsConfig::default()
             .with_media_storage(Some(storage.clone()))
             // The real wait is what this proves; the suite skips it.
-            .with_purge_settle(std::time::Duration::from_secs(2)),
+            .with_purge_settle(Duration::from_secs(2)),
     );
     let purge = tokio::spawn({
         let slug = slug.clone();
@@ -215,17 +240,17 @@ async fn a_purge_lists_files_saved_while_other_pods_still_serve_it() {
             decommission(&pools, &slug, action).await
         }
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while org_active(&reg, &slug).await {
         assert!(std::time::Instant::now() < deadline, "never deactivated");
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let late = MediaManager::new(other.clone(), storage.clone())
         .save_bytes(
             SaveOpts::new("default", b"late".to_vec(), "text/plain", "late.txt")
                 .with_uploaded_by_id(None)
                 .with_collection_id(None)
-                .with_metadata(serde_json::json!({})),
+                .with_metadata(json!({})),
         )
         .await
         .expect("the other pod saves");
@@ -251,22 +276,17 @@ async fn purge_deletes_the_tenants_media_objects() {
     let dir = tempfile::tempdir().unwrap();
     let path = |n: &str| dir.path().join(n);
     let url = |n: &str| format!("sqlite://{}?mode=rwc", path(n).display());
-    let registry = rustango::sql::SqlitePool::connect(&url("reg.db"))
-        .await
-        .unwrap();
+    let registry = SqlitePool::connect(&url("reg.db")).await.unwrap();
     let reg = Pool::Sqlite(registry.clone());
     setup(&reg).await;
     let (disk, storage) = media_disk();
     let org_on = |name: &str, url: String| {
-        let (reg, slug) = (
-            reg.clone(),
-            format!("purge-media-{name}-{}", std::process::id()),
-        );
+        let (reg, slug) = (reg.clone(), format!("purge-media-{name}-{}", process::id()));
         async move {
-            let mut org = rustango::testkit::org_with(|o| {
+            let mut org = testkit::org_with(|o| {
                 o.slug = slug.clone();
                 o.display_name = slug.clone();
-                o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+                o.backend_kind = BackendKind::Sqlite;
                 o.database_url = Some(url);
             });
             org.save(&reg).await.unwrap();
@@ -296,7 +316,7 @@ async fn purge_deletes_the_tenants_media_objects() {
                 .where_(Org::slug.eq(slug))
                 .compile_delete()
                 .unwrap();
-            rustango::sql::delete_pool(&row, &reg).await.unwrap();
+            sql::delete_pool(&row, &reg).await.unwrap();
         }
     };
     let with_storage = || TenantPoolsConfig::default().with_media_storage(Some(storage.clone()));
@@ -383,7 +403,7 @@ async fn mysql_purge_sees_through_a_host_alias() {
         base,
         "MYSQL_TEST_URL host is no localhost / 127.0.0.1"
     );
-    let pid = std::process::id();
+    let pid = process::id();
     let db_url = |db: &str| format!("{}/{db}", base.rsplit_once('/').unwrap().0);
     let (shared, own) = (
         format!("rustango_purge_tw_{pid}"),
@@ -401,10 +421,10 @@ async fn mysql_purge_sees_through_a_host_alias() {
     let org_on = |tag: &str, url: String| {
         let (pool, slug) = (pool.clone(), format!("purge-my-{tag}-{pid}"));
         async move {
-            let mut org = rustango::testkit::org_with(|o| {
+            let mut org = testkit::org_with(|o| {
                 o.slug = slug.clone();
                 o.display_name = slug.clone();
-                o.backend_kind = rustango::core::tenant::BackendKind::MySql;
+                o.backend_kind = BackendKind::MySql;
                 o.database_url = Some(url);
             });
             org.save(&pool).await.unwrap();
@@ -430,7 +450,7 @@ async fn mysql_purge_sees_through_a_host_alias() {
                 .where_(Org::slug.eq(slug))
                 .compile_delete()
                 .unwrap();
-            rustango::sql::delete_pool(&row, &pool).await.unwrap();
+            sql::delete_pool(&row, &pool).await.unwrap();
         }
     };
     let exists = |db: String| {
@@ -487,11 +507,11 @@ async fn mysql_purge_sees_through_a_host_alias() {
     )
     .await
     .unwrap();
-    let mine = rustango::media::Media::objects()
-        .where_(rustango::media::Media::storage_key.is_in(reg_keys))
+    let mine = Media::objects()
+        .where_(Media::storage_key.is_in(reg_keys))
         .compile_delete()
         .unwrap();
-    rustango::sql::delete_pool(&mine, &pool).await.unwrap();
+    sql::delete_pool(&mine, &pool).await.unwrap();
     for db in [&shared, &own] {
         rustango::testkit::sql::query(&format!("DROP DATABASE IF EXISTS `{db}`"))
             .execute(my)
@@ -515,20 +535,20 @@ async fn sqlite_purge_deletes_a_brought_file() {
     let file = dir.path().join("brought.db");
     let url = format!("sqlite://{}?mode=rwc", file.display());
     let tenant = Pool::connect(&url).await.unwrap();
-    rustango::sql::raw_execute_pool("CREATE TABLE t (id INTEGER)", Vec::new(), &tenant)
+    sql::raw_execute_pool("CREATE TABLE t (id INTEGER)", Vec::new(), &tenant)
         .await
         .unwrap();
     tenant.close().await;
     let wal = dir.path().join("brought.db-wal");
     std::fs::write(&wal, b"").unwrap();
-    let pid = std::process::id();
+    let pid = process::id();
     let org_on = |tag: &str| {
         let (pool, url, slug) = (pool.clone(), url.clone(), format!("purge-lite-{tag}-{pid}"));
         async move {
-            let mut org = rustango::testkit::org_with(|o| {
+            let mut org = testkit::org_with(|o| {
                 o.slug = slug.clone();
                 o.display_name = slug.clone();
-                o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+                o.backend_kind = BackendKind::Sqlite;
                 o.database_url = Some(url);
             });
             org.save(&pool).await.unwrap();
@@ -543,7 +563,7 @@ async fn sqlite_purge_deletes_a_brought_file() {
         .where_(Org::slug.eq(b))
         .compile_delete()
         .unwrap();
-    rustango::sql::delete_pool(&row, &pool).await.unwrap();
+    sql::delete_pool(&row, &pool).await.unwrap();
 
     let report = purge_on(&pool, &a).await.expect("purge");
     assert!(report.database_dropped.is_some(), "{:?}", report.notes);
@@ -567,20 +587,20 @@ async fn sqlite_purge_keeps_a_file_a_template_tenant_uses() {
     };
     let dir = tempfile::tempdir().unwrap();
     let template = format!("sqlite://{}/{{slug}}.db?mode=rwc", dir.path().display());
-    let pid = std::process::id();
+    let pid = process::id();
     let (user, old) = (format!("purge-tpl-{pid}"), format!("purge-tplold-{pid}"));
     let file = dir.path().join(format!("{user}.db"));
     let url = template.replace("{slug}", &user);
     let tenant = Pool::connect(&url).await.unwrap();
-    rustango::sql::raw_execute_pool("CREATE TABLE t (id INTEGER)", Vec::new(), &tenant)
+    sql::raw_execute_pool("CREATE TABLE t (id INTEGER)", Vec::new(), &tenant)
         .await
         .unwrap();
     tenant.close().await;
     for (slug, own_url) in [(&user, None), (&old, Some(url))] {
-        let mut org = rustango::testkit::org_with(|o| {
+        let mut org = testkit::org_with(|o| {
             o.slug = slug.clone();
             o.display_name = slug.clone();
-            o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+            o.backend_kind = BackendKind::Sqlite;
             o.database_url = own_url;
         });
         org.save(&pool).await.unwrap();
@@ -602,39 +622,29 @@ async fn sqlite_purge_keeps_a_file_a_template_tenant_uses() {
         .where_(Org::slug.eq(user))
         .compile_delete()
         .unwrap();
-    rustango::sql::delete_pool(&row, &pool).await.unwrap();
+    sql::delete_pool(&row, &pool).await.unwrap();
 }
 
 /// An in-memory media disk and a registry holding it as `default`.
 #[cfg(feature = "media")]
-fn media_disk() -> (
-    std::sync::Arc<rustango::storage::InMemoryStorage>,
-    rustango::storage::StorageRegistry,
-) {
-    let disk = std::sync::Arc::new(rustango::storage::InMemoryStorage::new());
-    let storage = rustango::storage::StorageRegistry::new()
-        .set("default", disk.clone() as rustango::storage::BoxedStorage)
+fn media_disk() -> (Arc<InMemoryStorage>, StorageRegistry) {
+    let disk = Arc::new(InMemoryStorage::new());
+    let storage = StorageRegistry::new()
+        .set("default", disk.clone() as BoxedStorage)
         .with_default("default");
     (disk, storage)
 }
 
 /// Two uploads into `pool`, creating the media table if needed; their keys.
 #[cfg(feature = "media")]
-async fn upload(pool: &Pool, storage: &rustango::storage::StorageRegistry) -> Vec<String> {
+async fn upload(pool: &Pool, storage: &StorageRegistry) -> Vec<String> {
     upload_with(pool, pool, storage).await
 }
 
 /// [`upload`], creating the table through `ddl`.
 #[cfg(feature = "media")]
-async fn upload_with(
-    ddl: &Pool,
-    pool: &Pool,
-    storage: &rustango::storage::StorageRegistry,
-) -> Vec<String> {
-    use rustango::media::{Media, MediaManager, SaveOpts};
-    rustango::testkit::create_tables_for::<Media>(ddl)
-        .await
-        .unwrap();
+async fn upload_with(ddl: &Pool, pool: &Pool, storage: &StorageRegistry) -> Vec<String> {
+    testkit::create_tables_for::<Media>(ddl).await.unwrap();
     let mgr = MediaManager::new(pool.clone(), storage.clone());
     let mut keys = Vec::new();
     for file in ["a.txt", "b.txt"] {
@@ -644,7 +654,7 @@ async fn upload_with(
                     .with_key_prefix("docs".into())
                     .with_uploaded_by_id(None)
                     .with_collection_id(None)
-                    .with_metadata(serde_json::json!({})),
+                    .with_metadata(json!({})),
             )
             .await
             .unwrap();
@@ -675,11 +685,11 @@ async fn schema_purge_deletes_only_the_tenant_schemas_media() {
         .config(TenantPoolsConfig::default().with_media_storage(Some(storage.clone())));
     let public_keys = upload(&pool, &storage).await;
     let schema_org = |tag: &str| {
-        let slug = format!("purge_media_{tag}_{}", std::process::id());
-        rustango::testkit::org_with(|o| {
+        let slug = format!("purge_media_{tag}_{}", process::id());
+        testkit::org_with(|o| {
             o.slug = slug.replace('_', "-");
             o.display_name = slug.clone();
-            o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+            o.storage_mode = StorageMode::Schema;
             o.schema_name = Some(slug);
         })
     };
@@ -690,7 +700,7 @@ async fn schema_purge_deletes_only_the_tenant_schemas_media() {
     // The schema exists and holds the tenant's media.
     let mut org = schema_org("live");
     org.save(&pool).await.unwrap();
-    rustango::testkit::migrate_schema_tenant(&pools, &org, &registry_url())
+    testkit::migrate_schema_tenant(&pools, &org, &registry_url())
         .await
         .expect("migrate tenant");
     // The tenant role cannot create the table; the registry login can.
@@ -719,11 +729,11 @@ async fn schema_purge_deletes_only_the_tenant_schemas_media() {
             "public's {key} was deleted"
         );
     }
-    let mine = rustango::media::Media::objects()
-        .where_(rustango::media::Media::storage_key.is_in(public_keys))
+    let mine = Media::objects()
+        .where_(Media::storage_key.is_in(public_keys))
         .compile_delete()
         .unwrap();
-    rustango::sql::delete_pool(&mine, &pool).await.unwrap();
+    sql::delete_pool(&mine, &pool).await.unwrap();
 }
 
 /// Database mode on Postgres deletes the tenant database's media.
@@ -778,16 +788,16 @@ async fn schema_purge_evicts_the_scoped_pool() {
     let Pool::Postgres(pg) = &pool else {
         unreachable!()
     };
-    let slug = format!("purge-schema-{}", std::process::id());
-    let mut org = rustango::testkit::org_with(|o| {
+    let slug = format!("purge-schema-{}", process::id());
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.clone();
         o.display_name = slug.clone();
-        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+        o.storage_mode = StorageMode::Schema;
         o.schema_name = Some(slug.clone());
     });
     org.save(&pool).await.expect("insert org");
     let pools = TenantPools::new(pg.clone());
-    rustango::testkit::migrate_schema_tenant(&pools, &org, &registry_url())
+    testkit::migrate_schema_tenant(&pools, &org, &registry_url())
         .await
         .expect("migrate tenant");
     pools.scoped_pool(&org).await.expect("scoped pool");
@@ -814,8 +824,8 @@ async fn schema_purge_evicts_the_scoped_pool() {
 #[cfg(feature = "postgres")]
 async fn org_with_database(pool: &Pool, tag: &str) -> (Org, String) {
     let pg = pool.as_postgres().expect("a Postgres pool");
-    let slug = format!("purge-{tag}-{}", std::process::id());
-    let db = format!("rustango_purge_{tag}_{}", std::process::id());
+    let slug = format!("purge-{tag}-{}", process::id());
+    let db = format!("rustango_purge_{tag}_{}", process::id());
     let _ =
         rustango::testkit::sql::query(&format!("DROP DATABASE IF EXISTS \"{db}\" WITH (FORCE)"))
             .execute(pg)
@@ -825,10 +835,10 @@ async fn org_with_database(pool: &Pool, tag: &str) -> (Org, String) {
         .await
         .unwrap();
     let url = rustango::testkit::matrix::Backend::Postgres.url().unwrap();
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = slug;
         o.display_name = tag.into();
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = Some(format!("{}/{db}", url.rsplit_once('/').unwrap().0));
     });
     org.save(pool).await.expect("insert org");
@@ -917,7 +927,7 @@ async fn database_purge_wins_against_a_pod_that_reconnects() {
 #[tokio::test]
 #[allow(irrefutable_let_patterns)]
 async fn database_purge_ignores_an_autovacuum_worker() {
-    use rustango::sql::sqlx::{Connection as _, PgConnection};
+    use rustango::sql::sqlx::Connection as _;
     let _guard = rustango::testkit::matrix::live_lock().lock().await;
     let Some(pool) = rustango::testkit::matrix::Backend::Postgres.pool().await else {
         eprintln!("DATABASE_URL not set — skipping");
@@ -951,7 +961,7 @@ async fn database_purge_ignores_an_autovacuum_worker() {
     .await
     .unwrap();
     tenant.close().await.unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
     loop {
         let workers: i64 = rustango::sql::sqlx::query_scalar(
             "SELECT count(*) FROM pg_stat_activity \
@@ -968,7 +978,7 @@ async fn database_purge_ignores_an_autovacuum_worker() {
             std::time::Instant::now() < deadline,
             "autovacuum never visited {db}"
         );
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
     let report = purge_on(&pool, &org.slug).await.expect("purge");
@@ -984,7 +994,7 @@ async fn database_purge_ignores_an_autovacuum_worker() {
 #[tokio::test]
 #[allow(irrefutable_let_patterns)]
 async fn database_purge_refuses_while_a_foreign_session_is_open() {
-    use rustango::sql::sqlx::{Connection as _, PgConnection};
+    use rustango::sql::sqlx::Connection as _;
     let _guard = rustango::testkit::matrix::live_lock().lock().await;
     let Some(pool) = rustango::testkit::matrix::Backend::Postgres.pool().await else {
         eprintln!("DATABASE_URL not set — skipping");
@@ -1027,15 +1037,15 @@ async fn database_purge_sees_a_tenant_stored_under_a_backend_alias() {
     };
     setup(&pool).await;
     let (a, db) = org_with_database(&pool, "alias").await;
-    let mut b = rustango::testkit::org_with(|o| {
-        o.slug = format!("purge-alias-b-{}", std::process::id());
+    let mut b = testkit::org_with(|o| {
+        o.slug = format!("purge-alias-b-{}", process::id());
         o.display_name = "alias b".into();
         o.database_url = a.database_url.clone();
     });
     b.save(&pool).await.expect("insert org b");
     let b_id = *b.id.get().unwrap();
     // The ORM writes only stored names: an older row, behind it.
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "UPDATE rustango_orgs SET backend_kind = 'pg' WHERE id = $1",
         vec![b_id.into()],
         &pool,
@@ -1061,7 +1071,7 @@ async fn database_purge_sees_a_tenant_stored_under_a_backend_alias() {
         .where_(Org::id.eq(b_id))
         .compile_delete()
         .unwrap();
-    rustango::sql::delete_pool(&others, &pool).await.unwrap();
+    sql::delete_pool(&others, &pool).await.unwrap();
     purge_on(&pool, &a.slug)
         .await
         .expect("purge once it is alone");
@@ -1081,11 +1091,11 @@ async fn database_purge_refuses_the_registry_database() {
     let Pool::Postgres(pg) = &pool else {
         unreachable!()
     };
-    let slug = format!("purge-registry-{}", std::process::id());
-    let mut org = rustango::testkit::org_with(|o| {
+    let slug = format!("purge-registry-{}", process::id());
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.clone();
         o.display_name = slug.clone();
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = Some(rustango::testkit::matrix::Backend::Postgres.url().unwrap());
     });
     org.save(&pool).await.expect("insert org");
@@ -1125,30 +1135,26 @@ async fn schema_purge_refuses_a_shared_or_reserved_schema() {
     let Pool::Postgres(pg) = &pool else {
         unreachable!()
     };
-    let shared = format!("purge_shared_{}", std::process::id());
+    let shared = format!("purge_shared_{}", process::id());
     // A legacy pair: one by slug default, one by explicit name.
-    let mut owner = rustango::testkit::org_with(|o| {
+    let mut owner = testkit::org_with(|o| {
         o.slug = shared.replace('_', "-");
         o.display_name = "owner".into();
-        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+        o.storage_mode = StorageMode::Schema;
         o.schema_name = Some(shared.clone());
     });
     owner.save(&pool).await.unwrap();
-    rustango::testkit::migrate_schema_tenant(
-        &TenantPools::new(pg.clone()),
-        &owner,
-        &registry_url(),
-    )
-    .await
-    .expect("migrate tenant");
+    testkit::migrate_schema_tenant(&TenantPools::new(pg.clone()), &owner, &registry_url())
+        .await
+        .expect("migrate tenant");
     rustango::testkit::sql::query(&format!("CREATE TABLE \"{shared}\".marker (id INT)"))
         .execute(pg)
         .await
         .unwrap();
-    let mut legacy = rustango::testkit::org_with(|o| {
+    let mut legacy = testkit::org_with(|o| {
         o.slug = format!("{}-legacy", owner.slug);
         o.display_name = "legacy".into();
-        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+        o.storage_mode = StorageMode::Schema;
         o.schema_name = Some(shared.clone());
     });
     legacy.save(&pool).await.unwrap();
@@ -1194,7 +1200,7 @@ async fn schema_purge_refuses_a_reserved_schema() {
     let Pool::Postgres(pg) = &pool else {
         unreachable!()
     };
-    let db = format!("rustango_purge_reserved_{}", std::process::id());
+    let db = format!("rustango_purge_reserved_{}", process::id());
     let _ =
         rustango::testkit::sql::query(&format!("DROP DATABASE IF EXISTS \"{db}\" WITH (FORCE)"))
             .execute(pg)
@@ -1204,16 +1210,15 @@ async fn schema_purge_refuses_a_reserved_schema() {
         .await
         .unwrap();
     let url = rustango::testkit::matrix::Backend::Postgres.url().unwrap();
-    let private =
-        rustango::sql::PgPool::connect(&format!("{}/{db}", url.rsplit_once('/').unwrap().0))
-            .await
-            .unwrap();
+    let private = PgPool::connect(&format!("{}/{db}", url.rsplit_once('/').unwrap().0))
+        .await
+        .unwrap();
     let registry = Pool::from(private.clone());
     setup(&registry).await;
-    let mut reserved = rustango::testkit::org_with(|o| {
+    let mut reserved = testkit::org_with(|o| {
         o.slug = "reserved".into();
         o.display_name = "public".into();
-        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+        o.storage_mode = StorageMode::Schema;
         o.schema_name = Some("public".into());
     });
     reserved.save(&registry).await.unwrap();
@@ -1240,7 +1245,7 @@ async fn schema_purge_refuses_a_reserved_schema() {
 async fn purge_ext_a_after<F, Fut>(tag: &str, sql: &str, check: F)
 where
     F: FnOnce(Result<Report, TenancyError>, Pool) -> Fut,
-    Fut: std::future::Future<Output = ()>,
+    Fut: Future<Output = ()>,
 {
     purge_first_of(tag, ["ext_a", "ext_b"], sql, check).await;
 }
@@ -1251,7 +1256,7 @@ where
 async fn purge_first_of<F, Fut>(tag: &str, schemas: [&str; 2], sql: &str, check: F)
 where
     F: FnOnce(Result<Report, TenancyError>, Pool) -> Fut,
-    Fut: std::future::Future<Output = ()>,
+    Fut: Future<Output = ()>,
 {
     let _guard = rustango::testkit::matrix::live_lock().lock().await;
     let Some(pool) = rustango::testkit::matrix::Backend::Postgres.pool().await else {
@@ -1261,7 +1266,7 @@ where
     let Pool::Postgres(pg) = &pool else {
         unreachable!()
     };
-    let db = format!("rustango_purge_{tag}_{}", std::process::id());
+    let db = format!("rustango_purge_{tag}_{}", process::id());
     let _ =
         rustango::testkit::sql::query(&format!("DROP DATABASE IF EXISTS \"{db}\" WITH (FORCE)"))
             .execute(pg)
@@ -1271,24 +1276,23 @@ where
         .await
         .unwrap();
     let url = rustango::testkit::matrix::Backend::Postgres.url().unwrap();
-    let private =
-        rustango::sql::PgPool::connect(&format!("{}/{db}", url.rsplit_once('/').unwrap().0))
-            .await
-            .unwrap();
+    let private = PgPool::connect(&format!("{}/{db}", url.rsplit_once('/').unwrap().0))
+        .await
+        .unwrap();
     let registry = Pool::from(private.clone());
     setup(&registry).await;
     let [a, b] = schemas;
     let private_url = format!("{}/{db}", url.rsplit_once('/').unwrap().0);
     let pools = TenantPools::new(private.clone());
     for (slug, name) in [("ext-a", a), ("ext-b", b)] {
-        let mut org = rustango::testkit::org_with(|o| {
+        let mut org = testkit::org_with(|o| {
             o.slug = slug.into();
             o.display_name = name.into();
-            o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+            o.storage_mode = StorageMode::Schema;
             o.schema_name = Some(name.into());
         });
         org.save(&registry).await.unwrap();
-        rustango::testkit::migrate_schema_tenant(&pools, &org, &private_url)
+        testkit::migrate_schema_tenant(&pools, &org, &private_url)
             .await
             .expect("migrate tenant");
     }
@@ -1428,7 +1432,7 @@ async fn schema_purge_drops_an_extension_only_it_uses() {
 #[tokio::test]
 #[allow(irrefutable_let_patterns)]
 async fn database_purge_refuses_a_database_another_tenant_shares() {
-    use rustango::sql::sqlx::{Connection as _, PgConnection};
+    use rustango::sql::sqlx::Connection as _;
     let _guard = rustango::testkit::matrix::live_lock().lock().await;
     let Some(pool) = rustango::testkit::matrix::Backend::Postgres.pool().await else {
         eprintln!("DATABASE_URL not set — skipping");
@@ -1437,10 +1441,10 @@ async fn database_purge_refuses_a_database_another_tenant_shares() {
     setup(&pool).await;
     let (a, db) = org_with_database(&pool, "sharea").await;
     let url = a.database_url.clone().unwrap();
-    let mut b = rustango::testkit::org_with(|o| {
+    let mut b = testkit::org_with(|o| {
         o.slug = format!("{}-b", a.slug);
         o.display_name = "b".into();
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = Some(url.clone());
     });
     b.save(&pool).await.unwrap();
@@ -1480,7 +1484,7 @@ async fn database_purge_refuses_a_database_another_tenant_shares() {
 #[tokio::test]
 #[allow(irrefutable_let_patterns)]
 async fn database_purge_refuses_an_idle_tenant_on_a_host_alias() {
-    use rustango::sql::sqlx::{Connection as _, PgConnection};
+    use rustango::sql::sqlx::Connection as _;
     let _guard = rustango::testkit::matrix::live_lock().lock().await;
     let Some(pool) = rustango::testkit::matrix::Backend::Postgres.pool().await else {
         eprintln!("DATABASE_URL not set — skipping");
@@ -1498,10 +1502,10 @@ async fn database_purge_refuses_an_idle_tenant_on_a_host_alias() {
         alias, url,
         "DATABASE_URL names neither localhost nor 127.0.0.1"
     );
-    let mut b = rustango::testkit::org_with(|o| {
+    let mut b = testkit::org_with(|o| {
         o.slug = format!("{}-b", a.slug);
         o.display_name = "b".into();
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = Some(alias);
     });
     b.save(&pool).await.unwrap();
@@ -1543,10 +1547,10 @@ async fn database_purge_refuses_a_tenant_whose_url_names_no_database() {
     let url = a.database_url.clone().unwrap();
     let (_, server) = url.rsplit_once('@').unwrap();
     let server = server.split('/').next().unwrap();
-    let mut b = rustango::testkit::org_with(|o| {
+    let mut b = testkit::org_with(|o| {
         o.slug = format!("{}-b", a.slug);
         o.display_name = "b".into();
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = Some(format!("postgres://{db}:wrong@{server}"));
     });
     b.save(&pool).await.unwrap();
@@ -1576,10 +1580,10 @@ async fn database_purge_skips_a_tenant_whose_url_does_not_resolve() {
     };
     setup(&pool).await;
     let (a, db) = org_with_database(&pool, "unres").await;
-    let mut b = rustango::testkit::org_with(|o| {
+    let mut b = testkit::org_with(|o| {
         o.slug = format!("{}-b", a.slug);
         o.display_name = "b".into();
-        o.backend_kind = rustango::core::tenant::BackendKind::MySql;
+        o.backend_kind = BackendKind::MySql;
         o.database_url = Some("env://RUSTANGO_PURGE_TEST_UNSET_URL".into());
     });
     b.save(&pool).await.unwrap();
@@ -1611,11 +1615,11 @@ async fn database_purge_refuses_the_registry_under_another_host_name() {
         alias, url,
         "DATABASE_URL names neither localhost nor 127.0.0.1"
     );
-    let slug = format!("purge-alias-{}", std::process::id());
-    let mut org = rustango::testkit::org_with(|o| {
+    let slug = format!("purge-alias-{}", process::id());
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.clone();
         o.display_name = slug.clone();
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = Some(alias);
     });
     org.save(&pool).await.unwrap();
@@ -1647,7 +1651,7 @@ async fn database_purge_does_not_end_another_tenants_tagged_session() {
     // Not in this registry, so only its session can speak for it.
     let b = {
         let mut o = a.clone();
-        o.id = rustango::sql::Auto::Set(i64::from(i32::MAX) + i64::from(std::process::id()));
+        o.id = rustango::sql::Auto::Set(i64::from(i32::MAX) + i64::from(process::id()));
         o.slug = format!("{}-b", a.slug);
         o.database_url = a.database_url.clone();
         o
@@ -1687,7 +1691,6 @@ async fn org_active(pool: &Pool, slug: &str) -> bool {
 /// The media lists the runs of `slug` hold, as stored.
 #[cfg(all(feature = "sqlite", feature = "media"))]
 async fn media_lists(pool: &Pool, slug: &str) -> Vec<String> {
-    use rustango::tenancy::provision_store::{events_since, ProvisioningRun};
     let runs: Vec<ProvisioningRun> = ProvisioningRun::objects()
         .where_(ProvisioningRun::slug.eq(slug.to_owned()))
         .fetch(pool)
@@ -1711,7 +1714,7 @@ async fn media_lists(pool: &Pool, slug: &str) -> Vec<String> {
 #[cfg(all(feature = "sqlite", feature = "media"))]
 struct Shelf {
     dir: tempfile::TempDir,
-    raw: rustango::sql::SqlitePool,
+    raw: SqlitePool,
     reg: Pool,
 }
 
@@ -1728,7 +1731,7 @@ impl Shelf {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
-        let raw = rustango::sql::SqlitePool::connect(&url).await.unwrap();
+        let raw = SqlitePool::connect(&url).await.unwrap();
         let reg = Pool::Sqlite(raw.clone());
         setup(&reg).await;
         Self { dir, raw, reg }
@@ -1739,12 +1742,12 @@ impl Shelf {
     }
 
     async fn tenant(&self, tag: &str, database: &str) -> Org {
-        let slug = format!("purge-{tag}-{}", std::process::id());
-        let mut org = rustango::testkit::org_with(|o| {
+        let slug = format!("purge-{tag}-{}", process::id());
+        let mut org = testkit::org_with(|o| {
             o.slug = slug.clone();
             o.display_name = slug;
             o.active = false;
-            o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+            o.backend_kind = BackendKind::Sqlite;
             o.database_url = Some(self.url(database));
         });
         org.save(&self.reg).await.unwrap();
@@ -1761,7 +1764,8 @@ impl Shelf {
         drop: &[(&str, &str)],
     ) {
         use rustango::sql::UpdaterPool as _;
-        use rustango::tenancy::provision_store::{self as store, ProvisioningEvent, RunKind};
+        use rustango::tenancy::provision_store as store;
+        use rustango::tenancy::provision_store::ProvisioningEvent;
         let run = store::open_operation_run(&self.reg, RunKind::Purge, org, None)
             .await
             .unwrap();
@@ -1774,7 +1778,7 @@ impl Shelf {
                 .unwrap();
         }
         let path = self.dir.path().canonicalize().unwrap().join(database);
-        let list = serde_json::json!({
+        let list = json!({
             "place": format!("sqlite {}", path.display()),
             "complete": true,
             "files": keys.iter().map(|k| ("default", k)).collect::<Vec<_>>(),
@@ -1795,7 +1799,7 @@ impl Shelf {
     async fn purge(
         &self,
         org: &Org,
-        storage: Option<rustango::storage::StorageRegistry>,
+        storage: Option<StorageRegistry>,
     ) -> Result<Report, TenancyError> {
         let config = rustango::tenancy::TenantPoolsConfig::default().with_media_storage(storage);
         let pools = TenantPools::new(self.raw.clone()).config(config);
@@ -1945,17 +1949,17 @@ struct DeadDisk(std::sync::atomic::AtomicUsize);
 #[cfg(all(feature = "sqlite", feature = "media"))]
 #[async_trait::async_trait]
 impl rustango::storage::Storage for DeadDisk {
-    async fn save(&self, _: &str, _: &[u8]) -> Result<(), rustango::storage::StorageError> {
+    async fn save(&self, _: &str, _: &[u8]) -> Result<(), StorageError> {
         Ok(())
     }
-    async fn load(&self, key: &str) -> Result<Vec<u8>, rustango::storage::StorageError> {
-        Err(rustango::storage::StorageError::NotFound(key.to_owned()))
+    async fn load(&self, key: &str) -> Result<Vec<u8>, StorageError> {
+        Err(StorageError::NotFound(key.to_owned()))
     }
-    async fn delete(&self, _: &str) -> Result<(), rustango::storage::StorageError> {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Err(rustango::storage::StorageError::Io("disk is down".into()))
+    async fn delete(&self, _: &str) -> Result<(), StorageError> {
+        self.0.fetch_add(1, atomic::Ordering::Relaxed);
+        Err(StorageError::Io("disk is down".into()))
     }
-    async fn exists(&self, _: &str) -> Result<bool, rustango::storage::StorageError> {
+    async fn exists(&self, _: &str) -> Result<bool, StorageError> {
         Ok(true)
     }
     fn url(&self, _: &str) -> Option<String> {
@@ -1968,7 +1972,6 @@ impl rustango::storage::Storage for DeadDisk {
 #[cfg(all(feature = "sqlite", feature = "media"))]
 #[tokio::test]
 async fn a_long_media_delete_shows_progress_and_gives_up_on_a_dead_disk() {
-    use rustango::tenancy::provision_store::{events_since, ProvisioningRun};
     let shelf = Shelf::new().await;
 
     let (_disk, storage) = media_disk();
@@ -1995,9 +1998,9 @@ async fn a_long_media_delete_shows_progress_and_gives_up_on_a_dead_disk() {
         "{events:?}"
     );
 
-    let dead = std::sync::Arc::new(DeadDisk(0.into()));
-    let storage = rustango::storage::StorageRegistry::new()
-        .set("default", dead.clone() as rustango::storage::BoxedStorage)
+    let dead = Arc::new(DeadDisk(0.into()));
+    let storage = StorageRegistry::new()
+        .set("default", dead.clone() as BoxedStorage)
         .with_default("default");
     let org = shelf.tenant("dead-disk", "dead-disk.db").await;
     let keys = made_up_keys(20);
@@ -2005,7 +2008,7 @@ async fn a_long_media_delete_shows_progress_and_gives_up_on_a_dead_disk() {
         .earlier_purge(&org, "dead-disk.db", &keys, DROPPED)
         .await;
     let report = shelf.purge(&org, Some(storage)).await.expect("purge");
-    assert_eq!(dead.0.load(std::sync::atomic::Ordering::Relaxed), 5);
+    assert_eq!(dead.0.load(atomic::Ordering::Relaxed), 5);
     assert_eq!((report.media_deleted, report.media_left.len()), (0, 20));
     assert!(
         report.notes.iter().any(|n| n.contains("in a row")),
@@ -2023,7 +2026,7 @@ async fn a_long_media_delete_shows_progress_and_gives_up_on_a_dead_disk() {
 #[cfg(all(feature = "sqlite", feature = "media"))]
 #[tokio::test]
 async fn a_purge_beside_a_running_one_says_when_to_try_again() {
-    use rustango::tenancy::provision_store::{self as store, RunKind};
+    use rustango::tenancy::provision_store as store;
     let shelf = Shelf::new().await;
     let org = shelf.tenant("twice", "twice.db").await;
     let run = store::open_operation_run(&shelf.reg, RunKind::Purge, &org, None)
@@ -2064,7 +2067,7 @@ async fn mysql_purge_leaves_the_files_of_a_database_that_changed_hands() {
     let Pool::Mysql(my) = &pool else {
         unreachable!()
     };
-    let pid = std::process::id();
+    let pid = process::id();
     let (x, y) = (
         format!("rustango_purge_hand_x_{pid}"),
         format!("rustango_purge_hand_y_{pid}"),
@@ -2079,10 +2082,10 @@ async fn mysql_purge_leaves_the_files_of_a_database_that_changed_hands() {
     let base = rustango::testkit::matrix::Backend::MySql.url().unwrap();
     let url = |db: &str| format!("{}/{db}", base.rsplit_once('/').unwrap().0);
     let org = |tag: &str| {
-        rustango::testkit::org_with(|o| {
+        testkit::org_with(|o| {
             o.slug = format!("purge-hand-{tag}-{pid}");
             o.display_name = o.slug.clone();
-            o.backend_kind = rustango::core::tenant::BackendKind::MySql;
+            o.backend_kind = BackendKind::MySql;
             o.database_url = Some(url(&x));
         })
     };
@@ -2153,7 +2156,7 @@ async fn mysql_purge_reports_a_locked_database_and_runs_again() {
     let Pool::Mysql(my) = &pool else {
         unreachable!()
     };
-    let pid = std::process::id();
+    let pid = process::id();
     let (db, slug) = (
         format!("rustango_purge_lock_{pid}"),
         format!("purge-my-lock-{pid}"),
@@ -2167,11 +2170,11 @@ async fn mysql_purge_reports_a_locked_database_and_runs_again() {
     .unwrap();
     let base = rustango::testkit::matrix::Backend::MySql.url().unwrap();
     let org = |active: bool| {
-        rustango::testkit::org_with(|o| {
+        testkit::org_with(|o| {
             o.slug = slug.clone();
             o.display_name = slug.clone();
             o.active = active;
-            o.backend_kind = rustango::core::tenant::BackendKind::MySql;
+            o.backend_kind = BackendKind::MySql;
             o.database_url = Some(format!("{}/{db}", base.rsplit_once('/').unwrap().0));
         })
     };
@@ -2255,15 +2258,15 @@ async fn schema_purge_reports_a_locked_schema_and_runs_again() {
     let Pool::Postgres(pg) = &pool else {
         unreachable!()
     };
-    let slug = format!("purge-lock-{}", std::process::id());
-    let mut org = rustango::testkit::org_with(|o| {
+    let slug = format!("purge-lock-{}", process::id());
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.clone();
         o.display_name = slug.clone();
-        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+        o.storage_mode = StorageMode::Schema;
         o.schema_name = Some(slug.clone());
     });
     org.save(&pool).await.expect("insert org");
-    rustango::testkit::migrate_schema_tenant(&TenantPools::new(pg.clone()), &org, &registry_url())
+    testkit::migrate_schema_tenant(&TenantPools::new(pg.clone()), &org, &registry_url())
         .await
         .expect("migrate tenant");
     rustango::testkit::sql::raw_sql(&format!("CREATE TABLE \"{slug}\".held (id INT)"))
@@ -2288,9 +2291,7 @@ async fn schema_purge_reports_a_locked_schema_and_runs_again() {
     let (before, waits) = (tables().await, lock_timeout().await);
 
     // Its own pool: one free connection is then left to show the setting.
-    let other = rustango::sql::PgPool::connect(&registry_url())
-        .await
-        .unwrap();
+    let other = PgPool::connect(&registry_url()).await.unwrap();
     let mut held = other.begin().await.unwrap();
     rustango::testkit::sql::query(&format!("SELECT * FROM \"{slug}\".held"))
         .execute(&mut *held)
@@ -2336,7 +2337,7 @@ async fn database_purge_reports_a_locked_database_and_runs_again() {
     assert!(matches!(err, TenancyError::InUse { .. }), "{err:?}");
     assert!(err.to_string().contains(&db), "{err}");
     assert!(database_exists(&pool, &db).await);
-    let open = rustango::sql::PgPool::connect(org.database_url.as_deref().unwrap())
+    let open = PgPool::connect(org.database_url.as_deref().unwrap())
         .await
         .expect("the database still refuses connections");
     open.close().await;

@@ -13,6 +13,7 @@
 #![cfg(feature = "mysql")]
 
 use std::sync::OnceLock;
+use tokio::sync::Mutex;
 
 use rustango::core::funcs;
 use rustango::core::{Expr, FieldType, Op, SqlValue, WhereExpr, F};
@@ -32,9 +33,9 @@ pub struct Demo {
     pub amount: i64,
 }
 
-fn serial_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+fn serial_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
 }
 
 async fn pool() -> Option<Pool> {

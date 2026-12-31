@@ -33,6 +33,7 @@
 //! backend that does not implement that method returns an error rather
 //! than clearing other namespaces.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -225,15 +226,12 @@ impl Cache for ScopedCache {
 
     /// The returned map uses the caller's **unprefixed** keys. The
     /// prefix must not leak back out.
-    async fn get_many(
-        &self,
-        keys: &[&str],
-    ) -> Result<std::collections::HashMap<String, String>, CacheError> {
+    async fn get_many(&self, keys: &[&str]) -> Result<HashMap<String, String>, CacheError> {
         let scoped: Vec<String> = keys.iter().map(|k| self.k(k)).collect();
         let refs: Vec<&str> = scoped.iter().map(String::as_str).collect();
         let got = self.inner.get_many(&refs).await?;
         // Map back by position: `scoped[i]` corresponds to `keys[i]`.
-        let mut out = std::collections::HashMap::with_capacity(got.len());
+        let mut out = HashMap::with_capacity(got.len());
         for (i, sk) in scoped.iter().enumerate() {
             if let Some(v) = got.get(sk) {
                 out.insert(keys[i].to_owned(), v.clone());
@@ -309,14 +307,12 @@ mod tests {
     /// `set_forever` beats the inner default TTL, through the scope too.
     #[tokio::test]
     async fn set_forever_outlives_the_default_ttl() {
-        let inner: BoxedCache = Arc::new(InMemoryCache::with_default_ttl(
-            std::time::Duration::from_millis(1),
-        ));
+        let inner: BoxedCache = Arc::new(InMemoryCache::with_default_ttl(Duration::from_millis(1)));
         let scoped = ScopedCache::new(inner.clone(), "acme");
         inner.set_forever("bare", "1").await.unwrap();
         scoped.set_forever("k", "1").await.unwrap();
         inner.set("lapses", "1", None).await.unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(inner.exists("bare").await.unwrap());
         assert!(scoped.exists("k").await.unwrap());
         assert!(!inner.exists("lapses").await.unwrap());

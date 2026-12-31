@@ -1,6 +1,14 @@
 //! Tenancy errors.
 
+use super::decommission::Report;
+use crate::cli_args::ArgError;
+use crate::core::tenant::BackendKind;
+use crate::core::UnknownVariant;
+use crate::http::api_errors::ApiError;
+use crate::http::error_pages;
 use crate::sql::sqlx;
+use axum::response::Response;
+use rustango::sql::UnsavedRow;
 
 use super::secrets::SecretsError;
 
@@ -22,7 +30,7 @@ pub enum TenancyError {
 
     /// A `manage` verb got wrong arguments, or `--help`.
     #[error(transparent)]
-    Usage(crate::cli_args::ArgError),
+    Usage(ArgError),
 
     /// `Org.database_url` resolution via [`super::SecretsResolver`]
     /// failed (vault outage, missing env var, malformed reference).
@@ -145,7 +153,7 @@ pub enum TenancyError {
     #[error("{}", stopped(.source, .report))]
     #[non_exhaustive]
     PurgeStopped {
-        report: Box<super::decommission::Report>,
+        report: Box<Report>,
         source: Box<TenancyError>,
     },
 
@@ -184,8 +192,8 @@ pub enum TenancyError {
     #[non_exhaustive]
     BackendMismatch {
         slug: String,
-        org: crate::core::tenant::BackendKind,
-        serving: crate::core::tenant::BackendKind,
+        org: BackendKind,
+        serving: BackendKind,
     },
 
     /// The registry was made by an older rustango and is not migrated.
@@ -224,7 +232,7 @@ pub enum TenancyError {
     PermissionSource(#[from] crate::auth::permissions::PermissionSourceError),
 }
 
-fn stopped(why: &dyn std::fmt::Display, report: &super::decommission::Report) -> String {
+fn stopped(why: &dyn std::fmt::Display, report: &Report) -> String {
     let gone = report.already_gone().unwrap_or_default();
     format!("{why}. Already gone: {gone}. The tenant is switched off; purge it again to finish")
 }
@@ -233,14 +241,14 @@ crate::sql::from_driver!(TenancyError, Driver);
 crate::sql::retry_error!(TenancyError, [Exec, Migrate], driver Driver);
 
 /// A storage mode or backend name that names no variant.
-impl From<crate::core::UnknownVariant> for TenancyError {
-    fn from(e: crate::core::UnknownVariant) -> Self {
+impl From<UnknownVariant> for TenancyError {
+    fn from(e: UnknownVariant) -> Self {
         Self::Validation(e.to_string())
     }
 }
 
-impl From<rustango::sql::UnsavedRow> for TenancyError {
-    fn from(e: rustango::sql::UnsavedRow) -> Self {
+impl From<UnsavedRow> for TenancyError {
+    fn from(e: UnsavedRow) -> Self {
         Self::Exec(e.into())
     }
 }
@@ -255,21 +263,18 @@ impl TenancyError {
     }
 
     /// The 503 for [`Self::PoolBusy`], with `Retry-After`.
-    pub(crate) fn pool_busy_response() -> axum::response::Response {
+    pub(crate) fn pool_busy_response() -> Response {
         use axum::response::IntoResponse as _;
-        let err =
-            crate::http::api_errors::ApiError::unavailable("tenant is starting up, try again", 1);
-        crate::http::error_pages::with_page_words(err.into_response())
+        let err = ApiError::unavailable("tenant is starting up, try again", 1);
+        error_pages::with_page_words(err.into_response())
     }
 
     /// The 503 a tenant in maintenance answers, with `Retry-After`.
-    pub(crate) fn maintenance_response() -> axum::response::Response {
+    pub(crate) fn maintenance_response() -> Response {
         use axum::response::IntoResponse as _;
-        let err = crate::http::api_errors::ApiError::unavailable(
-            "this tenant is in maintenance: migrations must be run",
-            60,
-        );
-        crate::http::error_pages::with_page_words(err.into_response())
+        let err =
+            ApiError::unavailable("this tenant is in maintenance: migrations must be run", 60);
+        error_pages::with_page_words(err.into_response())
     }
 
     /// What a purge that stopped had already removed.
@@ -405,8 +410,8 @@ impl From<crate::core::tenant::BadOrgRow> for TenancyError {
     }
 }
 
-impl From<crate::cli_args::ArgError> for TenancyError {
-    fn from(e: crate::cli_args::ArgError) -> Self {
+impl From<ArgError> for TenancyError {
+    fn from(e: ArgError) -> Self {
         Self::Usage(e)
     }
 }

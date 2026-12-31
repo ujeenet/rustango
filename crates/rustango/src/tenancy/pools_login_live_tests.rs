@@ -8,6 +8,7 @@ use crate::sql::{raw_query_pool, Pool};
 use crate::tenancy::logins::{
     Fleet, Grantor, LiveRun, LoginDeriver, LoginError, ProbeAt, RUN_SECRET,
 };
+use crate::tenancy::migrate_v2;
 
 fn secret(bytes: [u8; 32]) -> SessionSecret {
     SessionSecret::from_bytes(bytes.to_vec())
@@ -140,7 +141,7 @@ async fn migrate_and_background_log_in_mid_rotation<DB: TenantDb>(var: &str, bac
 
     let reg = registry(&r).await;
     let rotating = pools::<DB>(&reg, [1; 32], Some(RUN_SECRET));
-    let target = crate::tenancy::migrate_v2::target_as(&rotating, &acme, r.url.expose(), None)
+    let target = migrate_v2::target_as(&rotating, &acme, r.url.expose(), None)
         .await
         .expect("migrate target");
     let open = target
@@ -169,7 +170,7 @@ async fn migrate_and_background_log_in_mid_rotation<DB: TenantDb>(var: &str, bac
 
     // Without the previous secret, migrate is refused, typed.
     let current_only = pools::<DB>(&reg, [1; 32], None);
-    let target = crate::tenancy::migrate_v2::target_as(&current_only, &acme, r.url.expose(), None)
+    let target = migrate_v2::target_as(&current_only, &acme, r.url.expose(), None)
         .await
         .expect("migrate target");
     let refused = target.open().await.map(drop);

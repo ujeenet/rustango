@@ -5,6 +5,9 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::response::Response;
+use axum::Router;
+use rustango::theme;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -30,7 +33,7 @@ fn unique(prefix: &str) -> String {
 }
 
 struct Booted {
-    app: axum::Router,
+    app: Router,
     username: String,
     slug: String,
     _tmp: tempfile::TempDir,
@@ -87,7 +90,7 @@ async fn boot() -> Booted {
         )
         .router();
     Booted {
-        app: axum::Router::new().nest(PREFIX, console),
+        app: Router::new().nest(PREFIX, console),
         username,
         slug,
         _tmp: tmp,
@@ -95,11 +98,11 @@ async fn boot() -> Booted {
     }
 }
 
-async fn send(app: &axum::Router, req: Request<Body>) -> axum::response::Response {
+async fn send(app: &Router, req: Request<Body>) -> Response {
     app.clone().oneshot(req).await.unwrap()
 }
 
-fn location(resp: &axum::response::Response) -> String {
+fn location(resp: &Response) -> String {
     resp.headers()
         .get(header::LOCATION)
         .expect("a redirect")
@@ -315,7 +318,7 @@ fn min_length_attr() -> String {
 /// own static path, so one stylesheet restyles it like the admin.
 #[tokio::test]
 async fn the_console_loads_the_shared_theme_and_the_override() {
-    rustango::theme::set_css(".console-probe { --rg-r2: 0px; }").unwrap();
+    theme::set_css(".console-probe { --rg-r2: 0px; }").unwrap();
     let b = boot().await;
     let req = Request::builder()
         .uri(format!("{PREFIX}/login"))
@@ -347,5 +350,5 @@ async fn the_console_loads_the_shared_theme_and_the_override() {
     assert_eq!(resp.status(), 200);
     let css = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     assert_eq!(&css[..], b".console-probe { --rg-r2: 0px; }");
-    rustango::theme::set_css("").unwrap();
+    theme::set_css("").unwrap();
 }

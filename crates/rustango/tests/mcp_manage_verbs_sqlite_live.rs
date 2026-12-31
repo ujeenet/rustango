@@ -12,7 +12,9 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "mcp"))]
 
 use rustango::sql::sqlx;
-use rustango::tenancy::TenantPools;
+use rustango::tenancy::{manage, TenantPools};
+use rustango::testkit;
+use std::path::Path;
 
 /// Build a sqlite tenant-pools handle backed by a tempfile DB (a real
 /// on-disk file so successive acquisitions see the same data).
@@ -28,22 +30,11 @@ async fn sqlite_pools_in_tempfile() -> (TenantPools<sqlx::Sqlite>, String, tempf
 }
 
 /// Run one manage verb, returning captured stdout. Panics on error.
-async fn run(
-    pools: &TenantPools<sqlx::Sqlite>,
-    url: &str,
-    dir: &std::path::Path,
-    argv: &[&str],
-) -> String {
+async fn run(pools: &TenantPools<sqlx::Sqlite>, url: &str, dir: &Path, argv: &[&str]) -> String {
     let mut buf: Vec<u8> = Vec::new();
-    rustango::tenancy::manage::run_with_writer(
-        pools,
-        url,
-        dir,
-        rustango::testkit::routed_args(argv),
-        &mut buf,
-    )
-    .await
-    .unwrap_or_else(|e| panic!("verb {argv:?} failed: {e}"));
+    manage::run_with_writer(pools, url, dir, testkit::routed_args(argv), &mut buf)
+        .await
+        .unwrap_or_else(|e| panic!("verb {argv:?} failed: {e}"));
     String::from_utf8_lossy(&buf).into_owned()
 }
 
@@ -51,19 +42,13 @@ async fn run(
 async fn run_err(
     pools: &TenantPools<sqlx::Sqlite>,
     url: &str,
-    dir: &std::path::Path,
+    dir: &Path,
     argv: &[&str],
 ) -> String {
     let mut buf: Vec<u8> = Vec::new();
-    let err = rustango::tenancy::manage::run_with_writer(
-        pools,
-        url,
-        dir,
-        rustango::testkit::routed_args(argv),
-        &mut buf,
-    )
-    .await
-    .expect_err("verb should fail");
+    let err = manage::run_with_writer(pools, url, dir, testkit::routed_args(argv), &mut buf)
+        .await
+        .expect_err("verb should fail");
     err.to_string()
 }
 

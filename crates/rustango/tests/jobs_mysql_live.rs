@@ -14,9 +14,11 @@
 //!
 //! to actually exercise these paths.
 
+use chrono::{DateTime, Utc};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
 
 use rustango::jobs::pg::PgJobQueue;
 use rustango::jobs::{Job, JobError, JobQueue, JobRegistry, JobSink};
@@ -29,9 +31,9 @@ use serde::{Deserialize, Serialize};
 /// just dispatched. The PG/SQLite suites avoid this with file-backed
 /// or schema-isolated DBs; MySQL doesn't have an equivalently cheap
 /// per-test isolation, so a process-wide lock is the simplest fix.
-fn serial_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+fn serial_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
 }
 
 async fn mysql_pool() -> Option<Pool> {
@@ -103,8 +105,8 @@ async fn dispatch_persists_and_runs_on_mysql() {
 
     q.dispatch(&MysqlDispatchInc).await.expect("dispatch");
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while RAN_DISPATCH.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while RAN_DISPATCH.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     q.shutdown().await;
@@ -131,8 +133,7 @@ async fn reclaim_stuck_jobs_pool_resets_old_locks_on_mysql() {
     // `chrono::DateTime<Utc>` which sqlx encodes cleanly. The
     // SQLite test uses ISO-8601 strings because SQLite stores the
     // column as TEXT.
-    let stuck_time: chrono::DateTime<chrono::Utc> =
-        chrono::Utc::now() - chrono::Duration::hours(24);
+    let stuck_time: DateTime<Utc> = Utc::now() - chrono::Duration::hours(24);
     sqlx::query(
         "INSERT INTO rustango_jobs \
          (name, payload, max_attempts, run_at, locked_at, locked_by) \
@@ -153,7 +154,7 @@ async fn reclaim_stuck_jobs_pool_resets_old_locks_on_mysql() {
         .expect("reclaim_stuck_jobs");
     assert_eq!(reclaimed, 1, "should have reclaimed the one stuck row");
 
-    let locked_at: Option<chrono::DateTime<chrono::Utc>> =
+    let locked_at: Option<DateTime<Utc>> =
         sqlx::query_scalar("SELECT locked_at FROM rustango_jobs WHERE name = ?")
             .bind("stuck:demo")
             .fetch_one(my)
@@ -190,8 +191,8 @@ async fn pending_count_decreases_as_workers_run_on_mysql() {
     assert_eq!(pending_before, 3, "three pending jobs before start");
 
     q.start().await;
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while q.pending_count().await > 0 && std::time::Instant::now() < deadline {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while q.pending_count().await > 0 && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     q.shutdown().await;
@@ -233,7 +234,7 @@ async fn claims_take_no_gap_locks_on_mysql() {
     .execute(my)
     .await
     .expect("slow-claim trigger");
-    let busy = chrono::Utc::now();
+    let busy = Utc::now();
     for _ in 0..3 {
         sqlx::query(
             "INSERT INTO rustango_jobs (name, payload, max_attempts, locked_at, locked_by) \
@@ -260,9 +261,9 @@ async fn claims_take_no_gap_locks_on_mysql() {
         .expect("connection id");
     let mut levels = std::collections::BTreeSet::new();
     let mut waited = Vec::new();
-    let until = std::time::Instant::now() + Duration::from_secs(2);
+    let until = Instant::now() + Duration::from_secs(2);
     let insert = async {
-        while std::time::Instant::now() < until {
+        while Instant::now() < until {
             // The second is due: a claim that locks a row is one InnoDB lists.
             for (name, payload, run_at) in [
                 ("later", "{}", chrono::Duration::hours(1)),
@@ -278,7 +279,7 @@ async fn claims_take_no_gap_locks_on_mysql() {
                 )
                 .bind(name)
                 .bind(payload)
-                .bind(chrono::Utc::now() + run_at)
+                .bind(Utc::now() + run_at)
                 .execute(&mut writer)
                 .await
                 .expect("insert");
@@ -287,7 +288,7 @@ async fn claims_take_no_gap_locks_on_mysql() {
         }
     };
     let watch = async {
-        while std::time::Instant::now() < until {
+        while Instant::now() < until {
             // InnoDB refreshes `innodb_trx` only when it was last read 0.1 s
             // ago; a gap lock would hold the insert for a claim's 0.25 s.
             tokio::time::sleep(Duration::from_millis(110)).await;

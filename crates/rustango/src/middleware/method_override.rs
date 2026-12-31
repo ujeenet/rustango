@@ -259,7 +259,7 @@ mod tests {
     use super::*;
     use axum::http::StatusCode;
     use axum::routing::post;
-    use axum::Router;
+    use axum::{body, Router};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc as StdArc;
     use tower::{Layer, ServiceExt};
@@ -481,9 +481,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), 200);
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         assert_eq!(&bytes[..], b"get");
     }
 
@@ -591,9 +589,7 @@ mod tests {
         *req.body_mut() = Body::new(body);
         let resp = svc.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         assert!(!bytes.is_empty(), "an empty answer");
     }
 }

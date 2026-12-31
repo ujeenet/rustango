@@ -8,6 +8,7 @@
 //! tracing warning so the migration still applies.
 //!
 
+use chrono::{DateTime, Utc};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
@@ -36,8 +37,8 @@ pub struct Post {
     #[rustango(max_length = 16)]
     pub status: String,
     pub tenant_id: i64,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Model, Debug, Clone)]

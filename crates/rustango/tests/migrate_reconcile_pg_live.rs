@@ -10,8 +10,10 @@
 //!
 //! Reads `DATABASE_URL`; skips silently when unset.
 
+use rustango::testkit::sql;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::{env, fs, process, slice};
 
 use rustango::migrate::{
     self, file, Migration, Operation, SchemaChange, SchemaSnapshot, TableSnapshot,
@@ -52,10 +54,10 @@ fn mig(name: &str, tables: &[String], replaces: &[String]) -> Migration {
 
 fn write_dir(ms: &[&Migration]) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let mut dir = std::env::temp_dir();
-    dir.push(format!("rustango_reconcile_pg_{}_{n}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let mut dir = env::temp_dir();
+    dir.push(format!("rustango_reconcile_pg_{}_{n}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
     for m in ms {
         file::write(&dir.join(format!("{}.json", m.name)), m).unwrap();
     }
@@ -64,14 +66,14 @@ fn write_dir(ms: &[&Migration]) -> PathBuf {
 
 #[tokio::test]
 async fn squash_reconciles_on_postgres_legacy_runner() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Ok(url) = env::var("DATABASE_URL") else {
         eprintln!("skipping — set DATABASE_URL");
         return;
     };
     let pool = PgPool::connect(&url).await.expect("connect postgres");
 
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
+    let pid = process::id();
     let t_a = format!("rec_pg_a_{pid}_{n}");
     let t_b = format!("rec_pg_b_{pid}_{n}");
     let m1 = format!("1{n:03}_a_{pid}");
@@ -79,19 +81,19 @@ async fn squash_reconciles_on_postgres_legacy_runner() {
     let sq = format!("3{n:03}_squashed_{pid}");
 
     for t in [&t_a, &t_b] {
-        rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS \"{t}\""))
+        sql::query(&format!("DROP TABLE IF EXISTS \"{t}\""))
             .execute(&pool)
             .await
             .unwrap();
     }
 
     // History runs for real through the legacy runner.
-    let a = mig(&m1, std::slice::from_ref(&t_a), &[]);
-    let b = mig(&m2, std::slice::from_ref(&t_b), &[]);
+    let a = mig(&m1, slice::from_ref(&t_a), &[]);
+    let b = mig(&m2, slice::from_ref(&t_b), &[]);
     let dir = write_dir(&[&a, &b]);
     let first = migrate::migrate(&pool.clone().into(), &dir).await.unwrap();
     assert_eq!(first.len(), 2);
-    rustango::testkit::sql::query(&format!("INSERT INTO \"{t_a}\" (id) VALUES (9)"))
+    sql::query(&format!("INSERT INTO \"{t_a}\" (id) VALUES (9)"))
         .execute(&pool)
         .await
         .unwrap();
@@ -105,7 +107,7 @@ async fn squash_reconciles_on_postgres_legacy_runner() {
     assert_eq!(applied.len(), 1);
 
     // Squash recorded, predecessors tombstoned.
-    let rows: Vec<String> = rustango::testkit::sql::query(&format!(
+    let rows: Vec<String> = sql::query(&format!(
         "SELECT name FROM {LEDGER} WHERE name = ANY($1) ORDER BY name"
     ))
     .bind(vec![m1.clone(), m2.clone(), sq.clone()])
@@ -118,7 +120,7 @@ async fn squash_reconciles_on_postgres_legacy_runner() {
     assert_eq!(rows, vec![sq.clone()], "only the squash should remain");
 
     // Data intact — no DDL ran.
-    let v: i64 = rustango::testkit::sql::query(&format!("SELECT id FROM \"{t_a}\""))
+    let v: i64 = sql::query(&format!("SELECT id FROM \"{t_a}\""))
         .fetch_one(&pool)
         .await
         .unwrap()
@@ -134,28 +136,28 @@ async fn squash_reconciles_on_postgres_legacy_runner() {
 
     // Cleanup.
     for t in [&t_a, &t_b] {
-        let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS \"{t}\""))
+        let _ = sql::query(&format!("DROP TABLE IF EXISTS \"{t}\""))
             .execute(&pool)
             .await;
     }
-    let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = $1"))
+    let _ = sql::query(&format!("DELETE FROM {LEDGER} WHERE name = $1"))
         .bind(&sq)
         .execute(&pool)
         .await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
     println!("Postgres (legacy runner) squash reconcile OK");
 }
 
 /// The legacy runner's `migrate_to` must reconcile a squash too.
 #[tokio::test]
 async fn migrate_to_reconciles_a_squash_on_postgres() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Ok(url) = env::var("DATABASE_URL") else {
         eprintln!("skipping — set DATABASE_URL");
         return;
     };
     let pool = PgPool::connect(&url).await.expect("connect postgres");
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
+    let pid = process::id();
     let (t_a, t_b) = (
         format!("rect_pg_a_{pid}_{n}"),
         format!("rect_pg_b_{pid}_{n}"),
@@ -165,8 +167,8 @@ async fn migrate_to_reconciles_a_squash_on_postgres() {
         format!("2{n:03}_b_{pid}"),
         format!("3{n:03}_squashed_{pid}"),
     );
-    let a = mig(&m1, std::slice::from_ref(&t_a), &[]);
-    let b = mig(&m2, std::slice::from_ref(&t_b), &[]);
+    let a = mig(&m1, slice::from_ref(&t_a), &[]);
+    let b = mig(&m2, slice::from_ref(&t_b), &[]);
     migrate::migrate(&pool.clone().into(), &write_dir(&[&a, &b]))
         .await
         .unwrap();
@@ -178,7 +180,7 @@ async fn migrate_to_reconciles_a_squash_on_postgres() {
         .await
         .expect("migrate_to must reconcile the squash, not hit 42P07");
     assert_eq!(touched.len(), 1);
-    let left: i64 = rustango::testkit::sql::query_scalar(&format!(
+    let left: i64 = sql::query_scalar(&format!(
         "SELECT COUNT(*) FROM {LEDGER} WHERE name = ANY($1)"
     ))
     .bind(vec![m1.clone(), m2.clone(), sq.clone()])
@@ -188,28 +190,28 @@ async fn migrate_to_reconciles_a_squash_on_postgres() {
     assert_eq!(left, 1, "only the squash should remain");
 
     for t in [&t_a, &t_b] {
-        let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS \"{t}\""))
+        let _ = sql::query(&format!("DROP TABLE IF EXISTS \"{t}\""))
             .execute(&pool)
             .await;
     }
-    let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = $1"))
+    let _ = sql::query(&format!("DELETE FROM {LEDGER} WHERE name = $1"))
         .bind(&sq)
         .execute(&pool)
         .await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// As above with the replaced files still on disk, so `migrate_to` goes
 /// forward from a head.
 #[tokio::test]
 async fn migrate_to_reconciles_a_squash_after_its_predecessors_on_postgres() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Ok(url) = env::var("DATABASE_URL") else {
         eprintln!("skipping — set DATABASE_URL");
         return;
     };
     let pool = PgPool::connect(&url).await.expect("connect postgres");
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
+    let pid = process::id();
     let (t_a, t_b) = (
         format!("recg_pg_a_{pid}_{n}"),
         format!("recg_pg_b_{pid}_{n}"),
@@ -219,8 +221,8 @@ async fn migrate_to_reconciles_a_squash_after_its_predecessors_on_postgres() {
         format!("2{n:03}_b_{pid}"),
         format!("3{n:03}_squashed_{pid}"),
     );
-    let a = mig(&m1, std::slice::from_ref(&t_a), &[]);
-    let b = mig(&m2, std::slice::from_ref(&t_b), &[]);
+    let a = mig(&m1, slice::from_ref(&t_a), &[]);
+    let b = mig(&m2, slice::from_ref(&t_b), &[]);
     migrate::migrate(&pool.clone().into(), &write_dir(&[&a, &b]))
         .await
         .unwrap();
@@ -231,7 +233,7 @@ async fn migrate_to_reconciles_a_squash_after_its_predecessors_on_postgres() {
         .await
         .expect("migrate_to must reconcile the squash, not hit 42P07");
     assert_eq!(touched.len(), 1);
-    let left: i64 = rustango::testkit::sql::query_scalar(&format!(
+    let left: i64 = sql::query_scalar(&format!(
         "SELECT COUNT(*) FROM {LEDGER} WHERE name = ANY($1)"
     ))
     .bind(vec![m1.clone(), m2.clone(), sq.clone()])
@@ -241,13 +243,13 @@ async fn migrate_to_reconciles_a_squash_after_its_predecessors_on_postgres() {
     assert_eq!(left, 1, "only the squash should remain");
 
     for t in [&t_a, &t_b] {
-        let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS \"{t}\""))
+        let _ = sql::query(&format!("DROP TABLE IF EXISTS \"{t}\""))
             .execute(&pool)
             .await;
     }
-    let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = $1"))
+    let _ = sql::query(&format!("DELETE FROM {LEDGER} WHERE name = $1"))
         .bind(&sq)
         .execute(&pool)
         .await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }

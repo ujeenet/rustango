@@ -24,11 +24,13 @@
 //! the explicit `fetch(&pool)` family. For automatic per-model
 //! routing, see [`DatabaseRouter`](crate::orm::databases::DatabaseRouter).
 
+use crate::query::QuerySet;
+use crate::sql;
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 
-use crate::core::ModelSchema;
-use crate::sql::Pool;
+use crate::core::{Model, ModelSchema};
+use crate::sql::{ExecError, Pool};
 
 /// The usual alias for the primary connection.
 pub const DEFAULT_ALIAS: &str = "default";
@@ -54,7 +56,7 @@ pub fn register(alias: impl Into<String>, pool: impl Into<Pool>) {
 /// migration data step, which writes only through its own unit.
 #[must_use]
 pub fn get(alias: &str) -> Option<Pool> {
-    if crate::sql::in_migration_step() {
+    if sql::in_migration_step() {
         tracing::error!(target: "rustango::databases", alias, "a migration data step asked for a pool; refused");
         return None;
     }
@@ -80,7 +82,7 @@ pub fn default() -> Option<Pool> {
 #[must_use]
 pub fn pool(alias: &str) -> Pool {
     assert!(
-        !crate::sql::in_migration_step(),
+        !sql::in_migration_step(),
         "a migration data step cannot use the `{alias}` pool; run SQL through the step's context"
     );
     get(alias).unwrap_or_else(|| {
@@ -210,7 +212,7 @@ pub fn write_pool_for(model: &ModelSchema) -> Pool {
     pool(&route_write(model).unwrap_or_else(|| DEFAULT_ALIAS.to_owned()))
 }
 
-impl<T: crate::core::Model> crate::query::QuerySet<T> {
+impl<T: Model> QuerySet<T> {
     /// Run this queryset against the connection registered under
     /// `alias`.
     ///
@@ -250,20 +252,20 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
 }
 
 /// A queryset bound to one registered connection. Read terminals only.
-pub struct UsingQuerySet<T: crate::core::Model> {
-    qs: crate::query::QuerySet<T>,
+pub struct UsingQuerySet<T: Model> {
+    qs: QuerySet<T>,
     pool: Pool,
 }
 
 impl<T> UsingQuerySet<T>
 where
-    T: crate::core::Model + crate::sql::DecodeModel,
+    T: Model + crate::sql::DecodeModel,
 {
     /// Run the query on the chosen connection.
     ///
     /// # Errors
     /// As [`crate::sql::FetcherPool::fetch`].
-    pub async fn fetch(self) -> Result<Vec<T>, crate::sql::ExecError> {
+    pub async fn fetch(self) -> Result<Vec<T>, ExecError> {
         use crate::sql::FetcherPool as _;
         self.qs.fetch(&self.pool).await
     }
@@ -272,7 +274,7 @@ where
     ///
     /// # Errors
     /// As [`Self::fetch`].
-    pub async fn first(self) -> Result<Option<T>, crate::sql::ExecError> {
+    pub async fn first(self) -> Result<Option<T>, ExecError> {
         use crate::sql::FetcherPool as _;
         Ok(self.qs.limit(1).fetch(&self.pool).await?.into_iter().next())
     }
@@ -281,7 +283,7 @@ where
     ///
     /// # Errors
     /// As [`crate::sql::CounterPool::count`].
-    pub async fn count(self) -> Result<i64, crate::sql::ExecError> {
+    pub async fn count(self) -> Result<i64, ExecError> {
         use crate::sql::CounterPool as _;
         self.qs.count(&self.pool).await
     }
@@ -290,7 +292,7 @@ where
     ///
     /// # Errors
     /// As [`crate::sql::ExistsPool::exists`].
-    pub async fn exists(self) -> Result<bool, crate::sql::ExecError> {
+    pub async fn exists(self) -> Result<bool, ExecError> {
         use crate::sql::ExistsPool as _;
         self.qs.exists(&self.pool).await
     }

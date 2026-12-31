@@ -6,6 +6,7 @@
 //! `Some(value)`. This keeps the `manage::run` signature unchanged
 //! and makes the interactive path opt in by itself.
 
+use std::env;
 use std::io::{self, BufRead, IsTerminal as _, Write as _};
 
 /// One line of input, from wherever the caller reads it.
@@ -278,10 +279,10 @@ impl PasswordConsole for Terminal {
         on_terminal()
     }
     fn env(&self, name: &str) -> Option<String> {
-        std::env::var(name).ok()
+        env::var(name).ok()
     }
     fn in_argv(&self, value: &str) -> bool {
-        std::env::args().any(|a| argv_holds(&a, value))
+        env::args().any(|a| argv_holds(&a, value))
     }
     fn stdin_line(&mut self) -> io::Result<String> {
         let mut buf = String::new();
@@ -380,6 +381,7 @@ pub(crate) use crate::cli_args::{parse, Parsed, Spec};
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::secrets;
 
     /// The `=` form is as visible in `ps` as the plain one.
     #[test]
@@ -471,7 +473,7 @@ mod tests {
             );
             assert!(!crate::auth::passwords::strength_score(weak).is_empty());
         }
-        let strong = crate::testkit::secrets::password("strong");
+        let strong = secrets::password("strong");
         let strong = strong.as_str();
         assert_eq!(
             read(
@@ -545,7 +547,7 @@ mod tests {
 
     #[test]
     fn a_password_in_argv_warns() {
-        let password = crate::testkit::secrets::password("user");
+        let password = secrets::password("user");
         let mut c = Script {
             argv: vec![password.clone()],
             ..Script::default()

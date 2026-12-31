@@ -27,6 +27,13 @@
 //! # fn main() {}
 //! ```
 
+use crate::auth::User;
+#[cfg(feature = "postgres")]
+use crate::sql::sqlx::Postgres;
+use crate::tenancy;
+#[cfg(feature = "test_utils")]
+use crate::tenancy::extractors::Tenant;
+use std::fmt;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
@@ -89,8 +96,8 @@ pub struct TwoTenants<DB: TenantDb> {
     _dir: Option<tempfile::TempDir>,
 }
 
-impl<DB: TenantDb> std::fmt::Debug for TwoTenants<DB> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<DB: TenantDb> fmt::Debug for TwoTenants<DB> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TwoTenants")
             .field("backend", &DB::BACKEND)
             .field("mode", &self.mode)
@@ -158,7 +165,7 @@ impl<DB: TenantDb> TwoTenants<DB> {
         dir: Option<tempfile::TempDir>,
     ) -> Result<Self, FixtureError> {
         let migrations = tempfile::tempdir()?;
-        crate::tenancy::migrate_registry(&pools, migrations.path()).await?;
+        tenancy::migrate_registry(&pools, migrations.path()).await?;
         let registry = pools.registry_pool();
         let first = NEXT_ID.fetch_add(3, Ordering::Relaxed);
         let pid = std::process::id();
@@ -179,14 +186,8 @@ impl<DB: TenantDb> TwoTenants<DB> {
             org.schema_name = (mode == StorageMode::Schema).then(|| slug.replace('-', "_"));
             org.host_pattern = Some(format!("{slug}.localhost"));
             org.insert(&registry).await?;
-            crate::tenancy::migrate_one_tenant(
-                &pools,
-                &org,
-                migrations.path(),
-                &registry_url,
-                None,
-            )
-            .await?;
+            tenancy::migrate_one_tenant(&pools, &org, migrations.path(), &registry_url, None)
+                .await?;
             orgs.push(org);
         }
         let [a, b]: [Org; 2] = orgs.try_into().expect("two orgs");
@@ -273,12 +274,8 @@ impl<DB: TenantDb> TwoTenants<DB> {
     /// # Errors
     /// As [`TenantPools::scoped_pool`].
     #[cfg(feature = "test_utils")]
-    pub async fn tenant(
-        &self,
-        side: Side,
-    ) -> Result<crate::tenancy::extractors::Tenant<DB>, TenancyError> {
-        crate::tenancy::extractors::Tenant::for_test_pools(self.org(side).clone(), &self.pools)
-            .await
+    pub async fn tenant(&self, side: Side) -> Result<Tenant<DB>, TenancyError> {
+        Tenant::for_test_pools(self.org(side).clone(), &self.pools).await
     }
 
     /// Create `models`' tables in both tenants, as migrations would.
@@ -303,14 +300,14 @@ impl<DB: TenantDb> TwoTenants<DB> {
         side: Side,
         names: &[&str],
         password: &str,
-    ) -> Result<Vec<crate::auth::User>, FixtureError> {
+    ) -> Result<Vec<User>, FixtureError> {
         let pool = self.pool(side).await?;
         let hash = crate::auth::passwords::hash_async(password)
             .await
             .map_err(|e| TenancyError::Validation(format!("hash a fixture password: {e}")))?;
         let mut users = Vec::with_capacity(names.len());
         for name in names {
-            let mut u = crate::auth::User::new(*name, hash.clone());
+            let mut u = User::new(*name, hash.clone());
             u.insert(&pool).await?;
             users.push(u);
         }
@@ -324,7 +321,7 @@ impl<DB: TenantDb> TwoTenants<DB> {
     pub async fn assert_rows<M, U>(&self, side: Side, col: &'static str, expected: &[U])
     where
         M: Model,
-        U: FlatScalar + Ord + Clone + std::fmt::Debug,
+        U: FlatScalar + Ord + Clone + fmt::Debug,
     {
         let mut got = self.read::<M, U>(side, col).await;
         let mut want = expected.to_vec();
@@ -346,7 +343,7 @@ impl<DB: TenantDb> TwoTenants<DB> {
     pub async fn assert_absent<M, U>(&self, side: Side, col: &'static str, value: U)
     where
         M: Model,
-        U: FlatScalar + PartialEq + std::fmt::Debug,
+        U: FlatScalar + PartialEq + fmt::Debug,
     {
         let got = self.read::<M, U>(side, col).await;
         assert!(
@@ -442,7 +439,7 @@ impl<DB: TenantDb> TwoTenants<DB> {
 pub const ROLE_SECRET: &[u8; 32] = b"two-tenants-fixture-role-secret!";
 
 #[cfg(feature = "postgres")]
-impl TwoTenants<crate::sql::sqlx::Postgres> {
+impl TwoTenants<Postgres> {
     /// Schema mode: both tenants are schemas of one scratch database, with
     /// `hstore` in `public`. `None` when `DATABASE_URL` is unset, or locally
     /// when `hstore` is unavailable.
@@ -475,11 +472,9 @@ impl TwoTenants<crate::sql::sqlx::Postgres> {
         }
         // A fixed key, so the tenants' login roles never write a dev key file.
         let secret = crate::auth::signed_cookie::SessionSecret::from_bytes(ROLE_SECRET.to_vec());
-        let pools = TenantPools::new(
-            <crate::sql::sqlx::Postgres as TenantDb>::connect_registry(db.url()).await?,
-        )
-        .login_secrets(crate::tenancy::logins::LoginDeriver::new(secret, None))
-        .config(crate::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(roles));
+        let pools = TenantPools::new(<Postgres as TenantDb>::connect_registry(db.url()).await?)
+            .login_secrets(crate::tenancy::logins::LoginDeriver::new(secret, None))
+            .config(crate::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(roles));
         let url = db.url().to_owned();
         Self::build(
             pools,

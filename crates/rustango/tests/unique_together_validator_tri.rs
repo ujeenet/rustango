@@ -7,6 +7,8 @@
     any(feature = "postgres", feature = "mysql", feature = "sqlite")
 ))]
 
+use rustango::testkit::matrix;
+use serde_json::json;
 use std::collections::HashMap;
 
 use rustango::api::serializer::check_unique_together;
@@ -48,7 +50,7 @@ pub struct UtvNullable {
 }
 
 fn form<T: rustango::core::Model>(org_id: i64, user_id: i64) -> ModelFormFor<T> {
-    ModelFormFor::<T>::from_json(&serde_json::json!({ "org_id": org_id, "user_id": user_id }))
+    ModelFormFor::<T>::from_json(&json!({ "org_id": org_id, "user_id": user_id }))
         .expect("form parses")
 }
 
@@ -156,7 +158,7 @@ async fn model_form_flags_a_collision(pool: &Pool) {
 
 async fn model_form_skips_a_partial_unique_index(pool: &Pool) {
     // A repeat outside the index predicate is legal.
-    rustango::testkit::matrix::fresh_table::<UtvPartial>(pool).await;
+    matrix::fresh_table::<UtvPartial>(pool).await;
     let mut row = UtvPartial {
         id: Auto::Unset,
         org_id: 1,
@@ -182,7 +184,7 @@ async fn the_table_itself_rejects_a_duplicate_pair(pool: &Pool) {
 
 /// `None` now writes `IS NULL`; a NULL pair must still pass.
 async fn a_null_in_the_pair_never_collides(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<UtvNullable>(pool).await;
+    matrix::fresh_table::<UtvNullable>(pool).await;
     let mut row = UtvNullable {
         id: Auto::Unset,
         org_id: 1,
@@ -195,7 +197,7 @@ async fn a_null_in_the_pair_never_collides(pool: &Pool) {
     check_unique_together(UtvNullable::SCHEMA, &pair, None, pool)
         .await
         .expect("serializer check: NULL is no collision");
-    ModelFormFor::<UtvNullable>::from_json(&serde_json::json!({ "org_id": 1, "user_id": null }))
+    ModelFormFor::<UtvNullable>::from_json(&json!({ "org_id": 1, "user_id": null }))
         .expect("form parses")
         .validate_unique_together(pool, None)
         .await

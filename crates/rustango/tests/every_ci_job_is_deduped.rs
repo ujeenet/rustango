@@ -9,6 +9,7 @@
 //! changed, so it runs the tests that read the text and records the tree.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 fn repo_root() -> PathBuf {
@@ -233,7 +234,7 @@ fn never_skip_problems(yaml: &str) -> Vec<String> {
 
 #[test]
 fn manual_and_weekly_runs_never_skip() {
-    let yaml = std::fs::read_to_string(repo_root().join(".github/workflows/ci.yml"))
+    let yaml = fs::read_to_string(repo_root().join(".github/workflows/ci.yml"))
         .expect("ci.yml is readable");
     let found = never_skip_problems(&yaml);
     assert!(
@@ -245,7 +246,7 @@ fn manual_and_weekly_runs_never_skip() {
 
 #[test]
 fn every_ci_job_is_deduped_and_recorded() {
-    let yaml = std::fs::read_to_string(repo_root().join(".github/workflows/ci.yml"))
+    let yaml = fs::read_to_string(repo_root().join(".github/workflows/ci.yml"))
         .expect("ci.yml is readable");
     let found = problems(&yaml);
     assert!(
@@ -290,13 +291,13 @@ fn reads_text(src: &str) -> bool {
 fn the_docs_only_job_runs_every_test_that_reads_text() {
     let root = repo_root();
     let yaml =
-        std::fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml is readable");
+        fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml is readable");
     let job = job_text(&yaml, DOCS_JOB);
     assert!(job.contains("--test '*doc*'"), "the name pattern is gone");
 
     let (mut seen, mut missing) = (0, Vec::new());
     for krate in std::fs::read_dir(root.join("crates")).expect("crates/") {
-        let Ok(tests) = std::fs::read_dir(krate.expect("entry").path().join("tests")) else {
+        let Ok(tests) = fs::read_dir(krate.expect("entry").path().join("tests")) else {
             continue;
         };
         for file in tests {
@@ -310,7 +311,7 @@ fn the_docs_only_job_runs_every_test_that_reads_text() {
             };
             // This file names the needles, it reads no page.
             if name == "every_ci_job_is_deduped"
-                || !reads_text(&std::fs::read_to_string(&path).expect("test file"))
+                || !reads_text(&fs::read_to_string(&path).expect("test file"))
             {
                 continue;
             }

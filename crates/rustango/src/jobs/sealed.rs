@@ -5,7 +5,17 @@
 //! Stored format, version 1 (`docs/stability.md`):
 //! `{"$rustango_sealed":1,"kid":"<key id>","ct":"<base64 nonce ‖ ciphertext+tag>"}`.
 
-use serde_json::Value;
+#[cfg(feature = "_aead")]
+use crate::crypto::aead;
+#[cfg(feature = "_aead")]
+use crate::crypto::aead::KeyStatus;
+use serde_json::{json, Value};
+#[cfg(test)]
+use std::cell::Cell;
+use std::collections::BTreeSet;
+#[cfg(feature = "_aead")]
+use std::env;
+use std::sync::{Mutex, PoisonError};
 
 use super::{Job, JobError, PayloadCodec};
 
@@ -43,15 +53,14 @@ pub(crate) fn is_fixed(error: &str) -> bool {
 }
 
 /// Sealed job names registered in this process, for `check --deploy`.
-static REGISTERED: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
+static REGISTERED: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
 
 /// Note a registered job when it is sealed.
 pub(crate) fn note_registered<T: Job>() {
     if T::PAYLOAD == PayloadCodec::Sealed {
         REGISTERED
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(T::NAME);
     }
 }
@@ -146,18 +155,18 @@ pub(crate) fn sealed_key_id(value: &Value) -> Option<&str> {
 
 #[cfg(test)]
 thread_local! {
-    static OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static OPENED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Payloads this test thread opened.
 #[cfg(all(test, feature = "admin"))]
 pub(crate) fn opened_here() -> usize {
-    OPENED.with(std::cell::Cell::get)
+    OPENED.with(Cell::get)
 }
 
 /// What `on_dead_letter` gets for a sealed job: the marker, never the payload.
 pub(crate) fn redacted() -> Value {
-    serde_json::json!({ MARKER: 1 })
+    json!({ MARKER: 1 })
 }
 
 /// The envelope's key id and ciphertext; `Err` names why `value` is not a
@@ -210,7 +219,6 @@ fn open_named(key: Named<'_>, ct: &str, aad: &Aad) -> Option<Result<Vec<u8>, ()>
 
 #[cfg(feature = "_aead")]
 fn seal(value: &Value, aad: &Aad) -> Result<Value, JobError> {
-    use crate::crypto::aead;
     if short_key_on_prod() {
         return Err(JobError::Queue(format!(
             "{} is shorter than {} bytes, so sealed jobs are refused on prod",
@@ -234,21 +242,18 @@ fn seal(value: &Value, aad: &Aad) -> Result<Value, JobError> {
 /// A v1 envelope around `ct`, sealed under the key `kid` names.
 #[cfg(feature = "_aead")]
 fn wrap(kid: &str, ct: String) -> Value {
-    serde_json::json!({ MARKER: VERSION, "kid": kid, "ct": ct })
+    json!({ MARKER: VERSION, "kid": kid, "ct": ct })
 }
 
 /// A short key on the prod tier: sealing there is refused.
 #[cfg(feature = "_aead")]
 fn short_key_on_prod() -> bool {
-    short_on_prod(
-        crate::crypto::aead::key_status(),
-        &crate::env::tier_from_env(),
-    )
+    short_on_prod(aead::key_status(), &crate::env::tier_from_env())
 }
 
 #[cfg(feature = "_aead")]
-fn short_on_prod(status: crate::crypto::aead::KeyStatus, tier: &str) -> bool {
-    status == crate::crypto::aead::KeyStatus::Short && crate::env::is_prod_tier(tier)
+fn short_on_prod(status: KeyStatus, tier: &str) -> bool {
+    status == KeyStatus::Short && crate::env::is_prod_tier(tier)
 }
 
 /// A stored payload, by the key that opens it.
@@ -266,8 +271,7 @@ pub(crate) enum Resealed {
 /// `value` sealed again under the current key when only the previous one opens it.
 #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
 pub(crate) fn reseal(value: &Value, aad: &Aad) -> Resealed {
-    use crate::crypto::aead;
-    let previous = std::env::var(aead::PREVIOUS_KEY_VAR).ok();
+    let previous = env::var(aead::PREVIOUS_KEY_VAR).ok();
     reseal_with(value, aad, aead::env_key().as_deref(), previous.as_deref())
 }
 
@@ -278,7 +282,6 @@ fn reseal_with(
     current: Option<&str>,
     previous: Option<&str>,
 ) -> Resealed {
-    use crate::crypto::aead;
     let (kid, ct) = match envelope(value) {
         Ok(found) => found,
         Err(_) if value.get(MARKER).is_none() => return Resealed::Plain,
@@ -306,10 +309,9 @@ fn seal(_: &Value, _: &Aad) -> Result<Value, JobError> {
 /// a rotation in progress, not tampering, so the row waits for another worker.
 #[cfg(feature = "_aead")]
 fn open(value: &Value, aad: &Aad) -> Result<Value, JobError> {
-    use crate::crypto::aead;
     #[cfg(test)]
     OPENED.with(|n| n.set(n.get() + 1));
-    let previous = std::env::var(aead::PREVIOUS_KEY_VAR).ok();
+    let previous = env::var(aead::PREVIOUS_KEY_VAR).ok();
     open_with(value, aad, aead::env_key().as_deref(), previous.as_deref())
 }
 
@@ -365,9 +367,7 @@ pub(crate) fn key_problem(registry: &super::HandlerRegistry) -> Option<KeyProble
 /// key, or a short one on prod.
 #[cfg(feature = "jobs-postgres")]
 pub(crate) fn deploy_key_problem() -> Option<String> {
-    let registered = REGISTERED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let registered = REGISTERED.lock().unwrap_or_else(PoisonError::into_inner);
     sealed_key_problem(registered.first()?)
 }
 
@@ -375,7 +375,9 @@ pub(crate) fn deploy_key_problem() -> Option<String> {
 fn sealed_key_problem(job: &str) -> Option<String> {
     #[cfg(feature = "_aead")]
     {
-        use crate::crypto::aead::{key_status, KeyStatus, KEY_VAR, MIN_KEY_LEN};
+        use crate::crypto::aead::key_status;
+        use crate::crypto::aead::KEY_VAR;
+        use crate::crypto::aead::MIN_KEY_LEN;
         match key_status() {
             KeyStatus::Missing => Some(format!(
                 "job `{job}` is sealed but {KEY_VAR} is not set: it cannot be queued or run"
@@ -397,6 +399,7 @@ fn sealed_key_problem(job: &str) -> Option<String> {
 #[cfg(all(test, feature = "_aead"))]
 mod tests {
     use super::*;
+    use crate::crypto::aead;
 
     #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     struct Reset {
@@ -430,7 +433,7 @@ mod tests {
     }
 
     fn sealed_row() -> Value {
-        crate::crypto::aead::set_test_key();
+        aead::set_test_key();
         let job = serde_json::to_value(Reset {
             link: SECRET.into(),
         })
@@ -458,7 +461,7 @@ mod tests {
 
     #[test]
     fn a_plain_job_is_stored_as_is() {
-        let value = serde_json::json!({ "n": 3 });
+        let value = json!({ "n": 3 });
         assert_eq!(
             store::<Open>(value.clone(), || unreachable!()).unwrap(),
             value
@@ -473,10 +476,7 @@ mod tests {
         let flipped = if ct.starts_with('A') { "B" } else { "A" };
         tampered["ct"] = Value::String(format!("{flipped}{}", &ct[1..]));
         assert!(fatal(decode(row(tampered, aad()))), "tamper");
-        assert!(
-            fatal(decode(row(serde_json::json!({ MARKER: 1 }), aad()))),
-            "no ct"
-        );
+        assert!(fatal(decode(row(json!({ MARKER: 1 }), aad()))), "no ct");
         for other in [
             Aad::new("test:other", Some("mail"), Some(7)),
             Aad::new(Reset::NAME, None, Some(7)),
@@ -512,7 +512,7 @@ mod tests {
             panic!("a plain row ran");
         };
         assert_eq!(msg, PLAIN_ROW);
-        let newer = serde_json::json!({ MARKER: 2, "ct": "x" });
+        let newer = json!({ MARKER: 2, "ct": "x" });
         let Err(JobError::Retryable(msg)) = decode::<Reset>(row(newer, aad())) else {
             panic!("a newer format ran");
         };
@@ -522,8 +522,8 @@ mod tests {
     /// The error text never quotes serde, which can quote the payload.
     #[test]
     fn a_sealed_decode_error_is_fixed_text() {
-        crate::crypto::aead::set_test_key();
-        let wrong = serde_json::json!({ "linkk": SECRET });
+        aead::set_test_key();
+        let wrong = json!({ "linkk": SECRET });
         let stored = seal(&wrong, &aad()).unwrap();
         let Err(JobError::Retryable(msg)) = decode::<Reset>(row(stored, aad())) else {
             panic!("decoded");
@@ -562,7 +562,7 @@ mod tests {
         q.register_with(|_: Reset, _ctx| async { Err(JobError::Fatal("no".into())) })
             .await;
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let tx = std::sync::Mutex::new(Some(tx));
+        let tx = Mutex::new(Some(tx));
         q.on_dead_letter(move |dl| {
             if let Some(tx) = tx.lock().unwrap().take() {
                 let _ = tx.send(dl.payload);
@@ -581,7 +581,7 @@ mod tests {
             .expect("dead-lettered")
             .unwrap();
         q.shutdown().await;
-        assert_eq!(payload, serde_json::json!({ "$rustango_sealed": 1 }));
+        assert_eq!(payload, json!({ "$rustango_sealed": 1 }));
     }
 
     #[cfg(feature = "jobs-postgres")]
@@ -605,15 +605,15 @@ mod tests {
             Resealed::Unreadable
         ));
         assert!(matches!(
-            reseal_with(&serde_json::json!({ "n": 1 }), &aad(), new, old),
+            reseal_with(&json!({ "n": 1 }), &aad(), new, old),
             Resealed::Plain
         ));
     }
 
     /// `plain` sealed under `key` as a database queue stores it.
     fn sealed_under(key: &str, plain: &[u8]) -> Value {
-        let ct = crate::crypto::aead::encrypt_with(Some(key), plain, &aad().0).unwrap();
-        wrap(&crate::crypto::aead::key_id(key), ct)
+        let ct = aead::encrypt_with(Some(key), plain, &aad().0).unwrap();
+        wrap(&aead::key_id(key), ct)
     }
 
     fn reset_bytes() -> Vec<u8> {
@@ -650,7 +650,7 @@ mod tests {
     #[test]
     fn a_matching_key_id_that_fails_is_fatal() {
         let mut stored = sealed_under("k2-job-key", &reset_bytes());
-        stored["kid"] = Value::String(crate::crypto::aead::key_id("k1-job-key"));
+        stored["kid"] = Value::String(aead::key_id("k1-job-key"));
         let got = open_with(&stored, &aad(), Some("k1-job-key"), None);
         assert!(matches!(got, Err(JobError::Fatal(m)) if m == FORGED));
         let mut no_kid = sealed_under("k1-job-key", &reset_bytes());
@@ -665,9 +665,6 @@ mod tests {
         let stored = sealed_under("k1-job-key-secret", &reset_bytes());
         let text = stored.to_string();
         assert!(!text.contains("secret"), "{text}");
-        assert_eq!(
-            stored["kid"],
-            crate::crypto::aead::key_id("k1-job-key-secret")
-        );
+        assert_eq!(stored["kid"], aead::key_id("k1-job-key-secret"));
     }
 }

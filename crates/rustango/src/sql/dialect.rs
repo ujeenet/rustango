@@ -14,16 +14,18 @@
 //!   `name()` for error messages and logs.
 
 use std::borrow::Cow;
+use std::fmt;
 
 use crate::core::{
-    AggregateQuery, BulkInsertQuery, BulkUpdateQuery, ConflictClause, CountQuery, DeleteQuery,
-    FieldType, InsertQuery, ModelSchema, Op, RangeElem, SelectQuery, SqlValue, UpdateQuery,
+    AggregateQuery, ArrayElem, BulkInsertQuery, BulkUpdateQuery, ConflictClause, CountQuery,
+    DeleteQuery, FieldType, InsertQuery, ModelSchema, Op, RangeElem, SelectQuery, SqlValue,
+    UpdateQuery,
 };
 use crate::core::{DateKind, WeekStart};
 use crate::query::DateTimeKind;
 
 use super::server::{AdminRight, Collation, DatabaseName, ServerAccount};
-use super::{CompiledStatement, SqlError};
+use super::{reserved, CompiledStatement, SqlError};
 
 /// Write `<col> ?| ARRAY[$1, $2, …]`, shared by both default
 /// JSON-key methods.
@@ -80,7 +82,6 @@ pub(crate) fn push_quoted_with(out: &mut String, name: &str, q: char) {
 /// The `ON CONFLICT` clause Postgres and SQLite share; `excluded` is the
 /// word for the row that lost, in the dialect's usual case.
 pub(crate) fn write_on_conflict(out: &mut String, conflict: &ConflictClause, excluded: &str) {
-    use crate::core::ConflictClause;
     let ConflictClause::DoUpdate {
         target,
         update_columns,
@@ -235,16 +236,16 @@ impl DialectKind {
     /// Whether `word` is reserved here: it must be quoted as an identifier.
     pub(crate) fn is_reserved(self, word: &str) -> bool {
         let list = match self {
-            Self::Postgres => super::reserved::POSTGRES,
-            Self::Mysql => super::reserved::MYSQL,
-            Self::Sqlite => super::reserved::SQLITE,
+            Self::Postgres => reserved::POSTGRES,
+            Self::Mysql => reserved::MYSQL,
+            Self::Sqlite => reserved::SQLITE,
         };
         list.iter().any(|w| w.eq_ignore_ascii_case(word))
     }
 }
 
-impl std::fmt::Display for DialectKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for DialectKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
     }
 }
@@ -1000,9 +1001,9 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
             FieldType::Decimal => "NUMERIC",
             FieldType::Binary => "BYTEA",
             FieldType::Time => "TIME",
-            FieldType::Array(crate::core::ArrayElem::Text) => "text[]",
-            FieldType::Array(crate::core::ArrayElem::Int) => "integer[]",
-            FieldType::Array(crate::core::ArrayElem::BigInt) => "bigint[]",
+            FieldType::Array(ArrayElem::Text) => "text[]",
+            FieldType::Array(ArrayElem::Int) => "integer[]",
+            FieldType::Array(ArrayElem::BigInt) => "bigint[]",
             FieldType::Range(RangeElem::Int) => "int4range",
             FieldType::Range(RangeElem::BigInt) => "int8range",
             FieldType::Range(RangeElem::Numeric) => "numrange",

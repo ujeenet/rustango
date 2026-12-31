@@ -21,7 +21,7 @@ pub struct Event {
     pub id: Auto<i64>,
     #[rustango(max_length = 80)]
     pub label: String,
-    pub created: chrono::DateTime<chrono::Utc>,
+    pub created: chrono::DateTime<Utc>,
 }
 
 async fn make_pool() -> Pool {

@@ -12,6 +12,16 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::http::request::Parts;
+use rustango::auth::decorators::{
+    login_required, login_required_or_401, permission_required_or_403,
+};
+use rustango::auth::permissions::{set_user_perm, Grantor, PermRule};
+use rustango::auth::{permissions, OptionalPrincipal, Principal, User, UserId};
+use rustango::tenancy::tenant_console::{
+    encode, PasswordFingerprint, TenantSessionPayload, COOKIE_NAME,
+};
+use rustango::testkit;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -19,14 +29,15 @@ use axum::http::header::HOST;
 use axum::http::{header, Request, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
-use axum::Router;
+use axum::{body, Extension, Router};
 use rustango::auth::principal::CurrentUser;
-use rustango::core::tenant::Org;
-use rustango::sql::sqlx;
+use rustango::core::tenant::{BackendKind, Org, StorageMode, TenantSlug};
+use rustango::sql::{sqlx, Auto, Pool, SqlitePool};
 use rustango::tenancy::auth_backends::{AuthBackend, ModelBackend};
 use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
-    session::SessionSecret, ChainResolver, OrgResolver, RouterAuthExt, TenancyError, TenantPools,
+    session::SessionSecret, ChainResolver, ListenerPort, OrgResolver, RouterAuthExt, TenancyError,
+    TenantPools,
 };
 use tower::ServiceExt as _;
 
@@ -36,11 +47,7 @@ struct HostResolver;
 
 #[async_trait::async_trait]
 impl OrgResolver for HostResolver {
-    async fn resolve(
-        &self,
-        parts: &axum::http::request::Parts,
-        _registry: &rustango::sql::Pool,
-    ) -> Result<Option<Org>, TenancyError> {
+    async fn resolve(&self, parts: &Parts, _registry: &Pool) -> Result<Option<Org>, TenancyError> {
         let host = parts
             .headers
             .get(HOST)
@@ -50,12 +57,12 @@ impl OrgResolver for HostResolver {
         if slug.is_empty() || !host.contains('.') {
             return Ok(None);
         }
-        Ok(Some(rustango::testkit::org_with(|o| {
-            o.id = rustango::sql::Auto::Set(1);
+        Ok(Some(testkit::org_with(|o| {
+            o.id = Auto::Set(1);
             o.slug = slug.to_owned();
             o.display_name = slug.to_owned();
-            o.storage_mode = rustango::core::tenant::StorageMode::Database;
-            o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+            o.storage_mode = StorageMode::Database;
+            o.backend_kind = BackendKind::Sqlite;
             o.database_url = None;
         })))
     }
@@ -69,8 +76,8 @@ async fn whoami(CurrentUser(user): CurrentUser) -> impl IntoResponse {
 }
 
 /// The tenant `require_auth` resolved, as seen by `Principal`.
-async fn tenant_of(parts: axum::http::request::Parts) -> String {
-    rustango::auth::Principal::from_parts(&parts)
+async fn tenant_of(parts: Parts) -> String {
+    Principal::from_parts(&parts)
         .and_then(|p| p.tenant_slug().map(|t| t.slug.clone()))
         .unwrap_or_default()
 }
@@ -104,9 +111,9 @@ fn b64(input: &str) -> String {
 /// Build a tenant database with the users table, optionally holding
 /// one user. Returns the pool so the caller can keep the `cache=shared`
 /// in-memory database alive for the duration of the test.
-async fn tenant_db(url: &str, user: Option<(&str, &str)>) -> rustango::sql::Pool {
-    let pool = rustango::sql::Pool::connect(url).await.expect("tenant db");
-    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
+async fn tenant_db(url: &str, user: Option<(&str, &str)>) -> Pool {
+    let pool = Pool::connect(url).await.expect("tenant db");
+    testkit::create_tables_for::<User>(&pool)
         .await
         .expect("users table");
     if let Some((username, password)) = user {
@@ -128,10 +135,8 @@ async fn tenant_db(url: &str, user: Option<(&str, &str)>) -> rustango::sql::Pool
 /// A tenant context over `template`, resolving `<slug>.localhost`.
 fn context(template: &str) -> Arc<TenantContext<sqlx::Sqlite>> {
     let pools = Arc::new(
-        TenantPools::new(
-            rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
-        )
-        .url_template(template),
+        TenantPools::new(SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"))
+            .url_template(template),
     );
     Arc::new(TenantContext::new(
         pools,
@@ -157,7 +162,7 @@ fn build_app_with(ns: &str, perm: Option<&'static str>) -> (Router, String) {
     if let Some(perm) = perm {
         app = app.require_perm(perm);
     }
-    let app = app.require_auth(backends).layer(axum::Extension(ctx));
+    let app = app.require_auth(backends).layer(Extension(ctx));
     (app, template)
 }
 
@@ -210,7 +215,7 @@ async fn the_credential_works_on_its_own_tenant() {
         .body(Body::empty())
         .expect("request");
     let resp = app.oneshot(req).await.expect("response");
-    let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+    let body = body::to_bytes(resp.into_body(), 1024).await.unwrap();
     assert_eq!(&body[..], b"alpha", "require_auth records the tenant slug");
 }
 
@@ -253,20 +258,16 @@ struct PortSlugResolver;
 
 #[async_trait::async_trait]
 impl OrgResolver for PortSlugResolver {
-    async fn resolve(
-        &self,
-        parts: &axum::http::request::Parts,
-        _registry: &rustango::sql::Pool,
-    ) -> Result<Option<Org>, TenancyError> {
-        let Some(rustango::tenancy::ListenerPort(8001)) = parts.extensions.get().copied() else {
+    async fn resolve(&self, parts: &Parts, _registry: &Pool) -> Result<Option<Org>, TenancyError> {
+        let Some(ListenerPort(8001)) = parts.extensions.get().copied() else {
             return Ok(None);
         };
-        Ok(Some(rustango::testkit::org_with(|o| {
-            o.id = rustango::sql::Auto::Set(1);
+        Ok(Some(testkit::org_with(|o| {
+            o.id = Auto::Set(1);
             o.slug = "alpha".to_owned();
             o.display_name = "alpha".to_owned();
-            o.storage_mode = rustango::core::tenant::StorageMode::Database;
-            o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+            o.storage_mode = StorageMode::Database;
+            o.backend_kind = BackendKind::Sqlite;
             o.database_url = None;
         })))
     }
@@ -275,10 +276,8 @@ impl OrgResolver for PortSlugResolver {
 fn port_app(ns: &str) -> (Router, String) {
     let template = format!("sqlite:file:xtenant_{ns}_{{slug}}?mode=memory&cache=shared");
     let pools = Arc::new(
-        TenantPools::new(
-            rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
-        )
-        .url_template(&template),
+        TenantPools::new(SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"))
+            .url_template(&template),
     );
     let ctx = Arc::new(TenantContext::new(
         pools,
@@ -290,8 +289,8 @@ fn port_app(ns: &str) -> (Router, String) {
     let app = Router::new()
         .route("/whoami", get(whoami))
         .require_auth(backends)
-        .layer(axum::Extension(ctx))
-        .layer(axum::Extension(rustango::tenancy::ListenerPort(8001)));
+        .layer(Extension(ctx))
+        .layer(Extension(ListenerPort(8001)));
     (app, template)
 }
 
@@ -319,9 +318,7 @@ async fn a_port_resolved_tenant_authenticates() {
 #[tokio::test]
 async fn another_bound_tenant_is_refused() {
     let (app, template) = build_app("bound");
-    let app = app.layer(axum::Extension(rustango::core::tenant::TenantSlug::new(
-        1, "beta",
-    )));
+    let app = app.layer(Extension(TenantSlug::new(1, "beta")));
     let _alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
         Some(("ann", &secrets::password("s3cret"))),
@@ -353,7 +350,7 @@ async fn call_full(
         .await
         .expect("response");
     let status = resp.status();
-    let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+    let body = body::to_bytes(resp.into_body(), 4096).await.unwrap();
     let json = serde_json::from_slice(&body).unwrap_or_else(|_| {
         panic!(
             "{status}: body is not JSON: {}",
@@ -368,7 +365,7 @@ async fn call_full(
 async fn a_database_error_is_a_503_without_driver_text() {
     let (app, template) = build_app("dberr");
     // The tenant database exists but has no users table, so the lookup fails.
-    let _gamma = rustango::sql::Pool::connect(&template.replace("{slug}", "gamma"))
+    let _gamma = Pool::connect(&template.replace("{slug}", "gamma"))
         .await
         .expect("tenant db");
     let (status, body) = call_full(
@@ -426,9 +423,7 @@ async fn auth_layer_refusals_are_json() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"], "unauthorized");
 
-    let bound = app.layer(axum::Extension(rustango::core::tenant::TenantSlug::new(
-        1, "beta",
-    )));
+    let bound = app.layer(Extension(TenantSlug::new(1, "beta")));
     let (status, body) = call_full(
         &bound,
         "alpha.localhost",
@@ -443,7 +438,7 @@ async fn auth_layer_refusals_are_json() {
 }
 
 /// Users only, no permission tables: every permission read fails.
-async fn alpha_without_perm_tables(ns: &str) -> (Router, String, rustango::sql::Pool) {
+async fn alpha_without_perm_tables(ns: &str) -> (Router, String, Pool) {
     let (app, template) = build_app(ns);
     let alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
@@ -458,10 +453,8 @@ async fn alpha_without_perm_tables(ns: &str) -> (Router, String, rustango::sql::
 async fn a_viewset_permission_read_error_is_a_503() {
     let (_, template, _alpha) = alpha_without_perm_tables("vsperm").await;
     let pools = Arc::new(
-        TenantPools::new(
-            rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
-        )
-        .url_template(&template),
+        TenantPools::new(SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"))
+            .url_template(&template),
     );
     let ctx = Arc::new(TenantContext::new(
         pools,
@@ -471,11 +464,11 @@ async fn a_viewset_permission_read_error_is_a_503() {
     ));
     let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend)];
     use rustango::core::Model as _;
-    let app = rustango::api::viewset::ViewSet::for_model(rustango::auth::User::SCHEMA, &["id"])
-        .permissions_for_model::<rustango::auth::User>()
+    let app = rustango::api::viewset::ViewSet::for_model(User::SCHEMA, &["id"])
+        .permissions_for_model::<User>()
         .tenant_router("/users")
         .require_auth(backends)
-        .layer(axum::Extension(ctx));
+        .layer(Extension(ctx));
     let req = Request::builder()
         .uri("/users")
         .header(HOST, "alpha.localhost")
@@ -493,7 +486,7 @@ async fn a_viewset_permission_read_error_is_a_503() {
         .expect("request");
     let resp = app.oneshot(req).await.expect("response");
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+    let body = body::to_bytes(resp.into_body(), 4096).await.unwrap();
     assert!(
         !String::from_utf8_lossy(&body).contains("no such table"),
         "{body:?}"
@@ -504,13 +497,10 @@ async fn a_viewset_permission_read_error_is_a_503() {
 /// on a SQLite tenant in a build with `postgres` too.
 #[tokio::test]
 async fn a_decorator_permission_read_error_is_a_503() {
-    use rustango::tenancy::tenant_console::{
-        encode, PasswordFingerprint, TenantSessionPayload, COOKIE_NAME,
-    };
     let (_, template, alpha) = alpha_without_perm_tables("decperm").await;
-    let ann: Vec<rustango::auth::User> = {
+    let ann: Vec<User> = {
         use rustango::sql::FetcherPool as _;
-        rustango::auth::User::objects()
+        User::objects()
             .filter("username", "ann")
             .fetch(&alpha)
             .await
@@ -519,16 +509,14 @@ async fn a_decorator_permission_read_error_is_a_503() {
     let secret = SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec());
     let payload = TenantSessionPayload::new(
         ann[0].user_id().expect("saved"),
-        &rustango::core::tenant::TenantSlug::new(1, "alpha"),
+        &TenantSlug::new(1, "alpha"),
         3600,
         PasswordFingerprint::of(&secret, &ann[0].password_hash),
     );
     let cookie = format!("{COOKIE_NAME}={}", encode(&secret, &payload));
     let pools = Arc::new(
-        TenantPools::new(
-            rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
-        )
-        .url_template(&template),
+        TenantPools::new(SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"))
+            .url_template(&template),
     );
     let ctx = Arc::new(TenantContext::new(
         pools,
@@ -536,7 +524,7 @@ async fn a_decorator_permission_read_error_is_a_503() {
         secret,
         SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
     ));
-    use rustango::auth::decorators::{permission_required, permission_required_or_403};
+    use rustango::auth::decorators::permission_required;
     let app = Router::new()
         .route("/a", get(|| async { "ok" }))
         .layer(permission_required("/login", "post.add"))
@@ -545,7 +533,7 @@ async fn a_decorator_permission_read_error_is_a_503() {
                 .route("/b", get(|| async { "ok" }))
                 .layer(permission_required_or_403("post.add")),
         )
-        .layer(axum::Extension(ctx));
+        .layer(Extension(ctx));
     for path in ["/a", "/b"] {
         let req = Request::builder()
             .uri(path)
@@ -562,8 +550,8 @@ async fn a_decorator_permission_read_error_is_a_503() {
 /// backends: an anonymous request reaches the handler without them.
 #[tokio::test]
 async fn optional_auth_leaves_no_backend_scope_behind() {
-    async fn scope(parts: axum::http::request::Parts) -> String {
-        let tenant = parts.extensions.get::<rustango::core::tenant::TenantSlug>();
+    async fn scope(parts: Parts) -> String {
+        let tenant = parts.extensions.get::<TenantSlug>();
         let ip = parts
             .extensions
             .get::<rustango::auth::login_throttle::ClientIp>();
@@ -572,10 +560,8 @@ async fn optional_auth_leaves_no_backend_scope_behind() {
     let template = "sqlite:file:xtenant_optscope_{slug}?mode=memory&cache=shared";
     let ctx = Arc::new(TenantContext::new(
         Arc::new(
-            TenantPools::new(
-                rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
-            )
-            .url_template(template),
+            TenantPools::new(SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"))
+                .url_template(template),
         ),
         ChainResolver::new().push(HostResolver),
         SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
@@ -586,7 +572,7 @@ async fn optional_auth_leaves_no_backend_scope_behind() {
     let app = Router::new()
         .route("/scope", get(scope))
         .optional_auth(backends)
-        .layer(axum::Extension(ctx));
+        .layer(Extension(ctx));
     let req = Request::builder()
         .uri("/scope")
         .header(HOST, "alpha.localhost")
@@ -594,21 +580,19 @@ async fn optional_auth_leaves_no_backend_scope_behind() {
         .unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(resp.into_body(), 64).await.unwrap();
+    let body = body::to_bytes(resp.into_body(), 64).await.unwrap();
     assert_eq!(&body[..], b"false/false");
 }
 
 /// The principal a handler sees, as `<id>` or `none`.
-async fn principal_of(
-    rustango::auth::OptionalPrincipal(who): rustango::auth::OptionalPrincipal,
-) -> String {
+async fn principal_of(OptionalPrincipal(who): OptionalPrincipal) -> String {
     who.map_or_else(|| "none".to_owned(), |p| p.user_id().to_string())
 }
 
 async fn send(app: &Router, req: Request<Body>) -> (StatusCode, String) {
     let resp = app.clone().oneshot(req).await.expect("response");
     let status = resp.status();
-    let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+    let body = body::to_bytes(resp.into_body(), 4096).await.unwrap();
     (status, String::from_utf8_lossy(&body).into_owned())
 }
 
@@ -617,9 +601,9 @@ fn get_alpha(path: &str) -> axum::http::request::Builder {
 }
 
 /// `ann`'s id in `alpha`.
-async fn ann_id(alpha: &rustango::sql::Pool) -> rustango::auth::User {
+async fn ann_id(alpha: &Pool) -> User {
     use rustango::sql::FetcherPool as _;
-    rustango::auth::User::objects()
+    User::objects()
         .filter("username", "ann")
         .fetch(alpha)
         .await
@@ -631,7 +615,7 @@ async fn ann_id(alpha: &rustango::sql::Pool) -> rustango::auth::User {
 /// session cookie's: a Basic or Bearer client passes `login_required_or_401`.
 #[tokio::test]
 async fn a_backend_user_passes_the_session_gates() {
-    use rustango::auth::decorators::{login_required_or_401, user_passes_test_or_403};
+    use rustango::auth::decorators::user_passes_test_or_403;
     let template = "sqlite:file:xtenant_gatebasic_{slug}?mode=memory&cache=shared";
     let alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
@@ -649,7 +633,7 @@ async fn a_backend_user_passes_the_session_gates() {
                 .layer(user_passes_test_or_403(|u| u.username == "ann")),
         )
         .require_auth(backends)
-        .layer(axum::Extension(context(template)));
+        .layer(Extension(context(template)));
     for path in ["/me", "/ann"] {
         let req = get_alpha(path)
             .header(
@@ -674,10 +658,6 @@ async fn a_backend_user_passes_the_session_gates() {
 /// session user, bound to the tenant.
 #[tokio::test]
 async fn a_session_user_reaches_the_handler_as_a_principal() {
-    use rustango::auth::decorators::login_required_or_401;
-    use rustango::tenancy::tenant_console::{
-        encode, PasswordFingerprint, TenantSessionPayload, COOKIE_NAME,
-    };
     let template = "sqlite:file:xtenant_gatesession_{slug}?mode=memory&cache=shared";
     let alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
@@ -688,14 +668,14 @@ async fn a_session_user_reaches_the_handler_as_a_principal() {
     let secret = SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec());
     let payload = TenantSessionPayload::new(
         ann.user_id().unwrap(),
-        &rustango::core::tenant::TenantSlug::new(1, "alpha"),
+        &TenantSlug::new(1, "alpha"),
         3600,
         PasswordFingerprint::of(&secret, &ann.password_hash),
     );
     let app = Router::new()
         .route("/me", get(principal_of))
         .layer(login_required_or_401())
-        .layer(axum::Extension(context(template)));
+        .layer(Extension(context(template)));
     let req = get_alpha("/me")
         .header(
             header::COOKIE,
@@ -712,7 +692,6 @@ async fn a_session_user_reaches_the_handler_as_a_principal() {
 /// gate that admits backend users refuses it.
 #[tokio::test]
 async fn an_admin_session_is_no_principal_on_a_gate() {
-    use rustango::auth::decorators::login_required_or_401;
     let template = "sqlite:file:xtenant_gateadmin_{slug}?mode=memory&cache=shared";
     let _alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
@@ -725,8 +704,8 @@ async fn an_admin_session_is_no_principal_on_a_gate() {
         .clone()
         .layer(login_required_or_401())
         .merge(Router::new().route("/open", get(principal_of)))
-        .layer(axum::Extension(admin))
-        .layer(axum::Extension(context(template)));
+        .layer(Extension(admin))
+        .layer(Extension(context(template)));
     let (status, _) = send(&app, get_alpha("/me").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (_, body) = send(&app, get_alpha("/open").body(Body::empty()).unwrap()).await;
@@ -734,14 +713,11 @@ async fn an_admin_session_is_no_principal_on_a_gate() {
 }
 
 /// `ann`'s tenant session cookie on `alpha`, as a `Cookie` header value.
-fn session_cookie(user: &rustango::auth::User) -> String {
-    use rustango::tenancy::tenant_console::{
-        encode, PasswordFingerprint, TenantSessionPayload, COOKIE_NAME,
-    };
+fn session_cookie(user: &User) -> String {
     let secret = SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec());
     let payload = TenantSessionPayload::new(
         user.user_id().unwrap(),
-        &rustango::core::tenant::TenantSlug::new(1, "alpha"),
+        &TenantSlug::new(1, "alpha"),
         3600,
         PasswordFingerprint::of(&secret, &user.password_hash),
     );
@@ -754,7 +730,6 @@ fn session_cookie(user: &rustango::auth::User) -> String {
 #[cfg(feature = "mcp")]
 #[tokio::test]
 async fn an_agent_is_refused_by_the_user_gates() {
-    use rustango::auth::decorators::login_required_or_401;
     let template = "sqlite:file:xtenant_gateagent_{slug}?mode=memory&cache=shared";
     let alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
@@ -762,7 +737,7 @@ async fn an_agent_is_refused_by_the_user_gates() {
     )
     .await;
     let ann = ann_id(&alpha).await;
-    let agent = |owner: Option<rustango::auth::UserId>| rustango::mcp::auth::McpAgent {
+    let agent = |owner: Option<UserId>| rustango::mcp::auth::McpAgent {
         agent_id: rustango::auth::AgentId::new(5),
         tenant: "alpha".into(),
         org_id: 1,
@@ -777,8 +752,8 @@ async fn an_agent_is_refused_by_the_user_gates() {
         let app = Router::new()
             .route("/me", get(principal_of))
             .layer(login_required_or_401())
-            .layer(axum::Extension(agent(owner)))
-            .layer(axum::Extension(context(template)));
+            .layer(Extension(agent(owner)))
+            .layer(Extension(context(template)));
         let (status, _) = send(&app, get_alpha("/me").body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "owner {owner:?}");
         let with_cookie = get_alpha("/me")
@@ -798,8 +773,6 @@ async fn an_agent_is_refused_by_the_user_gates() {
 /// none, with 403: signing in again here would not help.
 #[tokio::test]
 async fn a_foreign_or_untenanted_credential_is_refused_by_the_gates() {
-    use rustango::auth::decorators::{login_required, login_required_or_401};
-    use rustango::core::tenant::TenantSlug;
     let template = "sqlite:file:xtenant_gateforeign_{slug}?mode=memory&cache=shared";
     let alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
@@ -820,14 +793,12 @@ async fn a_foreign_or_untenanted_credential_is_refused_by_the_gates() {
     };
     // What a Bearer backend proved for `beta`, presented on `alpha`'s host.
     let foreign = gated()
-        .layer(axum::Extension(beta_user))
-        .layer(axum::Extension(TenantSlug::new(2, "beta")))
-        .layer(axum::Extension(context(template)));
+        .layer(Extension(beta_user))
+        .layer(Extension(TenantSlug::new(2, "beta")))
+        .layer(Extension(context(template)));
     let untenanted = gated()
-        .layer(axum::Extension(rustango::auth::Principal::user(
-            ann.user_id().unwrap(),
-        )))
-        .layer(axum::Extension(context(template)));
+        .layer(Extension(Principal::user(ann.user_id().unwrap())))
+        .layer(Extension(context(template)));
     for (name, app) in [("foreign", &foreign), ("untenanted", &untenanted)] {
         for path in ["/api", "/page"] {
             let req = get_alpha(path)
@@ -841,20 +812,20 @@ async fn a_foreign_or_untenanted_credential_is_refused_by_the_gates() {
 }
 
 /// A tenant database holding `ann` (user id 1 in each) and the permission tables.
-async fn perm_tenant_db(template: &str, slug: &str) -> rustango::sql::Pool {
+async fn perm_tenant_db(template: &str, slug: &str) -> Pool {
     let pool = tenant_db(
         &template.replace("{slug}", slug),
         Some(("ann", &secrets::password("s3cret"))),
     )
     .await;
-    rustango::auth::permissions::ensure_tables(&pool)
+    permissions::ensure_tables(&pool)
         .await
         .expect("permission tables");
     pool
 }
 
-fn ann() -> rustango::auth::UserId {
-    rustango::auth::UserId::new(1)
+fn ann() -> UserId {
+    UserId::new(1)
 }
 
 /// `/whoami` behind `gate` and `require_auth`.
@@ -864,7 +835,7 @@ fn gated_app(ns: &str, gate: impl FnOnce(Router) -> Router) -> (Router, String) 
     let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend)];
     let app = gate(Router::new().route("/whoami", get(whoami)))
         .require_auth(backends)
-        .layer(axum::Extension(ctx));
+        .layer(Extension(ctx));
     (app, template)
 }
 
@@ -872,21 +843,14 @@ fn gated_app(ns: &str, gate: impl FnOnce(Router) -> Router) -> (Router, String) 
 /// `ann` has the same id in beta; a new grant counts on the next request.
 #[tokio::test]
 async fn any_and_all_perm_layers_decide_per_tenant() {
-    use rustango::auth::permissions::set_user_perm;
     let (any, template) = gated_app("anyall", |r| r.require_any_perm(&["doc.view", "doc.edit"]));
     let (all, _) = gated_app("anyall", |r| r.require_all_perm(&["doc.view", "doc.edit"]));
     let (none, _) = gated_app("anyall", |r| r.require_any_perm(&[]));
     let alpha = perm_tenant_db(&template, "alpha").await;
     let beta = perm_tenant_db(&template, "beta").await;
-    set_user_perm(
-        rustango::auth::permissions::Grantor::System,
-        ann(),
-        "doc.view",
-        true,
-        &alpha,
-    )
-    .await
-    .unwrap();
+    set_user_perm(Grantor::System, ann(), "doc.view", true, &alpha)
+        .await
+        .unwrap();
 
     let at = |app: &Router, host: &'static str| {
         let app = app.clone();
@@ -904,27 +868,15 @@ async fn any_and_all_perm_layers_decide_per_tenant() {
     assert_eq!(at(&all, "alpha.localhost").await, StatusCode::FORBIDDEN);
     assert_eq!(at(&none, "alpha.localhost").await, StatusCode::FORBIDDEN);
 
-    set_user_perm(
-        rustango::auth::permissions::Grantor::System,
-        ann(),
-        "doc.edit",
-        true,
-        &alpha,
-    )
-    .await
-    .unwrap();
+    set_user_perm(Grantor::System, ann(), "doc.edit", true, &alpha)
+        .await
+        .unwrap();
     assert_eq!(at(&all, "alpha.localhost").await, StatusCode::OK);
     assert_eq!(at(&all, "beta.localhost").await, StatusCode::FORBIDDEN);
     // A denial beats the grant.
-    set_user_perm(
-        rustango::auth::permissions::Grantor::System,
-        ann(),
-        "doc.edit",
-        false,
-        &alpha,
-    )
-    .await
-    .unwrap();
+    set_user_perm(Grantor::System, ann(), "doc.edit", false, &alpha)
+        .await
+        .unwrap();
     assert_eq!(at(&all, "alpha.localhost").await, StatusCode::FORBIDDEN);
     assert_eq!(at(&any, "alpha.localhost").await, StatusCode::OK);
     drop(beta);
@@ -952,24 +904,18 @@ async fn a_handler_reads_codenames_once_per_request() {
     let base = Router::new()
         .route("/whoami", get(whoami))
         .require_auth(backends())
-        .layer(axum::Extension(ctx.clone()));
+        .layer(Extension(ctx.clone()));
     let gated = Router::new()
         .route("/whoami", get(perms_of))
         .require_any_perm(&["doc.view", "doc.edit"])
         .require_perm("doc.view")
         .require_auth(backends())
-        .layer(axum::Extension(ctx.clone()));
+        .layer(Extension(ctx.clone()));
     let alpha = perm_tenant_db(&template, "alpha").await;
     let _beta = perm_tenant_db(&template, "beta").await;
-    rustango::auth::permissions::set_user_perm(
-        rustango::auth::permissions::Grantor::System,
-        ann(),
-        "doc.view",
-        true,
-        &alpha,
-    )
-    .await
-    .unwrap();
+    permissions::set_user_perm(Grantor::System, ann(), "doc.view", true, &alpha)
+        .await
+        .unwrap();
 
     let send = |app: &Router, host: &'static str| {
         let req = Request::builder()
@@ -991,7 +937,7 @@ async fn a_handler_reads_codenames_once_per_request() {
         QueryCounter::scope(async move {
             let resp = app.oneshot(req).await.unwrap();
             let status = resp.status();
-            let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+            let body = body::to_bytes(resp.into_body(), 4096).await.unwrap();
             (
                 QueryCounter::current(),
                 status,
@@ -1012,7 +958,7 @@ async fn a_handler_reads_codenames_once_per_request() {
     let handler_only = Router::new()
         .route("/whoami", get(perms_of))
         .require_auth(backends())
-        .layer(axum::Extension(ctx.clone()));
+        .layer(Extension(ctx.clone()));
     let (_, status, body) = send(&handler_only, "beta.localhost").await;
     assert_eq!(
         (status, body.as_str()),
@@ -1021,7 +967,7 @@ async fn a_handler_reads_codenames_once_per_request() {
     // Without an auth layer there is no caller.
     let anonymous = Router::new()
         .route("/whoami", get(perms_of))
-        .layer(axum::Extension(ctx));
+        .layer(Extension(ctx));
     let (_, status, _) = send(&anonymous, "alpha.localhost").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
@@ -1029,8 +975,6 @@ async fn a_handler_reads_codenames_once_per_request() {
 /// The decorator gates take the same any-of / all-of rules.
 #[tokio::test]
 async fn decorator_gates_take_any_and_all_rules() {
-    use rustango::auth::decorators::permission_required_or_403;
-    use rustango::auth::permissions::{set_user_perm, PermRule};
     let (any, template) = gated_app("deco", |r| {
         r.layer(permission_required_or_403(PermRule::any(&[
             "doc.view", "doc.edit",
@@ -1043,15 +987,9 @@ async fn decorator_gates_take_any_and_all_rules() {
     });
     let alpha = perm_tenant_db(&template, "alpha").await;
     let _beta = perm_tenant_db(&template, "beta").await;
-    set_user_perm(
-        rustango::auth::permissions::Grantor::System,
-        ann(),
-        "doc.edit",
-        true,
-        &alpha,
-    )
-    .await
-    .unwrap();
+    set_user_perm(Grantor::System, ann(), "doc.edit", true, &alpha)
+        .await
+        .unwrap();
     assert_eq!(
         call(
             &any,
@@ -1085,8 +1023,6 @@ async fn decorator_gates_take_any_and_all_rules() {
 /// on an ungated route; a session of beta's tenant reads nothing on alpha.
 #[tokio::test]
 async fn caller_perms_reads_the_session_user() {
-    use rustango::auth::decorators::permission_required_or_403;
-    use rustango::auth::permissions::{set_user_perm, Grantor, PermRule};
     let template = "sqlite:file:xtenant_permsession_{slug}?mode=memory&cache=shared".to_owned();
     let alpha = perm_tenant_db(&template, "alpha").await;
     set_user_perm(Grantor::System, ann(), "doc.view", true, &alpha)
@@ -1097,10 +1033,10 @@ async fn caller_perms_reads_the_session_user() {
     let gated = Router::new()
         .route("/whoami", get(perms_of))
         .layer(permission_required_or_403(PermRule::from(["doc.view"])))
-        .layer(axum::Extension(ctx.clone()));
+        .layer(Extension(ctx.clone()));
     let open = Router::new()
         .route("/whoami", get(perms_of))
-        .layer(axum::Extension(ctx));
+        .layer(Extension(ctx));
     for app in [&gated, &open] {
         let req = get_alpha("/whoami")
             .header(header::COOKIE, session_cookie(&ann_row))
@@ -1114,9 +1050,7 @@ async fn caller_perms_reads_the_session_user() {
         assert_ne!(send(app, anonymous).await.0, StatusCode::OK);
     }
     // A credential bound to another tenant is refused, not read on alpha.
-    let foreign = open.layer(axum::Extension(rustango::core::tenant::TenantSlug::new(
-        2, "beta",
-    )));
+    let foreign = open.layer(Extension(TenantSlug::new(2, "beta")));
     let req = get_alpha("/whoami")
         .header(header::COOKIE, session_cookie(&ann_row))
         .body(Body::empty())
@@ -1127,7 +1061,6 @@ async fn caller_perms_reads_the_session_user() {
 /// `require_perm` takes a codename, a `String`, an array or a `PermRule`.
 #[tokio::test]
 async fn require_perm_takes_every_rule_form() {
-    use rustango::auth::permissions::{set_user_perm, Grantor, PermRule};
     let (array, template) = gated_app("forms", |r| r.require_perm(["doc.view", "doc.edit"]));
     let (owned, _) = gated_app("forms", |r| r.require_perm(String::from("doc.view")));
     let (any, _) = gated_app("forms", |r| {
@@ -1172,11 +1105,7 @@ struct DownResolver;
 
 #[async_trait::async_trait]
 impl OrgResolver for DownResolver {
-    async fn resolve(
-        &self,
-        _parts: &axum::http::request::Parts,
-        _registry: &rustango::sql::Pool,
-    ) -> Result<Option<Org>, TenancyError> {
+    async fn resolve(&self, _parts: &Parts, _registry: &Pool) -> Result<Option<Org>, TenancyError> {
         Err(TenancyError::Driver(sqlx::Error::Io(
             std::io::Error::other("registry refused"),
         )))
@@ -1187,9 +1116,7 @@ impl OrgResolver for DownResolver {
 /// `Retry-After`, not the 401 or login redirect a client takes for "signed out".
 #[tokio::test]
 async fn a_gate_answers_a_failed_read_with_503() {
-    use rustango::auth::decorators::{
-        login_required, login_required_or_401, superuser_required_or_403,
-    };
+    use rustango::auth::decorators::superuser_required_or_403;
     let template = "sqlite:file:xtenant_gatedown_{slug}?mode=memory&cache=shared";
     let alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
@@ -1200,7 +1127,7 @@ async fn a_gate_answers_a_failed_read_with_503() {
     let cookie = session_cookie(&ann);
     let down = Arc::new(TenantContext::new(
         Arc::new(TenantPools::new(
-            rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
+            SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
         )),
         ChainResolver::new().push(DownResolver),
         SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
@@ -1218,7 +1145,7 @@ async fn a_gate_answers_a_failed_read_with_503() {
                 .route("/me", get(principal_of))
                 .layer(login_required("/login")),
         ]
-        .map(|r| r.layer(axum::Extension(ctx.clone())))
+        .map(|r| r.layer(Extension(ctx.clone())))
     };
     let check = |apps: [Router; 3], why: &'static str| {
         let cookie = cookie.clone();

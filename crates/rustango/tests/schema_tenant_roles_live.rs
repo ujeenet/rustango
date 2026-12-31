@@ -12,22 +12,19 @@ use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::sql::sqlx;
 use rustango::sql::PgPool;
-use rustango::tenancy::{TenantPools, TenantPoolsConfig};
+use rustango::tenancy::logins::LoginDeriver;
+use rustango::tenancy::{manage, TenancyError, TenantPools, TenantPoolsConfig};
+use rustango::testkit::sql;
 use scratch_db::ScratchDb;
+use std::process;
 
 /// The tenant's scoped pool as a `PgPool`, for raw `sqlx` calls.
 trait ScopedPg {
-    async fn scoped_pg(
-        &self,
-        org: &rustango::core::tenant::Org,
-    ) -> Result<rustango::sql::PgPool, rustango::tenancy::TenancyError>;
+    async fn scoped_pg(&self, org: &Org) -> Result<PgPool, TenancyError>;
 }
 
-impl ScopedPg for rustango::tenancy::TenantPools<rustango::sql::sqlx::Postgres> {
-    async fn scoped_pg(
-        &self,
-        org: &rustango::core::tenant::Org,
-    ) -> Result<rustango::sql::PgPool, rustango::tenancy::TenancyError> {
+impl ScopedPg for TenantPools<rustango::sql::sqlx::Postgres> {
+    async fn scoped_pg(&self, org: &Org) -> Result<PgPool, TenancyError> {
         let pool = self.scoped_pool(org).await?;
         Ok(pool.as_postgres().expect("a Postgres tenant").clone())
     }
@@ -54,7 +51,7 @@ impl Env {
     fn pools(&self, roles: bool) -> TenantPools<sqlx::Postgres> {
         TenantPools::new(self.raw.clone())
             .config(TenantPoolsConfig::default().with_schema_tenant_roles(roles))
-            .login_secrets(rustango::tenancy::logins::LoginDeriver::new(
+            .login_secrets(LoginDeriver::new(
                 SessionSecret::from_bytes(vec![42; 32]),
                 None,
             ))
@@ -67,15 +64,9 @@ impl Env {
     ) -> Result<String, String> {
         let mut buf: Vec<u8> = Vec::new();
         let args = rustango::testkit::routed_args(args);
-        rustango::tenancy::manage::run_with_writer(
-            pools,
-            self.db.url(),
-            self.dir.path(),
-            args,
-            &mut buf,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+        manage::run_with_writer(pools, self.db.url(), self.dir.path(), args, &mut buf)
+            .await
+            .map_err(|e| e.to_string())?;
         Ok(String::from_utf8_lossy(&buf).into_owned())
     }
 
@@ -126,7 +117,7 @@ async fn current_user(c: &mut sqlx::PgConnection) -> String {
 
 /// The SQLSTATE of `sql` on `c`; `None` when it ran.
 async fn refusal(c: &mut sqlx::PgConnection, sql: &str) -> Option<String> {
-    match rustango::testkit::sql::query(sql).execute(c).await {
+    match sql::query(sql).execute(c).await {
         Ok(_) => None,
         Err(sqlx::Error::Database(d)) => d.code().map(|c| c.into_owned()),
         Err(e) => panic!("{sql}: {e}"),
@@ -201,7 +192,7 @@ async fn tenant_sql_cannot_read_another_tenants_schema() {
     // Uncached, every request would open a new login: boot refuses it.
     let uncached = TenantPools::new(env.raw.clone())
         .config(TenantPoolsConfig::default().with_max_cached_scoped_pools(0))
-        .login_secrets(rustango::tenancy::logins::LoginDeriver::new(
+        .login_secrets(LoginDeriver::new(
             SessionSecret::from_bytes(vec![42; 32]),
             None,
         ));
@@ -302,17 +293,15 @@ async fn tenants_from_before_roles_get_them() {
     // A new secret alone is refused, never reset: two secrets would undo
     // each other. With the old one as previous, pools log in on either.
     let secret = |b: u8| SessionSecret::from_bytes(vec![b; 32]);
-    let new_only = TenantPools::new(env.raw.clone()).login_secrets(
-        rustango::tenancy::logins::LoginDeriver::new(secret(7), None),
-    );
+    let new_only =
+        TenantPools::new(env.raw.clone()).login_secrets(LoginDeriver::new(secret(7), None));
     let err = new_only
         .scoped_pg(&delta)
         .await
         .expect_err("new secret alone");
     assert!(err.to_string().contains("ensure-tenant-roles"), "{err}");
-    let rotating = TenantPools::new(env.raw.clone()).login_secrets(
-        rustango::tenancy::logins::LoginDeriver::new(secret(7), Some(secret(42))),
-    );
+    let rotating = TenantPools::new(env.raw.clone())
+        .login_secrets(LoginDeriver::new(secret(7), Some(secret(42))));
     rotating.scoped_pg(&delta).await.expect("previous secret");
     env.pools(true)
         .scoped_pg(&delta)
@@ -322,10 +311,7 @@ async fn tenants_from_before_roles_get_them() {
         .await
         .expect("move to the new secret");
     TenantPools::new(env.raw.clone())
-        .login_secrets(rustango::tenancy::logins::LoginDeriver::new(
-            secret(7),
-            None,
-        ))
+        .login_secrets(LoginDeriver::new(secret(7), None))
         .scoped_pg(&delta)
         .await
         .expect("new secret after ensure-tenant-roles");
@@ -356,15 +342,9 @@ async fn a_rotation_goes_on_past_a_tenant_without_a_role() {
 
     let mut out: Vec<u8> = Vec::new();
     let args = ["ensure-tenant-roles", "--rotate"].map(str::to_owned);
-    let e = rustango::tenancy::manage::run_with_writer(
-        &on,
-        env.db.url(),
-        env.dir.path(),
-        args,
-        &mut out,
-    )
-    .await
-    .expect_err("sweepa has no role");
+    let e = manage::run_with_writer(&on, env.db.url(), env.dir.path(), args, &mut out)
+        .await
+        .expect_err("sweepa has no role");
     let out = String::from_utf8_lossy(&out);
     assert!(e.to_string().contains("failed for: sweepa"), "{e}: {out}");
     assert!(out.contains("  sweepa: failed: "), "{out}");
@@ -389,24 +369,22 @@ async fn a_registry_login_without_createrole_is_refused() {
         .await
         .expect("registry");
     env.create_schema_tenant(&off, "eps").await;
-    let login = format!("rgo_nocr_{}", std::process::id());
+    let login = format!("rgo_nocr_{}", process::id());
     for sql in [
         format!("DROP ROLE IF EXISTS {login}"),
         format!("CREATE ROLE {login} LOGIN PASSWORD 'pw' NOCREATEROLE"),
         format!("GRANT SELECT ON ALL TABLES IN SCHEMA public TO {login}"),
     ] {
-        rustango::testkit::sql::query(&sql)
-            .execute(&env.raw)
-            .await
-            .unwrap();
+        sql::query(&sql).execute(&env.raw).await.unwrap();
     }
     let opts: sqlx::postgres::PgConnectOptions = env.db.url().parse().unwrap();
     let weak = PgPool::connect_with(opts.username(&login).password("pw"))
         .await
         .unwrap();
-    let pools = TenantPools::new(weak.clone()).login_secrets(
-        rustango::tenancy::logins::LoginDeriver::new(SessionSecret::from_bytes(vec![42; 32]), None),
-    );
+    let pools = TenantPools::new(weak.clone()).login_secrets(LoginDeriver::new(
+        SessionSecret::from_bytes(vec![42; 32]),
+        None,
+    ));
     let err = env
         .run(&pools, &["list-tenants"])
         .await
@@ -423,10 +401,7 @@ async fn a_registry_login_without_createrole_is_refused() {
         format!("GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO {login}"),
         format!("ALTER SCHEMA eps OWNER TO {login}"),
     ] {
-        rustango::testkit::sql::query(&sql)
-            .execute(&env.raw)
-            .await
-            .unwrap();
+        sql::query(&sql).execute(&env.raw).await.unwrap();
     }
     env.run(&off_weak, &["purge-tenant", "eps", "--confirm", "eps"])
         .await
@@ -442,10 +417,7 @@ async fn a_registry_login_without_createrole_is_refused() {
         format!("DROP OWNED BY {login}"),
         format!("DROP ROLE {login}"),
     ] {
-        rustango::testkit::sql::query(&sql)
-            .execute(&env.raw)
-            .await
-            .unwrap();
+        sql::query(&sql).execute(&env.raw).await.unwrap();
     }
 }
 
@@ -548,7 +520,7 @@ async fn provisioning_and_migrations_set_up_the_role() {
 
     let kappa = env.create_schema_tenant(&pools, "kappa").await;
     let tenant = pools.scoped_pg(&kappa).await.expect("kappa pool");
-    let other = format!("rgo_other_{}", std::process::id());
+    let other = format!("rgo_other_{}", process::id());
     let mut c = env.raw.acquire().await.unwrap();
     for sql in [
         format!("DROP ROLE IF EXISTS {other}"),
@@ -558,10 +530,7 @@ async fn provisioning_and_migrations_set_up_the_role() {
         "CREATE TABLE kappa.made_outside (x int)".to_owned(),
         "RESET ROLE".to_owned(),
     ] {
-        rustango::testkit::sql::query(&sql)
-            .execute(&mut *c)
-            .await
-            .unwrap();
+        sql::query(&sql).execute(&mut *c).await.unwrap();
     }
     drop(c);
     let read = "SELECT count(*) FROM made_outside";
@@ -576,7 +545,7 @@ async fn provisioning_and_migrations_set_up_the_role() {
             .await
             .expect("purge");
     }
-    rustango::testkit::sql::query(&format!("DROP ROLE {other}"))
+    sql::query(&format!("DROP ROLE {other}"))
         .execute(&env.raw)
         .await
         .unwrap();
@@ -586,7 +555,8 @@ async fn provisioning_and_migrations_set_up_the_role() {
 /// `ensure-tenant-roles`, the role takes that generation's password only.
 #[tokio::test]
 async fn a_generation_bump_moves_the_schema_role_password() {
-    use rustango::tenancy::logins::{LoginDeriver, LoginGeneration, LoginScope};
+    use rustango::tenancy::logins::LoginGeneration;
+    use rustango::tenancy::logins::LoginScope;
     let Some(env) = Env::boot("rgo_roles_gen").await else {
         return;
     };
@@ -615,7 +585,7 @@ async fn a_generation_bump_moves_the_schema_role_password() {
             .clone()
             .username(login.login().name().as_str())
             .password(login.current().expose());
-        async move { rustango::sql::PgPool::connect_with(opts).await.is_ok() }
+        async move { PgPool::connect_with(opts).await.is_ok() }
     };
     assert!(
         connects(LoginGeneration::new(1).unwrap()).await,
@@ -671,10 +641,7 @@ async fn an_upgraded_role_loses_grants_on_other_tenants() {
         format!("GRANT SELECT ON beta.notes TO \"{role}\""),
         format!("REVOKE USAGE ON SCHEMA alpha FROM \"{role}\""),
     ] {
-        rustango::testkit::sql::query(&sql)
-            .execute(&env.raw)
-            .await
-            .unwrap();
+        sql::query(&sql).execute(&env.raw).await.unwrap();
     }
     let scoped = env
         .pools(true)
@@ -706,10 +673,7 @@ async fn an_upgraded_role_loses_grants_on_other_tenants() {
         format!("GRANT SELECT ON public.rustango_orgs TO \"{role}\""),
         format!("REVOKE USAGE ON SCHEMA alpha FROM \"{role}\""),
     ] {
-        rustango::testkit::sql::query(&sql)
-            .execute(&env.raw)
-            .await
-            .unwrap();
+        sql::query(&sql).execute(&env.raw).await.unwrap();
     }
     let err = env
         .pools(true)

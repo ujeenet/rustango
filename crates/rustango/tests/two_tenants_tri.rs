@@ -5,6 +5,7 @@
 
 use rustango::auth::User;
 use rustango::core::Model as _;
+use rustango::sql;
 use rustango::sql::Auto;
 use rustango::tenancy::{TenantDb, TenantPools};
 #[allow(dead_code)]
@@ -117,7 +118,7 @@ async fn create_user_says_which_key_refused_it<DB: TenantDb>(tt: &TwoTenants<DB>
 
     // A key of the app's own, over a column the command sets itself.
     let ddl = tt.pools().ddl_pool(tt.org(Side::A)).await.expect("pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "CREATE UNIQUE INDEX tt_one_active ON rustango_users (active)",
         Vec::new(),
         &ddl,
@@ -165,7 +166,7 @@ async fn schema_tenants_path_is_their_schema_then_public() {
 
 /// Whether `pool` still hands out connections.
 async fn opens(pool: &rustango::sql::Pool) -> bool {
-    let tx = rustango::sql::atomic(pool, |_tx| {
+    let tx = sql::atomic(pool, |_tx| {
         Box::pin(async { Ok::<_, rustango::sql::ExecError>(()) })
     });
     tx.await.is_ok()

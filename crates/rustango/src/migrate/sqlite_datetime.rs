@@ -32,7 +32,7 @@
 //! skip is reported rather than hidden.
 
 use crate::core::{FieldType, ModelEntry, SqlValue};
-use crate::sql::{Pool, SQLITE_CANONICAL_GLOB, SQLITE_DATETIME_FORMAT};
+use crate::sql::{ExecError, Pool, SQLITE_CANONICAL_GLOB, SQLITE_DATETIME_FORMAT};
 
 use super::MigrateError;
 
@@ -154,7 +154,7 @@ pub(crate) async fn normalise_sqlite_datetimes_in(
             Err(e) if is_missing_target(&e) => out.missing += 1,
             // Keep the driver error whole so a caller can still match
             // on the sqlx cause.
-            Err(crate::sql::ExecError::Driver(e)) => return Err(MigrateError::Driver(e)),
+            Err(ExecError::Driver(e)) => return Err(MigrateError::Driver(e)),
             Err(e) => return Err(MigrateError::Validation(e.to_string())),
         }
     }
@@ -219,7 +219,7 @@ fn targets() -> Vec<(String, String)> {
 ///
 /// Matched on the message text, because sqlx reports both as a generic
 /// database error with no code to key on.
-fn is_missing_target(e: &crate::sql::ExecError) -> bool {
+fn is_missing_target(e: &ExecError) -> bool {
     let msg = e.to_string();
     msg.contains("no such table") || msg.contains("no such column")
 }

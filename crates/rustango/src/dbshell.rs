@@ -8,6 +8,7 @@
 //! `mysql` for MySQL and MariaDB, `sqlite3` for SQLite. If it is not on
 //! `PATH`, the verb says so.
 
+use crate::http::url_codec;
 use std::ffi::OsString;
 use std::process::Command;
 
@@ -149,17 +150,14 @@ fn parse_sqlite_path(rest: &str) -> String {
     if path == ":memory:" || in_memory {
         return ":memory:".to_owned();
     }
-    crate::http::url_codec::percent_decode_path(path)
+    url_codec::percent_decode_path(path)
 }
 
 /// A URL's host as a client flag takes it: an IPv6 address without the
 /// brackets, its zone's `%25` read as `%`.
 fn client_host(host: &str) -> String {
     let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
-    bare.map_or_else(
-        || host.to_owned(),
-        crate::http::url_codec::percent_decode_path,
-    )
+    bare.map_or_else(|| host.to_owned(), url_codec::percent_decode_path)
 }
 
 /// Build the call for `target` as `(program, args, env_vars)`.

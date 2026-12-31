@@ -4,6 +4,8 @@
 
 use rustango::sql::Pool;
 use rustango::tri_dialect_test;
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+use std::time::Duration;
 
 async fn no_setup(_pool: &Pool) {}
 
@@ -69,7 +71,7 @@ async fn drop_idle_then_query(pool: &Pool) {
     };
     // Settings, not env: a set_var here races the SQLite arms' env reads.
     // First call wins; every caller in this binary installs the same value.
-    let threshold = std::time::Duration::from_secs(3);
+    let threshold = Duration::from_secs(3);
     // One connection: sqlx returns a released one in a spawned task, so a
     // larger pool could open a fresh one instead of handing out the dead one.
     let mut tuning = rustango::sql::PoolTuning::default();
@@ -77,7 +79,7 @@ async fn drop_idle_then_query(pool: &Pool) {
     tuning.max_connections = Some(1);
     rustango::sql::configure_pools(tuning);
     let fresh = backend.pool().await.expect("the live URL is set");
-    let past_threshold = || tokio::time::sleep(threshold + std::time::Duration::from_millis(300));
+    let past_threshold = || tokio::time::sleep(threshold + Duration::from_millis(300));
 
     // Below the threshold the dead connection is handed out unpinged:
     // the hot path pays no round trip.
@@ -168,7 +170,7 @@ async fn kill_idle(fresh: &Pool, pool: &Pool) {
         if n.expect("list connections") == 0 {
             return;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("connection {kill} still listed after its kill");
 }

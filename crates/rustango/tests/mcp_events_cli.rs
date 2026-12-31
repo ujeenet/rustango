@@ -6,12 +6,13 @@
 use rustango::auth::signed_cookie::SessionSecret;
 use rustango::manage::Cli;
 use rustango::mcp::McpEvents;
+use std::env;
 
 const CHILD: &str = "RUSTANGO_TEST_MCP_EVENTS_CLI";
 
 /// `mode` in a child on the prod tier without a secret: exit code and stderr.
 fn run(mode: &str) -> (Option<i32>, String) {
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
+    let out = std::process::Command::new(env::current_exe().unwrap())
         .args(["--ignored", "--exact", "child", "--nocapture"])
         .env(CHILD, mode)
         .env("RUSTANGO_ENV", "prod")
@@ -27,7 +28,7 @@ fn run(mode: &str) -> (Option<i32>, String) {
 #[tokio::test]
 #[ignore = "started by the cases below as a child process"]
 async fn child() {
-    let Ok(mode) = std::env::var(CHILD) else {
+    let Ok(mode) = env::var(CHILD) else {
         return;
     };
     let events = McpEvents::new();

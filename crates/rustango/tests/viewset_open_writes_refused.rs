@@ -7,7 +7,7 @@ use rustango::api::viewset::ViewSet;
 #[cfg(feature = "tenancy")]
 use rustango::api::viewset::ViewSetPerms;
 use rustango::core::Model as _;
-use rustango::sql::{Auto, Pool};
+use rustango::sql::{Auto, Pool, SqlitePool};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
@@ -30,11 +30,7 @@ fn refusal(vs: ViewSet, pool: Pool) -> Option<String> {
 
 #[tokio::test]
 async fn open_writes_refuse_unless_acknowledged() {
-    let pool = Pool::Sqlite(
-        rustango::sql::SqlitePool::connect("sqlite::memory:")
-            .await
-            .unwrap(),
-    );
+    let pool = Pool::Sqlite(SqlitePool::connect("sqlite::memory:").await.unwrap());
     let vs = || ViewSet::for_model(Note::SCHEMA, &["id", "title"]);
 
     let open = refusal(vs(), pool.clone()).expect("open writes must not mount");
@@ -76,11 +72,7 @@ fn write_perms(destroy: bool) -> ViewSetPerms {
 #[cfg(feature = "tenancy")]
 #[tokio::test]
 async fn codenames_close_open_writes() {
-    let pool = Pool::Sqlite(
-        rustango::sql::SqlitePool::connect("sqlite::memory:")
-            .await
-            .unwrap(),
-    );
+    let pool = Pool::Sqlite(SqlitePool::connect("sqlite::memory:").await.unwrap());
     let vs = || ViewSet::for_model(Note::SCHEMA, &["id", "title"]);
     let one_open = refusal(vs().permissions(write_perms(false)), pool.clone())
         .expect("an open destroy must not mount");

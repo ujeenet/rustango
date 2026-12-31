@@ -2,6 +2,7 @@
 //! data a program builds, so none of it reaches a database.
 
 use std::fmt::{self, Display, Formatter};
+use std::str::FromStr;
 
 use rust_decimal::Decimal;
 
@@ -632,7 +633,7 @@ impl DynCondition {
     }
 }
 
-impl std::str::FromStr for DynExpr {
+impl FromStr for DynExpr {
     type Err = DynModelError;
 
     fn from_str(text: &str) -> Result<Self, DynModelError> {
@@ -640,7 +641,7 @@ impl std::str::FromStr for DynExpr {
     }
 }
 
-impl std::str::FromStr for DynCondition {
+impl FromStr for DynCondition {
     type Err = DynModelError;
 
     fn from_str(text: &str) -> Result<Self, DynModelError> {

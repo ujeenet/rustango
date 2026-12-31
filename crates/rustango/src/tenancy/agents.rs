@@ -13,12 +13,19 @@
 //! creation layer — the tables exist because migrations ran, exactly like
 //! the rest of the framework's own tables.
 
+use super::error::TenancyError;
+use super::password;
+use crate::core::tenant::TenantSlug;
+use crate::mcp::cluster::{changed, Kind};
+use crate::{hex, sql};
+use chrono::{DateTime, Utc};
+use serde_json::{json, Value};
 use std::collections::HashSet;
 
 use super::password::HashLane;
 use crate::auth::User;
 use crate::orm::shortcuts::PkShortcuts as _;
-use crate::sql::{Auto, ExecError, Pool};
+use crate::sql::{Auto, ExecError, Pool, UnsavedRow};
 
 /// A tenant-scoped MCP agent. Authenticates with a `prefix.secret`
 /// credential; the secret half is argon2id-hashed in `secret_hash` and
@@ -69,11 +76,11 @@ pub struct Agent {
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the row was created. Set by the database.")]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
     /// Timestamp of the last secret rotation. `None` until first rotated.
     #[rustango(help_text = "When the secret last changed. Empty until the first rotation.")]
     #[rustango(verbose_name = "Secret rotated at")]
-    pub secret_rotated_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub secret_rotated_at: Option<DateTime<Utc>>,
     /// Optional owning `rustango_users.id`. `None` for a standalone machine
     /// agent; `Some(uid)` for a **user-owned key** — a personal credential a
     /// member generates so an LLM can act on their behalf. The owner rides
@@ -94,7 +101,7 @@ pub struct Agent {
         help_text = "JSON metadata. The framework reads only `scoped`: a key minted with pinned skills, which gets nothing once its last grant goes. Default `{}`."
     )]
     #[rustango(verbose_name = "Data")]
-    pub data: serde_json::Value,
+    pub data: Value,
 }
 
 redacted_debug!(Agent { id, name, secret_prefix, active, created_at, secret_rotated_at, user_id, data; secret_hash });
@@ -104,7 +111,7 @@ impl Agent {
     /// keeps its scope when its last grant goes, so it gets nothing.
     #[must_use]
     pub fn is_scoped_key(&self) -> bool {
-        self.data.get("scoped").and_then(serde_json::Value::as_bool) == Some(true)
+        self.data.get("scoped").and_then(Value::as_bool) == Some(true)
     }
 }
 
@@ -149,11 +156,11 @@ pub enum AgentError {
     #[error("{}", crate::sql::driver_message(.0))]
     Driver(sqlx::Error),
     #[error(transparent)]
-    Tenancy(#[from] super::error::TenancyError),
+    Tenancy(#[from] TenancyError),
 }
 crate::sql::from_driver!(AgentError, Driver);
 /// Keeps the class: only a refusal becomes a validation error.
-impl From<AgentError> for super::error::TenancyError {
+impl From<AgentError> for TenancyError {
     fn from(e: AgentError) -> Self {
         match e {
             AgentError::Db(e) => Self::Exec(e),
@@ -177,11 +184,11 @@ async fn generate_credential() -> Result<(String, String, String), AgentError> {
 
     let mut prefix_bytes = [0u8; 4];
     OsRng.fill_bytes(&mut prefix_bytes);
-    let prefix = crate::hex::hex_encode(&prefix_bytes);
+    let prefix = hex::hex_encode(&prefix_bytes);
     let mut secret_bytes = [0u8; 16];
     OsRng.fill_bytes(&mut secret_bytes);
-    let secret = crate::hex::hex_encode(&secret_bytes);
-    let hash = super::password::hash_async(&secret)
+    let secret = hex::hex_encode(&secret_bytes);
+    let hash = password::hash_async(&secret)
         .await
         .map_err(|e| AgentError::Secret(e.to_string()))?;
     Ok((format!("{prefix}.{secret}"), prefix, hash))
@@ -217,7 +224,7 @@ pub async fn create_agent(pool: &Pool, name: &str) -> Result<AgentSecret, AgentE
         created_at: Auto::default(),
         secret_rotated_at: None,
         user_id: None,
-        data: serde_json::json!({}),
+        data: json!({}),
     };
     // A call that took the name since the check, not a database fault.
     agent
@@ -257,7 +264,7 @@ pub async fn rotate_agent_secret(pool: &Pool, name: &str) -> Result<AgentSecret,
     let (token, prefix, hash) = generate_credential().await?;
     agent.secret_prefix = prefix;
     agent.secret_hash = hash;
-    agent.secret_rotated_at = Some(chrono::Utc::now());
+    agent.secret_rotated_at = Some(Utc::now());
     // Only the secret: `data` (the scoped flag) has its own writers.
     agent
         .save_partial_typed(
@@ -317,7 +324,7 @@ pub async fn authenticate_agent(
         // Unknown / inactive agent: still spend an argon2 verification against a
         // fixed dummy hash so the response time doesn't reveal whether the agent
         // name exists (timing oracle → agent enumeration).
-        super::password::verify_dummy_async_in(HashLane::Credential, secret_half).await?;
+        password::verify_dummy_async_in(HashLane::Credential, secret_half).await?;
         return Ok(None);
     };
     check_agent_secret(agent, secret_half).await
@@ -325,7 +332,7 @@ pub async fn authenticate_agent(
 
 /// `Some(agent)` when `secret` matches; hashing busy is an error.
 async fn check_agent_secret(agent: Agent, secret: &str) -> Result<Option<Agent>, AgentError> {
-    match super::password::verify_async_in(HashLane::Credential, secret, &agent.secret_hash).await {
+    match password::verify_async_in(HashLane::Credential, secret, &agent.secret_hash).await {
         Ok(true) => Ok(Some(agent)),
         Err(super::TenancyError::Busy) => Err(super::TenancyError::Busy.into()),
         _ => Ok(None),
@@ -358,7 +365,7 @@ pub async fn authenticate_agent_by_prefix(
         .filter(|a| a.active)
     else {
         // Timing-neutral for unknown prefixes.
-        super::password::verify_dummy_async_in(HashLane::Credential, secret).await?;
+        password::verify_dummy_async_in(HashLane::Credential, secret).await?;
         return Ok(None);
     };
     check_agent_secret(agent, secret).await
@@ -411,7 +418,7 @@ pub struct AgentSkill {
         help_text = "Free-form JSON for your app, e.g. `{\"theme\": \"dark\"}`. The framework never reads it. Default `{}`."
     )]
     #[rustango(verbose_name = "Data")]
-    pub data: serde_json::Value,
+    pub data: Value,
 }
 
 impl AgentSkill {
@@ -424,7 +431,7 @@ impl AgentSkill {
             name: name.into(),
             description: String::new(),
             instructions: String::new(),
-            data: serde_json::json!({}),
+            data: json!({}),
         }
     }
 }
@@ -490,7 +497,7 @@ pub struct AgentGrant {
         help_text = "Free-form JSON for your app, e.g. `{\"theme\": \"dark\"}`. The framework never reads it. Default `{}`."
     )]
     #[rustango(verbose_name = "Data")]
-    pub data: serde_json::Value,
+    pub data: Value,
 }
 
 impl AgentGrant {
@@ -501,7 +508,7 @@ impl AgentGrant {
             id: Auto::Unset,
             agent_id,
             skill_id,
-            data: serde_json::json!({}),
+            data: json!({}),
         }
     }
 }
@@ -581,10 +588,10 @@ pub async fn create_skill(
         name: name.to_owned(),
         description: description.to_owned(),
         instructions: instructions.to_owned(),
-        data: serde_json::json!({}),
+        data: json!({}),
     };
     let (inner, wanted) = (pool.clone(), tools.to_vec());
-    let skill = crate::sql::atomic(pool, |_tx| {
+    let skill = sql::atomic(pool, |_tx| {
         Box::pin(async move {
             skill
                 .insert(&inner)
@@ -656,7 +663,7 @@ pub async fn list_skills(pool: &Pool) -> Result<Vec<AgentSkill>, AgentError> {
 /// [`AgentError::NotFound`] if the agent or skill doesn't exist.
 pub async fn grant_skill(
     pool: &Pool,
-    tenant: &crate::core::tenant::TenantSlug,
+    tenant: &TenantSlug,
     agent_name: &str,
     skill_codename: &str,
 ) -> Result<(), AgentError> {
@@ -665,7 +672,7 @@ pub async fn grant_skill(
 
     let (agent_id, skill_id) = resolve_ids(pool, agent_name, skill_codename).await?;
     let (inner, tenant) = (pool.clone(), tenant.clone());
-    crate::sql::atomic(pool, |_tx| {
+    sql::atomic(pool, |_tx| {
         Box::pin(async move {
             let pool = &inner;
             let existing: Vec<AgentGrant> = AgentGrant::objects()
@@ -682,7 +689,7 @@ pub async fn grant_skill(
                 id: Auto::default(),
                 agent_id,
                 skill_id,
-                data: serde_json::json!({}),
+                data: json!({}),
             };
             // A concurrent grant may have won the race; the unique key makes this a no-op.
             if grant.insert_or_ignore(pool).await? {
@@ -715,9 +722,9 @@ async fn pin_user_key(pool: &Pool, agent_id: i64) -> Result<(), ExecError> {
     }
     let mut data = agent.data;
     if !data.is_object() {
-        data = serde_json::json!({});
+        data = json!({});
     }
-    data["scoped"] = serde_json::Value::Bool(true);
+    data["scoped"] = Value::Bool(true);
     Agent::objects()
         .where_(Agent::id.eq(agent_id))
         .update()
@@ -733,7 +740,7 @@ async fn pin_user_key(pool: &Pool, agent_id: i64) -> Result<(), ExecError> {
 /// [`AgentError::NotFound`] if the agent or skill doesn't exist.
 pub async fn revoke_skill(
     pool: &Pool,
-    tenant: &crate::core::tenant::TenantSlug,
+    tenant: &TenantSlug,
     agent_name: &str,
     skill_codename: &str,
 ) -> Result<(), AgentError> {
@@ -742,7 +749,7 @@ pub async fn revoke_skill(
 
     let (agent_id, skill_id) = resolve_ids(pool, agent_name, skill_codename).await?;
     let (inner, tenant) = (pool.clone(), tenant.clone());
-    crate::sql::atomic(pool, |_tx| {
+    sql::atomic(pool, |_tx| {
         Box::pin(async move {
             let pool = &inner;
             let grants: Vec<AgentGrant> = AgentGrant::objects()
@@ -767,14 +774,9 @@ pub async fn revoke_skill(
 /// Tell the agent's open MCP streams that its tools, prompts and resources
 /// changed. Part of the grant's block: the news commits or rolls back with it.
 #[allow(unused_variables, clippy::unused_async)]
-async fn grants_changed(
-    pool: &Pool,
-    tenant: &crate::core::tenant::TenantSlug,
-    agent_id: i64,
-) -> Result<(), ExecError> {
+async fn grants_changed(pool: &Pool, tenant: &TenantSlug, agent_id: i64) -> Result<(), ExecError> {
     #[cfg(feature = "mcp")]
     {
-        use crate::mcp::cluster::{changed, Kind};
         changed(pool, tenant, Some(agent_id), Kind::Grants).await?;
     }
     Ok(())
@@ -1129,7 +1131,7 @@ async fn unique_key_name(pool: &Pool, user_id: i64) -> Result<String, AgentError
     for _ in 0..6 {
         let mut b = [0u8; 5];
         OsRng.fill_bytes(&mut b);
-        let name = format!("uk_{user_id}_{}", crate::hex::hex_encode(&b));
+        let name = format!("uk_{user_id}_{}", hex::hex_encode(&b));
         let taken: Vec<Agent> = Agent::objects()
             .filter("name", name.clone())
             .limit(1)
@@ -1187,9 +1189,9 @@ pub async fn create_user_key(
                 Some(ids) => ids.contains(&sid),
             };
             if !entitled_to_it {
-                return Err(AgentError::Tenancy(super::error::TenancyError::Validation(
-                    format!("owner is not entitled to skill `{codename}`"),
-                )));
+                return Err(AgentError::Tenancy(TenancyError::Validation(format!(
+                    "owner is not entitled to skill `{codename}`"
+                ))));
             }
             if !skill_ids.contains(&sid) {
                 skill_ids.push(sid);
@@ -1208,7 +1210,7 @@ pub async fn create_user_key(
         created_at: Auto::default(),
         secret_rotated_at: None,
         user_id: Some(user_id),
-        data: serde_json::json!({
+        data: json!({
             "kind": "user_key",
             "label": label,
             "scoped": !skill_ids.is_empty(),
@@ -1217,7 +1219,7 @@ pub async fn create_user_key(
     // The key and its grants together: a key left alone by a failed grant
     // would stay in the user's list, its secret never shown.
     let inner = pool.clone();
-    let agent = crate::sql::atomic(pool, |_tx| {
+    let agent = sql::atomic(pool, |_tx| {
         Box::pin(async move {
             agent.insert(&inner).await?;
             let agent_id = agent.id.require()?;
@@ -1227,7 +1229,7 @@ pub async fn create_user_key(
                     id: Auto::default(),
                     agent_id,
                     skill_id,
-                    data: serde_json::json!({}),
+                    data: json!({}),
                 };
                 grant.insert(&inner).await?;
             }
@@ -1453,7 +1455,7 @@ impl LiveAgent {
         Ok(Some(Self { agent, owner }))
     }
 
-    pub(crate) fn id(&self) -> Result<i64, crate::sql::UnsavedRow> {
+    pub(crate) fn id(&self) -> Result<i64, UnsavedRow> {
         self.agent.id.require()
     }
 
@@ -1502,7 +1504,7 @@ pub struct AgentSkillResource {
     #[rustango(default = "'{}'")]
     #[rustango(help_text = "The resource body in `text`, e.g. `{\"text\": \"...\"}`.")]
     #[rustango(verbose_name = "Data")]
-    pub data: serde_json::Value,
+    pub data: Value,
 }
 
 impl AgentSkillResource {
@@ -1514,7 +1516,7 @@ impl AgentSkillResource {
             skill_id,
             resource_uri: resource_uri.into(),
             mime: mime.into(),
-            data: serde_json::json!({}),
+            data: json!({}),
         }
     }
 }
@@ -1543,7 +1545,7 @@ pub async fn add_skill_resource(
         skill_id,
         resource_uri: uri.to_owned(),
         mime: mime.to_owned(),
-        data: serde_json::json!({ "text": body }),
+        data: json!({ "text": body }),
     };
     res.insert(pool).await?;
     Ok(res)
@@ -1562,17 +1564,16 @@ pub async fn add_skill_resource(
 /// [`AgentError::NotFound`] if the skill codename doesn't exist.
 pub async fn add_skill_tools(
     pool: &Pool,
-    tenant: &crate::core::tenant::TenantSlug,
+    tenant: &TenantSlug,
     skill_codename: &str,
     tools: &[String],
 ) -> Result<usize, AgentError> {
     let (codename, wanted) = (skill_codename.to_owned(), tools.to_vec());
     let (tenant, inner) = (tenant.clone(), pool.clone());
-    let added = crate::sql::atomic(pool, |_tx| {
+    let added = sql::atomic(pool, |_tx| {
         Box::pin(async move {
             let added = insert_missing_tools(&inner, &codename, wanted).await?;
             if added.is_some_and(|n| n > 0) {
-                use crate::mcp::cluster::{changed, Kind};
                 changed(&inner, &tenant, None, Kind::Tools).await?;
             }
             Ok::<_, ExecError>(added)
@@ -1675,8 +1676,8 @@ pub async fn resources_for_skills(
         .await?)
 }
 
-impl From<crate::sql::UnsavedRow> for AgentError {
-    fn from(e: crate::sql::UnsavedRow) -> Self {
+impl From<UnsavedRow> for AgentError {
+    fn from(e: UnsavedRow) -> Self {
         Self::Db(e.into())
     }
 }

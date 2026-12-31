@@ -1,5 +1,7 @@
 //! `Point`: PostGIS `geometry(Point, SRID)` column; see [`Point`](crate::sql::Point).
 
+use crate::core::{Expr, SqlValue};
+
 /// The default spatial reference identifier — WGS 84 (GPS lat/long),
 /// PostGIS's most common SRID.
 pub const SRID_WGS84: u32 = 4326;
@@ -86,9 +88,9 @@ impl Default for Point {
 
 // ---- `Point` → `SqlValue` (INSERT / UPDATE bind, via SqlValue::Geometry) ----
 
-impl From<Point> for crate::core::SqlValue {
+impl From<Point> for SqlValue {
     fn from(p: Point) -> Self {
-        crate::core::SqlValue::Geometry {
+        SqlValue::Geometry {
             x: p.x,
             y: p.y,
             srid: p.srid,
@@ -98,15 +100,15 @@ impl From<Point> for crate::core::SqlValue {
 
 // A `Point` literal in an expression tree — lets the spatial function
 // builders (`st_distance(F("loc"), point)`) accept a bare `Point`.
-impl From<Point> for crate::core::Expr {
+impl From<Point> for Expr {
     fn from(p: Point) -> Self {
-        crate::core::Expr::Literal(p.into())
+        Expr::Literal(p.into())
     }
 }
 
 impl crate::core::column::seal::ModelExpr for Point {}
 impl<M: crate::core::Model> crate::core::IntoModelExpr<M> for Point {
-    fn into_model_expr(self) -> crate::core::Expr {
+    fn into_model_expr(self) -> Expr {
         self.into()
     }
 }
@@ -309,9 +311,9 @@ mod tests {
 
     #[test]
     fn into_sqlvalue_geometry() {
-        let sv: crate::core::SqlValue = Point::with_srid(1.0, 2.0, 3857).into();
+        let sv: SqlValue = Point::with_srid(1.0, 2.0, 3857).into();
         match sv {
-            crate::core::SqlValue::Geometry { x, y, srid } => {
+            SqlValue::Geometry { x, y, srid } => {
                 assert_eq!((x, y, srid), (1.0, 2.0, 3857));
             }
             _ => panic!("expected SqlValue::Geometry"),

@@ -1,5 +1,7 @@
 //! `check --deploy` SSO findings across every active tenant.
 
+#[cfg(feature = "admin-sso")]
+use crate::tenancy::sso_central;
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
@@ -43,7 +45,7 @@ impl TenantFindings {
 #[cfg(feature = "admin-sso")]
 async fn central_warnings(registry: &crate::sql::Pool) -> Vec<String> {
     use crate::tenancy::sso::SharedSsoProvider;
-    if matches!(crate::tenancy::sso_central::sso_central_host(), Ok(Some(_))) {
+    if matches!(sso_central::sso_central_host(), Ok(Some(_))) {
         return Vec::new();
     }
     let rows = crate::auth::sso::provider::load_rows(
@@ -61,12 +63,9 @@ async fn central_warnings(registry: &crate::sql::Pool) -> Vec<String> {
     };
     let mut out = Vec::new();
     for row in rows {
-        let central = crate::tenancy::sso_central::uses_central(
-            registry,
-            crate::auth::sso::link::LinkSource::Shared,
-            row.id,
-        )
-        .await;
+        let central =
+            sso_central::uses_central(registry, crate::auth::sso::link::LinkSource::Shared, row.id)
+                .await;
         if central == Ok(true) {
             out.push(format!(
                 "[sso] shared provider `{}` sends sign-ins to the central SSO host, but \

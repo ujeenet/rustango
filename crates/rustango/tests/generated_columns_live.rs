@@ -8,7 +8,8 @@
 #![cfg(feature = "tenancy")]
 
 use rustango::core::Column as _;
-use rustango::sql::{sqlx, Auto};
+use rustango::migrate;
+use rustango::sql::{sqlx, Auto, PgPool};
 
 #[derive(rustango::Model, Debug, Clone)]
 #[rustango(table = "_gen_invoice")]
@@ -37,22 +38,18 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn fresh(pool: &rustango::sql::PgPool) {
-    rustango::migrate::drop_all(&pool.clone().into())
-        .await
-        .unwrap();
-    rustango::migrate::apply_all(&pool.clone().into())
-        .await
-        .unwrap();
+async fn fresh(pool: &PgPool) {
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]

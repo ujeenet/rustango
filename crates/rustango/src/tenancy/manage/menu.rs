@@ -592,6 +592,12 @@ fn build_argv<R: LineSource + ?Sized, W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "sqlite")]
+    use crate::sql::{sqlx, SqlitePool};
+    #[cfg(feature = "sqlite")]
+    use crate::tenancy::bootstrap;
+    #[cfg(feature = "sqlite")]
+    use std::fs;
     use std::io::Cursor;
 
     #[test]
@@ -715,13 +721,9 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn picking_an_action_runs_it() {
-        use crate::sql::sqlx;
-
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = crate::sql::SqlitePool::connect(&url)
-            .await
-            .expect("connect");
+        let pool = SqlitePool::connect(&url).await.expect("connect");
         let pools = TenantPools::<sqlx::Sqlite>::new(pool);
         let migrations = tempfile::tempdir().expect("migrations");
 
@@ -742,7 +744,7 @@ mod tests {
             &pools,
             &url,
             migrations.path(),
-            crate::tenancy::bootstrap::init_tenancy,
+            bootstrap::init_tenancy,
             &mut Cursor::new("list-tenants\nn\n"),
             &mut out,
         )
@@ -767,14 +769,11 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_menu_offers_the_project_engine_verbs() {
-        use crate::sql::sqlx;
-        let pool = crate::sql::SqlitePool::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
         let pools = TenantPools::<sqlx::Sqlite>::new(pool);
         let project = tempfile::tempdir().expect("tempdir");
         let dir = project.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         let menu = |dir: std::path::PathBuf| {
             let pools = &pools;
             async move {
@@ -783,7 +782,7 @@ mod tests {
                     pools,
                     "sqlite::memory:",
                     &dir,
-                    crate::tenancy::bootstrap::init_tenancy,
+                    bootstrap::init_tenancy,
                     &mut Cursor::new("q\n"),
                     &mut out,
                 )
@@ -799,7 +798,7 @@ mod tests {
             "{v1}"
         );
 
-        std::fs::write(
+        fs::write(
             dir.join("0001_initial.json"),
             r#"{"app": "project", "engine": 2, "format": 1, "id": "0001_initial", "operations": []}"#,
         )
@@ -817,7 +816,6 @@ mod tests {
     #[tokio::test]
     async fn every_menu_pick_asks_for_what_is_missing() {
         use crate::manage_interactive::script;
-        use crate::sql::sqlx;
         // A server needs a host and user or a directory, so none answered is
         // refused; the rest read no terminal or start the menu's own loops.
         const OTHER: &[&str] = &["add-db-server", "edit-db-server", "edit-tenant", "wizard"];
@@ -836,13 +834,11 @@ mod tests {
         ];
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = crate::sql::SqlitePool::connect(&url)
-            .await
-            .expect("connect");
+        let pool = SqlitePool::connect(&url).await.expect("connect");
         let pools = TenantPools::<sqlx::Sqlite>::new(pool);
         let dir = tmp.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
-        let init = crate::tenancy::bootstrap::init_tenancy;
+        fs::create_dir_all(&dir).unwrap();
+        let init = bootstrap::init_tenancy;
         super::super::run_with_writer(
             &pools,
             &url,
@@ -903,13 +899,9 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_verb_that_prompts_for_itself_completes() {
-        use crate::sql::sqlx;
-
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = crate::sql::SqlitePool::connect(&url)
-            .await
-            .expect("connect");
+        let pool = SqlitePool::connect(&url).await.expect("connect");
         let pools = TenantPools::<sqlx::Sqlite>::new(pool);
         let migrations = tempfile::tempdir().expect("migrations");
 
@@ -932,7 +924,7 @@ mod tests {
             &pools,
             &url,
             migrations.path(),
-            crate::tenancy::bootstrap::init_tenancy,
+            bootstrap::init_tenancy,
             &mut Cursor::new("drop-tenant\nn\n"),
             &mut out,
         )
@@ -955,13 +947,9 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_loop_ends_when_asked() {
-        use crate::sql::sqlx;
-
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = crate::sql::SqlitePool::connect(&url)
-            .await
-            .expect("connect");
+        let pool = SqlitePool::connect(&url).await.expect("connect");
         let pools = TenantPools::<sqlx::Sqlite>::new(pool);
         let migrations = tempfile::tempdir().expect("migrations");
 
@@ -971,7 +959,7 @@ mod tests {
             &pools,
             &url,
             migrations.path(),
-            crate::tenancy::bootstrap::init_tenancy,
+            bootstrap::init_tenancy,
             &mut Cursor::new("q\n"),
             &mut out,
         )

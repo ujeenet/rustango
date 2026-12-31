@@ -1,5 +1,7 @@
 //! Import and export of CSV files on every backend and tenant mode.
 
+use super::sheet;
+use std::io;
 use std::io::{Cursor, Read};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -154,7 +156,7 @@ async fn a_file_that_cannot_be_read_is_refused() {
     let why = said(csv(), open).await;
     assert!(why.contains("line 3: a quote is not closed"), "{why}");
     // It stops while it reads: this line has no end.
-    let endless = file("code,price\na,\"").chain(std::io::repeat(b'x'));
+    let endless = file("code,price\na,\"").chain(io::repeat(b'x'));
     let endless = csv().max_line(10_000).run(&goods, endless, pool).await;
     assert!(refused!(endless, Csv, at).contains("longer than 10000 bytes"));
     assert!(said(csv().max_bytes(12), "code,price\na,1\n")
@@ -247,7 +249,7 @@ async fn all_rows_or_the_good_ones() {
 struct Breaks(Cursor<Vec<u8>>, u64);
 
 impl Read for Breaks {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.0.position() >= self.1 {
             panic!("the power is off");
         }
@@ -324,11 +326,11 @@ fn many_equal_headers_are_refused_or_cheap() {
     let why = csv.columns(file(&text)).unwrap_err().to_string();
     assert!(why.contains("5000 columns"), "{why}");
     let headers = vec!["a".to_owned(); 20_000];
-    let names = super::sheet::column_names(&headers);
+    let names = sheet::column_names(&headers);
     assert_eq!(names.last().unwrap(), "a_20000");
     // A name that is there already is stepped over.
     let headers = ["a_2", "a", "a", "A"].map(str::to_owned);
-    let names = super::sheet::column_names(&headers);
+    let names = sheet::column_names(&headers);
     assert_eq!(names, ["a_2", "a", "a_3", "a_4"]);
 }
 
@@ -381,7 +383,7 @@ async fn a_renamed_table_is_the_same_import() {
 struct Waits(Cursor<Vec<u8>>, Arc<AtomicUsize>);
 
 impl Read for Waits {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.0.position() > 3000 {
             self.1.fetch_add(1, Ordering::SeqCst);
             let start = std::time::Instant::now();

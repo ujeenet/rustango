@@ -12,7 +12,8 @@ use rustango::sql::{
     get_or_create_tx, transaction_pool, update_or_create_tx, Auto, ExecError, ForeignKey, Pool,
     PoolTx,
 };
-use rustango::{tri_dialect_test, Model};
+use rustango::testkit::matrix;
+use rustango::{sql, tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(
@@ -42,9 +43,9 @@ pub struct Comment {
 }
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, Comment::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Post>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Comment>(pool).await;
+    matrix::drop_table(pool, Comment::SCHEMA.table).await;
+    matrix::fresh_table::<Post>(pool).await;
+    matrix::fresh_table::<Comment>(pool).await;
 }
 
 /// Live posts "a" (3), "b" (5); trashed "t" (40). Returns them in that order.
@@ -153,10 +154,10 @@ async fn bulk_writes_skip_trashed_rows(pool: &Pool) {
     assert_eq!(trashed.score, 40, "a bulk update reached a trashed row");
 
     let q = Post::objects().compile_delete().unwrap();
-    assert_eq!(rustango::sql::delete_pool(&q, pool).await.unwrap(), 2);
+    assert_eq!(sql::delete_pool(&q, pool).await.unwrap(), 2);
     assert_eq!(Post::objects().with_trashed().count(pool).await.unwrap(), 1);
     let q = Post::objects().with_trashed().compile_delete().unwrap();
-    assert_eq!(rustango::sql::delete_pool(&q, pool).await.unwrap(), 1);
+    assert_eq!(sql::delete_pool(&q, pool).await.unwrap(), 1);
 }
 
 async fn instance_methods_see_a_trashed_row(pool: &Pool) {

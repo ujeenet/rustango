@@ -26,14 +26,29 @@
 //!   replica shares one limit. Limiters with the same key, capacity and
 //!   period share one counter there.
 
+#[cfg(feature = "sessions")]
+use crate::auth::session_store::CurrentSession;
+#[cfg(feature = "tenancy")]
+use crate::auth::Principal;
+#[cfg(all(feature = "admin", feature = "cache"))]
+use crate::cache::OnStoreError;
+#[cfg(feature = "tenancy")]
+use crate::core::tenant::RequestTenant;
+#[cfg(all(feature = "admin", feature = "cache"))]
+use crate::middleware::rate_limit_cache::CacheRateLimitLayer;
 use std::collections::HashMap;
+use std::fmt;
+use std::net::IpAddr;
 use std::sync::Arc;
+#[cfg(feature = "tenancy")]
+use std::sync::Once;
 use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
 
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::request::Parts;
-use axum::http::{HeaderValue, Response};
+use axum::http::{header, HeaderValue, Response};
 use axum::middleware::Next;
 use axum::Router;
 
@@ -98,10 +113,10 @@ pub(crate) fn client_ip_key(parts: &Parts) -> String {
 
 /// The bucket key for one address: IPv4 as is, IPv6 by its /64, since
 /// one IPv6 client usually holds the whole /64.
-pub(crate) fn ip_bucket(ip: std::net::IpAddr) -> String {
+pub(crate) fn ip_bucket(ip: IpAddr) -> String {
     match ip {
-        std::net::IpAddr::V4(v4) => v4.to_string(),
-        std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
             Some(v4) => v4.to_string(),
             None => {
                 let s = v6.segments();
@@ -198,8 +213,8 @@ pub struct CustomKey {
     f: Arc<dyn Fn(&Parts) -> Option<String> + Send + Sync>,
 }
 
-impl std::fmt::Debug for CustomKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for CustomKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("Custom").field(&self.name).finish()
     }
 }
@@ -268,10 +283,7 @@ pub(crate) async fn bucket_of(key_by: &KeyBy, parts: &mut Parts) -> Bucket {
 /// the request's. Ids and header values repeat across tenants.
 #[cfg(feature = "tenancy")]
 async fn in_callers_tenant(parts: &mut Parts, key: String) -> Bucket {
-    use crate::core::tenant::RequestTenant;
-    if let Some(t) =
-        crate::auth::Principal::from_parts(parts).and_then(|p| p.tenant_slug().cloned())
-    {
+    if let Some(t) = Principal::from_parts(parts).and_then(|p| p.tenant_slug().cloned()) {
         return Bucket::Tenant(t, key);
     }
     match RequestTenant::resolve(parts).await {
@@ -297,14 +309,14 @@ async fn in_callers_tenant(_: &mut Parts, key: String) -> Bucket {
 )]
 pub(crate) fn user_key(parts: &Parts) -> Option<String> {
     #[cfg(feature = "tenancy")]
-    if let Some(p) = crate::auth::Principal::from_parts(parts) {
+    if let Some(p) = Principal::from_parts(parts) {
         return Some(format!("user:{}", p.user_id()));
     }
     #[cfg(feature = "sessions")]
     if let Some(owner) = parts
         .extensions
-        .get::<crate::auth::session_store::CurrentSession>()
-        .and_then(crate::auth::session_store::CurrentSession::user)
+        .get::<CurrentSession>()
+        .and_then(CurrentSession::user)
     {
         // Hashed: an app picks this text, and it may be an email address.
         return Some(format!("session:{}", hash_discriminator(owner.as_str())));
@@ -362,8 +374,8 @@ pub(crate) fn limited_response(
         ),
     };
     let h = resp.headers_mut();
-    if !h.contains_key(axum::http::header::RETRY_AFTER) {
-        h.insert(axum::http::header::RETRY_AFTER, retry_after.into());
+    if !h.contains_key(header::RETRY_AFTER) {
+        h.insert(header::RETRY_AFTER, retry_after.into());
     }
     h.insert("x-ratelimit-limit", limit.into());
     h.insert("x-ratelimit-remaining", HeaderValue::from_static("0"));
@@ -382,7 +394,6 @@ pub(crate) async fn key_of(key_by: &KeyBy, req: Request<Body>) -> (Request<Body>
 async fn tenant_bucket(parts: &mut Parts) -> Bucket {
     #[cfg(feature = "tenancy")]
     {
-        use crate::core::tenant::RequestTenant;
         // Nothing to tell tenants apart by: never the `Global` bucket by mistake.
         if RequestTenant::unmounted(&parts.extensions) {
             warn_unmounted_tenant_key();
@@ -406,7 +417,7 @@ async fn tenant_bucket(parts: &mut Parts) -> Bucket {
 /// Log once per process: a misplaced `KeyBy::Tenant` limiter counts everyone together.
 #[cfg(feature = "tenancy")]
 fn warn_unmounted_tenant_key() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
+    static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         tracing::warn!(
             target: "rustango::rate_limit",
@@ -429,13 +440,12 @@ pub struct RateLimitLayer {
     /// [`RateLimitLayer::max_buckets`].
     max_buckets: usize,
     /// Shared bucket store across all requests.
-    store: Arc<tokio::sync::Mutex<HashMap<String, Tokens>>>,
+    store: Arc<Mutex<HashMap<String, Tokens>>>,
     /// The app's shared cache, picked at the first request; `None` counts in `store`.
     #[cfg(all(feature = "admin", feature = "cache"))]
-    shared:
-        Arc<std::sync::OnceLock<Option<crate::middleware::rate_limit_cache::CacheRateLimitLayer>>>,
+    shared: Arc<std::sync::OnceLock<Option<CacheRateLimitLayer>>>,
     #[cfg(all(feature = "admin", feature = "cache"))]
-    on_store_error: crate::cache::OnStoreError,
+    on_store_error: OnStoreError,
     on_limited: Option<OnLimited>,
 }
 
@@ -470,11 +480,11 @@ impl RateLimitLayer {
             refill_period,
             key_by,
             max_buckets: MAX_BUCKETS,
-            store: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            store: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(all(feature = "admin", feature = "cache"))]
             shared: Arc::default(),
             #[cfg(all(feature = "admin", feature = "cache"))]
-            on_store_error: crate::cache::OnStoreError::Allow,
+            on_store_error: OnStoreError::Allow,
             on_limited: None,
         }
     }
@@ -516,14 +526,14 @@ impl RateLimitLayer {
     /// [`OnStoreError::Deny`](crate::cache::OnStoreError::Deny) answers `429`.
     #[cfg(all(feature = "admin", feature = "cache"))]
     #[must_use]
-    pub fn on_store_error(mut self, policy: crate::cache::OnStoreError) -> Self {
+    pub fn on_store_error(mut self, policy: OnStoreError) -> Self {
         self.on_store_error = policy;
         self
     }
 
     /// The limiter on the app's shared cache, if one is installed.
     #[cfg(all(feature = "admin", feature = "cache"))]
-    fn shared_limiter(&self) -> Option<&crate::middleware::rate_limit_cache::CacheRateLimitLayer> {
+    fn shared_limiter(&self) -> Option<&CacheRateLimitLayer> {
         self.shared
             .get_or_init(|| {
                 let key_by = self.key_by.cache_name();
@@ -534,15 +544,11 @@ impl RateLimitLayer {
                     self.refill_period.as_millis()
                 );
                 crate::cache::shared_store().map(|cache| {
-                    crate::middleware::rate_limit_cache::CacheRateLimitLayer::new(
-                        cache,
-                        self.capacity,
-                        self.refill_period,
-                    )
-                    .key_by(self.key_by.clone())
-                    .key_prefix(prefix)
-                    .on_store_error(self.on_store_error)
-                    .on_limited_hook(self.on_limited.clone())
+                    CacheRateLimitLayer::new(cache, self.capacity, self.refill_period)
+                        .key_by(self.key_by.clone())
+                        .key_prefix(prefix)
+                        .on_store_error(self.on_store_error)
+                        .on_limited_hook(self.on_limited.clone())
                 })
             })
             .as_ref()
@@ -867,6 +873,11 @@ mod tests {
     /// Per-user, per-key, per-route and custom keys, and the 429 hook.
     mod keys {
         use super::*;
+        #[cfg(all(feature = "admin", feature = "cache", feature = "tenancy"))]
+        use crate::cache::testing::SharedMemory;
+        #[cfg(all(feature = "admin", feature = "cache", feature = "tenancy"))]
+        use crate::cache::{with_test_shared, BoxedCache};
+        use axum::{body, middleware, routing};
         use tower::ServiceExt as _;
 
         /// A stand-in for an auth layer: `x-user` and `x-key` name who the
@@ -909,10 +920,10 @@ mod tests {
 
         fn app(l: RateLimitLayer) -> Router {
             Router::new()
-                .route("/a", axum::routing::get(|| async { "ok" }))
-                .route("/items/{id}", axum::routing::get(|| async { "ok" }))
+                .route("/a", routing::get(|| async { "ok" }))
+                .route("/items/{id}", routing::get(|| async { "ok" }))
                 .rate_limit(l)
-                .layer(axum::middleware::from_fn(fake_auth))
+                .layer(middleware::from_fn(fake_auth))
         }
 
         async fn hit(app: &Router, path: &str, headers: &[(&str, &str)]) -> u16 {
@@ -1008,8 +1019,6 @@ mod tests {
         #[cfg(all(feature = "admin", feature = "cache", feature = "tenancy"))]
         #[tokio::test]
         async fn each_tenant_has_its_own_per_client_buckets_on_the_shared_cache() {
-            use crate::cache::testing::SharedMemory;
-            use crate::cache::{with_test_shared, BoxedCache};
             let shared: BoxedCache = Arc::new(SharedMemory::default());
             with_test_shared(Some(shared), async {
                 let mut shared = Vec::new();
@@ -1035,13 +1044,13 @@ mod tests {
             };
             let mut shared = Vec::new();
             for k in tenant_keyed() {
-                let cache: crate::cache::BoxedCache = Arc::new(crate::cache::InMemoryCache::new());
+                let cache: BoxedCache = Arc::new(crate::cache::InMemoryCache::new());
                 let limiter =
                     CacheRateLimitLayer::new(cache.clone(), 1, minute()).key_by(k.clone());
                 let app = Router::new()
-                    .route("/a", axum::routing::get(|| async { "ok" }))
+                    .route("/a", routing::get(|| async { "ok" }))
                     .cache_rate_limit(limiter)
-                    .layer(axum::middleware::from_fn(fake_auth));
+                    .layer(middleware::from_fn(fake_auth));
                 assert_eq!(hit(&app, "/a", &in_org("1")).await, 200, "{k:?}");
                 assert_eq!(hit(&app, "/a", &in_org("1")).await, 429, "{k:?}");
                 if hit(&app, "/a", &in_org("2")).await != 200 {
@@ -1110,7 +1119,7 @@ mod tests {
             assert_eq!(resp.status(), 429);
             assert!(resp.headers().contains_key("retry-after"));
             assert_eq!(resp.headers()["x-ratelimit-limit"], "1");
-            let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+            let body = body::to_bytes(resp.into_body(), 1024).await.unwrap();
             assert_eq!(&body[..], b"slow down, limit 1");
         }
 
@@ -1123,7 +1132,7 @@ mod tests {
             let resp = app.clone().oneshot(req).await.unwrap();
             assert_eq!(resp.status(), 429);
             assert!(resp.headers().contains_key("retry-after"));
-            let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+            let body = body::to_bytes(resp.into_body(), 4096).await.unwrap();
             assert!(String::from_utf8_lossy(&body).contains("rate limit exceeded"));
         }
 
@@ -1131,8 +1140,6 @@ mod tests {
         #[cfg(all(feature = "admin", feature = "cache", feature = "tenancy"))]
         #[tokio::test]
         async fn the_shared_cache_limiter_keys_and_hooks_alike() {
-            use crate::cache::testing::SharedMemory;
-            use crate::cache::{with_test_shared, BoxedCache};
             let shared: BoxedCache = Arc::new(SharedMemory::default());
             with_test_shared(Some(shared), async {
                 let l = RateLimitLayer::per_user(1, minute())
@@ -1147,7 +1154,7 @@ mod tests {
                     .unwrap();
                 let resp = app.clone().oneshot(req).await.unwrap();
                 assert!(resp.headers().contains_key("retry-after"));
-                let body = axum::body::to_bytes(resp.into_body(), 64).await.unwrap();
+                let body = body::to_bytes(resp.into_body(), 64).await.unwrap();
                 assert_eq!(&body[..], b"hooked");
             })
             .await;

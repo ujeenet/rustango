@@ -54,7 +54,12 @@
 //! [`UrlPolicy::Template`]: crate::tenancy::provision_webhook::UrlPolicy::Template
 //! [`UrlPolicy::CallerSupplied`]: crate::tenancy::provision_webhook::UrlPolicy::CallerSupplied
 
+use super::first_admin::Handover;
+use super::provision_hooks::HostFrom;
+use super::TenancyError;
 use crate::core::TextEnum as _;
+use crate::sql::UnsavedRow;
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -62,7 +67,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::{Json, Router};
 
 use crate::http::webhook::{verify_signature, SignatureFormat};
 
@@ -250,8 +255,8 @@ pub struct ProvisionPayload {
 }
 
 /// The password in `database_url` is masked.
-impl std::fmt::Debug for ProvisionPayload {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for ProvisionPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProvisionPayload")
             .field("event_id", &self.event_id)
             .field("timestamp", &self.timestamp)
@@ -292,11 +297,11 @@ enum Refusal {
     Internal(String),
 }
 
-impl From<super::TenancyError> for Refusal {
+impl From<TenancyError> for Refusal {
     /// Only a cause worth sending again answers 5xx: a sender retries those.
-    fn from(e: super::TenancyError) -> Self {
+    fn from(e: TenancyError) -> Self {
         match (&e, e.refusal()) {
-            (super::TenancyError::InUse { .. }, Some(m)) => Self::Busy(m),
+            (TenancyError::InUse { .. }, Some(m)) => Self::Busy(m),
             (_, Some(m)) => Self::Policy(m),
             (_, None) => Self::Internal(e.to_string()),
         }
@@ -420,7 +425,7 @@ async fn handle(
             .map(str::trim)
             .filter(|n| !n.is_empty())
             .ok_or_else(|| Refusal::Malformed("send `slug` or `display_name`".to_owned()))?;
-        let host = super::provision_hooks::HostFrom::of(&payload.host_pattern, &None);
+        let host = HostFrom::of(&payload.host_pattern, &None);
         let kept = match retried_slug {
             Some((slug, org_id)) => retried_slug_still_ours(&registry, slug, org_id, host)
                 .await
@@ -513,13 +518,7 @@ async fn handle(
                         .hand_over_outcome(&provisioner.registry(), &mut outcome, None)
                         .await;
                     let mailed = outcome.first_admin.as_ref().is_none_or(|a| {
-                        matches!(
-                            a.handover,
-                            Some(
-                                super::first_admin::Handover::Mailed { .. }
-                                    | super::first_admin::Handover::ByApp
-                            )
-                        )
+                        matches!(a.handover, Some(Handover::Mailed { .. } | Handover::ByApp))
                     });
                     // Never the link: name the verb that issues a new one.
                     if handed.is_err() || !mailed {
@@ -577,8 +576,8 @@ async fn retried_slug_still_ours(
     registry: &crate::sql::Pool,
     slug: String,
     org_id: Option<i64>,
-    host: super::provision_hooks::HostFrom,
-) -> Result<Option<String>, super::TenancyError> {
+    host: HostFrom,
+) -> Result<Option<String>, TenancyError> {
     let org = crate::core::tenant::Org::by_slug(registry, &slug).await?;
     if let Some(org) = org {
         let ours = org_id.is_some() && org.id.get().copied() == org_id;
@@ -685,14 +684,14 @@ fn build_request(
 ///
 /// Layer your rate limiter on the returned router — see the module
 /// docs for why one is not baked in.
-pub fn router(path: &str, state: WebhookState) -> axum::Router {
-    axum::Router::new()
+pub fn router(path: &str, state: WebhookState) -> Router {
+    Router::new()
         .route(path, axum::routing::post(provision_webhook))
         .with_state(state)
 }
 
-impl From<crate::sql::UnsavedRow> for Refusal {
-    fn from(e: crate::sql::UnsavedRow) -> Self {
+impl From<UnsavedRow> for Refusal {
+    fn from(e: UnsavedRow) -> Self {
         Self::Internal(e.to_string())
     }
 }
@@ -730,7 +729,7 @@ mod tests {
     /// A sender retries a 5xx: only what another try can fix answers one.
     #[test]
     fn only_a_passing_cause_is_worth_a_retry() {
-        use crate::tenancy::{NamingError, TenancyError};
+        use crate::tenancy::NamingError;
         let status = |e: TenancyError| Refusal::from(e).into_response().status();
         let taken = NamingError::SlugsTaken {
             base: "acme".into(),

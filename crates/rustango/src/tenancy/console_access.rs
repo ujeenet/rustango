@@ -1,6 +1,11 @@
 //! Who may enter the tenant console: one rule for each request, the password
 //! sign-in and the SSO sign-in, and the one place a console session is minted.
 
+use super::TenancyError;
+use crate::auth::signed_cookie;
+use crate::auth::signed_cookie::IdleLimit;
+use crate::core::UserId;
+use crate::sql::Pool;
 use axum::http::{header, HeaderValue};
 use axum::response::{IntoResponse, Redirect, Response};
 
@@ -21,7 +26,7 @@ pub(crate) enum ConsoleRefused {
     NoAccess,
     /// The permission read failed: refused, never let in.
     #[error("console access unreadable: {0}")]
-    Storage(#[source] super::TenancyError),
+    Storage(#[source] TenancyError),
     /// The user's second-factor device could not be read: refused.
     #[cfg(feature = "totp")]
     #[error("second-factor device unreadable: {0}")]
@@ -32,7 +37,7 @@ impl ConsoleRefused {
     /// The answer when the sign-in could not be decided.
     pub(crate) fn unreadable_response(self) -> Response {
         let e = match self {
-            Self::NoAccess => super::TenancyError::Validation("no console access".into()),
+            Self::NoAccess => TenancyError::Validation("no console access".into()),
             Self::Storage(e) => e,
             #[cfg(feature = "totp")]
             Self::Device(e) => e.into(),
@@ -44,7 +49,7 @@ impl ConsoleRefused {
 /// Whether `user` may enter the console under `rule`, read on `pool`.
 pub(crate) async fn console_access(
     rule: ConsoleAccess,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     user: &User,
 ) -> Result<(), ConsoleRefused> {
     use crate::admin::access::{resolve, AccessRefused, SignedIn};
@@ -57,9 +62,7 @@ pub(crate) async fn console_access(
         // A sign-in needs no codenames: a rule that admits anyone reads none.
         return Ok(());
     } else {
-        SignedIn::Staff(crate::auth::grants::Holder::TenantUser(
-            crate::core::UserId::new(uid),
-        ))
+        SignedIn::Staff(crate::auth::grants::Holder::TenantUser(UserId::new(uid)))
     };
     match resolve(rule, who, &mut axum::http::Extensions::new(), pool).await {
         Ok(_) => Ok(()),
@@ -88,7 +91,7 @@ pub(crate) const NO_ACCESS: &str =
 
 /// The tenant's `access_denied_message`, if set and readable.
 #[cfg(feature = "sso")]
-pub(crate) async fn denied_note(pool: &crate::sql::Pool) -> Option<String> {
+pub(crate) async fn denied_note(pool: &Pool) -> Option<String> {
     crate::auth::sso::policy::TenantSettings::load(pool)
         .await
         .ok()?
@@ -97,7 +100,7 @@ pub(crate) async fn denied_note(pool: &crate::sql::Pool) -> Option<String> {
 
 /// [`NO_ACCESS`] and the tenant's note, for the password form's flash.
 pub(crate) async fn refusal_text(
-    #[cfg_attr(not(feature = "sso"), allow(unused_variables))] pool: &crate::sql::Pool,
+    #[cfg_attr(not(feature = "sso"), allow(unused_variables))] pool: &Pool,
 ) -> String {
     #[cfg(feature = "sso")]
     if let Some(note) = denied_note(pool).await {
@@ -136,7 +139,7 @@ pub(crate) struct ConsoleSignIn<'a> {
     pub(crate) tenant: &'a TenantSlug,
     pub(crate) secret: &'a SessionSecret,
     /// The tenant's pool, never the registry.
-    pub(crate) pool: &'a crate::sql::Pool,
+    pub(crate) pool: &'a Pool,
     pub(crate) routes: &'a RouteConfig,
     pub(crate) cookie_path: &'a str,
     pub(crate) rule: ConsoleAccess,
@@ -234,18 +237,18 @@ pub(crate) fn session_cookie(
     cookie_path: &str,
     user: &User,
     ttl_secs: i64,
-    idle: Option<crate::auth::signed_cookie::IdleLimit>,
+    idle: Option<IdleLimit>,
 ) -> HeaderValue {
     let mut payload = TenantSessionPayload::new(
-        crate::core::UserId::new(uid),
+        UserId::new(uid),
         tenant,
         ttl_secs,
         super::session::PasswordFingerprint::of(secret, &user.password_hash),
     );
-    payload.iat = crate::auth::signed_cookie::issued_at(user.sessions_revoked_at);
-    payload.seen = crate::auth::signed_cookie::IdleLimit::stamp(idle);
+    payload.iat = signed_cookie::issued_at(user.sessions_revoked_at);
+    payload.seen = IdleLimit::stamp(idle);
     let cookie_value = tenant_console::encode(secret, &payload);
-    crate::auth::signed_cookie::console_cookie(
+    signed_cookie::console_cookie(
         tenant_console::COOKIE_NAME,
         &cookie_value,
         cookie_path,

@@ -18,7 +18,7 @@ use chrono::Utc;
 use common::{clocks_of, epoch, jobs, row, run_sql, until, Ping, CLOCK};
 use rustango::admin::access::ConsoleAccess;
 use rustango::admin::staff::{AdminRole, AdminRolePermission, AdminUserRole};
-use rustango::admin::AdminUser;
+use rustango::admin::{AdminUser, Builder};
 use rustango::auth::signed_cookie::SessionSecret;
 use rustango::jobs::{
     DatabaseJobQueue, HistoryMode, Job, JobError, JobQueue as _, JobRegistry as _, RunHistory,
@@ -90,8 +90,8 @@ async fn queue(pool: &Pool) -> Arc<DatabaseJobQueue> {
     Arc::new(queue)
 }
 
-fn builder(pool: &Pool) -> rustango::admin::Builder {
-    rustango::admin::Builder::new(pool.clone())
+fn builder(pool: &Pool) -> Builder {
+    Builder::new(pool.clone())
         .admin_prefix("")
         .with_session_auth(SessionSecret::from_bytes(vec![7u8; 32]))
         .console_access(ConsoleAccess::AccessAdmin)

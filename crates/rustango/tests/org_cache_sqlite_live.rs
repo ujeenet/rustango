@@ -24,12 +24,15 @@
 use http::request::Parts;
 use http::Request;
 use rustango::sql::{sqlx, Pool};
-use rustango::tenancy::{OrgResolver, SubdomainResolver};
+use rustango::tenancy::{OrgResolver, RegisteredHostResolver, SubdomainResolver};
+use rustango::{tenancy, testkit};
+use std::sync::OnceLock;
+use tokio::sync::Mutex;
 
 /// Both the cache and its fingerprint are process-global.
-fn lock() -> &'static tokio::sync::Mutex<()> {
-    static M: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    M.get_or_init(|| tokio::sync::Mutex::new(()))
+fn lock() -> &'static Mutex<()> {
+    static M: OnceLock<Mutex<()>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(()))
 }
 
 fn parts_for_host(host: &str) -> Parts {
@@ -47,15 +50,15 @@ async fn registry() -> (Pool, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
     let pool = Pool::connect(&url).await.expect("sqlite");
-    rustango::testkit::migrate_framework(&pool)
+    testkit::migrate_framework(&pool)
         .await
         .expect("framework tables");
-    rustango::testkit::reset_org_cache();
+    testkit::reset_org_cache();
     (pool, dir)
 }
 
 async fn add_org(pool: &Pool, slug: &str, host: &str) {
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.id = rustango::sql::Auto::Unset;
         o.slug = slug.into();
         o.display_name = slug.into();
@@ -87,7 +90,7 @@ async fn a_cached_base_host_is_served_without_querying() {
     let _g = lock().lock().await;
     let (pool, _dir) = registry().await;
     add_org(&pool, "acme", "acme.app.test").await;
-    rustango::testkit::reset_org_cache();
+    testkit::reset_org_cache();
 
     assert_eq!(
         resolve(&pool, "acme.app.test").await.as_deref(),
@@ -118,12 +121,12 @@ async fn a_cached_base_host_is_served_without_querying() {
 async fn an_unknown_host_is_negatively_cached() {
     let _g = lock().lock().await;
     let (pool, _dir) = registry().await;
-    rustango::testkit::reset_org_cache();
+    testkit::reset_org_cache();
 
     assert!(resolve(&pool, "nobody.app.test").await.is_none());
 
     add_org(&pool, "late", "nobody.app.test").await;
-    rustango::testkit::reset_registry_breaker();
+    testkit::reset_registry_breaker();
 
     assert!(
         resolve(&pool, "nobody.app.test").await.is_none(),
@@ -132,7 +135,7 @@ async fn an_unknown_host_is_negatively_cached() {
 
     // …and clearing the cache (as the TTL or a fingerprint bump would)
     // lets it through.
-    rustango::testkit::reset_org_cache();
+    testkit::reset_org_cache();
     assert_eq!(
         resolve(&pool, "nobody.app.test").await.as_deref(),
         Some("late")
@@ -153,7 +156,7 @@ async fn an_inactive_org_never_resolves() {
         .execute(sq)
         .await
         .expect("suspend");
-    rustango::testkit::reset_org_cache();
+    testkit::reset_org_cache();
 
     assert!(
         resolve(&pool, "acme.app.test").await.is_none(),
@@ -169,15 +172,14 @@ async fn an_inactive_org_never_resolves() {
 /// cache's back and confirm the host still resolves.
 #[tokio::test]
 async fn a_cached_extra_host_is_served_without_querying() {
-    use rustango::tenancy::RegisteredHostResolver;
     let _g = lock().lock().await;
     let (pool, _dir) = registry().await;
     add_org(&pool, "acme", "acme.app.test").await;
-    rustango::tenancy::add_host(&pool, "acme", "extra.example.test", "apex.invalid")
+    tenancy::add_host(&pool, "acme", "extra.example.test", "apex.invalid")
         .await
         .expect("add_host");
-    rustango::testkit::reset_org_cache();
-    rustango::tenancy::invalidate_host_cache();
+    testkit::reset_org_cache();
+    tenancy::invalidate_host_cache();
 
     let first = RegisteredHostResolver::new("apex.invalid")
         .resolve(&parts_for_host("extra.example.test"), &pool)
@@ -216,15 +218,14 @@ async fn a_cached_extra_host_is_served_without_querying() {
 /// resolving on the same bound as that tenant's base host.
 #[tokio::test]
 async fn suspending_a_tenant_also_clears_the_extra_host_cache() {
-    use rustango::tenancy::RegisteredHostResolver;
     let _g = lock().lock().await;
     let (pool, _dir) = registry().await;
     add_org(&pool, "acme", "acme.app.test").await;
-    rustango::tenancy::add_host(&pool, "acme", "extra2.example.test", "apex.invalid")
+    tenancy::add_host(&pool, "acme", "extra2.example.test", "apex.invalid")
         .await
         .expect("add_host");
-    rustango::testkit::reset_org_cache();
-    rustango::tenancy::invalidate_host_cache();
+    testkit::reset_org_cache();
+    tenancy::invalidate_host_cache();
 
     assert!(RegisteredHostResolver::new("apex.invalid")
         .resolve(&parts_for_host("extra2.example.test"), &pool)
@@ -243,7 +244,7 @@ async fn suspending_a_tenant_also_clears_the_extra_host_cache() {
     // the operator console call. Calling `invalidate_host_cache()` here
     // as well would make this pass no matter what
     // `invalidate_org_cache` does, so the test would cover nothing.
-    rustango::tenancy::invalidate_org_cache();
+    tenancy::invalidate_org_cache();
 
     assert!(
         RegisteredHostResolver::new("apex.invalid")
@@ -266,7 +267,7 @@ async fn host_case_variants_share_one_cache_entry() {
     let _g = lock().lock().await;
     let (pool, _dir) = registry().await;
     add_org(&pool, "acme", "acme.app.test").await;
-    rustango::testkit::reset_org_cache();
+    testkit::reset_org_cache();
 
     assert_eq!(
         resolve(&pool, "acme.app.test").await.as_deref(),
@@ -299,7 +300,7 @@ async fn the_apex_is_never_cached_as_a_tenant() {
     let _g = lock().lock().await;
     let (pool, _dir) = registry().await;
     add_org(&pool, "acme", "app.test").await; // deliberately the apex
-    rustango::testkit::reset_org_cache();
+    testkit::reset_org_cache();
 
     assert!(
         resolve(&pool, "app.test").await.is_none(),

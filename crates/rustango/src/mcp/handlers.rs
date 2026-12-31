@@ -4,7 +4,9 @@
 //! and is refused without one. An unknown name returns
 //! `method not found`.
 
+use super::{resources, utilities};
 use serde_json::{json, Value};
+use std::sync::{PoisonError, RwLock};
 
 use super::pagination::paginate;
 use super::router::McpState;
@@ -52,7 +54,7 @@ pub(crate) async fn dispatch(
         }
         "prompts/list" => {
             let ctx = ctx.ok_or_else(auth_required)?;
-            let full = super::resources::list_prompts(&ctx).await?;
+            let full = resources::list_prompts(&ctx).await?;
             paginate(
                 full,
                 "prompts",
@@ -63,11 +65,11 @@ pub(crate) async fn dispatch(
         }
         "prompts/get" => {
             let ctx = ctx.ok_or_else(auth_required)?;
-            super::resources::get_prompt(&ctx, params.unwrap_or_else(|| json!({}))).await
+            resources::get_prompt(&ctx, params.unwrap_or_else(|| json!({}))).await
         }
         "resources/list" => {
             let ctx = ctx.ok_or_else(auth_required)?;
-            let full = super::resources::list_resources(&ctx).await?;
+            let full = resources::list_resources(&ctx).await?;
             paginate(
                 full,
                 "resources",
@@ -78,7 +80,7 @@ pub(crate) async fn dispatch(
         }
         "resources/read" => {
             let ctx = ctx.ok_or_else(auth_required)?;
-            super::resources::read_resource(&ctx, params.unwrap_or_else(|| json!({}))).await
+            resources::read_resource(&ctx, params.unwrap_or_else(|| json!({}))).await
         }
         // No URI templates are exposed, but the method has to exist
         // and return an empty list rather than `method not found`.
@@ -88,11 +90,11 @@ pub(crate) async fn dispatch(
         }
         "logging/setLevel" => {
             ctx.ok_or_else(auth_required)?;
-            super::utilities::set_log_level(params.unwrap_or_else(|| json!({})))
+            utilities::set_log_level(params.unwrap_or_else(|| json!({})))
         }
         "completion/complete" => {
             let ctx = ctx.ok_or_else(auth_required)?;
-            super::utilities::complete(&ctx, params.unwrap_or_else(|| json!({}))).await
+            utilities::complete(&ctx, params.unwrap_or_else(|| json!({}))).await
         }
         other => Err(JsonRpcError::method_not_found(other)),
     }
@@ -147,7 +149,7 @@ struct InitializeReply {
 }
 
 /// Server-level guidance, in registration order.
-static INSTRUCTIONS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+static INSTRUCTIONS: RwLock<Vec<String>> = RwLock::new(Vec::new());
 
 /// Add server-level guidance for agents, sent as `instructions` in the
 /// `initialize` reply. Parts join with a blank line in call order, so a
@@ -157,9 +159,7 @@ pub fn register_instructions(text: impl Into<String>) {
     if text.trim().is_empty() {
         return;
     }
-    let mut all = INSTRUCTIONS
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut all = INSTRUCTIONS.write().unwrap_or_else(PoisonError::into_inner);
     if !all.contains(&text) {
         all.push(text);
     }
@@ -167,8 +167,6 @@ pub fn register_instructions(text: impl Into<String>) {
 
 /// The joined guidance; `None` when nothing was registered.
 fn instructions() -> Option<String> {
-    let all = INSTRUCTIONS
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let all = INSTRUCTIONS.read().unwrap_or_else(PoisonError::into_inner);
     (!all.is_empty()).then(|| all.join("\n\n"))
 }

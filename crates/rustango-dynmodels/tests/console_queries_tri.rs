@@ -7,6 +7,9 @@
 mod fixture;
 
 use fixture::Site;
+#[cfg(feature = "tables")]
+use rustango::__dynmodels;
+use rustango::admin::Builder;
 use rustango::sql::query_counter::QueryCounter;
 use rustango::sql::Pool;
 use rustango::testkit::matrix::{drop_table, fresh_table, live_lock, Backend};
@@ -18,9 +21,7 @@ use rustango_dynmodels::{
 const PAGES: [&str; 3] = ["/", "/__docs", "/dyn_change"];
 
 async fn queries(pool: &Pool) -> [usize; 3] {
-    let app = rustango::admin::Builder::new(pool.clone())
-        .admin_prefix("")
-        .build();
+    let app = Builder::new(pool.clone()).admin_prefix("").build();
     let site = Site::new(app, "", String::new());
     let mut n = [0; 3];
     for (n, page) in n.iter_mut().zip(PAGES) {
@@ -116,7 +117,7 @@ async fn ten_links_cost_a_few_queries() {
             }
             model.insert(&row, &pool).await.unwrap();
         }
-        let app = rustango::admin::Builder::new(pool.clone()).admin_prefix("");
+        let app = Builder::new(pool.clone()).admin_prefix("");
         let site = Site::new(app.build(), "", String::new());
         assert!(site.ok("/ud_many").await.contains("Zero"), "{b:?}");
         let count = async |page: String| {
@@ -142,14 +143,14 @@ async fn ten_links_cost_a_few_queries() {
             );
         }
 
-        let leaked = rustango::__dynmodels::leaked_bytes();
+        let leaked = __dynmodels::leaked_bytes();
         for n in 0..5 {
             let label = format!("Label {n}");
             tables.set_label(&many.table, &label).await.unwrap();
             assert!(site.ok("/ud_many").await.contains(&label), "{b:?}");
             site.ok("/ud_many/new").await;
         }
-        assert_eq!(rustango::__dynmodels::leaked_bytes(), leaked, "{b:?}");
+        assert_eq!(__dynmodels::leaked_bytes(), leaked, "{b:?}");
         // Nor does the name of a rule, which the form tells when a row breaks it.
         // The first change of a table keeps its statements.
         let mut leaked = 0;
@@ -166,10 +167,10 @@ async fn ten_links_cost_a_few_queries() {
             let gone = tables.apply(&ruled, &free, DataLoss::Refuse).await;
             gone.unwrap();
             if n == 0 {
-                leaked = rustango::__dynmodels::leaked_bytes();
+                leaked = __dynmodels::leaked_bytes();
             }
         }
-        assert_eq!(rustango::__dynmodels::leaked_bytes(), leaked, "{b:?}");
+        assert_eq!(__dynmodels::leaked_bytes(), leaked, "{b:?}");
         for t in &all {
             drop_table(&pool, t).await;
         }

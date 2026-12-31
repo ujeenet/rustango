@@ -11,6 +11,7 @@
 #![cfg(feature = "runtime")]
 
 use rustango::logging::{Rotation, Setup};
+use std::fs;
 use std::time::Duration;
 
 #[test]
@@ -20,7 +21,7 @@ fn with_file_writes_event_to_disk() {
         std::process::id(),
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
     ));
-    std::fs::create_dir_all(&dir).expect("create tempdir");
+    fs::create_dir_all(&dir).expect("create tempdir");
 
     let guard = Setup::new()
         .with_file(&dir, "test-app", Rotation::Never)
@@ -38,7 +39,7 @@ fn with_file_writes_event_to_disk() {
     // to land bytes on disk before we read.
     std::thread::sleep(Duration::from_millis(150));
 
-    let entries: Vec<_> = std::fs::read_dir(&dir)
+    let entries: Vec<_> = fs::read_dir(&dir)
         .expect("read tempdir")
         .filter_map(|e| e.ok())
         .map(|e| e.path())
@@ -55,7 +56,7 @@ fn with_file_writes_event_to_disk() {
 
     let mut joined = String::new();
     for path in &entries {
-        joined.push_str(&std::fs::read_to_string(path).expect("read log file"));
+        joined.push_str(&fs::read_to_string(path).expect("read log file"));
         joined.push('\n');
     }
     assert!(
@@ -63,5 +64,5 @@ fn with_file_writes_event_to_disk() {
         "log file should contain the emitted marker: contents = {joined}",
     );
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }

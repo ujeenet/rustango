@@ -23,8 +23,9 @@
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt;
+use rustango::admin::Builder;
 use rustango::sql::Pool;
-use rustango::Model;
+use rustango::{admin, sql, Auto, Model};
 use tower::ServiceExt;
 
 #[derive(Model, Debug, Clone)]
@@ -39,7 +40,7 @@ use tower::ServiceExt;
 )]
 pub struct AdminBlogPost {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     title: String,
     views: i64,
@@ -57,7 +58,7 @@ async fn pool() -> Pool {
 /// integers, hence the `INTEGER NOT NULL` shape (rustango's
 /// `is_published: bool` decodes either INTEGER or BOOL columns).
 async fn create_table(pool: &Pool) {
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE IF NOT EXISTS "admin_blog_post" (
             "id"            INTEGER PRIMARY KEY AUTOINCREMENT,
             "title"         TEXT NOT NULL,
@@ -91,7 +92,7 @@ fn detail_value<'a>(body: &'a str, label: &str) -> Option<&'a str> {
 async fn index_lists_registered_models_on_sqlite() {
     let pool = pool().await;
     create_table(&pool).await;
-    let app = rustango::admin::router(pool);
+    let app = admin::router(pool);
     let resp = app
         .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
         .await
@@ -108,7 +109,7 @@ async fn index_lists_registered_models_on_sqlite() {
 async fn empty_list_view_renders_no_rows_marker() {
     let pool = pool().await;
     create_table(&pool).await;
-    let app = rustango::admin::router(pool);
+    let app = admin::router(pool);
     let resp = app
         .oneshot(
             Request::builder()
@@ -127,7 +128,7 @@ async fn empty_list_view_renders_no_rows_marker() {
 async fn create_then_list_then_detail_round_trips() {
     let pool = pool().await;
     create_table(&pool).await;
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
 
     // POST /admin_blog_post — create.
     let body = "title=Hello+World&views=42&is_published=on".to_owned();
@@ -194,7 +195,7 @@ async fn edit_form_prefills_existing_row() {
     let pool = pool().await;
     create_table(&pool).await;
     AdminBlogPost {
-        id: rustango::Auto::Set(1),
+        id: Auto::Set(1),
         title: "Original".into(),
         views: 5,
         is_published: false,
@@ -203,7 +204,7 @@ async fn edit_form_prefills_existing_row() {
     .await
     .unwrap();
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let resp = app
         .oneshot(
             Request::builder()
@@ -231,7 +232,7 @@ async fn update_submit_persists_change() {
     let pool = pool().await;
     create_table(&pool).await;
     AdminBlogPost {
-        id: rustango::Auto::Set(1),
+        id: Auto::Set(1),
         title: "Before".into(),
         views: 0,
         is_published: false,
@@ -240,7 +241,7 @@ async fn update_submit_persists_change() {
     .await
     .unwrap();
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let body = "title=After&views=99&is_published=on".to_owned();
     let resp = app
         .clone()
@@ -284,7 +285,7 @@ async fn delete_submit_removes_row() {
     let pool = pool().await;
     create_table(&pool).await;
     AdminBlogPost {
-        id: rustango::Auto::Set(1),
+        id: Auto::Set(1),
         title: "Doomed".into(),
         views: 0,
         is_published: false,
@@ -293,7 +294,7 @@ async fn delete_submit_removes_row() {
     .await
     .unwrap();
 
-    let app = rustango::admin::router(pool.clone());
+    let app = admin::router(pool.clone());
     let resp = app
         .clone()
         .oneshot(
@@ -331,7 +332,7 @@ async fn list_view_search_filters_results() {
     create_table(&pool).await;
     for (id, title) in [(1_i64, "Hello world"), (2, "Goodbye world"), (3, "Other")] {
         AdminBlogPost {
-            id: rustango::Auto::Set(id),
+            id: Auto::Set(id),
             title: title.into(),
             views: 0,
             is_published: false,
@@ -341,7 +342,7 @@ async fn list_view_search_filters_results() {
         .unwrap();
     }
 
-    let app = rustango::admin::router(pool);
+    let app = admin::router(pool);
     // First verify the list works without search: easier to debug if a
     // future change breaks it.
     let resp_all = app
@@ -399,7 +400,7 @@ async fn get(app: &axum::Router, uri: &str) -> (StatusCode, axum::http::HeaderMa
 async fn a_write_redirect_shows_a_toast_on_the_next_page() {
     let pool = pool().await;
     create_table(&pool).await;
-    let app = rustango::admin::router(pool);
+    let app = admin::router(pool);
     let resp = app
         .clone()
         .oneshot(
@@ -432,7 +433,7 @@ async fn a_write_redirect_shows_a_toast_on_the_next_page() {
 async fn pages_have_a_viewport_and_the_stylesheet_is_served() {
     let pool = pool().await;
     create_table(&pool).await;
-    let app = rustango::admin::router(pool);
+    let app = admin::router(pool);
     let mut css_url = String::new();
     for uri in ["/", "/admin_blog_post", "/admin_blog_post/new", "/__docs"] {
         let (status, _, body) = get(&app, uri).await;
@@ -462,7 +463,7 @@ async fn pages_have_a_viewport_and_the_stylesheet_is_served() {
 async fn the_brand_colour_tints_the_admin() {
     let pool = pool().await;
     create_table(&pool).await;
-    let app = rustango::admin::Builder::new(pool)
+    let app = Builder::new(pool)
         .admin_prefix("")
         .primary_color("#2C6FB0")
         .build();
@@ -477,7 +478,7 @@ async fn the_brand_colour_tints_the_admin() {
 async fn the_login_page_shows_config_facts_and_no_version() {
     let pool = pool().await;
     create_table(&pool).await;
-    let app = rustango::admin::Builder::new(pool)
+    let app = Builder::new(pool)
         .admin_prefix("")
         .secure_cookies(true)
         .with_session_auth(rustango::auth::signed_cookie::SessionSecret::from_bytes(
@@ -504,7 +505,7 @@ async fn the_changelist_has_labels_icons_chips_and_a_row_range() {
     create_table(&pool).await;
     for (i, title) in ["Alpha", "Beta", "Gamma"].iter().enumerate() {
         AdminBlogPost {
-            id: rustango::Auto::Set(i as i64 + 1),
+            id: Auto::Set(i as i64 + 1),
             title: (*title).into(),
             views: i as i64 * 10,
             is_published: i % 2 == 0,
@@ -513,7 +514,7 @@ async fn the_changelist_has_labels_icons_chips_and_a_row_range() {
         .await
         .unwrap();
     }
-    let app = rustango::admin::router(pool);
+    let app = admin::router(pool);
     let (status, _, body) = get(&app, "/admin_blog_post?q=a").await;
     assert_eq!(status, StatusCode::OK);
     for (class, name, label) in [
@@ -551,7 +552,7 @@ async fn the_changelist_has_labels_icons_chips_and_a_row_range() {
 )]
 pub struct AdminCapItem {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 40)]
     name: String,
     #[rustango(max_length = 16, choices = "new:New, used:Used")]
@@ -564,7 +565,7 @@ pub struct AdminCapItem {
 #[tokio::test]
 async fn a_table_past_the_count_cap_shows_a_lower_bound() {
     let pool = pool().await;
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE "admin_cap_item" (
             "id" INTEGER PRIMARY KEY AUTOINCREMENT, "name" TEXT NOT NULL,
             "kind" TEXT NOT NULL, "is_on" INTEGER NOT NULL)"#,
@@ -575,7 +576,7 @@ async fn a_table_past_the_count_cap_shows_a_lower_bound() {
     .unwrap();
     for i in 0..7_i64 {
         AdminCapItem {
-            id: rustango::Auto::Set(i + 1),
+            id: Auto::Set(i + 1),
             name: format!("item{i}"),
             kind: if i % 2 == 0 { "new" } else { "used" }.into(),
             is_on: i % 3 == 0,
@@ -584,7 +585,7 @@ async fn a_table_past_the_count_cap_shows_a_lower_bound() {
         .await
         .unwrap();
     }
-    let capped = rustango::admin::Builder::new(pool.clone())
+    let capped = Builder::new(pool.clone())
         .admin_prefix("")
         .count_cap(5)
         .build();
@@ -607,7 +608,7 @@ async fn a_table_past_the_count_cap_shows_a_lower_bound() {
     assert!(body.contains(">Used</a>"), "{body}");
     assert!(!body.contains(r#"<span class="count">"#), "{body}");
     // Under the cap the total is exact and facets count.
-    let exact = rustango::admin::Builder::new(pool).admin_prefix("").build();
+    let exact = Builder::new(pool).admin_prefix("").build();
     let (_, _, body) = get(&exact, "/admin_cap_item").await;
     assert!(body.contains("<span>7 rows</span>"), "{body}");
     assert!(
@@ -623,7 +624,7 @@ async fn a_table_past_the_count_cap_shows_a_lower_bound() {
 async fn the_theme_override_loads_after_the_theme() {
     let pool = pool().await;
     create_table(&pool).await;
-    let app = rustango::admin::Builder::new(pool)
+    let app = Builder::new(pool)
         .admin_prefix("")
         .theme_css(":root { --rg-r2: 0px; }")
         .build();
@@ -647,7 +648,7 @@ async fn the_theme_override_loads_after_the_theme() {
 #[rustango(table = "admin_form_item", display = "short_name")]
 pub struct AdminFormItem {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 20)]
     short_name: String,
     #[rustango(max_length = 60)]
@@ -670,7 +671,7 @@ fn field_head<'a>(body: &'a str, name: &str) -> &'a str {
 #[tokio::test]
 async fn the_change_form_marks_optional_fields_and_offers_delete() {
     let pool = pool().await;
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE "admin_form_item" (
             "id" INTEGER PRIMARY KEY AUTOINCREMENT, "short_name" TEXT NOT NULL,
             "note" TEXT NULL, "count" INTEGER NOT NULL)"#,
@@ -680,7 +681,7 @@ async fn the_change_form_marks_optional_fields_and_offers_delete() {
     .await
     .unwrap();
     AdminFormItem {
-        id: rustango::Auto::Set(1),
+        id: Auto::Set(1),
         short_name: "kettle".into(),
         note: None,
         count: 3,
@@ -688,7 +689,7 @@ async fn the_change_form_marks_optional_fields_and_offers_delete() {
     .insert(&pool)
     .await
     .unwrap();
-    let app = rustango::admin::Builder::new(pool).admin_prefix("").build();
+    let app = Builder::new(pool).admin_prefix("").build();
 
     let (status, _, body) = get(&app, "/admin_form_item/1/edit").await;
     assert_eq!(status, StatusCode::OK);
@@ -729,7 +730,7 @@ async fn the_change_form_marks_optional_fields_and_offers_delete() {
 async fn the_home_page_folds_the_framework_tables() {
     let pool = pool().await;
     create_table(&pool).await;
-    let app = rustango::admin::Builder::new(pool).admin_prefix("").build();
+    let app = Builder::new(pool).admin_prefix("").build();
     let (_, _, body) = get(&app, "/").await;
     let main = &body[body.find(r#"class="index-main""#).expect("index")..];
     let project = main

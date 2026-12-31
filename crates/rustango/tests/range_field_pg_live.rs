@@ -8,6 +8,7 @@
 //! Skips silently when `DATABASE_URL` is unset (runs in CI's
 //! `postgres_test` job).
 
+use chrono::NaiveDate;
 use std::ops::Bound;
 use std::sync::OnceLock;
 
@@ -30,7 +31,7 @@ pub struct Event {
     #[rustango(max_length = 80)]
     pub name: String,
     pub seats: Range<i32>,
-    pub valid_on: Range<chrono::NaiveDate>,
+    pub valid_on: Range<NaiveDate>,
 }
 
 async fn pool() -> Option<Pool> {
@@ -60,16 +61,11 @@ async fn fresh(pool: &Pool) {
     .unwrap();
 }
 
-fn date(y: i32, m: u32, d: u32) -> chrono::NaiveDate {
-    chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap()
+fn date(y: i32, m: u32, d: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(y, m, d).unwrap()
 }
 
-async fn insert(
-    pool: &Pool,
-    name: &str,
-    seats: Range<i32>,
-    valid_on: Range<chrono::NaiveDate>,
-) -> i64 {
+async fn insert(pool: &Pool, name: &str, seats: Range<i32>, valid_on: Range<NaiveDate>) -> i64 {
     let mut e = Event {
         id: Auto::default(),
         name: name.to_owned(),

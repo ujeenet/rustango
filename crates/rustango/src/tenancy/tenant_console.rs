@@ -23,6 +23,10 @@
 //! tenant `slug` so a cookie minted for `acme` can't authenticate at
 //! `globex` even if the browser somehow forwards it.
 
+use crate::auth::signed_cookie::SealedToken;
+use crate::core::tenant::TenantSlug;
+use crate::core::UserId;
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use super::session::SessionError;
@@ -114,12 +118,12 @@ impl TenantSessionPayload {
     /// `pwf` is the [`PasswordFingerprint`] of the user's current hash.
     #[must_use]
     pub fn new(
-        user_id: crate::core::UserId,
-        tenant: &crate::core::tenant::TenantSlug,
+        user_id: UserId,
+        tenant: &TenantSlug,
         ttl_secs: i64,
         pwf: PasswordFingerprint,
     ) -> Self {
-        let now = chrono::Utc::now().timestamp();
+        let now = Utc::now().timestamp();
         Self {
             uid: user_id.get(),
             slug: tenant.slug.clone(),
@@ -141,12 +145,12 @@ impl TenantSessionPayload {
     #[must_use]
     pub fn impersonation(
         operator_id: i64,
-        tenant: &crate::core::tenant::TenantSlug,
+        tenant: &TenantSlug,
         ttl_secs: i64,
         pwf: PasswordFingerprint,
         sid: impl Into<String>,
     ) -> Self {
-        let now = chrono::Utc::now().timestamp();
+        let now = Utc::now().timestamp();
         Self {
             uid: 0,
             slug: tenant.slug.clone(),
@@ -171,9 +175,9 @@ impl TenantSessionPayload {
     /// The tenant user this cookie signs in; `None` for an impersonation,
     /// whose stored `uid` of 0 names no one, and for any id that is not positive.
     #[must_use]
-    pub fn user_id(&self) -> Option<crate::core::UserId> {
+    pub fn user_id(&self) -> Option<UserId> {
         match self.imp {
-            None if self.uid > 0 => Some(crate::core::UserId::new(self.uid)),
+            None if self.uid > 0 => Some(UserId::new(self.uid)),
             _ => None,
         }
     }
@@ -194,7 +198,7 @@ impl crate::auth::signed_cookie::Expiring for TenantSessionPayload {
 /// Serialize and sign a tenant session payload.
 #[must_use]
 pub fn encode(secret: &SessionSecret, payload: &TenantSessionPayload) -> String {
-    crate::auth::signed_cookie::SealedToken::seal(secret.key(), TENANT_DOMAIN_TAG, payload)
+    SealedToken::seal(secret.key(), TENANT_DOMAIN_TAG, payload)
 }
 
 /// Verify, deserialize, and tenant-bind-check a cookie value.
@@ -210,11 +214,10 @@ pub fn encode(secret: &SessionSecret, payload: &TenantSessionPayload) -> String 
 /// * [`SessionError::WrongTenant`] — another slug or org id.
 pub fn decode(
     secret: &SessionSecret,
-    tenant: &crate::core::tenant::TenantSlug,
+    tenant: &TenantSlug,
     value: &str,
 ) -> Result<TenantSessionPayload, SessionError> {
-    let payload: TenantSessionPayload =
-        crate::auth::signed_cookie::SealedToken::open(secret.key(), TENANT_DOMAIN_TAG, value)?;
+    let payload: TenantSessionPayload = SealedToken::open(secret.key(), TENANT_DOMAIN_TAG, value)?;
     if !tenant.binds(&payload.slug, payload.org) {
         return Err(SessionError::WrongTenant);
     }
@@ -224,6 +227,7 @@ pub fn decode(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::signed_cookie;
     use base64::Engine as _;
 
     fn key() -> SessionSecret {
@@ -244,8 +248,8 @@ mod tests {
         ];
         let sigs = tags
             .iter()
-            .map(|t| crate::auth::signed_cookie::sign_tagged(&secret, t, b64.as_bytes()))
-            .chain([crate::auth::signed_cookie::sign(&secret, b64.as_bytes())]);
+            .map(|t| signed_cookie::sign_tagged(&secret, t, b64.as_bytes()))
+            .chain([signed_cookie::sign(&secret, b64.as_bytes())]);
         for sig in sigs {
             let sig_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig);
             assert!(matches!(
@@ -255,8 +259,8 @@ mod tests {
         }
     }
 
-    fn acme() -> crate::core::tenant::TenantSlug {
-        crate::core::tenant::TenantSlug::new(1, "acme")
+    fn acme() -> TenantSlug {
+        TenantSlug::new(1, "acme")
     }
 
     /// A tenant that reuses a purged tenant's slug refuses its cookies,
@@ -264,9 +268,9 @@ mod tests {
     #[test]
     fn rejects_cookie_minted_for_a_purged_tenant_with_the_slug() {
         let secret = key();
-        let heir = crate::core::tenant::TenantSlug::new(2, "acme");
+        let heir = TenantSlug::new(2, "acme");
         for p in [
-            TenantSessionPayload::new(crate::core::UserId::new(7), &acme(), 3600, fp()),
+            TenantSessionPayload::new(UserId::new(7), &acme(), 3600, fp()),
             TenantSessionPayload::impersonation(9, &acme(), 3600, fp(), "s1"),
         ] {
             let err = decode(&secret, &heir, &encode(&secret, &p)).unwrap_err();
@@ -274,11 +278,10 @@ mod tests {
         }
         let json = br#"{"uid":7,"slug":"acme","exp":99999999999}"#;
         let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json);
-        let sig =
-            crate::auth::signed_cookie::sign_tagged(&secret, TENANT_DOMAIN_TAG, b64.as_bytes());
+        let sig = signed_cookie::sign_tagged(&secret, TENANT_DOMAIN_TAG, b64.as_bytes());
         let sig_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig);
         // No `org`, even for org 0: the cookie does not parse.
-        let zero = crate::core::tenant::TenantSlug::new(0, "acme");
+        let zero = TenantSlug::new(0, "acme");
         let err = decode(&secret, &zero, &format!("{b64}.{sig_b64}")).unwrap_err();
         assert!(matches!(err, SessionError::Malformed));
     }
@@ -290,7 +293,7 @@ mod tests {
     #[test]
     fn round_trip_valid_payload() {
         let secret = key();
-        let payload = TenantSessionPayload::new(crate::core::UserId::new(7), &acme(), 3600, fp());
+        let payload = TenantSessionPayload::new(UserId::new(7), &acme(), 3600, fp());
         let cookie = encode(&secret, &payload);
         let back = decode(&secret, &acme(), &cookie).unwrap();
         assert_eq!(back, payload);
@@ -299,14 +302,9 @@ mod tests {
     #[test]
     fn rejects_cookie_minted_for_a_different_tenant() {
         let secret = key();
-        let payload = TenantSessionPayload::new(crate::core::UserId::new(7), &acme(), 3600, fp());
+        let payload = TenantSessionPayload::new(UserId::new(7), &acme(), 3600, fp());
         let cookie = encode(&secret, &payload);
-        let err = decode(
-            &secret,
-            &crate::core::tenant::TenantSlug::new(2, "globex"),
-            &cookie,
-        )
-        .unwrap_err();
+        let err = decode(&secret, &TenantSlug::new(2, "globex"), &cookie).unwrap_err();
         assert!(matches!(err, SessionError::WrongTenant));
     }
 
@@ -331,17 +329,17 @@ mod tests {
         let back = decode(&secret, &acme(), &encode(&secret, &p)).unwrap();
         assert_eq!(back.user_id(), None);
         assert_eq!(back.impersonated_by(), Some(42));
-        let user = TenantSessionPayload::new(crate::core::UserId::new(7), &acme(), 3600, fp());
-        assert_eq!(user.user_id(), Some(crate::core::UserId::new(7)));
+        let user = TenantSessionPayload::new(UserId::new(7), &acme(), 3600, fp());
+        assert_eq!(user.user_id(), Some(UserId::new(7)));
         for uid in [0, -1] {
-            let p = TenantSessionPayload::new(crate::core::UserId::new(uid), &acme(), 3600, fp());
+            let p = TenantSessionPayload::new(UserId::new(uid), &acme(), 3600, fp());
             assert_eq!(p.user_id(), None, "uid {uid}");
         }
     }
 
     #[test]
     fn regular_payload_has_no_imp_field() {
-        let p = TenantSessionPayload::new(crate::core::UserId::new(7), &acme(), 3600, fp());
+        let p = TenantSessionPayload::new(UserId::new(7), &acme(), 3600, fp());
         assert_eq!(p.imp, None);
         assert!(!p.is_impersonation());
     }
@@ -364,12 +362,7 @@ mod tests {
         let secret = key();
         let p = TenantSessionPayload::impersonation(99, &acme(), 3600, fp(), "s1");
         let cookie = encode(&secret, &p);
-        let err = decode(
-            &secret,
-            &crate::core::tenant::TenantSlug::new(2, "globex"),
-            &cookie,
-        )
-        .unwrap_err();
+        let err = decode(&secret, &TenantSlug::new(2, "globex"), &cookie).unwrap_err();
         assert!(matches!(err, SessionError::WrongTenant));
     }
 
@@ -381,11 +374,7 @@ mod tests {
         let secret = key();
         let json = br#"{"uid":7,"slug":"acme","org":1,"exp":99999999999}"#;
         let payload_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json);
-        let sig = crate::auth::signed_cookie::sign_tagged(
-            &secret,
-            TENANT_DOMAIN_TAG,
-            payload_b64.as_bytes(),
-        );
+        let sig = signed_cookie::sign_tagged(&secret, TENANT_DOMAIN_TAG, payload_b64.as_bytes());
         let sig_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig);
         let cookie = format!("{payload_b64}.{sig_b64}");
         let back = decode(&secret, &acme(), &cookie).unwrap();
@@ -396,7 +385,7 @@ mod tests {
     #[test]
     fn rejects_tampered_payload() {
         let secret = key();
-        let payload = TenantSessionPayload::new(crate::core::UserId::new(7), &acme(), 3600, fp());
+        let payload = TenantSessionPayload::new(UserId::new(7), &acme(), 3600, fp());
         let cookie = encode(&secret, &payload);
         let (_, sig) = cookie.split_once('.').unwrap();
         let evil = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -412,7 +401,7 @@ mod tests {
         let s2 = SessionSecret::from_bytes(b"second-test-secret-thirty2-bytes".to_vec());
         let cookie = encode(
             &s1,
-            &TenantSessionPayload::new(crate::core::UserId::new(1), &acme(), 3600, fp()),
+            &TenantSessionPayload::new(UserId::new(1), &acme(), 3600, fp()),
         );
         let err = decode(&s2, &acme(), &cookie).unwrap_err();
         assert!(matches!(err, SessionError::BadSignature));
@@ -423,7 +412,7 @@ mod tests {
         let secret = key();
         let cookie = encode(
             &secret,
-            &TenantSessionPayload::new(crate::core::UserId::new(1), &acme(), -10, fp()),
+            &TenantSessionPayload::new(UserId::new(1), &acme(), -10, fp()),
         );
         let err = decode(&secret, &acme(), &cookie).unwrap_err();
         assert!(matches!(err, SessionError::Expired));
@@ -432,8 +421,8 @@ mod tests {
     /// `iat` is set on every newly-minted payload.
     #[test]
     fn new_payload_stamps_iat_at_construction_time() {
-        let p = TenantSessionPayload::new(crate::core::UserId::new(7), &acme(), 3600, fp());
-        let now = chrono::Utc::now().timestamp();
+        let p = TenantSessionPayload::new(UserId::new(7), &acme(), 3600, fp());
+        let now = Utc::now().timestamp();
         // iat lands within ±2s of "now" — wide enough to absorb
         // schedule jitter, tight enough to fail if we forgot to
         // populate it.
@@ -452,11 +441,7 @@ mod tests {
         let secret = key();
         let json = br#"{"uid":7,"slug":"acme","org":1,"exp":99999999999}"#;
         let payload_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json);
-        let sig = crate::auth::signed_cookie::sign_tagged(
-            &secret,
-            TENANT_DOMAIN_TAG,
-            payload_b64.as_bytes(),
-        );
+        let sig = signed_cookie::sign_tagged(&secret, TENANT_DOMAIN_TAG, payload_b64.as_bytes());
         let sig_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig);
         let cookie = format!("{payload_b64}.{sig_b64}");
         let p = decode(&secret, &acme(), &cookie).expect("legacy cookie still parses");

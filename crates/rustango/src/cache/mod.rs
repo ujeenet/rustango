@@ -47,11 +47,16 @@
 //! [`FileCache`]: crate::cache::FileCache
 //! [`BoxedCache`]: crate::cache::BoxedCache
 
+#[cfg(feature = "config")]
+use crate::config::CacheSettings;
+use crate::private_file;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Once};
+use std::time::{Duration, Instant, SystemTime};
+use std::{fs, io, thread};
+use tokio::sync::RwLock;
 
 use async_trait::async_trait;
 
@@ -492,7 +497,7 @@ enum SettingsBackend<'a> {
 /// Parse `[cache]`. An unknown name or `file` without a directory is an
 /// error: an in-memory stand-in drops what a shared cache guarantees.
 #[cfg(feature = "config")]
-fn settings_backend(s: &crate::config::CacheSettings) -> Result<SettingsBackend<'_>, CacheError> {
+fn settings_backend(s: &CacheSettings) -> Result<SettingsBackend<'_>, CacheError> {
     Ok(match s.backend.as_deref() {
         Some("memory") | None => SettingsBackend::Memory,
         Some("null" | "none") => SettingsBackend::Null,
@@ -540,7 +545,7 @@ fn settings_backend(s: &crate::config::CacheSettings) -> Result<SettingsBackend<
 /// ```
 #[cfg(feature = "config")]
 #[must_use]
-pub fn from_settings(s: &crate::config::CacheSettings) -> BoxedCache {
+pub fn from_settings(s: &CacheSettings) -> BoxedCache {
     let cache: BoxedCache = match settings_backend(s) {
         // Like `redis` and `db` below: a per-process stand-in would void
         // every protection that needs a shared cache.
@@ -581,7 +586,7 @@ pub fn from_settings(s: &crate::config::CacheSettings) -> BoxedCache {
 
 /// A [`FileCache`] at `dir` with the `[cache]` caps.
 #[cfg(feature = "config")]
-fn file_cache(s: &crate::config::CacheSettings, dir: &Path) -> FileCache {
+fn file_cache(s: &CacheSettings, dir: &Path) -> FileCache {
     let mut cache = FileCache::new(dir);
     if let Some(n) = s.file_cache_max_entries {
         cache = cache.max_entries(n);
@@ -612,9 +617,7 @@ fn file_cache(s: &crate::config::CacheSettings, dir: &Path) -> FileCache {
 /// an unreachable Redis, a missing `redis_url`, `db`, an unknown name, or
 /// `file` without `file_cache_dir`.
 #[cfg(feature = "config")]
-pub async fn from_settings_async(
-    s: &crate::config::CacheSettings,
-) -> Result<BoxedCache, CacheError> {
+pub async fn from_settings_async(s: &CacheSettings) -> Result<BoxedCache, CacheError> {
     match settings_backend(s) {
         Ok(SettingsBackend::Redis) => {
             #[cfg(feature = "cache-redis")]
@@ -923,7 +926,7 @@ pub const DEFAULT_MAX_PINNED_ENTRIES: usize = 10_000;
 /// Build with [`InMemoryCache::with_default_ttl`] to give every
 /// `set(_, _, None)` call a TTL.
 pub struct InMemoryCache {
-    inner: tokio::sync::RwLock<Store>,
+    inner: RwLock<Store>,
     default_ttl: Option<Duration>,
     /// Byte budget; `0` means unbounded.
     max_bytes: usize,
@@ -984,7 +987,7 @@ impl InMemoryCache {
 
     fn build(default_ttl: Option<Duration>, max_bytes: usize, max_entries: usize) -> Self {
         Self {
-            inner: tokio::sync::RwLock::new(Store {
+            inner: RwLock::new(Store {
                 map: HashMap::new(),
                 used_bytes: 0,
                 evictable: 0,
@@ -1475,7 +1478,7 @@ impl FileCache {
     /// Epoch milliseconds. Seconds are too coarse: an entry stamped at
     /// second granularity can be born already expired.
     fn now_unix_millis() -> i64 {
-        std::time::SystemTime::now()
+        SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .ok()
             .and_then(|d| i64::try_from(d.as_millis()).ok())
@@ -1548,10 +1551,10 @@ impl FileCache {
         let tmp = self
             .dir
             .join(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
-        crate::private_file::create(&tmp)
+        private_file::create(&tmp)
             .and_then(|mut f| f.write_all(bytes))
             .map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
+                let _ = fs::remove_file(&tmp);
                 CacheError::Connection(format!("write: {e}"))
             })?;
         Ok(tmp)
@@ -1580,9 +1583,9 @@ impl FileCache {
     /// Remove dead entries whose name starts with `stripe` (all when `None`),
     /// then the oldest live ones past that part's share of the caps.
     fn sweep_dir(&self, stripe: Option<char>) -> Result<u64, CacheError> {
-        let entries = match std::fs::read_dir(&self.dir) {
+        let entries = match fs::read_dir(&self.dir) {
             Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
             Err(e) => return Err(CacheError::Connection(format!("read_dir: {e}"))),
         };
         let mut removed = 0;
@@ -1664,8 +1667,8 @@ impl FileCache {
             let Ok(_lock) = self.lock_entry(&path) else {
                 continue;
             };
-            let same = std::fs::metadata(&path).and_then(|m| m.modified()).ok() == Some(at);
-            if same && std::fs::remove_file(&path).is_ok() {
+            let same = fs::metadata(&path).and_then(|m| m.modified()).ok() == Some(at);
+            if same && fs::remove_file(&path).is_ok() {
                 removed += 1;
             }
             count -= 1;
@@ -1676,7 +1679,6 @@ impl FileCache {
 
     /// Every `SWEEP_EVERY` writes, sweep the next stripe. Best effort.
     fn after_write(&self) {
-        use std::sync::atomic::Ordering;
         let n = self.sweep.writes.fetch_add(1, Ordering::Relaxed);
         if n % SWEEP_EVERY != SWEEP_EVERY - 1 {
             return;
@@ -1728,7 +1730,7 @@ impl FileCache {
                     return Err(CacheError::Connection("lock: timed out".into()));
                 }
                 Err(TryLockError::WouldBlock) => {
-                    std::thread::sleep(pause);
+                    thread::sleep(pause);
                     pause = (pause * 2).min(Duration::from_millis(5));
                 }
             }
@@ -1743,13 +1745,13 @@ impl FileCache {
             .and_then(|n| n.get(..2))
             .unwrap_or("00");
         self.make_dir()?;
-        crate::private_file::open_or_create(&self.dir.join(format!(".lock-{stripe}")))
+        private_file::open_or_create(&self.dir.join(format!(".lock-{stripe}")))
             .map_err(|e| CacheError::Connection(format!("open lock: {e}")))
     }
 
     /// A lock error: go on unlocked where the filesystem has no locks,
     /// else fail the call.
-    fn lock_failed(e: &std::io::Error) -> Result<EntryLock, CacheError> {
+    fn lock_failed(e: &io::Error) -> Result<EntryLock, CacheError> {
         if Self::no_lock_support(e) {
             Ok(Self::unlocked(e))
         } else {
@@ -1758,17 +1760,17 @@ impl FileCache {
     }
 
     /// `true` when the error means "this filesystem can't lock", not a fault.
-    fn no_lock_support(e: &std::io::Error) -> bool {
+    fn no_lock_support(e: &io::Error) -> bool {
         #[cfg(unix)]
         if e.raw_os_error() == Some(libc::ENOLCK) {
             return true;
         }
-        e.kind() == std::io::ErrorKind::Unsupported
+        e.kind() == io::ErrorKind::Unsupported
     }
 
     /// No locks on this filesystem: go on unlocked, and say so once.
-    fn unlocked(e: &std::io::Error) -> EntryLock {
-        static WARNED: std::sync::Once = std::sync::Once::new();
+    fn unlocked(e: &io::Error) -> EntryLock {
+        static WARNED: Once = Once::new();
         WARNED.call_once(|| {
             tracing::warn!(
                 target: "rustango::cache",
@@ -1783,18 +1785,18 @@ impl FileCache {
     fn read_entry(path: &Path) -> Result<Entry, CacheError> {
         let mut retries = 0;
         loop {
-            match std::fs::read(path) {
+            match fs::read(path) {
                 Ok(b) => {
                     return Ok(match Self::decode(&b) {
                         Some((_, v, false, at)) => Entry::Live(v, at),
                         _ => Entry::Dead,
                     })
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Entry::Missing),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Entry::Missing),
                 // Runs on the blocking pool, so a short sleep parks no async worker.
                 Err(e) if retries < 4 && is_replace_race(&e) => {
                     retries += 1;
-                    std::thread::sleep(Duration::from_millis(1 << retries));
+                    thread::sleep(Duration::from_millis(1 << retries));
                 }
                 Err(e) => return Err(CacheError::Connection(format!("read: {e}"))),
             }
@@ -1808,7 +1810,7 @@ impl FileCache {
         match Self::read_entry(path)? {
             Entry::Live(v, _) => Ok(Some(v)),
             Entry::Dead => {
-                let _ = std::fs::remove_file(path);
+                let _ = fs::remove_file(path);
                 Ok(None)
             }
             Entry::Missing => Ok(None),
@@ -1819,14 +1821,14 @@ impl FileCache {
     /// removing `tmp` if the lock can't be had.
     fn lock_for(&self, tmp: &Path, path: &Path) -> Result<EntryLock, CacheError> {
         self.lock_entry(path).inspect_err(|_| {
-            let _ = std::fs::remove_file(tmp);
+            let _ = fs::remove_file(tmp);
         })
     }
 
     /// Rename `tmp` onto `path`, removing `tmp` if that fails.
     fn put(tmp: &Path, path: &Path) -> Result<(), CacheError> {
-        std::fs::rename(tmp, path).map_err(|e| {
-            let _ = std::fs::remove_file(tmp);
+        fs::rename(tmp, path).map_err(|e| {
+            let _ = fs::remove_file(tmp);
             CacheError::Connection(format!("rename: {e}"))
         })
     }
@@ -1919,7 +1921,7 @@ impl FileCache {
         }
         let _lock = self.lock_entry(&path)?;
         match Self::read_entry(&path)? {
-            Entry::Live(v, _) if v == expected => std::fs::remove_file(&path)
+            Entry::Live(v, _) if v == expected => fs::remove_file(&path)
                 .map(|()| true)
                 .map_err(|e| CacheError::Connection(format!("remove_file: {e}"))),
             _ => Ok(false),
@@ -1934,9 +1936,9 @@ impl FileCache {
         // Locked, so a `touch` mid-rewrite cannot put the entry back.
         // A lock failure still deletes: a logout must never fail.
         let _lock = self.lock_entry(&path).ok();
-        match std::fs::remove_file(&path) {
+        match fs::remove_file(&path) {
             Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(CacheError::Connection(format!("remove_file: {e}"))),
         }
     }
@@ -1953,12 +1955,12 @@ impl FileCache {
         let live = match Self::read_entry(&path) {
             Ok(entry) => matches!(entry, Entry::Live(..)),
             Err(e) => {
-                let _ = std::fs::remove_file(&tmp);
+                let _ = fs::remove_file(&tmp);
                 return Err(e);
             }
         };
         if live {
-            let _ = std::fs::remove_file(&tmp);
+            let _ = fs::remove_file(&tmp);
             return Ok(false);
         }
         Self::put(&tmp, &path)?;
@@ -1968,24 +1970,24 @@ impl FileCache {
     }
 
     fn clear_entries(&self) -> Result<(), CacheError> {
-        let entries = match std::fs::read_dir(&self.dir) {
+        let entries = match fs::read_dir(&self.dir) {
             Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(CacheError::Connection(format!("read_dir: {e}"))),
         };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|s| s.to_str()) == Some("cache") {
-                let _ = std::fs::remove_file(&path);
+                let _ = fs::remove_file(&path);
             }
         }
         Ok(())
     }
 
     fn delete_prefix_entries(&self, prefix: &str) -> Result<(), CacheError> {
-        let entries = match std::fs::read_dir(&self.dir) {
+        let entries = match fs::read_dir(&self.dir) {
             Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(CacheError::Connection(format!("read_dir: {e}"))),
         };
         for entry in entries.flatten() {
@@ -1993,13 +1995,13 @@ impl FileCache {
             if path.extension().and_then(|s| s.to_str()) != Some("cache") {
                 continue;
             }
-            let Ok(buf) = std::fs::read(&path) else {
+            let Ok(buf) = fs::read(&path) else {
                 continue;
             };
             match Self::decode(&buf) {
                 // Matching entry: same path means same key, so no re-check.
                 Some((key, ..)) if key.starts_with(prefix) => {
-                    let _ = std::fs::remove_file(&path);
+                    let _ = fs::remove_file(&path);
                 }
                 // Another namespace's live entry — leave it alone.
                 Some((_, _, false, _)) => {}
@@ -2031,11 +2033,11 @@ enum Header {
 }
 
 /// An entry file the sweep keeps: last write, size, path.
-type LiveFile = (std::time::SystemTime, u64, PathBuf);
+type LiveFile = (SystemTime, u64, PathBuf);
 
 /// Windows refuses to open a file while a rename replaces it: access
 /// denied (5) for the pending-delete old file, or a sharing violation (32).
-fn is_replace_race(e: &std::io::Error) -> bool {
+fn is_replace_race(e: &io::Error) -> bool {
     cfg!(windows) && is_windows_replace_race_code(e.raw_os_error())
 }
 
@@ -2206,12 +2208,13 @@ impl Cache for FileCache {
 #[cfg(all(test, feature = "config"))]
 mod settings_tests {
     use super::*;
+    use crate::config::CacheSettings;
 
     /// An unset backend gives an InMemoryCache. The concrete type is
     /// hidden, so check it by writing and reading back.
     #[tokio::test]
     async fn unset_backend_returns_inmemory() {
-        let s = crate::config::CacheSettings::default();
+        let s = CacheSettings::default();
         let cache = from_settings(&s);
         cache.set("k", "v", None).await.unwrap();
         assert_eq!(cache.get("k").await.unwrap().as_deref(), Some("v"));
@@ -2220,7 +2223,7 @@ mod settings_tests {
     /// Explicit `"memory"` matches the unset behavior.
     #[tokio::test]
     async fn memory_backend_works() {
-        let mut s = crate::config::CacheSettings::default();
+        let mut s = CacheSettings::default();
         s.backend = Some("memory".into());
         let cache = from_settings(&s);
         cache.set("k", "v", None).await.unwrap();
@@ -2230,7 +2233,7 @@ mod settings_tests {
     /// `"null"` and `"none"` give a NullCache, so reads return None.
     #[tokio::test]
     async fn null_backend_drops_writes() {
-        let mut s = crate::config::CacheSettings::default();
+        let mut s = CacheSettings::default();
         s.backend = Some("null".into());
         let cache = from_settings(&s);
         cache.set("k", "v", None).await.unwrap();
@@ -2242,7 +2245,7 @@ mod settings_tests {
     #[test]
     #[should_panic(expected = "unknown cache.backend `Redis`")]
     fn an_unknown_backend_refuses_the_sync_resolver() {
-        let s = crate::config::CacheSettings {
+        let s = CacheSettings {
             backend: Some("Redis".into()),
             ..Default::default()
         };
@@ -2258,7 +2261,7 @@ mod settings_tests {
             ("typo", "unknown cache.backend `typo`"),
             ("file", "file_cache_dir is unset"),
         ] {
-            let mut s = crate::config::CacheSettings::default();
+            let mut s = CacheSettings::default();
             s.backend = Some(backend.into());
             s.redis_url = Some("redis://user:hunter2@cache.test".into());
             let Err(e) = from_settings_async(&s).await else {
@@ -2275,11 +2278,11 @@ mod settings_tests {
     #[cfg(feature = "cache-redis")]
     #[tokio::test]
     async fn the_redis_connect_timeout_setting_is_used() {
-        let mut s = crate::config::CacheSettings::default();
+        let mut s = CacheSettings::default();
         s.backend = Some("redis".into());
         s.redis_url = Some("redis://10.255.255.1:6379".into());
         s.redis_connect_timeout_ms = Some(200);
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         assert!(from_settings_async(&s).await.is_err());
         // Three 200 ms attempts plus capped backoff; the 5 s default takes 15 s or more.
         assert!(
@@ -2295,7 +2298,7 @@ mod settings_tests {
     #[test]
     #[should_panic(expected = "cannot be built by `from_settings`")]
     fn redis_backend_refuses_the_sync_resolver() {
-        let mut s = crate::config::CacheSettings::default();
+        let mut s = CacheSettings::default();
         s.backend = Some("redis".into());
         let _ = from_settings(&s);
     }
@@ -2305,7 +2308,7 @@ mod settings_tests {
     #[test]
     #[should_panic(expected = "cannot be built from settings")]
     fn db_backend_refuses_the_sync_resolver() {
-        let mut s = crate::config::CacheSettings::default();
+        let mut s = CacheSettings::default();
         s.backend = Some("db".into());
         let _ = from_settings(&s);
     }
@@ -2314,7 +2317,7 @@ mod settings_tests {
     /// swapping in another backend.
     #[tokio::test]
     async fn async_resolver_errors_on_redis_without_url() {
-        let mut s = crate::config::CacheSettings::default();
+        let mut s = CacheSettings::default();
         s.backend = Some("redis".into());
         // `expect_err` needs `BoxedCache: Debug`, which it is not.
         // Match instead of widening the trait just for a test.
@@ -2332,7 +2335,7 @@ mod settings_tests {
     /// resolver covers every case.
     #[tokio::test]
     async fn async_resolver_still_builds_the_sync_backends() {
-        let mut s = crate::config::CacheSettings::default();
+        let mut s = CacheSettings::default();
         s.backend = Some("memory".into());
         let cache = from_settings_async(&s).await.expect("memory builds");
         cache.set("k", "v", None).await.unwrap();
@@ -2367,6 +2370,8 @@ pub mod distributed_lock;
 #[cfg(test)]
 mod file_cache_tests {
     use super::*;
+    use std::future::Future;
+    use std::sync::mpsc;
 
     /// Each host has its own directory, so replicas don't share entries.
     #[test]
@@ -2399,8 +2404,8 @@ mod file_cache_tests {
             .unwrap();
         let path = c.key_path("k");
         let lock = c.lock_entry(&path).unwrap();
-        let (other, (tx, rx)) = (FileCache::new(dir.path()), std::sync::mpsc::channel());
-        let deleting = std::thread::spawn(move || {
+        let (other, (tx, rx)) = (FileCache::new(dir.path()), mpsc::channel());
+        let deleting = thread::spawn(move || {
             tx.send(other.delete_entry_if("k", b"old")).unwrap();
         });
         // No answer while the writer holds the lock.
@@ -2413,7 +2418,7 @@ mod file_cache_tests {
         assert_eq!(c.get_entry("k").unwrap().as_deref(), Some(&b"new"[..]));
     }
 
-    fn tmp_dir(label: &str) -> std::path::PathBuf {
+    fn tmp_dir(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!("rustango-fc-{label}-{}", uuid::Uuid::new_v4()))
     }
 
@@ -2431,7 +2436,7 @@ mod file_cache_tests {
             .set("old", "v", Some(Duration::from_millis(20)))
             .await
             .unwrap();
-        std::fs::write(cache.key_path("junk"), b"not an entry").unwrap();
+        fs::write(cache.key_path("junk"), b"not an entry").unwrap();
         tokio::time::sleep(Duration::from_millis(60)).await;
         let removed = cache.purge_expired().await.unwrap();
         let live = (
@@ -2439,14 +2444,14 @@ mod file_cache_tests {
             cache.get("ttl").await.unwrap(),
         );
         let gone = !cache.key_path("old").exists() && !cache.key_path("junk").exists();
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
         assert_eq!(removed, 2);
         assert!(gone);
         assert_eq!(live, (Some("v".into()), Some("v".into())));
     }
 
-    fn entry_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-        std::fs::read_dir(dir)
+    fn entry_files(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir)
             .map(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>())
             .unwrap_or_default()
             .into_iter()
@@ -2468,7 +2473,7 @@ mod file_cache_tests {
             let files = entry_files(&dir).len();
             let newest = cache.get("k39").await.unwrap();
             let oldest = cache.get("k0").await.unwrap();
-            let _ = std::fs::remove_dir_all(&dir);
+            let _ = fs::remove_dir_all(&dir);
             assert_eq!(files, left, "max_entries({cap})");
             assert_eq!(newest.as_deref(), Some("v"));
             assert_eq!(oldest.is_some(), left == 40);
@@ -2487,9 +2492,9 @@ mod file_cache_tests {
         cache.purge_expired().await.unwrap();
         let total: u64 = entry_files(&dir)
             .iter()
-            .map(|p| std::fs::metadata(p).unwrap().len())
+            .map(|p| fs::metadata(p).unwrap().len())
             .sum();
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
         assert!(total <= 10_000 && total > 8_000, "{total} bytes left");
     }
 
@@ -2502,7 +2507,7 @@ mod file_cache_tests {
             cache.set(&format!("k{i}"), "v", None).await.unwrap();
         }
         let files = entry_files(&dir).len();
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
         assert!(
             files < 300,
             "{files} entries after 512 writes with a cap of 16"
@@ -2518,7 +2523,7 @@ mod file_cache_tests {
             cache.incr(&format!("k{i}"), 1, None).await.unwrap();
         }
         let files = entry_files(&dir).len();
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
         assert!(files < 300, "{files} entries after 512 counts, cap 16");
     }
 
@@ -2533,22 +2538,22 @@ mod file_cache_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn waiting_for_a_stripe_leaves_the_worker_free() {
         let dir = tmp_dir("wait");
-        let cache = std::sync::Arc::new(FileCache::new(&dir));
+        let cache = Arc::new(FileCache::new(&dir));
         let held = hold_stripe(&cache, "k");
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
             drop(held);
         });
         let writer = {
             let cache = cache.clone();
             tokio::spawn(async move { cache.set("k", "v", None).await })
         };
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         tokio::time::sleep(Duration::from_millis(20)).await;
         let waited = start.elapsed();
         writer.await.unwrap().unwrap();
         release.join().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
         assert!(
             waited < Duration::from_millis(200),
             "worker blocked {waited:?}"
@@ -2557,8 +2562,8 @@ mod file_cache_tests {
 
     /// Plant a FIFO at `key`'s entry path: opening it blocks until a writer comes.
     #[cfg(unix)]
-    fn plant_fifo(cache: &FileCache, key: &str) -> std::path::PathBuf {
-        std::fs::create_dir_all(cache.dir()).unwrap();
+    fn plant_fifo(cache: &FileCache, key: &str) -> PathBuf {
+        fs::create_dir_all(cache.dir()).unwrap();
         let path = cache.key_path(key);
         let made = std::process::Command::new("mkfifo").arg(&path).status();
         assert!(made.unwrap().success(), "mkfifo failed");
@@ -2570,16 +2575,16 @@ mod file_cache_tests {
     /// only after the probe runs, so an `op` that blocks the only worker
     ///  starves the probe until the feeder gives up.
     #[cfg(unix)]
-    async fn worker_stays_free<F>(path: std::path::PathBuf, key: &str, op: F) -> bool
+    async fn worker_stays_free<F>(path: PathBuf, key: &str, op: F) -> bool
     where
-        F: std::future::Future + Send + 'static,
+        F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
         let bytes = FileCache::encode(key, b"v", None);
-        let (tx, rx) = std::sync::mpsc::channel::<()>();
-        let feeder = std::thread::spawn(move || {
+        let (tx, rx) = mpsc::channel::<()>();
+        let feeder = thread::spawn(move || {
             let probed = rx.recv_timeout(Duration::from_secs(10)).is_ok();
-            std::fs::write(&path, bytes).unwrap();
+            fs::write(&path, bytes).unwrap();
             probed
         });
         let task = tokio::spawn(op);
@@ -2596,11 +2601,11 @@ mod file_cache_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_slow_read_leaves_the_worker_free() {
         let dir = tmp_dir("fifo-get");
-        let cache = std::sync::Arc::new(FileCache::new(&dir));
+        let cache = Arc::new(FileCache::new(&dir));
         let fifo = plant_fifo(&cache, "k");
         let c = cache.clone();
         let free = worker_stays_free(fifo, "k", async move { c.get("k").await.unwrap() }).await;
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
         assert!(free, "the read blocked the worker");
     }
 
@@ -2609,7 +2614,7 @@ mod file_cache_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_slow_scan_leaves_the_worker_free() {
         let dir = tmp_dir("fifo-scan");
-        let cache = std::sync::Arc::new(FileCache::new(&dir));
+        let cache = Arc::new(FileCache::new(&dir));
         let fifo = plant_fifo(&cache, "k");
         let c = cache.clone();
         let free = worker_stays_free(
@@ -2618,12 +2623,12 @@ mod file_cache_tests {
             async move { c.delete_prefix("x").await.unwrap() },
         )
         .await;
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
         assert!(free, "the scan blocked the worker");
     }
 
     /// Poll `f` to completion with no runtime at all.
-    fn block_on_no_runtime<F: std::future::Future>(f: F) -> F::Output {
+    fn block_on_no_runtime<F: Future>(f: F) -> F::Output {
         let mut f = std::pin::pin!(f);
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         loop {
@@ -2640,7 +2645,7 @@ mod file_cache_tests {
         let cache = FileCache::new(&dir);
         block_on_no_runtime(cache.set("k", "v", None)).unwrap();
         let got = block_on_no_runtime(cache.get("k")).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
         assert_eq!(got.as_deref(), Some("v"));
     }
 
@@ -2651,9 +2656,9 @@ mod file_cache_tests {
         assert!(is_windows_replace_race_code(Some(32)));
         assert!(!is_windows_replace_race_code(Some(2)));
         assert!(!is_windows_replace_race_code(None));
-        let denied = std::io::Error::from_raw_os_error(5);
+        let denied = io::Error::from_raw_os_error(5);
         assert_eq!(is_replace_race(&denied), cfg!(windows));
-        let not_found = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let not_found = io::Error::from(io::ErrorKind::NotFound);
         assert!(!is_replace_race(&not_found));
     }
 
@@ -2661,7 +2666,7 @@ mod file_cache_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn racing_set_and_get_never_miss() {
         let dir = tmp_dir("race");
-        let cache = std::sync::Arc::new(FileCache::new(&dir));
+        let cache = Arc::new(FileCache::new(&dir));
         cache.set("k", "0", None).await.unwrap();
         let mut tasks = Vec::new();
         for i in 0..8 {
@@ -2679,7 +2684,7 @@ mod file_cache_tests {
         for t in tasks {
             t.await.unwrap();
         }
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A stripe held past the deadline fails the call and leaves no temp file.
@@ -2689,12 +2694,12 @@ mod file_cache_tests {
         let cache = FileCache::new(&dir);
         let _held = hold_stripe(&cache, "k");
         assert!(cache.set("k", "v", None).await.is_err());
-        let tmps = std::fs::read_dir(&dir)
+        let tmps = fs::read_dir(&dir)
             .unwrap()
             .filter_map(Result::ok)
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .count();
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
         assert_eq!(tmps, 0, "temp file left behind");
     }
 
@@ -2702,7 +2707,7 @@ mod file_cache_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn delete_waits_for_the_stripe_lock() {
         let dir = tmp_dir("del-lock");
-        let cache = std::sync::Arc::new(FileCache::new(&dir));
+        let cache = Arc::new(FileCache::new(&dir));
         cache.set("k", "v", None).await.unwrap();
         let held = hold_stripe(&cache, "k");
         let c = cache.clone();
@@ -2712,7 +2717,7 @@ mod file_cache_tests {
         drop(held);
         del.await.unwrap().unwrap();
         let after = cache.get("k").await.unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
         assert_eq!(during.as_deref(), Some("v"), "delete ignored the lock");
         assert_eq!(after, None);
     }
@@ -2726,7 +2731,7 @@ mod file_cache_tests {
         let _held = hold_stripe(&cache, "k");
         let res = cache.delete("k").await;
         let after = cache.get("k").await;
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
         assert!(res.is_ok(), "{res:?}");
         assert_eq!(after.unwrap(), None);
     }
@@ -2744,11 +2749,11 @@ mod file_cache_tests {
             &cache.key_path("k").file_name().unwrap().to_str().unwrap()[..2]
         ));
         let target = dir.join("victim");
-        std::fs::remove_file(&stripe).unwrap();
+        fs::remove_file(&stripe).unwrap();
         std::os::unix::fs::symlink(&target, &stripe).unwrap();
         let res = cache.set("k", "v", None).await;
         let created = target.exists();
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
         assert!(res.is_err());
         assert!(!created, "the symlink target was created");
     }
@@ -2782,7 +2787,7 @@ mod file_cache_tests {
         let cache = FileCache::new(&dir);
         let f = cache.open_lock(&cache.key_path("k")).unwrap();
         let mode = f.metadata().unwrap().permissions().mode() & 0o777;
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
         assert_eq!(mode & 0o077, 0, "mode {mode:o}");
     }
 }
@@ -3014,7 +3019,7 @@ mod bytes_tests {
         async fn touch(
             &self,
             _: &str,
-            _: Option<std::time::Duration>,
+            _: Option<Duration>,
         ) -> Result<bool, crate::cache::CacheError> {
             Ok(false)
         }
@@ -3079,7 +3084,7 @@ mod bytes_tests {
     async fn file_cache_stores_raw_bytes() {
         let dir = std::env::temp_dir().join(format!("rustango-fc-bytes-{}", uuid::Uuid::new_v4()));
         stores_raw_bytes(&FileCache::new(&dir)).await;
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A scope forwards the bytes calls, so the inner backend stays native.

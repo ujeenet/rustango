@@ -2,6 +2,7 @@
 //! tier check that refuses them on prod and lets them run elsewhere.
 
 use crate::env::Tier;
+use std::fmt;
 
 /// A store whose backend may keep its state in one process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,8 +128,8 @@ pub(crate) struct WeakStore {
     pub(crate) weakness: Weakness,
 }
 
-impl std::fmt::Display for WeakStore {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for WeakStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = weak_store_message(self.store, self.weakness);
         write!(f, "{REFUSED}: {message}")
     }

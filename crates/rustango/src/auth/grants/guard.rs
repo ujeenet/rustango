@@ -1,6 +1,10 @@
 //! The anti-escalation rule for every holder kind's grant tables: a
 //! non-superuser grants only what they hold and never changes their own grants.
 
+#[cfg(feature = "tenancy")]
+use crate::auth::permissions::RoleId;
+use crate::sql;
+use serde_json::Value;
 use std::collections::BTreeSet;
 
 use super::{Effective, Holder, HolderKind};
@@ -139,8 +143,8 @@ impl GrantRole {
 }
 
 #[cfg(feature = "tenancy")]
-impl From<crate::auth::permissions::RoleId> for GrantRole {
-    fn from(id: crate::auth::permissions::RoleId) -> Self {
+impl From<RoleId> for GrantRole {
+    fn from(id: RoleId) -> Self {
         Self(id.get())
     }
 }
@@ -235,13 +239,13 @@ async fn rows_where(
     tx: &mut PoolTx<'_>,
     model: &'static ModelSchema,
     filters: Vec<Filter>,
-) -> Result<Vec<serde_json::Value>, ExecError> {
+) -> Result<Vec<Value>, ExecError> {
     let fields: Vec<_> = model.scalar_fields().collect();
     let q = SelectQuery {
         where_clause: WhereExpr::and_predicates(filters),
         ..SelectQuery::new(model)
     };
-    crate::sql::select_rows_as_json_tx(tx, &q, &fields).await
+    sql::select_rows_as_json_tx(tx, &q, &fields).await
 }
 
 async fn is_member(
@@ -290,18 +294,16 @@ async fn role_codenames(
     Ok(pairs.into_iter().map(|(_, c)| c).collect())
 }
 
-fn int(row: &serde_json::Value, key: &str) -> Option<i64> {
-    row.get(key).and_then(serde_json::Value::as_i64)
+fn int(row: &Value, key: &str) -> Option<i64> {
+    row.get(key).and_then(Value::as_i64)
 }
 
-fn role(row: &serde_json::Value, key: &str) -> Option<GrantRole> {
+fn role(row: &Value, key: &str) -> Option<GrantRole> {
     int(row, key).map(GrantRole)
 }
 
-fn text(row: &serde_json::Value, key: &str) -> Option<String> {
-    row.get(key)
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
+fn text(row: &Value, key: &str) -> Option<String> {
+    row.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
 /// The anti-escalation rule for one admin write on a grant table, in its
@@ -310,7 +312,7 @@ fn text(row: &serde_json::Value, key: &str) -> Option<String> {
 pub(crate) struct AdminGrantWrite {
     /// `None` when the table holds no grants.
     target: Option<(HolderKind, &'static ModelSchema)>,
-    before: Vec<serde_json::Value>,
+    before: Vec<Value>,
     /// Of the roles written: `(role, codename)` and `(role, member)`, read
     /// before an FK cascade can take them.
     role_perms: Vec<(GrantRole, String)>,
@@ -408,12 +410,7 @@ impl AdminGrantWrite {
     }
 
     /// What the write changes, as the rule judges it.
-    fn changes(
-        &self,
-        kind: HolderKind,
-        model: &ModelSchema,
-        after: &[serde_json::Value],
-    ) -> Vec<GrantChange> {
+    fn changes(&self, kind: HolderKind, model: &ModelSchema, after: &[Value]) -> Vec<GrantChange> {
         if model.table != kind.tables().roles().table {
             let rows = self.before.iter().chain(after);
             return rows
@@ -422,7 +419,7 @@ impl AdminGrantWrite {
         }
         // A deleted role revokes its codenames from its members; a renamed
         // one hands them to whoever looks the role up by its new name.
-        let name_of = |row: &serde_json::Value| text(row, "name").unwrap_or_default();
+        let name_of = |row: &Value| text(row, "name").unwrap_or_default();
         let mut changes = Vec::new();
         for row in &self.before {
             let Some(id) = role(row, "id") else {
@@ -467,9 +464,9 @@ fn pk_int(v: &SqlValue) -> Option<i64> {
 }
 
 /// A role row's `managed`, as a JSON bool or a 0/1 integer.
-fn managed(row: &serde_json::Value) -> bool {
+fn managed(row: &Value) -> bool {
     match row.get("managed") {
-        Some(serde_json::Value::Bool(b)) => *b,
+        Some(Value::Bool(b)) => *b,
         Some(v) => v.as_i64().is_some_and(|n| n != 0),
         None => false,
     }
@@ -480,17 +477,17 @@ async fn grant_rows(
     tx: &mut PoolTx<'_>,
     model: &'static ModelSchema,
     pks: &[SqlValue],
-) -> Result<Vec<serde_json::Value>, ExecError> {
+) -> Result<Vec<Value>, ExecError> {
     if pks.is_empty() {
         return Ok(Vec::new());
     }
     let fields: Vec<_> = model.scalar_fields().collect();
     let q = SelectQuery::by_pk_in(model, "id", pks.to_vec());
-    crate::sql::select_rows_as_json_tx(tx, &q, &fields).await
+    sql::select_rows_as_json_tx(tx, &q, &fields).await
 }
 
 /// The change one stored or written grant row stands for.
-fn row_change(kind: HolderKind, table: &str, row: &serde_json::Value) -> Option<GrantChange> {
+fn row_change(kind: HolderKind, table: &str, row: &Value) -> Option<GrantChange> {
     let t = kind.tables();
     if table == t.role_perms().table {
         Some(GrantChange::RolePerm {

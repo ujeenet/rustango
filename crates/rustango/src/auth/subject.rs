@@ -33,6 +33,7 @@
 //! # }
 //! ```
 
+use crate::auth::access::Binding;
 use std::future::Future;
 
 use axum::http::request::Parts;
@@ -155,12 +156,8 @@ pub(crate) async fn publish<R: SubjectResolver>(resolver: &R, parts: &mut Parts)
         RequestTenant::Unknown => return,
         routed => routed.tenant().cloned(),
     };
-    let fits = match (
-        crate::auth::access::Binding::to(parts, tenant.as_ref()),
-        &tenant,
-    ) {
-        (crate::auth::access::Binding::Fits, Some(_))
-        | (crate::auth::access::Binding::Untenanted, None) => true,
+    let fits = match (Binding::to(parts, tenant.as_ref()), &tenant) {
+        (Binding::Fits, Some(_)) | (Binding::Untenanted, None) => true,
         _ => false,
     };
     if !fits {
@@ -174,6 +171,7 @@ pub(crate) async fn publish<R: SubjectResolver>(resolver: &R, parts: &mut Parts)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::UserId;
 
     fn parts() -> Parts {
         axum::http::Request::builder()
@@ -228,8 +226,7 @@ mod tests {
         publish(&Fixed(Some(ActingSubject::new("customer", 7))), &mut p).await;
         assert_eq!(ActingSubject::from_parts(&p), None);
 
-        p.extensions
-            .insert(Principal::user(crate::auth::UserId::new(1)));
+        p.extensions.insert(Principal::user(UserId::new(1)));
         publish(&Fixed(Some(ActingSubject::new("customer", 7))), &mut p).await;
         assert_eq!(ActingSubject::id_for(&p, "customer"), Some(7));
 
@@ -249,7 +246,7 @@ mod tests {
     #[tokio::test]
     async fn a_principal_of_no_or_another_tenant_gets_no_subject() {
         let customer = Fixed(Some(ActingSubject::new("customer", 7)));
-        let user = || Principal::user(crate::auth::UserId::new(7));
+        let user = || Principal::user(UserId::new(7));
         for principal in [user(), user().tenant(TenantSlug::new(1, "acme"))] {
             let mut p = routed_to("globex");
             p.extensions.insert(principal);

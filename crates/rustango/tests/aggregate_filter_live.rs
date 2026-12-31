@@ -6,11 +6,12 @@
 //!
 //! Skips silently when `DATABASE_URL` is unset.
 
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use rustango::core::aggregates::{count, count_all, stddev, sum};
 use rustango::core::{Column as _, SqlValue};
-use rustango::sql::fetch_aggregate_on;
+use rustango::sql::{fetch_aggregate_on, PgPool};
 use rustango::sql::{sqlx, Auto};
 use rustango::Model;
 use tokio::sync::Mutex;
@@ -33,16 +34,16 @@ pub struct Post {
     pub pages: i64,
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn fresh(pool: &rustango::sql::PgPool) {
+async fn fresh(pool: &PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "afl_post" CASCADE"#)
         .execute(pool)
         .await
@@ -71,7 +72,7 @@ async fn fresh(pool: &rustango::sql::PgPool) {
     .unwrap();
 }
 
-fn get_i64(rows: &[std::collections::HashMap<String, SqlValue>], key: &str) -> i64 {
+fn get_i64(rows: &[HashMap<String, SqlValue>], key: &str) -> i64 {
     let row = rows.first().expect("at least one aggregate row");
     match row.get(key).unwrap_or(&SqlValue::Null) {
         SqlValue::I64(n) => *n,
@@ -79,7 +80,7 @@ fn get_i64(rows: &[std::collections::HashMap<String, SqlValue>], key: &str) -> i
     }
 }
 
-fn get_f64(rows: &[std::collections::HashMap<String, SqlValue>], key: &str) -> f64 {
+fn get_f64(rows: &[HashMap<String, SqlValue>], key: &str) -> f64 {
     let row = rows.first().expect("at least one aggregate row");
     match row.get(key).unwrap_or(&SqlValue::Null) {
         SqlValue::F64(f) => *f,
@@ -212,7 +213,7 @@ async fn stddev_returns_a_finite_positive_number() {
     cleanup(&pool).await;
 }
 
-async fn cleanup(pool: &rustango::sql::PgPool) {
+async fn cleanup(pool: &PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "afl_post" CASCADE"#)
         .execute(pool)
         .await

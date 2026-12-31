@@ -6,26 +6,27 @@
 //!
 //! Reads `DATABASE_URL`. Skips silently when unset.
 
-use rustango::core::tenant::{Org, StorageMode};
-use rustango::migrate;
-use rustango::sql::{sqlx, Auto};
-use rustango::tenancy::TenantPools;
+use axum::http::request::Parts;
+use rustango::core::tenant::{BackendKind, Org, StorageMode};
+use rustango::sql::sqlx::Postgres;
+use rustango::sql::{sqlx, Auto, PgPool, PgPoolOptions, Pool};
+use rustango::tenancy::extractors::Tenant;
+use rustango::tenancy::{TenancyError, TenantPools, TenantPoolsConfig};
+use rustango::testkit::sql;
+use rustango::{migrate, testkit};
+use std::env;
+use std::sync::Arc;
+use std::time::Duration;
 
-use tokio::sync::Mutex;
+use tokio::sync::{Barrier, Mutex};
 
 /// The tenant's scoped pool as a `PgPool`, for raw `sqlx` calls.
 trait ScopedPg {
-    async fn scoped_pg(
-        &self,
-        org: &rustango::core::tenant::Org,
-    ) -> Result<rustango::sql::PgPool, rustango::tenancy::TenancyError>;
+    async fn scoped_pg(&self, org: &Org) -> Result<PgPool, TenancyError>;
 }
 
-impl ScopedPg for rustango::tenancy::TenantPools<rustango::sql::sqlx::Postgres> {
-    async fn scoped_pg(
-        &self,
-        org: &rustango::core::tenant::Org,
-    ) -> Result<rustango::sql::PgPool, rustango::tenancy::TenancyError> {
+impl ScopedPg for TenantPools<Postgres> {
+    async fn scoped_pg(&self, org: &Org) -> Result<PgPool, TenancyError> {
         let pool = self.scoped_pool(org).await?;
         Ok(pool.as_postgres().expect("a Postgres tenant").clone())
     }
@@ -42,28 +43,28 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
+async fn pool() -> Option<PgPool> {
+    let url = env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .expect("connect to DATABASE_URL"),
     )
 }
 
 async fn seed_org(
-    pool: &rustango::sql::PgPool,
+    pool: &PgPool,
     slug: &str,
     mode: StorageMode,
     schema_name: Option<&str>,
     database_url: Option<&str>,
 ) -> Org {
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = slug.into();
         o.display_name = slug.to_uppercase();
         o.storage_mode = mode;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = database_url.map(str::to_owned);
         o.schema_name = schema_name.map(str::to_owned);
         o.host_pattern = Some(format!("{slug}.app.test"));
@@ -75,19 +76,16 @@ async fn seed_org(
 }
 
 /// A migrated tenant schema: a tenant pool refuses a bare one.
-async fn create_schema(pool: &rustango::sql::PgPool, name: &str) {
-    let url = std::env::var("DATABASE_URL").unwrap();
-    rustango::testkit::migrate_schema(&TenantPools::new(pool.clone()), name, &url)
+async fn create_schema(pool: &PgPool, name: &str) {
+    let url = env::var("DATABASE_URL").unwrap();
+    testkit::migrate_schema(&TenantPools::new(pool.clone()), name, &url)
         .await
         .unwrap();
 }
 
-async fn drop_schema(pool: &rustango::sql::PgPool, name: &str) {
+async fn drop_schema(pool: &PgPool, name: &str) {
     let sql = format!(r#"DROP SCHEMA IF EXISTS "{name}" CASCADE"#);
-    rustango::testkit::sql::query(&sql)
-        .execute(pool)
-        .await
-        .unwrap();
+    sql::query(&sql).execute(pool).await.unwrap();
 }
 
 async fn current_schema(conn: &mut sqlx::PgConnection) -> String {
@@ -141,7 +139,7 @@ async fn schema_tenant_opens_on_a_registry_without_the_claims_table() {
     };
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
-    rustango::testkit::sql::query("DROP TABLE IF EXISTS rustango_tenant_siblings")
+    sql::query("DROP TABLE IF EXISTS rustango_tenant_siblings")
         .execute(&pool)
         .await
         .unwrap();
@@ -214,10 +212,10 @@ async fn schema_mode_acquire_sets_search_path_to_tenant_schema() {
 #[tokio::test]
 async fn schema_mode_acquire_resets_search_path_on_release() {
     let _g = live_lock().lock().await;
-    let Some(url) = std::env::var("DATABASE_URL").ok() else {
+    let Some(url) = env::var("DATABASE_URL").ok() else {
         return;
     };
-    let pool = rustango::sql::PgPoolOptions::new()
+    let pool = PgPoolOptions::new()
         .max_connections(1)
         .connect(&url)
         .await
@@ -280,10 +278,10 @@ async fn schema_mode_acquire_resets_search_path_on_release() {
 #[tokio::test]
 async fn released_registry_connection_does_not_read_tenant_rows() {
     let _g = live_lock().lock().await;
-    let Some(url) = std::env::var("DATABASE_URL").ok() else {
+    let Some(url) = env::var("DATABASE_URL").ok() else {
         return;
     };
-    let pool = rustango::sql::PgPoolOptions::new()
+    let pool = PgPoolOptions::new()
         .max_connections(1)
         .connect(&url)
         .await
@@ -390,7 +388,7 @@ async fn database_mode_pool_caches_per_slug() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
 
@@ -426,7 +424,7 @@ async fn database_mode_resolves_secret_reference_via_resolver() {
         return;
     };
     let url_var = "DATABASE_URL";
-    if std::env::var(url_var).is_err() {
+    if env::var(url_var).is_err() {
         return;
     }
     migrate::drop_all(&pool.clone().into()).await.unwrap();
@@ -486,15 +484,14 @@ async fn a_second_held_conn_times_out_with_a_clear_error() {
     )
     .await;
     let pools = TenantPools::new(pool.clone()).config(
-        rustango::tenancy::TenantPoolsConfig::default()
-            .with_database_pool_acquire_timeout(std::time::Duration::from_millis(500)),
+        TenantPoolsConfig::default().with_database_pool_acquire_timeout(Duration::from_millis(500)),
     );
     let first = pools.acquire(&acme).await.expect("first held conn");
-    let second = tokio::time::timeout(std::time::Duration::from_secs(10), pools.acquire(&acme))
+    let second = tokio::time::timeout(Duration::from_secs(10), pools.acquire(&acme))
         .await
         .expect("bounded by the acquire timeout");
     match second {
-        Err(e @ rustango::tenancy::TenancyError::TenantConnBusy { .. }) => {
+        Err(e @ TenancyError::TenantConnBusy { .. }) => {
             assert!(e.to_string().contains("acme_held_busy"), "{e}");
         }
         Err(e) => panic!("expected TenantConnBusy, got {e}"),
@@ -758,7 +755,7 @@ async fn scoped_pool_past_the_cap_still_serves_every_tenant() {
     // Cap of 1: the second tenant evicts the first. Exceeding the cap
     // must never error. The budget half is pinned by
     // `scoped_pool_over_cap_holds_the_connection_budget`.
-    let cfg = rustango::tenancy::TenantPoolsConfig::default().with_max_cached_scoped_pools(1);
+    let cfg = TenantPoolsConfig::default().with_max_cached_scoped_pools(1);
     let pools = TenantPools::new(pool.clone()).config(cfg);
 
     let a = pools.scoped_pg(&acme).await.unwrap();
@@ -783,7 +780,7 @@ async fn scoped_pool_past_the_cap_still_serves_every_tenant() {
 
 /// Backends this database currently has open, excluding the counting
 /// query's own connection.
-async fn backend_count(pool: &rustango::sql::PgPool) -> i64 {
+async fn backend_count(pool: &PgPool) -> i64 {
     sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM pg_stat_activity \
          WHERE datname = current_database() AND pid <> pg_backend_pid()",
@@ -825,7 +822,7 @@ async fn scoped_pool_over_cap_holds_the_connection_budget() {
     )
     .await;
 
-    let cfg = rustango::tenancy::TenantPoolsConfig::default().with_max_cached_scoped_pools(1);
+    let cfg = TenantPoolsConfig::default().with_max_cached_scoped_pools(1);
     let pools = TenantPools::new(pool.clone()).config(cfg);
 
     // Hold the handle so eviction does not close its connections
@@ -846,8 +843,7 @@ async fn scoped_pool_over_cap_holds_the_connection_budget() {
     // Read off a fresh default rather than `pools.pool_config()`:
     // CodeQL taints anything reachable from `with_secrets` and flags
     // this count as a secret reaching a panic message.
-    let budget =
-        i64::from(rustango::tenancy::TenantPoolsConfig::default().scoped_pool_max_connections) + 2;
+    let budget = i64::from(TenantPoolsConfig::default().scoped_pool_max_connections) + 2;
     assert!(
         opened <= budget,
         "{REQUESTS} requests for an over-cap tenant opened {opened} \
@@ -868,20 +864,13 @@ struct FixedOrg(Org);
 
 #[async_trait::async_trait]
 impl rustango::tenancy::OrgResolver for FixedOrg {
-    async fn resolve(
-        &self,
-        _: &axum::http::request::Parts,
-        _: &rustango::sql::Pool,
-    ) -> Result<Option<Org>, rustango::tenancy::TenancyError> {
+    async fn resolve(&self, _: &Parts, _: &Pool) -> Result<Option<Org>, TenancyError> {
         Ok(Some(self.0.clone()))
     }
 }
 
 /// Request parts carrying a `TenantContext` that resolves `org`.
-fn tenant_parts(
-    pools: std::sync::Arc<TenantPools<rustango::sql::sqlx::Postgres>>,
-    org: Org,
-) -> axum::http::request::Parts {
+fn tenant_parts(pools: Arc<TenantPools<Postgres>>, org: Org) -> Parts {
     use rustango::auth::signed_cookie::SessionSecret;
     use rustango::tenancy::extractors::TenantContext;
     let ctx = TenantContext::<sqlx::Postgres>::new(
@@ -891,15 +880,15 @@ fn tenant_parts(
         SessionSecret::from_bytes(vec![8; 32]),
     );
     let mut parts = axum::http::Request::new(()).into_parts().0;
-    parts.extensions.insert(std::sync::Arc::new(ctx));
+    parts.extensions.insert(Arc::new(ctx));
     parts
 }
 
 fn schema_org(schema: &str) -> Org {
-    rustango::testkit::org_with(|o| {
+    testkit::org_with(|o| {
         o.slug = schema.into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.schema_name = Some(schema.to_owned());
     })
 }
@@ -909,31 +898,27 @@ fn schema_org(schema: &str) -> Org {
 #[tokio::test]
 async fn a_tenant_takes_its_connection_on_first_use() {
     use axum::extract::FromRequestParts as _;
-    use std::sync::Arc;
     let _g = live_lock().lock().await;
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Ok(url) = env::var("DATABASE_URL") else {
         return;
     };
     let admin = pool().await.unwrap();
     create_schema(&admin, "acme_tp_lazy").await;
-    let registry = rustango::sql::PgPoolOptions::new()
+    let registry = PgPoolOptions::new()
         .max_connections(8)
         .connect(&url)
         .await
         .unwrap();
-    let cfg = rustango::tenancy::TenantPoolsConfig::default()
+    let cfg = TenantPoolsConfig::default()
         .with_scoped_pool_max_connections(2)
-        .with_database_pool_acquire_timeout(std::time::Duration::from_secs(2));
+        .with_database_pool_acquire_timeout(Duration::from_secs(2));
     let pools = Arc::new(TenantPools::new(registry).config(cfg));
     let mut held = Vec::new();
     for _ in 0..6 {
         let mut parts = tenant_parts(pools.clone(), schema_org("acme_tp_lazy"));
-        let t = rustango::tenancy::extractors::Tenant::<sqlx::Postgres>::from_request_parts(
-            &mut parts,
-            &(),
-        )
-        .await
-        .unwrap_or_else(|_| panic!("extractor waited on the held pool"));
+        let t = Tenant::<sqlx::Postgres>::from_request_parts(&mut parts, &())
+            .await
+            .unwrap_or_else(|_| panic!("extractor waited on the held pool"));
         held.push(t);
     }
     assert_eq!(
@@ -947,34 +932,29 @@ async fn a_tenant_takes_its_connection_on_first_use() {
 #[tokio::test]
 async fn schema_mode_tenants_using_pool_do_not_starve_it() {
     use axum::extract::FromRequestParts as _;
-    use std::sync::Arc;
     let _g = live_lock().lock().await;
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Ok(url) = env::var("DATABASE_URL") else {
         return;
     };
     let admin = pool().await.unwrap();
     create_schema(&admin, "acme_tp_many").await;
-    let registry = rustango::sql::PgPoolOptions::new()
+    let registry = PgPoolOptions::new()
         .max_connections(16)
         .connect(&url)
         .await
         .unwrap();
-    let cfg = rustango::tenancy::TenantPoolsConfig::default()
-        .with_database_pool_acquire_timeout(std::time::Duration::from_secs(3));
+    let cfg =
+        TenantPoolsConfig::default().with_database_pool_acquire_timeout(Duration::from_secs(3));
     let n = cfg.scoped_pool_max_connections as usize;
     let pools = Arc::new(TenantPools::new(registry).config(cfg));
     // Every request holds its `Tenant` before any of them queries the pool.
-    let barrier = Arc::new(tokio::sync::Barrier::new(n));
+    let barrier = Arc::new(Barrier::new(n));
     let tasks: Vec<_> = (0..n)
         .map(|_| {
             let mut parts = tenant_parts(pools.clone(), schema_org("acme_tp_many"));
             let barrier = barrier.clone();
             tokio::spawn(async move {
-                let mut t =
-                    rustango::tenancy::extractors::Tenant::<sqlx::Postgres>::from_request_parts(
-                        &mut parts,
-                        &(),
-                    )
+                let mut t = Tenant::<sqlx::Postgres>::from_request_parts(&mut parts, &())
                     .await
                     .map_err(|_| "extractor rejected".to_owned())?;
                 barrier.wait().await;
@@ -992,7 +972,7 @@ async fn schema_mode_tenants_using_pool_do_not_starve_it() {
         })
         .collect();
     for task in tasks {
-        let got = tokio::time::timeout(std::time::Duration::from_secs(30), task)
+        let got = tokio::time::timeout(Duration::from_secs(30), task)
             .await
             .expect("request hung")
             .unwrap();
@@ -1006,34 +986,29 @@ async fn schema_mode_tenants_using_pool_do_not_starve_it() {
 #[tokio::test]
 async fn database_mode_tenants_using_pool_do_not_starve_it() {
     use axum::extract::FromRequestParts as _;
-    use std::sync::Arc;
     let _g = live_lock().lock().await;
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Ok(url) = env::var("DATABASE_URL") else {
         return;
     };
     let registry = pool().await.unwrap();
-    let cfg = rustango::tenancy::TenantPoolsConfig::default()
+    let cfg = TenantPoolsConfig::default()
         .with_database_pool_max_connections(2)
-        .with_database_pool_acquire_timeout(std::time::Duration::from_secs(3));
+        .with_database_pool_acquire_timeout(Duration::from_secs(3));
     let n = cfg.database_pool_max_connections as usize;
     let pools = Arc::new(TenantPools::new(registry).config(cfg));
-    let org = rustango::testkit::org_with(|o| {
+    let org = testkit::org_with(|o| {
         o.slug = "dbm_tp_many".into();
         o.storage_mode = StorageMode::Database;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = Some(url);
     });
-    let barrier = Arc::new(tokio::sync::Barrier::new(n));
+    let barrier = Arc::new(Barrier::new(n));
     let tasks: Vec<_> = (0..n)
         .map(|_| {
             let mut parts = tenant_parts(pools.clone(), org.clone());
             let barrier = barrier.clone();
             tokio::spawn(async move {
-                let mut t =
-                    rustango::tenancy::extractors::Tenant::<sqlx::Postgres>::from_request_parts(
-                        &mut parts,
-                        &(),
-                    )
+                let mut t = Tenant::<sqlx::Postgres>::from_request_parts(&mut parts, &())
                     .await
                     .map_err(|_| "extractor rejected".to_owned())?;
                 barrier.wait().await;
@@ -1048,7 +1023,7 @@ async fn database_mode_tenants_using_pool_do_not_starve_it() {
         })
         .collect();
     for task in tasks {
-        let got = tokio::time::timeout(std::time::Duration::from_secs(30), task)
+        let got = tokio::time::timeout(Duration::from_secs(30), task)
             .await
             .expect("request hung")
             .unwrap();
@@ -1066,11 +1041,11 @@ async fn tenant_scope_holds_no_connection() {
         return;
     };
     create_schema(&admin, "acme_tp_scope").await;
-    let cfg = rustango::tenancy::TenantPoolsConfig::default()
+    let cfg = TenantPoolsConfig::default()
         .with_scoped_pool_max_connections(1)
-        .with_database_pool_acquire_timeout(std::time::Duration::from_secs(2));
+        .with_database_pool_acquire_timeout(Duration::from_secs(2));
     let pools = TenantPools::new(admin.clone()).config(cfg);
-    let mut parts = tenant_parts(std::sync::Arc::new(pools), schema_org("acme_tp_scope"));
+    let mut parts = tenant_parts(Arc::new(pools), schema_org("acme_tp_scope"));
     let first = TenantScope::from_request_parts(&mut parts, &())
         .await
         .unwrap();
@@ -1091,23 +1066,21 @@ async fn tenant_scope_holds_no_connection() {
 #[tokio::test]
 async fn a_busy_schema_tenant_does_not_block_other_tenants() {
     use axum::extract::FromRequestParts as _;
-    use std::sync::Arc;
-    use std::time::Duration;
     let _g = live_lock().lock().await;
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Ok(url) = env::var("DATABASE_URL") else {
         return;
     };
     let admin = pool().await.unwrap();
     for s in ["acme_tp_busy", "globex_tp_busy"] {
         create_schema(&admin, s).await;
     }
-    let registry = rustango::sql::PgPoolOptions::new()
+    let registry = PgPoolOptions::new()
         .max_connections(2)
         .acquire_timeout(Duration::from_secs(2))
         .connect(&url)
         .await
         .unwrap();
-    let cfg = rustango::tenancy::TenantPoolsConfig::default()
+    let cfg = TenantPoolsConfig::default()
         .with_scoped_pool_max_connections(2)
         .with_scoped_held_pool_max_connections(2)
         .with_database_pool_acquire_timeout(Duration::from_secs(2));
@@ -1115,12 +1088,9 @@ async fn a_busy_schema_tenant_does_not_block_other_tenants() {
     let tenant = |schema: &str| {
         let mut parts = tenant_parts(pools.clone(), schema_org(schema));
         async move {
-            rustango::tenancy::extractors::Tenant::<sqlx::Postgres>::from_request_parts(
-                &mut parts,
-                &(),
-            )
-            .await
-            .map_err(|_| "extractor rejected")
+            Tenant::<sqlx::Postgres>::from_request_parts(&mut parts, &())
+                .await
+                .map_err(|_| "extractor rejected")
         }
     };
     // As many in-flight acme requests as the registry pool has slots.
@@ -1161,21 +1131,20 @@ async fn a_busy_schema_tenant_does_not_block_other_tenants() {
 /// from the registry pool, not from a pool built per request.
 #[tokio::test]
 async fn uncached_schema_tenant_holds_a_registry_connection() {
-    use std::time::Duration;
     let _g = live_lock().lock().await;
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Ok(url) = env::var("DATABASE_URL") else {
         return;
     };
     let admin = pool().await.unwrap();
     create_schema(&admin, "acme_tp_nocache").await;
-    let registry = rustango::sql::PgPoolOptions::new()
+    let registry = PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(Duration::from_secs(2))
         .connect(&url)
         .await
         .unwrap();
     // A tenant role logs in on its own, so only the shared login borrows.
-    let cfg = rustango::tenancy::TenantPoolsConfig::default()
+    let cfg = TenantPoolsConfig::default()
         .with_max_cached_scoped_pools(0)
         .with_schema_tenant_roles(false);
     let pools = TenantPools::new(registry.clone()).config(cfg);
@@ -1205,20 +1174,19 @@ async fn uncached_schema_tenant_holds_a_registry_connection() {
 /// session: no temp table, no session `SET`, no advisory lock.
 #[tokio::test]
 async fn uncached_schema_tenant_leaves_no_session_state() {
-    use std::time::Duration;
     let _g = live_lock().lock().await;
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Ok(url) = env::var("DATABASE_URL") else {
         return;
     };
     let admin = pool().await.unwrap();
     create_schema(&admin, "acme_tp_state").await;
-    let registry = rustango::sql::PgPoolOptions::new()
+    let registry = PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(Duration::from_secs(2))
         .connect(&url)
         .await
         .unwrap();
-    let cfg = rustango::tenancy::TenantPoolsConfig::default()
+    let cfg = TenantPoolsConfig::default()
         .with_max_cached_scoped_pools(0)
         .with_schema_tenant_roles(false);
     let pools = TenantPools::new(registry.clone()).config(cfg);
@@ -1259,9 +1227,8 @@ async fn uncached_schema_tenant_leaves_no_session_state() {
 /// statements: reused, one would keep the other table's result type (0A000).
 #[tokio::test]
 async fn uncached_schema_tenants_do_not_share_prepared_statements() {
-    use std::time::Duration;
     let _g = live_lock().lock().await;
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Ok(url) = env::var("DATABASE_URL") else {
         return;
     };
     let admin = pool().await.unwrap();
@@ -1269,18 +1236,15 @@ async fn uncached_schema_tenants_do_not_share_prepared_statements() {
         drop_schema(&admin, schema).await;
         create_schema(&admin, schema).await;
         let sql = format!(r#"CREATE TABLE "{schema}".tp_stmt (v {ty})"#);
-        rustango::testkit::sql::query(&sql)
-            .execute(&admin)
-            .await
-            .unwrap();
+        sql::query(&sql).execute(&admin).await.unwrap();
     }
-    let registry = rustango::sql::PgPoolOptions::new()
+    let registry = PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(Duration::from_secs(5))
         .connect(&url)
         .await
         .unwrap();
-    let cfg = rustango::tenancy::TenantPoolsConfig::default().with_max_cached_scoped_pools(0);
+    let cfg = TenantPoolsConfig::default().with_max_cached_scoped_pools(0);
     let pools = TenantPools::new(registry.clone()).config(cfg);
     for schema in ["acme_tp_stmt", "globex_tp_stmt", "acme_tp_stmt"] {
         let mut conn = pools.acquire(&schema_org(schema)).await.unwrap();
@@ -1301,7 +1265,6 @@ async fn uncached_schema_tenants_do_not_share_prepared_statements() {
 #[tokio::test]
 async fn schema_tenant_migrate_lock_is_its_own() {
     use rustango::migrate::{migrate_with_ledger, with_lock_timeout, MigrateError};
-    use std::time::Duration;
     let _g = live_lock().lock().await;
     let Some(admin) = pool().await else {
         return;
@@ -1327,15 +1290,15 @@ async fn schema_tenant_migrate_lock_is_its_own() {
         .unwrap();
     // Migrations run as the registry login: tenant roles cannot change tables.
     let pools = TenantPools::new(admin.clone())
-        .config(rustango::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(false));
-    let tenant: rustango::sql::Pool = pools.scoped_pg(&schema_org(schema)).await.unwrap().into();
+        .config(TenantPoolsConfig::default().with_schema_tenant_roles(false));
+    let tenant: Pool = pools.scoped_pg(&schema_org(schema)).await.unwrap().into();
     let limit = Duration::from_secs(2);
     let ran = with_lock_timeout(
         limit,
         migrate_with_ledger(&tenant, dir.path(), "tp_lock_ledger"),
     )
     .await;
-    let registry: rustango::sql::Pool = admin.clone().into();
+    let registry: Pool = admin.clone().into();
     let blocked = with_lock_timeout(
         limit,
         migrate_with_ledger(&registry, dir.path(), "tp_lock_ledger"),

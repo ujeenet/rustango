@@ -6,6 +6,8 @@
 
 use rustango::admin::Builder;
 use rustango::sql::{Auto, Pool};
+use std::panic;
+use std::panic::AssertUnwindSafe;
 
 #[derive(rustango::Model, Debug)]
 #[rustango(
@@ -34,7 +36,7 @@ async fn pool() -> Pool {
 #[tokio::test]
 async fn a_required_column_left_out_of_the_fieldsets_refuses_the_build() {
     let builder = Builder::new(pool().await);
-    let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| builder.build()))
+    let err = panic::catch_unwind(AssertUnwindSafe(|| builder.build()))
         .expect_err("the build must refuse");
     let msg = err.downcast_ref::<String>().cloned().unwrap_or_default();
     assert!(msg.contains("OmitPost (slug)"), "{msg}");
@@ -60,5 +62,5 @@ async fn fixed_perms_without_add_are_not_refused() {
 #[tokio::test]
 async fn fixed_perms_with_add_are_refused() {
     let builder = Builder::new(pool().await).with_user_perms(["adm_omit_post.add".to_owned()]);
-    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| builder.build())).is_err());
+    assert!(panic::catch_unwind(AssertUnwindSafe(|| builder.build())).is_err());
 }

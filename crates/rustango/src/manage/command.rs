@@ -12,7 +12,15 @@
 //! );
 //! ```
 
+use crate::cli_verbs;
+#[cfg(feature = "config")]
+use crate::config::Settings;
+#[cfg(feature = "tenancy")]
+use crate::core::tenant::Org;
+#[cfg(feature = "tenancy")]
+use crate::tenancy::TenantPoolsHandle;
 use std::future::Future;
+use std::io;
 use std::io::Write;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -155,9 +163,9 @@ impl CommandSet {
                 ));
             }
             // Every built-in verb in either mode, even one this build's features drop.
-            if crate::cli_verbs::SINGLE_DB_VERBS
+            if cli_verbs::SINGLE_DB_VERBS
                 .iter()
-                .chain(crate::cli_verbs::TENANCY_VERBS)
+                .chain(cli_verbs::TENANCY_VERBS)
                 .any(|v| *v == c.name)
             {
                 return Err(format!(
@@ -182,7 +190,7 @@ impl CommandSet {
     }
 
     /// The `--help` section, grouped by crate; nothing when empty.
-    pub(crate) fn write_help<W: Write>(&self, w: &mut W) -> std::io::Result<()> {
+    pub(crate) fn write_help<W: Write>(&self, w: &mut W) -> io::Result<()> {
         let mut group: Option<&str> = None;
         for c in &self.commands {
             if group != Some(c.group.as_str()) {
@@ -199,7 +207,7 @@ impl CommandSet {
 pub struct CommandContext {
     run: RunContext,
     #[cfg(feature = "tenancy")]
-    tenant: Option<(crate::core::tenant::Org, Pool)>,
+    tenant: Option<(Org, Pool)>,
     stdout: Box<dyn Write + Send>,
 }
 
@@ -208,9 +216,9 @@ pub struct CommandContext {
 struct RunContext {
     pool: Pool,
     #[cfg(feature = "tenancy")]
-    tenants: Option<crate::tenancy::TenantPoolsHandle>,
+    tenants: Option<TenantPoolsHandle>,
     #[cfg(feature = "config")]
-    settings: Option<crate::config::Settings>,
+    settings: Option<Settings>,
 }
 
 impl RunContext {
@@ -219,7 +227,7 @@ impl RunContext {
             run: self,
             #[cfg(feature = "tenancy")]
             tenant: None,
-            stdout: Box::new(std::io::stdout()),
+            stdout: Box::new(io::stdout()),
         }
     }
 }
@@ -237,7 +245,7 @@ impl CommandContext {
     }
 
     #[cfg(feature = "config")]
-    pub(crate) fn with_settings(mut self, settings: Option<crate::config::Settings>) -> Self {
+    pub(crate) fn with_settings(mut self, settings: Option<Settings>) -> Self {
         self.run.settings = settings;
         self
     }
@@ -251,7 +259,7 @@ impl CommandContext {
     /// The org of `--tenant <slug>`, or this call's one under `--all-tenants`.
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub fn tenant(&self) -> Option<&crate::core::tenant::Org> {
+    pub fn tenant(&self) -> Option<&Org> {
         self.tenant.as_ref().map(|(org, _)| org)
     }
 
@@ -267,10 +275,7 @@ impl CommandContext {
     /// # Errors
     /// Not a tenancy project, no such tenant, or its pool fails to open.
     #[cfg(feature = "tenancy")]
-    pub async fn tenant_by_slug(
-        &self,
-        slug: &str,
-    ) -> Result<(crate::core::tenant::Org, Pool), CommandError> {
+    pub async fn tenant_by_slug(&self, slug: &str) -> Result<(Org, Pool), CommandError> {
         let tenants = self.tenant_pools().ok_or("tenants need `Cli::tenancy()`")?;
         Ok(tenants.resolve(slug).await?)
     }
@@ -278,14 +283,14 @@ impl CommandContext {
     /// Every tenant's pools; `None` without [`Cli::tenancy`](crate::manage::Cli::tenancy).
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub fn tenant_pools(&self) -> Option<&crate::tenancy::TenantPoolsHandle> {
+    pub fn tenant_pools(&self) -> Option<&TenantPoolsHandle> {
         self.run.tenants.as_ref()
     }
 
     /// The loaded settings, when the `Cli` was given them.
     #[cfg(feature = "config")]
     #[must_use]
-    pub fn settings(&self) -> Option<&crate::config::Settings> {
+    pub fn settings(&self) -> Option<&Settings> {
         self.run.settings.as_ref()
     }
 
@@ -301,7 +306,7 @@ impl CommandContext {
 pub(crate) async fn run_tenancy(
     cmd: &Command,
     mut ctx: CommandContext,
-    tenants: crate::tenancy::TenantPoolsHandle,
+    tenants: TenantPoolsHandle,
     args: Vec<String>,
 ) -> Result<(), CommandError> {
     let (on, rest) = take_tenant_flags(args)?;

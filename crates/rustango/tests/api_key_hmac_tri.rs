@@ -6,7 +6,12 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use rustango::auth::passwords;
+use rustango::auth::signed_cookie::SessionSecret;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
+use tokio::sync::Mutex;
 
 use axum::http::{header, request::Parts, Request};
 use rustango::auth::permissions::UserId;
@@ -16,20 +21,18 @@ use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::auth_backends::{
     create_api_key, set_api_key_secret, ApiKey, ApiKeyBackend, AuthBackend,
 };
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
 
 /// The throttle and the hash queue are process-global.
-static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static SUITE: Mutex<()> = Mutex::const_new(());
 static UNIQ: AtomicU64 = AtomicU64::new(0);
 /// Keys MACed with a sub-key derived from the server secret.
 const MAC: &str = "hmac-sha256v2$";
 
 async fn setup(pool: &Pool) {
-    set_api_key_secret(rustango::auth::signed_cookie::SessionSecret::from_bytes(
-        vec![7; 32],
-    ));
+    set_api_key_secret(SessionSecret::from_bytes(vec![7; 32]));
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
 }
@@ -45,13 +48,13 @@ fn unique(pool: &Pool, prefix: &str) -> String {
 
 fn parts(token: &str) -> Parts {
     let n = UNIQ.fetch_add(1, Ordering::SeqCst);
-    let addr: std::net::SocketAddr = format!("10.62.{}.{}:1", (n >> 8) & 255, n & 255)
+    let addr: SocketAddr = format!("10.62.{}.{}:1", (n >> 8) & 255, n & 255)
         .parse()
         .unwrap();
     parts_at(token, addr)
 }
 
-fn parts_at(token: &str, addr: std::net::SocketAddr) -> Parts {
+fn parts_at(token: &str, addr: SocketAddr) -> Parts {
     Request::builder()
         .header(header::AUTHORIZATION, format!("Bearer {token}"))
         .extension(TenantSlug::new(1, "api-key-hmac"))
@@ -63,7 +66,7 @@ fn parts_at(token: &str, addr: std::net::SocketAddr) -> Parts {
 }
 
 async fn seed_user(pool: &Pool, name: &str) -> i64 {
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     u.username = name.to_owned();
     u.insert(pool).await.expect("seed user");
     *u.id.get().unwrap()
@@ -98,7 +101,7 @@ async fn a_new_key_is_an_hmac_and_skips_argon2(pool: &Pool) {
         "the key was not stored as an HMAC"
     );
 
-    let held = rustango::auth::passwords::hold_all_hash_slots().await;
+    let held = passwords::hold_all_hash_slots().await;
     let hit = ok(pool, &token).await;
     let wrong = ok(pool, &format!("{prefix}.{}", "0".repeat(32))).await;
     drop(held);
@@ -110,13 +113,13 @@ async fn a_new_key_is_an_hmac_and_skips_argon2(pool: &Pool) {
 async fn a_legacy_argon2_key_is_upgraded_on_use(pool: &Pool) {
     let _g = SUITE.lock().await;
     let uid = seed_user(pool, &unique(pool, "legacy")).await;
-    let nanos = std::time::SystemTime::now()
+    let nanos = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .subsec_nanos();
     let prefix = format!("{:08x}", nanos ^ UNIQ.fetch_add(1, Ordering::SeqCst) as u32);
     let secret = &secrets::password("legacy-key");
-    let argon = rustango::auth::passwords::hash(secret).unwrap();
+    let argon = passwords::hash(secret).unwrap();
     let mut key = ApiKey {
         id: Default::default(),
         user_id: uid,
@@ -141,14 +144,14 @@ async fn a_legacy_argon2_key_is_upgraded_on_use(pool: &Pool) {
         row(pool, &prefix).await.key_hash.starts_with(MAC),
         "the legacy key was not upgraded"
     );
-    let held = rustango::auth::passwords::hold_all_hash_slots().await;
+    let held = passwords::hold_all_hash_slots().await;
     let hit = ok(pool, &token).await;
     drop(held);
     assert!(hit, "the upgraded key ran argon2");
 }
 
 fn random_prefix() -> String {
-    let nanos = std::time::SystemTime::now()
+    let nanos = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .subsec_nanos();
@@ -162,7 +165,7 @@ async fn a_key_maced_with_the_raw_secret_still_verifies(pool: &Pool) {
     let uid = seed_user(pool, &unique(pool, "rawmac")).await;
     let prefix = random_prefix();
     let secret = &secrets::password("raw-key");
-    let raw = rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![7; 32]);
+    let raw = SessionSecret::from_bytes(vec![7; 32]);
     let msg = [b"rustango-apikey-v1.".as_slice(), secret.as_bytes()].concat();
     let hex: String = rustango::auth::signed_cookie::sign(&raw, &msg)
         .iter()
@@ -182,7 +185,7 @@ async fn a_key_maced_with_the_raw_secret_still_verifies(pool: &Pool) {
 
     assert!(!ok(pool, &format!("{prefix}.{}", "0".repeat(32))).await);
     let token = format!("{prefix}.{secret}");
-    let held = rustango::auth::passwords::hold_all_hash_slots().await;
+    let held = passwords::hold_all_hash_slots().await;
     let hit = ok(pool, &token).await;
     drop(held);
     assert!(hit, "the raw-secret key was refused");
@@ -201,7 +204,7 @@ async fn parallel_calls_from_one_ip_all_pass(pool: &Pool) {
     let token = create_api_key(UserId::new(uid), "t", None, pool)
         .await
         .unwrap();
-    let addr: std::net::SocketAddr = "10.63.0.1:1".parse().unwrap();
+    let addr: SocketAddr = "10.63.0.1:1".parse().unwrap();
     let n = rustango::auth::login_throttle::DEFAULT_IP_LIMIT as usize + 5;
     let runs = (0..n).map(|_| {
         let parts = parts_at(&token, addr);

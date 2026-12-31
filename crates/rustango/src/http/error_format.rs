@@ -12,7 +12,9 @@
 //! with `Cli::error_format(ErrorFormat::ProblemDetails)` or
 //! `[errors] format = "problem"`.
 
+use std::fmt;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use axum::{
     body::HttpBody as _,
@@ -64,8 +66,8 @@ impl ErrorFormat {
     }
 }
 
-impl std::fmt::Debug for ErrorFormat {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for ErrorFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Rustango => "Rustango",
             Self::ProblemDetails => "ProblemDetails",
@@ -91,8 +93,8 @@ impl std::str::FromStr for ErrorFormat {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownErrorFormat(String);
 
-impl std::fmt::Display for UnknownErrorFormat {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for UnknownErrorFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
             "[errors] format = {:?}: expected \"rustango\" or \"problem\"",
@@ -244,10 +246,7 @@ where
     type Error = S::Error;
     type Future = After<S::Future, Seen, Response>;
 
-    fn poll_ready(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), S::Error>> {
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
         self.inner.poll_ready(cx)
     }
 
@@ -395,10 +394,7 @@ where
     type Error = S::Error;
     type Future = After<S::Future, Option<MatchedPath>, Response>;
 
-    fn poll_ready(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), S::Error>> {
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
         self.inner.poll_ready(cx)
     }
 
@@ -440,10 +436,7 @@ where
     type Error = S::Error;
     type Future = After<S::Future, (), Response>;
 
-    fn poll_ready(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), S::Error>> {
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
         self.inner.poll_ready(cx)
     }
 
@@ -487,6 +480,9 @@ pub(crate) fn tagged(mut res: Response, err: ApiError) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::test_env;
+    #[cfg(any(feature = "admin", feature = "template_views"))]
+    use crate::http::Path;
     use axum::body::{to_bytes, Body};
     use axum::routing::get;
     use tower::ServiceExt as _;
@@ -605,7 +601,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_5xx_message_is_opaque_but_details_stay() {
-        let mut env = crate::error::test_env::lock();
+        let mut env = test_env::lock();
         env.remove("RUSTANGO_DISCLOSE_ERRORS");
         let routes = Router::new().route(
             "/boom",
@@ -745,7 +741,7 @@ mod tests {
     async fn the_public_extractors_answer_in_the_format() {
         let routes = Router::new().route(
             "/p/{id}",
-            get(|crate::http::Path(id): crate::http::Path<i64>| async move { id.to_string() }),
+            get(|Path(id): Path<i64>| async move { id.to_string() }),
         );
         let app = routes.error_format(ErrorFormat::ProblemDetails);
         for uri in ["/p/x", "/p/a%00b"] {
@@ -762,7 +758,7 @@ mod tests {
     /// A framework constant 5xx message is kept; an app's is not.
     #[tokio::test]
     async fn a_framework_5xx_message_is_kept() {
-        let mut env = crate::error::test_env::lock();
+        let mut env = test_env::lock();
         env.remove("RUSTANGO_DISCLOSE_ERRORS");
         let routes = Router::new()
             .route(

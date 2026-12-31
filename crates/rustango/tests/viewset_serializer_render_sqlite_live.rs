@@ -7,9 +7,11 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::{Model, Serializer};
+use serde_json::Value;
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -66,7 +68,7 @@ async fn sqlite_pool() -> Pool {
 
 /// ViewSet with the serializer wired in.
 async fn serializer_router() -> axum::Router {
-    rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
+    ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
         .allow_anonymous()
         .page_size(50)
         .serializer::<PostSerializer>()
@@ -90,11 +92,11 @@ fn post_json(uri: &str, json: &str) -> Request<Body> {
         .unwrap()
 }
 
-async fn json_body(resp: axum::response::Response) -> serde_json::Value {
+async fn json_body(resp: axum::response::Response) -> Value {
     let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
         .await
         .expect("body bytes");
-    serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
 
 #[tokio::test]
@@ -176,7 +178,7 @@ async fn without_serializer_default_projection_is_unchanged() {
     // Contrast: same model, no `.serializer()` — the default
     // field-level projection still includes every column (id + body),
     // confirming the serializer path is what reshapes the output.
-    let app = rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
+    let app = ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
         .allow_anonymous()
         .page_size(50)
         .router("/posts", sqlite_pool().await);

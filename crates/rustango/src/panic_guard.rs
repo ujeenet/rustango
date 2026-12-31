@@ -1,5 +1,7 @@
 //! `catch_unwind` for a future, without a `futures` dependency.
 
+#[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
+use axum::Router;
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -52,7 +54,7 @@ pub(crate) fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
 /// A panic inside a streaming body, after the headers are sent, is not caught.
 #[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
 #[must_use]
-pub fn catch_panics(router: axum::Router) -> axum::Router {
+pub fn catch_panics(router: Router) -> Router {
     router.layer(service::CatchPanicsLayer)
 }
 
@@ -62,8 +64,11 @@ pub(crate) use service::CatchPanicsLayer;
 #[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
 mod service {
     use super::{catch_unwind, panic_message, CatchUnwind};
+    use crate::error::body;
+    #[cfg(feature = "_http_layers")]
+    use crate::middleware::access_log::RedactPaths;
     use axum::body::Body;
-    use axum::http::{Method, Request, Response, Uri};
+    use axum::http::{Method, Request, Response, StatusCode, Uri};
     use std::future::Future;
     use std::pin::Pin;
     use std::task::{Context, Poll};
@@ -89,7 +94,7 @@ mod service {
         method: Method,
         uri: Uri,
         #[cfg(feature = "_http_layers")]
-        hidden: Option<std::sync::Arc<crate::middleware::access_log::RedactPaths>>,
+        hidden: Option<std::sync::Arc<RedactPaths>>,
     }
 
     impl Seen {
@@ -124,7 +129,7 @@ mod service {
             #[cfg(not(feature = "_http_layers"))]
             let request_id: Option<String> = None;
             #[cfg(feature = "_http_layers")]
-            let hidden = crate::middleware::access_log::RedactPaths::shared(req.extensions());
+            let hidden = RedactPaths::shared(req.extensions());
             #[cfg(feature = "_http_layers")]
             let uri = match &hidden {
                 // Templates are full paths; `nest` strips its prefix.
@@ -193,8 +198,8 @@ mod service {
             panic = panic_message(panic),
             "handler panicked"
         );
-        let mut resp = Response::new(Body::from(crate::error::body::OPAQUE_SERVER_ERROR));
-        *resp.status_mut() = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
+        let mut resp = Response::new(Body::from(body::OPAQUE_SERVER_ERROR));
+        *resp.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
         resp.headers_mut().insert(
             axum::http::header::CONTENT_TYPE,
             axum::http::HeaderValue::from_static("text/plain; charset=utf-8"),
@@ -202,8 +207,8 @@ mod service {
         crate::http::error_format::tagged(
             resp,
             crate::http::api_errors::ApiError::fixed(
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                crate::error::body::OPAQUE_SERVER_ERROR,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                body::OPAQUE_SERVER_ERROR,
             ),
         )
     }
@@ -214,6 +219,7 @@ mod service {
     any(feature = "manage", feature = "tenancy", feature = "runserver")
 ))]
 mod tests {
+    use super::service::CatchPanicsLayer;
     use axum::body::Body;
     use axum::http::{Request, Response, StatusCode};
     use std::convert::Infallible;
@@ -229,7 +235,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_panic_in_the_inner_call_or_its_future_is_a_500() {
-        let in_call = super::service::CatchPanicsLayer.layer(tower::service_fn(
+        let in_call = CatchPanicsLayer.layer(tower::service_fn(
             |_: Request<Body>| -> std::future::Ready<Result<Response<Body>, Infallible>> {
                 panic!("in call")
             },
@@ -237,15 +243,13 @@ mod tests {
         let resp = in_call.oneshot(req()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 
-        let in_poll =
-            super::service::CatchPanicsLayer.layer(tower::service_fn(|_: Request<Body>| boom()));
+        let in_poll = CatchPanicsLayer.layer(tower::service_fn(|_: Request<Body>| boom()));
         let resp = in_poll.oneshot(req()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 
-        let fine =
-            super::service::CatchPanicsLayer.layer(tower::service_fn(|_: Request<Body>| async {
-                Ok::<_, Infallible>(Response::new(Body::from("ok")))
-            }));
+        let fine = CatchPanicsLayer.layer(tower::service_fn(|_: Request<Body>| async {
+            Ok::<_, Infallible>(Response::new(Body::from("ok")))
+        }));
         let resp = fine.oneshot(req()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
     }

@@ -5,14 +5,24 @@
     feature = "template_views"
 ))]
 
+use axum::Router;
+use chrono::{DateTime, NaiveDate, Utc};
+use rustango::core::{Filter, Op, SqlValue, WhereExpr};
 use rustango::prelude::*;
+use rustango::templates::extensions;
+#[cfg(feature = "sqlite")]
+use rustango::templates::views::BulkActionFn;
+use rustango::testkit::matrix;
+#[cfg(feature = "sqlite")]
+use rustango::testkit::matrix::Backend;
+use serde_json::json;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use rustango::sql::{Auto, ForeignKey, Pool};
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
-use rustango::{tri_dialect_test, Model};
+use rustango::{sql, tri_dialect_test, Model};
 use tera::Tera;
 use tower::ServiceExt as _;
 
@@ -21,8 +31,8 @@ use tower::ServiceExt as _;
 pub struct Event {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    pub day: chrono::NaiveDate,
-    pub at: chrono::DateTime<chrono::Utc>,
+    pub day: NaiveDate,
+    pub at: DateTime<Utc>,
     /// A public id, not a credential, despite its name.
     #[rustango(secret = false)]
     pub token: uuid::Uuid,
@@ -87,7 +97,7 @@ async fn slot_unique_index(pool: &Pool) {
     let sql = render_changes_split_with_dialect(&[change], &snap, pool.dialect())
         .expect("render the slot index");
     for stmt in sql.immediate {
-        rustango::sql::raw_execute_pool(&stmt, Vec::new(), pool)
+        sql::raw_execute_pool(&stmt, Vec::new(), pool)
             .await
             .expect("create the slot index");
     }
@@ -112,9 +122,9 @@ pub struct Memo {
     #[rustango(max_length = 32)]
     pub title: String,
     #[rustango(auto_now_add)]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
     #[rustango(auto_now)]
-    pub updated_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub updated_at: Auto<DateTime<Utc>>,
 }
 
 /// The form views write only their allow-list.
@@ -173,22 +183,22 @@ const UUID_A: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const FORM: &str = "application/x-www-form-urlencoded";
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, Pin::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Event>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Tag>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Pin>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Label>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Slot>(pool).await;
+    matrix::drop_table(pool, Pin::SCHEMA.table).await;
+    matrix::fresh_table::<Event>(pool).await;
+    matrix::fresh_table::<Tag>(pool).await;
+    matrix::fresh_table::<Pin>(pool).await;
+    matrix::fresh_table::<Label>(pool).await;
+    matrix::fresh_table::<Slot>(pool).await;
     slot_unique_index(pool).await;
-    rustango::testkit::matrix::fresh_table::<Doc>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Memo>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Story>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Badge>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Note>(pool).await;
+    matrix::fresh_table::<Doc>(pool).await;
+    matrix::fresh_table::<Memo>(pool).await;
+    matrix::fresh_table::<Story>(pool).await;
+    matrix::fresh_table::<Badge>(pool).await;
+    matrix::fresh_table::<Note>(pool).await;
 }
 
-fn app(pool: &Pool) -> axum::Router {
-    let mut t = rustango::templates::extensions::html_tera();
+fn app(pool: &Pool) -> Router {
+    let mut t = extensions::html_tera();
     t.add_raw_templates(vec![
         ("form.html", "form {{ form.errors | json_encode() | safe }}"),
         ("list.html", "rows={{ object_list | length }}"),
@@ -373,7 +383,7 @@ fn app(pool: &Pool) -> axum::Router {
 }
 
 /// Views that redirect and link by route name.
-fn named_app(pool: &Pool, t: Arc<Tera>) -> axum::Router {
+fn named_app(pool: &Pool, t: Arc<Tera>) -> Router {
     CreateView::for_model(Event::SCHEMA, EVENT_FIELDS)
         .allow_anonymous()
         .template("form.html")
@@ -502,7 +512,7 @@ async fn success_url_by_name_stays_on_the_site(pool: &Pool) {
 /// An unregistered name, or a param an update cannot fill, refuses to mount.
 async fn a_bad_success_url_name_refuses_to_mount(pool: &Pool) {
     use std::panic::{catch_unwind, AssertUnwindSafe};
-    let t = Arc::new(rustango::templates::extensions::html_tera());
+    let t = Arc::new(extensions::html_tera());
     let create = |spec: &'static str| {
         let (t, pool) = (t.clone(), pool.clone());
         catch_unwind(AssertUnwindSafe(move || {
@@ -586,7 +596,7 @@ async fn create_and_update_bind_typed_values(pool: &Pool) {
     assert_eq!(e.day.to_string(), "2026-09-29");
     assert_eq!(e.at.to_rfc3339(), "2026-09-29T10:30:00+00:00");
     assert_eq!(e.token.to_string(), UUID_A);
-    assert_eq!(e.meta, serde_json::json!({"k": 1}));
+    assert_eq!(e.meta, json!({"k": 1}));
     assert!(e.done);
 
     let pk = *e.id.get().expect("pk");
@@ -841,7 +851,8 @@ async fn create_view_writes_natural_and_v7_pks(pool: &Pool) {
 
 /// UpdateView restamps `auto_now` and leaves `auto_now_add`.
 async fn update_view_restamps_auto_now(pool: &Pool) {
-    use rustango::core::{Assignment, Filter, Op, SqlValue, UpdateQuery, WhereExpr};
+    use rustango::core::Assignment;
+    use rustango::core::UpdateQuery;
     let mut memo = Memo {
         id: Auto::Unset,
         title: "a".into(),
@@ -850,9 +861,9 @@ async fn update_view_restamps_auto_now(pool: &Pool) {
     };
     memo.insert(pool).await.expect("seed");
     let id = *memo.id.get().expect("pk");
-    let old = chrono::DateTime::parse_from_rfc3339("2000-01-01T00:00:00Z")
+    let old = DateTime::parse_from_rfc3339("2000-01-01T00:00:00Z")
         .unwrap()
-        .with_timezone(&chrono::Utc);
+        .with_timezone(&Utc);
     let age = UpdateQuery::new(
         Memo::SCHEMA,
         vec![
@@ -861,9 +872,7 @@ async fn update_view_restamps_auto_now(pool: &Pool) {
         ],
         WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(id))),
     );
-    rustango::sql::update_pool(&age, pool)
-        .await
-        .expect("age the row");
+    sql::update_pool(&age, pool).await.expect("age the row");
 
     let (status, body) = send(pool, Method::POST, &format!("/memos/{id}/edit"), "title=b").await;
     assert!(status.is_redirection(), "{status} {body}");
@@ -883,19 +892,15 @@ pub struct TextKey {
     #[rustango(max_length = 32)]
     pub name: String,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 /// Detail, update, delete and a bulk action find a TEXT-stored UUID key on SQLite.
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_text_uuid_key_is_found_by_every_view() {
-    use rustango::core::SqlValue;
-    let pool = rustango::testkit::matrix::Backend::Sqlite
-        .pool()
-        .await
-        .expect("sqlite");
-    rustango::testkit::matrix::fresh_table::<TextKey>(&pool).await;
+    let pool = Backend::Sqlite.pool().await.expect("sqlite");
+    matrix::fresh_table::<TextKey>(&pool).await;
     let names = || async {
         TextKey::objects()
             .values_list_flat("name")
@@ -908,7 +913,7 @@ async fn sqlite_text_uuid_key_is_found_by_every_view() {
     t.add_raw_templates(vec![("t.html", "ok"), ("form.html", "form")])
         .unwrap();
     let t = Arc::new(t);
-    let rename: rustango::templates::views::BulkActionFn = Arc::new(|pool, pks| {
+    let rename: BulkActionFn = Arc::new(|pool, pks| {
         let pks = pks.to_vec();
         Box::pin(async move {
             TextKey::objects()
@@ -1002,11 +1007,8 @@ async fn sqlite_text_uuid_key_is_found_by_every_view() {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_text_uuid_key_matches_any_spelling() {
-    let pool = rustango::testkit::matrix::Backend::Sqlite
-        .pool()
-        .await
-        .expect("sqlite");
-    rustango::testkit::matrix::fresh_table::<TextKey>(&pool).await;
+    let pool = Backend::Sqlite.pool().await.expect("sqlite");
+    matrix::fresh_table::<TextKey>(&pool).await;
     let mut t = Tera::default();
     t.add_raw_templates(vec![("t.html", "ok"), ("form.html", "form")])
         .unwrap();
@@ -1043,7 +1045,7 @@ async fn sqlite_text_uuid_key_matches_any_spelling() {
 }
 
 #[cfg(feature = "sqlite")]
-async fn post_form(app: &axum::Router, uri: &str, body: &str) -> StatusCode {
+async fn post_form(app: &Router, uri: &str, body: &str) -> StatusCode {
     let req = Request::builder()
         .method(Method::POST)
         .uri(uri)
@@ -1055,8 +1057,7 @@ async fn post_form(app: &axum::Router, uri: &str, body: &str) -> StatusCode {
 }
 
 #[cfg(feature = "sqlite")]
-fn mine_only() -> rustango::core::WhereExpr {
-    use rustango::core::{Filter, Op, SqlValue, WhereExpr};
+fn mine_only() -> WhereExpr {
     WhereExpr::Predicate(Filter::new("mine", Op::Eq, SqlValue::Bool(true)))
 }
 
@@ -1080,17 +1081,13 @@ pub struct SharedKey {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_bulk_action_skips_a_hidden_row_sharing_the_uuid() {
-    use rustango::core::SqlValue;
-    let pool = rustango::testkit::matrix::Backend::Sqlite
-        .pool()
-        .await
-        .expect("sqlite");
+    let pool = Backend::Sqlite.pool().await.expect("sqlite");
     let mut t = Tera::default();
     t.add_raw_templates(vec![("t.html", "ok"), ("form.html", "form")])
         .unwrap();
     let t = Arc::new(t);
     // Unscoped on purpose: only the key narrowing protects the hidden row.
-    let rename: rustango::templates::views::BulkActionFn = Arc::new(|pool, pks| {
+    let rename: BulkActionFn = Arc::new(|pool, pks| {
         let pks = pks.to_vec();
         Box::pin(async move {
             SharedKey::objects()
@@ -1129,7 +1126,7 @@ async fn sqlite_bulk_action_skips_a_hidden_row_sharing_the_uuid() {
 
     // The hidden row holds the TEXT form, then the BLOB form.
     for text_is_hidden in [true, false] {
-        rustango::testkit::matrix::fresh_table::<SharedKey>(&pool).await;
+        matrix::fresh_table::<SharedKey>(&pool).await;
         let status = post_form(&app, "/sk/new", "name=text&mine=true").await;
         assert!(status.is_redirection(), "create: {status}");
         let key = SharedKey::objects()
@@ -1264,13 +1261,13 @@ async fn create_view_unsent_field_takes_the_column_default(pool: &Pool) {
 /// A value sent back as the form showed it stays as stored: microseconds, an
 /// empty text beside NULL, line breaks.
 async fn update_view_keeps_what_its_inputs_cannot_show(pool: &Pool) {
-    let at = chrono::DateTime::from_timestamp_micros(1_700_000_000_123_456).unwrap();
+    let at = DateTime::from_timestamp_micros(1_700_000_000_123_456).unwrap();
     let mut e = Event {
         id: Auto::Unset,
-        day: chrono::NaiveDate::from_ymd_opt(2026, 9, 29).unwrap(),
+        day: NaiveDate::from_ymd_opt(2026, 9, 29).unwrap(),
         at,
         token: UUID_A.parse().unwrap(),
-        meta: serde_json::json!({"k": 1}),
+        meta: json!({"k": 1}),
         done: false,
         author_id: 7,
         note: Some(String::new()),
@@ -1345,12 +1342,12 @@ async fn update_view_keeps_an_empty_json_object(pool: &Pool) {
     .await;
     assert!(status.is_redirection(), "create: {status} {page}");
     let e = events(pool).await.remove(0);
-    assert_eq!(e.meta, serde_json::json!({}));
+    assert_eq!(e.meta, json!({}));
     let edit = format!("/events/{}/edit", e.id.get().expect("pk"));
     let (status, page) = send(pool, Method::POST, &edit, "author_id=8&done=true&meta=").await;
     assert!(status.is_redirection(), "update: {status} {page}");
     let e = events(pool).await.remove(0);
-    assert_eq!((e.author_id, e.meta), (8, serde_json::json!({})));
+    assert_eq!((e.author_id, e.meta), (8, json!({})));
 }
 
 /// A new row's text is stored with LF, and a line break counts once.

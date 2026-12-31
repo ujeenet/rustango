@@ -13,21 +13,27 @@
 #![cfg(all(feature = "tenancy", feature = "sqlite"))]
 #![allow(irrefutable_let_patterns)] // Pool is single-variant in sqlite-only builds.
 
-use rustango::core::tenant::Org;
+use rustango::core::tenant::{BackendKind, Org, StorageMode};
 use rustango::core::Column as _;
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::{sqlx, Auto, Pool, SqlitePool};
+use rustango::tenancy::org_host::generation;
 use rustango::tenancy::{
-    add_host, list_for_org, normalize_hostname, remove_host, set_host_enabled, HostError,
+    add_host, list_for_org, normalize_hostname, remove_host, set_host_enabled, HostError, OrgHost,
+    OrgResolver, RegisteredHostResolver,
 };
+use rustango::{tenancy, testkit};
+use std::fs;
+use std::sync::OnceLock;
+use tokio::sync::Mutex;
 
 /// Suite-wide lock. The resolver's cache is process-global, so a test that
 /// asserts on cache behaviour cannot run beside one whose `add_host` clears
 /// it — that is not a hypothetical: without this, dropping the invalidation
 /// hook entirely still left the invalidation test green, because a sibling
 /// test happened to clear the cache in between.
-fn cache_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+fn cache_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
 }
 
 /// A registry on an in-memory SQLite DB with one org whose base host is
@@ -43,30 +49,30 @@ fn cache_lock() -> &'static tokio::sync::Mutex<()> {
 /// elapses between two tests — a debug CI runner, `--test-threads=1`, a
 /// slow `migrate_framework` — which is the worst kind of flake to chase.
 async fn registry_with_org() -> Pool {
-    rustango::testkit::reset_host_generation();
+    testkit::reset_host_generation();
     // The resolver also fails fast for a window after a registry error.
     // Nothing here arms it today, but it is the same class of
     // process-global leak as the fingerprint above, and leaving it to
     // chance is how the fingerprint one got found in the first place.
-    rustango::testkit::reset_registry_breaker();
+    testkit::reset_registry_breaker();
     // `SubdomainResolver` caches hostname -> Org now, and these tests
     // stand up a fresh registry each time — a leftover entry would be
     // answered from the previous test's data.
-    rustango::testkit::reset_org_cache();
+    testkit::reset_org_cache();
     let pool = Pool::Sqlite(
-        rustango::sql::SqlitePool::connect("sqlite::memory:")
+        SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite"),
     );
-    rustango::testkit::migrate_framework(&pool)
+    testkit::migrate_framework(&pool)
         .await
         .expect("framework tables");
-    let mut org = rustango::testkit::org_with(|o| {
-        o.id = rustango::sql::Auto::Unset;
+    let mut org = testkit::org_with(|o| {
+        o.id = Auto::Unset;
         o.slug = "acme".into();
         o.display_name = "Acme".into();
-        o.storage_mode = rustango::core::tenant::StorageMode::Database;
-        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.storage_mode = StorageMode::Database;
+        o.backend_kind = BackendKind::Sqlite;
         o.database_url = Some("sqlite::memory:".into());
         o.host_pattern = Some("acme.example.com".into());
     });
@@ -168,12 +174,12 @@ async fn a_host_matching_another_tenants_base_is_refused() {
 async fn removal_is_scoped_to_the_owning_org() {
     let _guard = cache_lock().lock().await;
     let pool = registry_with_org().await;
-    let mut other = rustango::testkit::org_with(|o| {
-        o.id = rustango::sql::Auto::Unset;
+    let mut other = testkit::org_with(|o| {
+        o.id = Auto::Unset;
         o.slug = "globex".into();
         o.display_name = "Globex".into();
-        o.storage_mode = rustango::core::tenant::StorageMode::Database;
-        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.storage_mode = StorageMode::Database;
+        o.backend_kind = BackendKind::Sqlite;
         o.database_url = Some("sqlite::memory:".into());
         o.host_pattern = Some("globex.example.com".into());
     });
@@ -234,10 +240,10 @@ async fn an_existing_registry_gains_the_table_on_a_plain_migrate() {
     use rustango::sql::FetcherPool as _;
 
     let dir = tempdir_unique("org-hosts-upgrade");
-    std::fs::create_dir_all(dir.join("migrations")).expect("migrations dir");
+    fs::create_dir_all(dir.join("migrations")).expect("migrations dir");
     let db = dir.join("registry.db");
     let pool = Pool::Sqlite(
-        rustango::sql::SqlitePool::connect(&format!("sqlite:{}?mode=rwc", db.display()))
+        SqlitePool::connect(&format!("sqlite:{}?mode=rwc", db.display()))
             .await
             .expect("sqlite"),
     );
@@ -254,15 +260,15 @@ async fn an_existing_registry_gains_the_table_on_a_plain_migrate() {
         .into_iter()
         .filter(|m| seen.insert(m.table))
         .collect();
-    rustango::testkit::create_tables(&pool, &models)
+    testkit::create_tables(&pool, &models)
         .await
         .expect("pre-upgrade tables");
-    let mut org = rustango::testkit::org_with(|o| {
-        o.id = rustango::sql::Auto::Unset;
+    let mut org = testkit::org_with(|o| {
+        o.id = Auto::Unset;
         o.slug = "legacy".into();
         o.display_name = "Legacy".into();
-        o.storage_mode = rustango::core::tenant::StorageMode::Database;
-        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.storage_mode = StorageMode::Database;
+        o.backend_kind = BackendKind::Sqlite;
         o.database_url = Some("sqlite::memory:".into());
         o.host_pattern = Some("legacy.example.com".into());
     });
@@ -274,7 +280,7 @@ async fn an_existing_registry_gains_the_table_on_a_plain_migrate() {
     );
 
     // Exactly what an operator runs after upgrading the binary.
-    rustango::tenancy::migrate_registry_pool(&pool, &dir.join("migrations"))
+    tenancy::migrate_registry_pool(&pool, &dir.join("migrations"))
         .await
         .expect("migrate must succeed against a pre-upgrade registry");
 
@@ -295,7 +301,7 @@ async fn an_existing_registry_gains_the_table_on_a_plain_migrate() {
     let hosts = list_for_org(&pool, "legacy").await.expect("list");
     assert_eq!(hosts.len(), 2);
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Re-migrating a registry whose `rustango_org_hosts` **already has rows**
@@ -320,22 +326,22 @@ async fn an_existing_registry_gains_the_table_on_a_plain_migrate() {
 async fn a_populated_host_table_survives_a_re_migrate() {
     let _guard = cache_lock().lock().await;
     let dir = tempdir_unique("org-hosts-remigrate");
-    std::fs::create_dir_all(dir.join("migrations")).expect("migrations dir");
+    fs::create_dir_all(dir.join("migrations")).expect("migrations dir");
     let db = dir.join("registry.db");
     let pool = Pool::Sqlite(
-        rustango::sql::SqlitePool::connect(&format!("sqlite:{}?mode=rwc", db.display()))
+        SqlitePool::connect(&format!("sqlite:{}?mode=rwc", db.display()))
             .await
             .expect("sqlite"),
     );
-    rustango::testkit::migrate_framework(&pool)
+    testkit::migrate_framework(&pool)
         .await
         .expect("framework tables");
-    let mut org = rustango::testkit::org_with(|o| {
-        o.id = rustango::sql::Auto::Unset;
+    let mut org = testkit::org_with(|o| {
+        o.id = Auto::Unset;
         o.slug = "acme".into();
         o.display_name = "Acme".into();
-        o.storage_mode = rustango::core::tenant::StorageMode::Database;
-        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.storage_mode = StorageMode::Database;
+        o.backend_kind = BackendKind::Sqlite;
         o.database_url = Some("sqlite::memory:".into());
         o.host_pattern = Some("acme.example.com".into());
     });
@@ -349,7 +355,7 @@ async fn a_populated_host_table_survives_a_re_migrate() {
         .await
         .expect("add");
 
-    rustango::tenancy::migrate_registry_pool(&pool, &dir.join("migrations"))
+    tenancy::migrate_registry_pool(&pool, &dir.join("migrations"))
         .await
         .expect("migrate must succeed against a POPULATED rustango_org_hosts");
 
@@ -360,7 +366,7 @@ async fn a_populated_host_table_survives_a_re_migrate() {
         "existing host rows must survive the migrate, got {names:?}"
     );
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The fingerprint contract, asserted directly rather than through the
@@ -372,7 +378,6 @@ async fn a_populated_host_table_survives_a_re_migrate() {
 #[tokio::test]
 async fn every_mutation_moves_the_fingerprint() {
     let _guard = cache_lock().lock().await;
-    use rustango::tenancy::org_host::generation;
     let pool = registry_with_org().await;
 
     let empty = generation(&pool).await.expect("generation");
@@ -429,7 +434,6 @@ async fn every_mutation_moves_the_fingerprint() {
 #[tokio::test]
 async fn compensating_toggles_still_move_the_fingerprint() {
     let _guard = cache_lock().lock().await;
-    use rustango::tenancy::org_host::generation;
     let pool = registry_with_org().await;
 
     add_host(&pool, "acme", "aaa.acme.com", "apex.invalid")
@@ -481,7 +485,6 @@ async fn compensating_toggles_still_move_the_fingerprint() {
 /// proof no query was issued.
 #[tokio::test]
 async fn a_failing_host_lookup_backs_off_instead_of_querying_per_request() {
-    use rustango::tenancy::{OrgResolver, RegisteredHostResolver};
     let _guard = cache_lock().lock().await;
     let pool = registry_with_org().await;
     add_host(&pool, "acme", "backoff.acme.com", "apex.invalid")
@@ -497,7 +500,7 @@ async fn a_failing_host_lookup_backs_off_instead_of_querying_per_request() {
         .execute(sq)
         .await
         .expect("rename away");
-    rustango::tenancy::invalidate_host_cache();
+    tenancy::invalidate_host_cache();
     let during = RegisteredHostResolver::new("apex.invalid")
         .resolve(&parts_for_host("backoff.acme.com"), &pool)
         .await
@@ -513,7 +516,7 @@ async fn a_failing_host_lookup_backs_off_instead_of_querying_per_request() {
         .execute(sq)
         .await
         .expect("rename back");
-    rustango::tenancy::invalidate_host_cache();
+    tenancy::invalidate_host_cache();
 
     let still_backed_off = RegisteredHostResolver::new("apex.invalid")
         .resolve(&parts_for_host("backoff.acme.com"), &pool)
@@ -526,8 +529,8 @@ async fn a_failing_host_lookup_backs_off_instead_of_querying_per_request() {
     );
 
     // Clearing the backoff (as the interval elapsing would) restores it.
-    rustango::testkit::reset_host_generation();
-    rustango::tenancy::invalidate_host_cache();
+    testkit::reset_host_generation();
+    tenancy::invalidate_host_cache();
     let recovered = RegisteredHostResolver::new("apex.invalid")
         .resolve(&parts_for_host("backoff.acme.com"), &pool)
         .await
@@ -544,7 +547,7 @@ async fn a_failing_host_lookup_backs_off_instead_of_querying_per_request() {
 /// the tenants' own hosts alone.
 #[tokio::test]
 async fn a_host_table_that_cannot_be_read_is_an_error() {
-    use rustango::tenancy::{OrgResolver, RegisteredHostResolver, SubdomainResolver};
+    use rustango::tenancy::SubdomainResolver;
     let _guard = cache_lock().lock().await;
     let pool = registry_with_org().await;
     add_host(&pool, "acme", "unread.acme.com", "apex.invalid")
@@ -555,7 +558,7 @@ async fn a_host_table_that_cannot_be_read_is_an_error() {
         rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
             .await
             .expect("rename");
-        rustango::tenancy::invalidate_org_cache();
+        tenancy::invalidate_org_cache();
     };
     let resolve = async || {
         RegisteredHostResolver::new("apex.invalid")
@@ -570,7 +573,7 @@ async fn a_host_table_that_cannot_be_read_is_an_error() {
     assert!(base.expect("the base host").is_some());
     rename("hidden", "enabled").await;
     assert!(resolve().await.is_err(), "asked again at once");
-    rustango::testkit::reset_host_generation();
+    testkit::reset_host_generation();
     let found = resolve().await.expect("readable again");
     assert_eq!(found.map(|o| o.slug).as_deref(), Some("acme"));
 }
@@ -596,7 +599,7 @@ fn tempdir_unique(prefix: &str) -> std::path::PathBuf {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     ));
-    std::fs::create_dir_all(&p).expect("temp dir");
+    fs::create_dir_all(&p).expect("temp dir");
     p
 }
 
@@ -616,9 +619,8 @@ fn parts_for_host(host: &str) -> http::request::Parts {
 #[tokio::test]
 async fn a_registered_host_routes_to_its_tenant() {
     let _guard = cache_lock().lock().await;
-    use rustango::tenancy::{OrgResolver, RegisteredHostResolver};
     let pool = registry_with_org().await;
-    rustango::tenancy::invalidate_host_cache();
+    tenancy::invalidate_host_cache();
     add_host(&pool, "acme", "routes.acme.com", "apex.invalid")
         .await
         .expect("add");
@@ -633,9 +635,8 @@ async fn a_registered_host_routes_to_its_tenant() {
 #[tokio::test]
 async fn an_unregistered_host_resolves_to_nothing() {
     let _guard = cache_lock().lock().await;
-    use rustango::tenancy::{OrgResolver, RegisteredHostResolver};
     let pool = registry_with_org().await;
-    rustango::tenancy::invalidate_host_cache();
+    tenancy::invalidate_host_cache();
     let got = RegisteredHostResolver::new("apex.invalid")
         .resolve(&parts_for_host("nobody.example.com"), &pool)
         .await
@@ -648,9 +649,8 @@ async fn an_unregistered_host_resolves_to_nothing() {
 #[tokio::test]
 async fn a_disabled_host_stops_routing() {
     let _guard = cache_lock().lock().await;
-    use rustango::tenancy::{OrgResolver, RegisteredHostResolver};
     let pool = registry_with_org().await;
-    rustango::tenancy::invalidate_host_cache();
+    tenancy::invalidate_host_cache();
     add_host(&pool, "acme", "parked.acme.com", "apex.invalid")
         .await
         .expect("add");
@@ -671,9 +671,8 @@ async fn a_disabled_host_stops_routing() {
 #[tokio::test]
 async fn mutations_invalidate_the_resolution_cache() {
     let _guard = cache_lock().lock().await;
-    use rustango::tenancy::{OrgResolver, RegisteredHostResolver};
     let pool = registry_with_org().await;
-    rustango::tenancy::invalidate_host_cache();
+    tenancy::invalidate_host_cache();
 
     // Prime the NEGATIVE entry first — the case that would otherwise stick.
     let miss = RegisteredHostResolver::new("apex.invalid")
@@ -715,12 +714,12 @@ async fn mutations_invalidate_the_resolution_cache() {
 /// to this process's `invalidate_host_cache`, because that pod has its own.
 async fn insert_host_behind_the_cache(pool: &Pool, org_slug: &str, hostname: &str) {
     let org = Org::objects()
-        .where_(rustango::core::tenant::Org::slug.eq(org_slug.to_owned()))
+        .where_(Org::slug.eq(org_slug.to_owned()))
         .first(pool)
         .await
         .expect("query")
         .expect("org");
-    let mut row = rustango::tenancy::OrgHost::new(
+    let mut row = OrgHost::new(
         org.id.get().copied().unwrap_or_default(),
         hostname.to_owned(),
     );
@@ -732,11 +731,10 @@ async fn insert_host_behind_the_cache(pool: &Pool, org_slug: &str, hostname: &st
 /// to notice and drop the cache.
 #[tokio::test]
 async fn a_host_added_by_another_pod_is_picked_up() {
-    use rustango::tenancy::{OrgResolver, RegisteredHostResolver};
     let _guard = cache_lock().lock().await;
     let pool = registry_with_org().await;
-    rustango::tenancy::invalidate_host_cache();
-    rustango::testkit::reset_host_generation();
+    tenancy::invalidate_host_cache();
+    testkit::reset_host_generation();
 
     // This pod caches the miss.
     let miss = RegisteredHostResolver::new("apex.invalid")
@@ -749,7 +747,7 @@ async fn a_host_added_by_another_pod_is_picked_up() {
     insert_host_behind_the_cache(&pool, "acme", "otherpod.acme.com").await;
 
     // Without the generation check this stays None until the 30s TTL.
-    rustango::testkit::expire_host_generation();
+    testkit::expire_host_generation();
     let hit = RegisteredHostResolver::new("apex.invalid")
         .resolve(&parts_for_host("otherpod.acme.com"), &pool)
         .await
@@ -769,14 +767,13 @@ async fn a_host_added_by_another_pod_is_picked_up() {
 /// third term worth carrying.
 #[tokio::test]
 async fn a_deactivation_by_another_pod_is_picked_up() {
-    use rustango::tenancy::{OrgResolver, RegisteredHostResolver};
     let _guard = cache_lock().lock().await;
     let pool = registry_with_org().await;
-    rustango::tenancy::invalidate_host_cache();
-    rustango::testkit::reset_host_generation();
+    tenancy::invalidate_host_cache();
+    testkit::reset_host_generation();
 
     insert_host_behind_the_cache(&pool, "acme", "toggle.acme.com").await;
-    rustango::testkit::expire_host_generation();
+    testkit::expire_host_generation();
     let hit = RegisteredHostResolver::new("apex.invalid")
         .resolve(&parts_for_host("toggle.acme.com"), &pool)
         .await
@@ -784,8 +781,8 @@ async fn a_deactivation_by_another_pod_is_picked_up() {
     assert!(hit.is_some(), "precondition: it routes while enabled");
 
     // Another pod deactivates it — count and max(id) are unchanged.
-    let mut row = rustango::tenancy::OrgHost::objects()
-        .where_(rustango::tenancy::OrgHost::hostname.eq("toggle.acme.com".to_owned()))
+    let mut row = OrgHost::objects()
+        .where_(OrgHost::hostname.eq("toggle.acme.com".to_owned()))
         .first(&pool)
         .await
         .expect("query")
@@ -793,7 +790,7 @@ async fn a_deactivation_by_another_pod_is_picked_up() {
     row.enabled = false;
     row.save(&pool).await.expect("save");
 
-    rustango::testkit::expire_host_generation();
+    testkit::expire_host_generation();
     let gone = RegisteredHostResolver::new("apex.invalid")
         .resolve(&parts_for_host("toggle.acme.com"), &pool)
         .await

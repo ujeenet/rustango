@@ -1,6 +1,7 @@
 //! Writes that run app code in their transaction: one attempt, its repeat
 //! after a deadlock, and the checks made again on what the app stored.
 
+use crate::orm::audit;
 use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
@@ -9,11 +10,13 @@ use serde_json::{json, Value};
 use super::links::{audited_new, SentLinks};
 use super::write_hooks::{Budget, Call, Event, Failed, HookCaller, Hooked, OnMissing};
 use super::write_hooks::{StoredRow, Values};
-use super::{json_error, AcquiredConn, Bridged, ClaimFailed, RoutingClaims, ViewSetState};
+use super::{
+    json_error, write_hooks, AcquiredConn, Bridged, ClaimFailed, RoutingClaims, ViewSetState,
+};
 use super::{WriteSet, WrittenRow};
-use crate::core::{InsertQuery, SelectQuery, SqlValue, WriteKind};
-use crate::fk_target;
+use crate::core::{FieldSchema, InsertQuery, SelectQuery, SqlValue, WriteKind};
 use crate::sql::{AfterCommit, PoolTx, WriteTx};
+use crate::{fk_target, sql};
 
 /// The app code of one write and what it may see.
 pub(super) struct AppCode<'a> {
@@ -179,9 +182,9 @@ pub(super) async fn save_new(
     app: &AppCode<'_>,
     (write_set, add_hooks): (&WriteSet, &WrittenRow),
     (rows, bulk): (&[NewRow<'_>], bool),
-    pk_field: &'static crate::core::FieldSchema,
+    pk_field: &'static FieldSchema,
 ) -> Result<Vec<SqlValue>, Response> {
-    let mut retry = !crate::sql::in_atomic(&acq.pool);
+    let mut retry = !sql::in_atomic(&acq.pool);
     loop {
         let mut tx = RoutingClaims::begin_open(state.vs.schema.table, &acq.pool)
             .await
@@ -192,11 +195,9 @@ pub(super) async fn save_new(
         let saved = insert_all(state, acq, app, checks, on, (rows, bulk), pk_field).await;
         match saved {
             Ok(pks) => {
-                crate::sql::commit_then(&acq.pool, tx, after)
-                    .await
-                    .map_err(|e| {
-                        Failed::write("viewset::create::commit", &e, None).into_response()
-                    })?;
+                sql::commit_then(&acq.pool, tx, after).await.map_err(|e| {
+                    Failed::write("viewset::create::commit", &e, None).into_response()
+                })?;
                 super::wrote(state);
                 return Ok(pks);
             }
@@ -212,7 +213,7 @@ async fn insert_all(
     (write_set, add_hooks): (&WriteSet, &WrittenRow),
     (tx, after): (&mut PoolTx<'static>, &mut Vec<AfterCommit>),
     (rows, bulk): (&[NewRow<'_>], bool),
-    pk_field: &'static crate::core::FieldSchema,
+    pk_field: &'static FieldSchema,
 ) -> Result<Vec<SqlValue>, Failed> {
     let model = state.vs.schema;
     let bridge = write_set.bridge.as_ref();
@@ -266,8 +267,8 @@ async fn insert_all(
             generated: vec![],
             table_lock_wait: None,
         };
-        let insert = crate::orm::audit::insert_tx_on(tx, &query, pk_field);
-        let pk = crate::orm::audit::with_link_changes(audited_new(sent[i]), insert)
+        let insert = audit::insert_tx_on(tx, &query, pk_field);
+        let pk = audit::with_link_changes(audited_new(sent[i]), insert)
             .await
             .map_err(|e| Failed::write("viewset::create", &e, entry(i)))?;
         claim
@@ -290,7 +291,7 @@ async fn insert_all(
         match add_hooks.admit(tx, model, pk_field, pk.clone()).await {
             Ok(true) => {}
             Ok(false) if bulk => {
-                let msg = super::write_hooks::prefixed(Some(i), "forbidden");
+                let msg = write_hooks::prefixed(Some(i), "forbidden");
                 let refused = crate::http::api_errors::ApiError::forbidden(msg);
                 return Err(refused
                     .with_details(json!({ "index": i }))
@@ -309,7 +310,7 @@ impl ClaimFailed {
         let deadlock = self.is_deadlock();
         let resp = self
             .into_failure(context)
-            .map_message(|m| super::write_hooks::prefixed(entry, m))
+            .map_message(|m| write_hooks::prefixed(entry, m))
             .into_response();
         if deadlock {
             Failed::Deadlock(resp)

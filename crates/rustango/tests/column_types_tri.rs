@@ -2,11 +2,13 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::core::SelectQuery;
+use rustango::core::{SelectQuery, SqlValue};
 use rustango::orm::audit::{self, AuditLog};
 use rustango::prelude::*;
-use rustango::sql::{select_rows_as_json, Auto, ForeignKey, Pool};
-use rustango::{tri_dialect_test, Model};
+use rustango::sql::{select_rows_as_json, Auto, ExecError, ForeignKey, Pool, SqlError};
+use rustango::testkit::matrix;
+use rustango::{sql, tri_dialect_test, Model};
+use serde_json::json;
 use uuid::Uuid;
 
 #[derive(Model, Debug, Clone)]
@@ -72,12 +74,12 @@ const ID: Uuid = uuid::uuid!("6f1c2a4e-9b7d-4c3a-8e21-0d5f4b6a7c89");
 const PARENT: Uuid = uuid::uuid!("0d5f4b6a-7c89-4c3a-8e21-6f1c2a4e9b7d");
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, Grant::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Page>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Token>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Grant>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Key>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Session>(pool).await;
+    matrix::drop_table(pool, Grant::SCHEMA.table).await;
+    matrix::fresh_table::<Page>(pool).await;
+    matrix::fresh_table::<Token>(pool).await;
+    matrix::fresh_table::<Grant>(pool).await;
+    matrix::fresh_table::<Key>(pool).await;
+    matrix::fresh_table::<Session>(pool).await;
     audit::ensure_table(pool).await.expect("audit table");
     AuditLog::delete_where("entity_table", Key::SCHEMA.table, pool)
         .await
@@ -151,14 +153,14 @@ async fn auto_uuid_pk_round_trips(pool: &Pool) {
 }
 
 async fn db_generated_uuid_pk_fills_on_every_backend(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Voucher>(pool).await;
+    matrix::fresh_table::<Voucher>(pool).await;
     let d = pool.dialect();
     let insert = format!(
         "INSERT INTO {} ({}) VALUES ('a'), ('b')",
         d.quote_ident(Voucher::SCHEMA.table),
         d.quote_ident("label")
     );
-    rustango::sql::raw_execute_pool(&insert, Vec::new(), pool)
+    sql::raw_execute_pool(&insert, Vec::new(), pool)
         .await
         .expect("the DB fills the PK");
     let rows: Vec<Voucher> = Voucher::objects().fetch(pool).await.expect("fetch");
@@ -195,13 +197,10 @@ async fn uuid_cells_decode_as_json(pool: &Pool) {
         .await
         .expect("select_rows_as_json");
     let ids: Vec<&serde_json::Value> = rows.iter().map(|r| &r["id"]).collect();
-    assert!(
-        ids.contains(&&serde_json::json!(ID.to_string())),
-        "{rows:?}"
-    );
+    assert!(ids.contains(&&json!(ID.to_string())), "{rows:?}");
     assert!(
         rows.iter()
-            .any(|r| r["parent"] == serde_json::json!(PARENT.to_string())),
+            .any(|r| r["parent"] == json!(PARENT.to_string())),
         "{rows:?}"
     );
 }
@@ -252,12 +251,10 @@ async fn audit_diff_skips_an_unchanged_uuid(pool: &Pool) {
 
 /// Raw helpers refuse a Postgres-only bind elsewhere instead of panicking.
 async fn raw_helpers_refuse_pg_only_values(pool: &Pool) {
-    use rustango::core::SqlValue;
-    use rustango::sql::{ExecError, SqlError};
     // A raw `List` bind panicked on every backend.
     let list = || vec![SqlValue::List(vec![SqlValue::I64(1)])];
     let sql = format!("SELECT {}", pool.dialect().placeholder(1));
-    let r = rustango::sql::raw_execute_pool(&sql, list(), pool).await;
+    let r = sql::raw_execute_pool(&sql, list(), pool).await;
     assert!(
         matches!(
             r,
@@ -281,25 +278,19 @@ async fn raw_helpers_refuse_pg_only_values(pool: &Pool) {
         )
     }
     let arr = || vec![SqlValue::Array(vec![SqlValue::I64(1)])];
+    assert!(refused(sql::raw_execute_pool(&sql, arr(), pool).await));
     assert!(refused(
-        rustango::sql::raw_execute_pool(&sql, arr(), pool).await
+        sql::raw_query_pool::<(i64,)>(&sql, arr(), pool).await
     ));
+    let mut tx = sql::transaction_pool(pool).await.expect("tx");
+    assert!(refused(sql::raw_execute_tx(&sql, arr(), &mut tx).await));
     assert!(refused(
-        rustango::sql::raw_query_pool::<(i64,)>(&sql, arr(), pool).await
-    ));
-    let mut tx = rustango::sql::transaction_pool(pool).await.expect("tx");
-    assert!(refused(
-        rustango::sql::raw_execute_tx(&sql, arr(), &mut tx).await
-    ));
-    assert!(refused(
-        rustango::sql::raw_query_tx::<(i64,)>(&sql, arr(), &mut tx).await
+        sql::raw_query_tx::<(i64,)>(&sql, arr(), &mut tx).await
     ));
 }
 
 /// The ORM refuses a `List` left as one bind, as the raw helpers do; it panicked.
 async fn orm_refuses_an_unexpanded_list(pool: &Pool) {
-    use rustango::core::SqlValue;
-    use rustango::sql::{ExecError, SqlError};
     let r = Page::objects()
         .filter("body", SqlValue::List(vec![SqlValue::String("a".into())]))
         .fetch(pool)

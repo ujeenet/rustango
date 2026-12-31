@@ -2,6 +2,8 @@
 //! both ops named; commuting ones load.
 
 use serde_json::{json, Value};
+use std::fs;
+use std::path::Path;
 
 use super::super::load::load_project;
 use super::super::Code;
@@ -11,12 +13,12 @@ fn file(id: &str, parents: &[&str], ops: Value) -> Value {
            "target": "tenant", "operations": ops})
 }
 
-fn put(dir: &std::path::Path, id: &str, v: &Value) {
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join(format!("{id}.json")), v.to_string()).unwrap();
+fn put(dir: &Path, id: &str, v: &Value) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join(format!("{id}.json")), v.to_string()).unwrap();
 }
 
-fn base(dir: &std::path::Path) {
+fn base(dir: &Path) {
     put(
         dir,
         "0001_t",
@@ -35,7 +37,7 @@ fn add_col(c: &str) -> Value {
         "column": {"column": c, "ty": "i32", "nullable": true}}])
 }
 
-fn branches(dir: &std::path::Path, left: Value, right: Value) {
+fn branches(dir: &Path, left: Value, right: Value) {
     base(dir);
     put(dir, "0002_l", &file("0002_l", &["0001_t"], left));
     put(dir, "0002_r", &file("0002_r", &["0001_t"], right));

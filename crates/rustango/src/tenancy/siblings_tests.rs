@@ -4,12 +4,24 @@ use super::*;
 #[cfg(any(feature = "mysql", feature = "postgres"))]
 use crate::sql::schema_alias::test_rule;
 use crate::sql::schema_alias::{NoTenant, SchemaAliasRule};
+use crate::sql::Auto;
+#[cfg(feature = "sqlite")]
+use crate::sql::SqlitePool;
+#[cfg(feature = "sqlite")]
+use crate::tenancy::decommission;
+#[cfg(any(feature = "mysql", feature = "postgres"))]
+use crate::tenancy::TenantSecrets;
 #[cfg(any(feature = "mysql", feature = "postgres"))]
 use crate::testkit::matrix::OwnDatabase;
 use crate::testkit::matrix::{fresh_table, Backend};
+#[cfg(all(feature = "mysql", feature = "sqlite"))]
+use std::sync::atomic::AtomicUsize;
+#[cfg(all(feature = "mysql", feature = "sqlite"))]
+use std::sync::Arc;
+use tokio::sync::Mutex;
 
 /// Each test here rewrites the claims table of its backend's database.
-static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static SERIAL: Mutex<()> = Mutex::const_new(());
 
 /// A per-tenant `dw`, a per-tenant `beta_dw`, and the shared `acme_dw`.
 fn rule(no_tenant: NoTenant) -> SchemaAliasRule {
@@ -42,19 +54,19 @@ fn the_taken_set_holds_shared_and_logical_names() {
 }
 
 #[cfg(any(feature = "mysql", feature = "postgres"))]
-fn secrets() -> crate::tenancy::TenantSecrets {
-    crate::tenancy::TenantSecrets::standard()
+fn secrets() -> TenantSecrets {
+    TenantSecrets::standard()
 }
 
 fn sibling(org: &str, place: &str, logical: Option<&str>, physical: &str) -> TenantSibling {
     TenantSibling {
-        id: crate::sql::Auto::default(),
+        id: Auto::default(),
         org_slug: org.to_owned(),
         org_id: None,
         place: place.to_owned(),
         logical: logical.map(str::to_owned),
         physical: physical.to_owned(),
-        created_at: crate::sql::Auto::default(),
+        created_at: Auto::default(),
     }
 }
 
@@ -160,9 +172,7 @@ async fn a_second_org_cannot_claim_a_name_postgres() {
 /// reached, as the backfill reads only the registry.
 #[cfg(all(feature = "sqlite", feature = "mysql"))]
 async fn sqlite_registry() -> (Pool, TenantPools<sqlx::Sqlite>) {
-    let raw = crate::sql::SqlitePool::connect("sqlite::memory:")
-        .await
-        .unwrap();
+    let raw = SqlitePool::connect("sqlite::memory:").await.unwrap();
     let pool: Pool = raw.clone().into();
     crate::testkit::create_tables_for::<Org>(&pool)
         .await
@@ -187,7 +197,7 @@ async fn add_org(pool: &Pool, slug: &str, url: &str) {
 #[cfg(all(feature = "sqlite", feature = "mysql"))]
 async fn add_org_at(pool: &Pool, slug: &str, url: Option<&str>) {
     let mut org = crate::testkit::org_with(|o| {
-        o.id = crate::sql::Auto::default();
+        o.id = Auto::default();
         o.slug = slug.into();
         o.display_name = slug.into();
         o.storage_mode = StorageMode::Database;
@@ -354,7 +364,7 @@ async fn a_template_tenants_names_are_not_free() {
 
 /// Counts URL lookups; each reference is its own URL.
 #[cfg(all(feature = "sqlite", feature = "mysql"))]
-struct CountingSecrets(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+struct CountingSecrets(Arc<AtomicUsize>);
 
 #[cfg(all(feature = "sqlite", feature = "mysql"))]
 #[async_trait::async_trait]
@@ -373,7 +383,7 @@ async fn the_backfill_resolves_only_tenants_with_missing_claims() {
     let _s = SERIAL.lock().await;
     let _rule = test_rule::warehouse(NoTenant::Error).await;
     let (pool, _) = sqlite_registry().await;
-    let lookups = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let lookups = Arc::new(AtomicUsize::new(0));
     let raw = pool.as_sqlite().unwrap().clone();
     let pools = TenantPools::with_secrets(raw, CountingSecrets(lookups.clone()));
     add_org(&pool, "a", &mysql_url("app_aaaaaaaaaaaa_web")).await;
@@ -772,17 +782,14 @@ async fn prepare_refuses_a_login_without_sibling_rights_mysql() {
 async fn a_claim_never_outlives_its_tenant_row() {
     use crate::tenancy::org_host::OrgHost;
     use crate::tenancy::provision_store::ProvisioningRun;
-    let pool: Pool = crate::sql::SqlitePool::connect("sqlite::memory:")
-        .await
-        .unwrap()
-        .into();
+    let pool: Pool = SqlitePool::connect("sqlite::memory:").await.unwrap().into();
     use crate::testkit::create_tables_for as create;
     create::<Org>(&pool).await.unwrap();
     create::<TenantSibling>(&pool).await.unwrap();
     create::<OrgHost>(&pool).await.unwrap();
     create::<ProvisioningRun>(&pool).await.unwrap();
     let mut org = crate::testkit::org_with(|o| {
-        o.id = crate::sql::Auto::default();
+        o.id = Auto::default();
         o.slug = "gone".into();
     });
     org.insert(&pool).await.unwrap();
@@ -808,9 +815,7 @@ async fn a_claim_never_outlives_its_tenant_row() {
           BEGIN SELECT RAISE(ABORT, 'claims stay'); END",
     )
     .await;
-    crate::tenancy::decommission::remove_org_row(&pool, &org)
-        .await
-        .unwrap_err();
+    decommission::remove_org_row(&pool, &org).await.unwrap_err();
     assert_eq!(state().await, (1, 1), "the row went without its claims");
     exec("DROP TRIGGER no_claim_delete").await;
 
@@ -819,14 +824,10 @@ async fn a_claim_never_outlives_its_tenant_row() {
           BEGIN SELECT RAISE(ABORT, 'org stays'); END",
     )
     .await;
-    crate::tenancy::decommission::remove_org_row(&pool, &org)
-        .await
-        .unwrap_err();
+    decommission::remove_org_row(&pool, &org).await.unwrap_err();
     assert_eq!(state().await, (1, 1), "the claims went without the row");
     exec("DROP TRIGGER no_org_delete").await;
 
-    crate::tenancy::decommission::remove_org_row(&pool, &org)
-        .await
-        .unwrap();
+    decommission::remove_org_row(&pool, &org).await.unwrap();
     assert_eq!(state().await, (0, 0));
 }

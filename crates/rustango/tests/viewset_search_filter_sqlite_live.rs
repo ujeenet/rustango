@@ -9,8 +9,10 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
+use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
-use rustango::sql::{sqlx, Auto, Pool};
+use rustango::sql::{sqlx, Auto, Pool, SqlitePool};
 use rustango::Model;
 use serde_json::Value;
 use tower::ServiceExt as _;
@@ -27,8 +29,8 @@ pub struct Post {
     pub body: String,
 }
 
-async fn make_router_searching_title() -> axum::Router {
-    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
+async fn make_router_searching_title() -> Router {
+    let sq = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -41,15 +43,15 @@ async fn make_router_searching_title() -> axum::Router {
     .await
     .expect("create");
     let pool = Pool::Sqlite(sq);
-    rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
+    ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
         .allow_anonymous()
         .page_size(50)
         .search_fields(&["title"])
         .router("/posts", pool)
 }
 
-async fn make_router_searching_title_and_body() -> axum::Router {
-    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
+async fn make_router_searching_title_and_body() -> Router {
+    let sq = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -62,7 +64,7 @@ async fn make_router_searching_title_and_body() -> axum::Router {
     .await
     .expect("create");
     let pool = Pool::Sqlite(sq);
-    rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
+    ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
         .allow_anonymous()
         .page_size(50)
         .search_fields(&["title", "body"])
@@ -84,7 +86,7 @@ fn get(uri: &str) -> Request<Body> {
         .unwrap()
 }
 
-async fn post_row(app: &axum::Router, title: &str, body: &str) {
+async fn post_row(app: &Router, title: &str, body: &str) {
     let payload = serde_json::json!({ "title": title, "body": body }).to_string();
     let resp = app
         .clone()

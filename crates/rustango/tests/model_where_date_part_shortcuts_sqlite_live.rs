@@ -5,6 +5,7 @@
 //!
 
 use chrono::{TimeZone, Utc};
+use rustango::core::SqlValue;
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
@@ -17,7 +18,7 @@ pub struct Event {
     pub id: Auto<i64>,
     #[rustango(max_length = 80)]
     pub label: String,
-    pub at: chrono::DateTime<chrono::Utc>,
+    pub at: chrono::DateTime<Utc>,
 }
 
 async fn make_pool() -> Pool {
@@ -59,7 +60,7 @@ async fn where_year_pool_filters_by_year() {
     let pool = make_pool().await;
     seed(&pool).await;
     let rows = Event::objects()
-        .filter("at__year", rustango::core::SqlValue::I64(2024))
+        .filter("at__year", SqlValue::I64(2024))
         .fetch(&pool)
         .await
         .unwrap();
@@ -74,7 +75,7 @@ async fn where_month_pool_filters_by_month() {
     let pool = make_pool().await;
     seed(&pool).await;
     let rows = Event::objects()
-        .filter("at__month", rustango::core::SqlValue::I64(1))
+        .filter("at__month", SqlValue::I64(1))
         .fetch(&pool)
         .await
         .unwrap();
@@ -90,7 +91,7 @@ async fn where_day_pool_filters_by_day() {
     let pool = make_pool().await;
     seed(&pool).await;
     let rows = Event::objects()
-        .filter("at__day", rustango::core::SqlValue::I64(15))
+        .filter("at__day", SqlValue::I64(15))
         .fetch(&pool)
         .await
         .unwrap();
@@ -105,7 +106,7 @@ async fn where_hour_pool_filters_by_hour() {
     let pool = make_pool().await;
     seed(&pool).await;
     let rows = Event::objects()
-        .filter("at__hour", rustango::core::SqlValue::I64(10))
+        .filter("at__hour", SqlValue::I64(10))
         .fetch(&pool)
         .await
         .unwrap();
@@ -119,7 +120,7 @@ async fn where_minute_pool_filters_by_minute() {
     let pool = make_pool().await;
     seed(&pool).await;
     let rows = Event::objects()
-        .filter("at__minute", rustango::core::SqlValue::I64(30))
+        .filter("at__minute", SqlValue::I64(30))
         .fetch(&pool)
         .await
         .unwrap();

@@ -16,7 +16,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 
 /// Parse an ISO 8601 date (`YYYY-MM-DD`) into a `NaiveDate`.
 ///
@@ -85,7 +85,7 @@ pub fn parse_datetime(s: &str) -> Option<DateTime<Utc>> {
         "%Y-%m-%dT%H:%M:%S%.f",
         "%Y-%m-%dT%H:%M:%S",
     ] {
-        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(s, fmt) {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(s, fmt) {
             return Some(naive.and_utc());
         }
     }
@@ -99,7 +99,7 @@ pub(crate) fn form_datetime(s: &str) -> Result<DateTime<Utc>, chrono::ParseError
     if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
         return Ok(dt.with_timezone(&Utc));
     }
-    let naive = |fmt| chrono::NaiveDateTime::parse_from_str(s, fmt);
+    let naive = |fmt| NaiveDateTime::parse_from_str(s, fmt);
     naive("%Y-%m-%dT%H:%M:%S%.f")
         .or_else(|e| {
             naive("%Y-%m-%dT%H:%M")

@@ -1,20 +1,24 @@
 //! Runtime glue for `#[rustango::main]`.
 
+use crate::logging::Format;
+use crate::serve_core;
+use std::process::ExitCode;
+
 /// Lets `#[rustango::main]` resolve `tokio::main` through the rustango
 /// facade, so apps need no direct `tokio` dependency.
 pub use tokio;
 
 /// Stack of the thread `#[rustango::main]` runs on: Windows gives the
 /// real main thread only 1 MiB, too little for a debug build.
-pub const MAIN_STACK_SIZE: usize = crate::serve_core::MAIN_STACK_SIZE;
+pub const MAIN_STACK_SIZE: usize = serve_core::MAIN_STACK_SIZE;
 
 /// Run `body` on a thread named `main` with `stack_size` bytes of
 /// stack, and pass its exit code through; a panic in it resumes here.
-pub fn run_on_main_thread<F>(stack_size: usize, body: F) -> std::process::ExitCode
+pub fn run_on_main_thread<F>(stack_size: usize, body: F) -> ExitCode
 where
-    F: FnOnce() -> std::process::ExitCode + Send + 'static,
+    F: FnOnce() -> ExitCode + Send + 'static,
 {
-    crate::serve_core::set_stack_size(stack_size);
+    serve_core::set_stack_size(stack_size);
     let thread = std::thread::Builder::new()
         .name("main".to_owned())
         .stack_size(stack_size)
@@ -36,14 +40,14 @@ pub fn main_default_filter() -> String {
 
 /// `#[rustango::main]`'s format: `RUSTANGO__LOGGING__FORMAT` from the
 /// env, else from `./.env`; `full` when unset or unknown.
-pub fn main_format() -> crate::logging::Format {
+pub fn main_format() -> Format {
     const KEY: &str = "RUSTANGO__LOGGING__FORMAT";
     let Some(name) = std::env::var(KEY).ok().or_else(|| dotenv_value(KEY)) else {
-        return crate::logging::Format::Full;
+        return Format::Full;
     };
-    crate::logging::Format::from_name(&name).unwrap_or_else(|| {
+    Format::from_name(&name).unwrap_or_else(|| {
         eprintln!("rustango: unknown {KEY}={name:?}; using full");
-        crate::logging::Format::Full
+        Format::Full
     })
 }
 

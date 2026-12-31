@@ -1,9 +1,14 @@
 //! Tables an add-on finds at run time ([`crate::__dynmodels::AdminTables`]),
 //! for the pages of one request. Without an add-on nothing here runs.
 
+use super::form_refusal::FormRefusal;
+use super::helpers;
+use crate::sql;
+use crate::sql::Pool;
+use serde_json::{json, Value};
 use std::sync::Arc;
 
-use axum::extract::{FromRequestParts as _, Path, RawPathParams, Request};
+use axum::extract::{FromRequestParts as _, MatchedPath, Path, RawPathParams, Request};
 use axum::http::request::Parts;
 use axum::response::Response;
 
@@ -54,10 +59,10 @@ impl RuntimeTables {
         &self,
         model: &'static ModelSchema,
         e: &crate::sql::ExecError,
-    ) -> Option<super::form_refusal::FormRefusal> {
+    ) -> Option<FormRefusal> {
         let rule = e.broken_rule(&self.page(model.table)?.rules)?;
         let columns: Vec<&str> = rule.columns.iter().map(String::as_str).collect();
-        let refusal = super::form_refusal::FormRefusal::at(model, &columns, rule.message());
+        let refusal = FormRefusal::at(model, &columns, rule.message());
         Some(refusal)
     }
 
@@ -85,12 +90,7 @@ impl RuntimeTables {
 
     /// Add the tables this user may view to the sidebar, under the lister's
     /// heading, which a user without the lister's page has too.
-    pub(crate) fn list_in(
-        &self,
-        groups: &mut Vec<serde_json::Value>,
-        state: &AppState,
-        active: Option<&str>,
-    ) {
+    pub(crate) fn list_in(&self, groups: &mut Vec<Value>, state: &AppState, active: Option<&str>) {
         let Some(lister) = finder(state).map(AdminTables::listed_by) else {
             return;
         };
@@ -110,7 +110,7 @@ impl RuntimeTables {
         if entries.is_empty() {
             return;
         }
-        let framework = |g: &serde_json::Value| g["framework"] == true;
+        let framework = |g: &Value| g["framework"] == true;
         let own = groups
             .iter_mut()
             .find(|g| !framework(g) && g["app"] == heading);
@@ -119,7 +119,7 @@ impl RuntimeTables {
             return;
         }
         let at = groups.iter().position(framework).unwrap_or(groups.len());
-        let group = serde_json::json!({
+        let group = json!({
             "app": heading, "framework": false, "fold_start": false, "models": entries,
         });
         groups.insert(at, group);
@@ -128,7 +128,7 @@ impl RuntimeTables {
     /// The same tables as tiles for the home page.
     pub(crate) fn tiles_in(
         &self,
-        groups: &mut Vec<serde_json::Value>,
+        groups: &mut Vec<Value>,
         state: &AppState,
         may_add: impl Fn(&str) -> bool,
     ) {
@@ -156,14 +156,14 @@ impl RuntimeTables {
 /// The most tables the sidebar lists; the page "Tables" has them all.
 const SIDEBAR: usize = 50;
 
-fn entry(label: &str, table: &str, active: bool) -> serde_json::Value {
-    serde_json::json!({ "name": label, "label": label, "table": table, "active": active })
+fn entry(label: &str, table: &str, active: bool) -> Value {
+    json!({ "name": label, "label": label, "table": table, "active": active })
 }
 
 /// The codenames of the runtime tables on `pool`, for a command.
 #[cfg(feature = "admin-staff")]
 pub(crate) async fn codenames_on(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
 ) -> Result<std::collections::BTreeSet<String>, AdminTableError> {
     let Some(tables) = admin_tables() else {
         return Ok(std::collections::BTreeSet::new());
@@ -198,12 +198,11 @@ pub(crate) async fn find(mut state: AppState, parts: &mut Parts) -> Result<AppSt
     let Some((_, table)) = params.iter().find(|(name, _)| *name == "table") else {
         return Ok(state);
     };
-    if super::helpers::served_entry(table).is_some() || !state.is_visible(table) {
+    if helpers::served_entry(table).is_some() || !state.is_visible(table) {
         return Ok(state);
     }
     let named = shows_links(parts);
-    let linked =
-        |to: &str| named && super::helpers::served_entry(to).is_none() && state.is_visible(to);
+    let linked = |to: &str| named && helpers::served_entry(to).is_none() && state.is_visible(to);
     let found = finder.find(table, &linked, &state.pool).await;
     let page = found.map_err(|e| refused(table, e))?;
     let Some(page) = page.filter(|p| p.model.table == table) else {
@@ -247,11 +246,11 @@ pub(crate) async fn goes_along(
         return Ok(Vec::new());
     }
     // Only counts, and on every page of a row: no locks.
-    let mut tx = crate::sql::transaction_pool(&state.pool).await?;
+    let mut tx = sql::transaction_pool(&state.pool).await?;
     let mut found: Vec<(&'static ModelSchema, Cascaded, i64)> = Vec::new();
     for (child, reached, how) in cascaded_rows(&mut tx, model, rows, false).await? {
         let count = crate::core::CountQuery::new(child, reached);
-        let n = crate::sql::count_rows_on(&mut tx, &count).await?;
+        let n = sql::count_rows_on(&mut tx, &count).await?;
         match found
             .iter_mut()
             .find(|(c, h, _)| c.table == child.table && *h == how)
@@ -287,8 +286,8 @@ pub(crate) async fn goes_along(
 /// Whether the page may show the rows its links point to: the list, one row
 /// and the forms do.
 fn shows_links(parts: &Parts) -> bool {
-    let path = parts.extensions.get::<axum::extract::MatchedPath>();
-    let path = path.map_or("", axum::extract::MatchedPath::as_str);
+    let path = parts.extensions.get::<MatchedPath>();
+    let path = path.map_or("", MatchedPath::as_str);
     let without = ["/__action", "/__autocomplete", "/delete"];
     !path.contains("/__data/") && !without.iter().any(|end| path.ends_with(end))
 }
@@ -316,7 +315,7 @@ pub(crate) fn buttons(
     parts: &Parts,
     model: &'static ModelSchema,
     query: &str,
-) -> Vec<serde_json::Value> {
+) -> Vec<Value> {
     let Some(page) = state.runtime.page(model.table) else {
         return Vec::new();
     };
@@ -329,14 +328,14 @@ pub(crate) fn buttons(
             false => String::new(),
         };
         let path = format!("/{}/__data/{}{query}", model.table, b.page);
-        serde_json::json!({ "label": b.label, "url": ctx.url(&path) })
+        json!({ "label": b.label, "url": ctx.url(&path) })
     };
     buttons.into_iter().flatten().map(link).collect()
 }
 
 /// The runtime table a request read, for [`Served::check`].
 #[derive(Clone, Default)]
-pub(crate) struct Served(Arc<std::sync::OnceLock<(&'static ModelSchema, crate::sql::Pool)>>);
+pub(crate) struct Served(Arc<std::sync::OnceLock<(&'static ModelSchema, Pool)>>);
 
 impl Served {
     /// `response`, or a 503 when it failed because its table changed under it.
@@ -363,7 +362,7 @@ fn refused(table: &str, e: AdminTableError) -> AdminError {
     match e {
         AdminTableError::Shown(message) => AdminError::Conflict {
             message,
-            details: serde_json::json!({ "table": table }),
+            details: json!({ "table": table }),
         },
         AdminTableError::Changing => AdminError::TableChanging {
             table: table.to_owned(),
@@ -388,5 +387,5 @@ pub(crate) fn tenant_schema(source: &StateSource, req: &Request) -> Option<Arc<s
     };
     #[cfg(not(feature = "tenancy"))]
     let _ = req;
-    crate::sql::tenant_schema_of(&state.pool).map(Arc::from)
+    sql::tenant_schema_of(&state.pool).map(Arc::from)
 }

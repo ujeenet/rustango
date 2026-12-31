@@ -49,8 +49,9 @@
 //! There is no middleware: you must attach the returned `Set-Cookie`
 //! to the response yourself.
 
-use axum::http::HeaderMap;
+use axum::http::{header, HeaderMap, HeaderValue};
 use axum::response::Response;
+use std::slice;
 use std::str::FromStr;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -259,7 +260,7 @@ fn capped_cookie(secret: &[u8], mut existing: Vec<Message>) -> String {
 /// boundary that fits [`MAX_COOKIE_BYTES`] (tags too, if they alone overflow).
 fn truncate_to_fit(secret: &[u8], mut msg: Message) -> String {
     let fits =
-        |m: &Message| set_cookie(secret, std::slice::from_ref(m), false).len() <= MAX_COOKIE_BYTES;
+        |m: &Message| set_cookie(secret, slice::from_ref(m), false).len() <= MAX_COOKIE_BYTES;
     let full = std::mem::take(&mut msg.body);
     if !fits(&msg) {
         msg.tags.clear();
@@ -288,7 +289,7 @@ fn truncate_to_fit(secret: &[u8], mut msg: Message) -> String {
         of = full.len(),
         "message alone exceeds {MAX_COOKIE_BYTES} bytes — truncated its body"
     );
-    set_cookie(secret, std::slice::from_ref(&msg), false)
+    set_cookie(secret, slice::from_ref(&msg), false)
 }
 
 /// Read every staged message, plus a clear-cookie value to attach to
@@ -372,11 +373,11 @@ pub fn redirect_with_message(
         .status(axum::http::StatusCode::FOUND)
         .body(axum::body::Body::empty())
         .expect("302 + empty body is always valid");
-    if let Ok(v) = axum::http::HeaderValue::from_str(url) {
-        res.headers_mut().insert(axum::http::header::LOCATION, v);
+    if let Ok(v) = HeaderValue::from_str(url) {
+        res.headers_mut().insert(header::LOCATION, v);
     }
-    if let Ok(v) = axum::http::HeaderValue::from_str(&cookie) {
-        res.headers_mut().append(axum::http::header::SET_COOKIE, v);
+    if let Ok(v) = HeaderValue::from_str(&cookie) {
+        res.headers_mut().append(header::SET_COOKIE, v);
     }
     res
 }
@@ -486,19 +487,17 @@ fn verify_sig(secret: &[u8], payload: &[u8], sig: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
 
     const SECRET: &[u8] = b"test-secret-32-bytes-aaaaaaaaaaaa";
 
-    fn empty_headers() -> axum::http::HeaderMap {
-        axum::http::HeaderMap::new()
+    fn empty_headers() -> HeaderMap {
+        HeaderMap::new()
     }
 
-    fn headers_with(cookie: &str) -> axum::http::HeaderMap {
-        let mut h = axum::http::HeaderMap::new();
-        h.insert(
-            axum::http::header::COOKIE,
-            axum::http::HeaderValue::from_str(cookie).unwrap(),
-        );
+    fn headers_with(cookie: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(header::COOKIE, HeaderValue::from_str(cookie).unwrap());
         h
     }
 
@@ -628,7 +627,7 @@ mod tests {
 
     #[test]
     fn five_shortcuts_emit_the_right_level() {
-        let cases: &[(fn(&[u8], &axum::http::HeaderMap, &str) -> String, Level)] = &[
+        let cases: &[(fn(&[u8], &HeaderMap, &str) -> String, Level)] = &[
             (debug, Level::Debug),
             (info, Level::Info),
             (success, Level::Success),
@@ -740,10 +739,10 @@ mod tests {
 
     /// Pull `name=value` off a response's `Set-Cookie` so the next
     /// request can send it back.
-    fn set_cookie_value(res: &axum::response::Response) -> String {
+    fn set_cookie_value(res: &Response) -> String {
         let v = res
             .headers()
-            .get(axum::http::header::SET_COOKIE)
+            .get(header::SET_COOKIE)
             .expect("Set-Cookie present");
         cookie_from_set(v.to_str().unwrap())
     }
@@ -752,15 +751,15 @@ mod tests {
     fn redirect_with_message_emits_302_with_location_and_set_cookie() {
         let res =
             redirect_with_message(SECRET, &empty_headers(), Level::Success, "Saved.", "/items");
-        assert_eq!(res.status(), axum::http::StatusCode::FOUND);
+        assert_eq!(res.status(), StatusCode::FOUND);
         let loc = res
             .headers()
-            .get(axum::http::header::LOCATION)
+            .get(header::LOCATION)
             .unwrap()
             .to_str()
             .unwrap();
         assert_eq!(loc, "/items");
-        assert!(res.headers().get(axum::http::header::SET_COOKIE).is_some());
+        assert!(res.headers().get(header::SET_COOKIE).is_some());
     }
 
     #[test]
@@ -833,13 +832,13 @@ mod tests {
             "Note.",
             "/safe\r\nX: y",
         );
-        assert_eq!(res.status(), axum::http::StatusCode::FOUND);
+        assert_eq!(res.status(), StatusCode::FOUND);
         assert!(
-            res.headers().get(axum::http::header::LOCATION).is_none(),
+            res.headers().get(header::LOCATION).is_none(),
             "CRLF URL must be dropped",
         );
         // The cookie still rides along, so the message isn't lost.
-        assert!(res.headers().get(axum::http::header::SET_COOKIE).is_some());
+        assert!(res.headers().get(header::SET_COOKIE).is_some());
     }
 
     /// Anyone can sign with an empty key, so such a cookie proves nothing.

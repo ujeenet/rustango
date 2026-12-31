@@ -73,13 +73,19 @@
 //!     .await?;
 //! ```
 
+use crate::auth::grants;
 use crate::core::Model as _;
 use crate::core::{
-    Assignment, DeleteQuery, Filter, InsertQuery, Op, SqlValue, UpdateQuery, WhereExpr,
+    Assignment, DeleteQuery, Filter, InsertQuery, ModelSchema, Op, QueryError, SelectQuery,
+    SqlValue, UpdateQuery, WhereExpr,
 };
-use crate::orm::audit::AuditOp;
-use crate::sql::{Auto, ExecError, Pool, PoolTx};
-use crate::Model;
+use crate::orm::audit;
+use crate::orm::audit::{AuditOp, PendingEntry};
+use crate::sql::{Auto, ExecError, Pool, PoolTx, UnsavedRow};
+use crate::{sql, Model};
+use serde_json::{json, Value};
+use std::fmt;
+use std::sync::{atomic, Arc};
 
 use crate::auth::grants::{replaced, Effective, Holder, RequestPerms};
 pub use crate::auth::grants::{
@@ -146,8 +152,8 @@ impl RoleId {
     }
 }
 
-impl std::fmt::Display for RoleId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for RoleId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
     }
 }
@@ -157,7 +163,7 @@ impl Role {
     ///
     /// # Errors
     /// [`UnsavedRow`](crate::sql::UnsavedRow) when `id` is unset.
-    pub fn role_id(&self) -> Result<RoleId, crate::sql::UnsavedRow> {
+    pub fn role_id(&self) -> Result<RoleId, UnsavedRow> {
         self.id.require().map(RoleId)
     }
 }
@@ -167,7 +173,7 @@ impl User {
     ///
     /// # Errors
     /// [`UnsavedRow`](crate::sql::UnsavedRow) when `id` is unset.
-    pub fn user_id(&self) -> Result<UserId, crate::sql::UnsavedRow> {
+    pub fn user_id(&self) -> Result<UserId, UnsavedRow> {
         self.id.require().map(UserId::new)
     }
 }
@@ -258,7 +264,7 @@ pub struct Role {
         help_text = "Free-form JSON for your app, e.g. `{\"theme\": \"dark\"}`. The framework never reads it. Default `{}`."
     )]
     #[rustango(verbose_name = "Data")]
-    pub data: serde_json::Value,
+    pub data: Value,
     /// Made or adopted by the framework: seeds and SSO role maps find a role
     /// by name only when this is set, and only a superuser may change it.
     #[rustango(default = "false")]
@@ -371,7 +377,7 @@ pub struct UserPermission {
         help_text = "Free-form JSON about the override, e.g. `{\"reason\": \"audit\"}`. Permission checks never read it. Default `{}`."
     )]
     #[rustango(verbose_name = "Data")]
-    pub data: serde_json::Value,
+    pub data: Value,
 }
 
 // ------------------------------------------------------------------ ensure_tables (DDL)
@@ -397,7 +403,7 @@ pub async fn ensure_tables(pool: &Pool) -> Result<(), ExecError> {
     ]);
     crate::migrate::apply_idempotent(pool, &snapshot).await?;
     // Every grant change leaves an audit row.
-    crate::orm::audit::ensure_table(pool).await?;
+    audit::ensure_table(pool).await?;
     Ok(())
 }
 
@@ -442,7 +448,7 @@ pub fn max_role_name_len() -> u32 {
     limit(Role::SCHEMA, "name")
 }
 
-fn limit(model: &'static crate::core::ModelSchema, field: &str) -> u32 {
+fn limit(model: &'static ModelSchema, field: &str) -> u32 {
     model
         .field(field)
         .and_then(|f| f.max_length)
@@ -451,13 +457,9 @@ fn limit(model: &'static crate::core::ModelSchema, field: &str) -> u32 {
 
 /// Refuse a value longer than `model.field` holds before any read or
 /// write, so a revoke cannot pass as done and no backend cuts the name.
-fn fits(
-    model: &'static crate::core::ModelSchema,
-    field: &str,
-    value: &str,
-) -> Result<(), TenancyError> {
+fn fits(model: &'static ModelSchema, field: &str, value: &str) -> Result<(), TenancyError> {
     let Some(f) = model.field(field) else {
-        return Err(ExecError::from(crate::core::QueryError::UnknownField {
+        return Err(ExecError::from(QueryError::UnknownField {
             model: model.name,
             field: field.to_owned(),
         })
@@ -465,15 +467,13 @@ fn fits(
     };
     match crate::core::validate_value(model.name, f, &SqlValue::from(value.to_owned())) {
         Ok(()) => Ok(()),
-        Err(crate::core::QueryError::MaxLengthExceeded { max, actual, .. }) => {
-            Err(GrantRefusal::TooLong {
-                model: model.name,
-                field: f.name,
-                max,
-                actual,
-            }
-            .into())
+        Err(QueryError::MaxLengthExceeded { max, actual, .. }) => Err(GrantRefusal::TooLong {
+            model: model.name,
+            field: f.name,
+            max,
+            actual,
         }
+        .into()),
         Err(e) => Err(ExecError::from(e).into()),
     }
 }
@@ -504,7 +504,7 @@ pub async fn create_role(
         id: Auto::default(),
         name: name.to_owned(),
         description: description.to_owned(),
-        data: serde_json::Value::Object(serde_json::Map::new()),
+        data: Value::Object(serde_json::Map::new()),
         managed: true,
     };
     role.save(pool).await?;
@@ -544,7 +544,7 @@ pub async fn get_or_create_role(
                 values: vec![
                     SqlValue::from(name_s.clone()),
                     SqlValue::from(description.clone()),
-                    SqlValue::Json(serde_json::json!({})),
+                    SqlValue::Json(json!({})),
                     SqlValue::from(true),
                 ],
                 returning: vec![],
@@ -553,7 +553,7 @@ pub async fn get_or_create_role(
                 table_lock_wait: None,
             };
             // Audited only when this call made the row, not a racing one.
-            if !crate::sql::insert_or_ignore_tx(tx, &query).await? {
+            if !sql::insert_or_ignore_tx(tx, &query).await? {
                 return Ok(());
             }
             // The audited create, as `Role::save` writes it.
@@ -563,7 +563,7 @@ pub async fn get_or_create_role(
                 .filter(|r| r.name == name_s)
                 .map(|r| {
                     let op = AuditOp::Create;
-                    let changes = crate::orm::audit::snapshot_changes(&role_fields(r));
+                    let changes = audit::snapshot_changes(&role_fields(r));
                     grant_entry(Role::SCHEMA.table, &r.id, op, Grantor::System, changes)
                 })
                 .collect();
@@ -605,12 +605,12 @@ pub async fn adopt_role(name: &str, pool: &Pool) -> Result<RoleId, TenancyError>
                 where_clause: WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(id))),
                 table_lock_wait: None,
             };
-            crate::sql::update_tx(&adopt, tx).await?;
+            sql::update_tx(&adopt, tx).await?;
             let now = Role {
                 managed: true,
                 ..role.clone()
             };
-            let diff = crate::orm::audit::diff_changes(&role_fields(&role), &role_fields(&now));
+            let diff = audit::diff_changes(&role_fields(&role), &role_fields(&now));
             let op = AuditOp::Update;
             emit_grants(
                 tx,
@@ -631,11 +631,11 @@ pub async fn adopt_role(name: &str, pool: &Pool) -> Result<RoleId, TenancyError>
         .ok_or_else(|| TenancyError::Validation(format!("role `{name}` was not adopted")))
 }
 
-fn role_fields(r: &Role) -> [(&'static str, serde_json::Value); 3] {
+fn role_fields(r: &Role) -> [(&'static str, Value); 3] {
     [
-        ("name", serde_json::json!(r.name)),
-        ("description", serde_json::json!(r.description)),
-        ("managed", serde_json::json!(r.managed)),
+        ("name", json!(r.name)),
+        ("description", json!(r.description)),
+        ("managed", json!(r.managed)),
     ]
 }
 
@@ -670,14 +670,14 @@ pub(crate) async fn managed_roles_named_tx(
         return Ok(Vec::new());
     }
     let rows = roles_named(names).fetch_on(&mut *tx).await?;
-    Ok(crate::auth::grants::only_managed(rows, names)?)
+    Ok(grants::only_managed(rows, names)?)
 }
 
 async fn managed_role_by_name(name: &str, pool: &Pool) -> Result<Option<RoleId>, TenancyError> {
     use crate::sql::FetcherPool as _;
     let names = [name.to_owned()];
     let rows = roles_named(&names).fetch(pool).await?;
-    match crate::auth::grants::only_managed(rows, &names)?.first() {
+    match grants::only_managed(rows, &names)?.first() {
         Some(r) => Ok(Some(r.role_id()?)),
         None => Ok(None),
     }
@@ -731,7 +731,7 @@ pub async fn user_roles(uid: UserId, pool: &Pool) -> Result<Vec<(RoleId, String)
     Ok(roles
         .into_iter()
         .map(|r| Ok((r.role_id()?, r.name)))
-        .collect::<Result<_, crate::sql::UnsavedRow>>()?)
+        .collect::<Result<_, UnsavedRow>>()?)
 }
 
 // ------------------------------------------------------------------ Grant changes
@@ -790,8 +790,8 @@ async fn acting(by: Grantor, pool: &Pool) -> Result<Acting, TenancyError> {
 /// A database error.
 pub(crate) async fn builtin_grants_held(pool: &Pool) -> Result<bool, TenancyError> {
     for model in HolderKind::TenantUser.tables().grant_models() {
-        let any = crate::core::CountQuery::exists(crate::core::SelectQuery::new(model));
-        if crate::sql::count_rows_on(pool, &any).await? > 0 {
+        let any = crate::core::CountQuery::exists(SelectQuery::new(model));
+        if sql::count_rows_on(pool, &any).await? > 0 {
             return Ok(true);
         }
     }
@@ -835,29 +835,29 @@ pub async fn clear_builtin_grants(pool: &Pool) -> Result<u64, TenancyError> {
                 .into(),
         ));
     }
-    let removed = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let removed = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let count = removed.clone();
     in_write_tx(pool, move |tx| {
         Box::pin(async move {
             let mut entries = Vec::new();
             for model in HolderKind::TenantUser.tables().grant_models() {
                 let id = model.field("id").into_iter().collect::<Vec<_>>();
-                let q = crate::core::SelectQuery::new(model);
+                let q = SelectQuery::new(model);
                 for row in crate::sql::select_rows_as_json_tx(tx, &q, &id).await? {
                     let pk = Auto::Set(row["id"].as_i64().unwrap_or_default());
                     let op = AuditOp::Delete;
-                    let none = serde_json::json!({});
+                    let none = json!({});
                     entries.push(grant_entry(model.table, &pk, op, Grantor::System, none));
                 }
                 let all = DeleteQuery::new(model, WhereExpr::And(Vec::new()));
-                let n = crate::sql::delete_tx(&all, tx).await?;
-                count.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+                let n = sql::delete_tx(&all, tx).await?;
+                count.fetch_add(n, atomic::Ordering::Relaxed);
             }
             emit_grants(tx, entries).await
         })
     })
     .await?;
-    Ok(removed.load(std::sync::atomic::Ordering::Relaxed))
+    Ok(removed.load(atomic::Ordering::Relaxed))
 }
 
 /// Run `write` in a write transaction on `pool`: committed on success.
@@ -869,7 +869,7 @@ where
         Box<dyn std::future::Future<Output = Result<(), TenancyError>> + Send + 't>,
     >,
 {
-    let mut tx = crate::sql::write_tx(pool).await?;
+    let mut tx = sql::write_tx(pool).await?;
     match write(&mut tx).await {
         Ok(()) => Ok(tx.commit().await?),
         Err(e) => {
@@ -886,9 +886,10 @@ fn grant_entry(
     id: &Auto<i64>,
     op: AuditOp,
     by: Grantor,
-    changes: serde_json::Value,
-) -> crate::orm::audit::PendingEntry {
-    use crate::orm::audit::{current_source, AuditSource, PendingEntry};
+    changes: Value,
+) -> PendingEntry {
+    use crate::orm::audit::current_source;
+    use crate::orm::audit::AuditSource;
     let source = match by {
         Grantor::User(u) => AuditSource::User { id: u.to_string() },
         Grantor::System => current_source(),
@@ -897,35 +898,29 @@ fn grant_entry(
     PendingEntry::new(table, pk, op, source, changes)
 }
 
-async fn emit_grants(
-    tx: &mut PoolTx<'_>,
-    entries: Vec<crate::orm::audit::PendingEntry>,
-) -> Result<(), TenancyError> {
+async fn emit_grants(tx: &mut PoolTx<'_>, entries: Vec<PendingEntry>) -> Result<(), TenancyError> {
     if !entries.is_empty() {
-        crate::orm::audit::__emit_many_tx(tx, &entries).await?;
+        audit::__emit_many_tx(tx, &entries).await?;
     }
     Ok(())
 }
 
-fn role_perm_snapshot(r: &RolePermission) -> serde_json::Value {
-    crate::orm::audit::snapshot_changes(&[
-        ("role_id", serde_json::json!(r.role_id)),
-        ("codename", serde_json::json!(r.codename)),
+fn role_perm_snapshot(r: &RolePermission) -> Value {
+    audit::snapshot_changes(&[
+        ("role_id", json!(r.role_id)),
+        ("codename", json!(r.codename)),
     ])
 }
 
-fn user_role_snapshot(r: &UserRole) -> serde_json::Value {
-    crate::orm::audit::snapshot_changes(&[
-        ("user_id", serde_json::json!(r.user_id)),
-        ("role_id", serde_json::json!(r.role_id)),
-    ])
+fn user_role_snapshot(r: &UserRole) -> Value {
+    audit::snapshot_changes(&[("user_id", json!(r.user_id)), ("role_id", json!(r.role_id))])
 }
 
-fn user_perm_fields(r: &UserPermission) -> [(&'static str, serde_json::Value); 3] {
+fn user_perm_fields(r: &UserPermission) -> [(&'static str, Value); 3] {
     [
-        ("user_id", serde_json::json!(r.user_id)),
-        ("codename", serde_json::json!(r.codename)),
-        ("granted", serde_json::json!(r.granted)),
+        ("user_id", json!(r.user_id)),
+        ("codename", json!(r.codename)),
+        ("granted", json!(r.granted)),
     ]
 }
 
@@ -1005,7 +1000,7 @@ pub async fn grant_role_perm(
                 table_lock_wait: None,
             };
             // A racing call that made the row audits it, not this one.
-            if !crate::sql::insert_or_ignore_tx(tx, &query).await? {
+            if !sql::insert_or_ignore_tx(tx, &query).await? {
                 return Ok(());
             }
             let created = role_perm_rows(tx, role_id, &codename).await?;
@@ -1066,7 +1061,7 @@ pub async fn revoke_role_perm(
                     },
                 ]),
             };
-            crate::sql::delete_tx(&query, tx).await?;
+            sql::delete_tx(&query, tx).await?;
             let entries = gone
                 .iter()
                 .map(|r| {
@@ -1140,7 +1135,7 @@ async fn assign_role_in(
         table_lock_wait: None,
     };
     // A racing call that made the row audits it, not this one.
-    if !crate::sql::insert_or_ignore_tx(tx, &query).await? {
+    if !sql::insert_or_ignore_tx(tx, &query).await? {
         return Ok(());
     }
     let created = user_role_rows(tx, user_id, role_id).await?;
@@ -1196,7 +1191,7 @@ async fn remove_role_in(
             },
         ]),
     };
-    crate::sql::delete_tx(&query, tx).await?;
+    sql::delete_tx(&query, tx).await?;
     let entries = gone
         .iter()
         .map(|r| {
@@ -1255,7 +1250,7 @@ pub async fn set_user_perm(
                     SqlValue::from(user_id.get()),
                     SqlValue::from(codename.clone()),
                     SqlValue::from(granted),
-                    SqlValue::Json(serde_json::json!({})),
+                    SqlValue::Json(json!({})),
                 ],
                 returning: vec![],
                 on_conflict: None,
@@ -1265,12 +1260,12 @@ pub async fn set_user_perm(
             let table = UserPermission::SCHEMA.table;
             // Only the call that made the row audits its create; any
             // other call updates the row it then reads.
-            if crate::sql::insert_or_ignore_tx(tx, &query).await? {
+            if sql::insert_or_ignore_tx(tx, &query).await? {
                 let entries = user_perm_rows(tx, user_id, &codename)
                     .await?
                     .iter()
                     .map(|r| {
-                        let now = crate::orm::audit::snapshot_changes(&user_perm_fields(r));
+                        let now = audit::snapshot_changes(&user_perm_fields(r));
                         grant_entry(table, &r.id, AuditOp::Create, by, now)
                     })
                     .collect();
@@ -1294,10 +1289,10 @@ pub async fn set_user_perm(
                     )),
                     table_lock_wait: None,
                 };
-                crate::sql::update_tx(&flip, tx).await?;
+                sql::update_tx(&flip, tx).await?;
                 let was = user_perm_fields(&row);
                 let now = UserPermission { granted, ..row };
-                let diff = crate::orm::audit::diff_changes(&was, &user_perm_fields(&now));
+                let diff = audit::diff_changes(&was, &user_perm_fields(&now));
                 let op = AuditOp::Update;
                 entries.push(grant_entry(table, &now.id, op, by, diff));
             }
@@ -1345,7 +1340,7 @@ pub async fn clear_user_perm(
                     },
                 ]),
             };
-            crate::sql::delete_tx(&query, tx).await?;
+            sql::delete_tx(&query, tx).await?;
             let entries = gone
                 .iter()
                 .map(|r| {
@@ -1354,7 +1349,7 @@ pub async fn clear_user_perm(
                         &r.id,
                         AuditOp::Delete,
                         by,
-                        crate::orm::audit::snapshot_changes(&user_perm_fields(r)),
+                        audit::snapshot_changes(&user_perm_fields(r)),
                     )
                 })
                 .collect();
@@ -1414,7 +1409,7 @@ pub async fn user_permissions(uid: UserId, pool: &Pool) -> Result<Vec<String>, T
 /// }
 /// ```
 #[derive(Clone, Debug)]
-pub struct CallerPerms(std::sync::Arc<Effective>);
+pub struct CallerPerms(Arc<Effective>);
 
 impl CallerPerms {
     /// `uid`'s codenames on `pool`, through the request's cache in `ext`:
@@ -1513,8 +1508,8 @@ impl<const N: usize> From<[&str; N]> for PermRule {
     }
 }
 
-impl std::fmt::Display for PermRule {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for PermRule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {
             Need::All(c) => f.write_str(&c.join(", ")),
             Need::Any(c) => write!(f, "one of {}", c.join(", ")),
@@ -1633,13 +1628,11 @@ pub async fn seed_reserved_codename(
             SqlValue::from(display_name.to_owned()),
         ],
     );
-    crate::sql::insert_or_ignore(&query, pool)
-        .await
-        .map_err(|e| {
-            TenancyError::Validation(format!(
-                "seed_reserved_codename: INSERT for `{codename}` failed: {e}"
-            ))
-        })?;
+    sql::insert_or_ignore(&query, pool).await.map_err(|e| {
+        TenancyError::Validation(format!(
+            "seed_reserved_codename: INSERT for `{codename}` failed: {e}"
+        ))
+    })?;
     Ok(())
 }
 
@@ -1692,7 +1685,7 @@ mod typed_id_tests {
             id: Auto::default(),
             name: "r".into(),
             description: String::new(),
-            data: serde_json::json!({}),
+            data: json!({}),
             managed: false,
         };
         assert!(role.role_id().is_err());
@@ -1739,7 +1732,7 @@ pub fn codename_for<T: crate::core::Model>(action: &str) -> String {
 pub async fn has_perm_for_model<T: crate::core::Model>(
     uid: UserId,
     action: &str,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
 ) -> Result<bool, TenancyError> {
     has_perm(uid, &codename_for::<T>(action), pool).await
 }
@@ -1752,7 +1745,7 @@ pub async fn grant_role_perm_for_model<T: crate::core::Model>(
     by: Grantor,
     role_id: RoleId,
     action: &str,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
 ) -> Result<(), TenancyError> {
     grant_role_perm(by, role_id, &codename_for::<T>(action), pool).await
 }
@@ -1765,7 +1758,7 @@ pub async fn revoke_role_perm_for_model<T: crate::core::Model>(
     by: Grantor,
     role_id: RoleId,
     action: &str,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
 ) -> Result<(), TenancyError> {
     revoke_role_perm(by, role_id, &codename_for::<T>(action), pool).await
 }
@@ -1779,7 +1772,7 @@ pub async fn set_user_perm_for_model<T: crate::core::Model>(
     uid: UserId,
     action: &str,
     granted: bool,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
 ) -> Result<(), TenancyError> {
     set_user_perm(by, uid, &codename_for::<T>(action), granted, pool).await
 }
@@ -1792,7 +1785,7 @@ pub async fn clear_user_perm_for_model<T: crate::core::Model>(
     by: Grantor,
     uid: UserId,
     action: &str,
-    pool: &crate::sql::Pool,
+    pool: &Pool,
 ) -> Result<(), TenancyError> {
     clear_user_perm(by, uid, &codename_for::<T>(action), pool).await
 }

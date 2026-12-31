@@ -3,9 +3,13 @@
 
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "serializer"))]
 
+use axum::{Extension, Router};
+use chrono::Utc;
+use rustango::orm::audit::AuditLog;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::Barrier;
 
 use axum::body::Body;
 use axum::http::{header, request::Parts, Request};
@@ -14,10 +18,11 @@ use rustango::api::viewset::{HookError, ViewSet, ViewSetFilter, WriteCtx, WriteH
 use rustango::core::{Column as _, Filter, Model as _, ModelSchema, Op, SqlValue, WhereExpr};
 use rustango::http::api_errors::ApiError;
 use rustango::sql::{
-    Auto, CounterPool as _, DialectKind, FetcherPool as _, FetcherTx as _, ForeignKey, Pool,
+    sqlx, Auto, CounterPool as _, DialectKind, ExecError, FetcherPool as _, FetcherTx as _,
+    ForeignKey, Pool,
 };
 use rustango::testkit::two_tenants::{Side, TwoTenants};
-use rustango::{tri_dialect_test, Model, Serializer};
+use rustango::{sql, tri_dialect_test, Model, Serializer};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -40,7 +45,7 @@ pub struct Post {
     pub api_token: String,
     pub topic: Option<ForeignKey<Topic>>,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<chrono::DateTime<Utc>>,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -101,7 +106,7 @@ async fn seed(pool: &Pool, tag: &str) {
 struct Hooks {
     seen: Arc<Mutex<Vec<String>>>,
     /// Both sides of a deadlock hold their first lock before the second.
-    meet: Option<Arc<tokio::sync::Barrier>>,
+    meet: Option<Arc<Barrier>>,
 }
 
 impl Hooks {
@@ -141,11 +146,11 @@ impl Hooks {
             }
             "query" => {
                 let sql = "SELECT * FROM vwh_gone";
-                rustango::sql::raw_execute_tx(sql, Vec::new(), ctx.tx()).await?;
+                sql::raw_execute_tx(sql, Vec::new(), ctx.tx()).await?;
             }
             "busy" => {
-                let lost = rustango::sql::sqlx::Error::PoolTimedOut;
-                return Err(rustango::sql::ExecError::Driver(lost).into());
+                let lost = sqlx::Error::PoolTimedOut;
+                return Err(ExecError::Driver(lost).into());
             }
             "locked" => {
                 let row = Post::objects().filter("id", 1_i64).nowait();
@@ -156,14 +161,14 @@ impl Hooks {
             "closed_topic" => ctx.set(Post::topic, Some(ForeignKey::new(2)))?,
             "owner" => ctx.set(Post::owner_id, 8)?,
             "token" => ctx.set(Post::api_token, "t")?,
-            "deleted" => ctx.set(Post::deleted_at, Some(chrono::Utc::now()))?,
+            "deleted" => ctx.set(Post::deleted_at, Some(Utc::now()))?,
             "key" => ctx.set(Post::id, 99)?,
             "title" => ctx.set(Post::title, "hooked")?,
             "move" => {
                 let moved = Post::objects().where_(Post::area.eq("eu"));
                 let query = moved.update().set("area", "us").compile();
-                let query = query.map_err(rustango::sql::ExecError::from)?;
-                rustango::sql::update_tx(&query, ctx.tx()).await?;
+                let query = query.map_err(ExecError::from)?;
+                sql::update_tx(&query, ctx.tx()).await?;
             }
             "slow" => tokio::time::sleep(Duration::from_secs(30)).await,
             "nap" => tokio::time::sleep(Duration::from_millis(150)).await,
@@ -204,7 +209,7 @@ impl WriteHooks for Hooks {
                 None => -1,
             };
             seen.say(format!("after_commit logs={rows}"));
-            Ok::<_, rustango::sql::ExecError>(())
+            Ok::<_, ExecError>(())
         });
         self.at("before_save", ctx).await
     }
@@ -254,20 +259,20 @@ fn posts() -> ViewSet {
         .related_filter("topic", open_topics)
 }
 
-fn app(hooks: &Hooks, pool: &Pool) -> axum::Router {
+fn app(hooks: &Hooks, pool: &Pool) -> Router {
     posts()
         .write_hooks(hooks.clone())
         .hook_timeout(Duration::from_millis(1500))
         .router("/posts", pool.clone())
-        .layer(axum::Extension(pool.clone()))
+        .layer(Extension(pool.clone()))
 }
 
-async fn send(app: &axum::Router, line: &str, told: &str, body: Value) -> (u16, Value) {
+async fn send(app: &Router, line: &str, told: &str, body: Value) -> (u16, Value) {
     send_to(app, None, line, told, body).await
 }
 
 async fn send_to(
-    app: &axum::Router,
+    app: &Router,
     org: Option<&str>,
     line: &str,
     told: &str,
@@ -319,8 +324,8 @@ async fn stored(pool: &Pool) -> (Vec<String>, i64) {
 }
 
 async fn audited(pool: &Pool) -> i64 {
-    rustango::orm::audit::AuditLog::objects()
-        .where_(rustango::orm::audit::AuditLog::entity_table.eq("vwh_post"))
+    AuditLog::objects()
+        .where_(AuditLog::entity_table.eq("vwh_post"))
         .count(pool)
         .await
         .unwrap()
@@ -453,7 +458,7 @@ async fn a_lock_a_hook_misses_is_a_503(pool: &Pool) {
         return;
     }
     let app = app(&Hooks::default(), pool);
-    let mut held = rustango::sql::transaction_pool(pool).await.unwrap();
+    let mut held = sql::transaction_pool(pool).await.unwrap();
     let row = Post::objects().filter("id", 1_i64).select_for_update();
     assert_eq!(row.fetch_tx(&mut held).await.unwrap().len(), 1);
     let new = json!({"title": "new"});
@@ -536,7 +541,7 @@ async fn after_commit_waits_for_the_outer_commit(pool: &Pool) {
     let app = app(&hooks, pool);
     for keep in [false, true] {
         let (router, seen) = (app.clone(), hooks.clone());
-        let done: Result<(), rustango::sql::ExecError> = rustango::atomic!(pool, |_tx| {
+        let done: Result<(), ExecError> = rustango::atomic!(pool, |_tx| {
             let (status, v) = send(&router, "POST /posts", "", json!({"title": "in"})).await;
             assert_eq!(status, 201, "{v}");
             let so_far = seen.taken();
@@ -544,9 +549,7 @@ async fn after_commit_waits_for_the_outer_commit(pool: &Pool) {
             if keep {
                 Ok(())
             } else {
-                Err(rustango::sql::ExecError::Driver(
-                    rustango::sql::sqlx::Error::RowNotFound,
-                ))
+                Err(ExecError::Driver(sqlx::Error::RowNotFound))
             }
         })
         .await;
@@ -630,7 +633,7 @@ async fn a_deadlocked_write_runs_again(pool: &Pool) {
         return;
     }
     let hooks = Hooks {
-        meet: Some(Arc::new(tokio::sync::Barrier::new(2))),
+        meet: Some(Arc::new(Barrier::new(2))),
         ..Hooks::default()
     };
     let app = app(&hooks, pool);
@@ -674,9 +677,7 @@ impl PostIn {
     async fn title_is_free(&self, ctx: &mut ValidateCtx<'_>) -> Result<(), ApiError> {
         assert!(ctx.user_id().is_none() && !ctx.is_superuser());
         if self.title == "broken" {
-            let failed: Result<(), _> = Err(rustango::sql::ExecError::Driver(
-                rustango::sql::sqlx::Error::RowNotFound,
-            ));
+            let failed: Result<(), _> = Err(ExecError::Driver(sqlx::Error::RowNotFound));
             failed.map_err(|e| ApiError::internal(e.to_string()))?;
         }
         let mut same = Post::objects().where_(Post::title.eq(self.title.clone()));
@@ -758,14 +759,9 @@ tri_dialect_test! {
 /// A hook's own writes land in the routed tenant, in both tenant modes.
 async fn a_hook_writes_to_its_own_tenant<DB: rustango::tenancy::TenantDb>(tt: &TwoTenants<DB>) {
     use rustango::tenancy::{session::SessionSecret, ChainResolver, HeaderResolver};
-    tt.create_tables(&[
-        Topic::SCHEMA,
-        Post::SCHEMA,
-        Log::SCHEMA,
-        rustango::orm::audit::AuditLog::SCHEMA,
-    ])
-    .await
-    .expect("tables");
+    tt.create_tables(&[Topic::SCHEMA, Post::SCHEMA, Log::SCHEMA, AuditLog::SCHEMA])
+        .await
+        .expect("tables");
     for side in [Side::A, Side::B] {
         let pool = tt.pool(side).await.expect("pool");
         seed(&pool, "").await;
@@ -781,7 +777,7 @@ async fn a_hook_writes_to_its_own_tenant<DB: rustango::tenancy::TenantDb>(tt: &T
         .serializer::<PostIn>()
         .write_hooks(hooks.clone())
         .tenant_router("/posts")
-        .layer(axum::Extension(ctx));
+        .layer(Extension(ctx));
     let b = Some(tt.slug(Side::B));
     let (status, v) = send_to(
         &app,

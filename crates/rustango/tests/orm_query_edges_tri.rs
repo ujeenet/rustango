@@ -5,11 +5,22 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use chrono::{NaiveDate, TimeZone as _, Utc};
-use rustango::core::{joins::aliased, Join, Op, QueryError, SqlValue, WhereExpr};
+use chrono::{DateTime, NaiveDate, TimeZone as _, Utc};
+use rustango::core::aggregates::sum;
+use rustango::core::{
+    joins::aliased, AggregateExpr, Expr, Filter, Join, Op, QueryError, SqlValue, TypedExpr,
+    WhereExpr, F,
+};
+use rustango::orm::contenttypes::ContentType;
+use rustango::orm::{audit, contenttypes};
 use rustango::prelude::*;
-use rustango::sql::{ExecError, ForeignKey, Pool};
-use rustango::{tri_dialect_test, Model};
+use rustango::query::{DateKind, DateTimeKind, QuerySet};
+use rustango::sql::{sqlx, Auto, DialectKind, ExecError, ForeignKey, Pool};
+use rustango::{sql, tri_dialect_test, Model};
+use serde_json::json;
+use std::fmt;
+use std::sync::{Arc, Mutex};
+use tokio::task;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "oqe_country", app = "oqe")]
@@ -78,7 +89,7 @@ pub struct Day {
     #[rustango(primary_key)]
     pub id: i64,
     pub d: NaiveDate,
-    pub at: chrono::DateTime<Utc>,
+    pub at: DateTime<Utc>,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -118,11 +129,7 @@ pub struct Note {
 }
 
 fn shown_only() -> WhereExpr {
-    WhereExpr::Predicate(rustango::core::Filter::new(
-        "shown",
-        Op::Eq,
-        rustango::core::SqlValue::Bool(true),
-    ))
+    WhereExpr::Predicate(Filter::new("shown", Op::Eq, SqlValue::Bool(true)))
 }
 
 #[derive(Model, Debug, Clone)]
@@ -168,7 +175,7 @@ pub struct Item {
     #[rustango(max_length = 40)]
     pub out: Option<String>,
     pub score: f64,
-    pub created_at: chrono::DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -176,7 +183,7 @@ pub struct Item {
 pub struct Ev {
     #[rustango(primary_key)]
     pub id: i64,
-    pub at: Option<chrono::DateTime<Utc>>,
+    pub at: Option<DateTime<Utc>>,
     pub d: Option<NaiveDate>,
 }
 
@@ -184,7 +191,7 @@ pub struct Ev {
 #[rustango(table = "oqe_small", app = "oqe")]
 pub struct Small {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i32>,
+    pub id: Auto<i32>,
     pub n: i64,
 }
 
@@ -192,7 +199,7 @@ pub struct Small {
 #[rustango(table = "oqe_renamed", app = "oqe")]
 pub struct Renamed {
     #[rustango(primary_key, column = "renamed_id")]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     pub n: i64,
 }
 
@@ -276,9 +283,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<Renamed>(pool).await;
     fresh_table::<Code>(pool).await;
     fresh_table::<Faded>(pool).await;
-    rustango::orm::audit::ensure_table(pool)
-        .await
-        .expect("audit table");
+    audit::ensure_table(pool).await.expect("audit table");
 }
 
 /// A read naming a dropped column fails; SQLite no longer returns its name as the value.
@@ -296,7 +301,7 @@ async fn a_dropped_column_is_an_error(pool: &Pool) {
         d.quote_ident("oqe_faded"),
         d.quote_ident("label")
     );
-    rustango::sql::raw_execute_pool(&sql, Vec::new(), pool)
+    sql::raw_execute_pool(&sql, Vec::new(), pool)
         .await
         .expect("drop column");
     let got = Faded::objects().fetch(pool).await;
@@ -474,18 +479,15 @@ async fn prefetch_soft_by_a_renamed_column(pool: &Pool) {
     .await
     .expect("pet");
     let grouped =
-        rustango::orm::contenttypes::prefetch_soft::<Pet, _>(pool, &[1], "owner_ref", |p| {
-            *p.owner.key()
-        })
-        .await
-        .expect("prefetch_soft by column");
+        contenttypes::prefetch_soft::<Pet, _>(pool, &[1], "owner_ref", |p| *p.owner.key())
+            .await
+            .expect("prefetch_soft by column");
     assert_eq!(grouped.get(&1).map(Vec::len), Some(1));
 }
 
 /// An integer list against a text column matches the stored text on MySQL
 /// and SQLite, as `label IN (10)` does there; PG has no `text = bigint`.
 async fn int_list_against_a_text_column(pool: &Pool) {
-    use rustango::core::SqlValue;
     for (label, rank) in [("10", 1), ("x", 2), ("11", 3)] {
         Token {
             id: uuid::Uuid::new_v4(),
@@ -508,7 +510,7 @@ async fn int_list_against_a_text_column(pool: &Pool) {
             r
         })
     };
-    if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() == DialectKind::Postgres {
         assert!(ranks(Op::In).await.is_err(), "PG compares text to bigint");
         return;
     }
@@ -519,7 +521,6 @@ async fn int_list_against_a_text_column(pool: &Pool) {
 /// `IN` lists match the same rows on every backend, NULLs included; nearby
 /// list lengths share one statement.
 async fn in_lists_match_alike_and_share_a_statement(pool: &Pool) {
-    use rustango::core::SqlValue;
     let ids: Vec<uuid::Uuid> = (0..4).map(|_| uuid::Uuid::new_v4()).collect();
     for (i, id) in ids.iter().enumerate() {
         let label = (i != 3).then(|| format!("t{i}"));
@@ -545,9 +546,7 @@ async fn in_lists_match_alike_and_share_a_statement(pool: &Pool) {
             .map(|s| SqlValue::String((*s).into()))
             .collect::<Vec<_>>()
     };
-    let n = |qs: rustango::query::QuerySet<Token>| async move {
-        qs.fetch(pool).await.expect("fetch").len()
-    };
+    let n = |qs: QuerySet<Token>| async move { qs.fetch(pool).await.expect("fetch").len() };
     assert_eq!(n(count("id", Op::In, uuids(&[0, 2]))).await, 2);
     assert_eq!(n(count("id", Op::NotIn, uuids(&[0]))).await, 3);
     assert_eq!(
@@ -586,8 +585,8 @@ async fn in_lists_match_alike_and_share_a_statement(pool: &Pool) {
     // SQLite binds a UUID as a BLOB, which no JSON list holds: one bind each.
     let (two, four) = (sql(2), sql(4));
     // MySQL pads a short list; the other forms are one bind.
-    let is_mysql = pool.dialect().kind() == rustango::sql::DialectKind::Mysql;
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    let is_mysql = pool.dialect().kind() == DialectKind::Mysql;
+    if pool.dialect().kind() == DialectKind::Sqlite {
         assert_eq!(four.params().len(), 4);
     } else {
         assert_eq!(two.sql, four.sql);
@@ -629,7 +628,6 @@ async fn in_lists_match_alike_and_share_a_statement(pool: &Pool) {
 /// A list matches the same rows whether it is short, padded or long: MySQL
 /// writes the last as JSON. Repeats of the last value make it long.
 async fn a_long_in_list_matches_like_a_short_one(pool: &Pool) {
-    use rustango::core::SqlValue;
     let labels = [
         "abc", "ABC", "\u{e1}bc", "abc ", "\u{df}", "ss", "q\"\\x", "", "10", "010",
     ];
@@ -666,7 +664,7 @@ async fn a_long_in_list_matches_like_a_short_one(pool: &Pool) {
     lists.push(("rank", vec![SqlValue::I32(1), SqlValue::I32(7)]));
     lists.push(("rank", vec![SqlValue::I64(3)]));
     lists.push(("id", vec![SqlValue::Uuid(uuid::Uuid::from_u128(2))]));
-    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() != DialectKind::Postgres {
         lists.push(("label", vec![SqlValue::I64(10), SqlValue::I64(99)]));
         lists.push(("rank", vec![text("1"), text("07")]));
     }
@@ -683,8 +681,6 @@ async fn a_long_in_list_matches_like_a_short_one(pool: &Pool) {
 
 /// An integer sum past `i64` fails; MySQL returned the largest `i64`.
 async fn a_sum_past_i64_is_an_error(pool: &Pool) {
-    use rustango::core::aggregates::sum;
-    use rustango::core::SqlValue;
     for (id, num) in [(1, i64::MAX), (2, -1), (3, 1), (4, 5)] {
         Country { id, num }.insert(pool).await.expect("country");
     }
@@ -723,7 +719,6 @@ async fn a_sum_past_i64_is_an_error(pool: &Pool) {
 
 /// Reverse generic prefetch groups by the PK column's row key.
 async fn prefetch_reverse_generic_by_a_renamed_column(pool: &Pool) {
-    use rustango::orm::contenttypes::{self, ContentType};
     contenttypes::ensure_seeded(pool)
         .await
         .expect("seed content types");
@@ -749,7 +744,7 @@ async fn prefetch_reverse_generic_by_a_renamed_column(pool: &Pool) {
 /// Every generic-relation read applies the target's global scopes, as
 /// `prefetch_generic` does: a row a `QuerySet` hides is hidden by each path.
 async fn generic_reads_apply_global_scopes(pool: &Pool) {
-    use rustango::orm::contenttypes::{self, ContentType, GenericForeignKey};
+    use rustango::orm::contenttypes::GenericForeignKey;
     contenttypes::ensure_seeded(pool)
         .await
         .expect("seed content types");
@@ -807,7 +802,7 @@ async fn generic_reads_apply_global_scopes(pool: &Pool) {
 
 /// `length` counts characters, not bytes, on every backend.
 async fn length_counts_characters(pool: &Pool) {
-    use rustango::core::{funcs, F};
+    use rustango::core::funcs;
     let texts = ["ab", "é", "漢字", "a😀b", ""];
     for text in texts {
         let token = Token {
@@ -860,18 +855,14 @@ async fn f32_json_is_not_widened(pool: &Pool) {
         .expect("gauge");
     let select = Gauge::objects().compile().expect("compile");
     let fields: Vec<_> = Gauge::SCHEMA.scalar_fields().collect();
-    let rows = rustango::sql::select_rows_as_json(&select, &fields, pool)
+    let rows = sql::select_rows_as_json(&select, &fields, pool)
         .await
         .expect("json rows");
-    assert_eq!(rows[0]["ratio"], serde_json::json!(0.1), "{rows:?}");
-    let audit = rustango::orm::audit::fetch_for_entity(pool, Gauge::SCHEMA.table, "1")
+    assert_eq!(rows[0]["ratio"], json!(0.1), "{rows:?}");
+    let audit = audit::fetch_for_entity(pool, Gauge::SCHEMA.table, "1")
         .await
         .expect("audit");
-    assert_eq!(
-        audit[0].changes["ratio"],
-        serde_json::json!(0.1),
-        "{audit:?}"
-    );
+    assert_eq!(audit[0].changes["ratio"], json!(0.1), "{audit:?}");
 }
 
 /// Rows `(id, category, title, middle)`, one second apart, score 1.23456.
@@ -946,7 +937,6 @@ async fn page_past_the_end_keeps_its_total(pool: &Pool) {
 
 /// `dates()` / `datetimes()` bucket in UTC whatever the PG session zone.
 async fn date_buckets_are_utc(pool: &Pool) {
-    use rustango::query::{DateKind, DateTimeKind};
     items(pool, &[(0, "a", "t", None)]).await;
     #[cfg(feature = "postgres")]
     let kyiv;
@@ -962,7 +952,7 @@ async fn date_buckets_are_utc(pool: &Pool) {
                 .connect(&url)
                 .await
                 .expect("one connection");
-            rustango::sql::sqlx::query("SET TIME ZONE 'Europe/Kyiv'")
+            sqlx::query("SET TIME ZONE 'Europe/Kyiv'")
                 .execute(&one)
                 .await
                 .expect("session zone");
@@ -971,12 +961,11 @@ async fn date_buckets_are_utc(pool: &Pool) {
         }
         None => pool,
     };
-    let months =
-        rustango::sql::fetch_dates_pool(Item::objects().dates("created_at", DateKind::Month), pool)
-            .await
-            .expect("dates");
+    let months = sql::fetch_dates_pool(Item::objects().dates("created_at", DateKind::Month), pool)
+        .await
+        .expect("dates");
     assert_eq!(months, [NaiveDate::from_ymd_opt(2026, 2, 1).unwrap()]);
-    let days = rustango::sql::fetch_datetimes_pool(
+    let days = sql::fetch_datetimes_pool(
         Item::objects().datetimes("created_at", DateTimeKind::Day),
         pool,
     )
@@ -987,7 +976,6 @@ async fn date_buckets_are_utc(pool: &Pool) {
 
 /// `dates()` / `datetimes()` skip NULL values of a nullable column.
 async fn date_buckets_skip_nulls(pool: &Pool) {
-    use rustango::query::{DateKind, DateTimeKind};
     let at = Utc.with_ymd_and_hms(2026, 3, 14, 9, 30, 0).unwrap();
     let d = NaiveDate::from_ymd_opt(2026, 3, 14).unwrap();
     for ev in [
@@ -1004,20 +992,17 @@ async fn date_buckets_skip_nulls(pool: &Pool) {
     ] {
         ev.insert(pool).await.expect("ev");
     }
-    let months = rustango::sql::fetch_dates_pool(Ev::objects().dates("at", DateKind::Month), pool)
+    let months = sql::fetch_dates_pool(Ev::objects().dates("at", DateKind::Month), pool)
         .await
         .expect("dates on a nullable datetime");
     assert_eq!(months, [NaiveDate::from_ymd_opt(2026, 3, 1).unwrap()]);
-    let days = rustango::sql::fetch_dates_pool(Ev::objects().dates("d", DateKind::Day), pool)
+    let days = sql::fetch_dates_pool(Ev::objects().dates("d", DateKind::Day), pool)
         .await
         .expect("dates on a nullable date");
     assert_eq!(days, [d]);
-    let hours = rustango::sql::fetch_datetimes_pool(
-        Ev::objects().datetimes("at", DateTimeKind::Hour),
-        pool,
-    )
-    .await
-    .expect("datetimes on a nullable datetime");
+    let hours = sql::fetch_datetimes_pool(Ev::objects().datetimes("at", DateTimeKind::Hour), pool)
+        .await
+        .expect("datetimes on a nullable datetime");
     assert_eq!(hours, [Utc.with_ymd_and_hms(2026, 3, 14, 9, 0, 0).unwrap()]);
 }
 
@@ -1095,7 +1080,7 @@ async fn like_lookups_match_case(pool: &Pool) {
 }
 
 /// `UPDATE … SET out = expr` for row `id`, then read `out` back.
-async fn set_out(pool: &Pool, id: i64, expr: rustango::core::Expr) -> Option<String> {
+async fn set_out(pool: &Pool, id: i64, expr: Expr) -> Option<String> {
     Item::objects()
         .filter("id", id)
         .update()
@@ -1114,7 +1099,7 @@ async fn set_out(pool: &Pool, id: i64, expr: rustango::core::Expr) -> Option<Str
 
 /// `concat` with a NULL operand is NULL on every backend.
 async fn concat_with_null_is_null(pool: &Pool) {
-    use rustango::core::{funcs::concat, F};
+    use rustango::core::funcs::concat;
     items(pool, &[(1, "a", "Ann", None), (2, "a", "Bo", Some("B"))]).await;
     let full = || concat([F("title").into(), " ".into(), F("middle").into()]);
     assert_eq!(set_out(pool, 1, full()).await, None);
@@ -1123,7 +1108,7 @@ async fn concat_with_null_is_null(pool: &Pool) {
 
 /// `round_to` on a float column runs on PG too.
 async fn round_to_on_a_float(pool: &Pool) {
-    use rustango::core::{funcs::round_to, F};
+    use rustango::core::funcs::round_to;
     items(pool, &[(1, "a", "t", None)]).await;
     Item::objects()
         .update()
@@ -1137,7 +1122,7 @@ async fn round_to_on_a_float(pool: &Pool) {
 
 /// `lpad` cuts a long input on the right and repeats a fill from its start.
 async fn lpad_matches_pg(pool: &Pool) {
-    use rustango::core::{funcs::lpad, F};
+    use rustango::core::funcs::lpad;
     items(pool, &[(1, "a", "hello", None), (2, "a", "x", None)]).await;
     let pad = |len: i32, fill: &str| lpad(F("title"), len, fill.to_owned());
     assert_eq!(set_out(pool, 1, pad(3, "x")).await.as_deref(), Some("hel"));
@@ -1177,7 +1162,6 @@ async fn xor_counts_null_as_false(pool: &Pool) {
 
 /// A field set twice keeps the last value; Postgres refuses two assignments.
 async fn update_set_twice_keeps_the_last(pool: &Pool) {
-    use rustango::core::F;
     items(pool, &[(1, "a", "t", None), (2, "a", "t", None)]).await;
     Item::objects()
         .update()
@@ -1207,7 +1191,6 @@ async fn update_set_twice_keeps_the_last(pool: &Pool) {
 
 /// `chunk`, `chunk_by_id` and `each` on an `i32` key and on a renamed key.
 async fn chunk_shortcuts_on_small_and_renamed_keys(pool: &Pool) {
-    use rustango::sql::Auto;
     for n in 0..5 {
         Small { id: Auto::Unset, n }
             .insert(pool)
@@ -1218,9 +1201,9 @@ async fn chunk_shortcuts_on_small_and_renamed_keys(pool: &Pool) {
             .await
             .expect("renamed");
     }
-    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let take = || std::mem::take(&mut *seen.lock().unwrap());
-    let rows = |s: &std::sync::Arc<std::sync::Mutex<Vec<i64>>>| {
+    let rows = |s: &Arc<Mutex<Vec<i64>>>| {
         let s = s.clone();
         move |batch: Vec<i64>| {
             s.lock().unwrap().extend(batch);
@@ -1279,10 +1262,7 @@ async fn key_list_shortcuts_past_the_bind_cap(pool: &Pool) {
     assert_eq!(ids(found.into_values().collect()), [1, 2, 3]);
     let missing = Bucket::find_many_or_fail(many(), pool).await;
     assert!(
-        matches!(
-            missing,
-            Err(ExecError::Driver(rustango::sql::sqlx::Error::RowNotFound))
-        ),
+        matches!(missing, Err(ExecError::Driver(sqlx::Error::RowNotFound))),
         "{missing:?}"
     );
     let gone = Bucket::destroy(many().into_iter().filter(|id| *id != 2), pool)
@@ -1322,23 +1302,17 @@ async fn find_many_or_fail_follows_the_collation(pool: &Pool) {
         .await
         .expect("code");
     let got = Code::find_many_or_fail(["abc", "ABC"], pool).await;
-    if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
+    if pool.dialect().kind() == DialectKind::Mysql {
         assert_eq!(got.expect("both keys match").len(), 1);
     } else {
         assert!(
-            matches!(
-                got,
-                Err(ExecError::Driver(rustango::sql::sqlx::Error::RowNotFound))
-            ),
+            matches!(got, Err(ExecError::Driver(sqlx::Error::RowNotFound))),
             "{got:?}"
         );
     }
     let missing = Code::find_many_or_fail(["abc", "abd"], pool).await;
     assert!(
-        matches!(
-            missing,
-            Err(ExecError::Driver(rustango::sql::sqlx::Error::RowNotFound))
-        ),
+        matches!(missing, Err(ExecError::Driver(sqlx::Error::RowNotFound))),
         "{missing:?}"
     );
 }
@@ -1359,15 +1333,12 @@ async fn find_takes_an_integer_of_any_width(pool: &Pool) {
     assert!(others.expect("where_key_not").is_empty());
     let missing = Bucket::find_many_or_fail([7, 8], pool).await;
     assert!(
-        matches!(
-            missing,
-            Err(ExecError::Driver(rustango::sql::sqlx::Error::RowNotFound))
-        ),
+        matches!(missing, Err(ExecError::Driver(sqlx::Error::RowNotFound))),
         "{missing:?}"
     );
 
     let mut small = Small {
-        id: rustango::sql::Auto::Unset,
+        id: Auto::Unset,
         n: 1,
     };
     small.insert(pool).await.expect("small");
@@ -1393,7 +1364,7 @@ async fn get_or_create_survives_concurrent_callers(pool: &Pool) {
                     .get_or_create(
                         |pool| async move {
                             // Widen the gap between the SELECT and the INSERT.
-                            tokio::task::yield_now().await;
+                            task::yield_now().await;
                             let row = Code { code: key };
                             row.insert(&pool).await?;
                             Ok(row)
@@ -1418,7 +1389,7 @@ async fn get_or_create_survives_concurrent_callers(pool: &Pool) {
 /// `update_fn` on the winner's row, a lost race included.
 async fn update_or_create_survives_concurrent_callers(pool: &Pool) {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let updates = std::sync::Arc::new(AtomicUsize::new(0));
+    let updates = Arc::new(AtomicUsize::new(0));
     let key = "urace".to_owned();
     let calls = (0..8).map(|_| {
         let (key, updates) = (key.clone(), updates.clone());
@@ -1431,7 +1402,7 @@ async fn update_or_create_survives_concurrent_callers(pool: &Pool) {
                         Ok(row)
                     },
                     |pool| async move {
-                        tokio::task::yield_now().await;
+                        task::yield_now().await;
                         let row = Code { code: key };
                         row.insert(&pool).await?;
                         Ok(row)
@@ -1598,7 +1569,7 @@ async fn last_of_a_slice(pool: &Pool) {
 }
 
 /// `Err(UnknownField)` for `field`, so no database guessed at the name.
-fn assert_unknown<T: std::fmt::Debug>(got: Result<T, ExecError>, field: &str) {
+fn assert_unknown<T: fmt::Debug>(got: Result<T, ExecError>, field: &str) {
     assert!(
         matches!(&got, Err(ExecError::Query(QueryError::UnknownField { field: f, .. })) if f == field),
         "{field}: {got:?}"
@@ -1607,7 +1578,8 @@ fn assert_unknown<T: std::fmt::Debug>(got: Result<T, ExecError>, field: &str) {
 
 /// A typo in any aggregate fails before the database sees it.
 async fn a_misspelled_aggregate_column_is_refused(pool: &Pool) {
-    use rustango::core::{aggregates as agg, AggregateExpr as A, Expr, TypedExpr};
+    use rustango::core::aggregates as agg;
+    use rustango::core::AggregateExpr as A;
     seed_scores(pool).await;
     let flat: Vec<A> = vec![
         agg::sum("scroe").into(),
@@ -1675,7 +1647,8 @@ async fn a_misspelled_relation_aggregate_column_is_refused(pool: &Pool) {
 
 /// A bare column in `having` is checked; a column and an alias still work.
 async fn a_misspelled_having_column_is_refused(pool: &Pool) {
-    use rustango::core::{AggregateExpr as A, ColumnFilter, Expr, Filter, TypedExpr};
+    use rustango::core::AggregateExpr as A;
+    use rustango::core::ColumnFilter;
     seed_scores(pool).await;
     let having = |w: WhereExpr| {
         Item::objects()
@@ -1752,7 +1725,7 @@ async fn a_misspelled_having_column_is_refused(pool: &Pool) {
         },
     ] {
         let q = having(w);
-        if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
+        if pool.dialect().kind() == DialectKind::Postgres {
             // PostgreSQL knows no alias in HAVING; the check lets it through.
             assert!(q.compile().is_ok());
             continue;
@@ -1781,7 +1754,8 @@ async fn seed_scores(pool: &Pool) {
 
 /// Columns, field names and a joined model's columns still aggregate.
 async fn good_aggregate_columns_still_work(pool: &Pool) {
-    use rustango::core::aggregates::{count, max, sum};
+    use rustango::core::aggregates::count;
+    use rustango::core::aggregates::max;
     for (id, num) in [(1, 100), (2, 200)] {
         Country { id, num }.insert(pool).await.expect("country");
         City {
@@ -1825,13 +1799,10 @@ async fn good_aggregate_columns_still_work(pool: &Pool) {
     assert_eq!(rows[0]["top"], 200_i64.into());
 
     for n in [5, 7] {
-        Renamed {
-            id: rustango::sql::Auto::Unset,
-            n,
-        }
-        .insert(pool)
-        .await
-        .expect("renamed");
+        Renamed { id: Auto::Unset, n }
+            .insert(pool)
+            .await
+            .expect("renamed");
     }
     // By column, by field name, and by typed column; the lifted HAVING too.
     for expr in [count("renamed_id"), count("id"), count(Renamed::id)] {
@@ -1852,7 +1823,7 @@ async fn good_aggregate_columns_still_work(pool: &Pool) {
 
 /// SQLite reads `LIMIT -1` as "no limit"; the others refused at run time.
 async fn a_negative_limit_or_offset_is_refused(pool: &Pool) {
-    fn refused<T: std::fmt::Debug>(got: Result<T, ExecError>, clause: &str, value: i64) {
+    fn refused<T: fmt::Debug>(got: Result<T, ExecError>, clause: &str, value: i64) {
         assert!(
             matches!(
                 &got,
@@ -1901,7 +1872,7 @@ async fn a_negative_limit_or_offset_is_refused(pool: &Pool) {
     let two = items().union(bad()).union(items().offset(-2));
     refused(two.fetch(pool).await, "limit", -1);
     let summed = items().union(bad()).aggregate();
-    let summed = summed.annotate("n", rustango::core::AggregateExpr::Count(None));
+    let summed = summed.annotate("n", AggregateExpr::Count(None));
     refused(summed.fetch(pool).await, "limit", -1);
     // A write must not lose the branch and reach every row.
     let gone = items().union(bad()).compile_delete();
@@ -1910,7 +1881,7 @@ async fn a_negative_limit_or_offset_is_refused(pool: &Pool) {
     let grouped = || {
         items()
             .values(&["category"])
-            .annotate("n", rustango::core::AggregateExpr::Count(None))
+            .annotate("n", AggregateExpr::Count(None))
     };
     refused(grouped().limit(-1).fetch(pool).await, "limit", -1);
     refused(grouped().offset(-3).fetch(pool).await, "offset", -3);
@@ -1948,7 +1919,7 @@ async fn paginate_keeps_the_querysets_window(pool: &Pool) {
         item.insert(pool).await.expect("item");
     }
     let all = [1_i64, 2, 3, 4, 5, 6];
-    type Build = fn() -> rustango::query::QuerySet<Item>;
+    type Build = fn() -> QuerySet<Item>;
     let every: Build = Item::objects;
     let merged: Build = || Item::objects().union(Item::objects());
     for (what, start) in [("plain", every), ("union", merged)] {
@@ -1988,7 +1959,7 @@ async fn calls_after_a_set_operation(pool: &Pool) {
             "{what}: {e:?}"
         );
     };
-    let late: Vec<(&str, rustango::query::QuerySet<Item>)> = vec![
+    let late: Vec<(&str, QuerySet<Item>)> = vec![
         ("filter", both().filter("id", 1_i64)),
         ("where_", both().where_(Item::id.eq(1_i64))),
         ("exclude", both().exclude("id", 1_i64)),

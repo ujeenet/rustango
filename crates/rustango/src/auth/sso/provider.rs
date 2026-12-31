@@ -19,8 +19,14 @@
 //! only at login time — so a leaked DB dump never exposes it, and each tenant
 //! keeps its own secret without any per-tenant env var.
 
+use super::policy::{
+    EffectivePolicy, Lifecycle, LoginPages, PolicyError, SignInPolicy, SignupApproval, SignupPolicy,
+};
 use crate::orm::casts::{Cast, EncryptedString};
 use crate::sql::Auto;
+use chrono::{DateTime, Utc};
+use serde_json::{json, Value};
+use std::collections::HashMap;
 
 /// A single SSO/OpenID provider offered on the login page.
 ///
@@ -173,7 +179,7 @@ pub struct SsoProvider {
         help_text = "JSON object of claims a sign-in must carry, each holding one of its values: `{\"roles\": [\"App.User\"]}`. `{}`: no claim is required."
     )]
     #[rustango(verbose_name = "Required claims")]
-    pub required_claims: serde_json::Value,
+    pub required_claims: Value,
 
     /// Who may sign up: `closed`, `invite_only`, `allowlist` or `open`.
     /// Empty: the sign-in surface's default.
@@ -208,7 +214,7 @@ pub struct SsoProvider {
         help_text = "JSON object from an IdP group or app role to tenant roles: `{\"Admins\": \"Editor\"}` or `{\"Admins\": [\"Editor\", \"Viewer\"]}`."
     )]
     #[rustango(verbose_name = "Role map")]
-    pub role_map: serde_json::Value,
+    pub role_map: Value,
 
     /// Claims [`Self::role_map`] reads. Empty: `groups,roles`.
     #[rustango(max_length = 255)]
@@ -305,13 +311,13 @@ pub struct SsoProvider {
     #[rustango(auto_now_add)]
     #[rustango(verbose_name = "Created at")]
     #[rustango(help_text = "When the row was created. Set by the database.")]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
 
     /// Bumped to `NOW()` on every save.
     #[rustango(auto_now)]
     #[rustango(verbose_name = "Updated at")]
     #[rustango(help_text = "When the row last changed. Set on every save.")]
-    pub updated_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub updated_at: Auto<DateTime<Utc>>,
 }
 
 impl SsoProvider {
@@ -341,11 +347,11 @@ impl SsoProvider {
             blocked_email_domains: None,
             allowed_idp_tenants: None,
             allowed_hosted_domains: None,
-            required_claims: serde_json::json!({}),
+            required_claims: json!({}),
             signup_mode: None,
             signup_approval: None,
             default_roles: None,
-            role_map: serde_json::json!({}),
+            role_map: json!({}),
             role_claims: None,
             sync_roles_on_login: false,
             username_from: "email_local".into(),
@@ -474,8 +480,7 @@ pub(crate) async fn read_columns<T: Model>(
     pool: &Pool,
     id: i64,
     cols: &'static [&'static str],
-) -> Result<Option<std::collections::HashMap<String, SqlValue>>, super::policy::PolicyError> {
-    use super::policy::PolicyError;
+) -> Result<Option<HashMap<String, SqlValue>>, PolicyError> {
     // The catalog read, when one was made: SQLite asks it before trusting a row.
     let mut catalog = None;
     let err = match QuerySet::<T>::new()
@@ -514,7 +519,6 @@ pub(crate) async fn read_columns<T: Model>(
 
 /// Row `id`'s sign-in, sign-up and lifecycle rules, in one read; see [`read_columns`].
 pub(crate) async fn read_rules<T: Model>(pool: &Pool, id: i64) -> Rules {
-    use super::policy::{Lifecycle, SignInPolicy, SignupPolicy};
     match read_columns::<T>(pool, id, POLICY_COLUMNS).await {
         Ok(Some(r)) => (policy_of_row(&r), signup_of_row(&r), lifecycle_of_row(&r)),
         Ok(None) => (
@@ -527,11 +531,7 @@ pub(crate) async fn read_rules<T: Model>(pool: &Pool, id: i64) -> Rules {
 }
 
 /// Row `id`'s sign-up approval; a column not yet migrated is `none`.
-async fn read_approval<T: Model>(
-    pool: &Pool,
-    id: i64,
-) -> Result<super::policy::SignupApproval, super::policy::PolicyError> {
-    use super::policy::{PolicyError, SignupApproval};
+async fn read_approval<T: Model>(pool: &Pool, id: i64) -> Result<SignupApproval, PolicyError> {
     let Some(r) = read_columns::<T>(pool, id, APPROVAL_COLUMNS).await? else {
         return Ok(SignupApproval::None);
     };
@@ -547,9 +547,9 @@ async fn read_approval<T: Model>(
 
 /// What [`read_rules`] returns: each part refuses on its own error.
 pub(crate) type Rules = (
-    Result<super::policy::SignInPolicy, super::policy::PolicyError>,
-    Result<super::policy::SignupPolicy, super::policy::PolicyError>,
-    Result<super::policy::Lifecycle, super::policy::PolicyError>,
+    Result<SignInPolicy, PolicyError>,
+    Result<SignupPolicy, PolicyError>,
+    Result<Lifecycle, PolicyError>,
 );
 
 /// Row `id`'s password and session rules; see [`read_columns`].
@@ -557,18 +557,15 @@ pub(crate) type Rules = (
 pub(crate) async fn read_lifecycle<T: Model>(
     pool: &Pool,
     id: i64,
-) -> Result<super::policy::Lifecycle, super::policy::PolicyError> {
+) -> Result<Lifecycle, PolicyError> {
     match read_columns::<T>(pool, id, LIFECYCLE_COLUMNS).await? {
         Some(r) => lifecycle_of_row(&r),
-        None => Ok(super::policy::Lifecycle::default()),
+        None => Ok(Lifecycle::default()),
     }
 }
 
 /// The rules in one row read with every [`LIFECYCLE_COLUMNS`] column.
-fn lifecycle_of_row(
-    r: &std::collections::HashMap<String, SqlValue>,
-) -> Result<super::policy::Lifecycle, super::policy::PolicyError> {
-    use super::policy::{Lifecycle, PolicyError};
+fn lifecycle_of_row(r: &HashMap<String, SqlValue>) -> Result<Lifecycle, PolicyError> {
     let bad = |c: &str| PolicyError(format!("{c}: unexpected value {:?}", r.get(c)));
     let number = |c: &str| match r.get(c) {
         Some(SqlValue::Null) => Ok(None),
@@ -591,8 +588,7 @@ fn columns_after_read_error(
     present: Result<Columns, String>,
     table: &str,
     err: &str,
-) -> Result<(), super::policy::PolicyError> {
-    use super::policy::PolicyError;
+) -> Result<(), PolicyError> {
     match present {
         Ok(Columns::None) => {
             tracing::warn!(
@@ -613,7 +609,7 @@ fn columns_after_read_error(
 }
 
 /// A stored flag: a bool, or an integer on backends without one. NULL is no value.
-pub(crate) fn flag(r: &std::collections::HashMap<String, SqlValue>, c: &str) -> Option<bool> {
+pub(crate) fn flag(r: &HashMap<String, SqlValue>, c: &str) -> Option<bool> {
     match r.get(c) {
         Some(SqlValue::Bool(b)) => Some(*b),
         Some(SqlValue::I64(n)) => Some(*n != 0),
@@ -624,11 +620,7 @@ pub(crate) fn flag(r: &std::collections::HashMap<String, SqlValue>, c: &str) -> 
 }
 
 /// A stored JSON column, as JSON or as its text.
-pub(crate) fn json_of(
-    r: &std::collections::HashMap<String, SqlValue>,
-    c: &str,
-) -> Result<serde_json::Value, super::policy::PolicyError> {
-    use super::policy::PolicyError;
+pub(crate) fn json_of(r: &HashMap<String, SqlValue>, c: &str) -> Result<Value, PolicyError> {
     match r.get(c) {
         Some(SqlValue::Json(v)) => Ok(v.clone()),
         Some(SqlValue::String(s)) => {
@@ -639,10 +631,8 @@ pub(crate) fn json_of(
 }
 
 /// The sign-up policy in one row read with every [`POLICY_COLUMNS`] column.
-fn signup_of_row(
-    r: &std::collections::HashMap<String, SqlValue>,
-) -> Result<super::policy::SignupPolicy, super::policy::PolicyError> {
-    use super::policy::{PolicyError, SignupColumns, SignupPolicy};
+fn signup_of_row(r: &HashMap<String, SqlValue>) -> Result<SignupPolicy, PolicyError> {
+    use super::policy::SignupColumns;
     let bad = |c: &str| PolicyError(format!("{c}: unexpected value {:?}", r.get(c)));
     let text = |c: &str| match r.get(c) {
         Some(SqlValue::Null) => Ok(None),
@@ -665,10 +655,8 @@ fn signup_of_row(
 }
 
 /// The sign-in policy in one row read with every [`POLICY_COLUMNS`] column.
-fn policy_of_row(
-    r: &std::collections::HashMap<String, SqlValue>,
-) -> Result<super::policy::SignInPolicy, super::policy::PolicyError> {
-    use super::policy::{PolicyError, SignInColumns, SignInPolicy};
+fn policy_of_row(r: &HashMap<String, SqlValue>) -> Result<SignInPolicy, PolicyError> {
+    use super::policy::SignInColumns;
     let bad = |c: &str, v: Option<&SqlValue>| PolicyError(format!("{c}: unexpected value {v:?}"));
     let list = |c: &str| match r.get(c) {
         Some(SqlValue::Null) => Ok(None),
@@ -699,7 +687,7 @@ pub(crate) struct ProviderRow {
     pub sort_order: i32,
     pub scopes: Option<String>,
     /// The sign-in pages the row is offered on.
-    pub pages: super::policy::LoginPages,
+    pub pages: LoginPages,
 }
 
 pub(crate) fn text(v: Option<&SqlValue>) -> Option<String> {
@@ -759,7 +747,7 @@ pub(crate) async fn load_rows<T: Model>(
 async fn read_pages<T: Model>(
     qs: QuerySet<T>,
     pool: &Pool,
-) -> Result<Option<std::collections::HashMap<i64, Option<String>>>, String> {
+) -> Result<Option<HashMap<i64, Option<String>>>, String> {
     let err = match qs.only(&["id", "pages"]).fetch(pool).await {
         // SQLite can answer for a column it lacks: the catalog decides.
         Ok(rows) if rows.iter().all(|r| r.contains_key("pages")) => {
@@ -782,11 +770,10 @@ async fn read_pages<T: Model>(
 /// Row `id`'s pages from [`read_pages`]. A list that cannot be read
 /// or parsed offers the row nowhere.
 fn pages_of(
-    read: &Result<Option<std::collections::HashMap<i64, Option<String>>>, String>,
+    read: &Result<Option<HashMap<i64, Option<String>>>, String>,
     id: i64,
     table: &str,
-) -> super::policy::LoginPages {
-    use super::policy::LoginPages;
+) -> LoginPages {
     let parsed = match read {
         Ok(None) => return LoginPages::all(),
         Ok(Some(map)) => LoginPages::parse_opt(map.get(&id).and_then(|v| v.as_deref()))
@@ -813,13 +800,13 @@ pub struct ResolvedProvider {
     /// The row's `allow_email_link`; `false` when it can't be read.
     pub allow_email_link: bool,
     /// The row's sign-in rules; an error refuses every sign-in.
-    pub policy: Result<super::policy::SignInPolicy, super::policy::PolicyError>,
+    pub policy: Result<SignInPolicy, PolicyError>,
     /// The row's sign-up settings; an error refuses every sign-in.
-    pub signup: Result<super::policy::SignupPolicy, super::policy::PolicyError>,
+    pub signup: Result<SignupPolicy, PolicyError>,
     /// The row's password and session rules; an error refuses every sign-in.
-    pub lifecycle: Result<super::policy::Lifecycle, super::policy::PolicyError>,
+    pub lifecycle: Result<Lifecycle, PolicyError>,
     /// The sign-in pages the row is offered on.
-    pub pages: super::policy::LoginPages,
+    pub pages: LoginPages,
 }
 
 impl ResolvedProvider {
@@ -836,8 +823,8 @@ impl ResolvedProvider {
 
     /// The policy a sign-in through this row runs under.
     #[must_use]
-    pub fn effective_policy(&self) -> super::policy::EffectivePolicy {
-        super::policy::EffectivePolicy::new(self.policy.clone(), self.allow_email_link)
+    pub fn effective_policy(&self) -> EffectivePolicy {
+        EffectivePolicy::new(self.policy.clone(), self.allow_email_link)
             .with_signup(self.signup.clone())
             .with_lifecycle(self.lifecycle.clone())
     }

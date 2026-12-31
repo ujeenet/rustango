@@ -12,6 +12,8 @@
 //! disagree. `CsrfLayer` stands down when the response already sets
 //! the cookie, which is what makes this safe.
 
+use crate::forms::csrf;
+use crate::http::vary;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::header::SET_COOKIE;
@@ -35,7 +37,7 @@ pub(crate) async fn csrf_context(request: Request<Body>, next: Next) -> Response
     }
     // The outer layer's cookie name and `Secure` flag, or it checks a cookie never set.
     let (token, set_cookie) =
-        crate::forms::csrf::ensure_token_under_layer(request.headers(), request.extensions());
+        csrf::ensure_token_under_layer(request.headers(), request.extensions());
 
     let mut response = CURRENT_CSRF_TOKEN.scope(token, next.run(request)).await;
 
@@ -44,7 +46,7 @@ pub(crate) async fn csrf_context(request: Request<Body>, next: Next) -> Response
     // noise on every admin response.
     // Never on a publicly cacheable response (a brand asset): a shared
     // cache would hand the same token to everyone.
-    let cacheable = crate::forms::csrf::is_publicly_cacheable(response.headers());
+    let cacheable = csrf::is_publicly_cacheable(response.headers());
     if let Some(cookie) = set_cookie.filter(|_| !cacheable) {
         if let Ok(v) = HeaderValue::from_str(&cookie) {
             response.headers_mut().append(SET_COOKIE, v);
@@ -52,16 +54,17 @@ pub(crate) async fn csrf_context(request: Request<Body>, next: Next) -> Response
     }
     // The page holds the user's rows and token: no shared cache may keep it.
     if !cacheable {
-        crate::http::vary::mark_private(response.headers_mut());
-        crate::http::vary::add_vary(response.headers_mut(), "Cookie");
+        vary::mark_private(response.headers_mut());
+        vary::add_vary(response.headers_mut(), "Cookie");
     }
     response
 }
 
 #[cfg(test)]
 mod tests {
+    use axum::http::Request;
     use axum::routing::get;
-    use axum::Router;
+    use axum::{middleware, Router};
     use tower::ServiceExt as _;
 
     use crate::forms::csrf::{with_config, CsrfConfig};
@@ -76,9 +79,9 @@ mod tests {
                 "/brand.css",
                 get(|| async { ([(CACHE_CONTROL, "public, max-age=60")], "css") }),
             )
-            .layer(axum::middleware::from_fn(super::csrf_context));
+            .layer(middleware::from_fn(super::csrf_context));
         let get = |path: &str| {
-            axum::http::Request::builder()
+            Request::builder()
                 .uri(path)
                 .body(axum::body::Body::empty())
                 .unwrap()
@@ -100,14 +103,14 @@ mod tests {
                 "/",
                 get(|| async { super::super::session::current_csrf_token().unwrap_or_default() }),
             )
-            .layer(axum::middleware::from_fn(super::csrf_context))
+            .layer(middleware::from_fn(super::csrf_context))
             .layer(with_config(CsrfConfig {
                 cookie_name: "outer_csrf".into(),
                 ..CsrfConfig::default()
             }));
         let resp = app
             .oneshot(
-                axum::http::Request::builder()
+                Request::builder()
                     .uri("/")
                     .body(super::Body::empty())
                     .unwrap(),

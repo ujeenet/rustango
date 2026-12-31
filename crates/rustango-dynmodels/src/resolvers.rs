@@ -1,7 +1,12 @@
 //! The two resolvers: tables and columns listed in code, and tables a
 //! spec row declares under a required prefix. Neither serves any table.
 
+use rustango::core::ModelSchema;
+use rustango::query::QuerySet;
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "console")]
+use std::iter;
 use std::sync::Arc;
 
 use axum::http::request::Parts;
@@ -165,21 +170,18 @@ pub trait DynSpecSource: rustango::core::Model {
     ///
     /// # Errors
     /// The row cannot be served now, such as one of an unknown format.
-    fn servable(
-        _name: &str,
-        _row: &serde_json::Map<String, serde_json::Value>,
-    ) -> Result<bool, DynModelError> {
+    fn servable(_name: &str, _row: &Map<String, Value>) -> Result<bool, DynModelError> {
         Ok(true)
     }
 
     /// Whether the table of this row is being changed now. Its old shape is
     /// served while the table has it, else the answer is a 503.
-    fn changing(_row: &serde_json::Map<String, serde_json::Value>) -> bool {
+    fn changing(_row: &Map<String, Value>) -> bool {
         false
     }
 }
 
-type RowOf = serde_json::Map<String, serde_json::Value>;
+type RowOf = Map<String, Value>;
 
 /// What a [`DynSpecSource`] reads of a row before its spec.
 #[derive(Clone, Copy, Debug)]
@@ -194,7 +196,7 @@ struct Gate {
 #[derive(Clone, Debug)]
 pub struct DynSpecs {
     prefix: String,
-    model: &'static rustango::core::ModelSchema,
+    model: &'static ModelSchema,
     fields: [&'static str; 3],
     label: Option<&'static str>,
     gate: Gate,
@@ -264,10 +266,10 @@ impl DynSpecs {
     /// `fields` of the spec rows `query` finds.
     async fn rows(
         &self,
-        query: rustango::query::QuerySet<Unbound>,
+        query: QuerySet<Unbound>,
         fields: impl IntoIterator<Item = &'static str>,
         pool: &Pool,
-    ) -> Result<Vec<serde_json::Value>, DynModelError> {
+    ) -> Result<Vec<Value>, DynModelError> {
         let pin = seam::TenantPin::of(pool);
         self.rows_on(query, fields, pin.on(pool).expect("a pool's own pin"))
             .await
@@ -275,10 +277,10 @@ impl DynSpecs {
 
     async fn rows_on<'c, E: SqlExecutor<'c>>(
         &self,
-        query: rustango::query::QuerySet<Unbound>,
+        query: QuerySet<Unbound>,
         fields: impl IntoIterator<Item = &'static str>,
         run: seam::Pinned<E>,
-    ) -> Result<Vec<serde_json::Value>, DynModelError> {
+    ) -> Result<Vec<Value>, DynModelError> {
         let field = |f| self.model.field(f).expect("checked in `new`");
         let cells: Vec<_> = fields.into_iter().map(|f| Cell::of(field(f))).collect();
         Ok(run.rows(&query.compile()?, &cells).await?)
@@ -303,7 +305,7 @@ impl DynSpecs {
     async fn behind_links<'c, E: SqlExecutor<'c>>(
         &self,
         names: &[&str],
-        at: (&'static rustango::core::ModelSchema, &seam::TenantPin),
+        at: (&'static ModelSchema, &seam::TenantPin),
         run: seam::Pinned<E>,
         admin: bool,
     ) -> Result<Models, DynModelError> {
@@ -468,7 +470,7 @@ impl DynSpecs {
         let list = SqlValue::List(list.collect());
         let select = seam::queryset::<Unbound>(self.model).filter_op(n, Op::In, list);
         let rows = self.rows_on(select, self.row_fields(), run).await?;
-        let read = |row: &serde_json::Value| {
+        let read = |row: &Value| {
             let name = row[n].as_str().filter(|name| names.contains(name))?;
             self.read_row(name, row).ok()?
         };
@@ -482,11 +484,7 @@ impl DynSpecs {
     }
 
     /// `row` as the spec row of the table `name`.
-    fn read_row(
-        &self,
-        name: &str,
-        row: &serde_json::Value,
-    ) -> Result<Option<SpecRow>, DynModelError> {
+    fn read_row(&self, name: &str, row: &Value) -> Result<Option<SpecRow>, DynModelError> {
         let [_, s, v] = self.fields;
         let mut changing = false;
         if let Some(row) = row.as_object() {
@@ -500,7 +498,7 @@ impl DynSpecs {
             why: super::SpecMismatchKind::Spec(why),
         };
         let spec: DynModelSpec = match &row[s] {
-            serde_json::Value::String(text) => serde_json::from_str(text),
+            Value::String(text) => serde_json::from_str(text),
             other => serde_json::from_value(other.clone()),
         }
         .map_err(|e| bad(e.to_string()))?;
@@ -535,7 +533,7 @@ struct SpecRow {
 pub(crate) struct ForAdmin {
     pub(crate) model: DynModel,
     pub(crate) label: String,
-    pub(crate) linked: Vec<&'static rustango::core::ModelSchema>,
+    pub(crate) linked: Vec<&'static ModelSchema>,
 }
 
 /// `e` without the name of a hidden column of `spec`: a person reads it.
@@ -571,7 +569,7 @@ impl DynSpecs {
     }
 
     /// The model whose rows are the specs.
-    pub(crate) fn lister(&self) -> &'static rustango::core::ModelSchema {
+    pub(crate) fn lister(&self) -> &'static ModelSchema {
         self.model
     }
 
@@ -599,7 +597,7 @@ impl DynSpecs {
             .await?;
         // A link names the key it stores, which only the target's spec tells.
         let key = |to: &str| {
-            let mut all = std::iter::once(&row).chain(&others);
+            let mut all = iter::once(&row).chain(&others);
             let of = all.find(|r| r.spec.table.as_str() == to)?;
             Some(of.spec.key()?.name.to_string())
         };
@@ -641,7 +639,7 @@ impl DynSpecs {
     /// change is in the audit log.
     pub(crate) async fn admin_links(
         &self,
-        table: &'static rustango::core::ModelSchema,
+        table: &'static ModelSchema,
         pool: &Pool,
     ) -> Result<seam::RowLinks, DynModelError> {
         let pin = seam::TenantPin::of(pool);
@@ -677,9 +675,9 @@ impl DynSpecs {
         let [n, ..] = self.fields;
         let all = seam::queryset::<Unbound>(self.model).order_by(&[(n, false)]);
         let gate = self.gate.fields.iter().copied();
-        let fields = std::iter::once(n).chain(gate).chain(self.label);
+        let fields = iter::once(n).chain(gate).chain(self.label);
         let rows = self.rows(all, fields, pool).await?;
-        let served = |r: &serde_json::Value| {
+        let served = |r: &Value| {
             let name = r[n].as_str().filter(|n| self.may_name(n))?;
             let ok = matches!((self.gate.servable)(name, r.as_object()?), Ok(true));
             let label = self.label.and_then(|l| r[l].as_str()).unwrap_or_default();

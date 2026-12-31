@@ -6,6 +6,8 @@ use std::io;
 use std::time::Duration;
 
 use serde::Deserialize;
+#[cfg(feature = "_axum")]
+use std::env;
 
 /// Each beats its `[server]` key.
 pub(crate) const RUNTIME_ENV: &str = "RUSTANGO_SERVE_RUNTIME";
@@ -42,7 +44,7 @@ impl ServeRuntime {
     /// typo must not start, such as migrations.
     pub(crate) fn or_env(self) -> io::Result<Self> {
         use serde::de::{value, IntoDeserializer as _};
-        let named = std::env::var_os(RUNTIME_ENV).unwrap_or_default();
+        let named = env::var_os(RUNTIME_ENV).unwrap_or_default();
         let named = named.to_string_lossy();
         let runtime = match named.trim() {
             "" => self,
@@ -114,7 +116,7 @@ fn secs(n: u64) -> Duration {
 
 #[cfg(feature = "_axum")]
 fn env_u64(name: &str, unset: u64) -> u64 {
-    match std::env::var(name) {
+    match env::var(name) {
         Err(_) => unset,
         Ok(v) => v.trim().parse::<u64>().ok().filter(|n| *n > 0).unwrap_or_else(|| {
             tracing::warn!(target: "rustango::shutdown", var = name, value = ?v, using = unset, "not a positive number; ignoring it");
@@ -198,10 +200,13 @@ impl ServeOptions {
 #[cfg(all(test, feature = "_axum"))]
 mod tests {
     use super::*;
+    #[cfg(all(feature = "config", feature = "manage", not(windows)))]
+    use crate::config::ServerSettings;
+    use crate::error::test_env;
 
     #[test]
     fn an_unknown_runtime_is_refused() {
-        let mut env = crate::error::test_env::lock();
+        let mut env = test_env::lock();
         for (value, want) in [
             ("", ServeRuntime::Shared),
             ("shared", ServeRuntime::Shared),
@@ -247,14 +252,14 @@ mod tests {
                 max_connections,
             },
         };
-        let mut env = crate::error::test_env::lock();
+        let mut env = test_env::lock();
         vars.iter().for_each(|v| env.remove(v));
-        let unset = crate::config::ServerSettings::default();
+        let unset = ServerSettings::default();
         assert_eq!(
             ServeOptions::from_settings(&unset).unwrap(),
             options(ServeRuntime::Shared, 10_000, 30, 75)
         );
-        let set: crate::config::ServerSettings = toml::from_str(
+        let set: ServerSettings = toml::from_str(
             "runtime = \"per-core\"\nmax_connections = 7\n\
              header_read_timeout_secs = 8\nkeep_alive_timeout_secs = 9",
         )
@@ -277,7 +282,7 @@ mod tests {
     /// A timeout meant as "never" must not overflow the clock.
     #[test]
     fn a_huge_timeout_stays_in_range() {
-        let mut env = crate::error::test_env::lock();
+        let mut env = test_env::lock();
         env.set(KEEP_ALIVE_TIMEOUT_ENV, u64::MAX.to_string());
         let limits = ConnLimits::default().or_env();
         assert!(tokio::time::Instant::now()

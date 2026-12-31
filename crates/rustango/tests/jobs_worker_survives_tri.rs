@@ -10,20 +10,35 @@
     feature = "testkit"
 ))]
 
+use chrono::Utc;
+use rustango::i18n::timezone;
+use rustango::orm::audit;
+use rustango::orm::audit::{with_source, AuditSource};
 use rustango::prelude::*;
+#[cfg(feature = "mysql")]
+use rustango::sql::MySqlPoolOptions;
+#[cfg(all(feature = "postgres", feature = "tenancy"))]
+use rustango::tenancy::TenantPools;
+#[cfg(all(feature = "postgres", feature = "tenancy"))]
+use rustango::testkit;
+use rustango::testkit::matrix;
+use rustango::testkit::matrix::Backend;
 use std::collections::HashMap;
 use std::num::NonZeroU32;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::AtomicU32;
+use std::sync::{atomic, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use std::{process, thread};
+use tokio::sync::Barrier;
 
 use rustango::core::SqlValue;
 use rustango::jobs::pg::PgJobQueue;
 use rustango::jobs::{
-    Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobLimit, JobQueue,
-    JobRegistry, JobSink, JobState, RunHistory, UniqueKey,
+    Dispatch, Enqueued, InMemoryJobQueue, Job, JobCtx, JobDeadLetter, JobError, JobId, JobLimit,
+    JobQueue, JobRegistry, JobSink, JobState, RunHistory, UniqueKey,
 };
-use rustango::sql::{DialectKind, Pool};
-use rustango::tri_dialect_test;
+use rustango::sql::{Auto, DialectKind, ExecError, Pool};
+use rustango::{sql, tri_dialect_test};
 use serde::{Deserialize, Serialize};
 
 #[cfg(all(feature = "postgres", feature = "tenancy"))]
@@ -31,8 +46,8 @@ use serde::{Deserialize, Serialize};
 mod scratch_db;
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, "rustango_jobs").await;
-    rustango::testkit::matrix::drop_table(pool, "rustango_jobs_failed").await;
+    matrix::drop_table(pool, "rustango_jobs").await;
+    matrix::drop_table(pool, "rustango_jobs_failed").await;
     PgJobQueue::ensure_table(pool)
         .await
         .expect("ensure rustango_jobs");
@@ -263,11 +278,10 @@ async fn rows_due_after(pool: &Pool, at_least: chrono::Duration) -> i64 {
         "SELECT COUNT(*) FROM rustango_jobs WHERE run_at > {}",
         pool.dialect().placeholder(1)
     );
-    let later = chrono::Utc::now() + at_least;
-    let rows: Vec<(i64,)> =
-        rustango::sql::raw_query_pool(&sql, vec![SqlValue::DateTime(later)], pool)
-            .await
-            .expect("run_at");
+    let later = Utc::now() + at_least;
+    let rows: Vec<(i64,)> = sql::raw_query_pool(&sql, vec![SqlValue::DateTime(later)], pool)
+        .await
+        .expect("run_at");
     rows[0].0
 }
 
@@ -292,7 +306,7 @@ async fn a_jobs_payload_sets_its_cap_and_wait(pool: &Pool) {
     };
     q.dispatch(&job).await.unwrap();
     let rows: Vec<(i32,)> =
-        rustango::sql::raw_query_pool("SELECT max_attempts FROM rustango_jobs", Vec::new(), pool)
+        sql::raw_query_pool("SELECT max_attempts FROM rustango_jobs", Vec::new(), pool)
             .await
             .expect("max_attempts");
     assert_eq!(rows[0].0, 7);
@@ -312,12 +326,12 @@ async fn a_retry_after_sets_a_webhooks_retry_time(pool: &Pool) {
     #[cfg(feature = "webhook-delivery")]
     {
         use rustango::jobs::webhook_delivery::WebhookSubscription;
-        let hits = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let hits = Arc::new(AtomicU32::new(0));
         let h = hits.clone();
         let app = axum::Router::new().route(
             "/hook",
             axum::routing::post(move || {
-                h.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                h.fetch_add(1, atomic::Ordering::SeqCst);
                 async {
                     (
                         axum::http::StatusCode::TOO_MANY_REQUESTS,
@@ -337,10 +351,7 @@ async fn a_retry_after_sets_a_webhooks_retry_time(pool: &Pool) {
             .await
             .unwrap();
         q.start().await;
-        wait_for("the delivery", || {
-            hits.load(std::sync::atomic::Ordering::SeqCst) == 1
-        })
-        .await;
+        wait_for("the delivery", || hits.load(atomic::Ordering::SeqCst) == 1).await;
         let deadline = Instant::now() + Duration::from_secs(10);
         while the_row(pool).await.1 {
             assert!(Instant::now() < deadline, "retry never scheduled");
@@ -378,7 +389,7 @@ async fn a_long_error_is_stored_cut(pool: &Pool) {
     }
     q.shutdown().await;
     let rows: Vec<(Option<String>,)> =
-        rustango::sql::raw_query_pool("SELECT last_error FROM rustango_jobs", Vec::new(), pool)
+        sql::raw_query_pool("SELECT last_error FROM rustango_jobs", Vec::new(), pool)
             .await
             .expect("last_error");
     let stored = rows[0].0.clone().expect("last_error stored");
@@ -407,11 +418,10 @@ async fn a_jobs_backoff_hook_sets_its_retry_time(pool: &Pool) {
         "SELECT COUNT(*) FROM rustango_jobs WHERE run_at > {}",
         pool.dialect().placeholder(1)
     );
-    let later = chrono::Utc::now() + chrono::Duration::minutes(50);
-    let rows: Vec<(i64,)> =
-        rustango::sql::raw_query_pool(&sql, vec![SqlValue::DateTime(later)], pool)
-            .await
-            .expect("run_at");
+    let later = Utc::now() + chrono::Duration::minutes(50);
+    let rows: Vec<(i64,)> = sql::raw_query_pool(&sql, vec![SqlValue::DateTime(later)], pool)
+        .await
+        .expect("run_at");
     assert_eq!(rows[0].0, 1, "retry not an hour out");
 }
 
@@ -429,7 +439,7 @@ async fn a_db_queue_sends_with_its_registered_mailer(pool: &Pool) {
         let q = queue(pool, 1, Duration::from_secs(60)).await;
         register_email_job(&q, EmailJobConfig::new(mine.clone())).await;
         // Another queue overwrites the process-wide fallback.
-        let mem = rustango::jobs::InMemoryJobQueue::with_workers(1);
+        let mem = InMemoryJobQueue::with_workers(1);
         register_email_job(&mem, EmailJobConfig::new(other.clone())).await;
         let email = Email::new()
             .from("a@x.com")
@@ -458,12 +468,12 @@ async fn zero_max_attempts_runs_once(pool: &Pool) {
         .await
         .unwrap();
     let rows: Vec<(i32,)> =
-        rustango::sql::raw_query_pool("SELECT max_attempts FROM rustango_jobs", Vec::new(), pool)
+        sql::raw_query_pool("SELECT max_attempts FROM rustango_jobs", Vec::new(), pool)
             .await
             .expect("max_attempts");
     assert_eq!(rows[0].0, 1, "stored as one run");
     // A row may still hold 0.
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "UPDATE rustango_jobs SET max_attempts = 0",
         Vec::new(),
         pool,
@@ -481,7 +491,7 @@ async fn zero_max_attempts_runs_once(pool: &Pool) {
 
 /// `(attempt, locked)` of the only row.
 async fn the_row(pool: &Pool) -> (i32, bool) {
-    let rows: Vec<(i32, i64)> = rustango::sql::raw_query_pool(
+    let rows: Vec<(i32, i64)> = sql::raw_query_pool(
         "SELECT attempt, COUNT(locked_by) FROM rustango_jobs GROUP BY attempt",
         Vec::new(),
         pool,
@@ -528,7 +538,7 @@ async fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
 
 async fn job_rows(pool: &Pool) -> i64 {
     let rows: Vec<(i64,)> =
-        rustango::sql::raw_query_pool("SELECT COUNT(*) FROM rustango_jobs", Vec::new(), pool)
+        sql::raw_query_pool("SELECT COUNT(*) FROM rustango_jobs", Vec::new(), pool)
             .await
             .expect("count");
     rows[0].0
@@ -572,7 +582,7 @@ async fn attempt_counts_at_pickup(pool: &Pool) {
     q.start().await;
     wait_for("the run to start", || counts(&slow).0 == 1).await;
     let rows: Vec<(i32,)> =
-        rustango::sql::raw_query_pool("SELECT attempt FROM rustango_jobs", Vec::new(), pool)
+        sql::raw_query_pool("SELECT attempt FROM rustango_jobs", Vec::new(), pool)
             .await
             .expect("attempt");
     assert_eq!(rows[0].0, 1, "a crash mid-run still counts the run");
@@ -589,7 +599,7 @@ async fn a_row_out_of_attempts_is_dead_lettered_not_run(pool: &Pool) {
     })
     .await
     .unwrap();
-    rustango::sql::raw_execute_pool("UPDATE rustango_jobs SET attempt = 1", Vec::new(), pool)
+    sql::raw_execute_pool("UPDATE rustango_jobs SET attempt = 1", Vec::new(), pool)
         .await
         .expect("spend the attempts");
     q.start().await;
@@ -606,10 +616,10 @@ async fn a_row_out_of_attempts_is_dead_lettered_not_run(pool: &Pool) {
 async fn a_dispatch_rolls_back_with_its_atomic_block(pool: &Pool) {
     let q = Arc::new(queue(pool, 1, Duration::from_secs(60)).await);
     let tok = token(pool, "rolled-back");
-    let res = rustango::sql::atomic(pool, move |_tx| {
+    let res = sql::atomic(pool, move |_tx| {
         Box::pin(async move {
             q.dispatch(&Tick { token: tok }).await.expect("dispatch");
-            Err::<(), _>(rustango::sql::ExecError::AtomicAborted)
+            Err::<(), _>(ExecError::AtomicAborted)
         })
     })
     .await;
@@ -622,16 +632,16 @@ async fn a_dispatch_rolls_back_with_its_atomic_block(pool: &Pool) {
 async fn a_dispatch_after_a_write_commits_with_its_block(pool: &Pool) {
     let q = Arc::new(queue(pool, 1, Duration::from_secs(60)).await);
     let tok = token(pool, "joined");
-    rustango::sql::atomic(pool, move |tx| {
+    sql::atomic(pool, move |tx| {
         Box::pin(async move {
-            rustango::sql::raw_execute_tx(
+            sql::raw_execute_tx(
                 "UPDATE rustango_jobs SET attempt = attempt",
                 Vec::new(),
                 &mut *tx.lock().await?,
             )
             .await?;
             q.dispatch(&Tick { token: tok }).await.expect("dispatch");
-            Ok::<_, rustango::sql::ExecError>(())
+            Ok::<_, ExecError>(())
         })
     })
     .await
@@ -680,14 +690,14 @@ async fn a_dispatch_in_a_block_wakes_the_worker_after_commit(pool: &Pool) {
     tokio::time::sleep(Duration::from_millis(300)).await;
     let tok = token(pool, "woken");
     let (q2, t2) = (q.clone(), tok.clone());
-    rustango::sql::atomic(pool, move |_tx| {
+    sql::atomic(pool, move |_tx| {
         Box::pin(async move {
             q2.dispatch(&Tick { token: t2.clone() })
                 .await
                 .expect("dispatch");
             tokio::time::sleep(Duration::from_millis(300)).await;
             assert_eq!(counts(&t2).0, 0, "the job ran before its block committed");
-            Ok::<_, rustango::sql::ExecError>(())
+            Ok::<_, ExecError>(())
         })
     })
     .await
@@ -699,7 +709,6 @@ async fn a_dispatch_in_a_block_wakes_the_worker_after_commit(pool: &Pool) {
 /// A dispatch whose innermost block is on another pool waits for the
 /// queue pool's block: that inner commit does not make the job visible.
 async fn a_dispatch_under_another_pools_block_wakes_after_its_own_commit(pool: &Pool) {
-    use rustango::testkit::matrix::Backend;
     let backend = [Backend::Postgres, Backend::MySql, Backend::Sqlite]
         .into_iter()
         .find(|b| b.kind() == pool.dialect().kind())
@@ -712,18 +721,18 @@ async fn a_dispatch_under_another_pools_block_wakes_after_its_own_commit(pool: &
     tokio::time::sleep(Duration::from_millis(300)).await;
     let tok = token(pool, "woken-outer");
     let (q2, t2) = (q.clone(), tok.clone());
-    rustango::sql::atomic(pool, move |_tx| {
+    sql::atomic(pool, move |_tx| {
         Box::pin(async move {
-            rustango::sql::atomic(&other.clone(), move |_| {
+            sql::atomic(&other.clone(), move |_| {
                 Box::pin(async move {
                     q2.dispatch(&Tick { token: t2 }).await.expect("dispatch");
-                    Ok::<_, rustango::sql::ExecError>(())
+                    Ok::<_, ExecError>(())
                 })
             })
             .await?;
             // The worker woken now would find nothing and sleep out the poll.
             tokio::time::sleep(Duration::from_millis(300)).await;
-            Ok::<_, rustango::sql::ExecError>(())
+            Ok::<_, ExecError>(())
         })
     })
     .await
@@ -808,7 +817,7 @@ async fn a_lost_lease_does_not_finish_the_new_holders_row(pool: &Pool) {
         "SELECT COUNT(*) FROM rustango_jobs WHERE locked_by IS NOT NULL AND attempt = {}",
         d.placeholder(1)
     );
-    let rows: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, vec![SqlValue::I32(2)], pool)
+    let rows: Vec<(i64,)> = sql::raw_query_pool(&sql, vec![SqlValue::I32(2)], pool)
         .await
         .expect("row");
     assert_eq!(rows[0].0, 1, "still leased to the second run");
@@ -1006,7 +1015,7 @@ async fn a_dead_workers_row_is_reclaimed_while_running(pool: &Pool) {
         "UPDATE rustango_jobs SET locked_at = {}, locked_by = 'dead:w0'",
         pool.dialect().placeholder(1)
     );
-    rustango::sql::raw_execute_pool(&sql, vec![SqlValue::DateTime(chrono::Utc::now())], pool)
+    sql::raw_execute_pool(&sql, vec![SqlValue::DateTime(Utc::now())], pool)
         .await
         .expect("lock as a dead worker");
     q.start().await;
@@ -1029,8 +1038,8 @@ async fn a_dead_workers_row_is_reclaimed_at_boot(pool: &Pool) {
         "UPDATE rustango_jobs SET locked_at = {}, locked_by = 'dead:w0'",
         pool.dialect().placeholder(1)
     );
-    let two_hours_ago = chrono::Utc::now() - chrono::Duration::hours(2);
-    rustango::sql::raw_execute_pool(&sql, vec![SqlValue::DateTime(two_hours_ago)], pool)
+    let two_hours_ago = Utc::now() - chrono::Duration::hours(2);
+    sql::raw_execute_pool(&sql, vec![SqlValue::DateTime(two_hours_ago)], pool)
         .await
         .expect("lock as a dead worker");
     q.start().await;
@@ -1044,11 +1053,7 @@ async fn a_default_queue_reclaims_a_stale_row(pool: &Pool) {
         "UPDATE rustango_jobs SET locked_at = {}, locked_by = 'dead:w0'",
         pool.dialect().placeholder(1)
     );
-    let stale = || {
-        vec![SqlValue::DateTime(
-            chrono::Utc::now() - chrono::Duration::hours(1),
-        )]
-    };
+    let stale = || vec![SqlValue::DateTime(Utc::now() - chrono::Duration::hours(1))];
     let tick = token(pool, "default_reclaim");
     let q = queue(pool, 1, Duration::from_secs(10)).await.no_reclaim();
     q.dispatch(&Tick {
@@ -1056,7 +1061,7 @@ async fn a_default_queue_reclaims_a_stale_row(pool: &Pool) {
     })
     .await
     .unwrap();
-    rustango::sql::raw_execute_pool(&sql, stale(), pool)
+    sql::raw_execute_pool(&sql, stale(), pool)
         .await
         .expect("lock as a dead worker");
     q.start().await;
@@ -1078,7 +1083,7 @@ async fn a_sweep_leaves_another_queues_rows_alone(pool: &Pool) {
         pool.dialect().placeholder(1)
     );
     for (sweeper, holder) in [(None, Some("b")), (Some("a"), None)] {
-        rustango::sql::raw_execute_pool("DELETE FROM rustango_jobs", Vec::new(), pool)
+        sql::raw_execute_pool("DELETE FROM rustango_jobs", Vec::new(), pool)
             .await
             .expect("clear");
         let mut other = queue(pool, 1, Duration::from_secs(60)).await;
@@ -1091,7 +1096,7 @@ async fn a_sweep_leaves_another_queues_rows_alone(pool: &Pool) {
             })
             .await
             .unwrap();
-        rustango::sql::raw_execute_pool(&lock, vec![SqlValue::DateTime(chrono::Utc::now())], pool)
+        sql::raw_execute_pool(&lock, vec![SqlValue::DateTime(Utc::now())], pool)
             .await
             .expect("lock as the other queue");
         let mut q = queue(pool, 1, Duration::from_millis(10))
@@ -1103,7 +1108,7 @@ async fn a_sweep_leaves_another_queues_rows_alone(pool: &Pool) {
         q.start().await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         q.shutdown().await;
-        let locked: Vec<(i64,)> = rustango::sql::raw_query_pool(
+        let locked: Vec<(i64,)> = sql::raw_query_pool(
             "SELECT COUNT(locked_by) FROM rustango_jobs",
             Vec::new(),
             pool,
@@ -1123,7 +1128,7 @@ async fn a_dead_seat_of_a_dropped_queue_is_freed(pool: &Pool) {
         pool.dialect().placeholder(1)
     );
     for (minutes, freed) in [(60, true), (2, false)] {
-        rustango::sql::raw_execute_pool("DELETE FROM rustango_jobs", Vec::new(), pool)
+        sql::raw_execute_pool("DELETE FROM rustango_jobs", Vec::new(), pool)
             .await
             .expect("clear");
         let dropped = queue(pool, 1, Duration::from_secs(10)).await;
@@ -1132,8 +1137,8 @@ async fn a_dead_seat_of_a_dropped_queue_is_freed(pool: &Pool) {
         };
         let dropped = dropped.queue_name("before");
         dropped.enqueue(&held, limit()).await.unwrap();
-        let since = chrono::Utc::now() - chrono::Duration::minutes(minutes);
-        rustango::sql::raw_execute_pool(&lock, vec![SqlValue::DateTime(since)], pool)
+        let since = Utc::now() - chrono::Duration::minutes(minutes);
+        sql::raw_execute_pool(&lock, vec![SqlValue::DateTime(since)], pool)
             .await
             .expect("lock as a dead worker");
         let next = token(pool, &format!("renamed_queue_{minutes}"));
@@ -1225,7 +1230,7 @@ async fn a_claim_without_an_answer_is_given_back(pool: &Pool) {
     .unwrap();
     q.start().await;
     wait_for("the lost answer", || link.lost()).await;
-    let held: Vec<(i64,)> = rustango::sql::raw_query_pool(
+    let held: Vec<(i64,)> = sql::raw_query_pool(
         "SELECT COUNT(*) FROM rustango_jobs WHERE locked_at IS NOT NULL",
         Vec::new(),
         pool,
@@ -1606,11 +1611,11 @@ impl Job for UntilStop {
 }
 
 /// A named rendezvous between a job and its test.
-fn barrier(token: &str, name: &str) -> Arc<tokio::sync::Barrier> {
-    static B: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Barrier>>>> = OnceLock::new();
+fn barrier(token: &str, name: &str) -> Arc<Barrier> {
+    static B: OnceLock<Mutex<HashMap<String, Arc<Barrier>>>> = OnceLock::new();
     let mut b = B.get_or_init(Mutex::default).lock().unwrap();
     b.entry(format!("{token}:{name}"))
-        .or_insert_with(|| Arc::new(tokio::sync::Barrier::new(2)))
+        .or_insert_with(|| Arc::new(Barrier::new(2)))
         .clone()
 }
 
@@ -1672,7 +1677,7 @@ async fn a_lost_lease_fires_the_stop_signal(pool: &Pool) {
                 d.placeholder(1)
             );
             let name = SqlValue::String(UntilLeaseLost::NAME.to_owned());
-            rustango::sql::raw_execute_pool(&sql, vec![name], pool).await
+            sql::raw_execute_pool(&sql, vec![name], pool).await
         }
         Err(_) => Ok(0),
     };
@@ -1711,7 +1716,7 @@ async fn shutdown_fires_a_running_jobs_stop_signal(pool: &Pool) {
 #[allow(dead_code)]
 pub struct Note {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 64)]
     pub title: String,
 }
@@ -1733,7 +1738,7 @@ struct WriteNote {
 impl Job for WriteNote {
     const NAME: &'static str = "tri1229:write_note";
     async fn run(&self) -> Result<(), JobError> {
-        let offset = rustango::i18n::timezone::current_offset().local_minus_utc();
+        let offset = timezone::current_offset().local_minus_utc();
         let pool = {
             let mut p = note_pools().lock().unwrap();
             let e = p.get_mut(&self.token).expect("pool");
@@ -1741,7 +1746,7 @@ impl Job for WriteNote {
             e.0.clone()
         };
         let mut note = Note {
-            id: rustango::sql::Auto::default(),
+            id: Auto::default(),
             title: self.token.clone(),
         };
         note.insert(&pool)
@@ -1751,8 +1756,8 @@ impl Job for WriteNote {
 }
 
 async fn note_setup(pool: &Pool) {
-    use rustango::orm::audit::{self, AuditLog};
-    rustango::testkit::matrix::fresh_table::<Note>(pool).await;
+    use rustango::orm::audit::AuditLog;
+    matrix::fresh_table::<Note>(pool).await;
     audit::ensure_table(pool).await.expect("audit table");
     AuditLog::delete_where("entity_table", "jobs1229_note", pool)
         .await
@@ -1761,7 +1766,6 @@ async fn note_setup(pool: &Pool) {
 
 /// Dispatch a `WriteNote` as `user` in UTC+3, or with no scope at all.
 async fn dispatch_note(q: &PgJobQueue, pool: &Pool, tok: &str, user: Option<&str>) {
-    use rustango::orm::audit::{with_source, AuditSource};
     note_pools()
         .lock()
         .unwrap()
@@ -1774,7 +1778,7 @@ async fn dispatch_note(q: &PgJobQueue, pool: &Pool, tok: &str, user: Option<&str
             let three_h = chrono::FixedOffset::east_opt(3 * 3600).unwrap();
             let source = AuditSource::User { id: id.into() };
             with_source(source, async {
-                rustango::i18n::timezone::with_offset(three_h, q.dispatch(&job)).await
+                timezone::with_offset(three_h, q.dispatch(&job)).await
             })
             .await
         }
@@ -1796,7 +1800,7 @@ async fn ran_as(pool: &Pool, tok: &str) -> (String, i32) {
             .expect("fetch");
         if let Some(note) = notes.first() {
             let pk = note.id.get().expect("pk").to_string();
-            let rows = rustango::orm::audit::fetch_for_entity(pool, "jobs1229_note", &pk)
+            let rows = audit::fetch_for_entity(pool, "jobs1229_note", &pk)
                 .await
                 .expect("audit rows");
             if let Some(e) = rows.first() {
@@ -1829,7 +1833,7 @@ async fn a_database_job_runs_as_its_enqueuer(pool: &Pool) {
 /// `ensure_table` adds the column and the context then crosses.
 async fn an_older_table_gets_the_column_from_ensure_table(pool: &Pool) {
     note_setup(pool).await;
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "ALTER TABLE rustango_jobs DROP COLUMN context",
         Vec::new(),
         pool,
@@ -1862,12 +1866,12 @@ async fn a_wrong_typed_context_column_runs_as_system(pool: &Pool) {
     note_setup(pool).await;
     // One connection: another SQLite connection may still parse against
     // the schema from before the DROP.
-    let mut tx = rustango::sql::transaction_pool(pool).await.expect("tx");
+    let mut tx = sql::transaction_pool(pool).await.expect("tx");
     for sql in [
         "ALTER TABLE rustango_jobs DROP COLUMN context",
         "ALTER TABLE rustango_jobs ADD COLUMN context INTEGER",
     ] {
-        rustango::sql::raw_execute_tx(sql, Vec::new(), &mut tx)
+        sql::raw_execute_tx(sql, Vec::new(), &mut tx)
             .await
             .expect(sql);
     }
@@ -1889,8 +1893,8 @@ async fn ensure_table_does_not_wait_behind_a_reader(pool: &Pool) {
     if pool.dialect().kind() == DialectKind::Sqlite {
         return;
     }
-    let mut reader = rustango::sql::transaction_pool(pool).await.expect("tx");
-    rustango::sql::raw_execute_tx(
+    let mut reader = sql::transaction_pool(pool).await.expect("tx");
+    sql::raw_execute_tx(
         "SELECT COUNT(*) FROM rustango_jobs",
         Vec::new(),
         &mut reader,
@@ -1908,8 +1912,8 @@ async fn ensure_table_does_not_wait_behind_a_reader(pool: &Pool) {
 /// A second boot's `ensure_table` does not queue behind an open write: on
 /// Postgres `CREATE INDEX IF NOT EXISTS` takes a SHARE lock before it looks.
 async fn ensure_table_does_not_wait_behind_a_writer(pool: &Pool) {
-    let mut writer = rustango::sql::transaction_pool(pool).await.expect("tx");
-    rustango::sql::raw_execute_tx(
+    let mut writer = sql::transaction_pool(pool).await.expect("tx");
+    sql::raw_execute_tx(
         "INSERT INTO rustango_jobs (name, payload, max_attempts) VALUES ('w', '{}', 1)",
         Vec::new(),
         &mut writer,
@@ -1931,7 +1935,7 @@ async fn a_tenant_bound_job_outside_with_tenant_is_system(pool: &Pool) {
     let _ = pool;
     #[cfg(feature = "tenancy")]
     {
-        use rustango::orm::audit::{with_tenant_source, AuditSource};
+        use rustango::orm::audit::with_tenant_source;
         note_setup(pool).await;
         let tok = token(pool, "ctx_tenant_a");
         note_pools()
@@ -2045,13 +2049,13 @@ async fn queue_names_match_exactly(pool: &Pool) {
         "UPDATE rustango_jobs SET locked_at = {}, locked_by = 'gone:w0'",
         pool.dialect().placeholder(1)
     );
-    let long_ago = chrono::Utc::now() - chrono::Duration::hours(1);
-    rustango::sql::raw_execute_pool(&held, vec![SqlValue::DateTime(long_ago)], pool)
+    let long_ago = Utc::now() - chrono::Duration::hours(1);
+    sql::raw_execute_pool(&held, vec![SqlValue::DateTime(long_ago)], pool)
         .await
         .expect("lock as a dead worker");
     let locked = || async {
         let sql = "SELECT COUNT(locked_by) FROM rustango_jobs";
-        let rows: Vec<(i64,)> = rustango::sql::raw_query_pool(sql, Vec::new(), pool)
+        let rows: Vec<(i64,)> = sql::raw_query_pool(sql, Vec::new(), pool)
             .await
             .expect("locked");
         rows[0].0
@@ -2066,7 +2070,7 @@ async fn queue_names_match_exactly(pool: &Pool) {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(locked().await, 5, "a near name reclaimed the rows");
     let free = "UPDATE rustango_jobs SET locked_at = NULL, locked_by = NULL";
-    rustango::sql::raw_execute_pool(free, Vec::new(), pool)
+    sql::raw_execute_pool(free, Vec::new(), pool)
         .await
         .expect("free");
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -2103,13 +2107,13 @@ async fn an_older_table_gets_the_queue_index(pool: &Pool) {
             "DROP INDEX rustango_jobs_limit_idx",
         ]
     };
-    let mut tx = rustango::sql::transaction_pool(pool).await.expect("tx");
+    let mut tx = sql::transaction_pool(pool).await.expect("tx");
     let drops = split
         .iter()
         .copied()
         .chain([drop_idx, "ALTER TABLE rustango_jobs DROP COLUMN queue_name"]);
     for sql in drops {
-        rustango::sql::raw_execute_tx(sql, Vec::new(), &mut tx)
+        sql::raw_execute_tx(sql, Vec::new(), &mut tx)
             .await
             .expect(sql);
     }
@@ -2128,7 +2132,7 @@ async fn an_older_table_gets_the_queue_index(pool: &Pool) {
         }
         _ => unreachable!("unhandled variant"),
     };
-    let rows: Vec<(i64,)> = rustango::sql::raw_query_pool(probe, Vec::new(), pool)
+    let rows: Vec<(i64,)> = sql::raw_query_pool(probe, Vec::new(), pool)
         .await
         .expect("probe");
     assert_eq!(rows[0].0, 1, "no queue index");
@@ -2139,7 +2143,7 @@ async fn an_older_table_gets_the_queue_index(pool: &Pool) {
 async fn a_scheduled_job_waits_and_can_be_cancelled(pool: &Pool) {
     let tok = token(pool, "scheduled");
     let q = queue(pool, 1, Duration::from_secs(60)).await;
-    let later = chrono::Utc::now() + chrono::Duration::hours(1);
+    let later = Utc::now() + chrono::Duration::hours(1);
     let id = q
         .dispatch_at(&Tick { token: tok.clone() }, later)
         .await
@@ -2179,7 +2183,7 @@ async fn a_unique_key_skips_a_second_dispatch(pool: &Pool) {
     let tok = token(pool, "unique");
     let q = queue(pool, 1, Duration::from_secs(60)).await;
     let key = UniqueKey::new("delete-account:42").unwrap();
-    let later = Dispatch::at(chrono::Utc::now() + chrono::Duration::hours(1));
+    let later = Dispatch::at(Utc::now() + chrono::Duration::hours(1));
     let tick = Tick { token: tok.clone() };
     let first = q
         .enqueue(&tick, later.clone().unique(key.clone()))
@@ -2221,7 +2225,7 @@ async fn a_unique_key_skips_a_second_dispatch(pool: &Pool) {
 async fn a_unique_key_holds_inside_a_block(pool: &Pool) {
     let q = Arc::new(queue(pool, 1, Duration::from_secs(60)).await);
     let tok = token(pool, "unique-block");
-    let (first, second) = rustango::sql::atomic(pool, move |_tx| {
+    let (first, second) = sql::atomic(pool, move |_tx| {
         Box::pin(async move {
             let key = UniqueKey::new("once").unwrap();
             let tick = Tick { token: tok };
@@ -2230,7 +2234,7 @@ async fn a_unique_key_holds_inside_a_block(pool: &Pool) {
                 .await
                 .unwrap();
             let b = q.enqueue(&tick, Dispatch::now().unique(key)).await.unwrap();
-            Ok::<_, rustango::sql::ExecError>((a, b))
+            Ok::<_, ExecError>((a, b))
         })
     })
     .await
@@ -2242,18 +2246,18 @@ async fn a_unique_key_holds_inside_a_block(pool: &Pool) {
 /// The in-memory queue holds a key from an in-block enqueue: a second one
 /// is a duplicate, as on the database queue, and a rollback frees it.
 async fn the_memory_queue_holds_a_key_inside_a_block(pool: &Pool) {
-    let q = Arc::new(rustango::jobs::InMemoryJobQueue::with_workers(1));
+    let q = Arc::new(InMemoryJobQueue::with_workers(1));
     q.register::<Tick>().await;
     let tick = || Tick {
         token: token(pool, "mem-unique"),
     };
     let key = || Dispatch::now().unique(UniqueKey::new("mem-once").unwrap());
     let (qa, ta, tb) = (q.clone(), tick(), tick());
-    let (first, second) = rustango::sql::atomic(pool, move |_tx| {
+    let (first, second) = sql::atomic(pool, move |_tx| {
         Box::pin(async move {
             let a = qa.enqueue(&ta, key()).await.unwrap();
             let b = qa.enqueue(&tb, key()).await.unwrap();
-            Ok::<_, rustango::sql::ExecError>((a, b))
+            Ok::<_, ExecError>((a, b))
         })
     })
     .await
@@ -2261,10 +2265,10 @@ async fn the_memory_queue_holds_a_key_inside_a_block(pool: &Pool) {
     assert_eq!(second, Enqueued::Duplicate(first.id().clone()));
     assert!(q.cancel(first.id()).await.unwrap());
     let (qr, tr) = (q.clone(), tick());
-    let rolled: Result<(), _> = rustango::sql::atomic(pool, move |_tx| {
+    let rolled: Result<(), _> = sql::atomic(pool, move |_tx| {
         Box::pin(async move {
             qr.enqueue(&tr, key()).await.unwrap();
-            Err(rustango::sql::ExecError::AtomicAborted)
+            Err(ExecError::AtomicAborted)
         })
     })
     .await;
@@ -2304,7 +2308,7 @@ async fn an_older_table_gets_the_unique_column(pool: &Pool) {
         "DROP INDEX rustango_jobs_unique_idx"
     };
     for sql in [drop_idx, "ALTER TABLE rustango_jobs DROP COLUMN unique_key"] {
-        rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
+        sql::raw_execute_pool(sql, Vec::new(), pool)
             .await
             .expect(sql);
     }
@@ -2328,7 +2332,7 @@ async fn a_failed_cancel_is_a_store_error(pool: &Pool) {
         token: token(pool, "cancel_store"),
     };
     let queued = q.enqueue(&job, Dispatch::now()).await.expect("enqueue");
-    rustango::testkit::matrix::drop_table(pool, "rustango_jobs").await;
+    matrix::drop_table(pool, "rustango_jobs").await;
     let got = q.cancel(queued.id()).await;
     assert!(matches!(got, Err(JobError::Store(_))), "{got:?}");
 }
@@ -2422,7 +2426,7 @@ async fn one_conn(pool: &Pool) -> Pool {
         ),
         #[cfg(feature = "mysql")]
         Pool::Mysql(p) => Pool::Mysql(
-            rustango::sql::MySqlPoolOptions::new()
+            MySqlPoolOptions::new()
                 .max_connections(1)
                 .acquire_timeout(wait)
                 .connect_with((*p.connect_options()).clone())
@@ -2446,17 +2450,16 @@ async fn one_conn(pool: &Pool) -> Pool {
 /// table's columns on the block's connection: no wait, and the job keeps
 /// its enqueuer's context.
 async fn a_first_dispatch_in_a_block_needs_no_second_connection(pool: &Pool) {
-    use rustango::orm::audit::{with_source, AuditSource};
     let one = one_conn(pool).await;
     // Never started: `start` would read the columns first.
     let q = Arc::new(queue(&one, 1, Duration::from_secs(60)).await);
     let tok = token(pool, "one-conn");
     let started = Instant::now();
     let source = AuditSource::User { id: "9".into() };
-    let block = rustango::sql::atomic(&one, move |_tx| {
+    let block = sql::atomic(&one, move |_tx| {
         Box::pin(async move {
             q.dispatch(&Tick { token: tok }).await.expect("dispatch");
-            Ok::<_, rustango::sql::ExecError>(())
+            Ok::<_, ExecError>(())
         })
     });
     tokio::time::timeout(Duration::from_secs(20), with_source(source, block))
@@ -2468,7 +2471,7 @@ async fn a_first_dispatch_in_a_block_needs_no_second_connection(pool: &Pool) {
         "waited {:?} for a second connection",
         started.elapsed()
     );
-    let rows: Vec<(i64,)> = rustango::sql::raw_query_pool(
+    let rows: Vec<(i64,)> = sql::raw_query_pool(
         "SELECT COUNT(*) FROM rustango_jobs WHERE context IS NOT NULL",
         Vec::new(),
         pool,
@@ -2480,7 +2483,7 @@ async fn a_first_dispatch_in_a_block_needs_no_second_connection(pool: &Pool) {
 
 /// Rows in `rustango_jobs_failed`.
 async fn failed_rows(pool: &Pool) -> Vec<(String, i32, String)> {
-    rustango::sql::raw_query_pool(
+    sql::raw_query_pool(
         "SELECT name, attempts, error FROM rustango_jobs_failed ORDER BY id",
         Vec::new(),
         pool,
@@ -2494,11 +2497,11 @@ async fn failed_rows(pool: &Pool) -> Vec<(String, i32, String)> {
 async fn a_dead_job_is_kept_whatever_its_callback_does(pool: &Pool) {
     for (n, panics) in [(1, true), (2, false)] {
         let q = queue(pool, 1, Duration::from_secs(60)).await;
-        let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let calls = Arc::new(AtomicU32::new(0));
         if panics {
             let c = calls.clone();
             q.on_dead_letter(move |dl: JobDeadLetter| {
-                c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                c.fetch_add(1, atomic::Ordering::SeqCst);
                 async move { assert!(dl.name.is_empty(), "the callback panics") }
             })
             .await;
@@ -2517,7 +2520,7 @@ async fn a_dead_job_is_kept_whatever_its_callback_does(pool: &Pool) {
         q.shutdown().await;
         assert_eq!(job_rows(pool).await, 0, "round {n}: still queued");
         if panics {
-            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            assert_eq!(calls.load(atomic::Ordering::SeqCst), 1);
         }
     }
     let rows = failed_rows(pool).await;
@@ -2538,7 +2541,7 @@ async fn a_dead_job_that_cannot_be_kept_stays_queued(pool: &Pool) {
     let dead = dead_letters(&q).await;
     // The dispatch reads the tables; the failed one goes after.
     q.dispatch(&Boom { token: tok.clone() }).await.unwrap();
-    rustango::testkit::matrix::drop_table(pool, "rustango_jobs_failed").await;
+    matrix::drop_table(pool, "rustango_jobs_failed").await;
     q.start().await;
     wait_for("the run", || counts(&tok).0 == 1).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -2558,7 +2561,7 @@ impl Job for Blocking {
     const NAME: &'static str = "tri:blocking";
     async fn run(&self) -> Result<(), JobError> {
         if start(&self.token) == 1 {
-            std::thread::sleep(Duration::from_millis(self.first_ms));
+            thread::sleep(Duration::from_millis(self.first_ms));
         }
         finish(&self.token);
         Ok(())
@@ -2577,10 +2580,10 @@ async fn a_blocking_handler_is_not_run_twice(pool: &Pool) {
     // idle or blocked, nothing else drives the timers.
     let traffic = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let (on, rt) = (traffic.clone(), tokio::runtime::Handle::current());
-    let feeder = std::thread::spawn(move || {
-        while on.load(std::sync::atomic::Ordering::Relaxed) {
+    let feeder = thread::spawn(move || {
+        while on.load(atomic::Ordering::Relaxed) {
             rt.spawn(async {});
-            std::thread::sleep(Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(10));
         }
     });
     q.dispatch(&Blocking {
@@ -2601,7 +2604,7 @@ async fn a_blocking_handler_is_not_run_twice(pool: &Pool) {
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
     q.shutdown().await;
-    traffic.store(false, std::sync::atomic::Ordering::Relaxed);
+    traffic.store(false, atomic::Ordering::Relaxed);
     feeder.join().unwrap();
     assert_eq!(reclaimed, 0, "a blocked run lost its lease");
     assert_eq!(counts(&tok).0, 1, "a blocked run was run again");
@@ -2641,7 +2644,7 @@ mod multi_thread {
     #[cfg(feature = "sqlite")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn sqlite_a_blocking_handler_is_not_run_twice() {
-        let pool = rustango::testkit::matrix::sqlite_file_pool().await;
+        let pool = matrix::sqlite_file_pool().await;
         setup(&pool).await;
         a_blocking_handler_is_not_run_twice(&pool).await;
     }
@@ -2681,7 +2684,7 @@ impl Job for Outage {
         let pool = ctx.pool().expect("a database queue").clone();
         let away = format!("{}_away", self.table);
         let exec = |pool: Pool, sql: String| async move {
-            rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
+            sql::raw_execute_pool(&sql, Vec::new(), &pool)
                 .await
                 .unwrap_or_else(|e| panic!("{sql}: {e}"));
         };
@@ -2710,7 +2713,7 @@ impl Job for Outage {
 async fn run_outage(pool: &Pool, name: &str, table: &str, end: End, lose_lease: bool) -> usize {
     let tok = token(pool, name);
     let away = format!("{table}_away");
-    rustango::testkit::matrix::drop_table(pool, &away).await;
+    matrix::drop_table(pool, &away).await;
     let q = queue(pool, 1, Duration::from_secs(60)).await;
     q.register::<Outage>().await;
     let dead = dead_letters(&q).await;
@@ -2848,7 +2851,7 @@ async fn a_job_id_tells_where_its_job_stands(pool: &Pool) {
 /// The job may still run: attempts are left.
 async fn may_run(pool: &Pool) -> bool {
     let sql = "SELECT COUNT(*) FROM rustango_jobs WHERE attempt < max_attempts";
-    let rows: Vec<(i64,)> = rustango::sql::raw_query_pool(sql, Vec::new(), pool)
+    let rows: Vec<(i64,)> = sql::raw_query_pool(sql, Vec::new(), pool)
         .await
         .expect("attempts left");
     rows[0].0 > 0
@@ -2867,7 +2870,7 @@ async fn a_fatal_job_that_cannot_be_kept_does_not_run_again(pool: &Pool) {
     })
     .await
     .unwrap();
-    rustango::testkit::matrix::drop_table(pool, "rustango_jobs_failed").await;
+    matrix::drop_table(pool, "rustango_jobs_failed").await;
     q.start().await;
     // No reclaim yet: a slow runner may take its time to spend the attempts.
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -2877,7 +2880,7 @@ async fn a_fatal_job_that_cannot_be_kept_does_not_run_again(pool: &Pool) {
     }
     q.shutdown().await;
     // Two pickups that were cut short before they refused the job.
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "UPDATE rustango_jobs SET attempt = attempt + 2",
         Vec::new(),
         pool,
@@ -2890,7 +2893,7 @@ async fn a_fatal_job_that_cannot_be_kept_does_not_run_again(pool: &Pool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let sql = "SELECT COALESCE(last_error, '') FROM rustango_jobs";
-        let rows: Vec<(String,)> = rustango::sql::raw_query_pool(sql, Vec::new(), pool)
+        let rows: Vec<(String,)> = sql::raw_query_pool(sql, Vec::new(), pool)
             .await
             .expect("last_error");
         if rows[0].0.starts_with("no attempts left") {
@@ -2914,7 +2917,7 @@ async fn a_fatal_job_that_cannot_be_kept_does_not_run_again(pool: &Pool) {
     assert_eq!(counts(&tok).0, 1, "a reclaim ran the fatal job again");
     assert_eq!(dead.lock().unwrap()[0].attempts, 1, "the callback's count");
     let sql = "SELECT attempts, COALESCE(budget, max_attempts) FROM rustango_jobs_failed";
-    let rows: Vec<(i32, i32)> = rustango::sql::raw_query_pool(sql, Vec::new(), pool)
+    let rows: Vec<(i32, i32)> = sql::raw_query_pool(sql, Vec::new(), pool)
         .await
         .expect("dead row");
     let budget = i32::try_from(FailFirst::MAX_ATTEMPTS).unwrap();
@@ -2971,7 +2974,6 @@ async fn eager(pool: &Pool) -> PgJobQueue {
 /// the job still runs once. SQLite locks no single table, so there the move
 /// fails and is tried again for 1.3 s.
 async fn a_slow_dead_letter_is_not_run_twice(pool: &Pool) {
-    use rustango::sql::DialectKind;
     let tok = token(pool, "slow_bury");
     let q = eager(pool).await;
     let job = FailFirst {
@@ -2993,7 +2995,7 @@ async fn a_slow_dead_letter_is_not_run_twice(pool: &Pool) {
             .await,
         ),
         _ => {
-            rustango::testkit::matrix::drop_table(pool, "rustango_jobs_failed").await;
+            matrix::drop_table(pool, "rustango_jobs_failed").await;
             None
         }
     };
@@ -3019,7 +3021,6 @@ async fn a_slow_dead_letter_is_not_run_twice(pool: &Pool) {
 /// reclaim runs the job. PostgreSQL: a trigger of that write sleeps before it
 /// locks the row. MySQL: its history row waits for a locked table.
 async fn a_slow_attempt_spend_is_not_run_twice(pool: &Pool) {
-    use rustango::sql::DialectKind;
     let tok = token(pool, "slow_spend");
     let q = eager(pool).await.run_history(RunHistory::new());
     let job = FailFirst {
@@ -3028,7 +3029,7 @@ async fn a_slow_attempt_spend_is_not_run_twice(pool: &Pool) {
     };
     q.dispatch(&job).await.unwrap();
     // The move fails at once, so the spend follows.
-    rustango::testkit::matrix::drop_table(pool, "rustango_jobs_failed").await;
+    matrix::drop_table(pool, "rustango_jobs_failed").await;
     let lock = match pool.dialect().kind() {
         DialectKind::Postgres => {
             for sql in [
@@ -3039,7 +3040,7 @@ async fn a_slow_attempt_spend_is_not_run_twice(pool: &Pool) {
                 "CREATE TRIGGER slow_spend BEFORE UPDATE OF last_error ON rustango_jobs \
                  FOR EACH STATEMENT EXECUTE FUNCTION rustango_t_slow_spend()",
             ] {
-                rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
+                sql::raw_execute_pool(sql, Vec::new(), pool)
                     .await
                     .expect(sql);
             }
@@ -3065,7 +3066,7 @@ async fn a_slow_attempt_spend_is_not_run_twice(pool: &Pool) {
     assert_eq!(job_rows(pool).await, 1, "the dead job vanished");
     if pool.dialect().kind() == DialectKind::Postgres {
         let sql = "DROP FUNCTION rustango_t_slow_spend() CASCADE";
-        rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
+        sql::raw_execute_pool(sql, Vec::new(), pool)
             .await
             .expect(sql);
     }
@@ -3090,9 +3091,9 @@ async fn a_timed_out_holder_read_leaves_the_block_usable(pool: &Pool) {
     )
     .await;
     let (qa, ta, tb, held, other) = (q.clone(), tick(), tick(), key("held"), key("other"));
-    let refused = rustango::sql::atomic(pool, move |tx| {
+    let refused = sql::atomic(pool, move |tx| {
         Box::pin(async move {
-            rustango::sql::raw_execute_tx(
+            sql::raw_execute_tx(
                 "SET LOCAL lock_timeout = '200ms'",
                 Vec::new(),
                 &mut *tx.lock().await?,
@@ -3101,7 +3102,7 @@ async fn a_timed_out_holder_read_leaves_the_block_usable(pool: &Pool) {
             let refused = qa.enqueue(&ta, held).await;
             let next = qa.enqueue(&tb, other).await;
             assert!(matches!(next, Ok(Enqueued::Queued(_))), "{next:?}");
-            Ok::<_, rustango::sql::ExecError>(refused)
+            Ok::<_, ExecError>(refused)
         })
     })
     .await
@@ -3115,7 +3116,7 @@ async fn a_timed_out_holder_read_leaves_the_block_usable(pool: &Pool) {
 /// A queue without `rustango_jobs_failed` refuses at once, not at the
 /// first dead job.
 async fn a_queue_without_the_failed_table_is_refused(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, "rustango_jobs_failed").await;
+    matrix::drop_table(pool, "rustango_jobs_failed").await;
     let q = queue(pool, 1, Duration::from_secs(60)).await;
     let got = q
         .dispatch(&Tick {
@@ -3150,7 +3151,7 @@ impl Job for AlwaysFatal {
 /// Rows in `table` on `pool`.
 async fn rows_in(pool: &Pool, table: &str) -> i64 {
     let sql = format!("SELECT COUNT(*) FROM {table}");
-    let n: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
+    let n: Vec<(i64,)> = sql::raw_query_pool(&sql, Vec::new(), pool)
         .await
         .expect("count");
     n[0].0
@@ -3189,18 +3190,18 @@ async fn two_tenants(pool: &Pool, tag: &str) -> Option<TwoTenants> {
         Pool::Mysql(my) => {
             let mut out = Vec::new();
             for side in ["a", "b"] {
-                let db = format!("rgo_jobs_{tag}_{side}_{}", std::process::id());
+                let db = format!("rgo_jobs_{tag}_{side}_{}", process::id());
                 for sql in [
                     format!("DROP DATABASE IF EXISTS `{db}`"),
                     format!("CREATE DATABASE `{db}`"),
                 ] {
-                    rustango::sql::raw_execute_pool(&sql, Vec::new(), pool)
+                    sql::raw_execute_pool(&sql, Vec::new(), pool)
                         .await
                         .expect("database");
                 }
                 let opts = (*my.connect_options()).clone().database(&db);
                 let p = Pool::Mysql(
-                    rustango::sql::MySqlPoolOptions::new()
+                    MySqlPoolOptions::new()
                         .max_connections(3)
                         .connect_with(opts)
                         .await
@@ -3215,7 +3216,7 @@ async fn two_tenants(pool: &Pool, tag: &str) -> Option<TwoTenants> {
         Pool::Sqlite(_) => {
             let mut out = Vec::new();
             for _ in 0..2 {
-                let p = rustango::testkit::matrix::sqlite_file_pool().await;
+                let p = matrix::sqlite_file_pool().await;
                 PgJobQueue::ensure_table(&p).await.expect("tenant tables");
                 out.push(p);
             }
@@ -3284,8 +3285,8 @@ async fn two_tenants_keep_their_jobs_apart(pool: &Pool) {
         "UPDATE rustango_jobs SET locked_at = {}, locked_by = 'b:w0'",
         b.dialect().placeholder(1)
     );
-    let hour_ago = chrono::Utc::now() - chrono::Duration::hours(1);
-    rustango::sql::raw_execute_pool(&lock, vec![SqlValue::DateTime(hour_ago)], &b)
+    let hour_ago = Utc::now() - chrono::Duration::hours(1);
+    sql::raw_execute_pool(&lock, vec![SqlValue::DateTime(hour_ago)], &b)
         .await
         .expect("lock b's row");
     let freed = PgJobQueue::reclaim_stuck_jobs(&a, Duration::from_secs(1))
@@ -3293,12 +3294,12 @@ async fn two_tenants_keep_their_jobs_apart(pool: &Pool) {
         .unwrap();
     assert_eq!(freed, 0);
     let locked: Vec<(i64,)> =
-        rustango::sql::raw_query_pool("SELECT COUNT(locked_by) FROM rustango_jobs", Vec::new(), &b)
+        sql::raw_query_pool("SELECT COUNT(locked_by) FROM rustango_jobs", Vec::new(), &b)
             .await
             .expect("count");
     assert_eq!(locked[0].0, 1, "a's reclaim freed b's row");
 
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "UPDATE rustango_jobs SET locked_at = NULL, locked_by = NULL",
         Vec::new(),
         &b,
@@ -3327,12 +3328,12 @@ async fn drop_tenants(pool: &Pool, tag: &str) {
             DialectKind::Mysql => {
                 format!(
                     "DROP DATABASE IF EXISTS `rgo_jobs_{tag}_{side}_{}`",
-                    std::process::id()
+                    process::id()
                 )
             }
             _ => return,
         };
-        let _ = rustango::sql::raw_execute_pool(&sql, Vec::new(), pool).await;
+        let _ = sql::raw_execute_pool(&sql, Vec::new(), pool).await;
     }
 }
 
@@ -3340,7 +3341,7 @@ async fn drop_tenants(pool: &Pool, tag: &str) {
 /// refuses the tables other tests leave in the shared one's `public`.
 #[cfg(all(feature = "postgres", feature = "tenancy"))]
 async fn scratch_registry(test: &str) -> Option<(scratch_db::ScratchDb, Pool)> {
-    let admin = rustango::testkit::matrix::Backend::Postgres.admin_url(test)?;
+    let admin = Backend::Postgres.admin_url(test)?;
     let db = scratch_db::ScratchDb::create(&admin, "rgo_jobs_tenants").await;
     let pool = Pool::connect(db.url()).await.expect("scratch registry");
     Some((db, pool))
@@ -3354,31 +3355,31 @@ async fn schema_tenant(
     url: &str,
     tag: &str,
 ) -> (
-    rustango::tenancy::TenantPools<rustango::sql::sqlx::Postgres>,
+    TenantPools<rustango::sql::sqlx::Postgres>,
     rustango::core::tenant::Org,
 ) {
     let Pool::Postgres(pg) = pool else {
         unreachable!("a schema tenant needs Postgres")
     };
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
-    let schema = format!("jobs_{tag}_{}", std::process::id());
-    let _ = rustango::sql::raw_execute_pool(
+    let schema = format!("jobs_{tag}_{}", process::id());
+    let _ = sql::raw_execute_pool(
         &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"),
         Vec::new(),
         pool,
     )
     .await;
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = schema.replace('_', "-");
         o.display_name = schema.clone();
         o.storage_mode = rustango::core::tenant::StorageMode::Schema;
         o.schema_name = Some(schema.clone());
     });
     org.save(pool).await.expect("org");
-    let pools = rustango::tenancy::TenantPools::new(pg.clone());
-    rustango::testkit::migrate_schema_tenant(&pools, &org, url)
+    let pools = TenantPools::new(pg.clone());
+    testkit::migrate_schema_tenant(&pools, &org, url)
         .await
         .expect("migrate tenant");
     (pools, org)
@@ -3393,20 +3394,17 @@ mod schema_tenants {
         let (db, pool) = scratch_registry("schema_tenants").await?;
         setup(&pool).await;
         // An extension in `public` puts `public` on a v1 tenant's search path.
-        rustango::sql::raw_execute_pool("CREATE EXTENSION IF NOT EXISTS citext", Vec::new(), &pool)
+        sql::raw_execute_pool("CREATE EXTENSION IF NOT EXISTS citext", Vec::new(), &pool)
             .await
             .expect("citext");
         Some((db, pool))
     }
 
     async fn search_path(pool: &Pool) -> String {
-        let got: Vec<(String,)> = rustango::sql::raw_query_pool(
-            "SELECT current_setting('search_path')",
-            Vec::new(),
-            pool,
-        )
-        .await
-        .expect("search_path");
+        let got: Vec<(String,)> =
+            sql::raw_query_pool("SELECT current_setting('search_path')", Vec::new(), pool)
+                .await
+                .expect("search_path");
         got[0].0.clone()
     }
 
@@ -3414,14 +3412,14 @@ mod schema_tenants {
     /// has them; once it has its own, its jobs go there and not to `public`.
     #[tokio::test]
     async fn a_schema_tenant_never_uses_public_job_tables() {
-        let _guard = rustango::testkit::matrix::live_lock().lock().await;
+        let _guard = matrix::live_lock().lock().await;
         let Some((db, pool)) = registry().await else {
             return;
         };
         let (pools, org) = schema_tenant(&pool, db.url(), "pub").await;
         // `migrate` gave the tenant its tables; this one predates them.
         let ddl = pools.ddl_pool(&org).await.expect("ddl pool");
-        rustango::sql::raw_execute_pool(
+        sql::raw_execute_pool(
             "DROP TABLE rustango_jobs, rustango_jobs_failed",
             Vec::new(),
             &ddl,
@@ -3474,14 +3472,14 @@ mod schema_tenants {
     /// `public` has one: its dead jobs never land in the shared table.
     #[tokio::test]
     async fn an_upgraded_tenant_without_its_failed_table_is_refused() {
-        let _guard = rustango::testkit::matrix::live_lock().lock().await;
+        let _guard = matrix::live_lock().lock().await;
         let Some((db, pool)) = registry().await else {
             return;
         };
         let (pools, org) = schema_tenant(&pool, db.url(), "upg").await;
         let ddl = pools.ddl_pool(&org).await.expect("ddl pool");
         PgJobQueue::ensure_table(&ddl).await.expect("tenant tables");
-        rustango::sql::raw_execute_pool("DROP TABLE rustango_jobs_failed", Vec::new(), &ddl)
+        sql::raw_execute_pool("DROP TABLE rustango_jobs_failed", Vec::new(), &ddl)
             .await
             .expect("an older tenant");
         let scoped = pools.scoped_pool(&org).await.expect("scoped pool");

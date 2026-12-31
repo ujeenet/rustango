@@ -3,8 +3,10 @@
 
 use crate::auth::signed_cookie::{SessionSecret, SessionSecretError};
 use crate::core::tenant::Org;
+use crate::env;
 pub use crate::sql::server::LoginScope;
 use crate::sql::server::{Login, LoginPassword};
+use std::fmt;
 
 use super::LoginError;
 
@@ -90,8 +92,8 @@ pub enum SecretError {
 
 /// The text too: a `main` that returns the error prints its `Debug`, and
 /// `Missing` alone names no setting.
-impl std::fmt::Debug for SecretError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for SecretError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let variant = match self {
             Self::Missing => "Missing",
             Self::Unusable { .. } => "Unusable",
@@ -121,8 +123,8 @@ pub struct LoginDeriver {
     previous: Option<SessionSecret>,
 }
 
-impl std::fmt::Debug for LoginDeriver {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for LoginDeriver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LoginDeriver")
             .field("previous", &self.previous.is_some())
             .finish_non_exhaustive()
@@ -142,9 +144,7 @@ impl LoginDeriver {
     pub fn from_env() -> Result<Self, SecretError> {
         let current = match std::env::var(ROLE_SECRET_ENV) {
             Ok(raw) => parse_secret(ROLE_SECRET_ENV, &raw)?,
-            Err(_) if crate::env::is_prod_tier(&crate::env::tier_from_env()) => {
-                return Err(SecretError::Missing)
-            }
+            Err(_) if env::is_prod_tier(&env::tier_from_env()) => return Err(SecretError::Missing),
             Err(_) => crate::private_file::load_or_create_key_file(
                 std::path::Path::new(ROLE_KEY_PATH),
                 "tenant role secret",

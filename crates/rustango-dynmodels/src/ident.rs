@@ -1,6 +1,7 @@
 //! Names a runtime model may use, checked once at the edge.
 
 use super::DynModelError;
+use std::fmt;
 
 /// The longest identifier every backend takes (PG truncates at 63 bytes).
 const MAX_IDENT: usize = 63;
@@ -89,8 +90,8 @@ impl AsRef<str> for DynIdent {
     }
 }
 
-impl std::fmt::Display for DynIdent {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for DynIdent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }

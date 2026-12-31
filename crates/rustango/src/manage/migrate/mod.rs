@@ -39,6 +39,11 @@
 //! | `showmigrations` / `status` | List migrations with `[X]`/`[ ]` applied marker. |
 //! | `--help` / `-h` / `help` | Print usage. |
 
+use crate::cli_verbs;
+use crate::migrate::v2::cli::{Fleet, Route};
+#[cfg(feature = "tenancy")]
+use crate::tenancy::TenancyError;
+use std::io;
 use std::io::Write;
 use std::path::Path;
 
@@ -121,7 +126,7 @@ pub async fn run(
     dir: &Path,
     args: impl IntoIterator<Item = String>,
 ) -> Result<(), MigrateError> {
-    let mut stdout = std::io::stdout();
+    let mut stdout = io::stdout();
     run_with_writer(pool, dir, args, &mut stdout).await
 }
 
@@ -197,19 +202,19 @@ pub async fn run_with_writer<W: Write + Send>(
     writer: &mut W,
 ) -> Result<(), MigrateError> {
     run_with_writer_for(
-        crate::migrate::v2::cli::Route::<crate::migrate::v2::cli::NoFleet>::Single(pool),
+        Route::<crate::migrate::v2::cli::NoFleet>::Single(pool),
         dir,
         args,
         writer,
-        &[crate::cli_verbs::SINGLE_DB_VERBS],
+        &[cli_verbs::SINGLE_DB_VERBS],
     )
     .await
 }
 
 /// [`run_with_writer`], hinting an unknown verb from `verbs`: the tenancy
 /// CLI falls through here with its own verbs too, and its fleet as `route`.
-pub(crate) async fn run_with_writer_for<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
-    route: crate::migrate::v2::cli::Route<'_, F>,
+pub(crate) async fn run_with_writer_for<W: Write + Send, F: Fleet>(
+    route: Route<'_, F>,
     dir: &Path,
     args: impl IntoIterator<Item = String>,
     writer: &mut W,
@@ -238,16 +243,16 @@ const NO_ARG_VERBS: &[&str] = &[
     "createeventstable",
 ];
 
-async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
-    route: crate::migrate::v2::cli::Route<'_, F>,
+async fn dispatch_verb<W: Write + Send, F: Fleet>(
+    route: Route<'_, F>,
     dir: &Path,
     args: Vec<String>,
     writer: &mut W,
     verbs: &[&[&str]],
 ) -> Result<(), MigrateError> {
     let cmd = args.first().map_or("", String::as_str);
-    if crate::cli_verbs::ENGINE_V1_VERBS.contains(&cmd) {
-        crate::cli_verbs::require_v1_for(&args, dir)?;
+    if cli_verbs::ENGINE_V1_VERBS.contains(&cmd) {
+        cli_verbs::require_v1_for(&args, dir)?;
     }
     let pool = &route.pool();
     // These would ignore a mistyped flag, `createeventstable` even `--help`.
@@ -376,7 +381,7 @@ async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
         "createeventstable" => {
             crate::http::sse::ensure_events_table(pool)
                 .await
-                .map_err(|e| MigrateError::during("createeventstable", std::io::Error::other(e)))?;
+                .map_err(|e| MigrateError::during("createeventstable", io::Error::other(e)))?;
             writeln!(
                 writer,
                 "createeventstable: ensured table rustango_events exists"
@@ -401,14 +406,14 @@ async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
             })
             .await
         }
-        other => Err(MigrateError::Validation(crate::cli_verbs::unknown_verb(
+        other => Err(MigrateError::Validation(cli_verbs::unknown_verb(
             other, verbs,
         ))),
     }
 }
 
 /// The `make:*` verbs, the same in a tenancy project's help.
-pub(crate) fn print_make_help<W: Write>(w: &mut W) -> std::io::Result<()> {
+pub(crate) fn print_make_help<W: Write>(w: &mut W) -> io::Result<()> {
     writeln!(
         w,
         "  make:viewset <Name> [--model <Model>] [--tenant | --no-tenant]"
@@ -472,7 +477,7 @@ pub(crate) fn print_make_help<W: Write>(w: &mut W) -> std::io::Result<()> {
 
 /// The verbs that act on the one database, or a tenancy project's registry;
 /// both helps print them.
-pub(crate) fn print_shared_help<W: Write>(w: &mut W) -> std::io::Result<()> {
+pub(crate) fn print_shared_help<W: Write>(w: &mut W) -> io::Result<()> {
     writeln!(w, "  about")?;
     writeln!(w, "      Print framework version, registered models/apps,")?;
     writeln!(w, "      and detected backend configuration.\n")?;
@@ -596,7 +601,7 @@ pub(crate) fn print_shared_help<W: Write>(w: &mut W) -> std::io::Result<()> {
 }
 
 /// The help; the migration verbs follow the engine of the project around `dir`.
-fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
+fn print_help<W: Write>(w: &mut W, dir: &Path) -> io::Result<()> {
     writeln!(w, "rustango::manage — migration and admin command runner\n")?;
     writeln!(w, "USAGE:")?;
     writeln!(w, "  manage <COMMAND> [args]\n")?;
@@ -767,7 +772,7 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
 }
 
 /// Engine v1's migration verbs, for [`print_help`].
-fn print_v1_migration_help<W: Write>(w: &mut W) -> std::io::Result<()> {
+fn print_v1_migration_help<W: Write>(w: &mut W) -> io::Result<()> {
     writeln!(w, "  makemigrations [name]")?;
     writeln!(
         w,
@@ -895,7 +900,7 @@ fn print_v1_migration_help<W: Write>(w: &mut W) -> std::io::Result<()> {
 }
 
 /// Engine v2's migration verbs, for [`print_help`]; `dbmigrate --help` has the rest.
-fn print_v2_migration_help<W: Write>(w: &mut W) -> std::io::Result<()> {
+fn print_v2_migration_help<W: Write>(w: &mut W) -> io::Result<()> {
     writeln!(w, "  dbmigrate make [name]")?;
     writeln!(
         w,
@@ -958,8 +963,8 @@ async fn clear_builtin_grants_cmd<W: Write>(
     let n = crate::auth::permissions::clear_builtin_grants(pool)
         .await
         .map_err(|e| match e {
-            crate::tenancy::TenancyError::Exec(e) => MigrateError::Exec(e),
-            crate::tenancy::TenancyError::Driver(e) => MigrateError::Driver(e),
+            TenancyError::Exec(e) => MigrateError::Exec(e),
+            TenancyError::Driver(e) => MigrateError::Driver(e),
             e => MigrateError::Validation(e.to_string()),
         })?;
     writeln!(w, "removed {n} framework grant row(s)")?;

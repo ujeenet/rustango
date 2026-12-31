@@ -12,7 +12,8 @@
 #![allow(irrefutable_let_patterns)]
 
 use rustango::api::openapi::{OpenApiSchema, Schema};
-use rustango::mcp::{call_tool, list_tools, McpAgent, McpContext, McpError};
+use rustango::mcp::{call_tool, codes, list_tools, McpAgent, McpContext, McpError};
+use rustango::orm::audit;
 use rustango::sql::Pool;
 use serde_json::json;
 
@@ -84,7 +85,7 @@ rustango::register_mcp_tool!(
     "Returns the audit source",
     AddInput,
     |_ctx: McpContext, _input: AddInput| async move {
-        let source = rustango::orm::audit::current_source();
+        let source = audit::current_source();
         Ok::<_, McpError>(json!({ "source": source.as_token() }))
     },
 );
@@ -108,7 +109,7 @@ async fn aborted_call_is_still_audited() {
             .await
             .expect("sqlite"),
     );
-    rustango::orm::audit::ensure_table(&pool).await.unwrap();
+    audit::ensure_table(&pool).await.unwrap();
     let mut ctx = ctx_with_tools(&["hang"]).await;
     ctx.pool = pool.clone();
     let call = call_tool(
@@ -118,10 +119,7 @@ async fn aborted_call_is_still_audited() {
     let aborted = tokio::time::timeout(std::time::Duration::from_millis(300), call).await;
     assert!(aborted.is_err(), "the tool should still be running");
     let filter = rustango::orm::audit::AuditFilter::default();
-    assert_eq!(
-        rustango::orm::audit::count(&pool, &filter).await.unwrap(),
-        1
-    );
+    assert_eq!(audit::count(&pool, &filter).await.unwrap(), 1);
 }
 
 async fn ctx_with_tools(tools: &[&str]) -> McpContext {
@@ -187,7 +185,7 @@ async fn unknown_tool_errors_and_never_runs() {
     let err = call_tool(ctx, json!({ "name": "nope", "arguments": {} }))
         .await
         .expect_err("unknown tool errors");
-    assert_eq!(err.code, rustango::mcp::codes::TOOL_NOT_FOUND);
+    assert_eq!(err.code, codes::TOOL_NOT_FOUND);
 }
 
 #[tokio::test]
@@ -200,7 +198,7 @@ async fn tool_outside_agent_set_is_forbidden() {
     )
     .await
     .expect_err("forbidden");
-    assert_eq!(err.code, rustango::mcp::codes::TOOL_FORBIDDEN);
+    assert_eq!(err.code, codes::TOOL_FORBIDDEN);
 }
 
 #[tokio::test]
@@ -231,7 +229,7 @@ async fn panicking_handler_becomes_internal_error_not_unwind() {
     )
     .await
     .expect_err("panic is caught and converted to an error");
-    assert_eq!(err.code, rustango::mcp::codes::INTERNAL_ERROR);
+    assert_eq!(err.code, codes::INTERNAL_ERROR);
     assert!(err.message.contains("panicked"));
 }
 
@@ -242,6 +240,6 @@ async fn invalid_arguments_return_structured_error() {
     let err = call_tool(ctx, json!({ "name": "add", "arguments": { "a": 1 } }))
         .await
         .expect_err("invalid args");
-    assert_eq!(err.code, rustango::mcp::codes::INVALID_PARAMS);
+    assert_eq!(err.code, codes::INVALID_PARAMS);
     assert!(err.message.contains("invalid arguments"));
 }

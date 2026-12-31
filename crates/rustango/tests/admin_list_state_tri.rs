@@ -10,10 +10,17 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use chrono::NaiveDate;
 use http_body_util::BodyExt;
+use rustango::admin::Builder;
 use rustango::core::{Filter, Op, SqlValue};
+use rustango::http::url_codec;
 use rustango::sql::{Auto, Pool};
+use rustango::testkit::assertions::QueryCounter;
+use rustango::testkit::matrix;
 use rustango::{tri_dialect_test, Model};
+use serde_json::Value;
+use std::sync::Mutex;
 use tower::ServiceExt as _;
 
 const PREFIX: &str = "/adm";
@@ -39,7 +46,7 @@ pub struct Item {
     pub title: String,
     pub flag: bool,
     pub rank: i64,
-    pub made_on: chrono::NaiveDate,
+    pub made_on: NaiveDate,
     #[rustango(soft_delete)]
     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -125,15 +132,12 @@ pub struct Car {
 }
 
 /// Owner ids whose row the admin read for a display name.
-static OWNERS_READ: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
+static OWNERS_READ: Mutex<Vec<i64>> = Mutex::new(Vec::new());
 /// Scenarios on [`OWNERS_READ`] run one at a time.
 static OWNERS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn record_owner_read(_: &axum::http::request::Parts, row: Option<&serde_json::Value>) -> bool {
-    if let Some(id) = row
-        .and_then(|r| r.get("id"))
-        .and_then(serde_json::Value::as_i64)
-    {
+fn record_owner_read(_: &axum::http::request::Parts, row: Option<&Value>) -> bool {
+    if let Some(id) = row.and_then(|r| r.get("id")).and_then(Value::as_i64) {
         OWNERS_READ.lock().unwrap().push(id);
     }
     true
@@ -215,19 +219,19 @@ rustango::register_admin_computed!("adminls_book", "shout", "", |row| {
 });
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, "adminls_book").await;
-    rustango::testkit::matrix::fresh_table::<Shelf>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Book>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Counter>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Slugged>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Item>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Tagged>(pool).await;
-    rustango::testkit::matrix::drop_table(pool, "adminls_pet").await;
-    rustango::testkit::matrix::drop_table(pool, "adminls_chew").await;
-    rustango::testkit::matrix::fresh_table::<Owner>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Pet>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Chew>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Car>(pool).await;
+    matrix::drop_table(pool, "adminls_book").await;
+    matrix::fresh_table::<Shelf>(pool).await;
+    matrix::fresh_table::<Book>(pool).await;
+    matrix::fresh_table::<Counter>(pool).await;
+    matrix::fresh_table::<Slugged>(pool).await;
+    matrix::fresh_table::<Item>(pool).await;
+    matrix::fresh_table::<Tagged>(pool).await;
+    matrix::drop_table(pool, "adminls_pet").await;
+    matrix::drop_table(pool, "adminls_chew").await;
+    matrix::fresh_table::<Owner>(pool).await;
+    matrix::fresh_table::<Pet>(pool).await;
+    matrix::fresh_table::<Chew>(pool).await;
+    matrix::fresh_table::<Car>(pool).await;
 }
 
 fn kind_filters(value: &str) -> Vec<Filter> {
@@ -259,9 +263,7 @@ async fn post(pool: &Pool, uri: &str, form: &str) -> StatusCode {
 }
 
 async fn send(pool: &Pool, req: axum::http::request::Builder, body: Body) -> (StatusCode, String) {
-    let app = rustango::admin::Builder::new(pool.clone())
-        .admin_prefix(PREFIX)
-        .build();
+    let app = Builder::new(pool.clone()).admin_prefix(PREFIX).build();
     let res = app.oneshot(req.body(body).unwrap()).await.unwrap();
     let status = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
@@ -282,7 +284,7 @@ async fn seed_item(pool: &Pool, title: &str, flag: bool) -> Item {
         title: title.into(),
         flag,
         rank: 0,
-        made_on: chrono::NaiveDate::from_ymd_opt(2024, 3, 9).unwrap(),
+        made_on: NaiveDate::from_ymd_opt(2024, 3, 9).unwrap(),
         deleted_at: None,
     };
     item.insert(pool).await.expect("insert");
@@ -577,7 +579,7 @@ async fn soft_deleted_rows_leave_the_list(pool: &Pool) {
         .uri("/adminls_item/__action")
         .header("content-type", "application/x-www-form-urlencoded");
     let form = format!("trashed=1&action=restore_selected&_selected={gone}");
-    let res = rustango::admin::Builder::new(pool.clone())
+    let res = Builder::new(pool.clone())
         .admin_prefix(PREFIX)
         .build()
         .oneshot(req.body(Body::from(form)).unwrap())
@@ -604,7 +606,7 @@ async fn facet_and_date_counts_follow_the_filters(pool: &Pool) {
     ] {
         let mut item = seed_item(pool, title, flag).await;
         item.rank = rank;
-        item.made_on = chrono::NaiveDate::from_ymd_opt(y, 3, 9).unwrap();
+        item.made_on = NaiveDate::from_ymd_opt(y, 3, 9).unwrap();
         item.save(pool).await.expect("set row");
     }
     let body = get(pool, "/adminls_item?flag=true").await;
@@ -649,18 +651,18 @@ async fn skip_count_tables_skip_facet_and_date_scans(pool: &Pool) {
         seed(pool, t, true).await;
     }
     let list = |skip: bool| async move {
-        let mut b = rustango::admin::Builder::new(pool.clone()).admin_prefix(PREFIX);
+        let mut b = Builder::new(pool.clone()).admin_prefix(PREFIX);
         if skip {
             b = b.skip_count_for(["adminls_item"]);
         }
         let app = b.build();
         let req = Request::builder().uri("/adminls_item?year=2024");
-        rustango::testkit::assertions::QueryCounter::scope(async move {
+        QueryCounter::scope(async move {
             let res = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
             assert_eq!(res.status(), StatusCode::OK);
             let bytes = res.into_body().collect().await.unwrap().to_bytes();
             let body = String::from_utf8_lossy(&bytes).into_owned();
-            (rustango::testkit::assertions::QueryCounter::current(), body)
+            (QueryCounter::current(), body)
         })
         .await
     };
@@ -683,9 +685,7 @@ async fn string_pk_redirect_is_encoded(pool: &Pool) {
         .method("POST")
         .uri("/adminls_slug")
         .header("content-type", "application/x-www-form-urlencoded");
-    let app = rustango::admin::Builder::new(pool.clone())
-        .admin_prefix(PREFIX)
-        .build();
+    let app = Builder::new(pool.clone()).admin_prefix(PREFIX).build();
     let body = Body::from("slug=a%0D%0Ab%2Fc&title=t&token=k&_continue=1");
     let res = app.oneshot(req.body(body).unwrap()).await.unwrap();
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
@@ -885,7 +885,7 @@ async fn uncounted_fk_facet_reads_an_active_value_past_the_cut(pool: &Pool) {
         };
         p.insert(pool).await.expect("insert pet");
     }
-    let app = rustango::admin::Builder::new(pool.clone())
+    let app = Builder::new(pool.clone())
         .admin_prefix(PREFIX)
         .count_cap(5)
         .build();
@@ -967,7 +967,7 @@ async fn autocomplete_without_search_columns_is_empty(pool: &Pool) {
     };
     c.insert(pool).await.expect("insert");
     let results = |body: String| {
-        let json: serde_json::Value = serde_json::from_str(&body).expect("json");
+        let json: Value = serde_json::from_str(&body).expect("json");
         json["results"].as_array().expect("results").len()
     };
     let all = get(pool, "/adminls_counter/__autocomplete").await;
@@ -1198,9 +1198,7 @@ async fn bulk_target(pool: &Pool, form: &str) -> String {
         .method("POST")
         .uri("/adminls_item/__action")
         .header("content-type", "application/x-www-form-urlencoded");
-    let app = rustango::admin::Builder::new(pool.clone())
-        .admin_prefix(PREFIX)
-        .build();
+    let app = Builder::new(pool.clone()).admin_prefix(PREFIX).build();
     let res = app
         .oneshot(req.body(Body::from(form.to_owned())).unwrap())
         .await
@@ -1230,7 +1228,7 @@ async fn a_bulk_action_keeps_the_list_state(pool: &Pool) {
     let form = format!(
         "action=delete_selected&_selected={}&_list={}",
         ids[0],
-        rustango::http::url_codec::url_encode(&list)
+        url_codec::url_encode(&list)
     );
     let to = bulk_target(pool, &form).await;
     let query = "q=a%26b&flag=true&sort=-title&page=2";
@@ -1292,7 +1290,7 @@ async fn delete_selected_asks_first(pool: &Pool) {
         hidden(&page, "action"),
         ids[0],
         ids[1],
-        rustango::http::url_codec::url_encode(&hidden(&page, "_list"))
+        url_codec::url_encode(&hidden(&page, "_list"))
     );
     let to = bulk_target(pool, &answer).await;
     assert_eq!(to, "/adm/adminls_item?flag=true&_notice=deleted");
@@ -1377,7 +1375,7 @@ async fn the_pressed_action_bar_wins(pool: &Pool) {
 async fn the_detail_page_shows_the_buttons_the_user_may_use(pool: &Pool) {
     let id = seed(pool, "a", true).await;
     let page = |perms: &'static [&'static str]| async move {
-        let app = rustango::admin::Builder::new(pool.clone())
+        let app = Builder::new(pool.clone())
             .admin_prefix(PREFIX)
             .with_user_perms(perms.iter().map(|p| (*p).to_owned()))
             .build();

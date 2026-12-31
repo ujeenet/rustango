@@ -11,6 +11,7 @@
 //! Grep, not expansion: a consumer-side check needs a fixture crate
 //! built without rustango's default features.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// `cfg(feature = "postgres")` occurrences left in the macro source.
@@ -20,7 +21,7 @@ const POSTGRES_ARMS_LEFT: usize = 0;
 /// Every `.rs` file under the macro crate's `src/`, concatenated.
 fn macro_source() -> String {
     fn walk(dir: &Path, out: &mut String) {
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        let mut entries: Vec<PathBuf> = fs::read_dir(dir)
             .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
             .map(|e| e.unwrap().path())
             .collect();
@@ -29,7 +30,7 @@ fn macro_source() -> String {
             if path.is_dir() {
                 walk(&path, out);
             } else if path.extension().is_some_and(|x| x == "rs") {
-                out.push_str(&std::fs::read_to_string(&path).unwrap());
+                out.push_str(&fs::read_to_string(&path).unwrap());
             }
         }
     }

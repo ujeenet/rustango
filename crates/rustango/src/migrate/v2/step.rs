@@ -5,7 +5,13 @@
 //! dialect IR, one `dialect.compile_*` statement per call: never a
 //! `QuerySet`, a delete plan, relation spans or audit.
 
+use super::render;
+use crate::core::intern::Interner;
+use crate::migrate::fixture_values;
+use crate::{hex, sql};
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use futures_util::future::BoxFuture;
 use sha2::{Digest, Sha256};
@@ -18,7 +24,7 @@ use crate::core::{
     UpdateQuery, WhereExpr,
 };
 use crate::migrate::snapshot::{field_type_from_name, TableSnapshot};
-use crate::sql::{CompiledStatement, Dialect, ExecError, PoolTx};
+use crate::sql::{CompiledStatement, Dialect, ExecError, PoolTx, SqlError};
 
 /// What a step's future resolves to.
 pub type StepResult = Result<Progress, StepError>;
@@ -117,8 +123,8 @@ pub enum StepError {
 }
 crate::sql::retry_error!(StepError, [Exec, Hist]);
 
-impl From<crate::sql::SqlError> for StepError {
-    fn from(e: crate::sql::SqlError) -> Self {
+impl From<SqlError> for StepError {
+    fn from(e: SqlError) -> Self {
         Self::Exec(e.into())
     }
 }
@@ -330,7 +336,7 @@ impl<'t> StepCtx<'t> {
             self.scope.tables.get(table).ok_or_else(|| {
                 HistError::Footprint(format!("`{table}` is not in state at this op"))
             })?;
-        let snap = super::render::table_snapshot(t);
+        let snap = render::table_snapshot(t);
         let mut h = HistTable::from_snapshot(&self.scope.app, &snap)?;
         h.sealed = t
             .columns
@@ -361,7 +367,7 @@ impl<'t> StepCtx<'t> {
         sql: &str,
         binds: Vec<SqlValue>,
     ) -> Result<u64, ExecError> {
-        let r = crate::sql::raw_execute_tx(sql, binds, &mut self.tx).await;
+        let r = sql::raw_execute_tx(sql, binds, &mut self.tx).await;
         if let Err(e) = &r {
             if !self.poisoned {
                 self.retryable = retryable(e);
@@ -405,7 +411,7 @@ impl<'t> StepCtx<'t> {
         )
         .map_err(|e| HistError::Footprint(e.to_string()))?;
         // The unit is one transaction: nothing may commit or outlive it.
-        super::render::raw_statement_checks(&sql, b, false)
+        render::raw_statement_checks(&sql, b, false)
             .map_err(|m| HistError::Footprint(format!("ctx.raw: {m}")))?;
         let Some((table, cols)) = columns else {
             self.execute(&sql, binds).await?;
@@ -414,7 +420,7 @@ impl<'t> StepCtx<'t> {
         let t = self.table(table)?;
         let fields: Vec<&'static FieldSchema> =
             cols.iter().map(|c| t.field(c)).collect::<Result<_, _>>()?;
-        let rows = crate::sql::raw_rows_as_json_strict_tx(&mut self.tx, &sql, binds, &fields)
+        let rows = sql::raw_rows_as_json_strict_tx(&mut self.tx, &sql, binds, &fields)
             .await
             .map_err(|e| {
                 self.poisoned = true;
@@ -484,7 +490,7 @@ pub(crate) fn retryable(e: &ExecError) -> bool {
 /// [`retryable`] for a bare driver error.
 pub(crate) fn retryable_driver(e: &sqlx::Error) -> bool {
     matches!(e, sqlx::Error::Database(_))
-        && (crate::sql::is_transient_driver(e) || crate::migrate::lock_wait::is_lock_wait(e))
+        && (sql::is_transient_driver(e) || crate::migrate::lock_wait::is_lock_wait(e))
 }
 
 impl UnitError {
@@ -530,11 +536,11 @@ fn canonical(v: &SqlValue, f: &'static FieldSchema) -> Result<String, HistError>
         why,
     };
     let json = |v: SqlValue| match v {
-        SqlValue::Binary(b) => Some(serde_json::Value::String(crate::hex::hex_encode(&b))),
+        SqlValue::Binary(b) => Some(Value::String(hex::hex_encode(&b))),
         other => other.into_json(),
     };
     let j = json(v.clone()).ok_or_else(|| bad("not representable as JSON".into()))?;
-    let typed = match crate::migrate::fixture_values::json_to_sql_value(&j, f).map_err(bad)? {
+    let typed = match fixture_values::json_to_sql_value(&j, f).map_err(bad)? {
         SqlValue::Decimal(d) => SqlValue::Decimal(d.normalize()),
         SqlValue::DateTime(d) => SqlValue::DateTime(d.trunc_subsecs(6)),
         SqlValue::Time(t) => SqlValue::Time(t.trunc_subsecs(6)),
@@ -598,7 +604,7 @@ impl Undo<'_, '_> {
             table: table.to_owned(),
             column: key_col.to_owned(),
         })?;
-        let mut obj = serde_json::Map::new();
+        let mut obj = Map::new();
         for (c, v) in row.iter() {
             let f = t.field(c)?;
             obj.insert(
@@ -606,7 +612,7 @@ impl Undo<'_, '_> {
                 serde_json::from_str(&canonical(v, f)?).unwrap_or_default(),
             );
         }
-        let json = serde_json::Value::Object(obj).to_string();
+        let json = Value::Object(obj).to_string();
         self.record("delete", table, key_col, &key, None, Some(json))
             .await
     }
@@ -659,11 +665,11 @@ pub(crate) async fn restore(
     let t = ctx.table(&rec.table)?;
     let kf = t.field(&rec.key_col)?;
     let parse = |text: &str, f: &'static FieldSchema| {
-        let j: serde_json::Value = serde_json::from_str(text).map_err(|e| HistError::BadCell {
+        let j: Value = serde_json::from_str(text).map_err(|e| HistError::BadCell {
             column: f.column,
             why: e.to_string(),
         })?;
-        crate::migrate::fixture_values::json_to_sql_value(&j, f).map_err(|why| HistError::BadCell {
+        fixture_values::json_to_sql_value(&j, f).map_err(|why| HistError::BadCell {
             column: f.column,
             why,
         })
@@ -696,7 +702,7 @@ pub(crate) async fn restore(
             if t.query().filter_eq(&rec.key_col, key).exists(ctx).await? {
                 return Ok(false);
             }
-            let obj: serde_json::Map<String, serde_json::Value> =
+            let obj: Map<String, Value> =
                 serde_json::from_str(rec.row_json.as_deref().unwrap_or("{}")).map_err(|e| {
                     HistError::BadCell {
                         column: kf.column,
@@ -706,12 +712,11 @@ pub(crate) async fn restore(
             let mut row = Vec::new();
             for (c, j) in &obj {
                 let f = t.field(c)?;
-                let v = crate::migrate::fixture_values::json_to_sql_value(j, f).map_err(|why| {
-                    HistError::BadCell {
+                let v =
+                    fixture_values::json_to_sql_value(j, f).map_err(|why| HistError::BadCell {
                         column: f.column,
                         why,
-                    }
-                })?;
+                    })?;
                 row.push((f.column, v));
             }
             t.reset_sequence().insert(ctx, &row).await?;
@@ -733,8 +738,8 @@ pub(crate) enum UnitError {
     Panicked(String),
 }
 
-impl std::fmt::Display for UnitError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for UnitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Step(e) => e.fmt(f),
             Self::Poisoned { .. } => f.write_str(
@@ -758,7 +763,7 @@ where
 {
     use futures_util::FutureExt as _;
     let mut ctx = StepCtx::new(tx, scope);
-    let r = std::panic::AssertUnwindSafe(crate::sql::migration_step(step(&mut ctx)))
+    let r = std::panic::AssertUnwindSafe(sql::migration_step(step(&mut ctx)))
         .catch_unwind()
         .await;
     let r = match r {
@@ -817,8 +822,8 @@ pub enum HistError {
 }
 crate::sql::retry_error!(HistError, [Exec]);
 
-impl From<crate::sql::SqlError> for HistError {
-    fn from(e: crate::sql::SqlError) -> Self {
+impl From<SqlError> for HistError {
+    fn from(e: SqlError) -> Self {
         Self::Exec(e.into())
     }
 }
@@ -827,8 +832,7 @@ impl From<crate::sql::SqlError> for HistError {
 pub(crate) const HIST_PREFIX: &str = "__hist:";
 
 /// Historical schemas: bounded by the migration files, so no cap.
-static HIST: crate::core::intern::Interner =
-    crate::core::intern::Interner::new("migrations", usize::MAX);
+static HIST: Interner = Interner::new("migrations", usize::MAX);
 
 /// Bytes leaked by every historical schema interned so far in this process.
 #[must_use]
@@ -895,7 +899,7 @@ impl HistTable {
                 let name = format!(
                     "{HIST_PREFIX}{app}.{}@{}",
                     norm.name,
-                    crate::hex::hex_encode(&hash[..6])
+                    hex::hex_encode(&hash[..6])
                 );
                 let mut schema = ModelSchema::new(leak.str(&name), leak.str(&norm.name));
                 schema.fields = leak.fields(fields);
@@ -1226,15 +1230,15 @@ fn bad_cell(fields: &[&'static FieldSchema], e: ExecError) -> HistError {
 /// JSON rows from the strict reader as typed values.
 fn decode_rows(
     fields: &[&'static FieldSchema],
-    rows: Vec<serde_json::Value>,
+    rows: Vec<Value>,
 ) -> Result<Vec<HistRow>, HistError> {
     rows.into_iter()
         .map(|json| {
             fields
                 .iter()
                 .map(|f| {
-                    let cell = json.get(f.name).unwrap_or(&serde_json::Value::Null);
-                    crate::migrate::fixture_values::json_to_sql_value(cell, f)
+                    let cell = json.get(f.name).unwrap_or(&Value::Null);
+                    fixture_values::json_to_sql_value(cell, f)
                         .map(|v| (f.column, v))
                         .map_err(|why| HistError::BadCell {
                             column: f.column,
@@ -1366,7 +1370,7 @@ impl HistQuery {
         q.limit = limit;
         let fields: Vec<&'static FieldSchema> = t.schema.fields.iter().collect();
         q.projection = Some(fields.iter().map(|f| f.column).collect());
-        let rows = crate::sql::select_rows_as_json_strict_tx(&mut ctx.tx, &q, &fields)
+        let rows = sql::select_rows_as_json_strict_tx(&mut ctx.tx, &q, &fields)
             .await
             .map_err(|e| {
                 ctx.poisoned = true;
@@ -1385,7 +1389,7 @@ impl HistQuery {
             .dialect()
             .compile_count(&CountQuery::new(t.schema, where_clause))?;
         let params = stmt.params().to_vec();
-        let rows: Vec<(i64,)> = crate::sql::raw_query_tx(&stmt.sql, params, &mut ctx.tx)
+        let rows: Vec<(i64,)> = sql::raw_query_tx(&stmt.sql, params, &mut ctx.tx)
             .await
             .inspect_err(|_| ctx.poisoned = true)?;
         Ok(rows.first().map_or(0, |r| r.0))

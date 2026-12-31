@@ -2,6 +2,7 @@
 //! app's own tables instead, or both. Chosen once per process.
 
 use std::sync::{Arc, OnceLock};
+use std::{error, fmt};
 
 use super::read::HolderKind;
 use crate::core::UserId;
@@ -102,8 +103,8 @@ impl GrantSource {
     }
 }
 
-impl std::fmt::Debug for GrantSource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for GrantSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self.0 {
             Mode::Builtin => "GrantSource::Builtin",
             Mode::Replace(_) => "GrantSource::Replace",
@@ -127,11 +128,11 @@ pub enum GrantSourceError {
 /// A [`PermissionSource`] failure that is not SQL (a cache, LDAP, HTTP).
 #[derive(Debug, thiserror::Error)]
 #[error("permission source: {0}")]
-pub struct PermissionSourceError(#[source] Box<dyn std::error::Error + Send + Sync>);
+pub struct PermissionSourceError(#[source] Box<dyn error::Error + Send + Sync>);
 
 impl PermissionSourceError {
     /// Wrap the source's own error.
-    pub fn new(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
+    pub fn new(e: impl Into<Box<dyn error::Error + Send + Sync>>) -> Self {
         Self(e.into())
     }
 }

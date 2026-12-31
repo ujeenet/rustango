@@ -6,6 +6,7 @@
 
 #![cfg(all(feature = "sqlite", feature = "passwords", feature = "auth_flows"))]
 
+use rustango::sql;
 use std::time::Duration;
 
 use rustango::auth::flows::{
@@ -56,7 +57,7 @@ fn signed_url_expiry_is_deterministic() {
 
 async fn pool_with_user(initial_hash: &str) -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE IF NOT EXISTS "users" (
             "id" INTEGER PRIMARY KEY AUTOINCREMENT,
             "username" TEXT NOT NULL,
@@ -67,7 +68,7 @@ async fn pool_with_user(initial_hash: &str) -> Pool {
     )
     .await
     .expect("create");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"INSERT INTO "users" ("username", "password_hash") VALUES (?, ?)"#,
         vec![
             SqlValue::String("alice".into()),
@@ -185,6 +186,7 @@ mod complete_example {
         confirm_password_reset_single_use_into, EmailVerification, MagicLink,
     };
     use rustango::cache::{BoxedCache, InMemoryCache};
+    use std::sync::Arc;
 
     fn scope(pool: &Pool) -> LinkScope {
         LinkScope::audience(SingleDb::new(pool), "app")
@@ -193,7 +195,7 @@ mod complete_example {
     #[tokio::test]
     async fn reset_link_works_once() {
         let pool = pool_with_user("OLD").await;
-        let cache: BoxedCache = std::sync::Arc::new(InMemoryCache::new());
+        let cache: BoxedCache = Arc::new(InMemoryCache::new());
         let url = PasswordReset::issue(
             &scope(&pool),
             "https://app.example.com/auth/reset",
@@ -221,7 +223,7 @@ mod complete_example {
     #[tokio::test]
     async fn verify_and_magic_link_round_trip() {
         let pool = pool_with_user("OLD").await;
-        let cache: BoxedCache = std::sync::Arc::new(InMemoryCache::new());
+        let cache: BoxedCache = Arc::new(InMemoryCache::new());
         let scope = scope(&pool);
 
         let url = EmailVerification::issue(

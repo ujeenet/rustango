@@ -259,7 +259,8 @@ mod step1 {
     async fn persistent(pool: rustango::sql::Pool) -> Result<(), Box<dyn std::error::Error>> {
         // doc-snippet:start
         use rustango::jobs::DatabaseJobQueue;   // = rustango::jobs::pg::PgJobQueue
-        use rustango::jobs::{JobQueue, JobRegistry, JobSink};
+        use rustango::jobs::JobQueue;
+use rustango::jobs::JobRegistry;
         use std::sync::Arc;
         use std::time::Duration;
 
@@ -598,11 +599,12 @@ async fn register_with_hands_the_job_to_the_mailer() {
 ))]
 #[allow(dead_code)]
 mod tenant_snippets {
+    use std::error;
     use std::num::NonZeroUsize;
     use std::sync::Arc;
 
     use axum::response::{IntoResponse, Response};
-    use axum::{http::StatusCode, Extension, Json};
+    use axum::{http::StatusCode, Extension, Json, Router};
     use rustango::core::tenant::Org;
     use rustango::core::Column as _;
     use rustango::jobs::{
@@ -682,7 +684,7 @@ mod tenant_snippets {
     async fn worker_only<DB: TenantDb>(
         jobs: TenantJobs,
         pools: Arc<TenantPools<DB>>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), Box<dyn error::Error>> {
         let running = jobs.start(pools.clone()).await?;
         // ... until SIGTERM:
         running.shutdown().await; // one grace period for every tenant
@@ -700,8 +702,8 @@ mod tenant_snippets {
         Ok(StatusCode::ACCEPTED)
     }
 
-    fn signup_is_a_handler() -> axum::Router {
-        axum::Router::new().route("/signup", axum::routing::post(signup))
+    fn signup_is_a_handler() -> Router {
+        Router::new().route("/signup", axum::routing::post(signup))
     }
 
     async fn inside_a_job(jobs: &TenantJobs) {
@@ -746,7 +748,7 @@ mod tenant_snippets {
         jobs: &TenantJobs,
         org: &Org,
         pools: &TenantPools<DB>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), Box<dyn error::Error>> {
         jobs.for_org(org, pools)
             .await?
             .dispatch(&WelcomeEmail { to: "a@b.c".into() })

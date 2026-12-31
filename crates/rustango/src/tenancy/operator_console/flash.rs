@@ -4,6 +4,8 @@
 //! to the target path and a short expiry, and drops any other message on
 //! the way in, so a crafted link cannot put text on a console page.
 
+use crate::auth::signed_cookie;
+use crate::http::url_codec;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{header, HeaderValue, Request, Response, Uri};
@@ -61,10 +63,7 @@ pub(in crate::tenancy) struct Messages {
 pub(super) fn redirect(location: &str, flash: Flash<'_>) -> Response<Body> {
     let (key, text) = flash.parts();
     let sep = if location.contains('?') { '&' } else { '?' };
-    let target = format!(
-        "{location}{sep}{key}={}",
-        crate::http::url_codec::url_encode(&text)
-    );
+    let target = format!("{location}{sep}{key}={}", url_codec::url_encode(&text));
     let mut resp = Redirect::to(&target).into_response();
     resp.extensions_mut().insert(Pending { key, text });
     resp
@@ -102,8 +101,8 @@ pub(in crate::tenancy) fn keep_username(
 ) -> Response<Body> {
     // A real one is short; a cookie is not the place for more.
     if username.len() <= 254 {
-        let value = crate::http::url_codec::url_encode(username);
-        let cookie = crate::auth::signed_cookie::console_cookie(NAME_COOKIE, &value, path, 60);
+        let value = url_codec::url_encode(username);
+        let cookie = signed_cookie::console_cookie(NAME_COOKIE, &value, path, 60);
         resp.headers_mut().append(header::SET_COOKIE, cookie);
     }
     resp
@@ -112,7 +111,7 @@ pub(in crate::tenancy) fn keep_username(
 /// The username [`keep_username`] kept.
 pub(in crate::tenancy) fn kept_username(headers: &axum::http::HeaderMap) -> Option<String> {
     let raw = crate::http::cookies::cookie_from_headers(headers, NAME_COOKIE)?;
-    Some(crate::http::url_codec::url_decode(&raw)).filter(|n| !n.is_empty())
+    Some(url_codec::url_decode(&raw)).filter(|n| !n.is_empty())
 }
 
 /// `next` without message keys, so a login bounce cannot carry one.
@@ -144,7 +143,7 @@ fn signature(secret: &SessionSecret, path: &str, msgs: &[(&str, &str)], exp: i64
     for (k, v) in msgs {
         msg.extend_from_slice(format!("\0{k}={}:{v}", v.len()).as_bytes());
     }
-    crate::http::url_codec::urlsafe_base64_encode(&crate::auth::signed_cookie::sign(secret, &msg))
+    url_codec::urlsafe_base64_encode(&signed_cookie::sign(secret, &msg))
 }
 
 /// `location` with the signature for `pending` appended.

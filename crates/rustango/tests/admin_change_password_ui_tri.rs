@@ -8,15 +8,17 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::response::Response;
+use chrono::Utc;
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
-use rustango::auth::User;
+use rustango::auth::{passwords, User};
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::tenant_console::{
-    encode as encode_session, PasswordFingerprint, TenantSessionPayload, COOKIE_NAME,
+    encode as encode_session, PasswordFingerprint, SessionSecret, TenantSessionPayload, COOKIE_NAME,
 };
 use rustango::tenancy::{
     admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, SubdomainResolver, TenantDb,
@@ -24,8 +26,8 @@ use rustango::tenancy::{
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use tower::ServiceExt;
 
-fn test_secret() -> rustango::tenancy::tenant_console::SessionSecret {
-    rustango::tenancy::tenant_console::SessionSecret::from_bytes(b"a".repeat(32))
+fn test_secret() -> SessionSecret {
+    SessionSecret::from_bytes(b"a".repeat(32))
 }
 
 fn app<DB: TenantDb>(tt: &TwoTenants<DB>) -> Router {
@@ -38,7 +40,7 @@ fn app<DB: TenantDb>(tt: &TwoTenants<DB>) -> Router {
 
 /// Superuser `alice` with `password` in `side`; her id and hash.
 async fn alice<DB: TenantDb>(tt: &TwoTenants<DB>, side: Side, password: &str) -> (i64, String) {
-    let hash = rustango::auth::passwords::hash(password).unwrap();
+    let hash = passwords::hash(password).unwrap();
     let mut u = User::new("alice", hash.clone());
     u.is_superuser = true;
     u.insert(&tt.pool(side).await.unwrap()).await.unwrap();
@@ -71,7 +73,7 @@ fn cookie<DB: TenantDb>(tt: &TwoTenants<DB>, user_id: i64, hash: &str, iat: Opti
     format!("{COOKIE_NAME}={}", encode_session(&secret, &payload))
 }
 
-fn location(res: &axum::response::Response) -> String {
+fn location(res: &Response) -> String {
     res.headers()
         .get(header::LOCATION)
         .and_then(|v| v.to_str().ok())
@@ -79,7 +81,7 @@ fn location(res: &axum::response::Response) -> String {
         .to_owned()
 }
 
-async fn get_page(app: &Router, host: &str, cookie: Option<&str>) -> axum::response::Response {
+async fn get_page(app: &Router, host: &str, cookie: Option<&str>) -> Response {
     let mut req = Request::builder()
         .uri("/__change-password")
         .header("Host", host);
@@ -92,12 +94,7 @@ async fn get_page(app: &Router, host: &str, cookie: Option<&str>) -> axum::respo
         .unwrap()
 }
 
-async fn post_change(
-    app: &Router,
-    host: &str,
-    cookie: &str,
-    body: &str,
-) -> axum::response::Response {
+async fn post_change(app: &Router, host: &str, cookie: &str, body: &str) -> Response {
     app.clone()
         .oneshot(
             Request::builder()
@@ -166,15 +163,11 @@ async fn change_password_post_updates_stored_hash_when_current_matches<DB: Tenan
 
     // The stored hash must verify against the new password and not the old one.
     let stored = stored_hash(&tt.pool(Side::A).await.unwrap(), user_id).await;
-    assert!(
-        rustango::auth::passwords::verify(&secrets::password("new-pw-secret"), &stored).unwrap()
-    );
-    assert!(
-        !rustango::auth::passwords::verify(&secrets::password("old-pw-secret"), &stored).unwrap()
-    );
+    assert!(passwords::verify(&secrets::password("new-pw-secret"), &stored).unwrap());
+    assert!(!passwords::verify(&secrets::password("old-pw-secret"), &stored).unwrap());
     // Tenant B's alice keeps her password.
     let twin = stored_hash(&tt.pool(Side::B).await.unwrap(), twin_id).await;
-    assert!(rustango::auth::passwords::verify(&secrets::password("old-pw-secret"), &twin).unwrap());
+    assert!(passwords::verify(&secrets::password("old-pw-secret"), &twin).unwrap());
     // Her own history has it, in her tenant.
     let rows = rustango::orm::audit::AuditLog::objects()
         .filter("entity_table", "rustango_users")
@@ -209,16 +202,14 @@ async fn change_password_post_rejects_wrong_current<DB: TenantDb>(tt: &TwoTenant
 
     // Stored hash must still be the original.
     let stored = stored_hash(&tt.pool(Side::A).await.unwrap(), user_id).await;
-    assert!(
-        rustango::auth::passwords::verify(&secrets::password("real-current"), &stored).unwrap()
-    );
+    assert!(passwords::verify(&secrets::password("real-current"), &stored).unwrap());
 }
 
 /// Sessions issued before the latest password rotation are rejected:
 /// `payload.iat < password_changed_at` bounces to login.
 async fn session_minted_before_password_rotation_is_rejected<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let (user_id, hash) = alice(tt, Side::A, &secrets::password("starting-pw")).await;
-    let now_ts = chrono::Utc::now().timestamp();
+    let now_ts = Utc::now().timestamp();
     let c = cookie(tt, user_id, &hash, Some(now_ts - 60));
     let app = app(tt);
 
@@ -238,7 +229,7 @@ async fn session_minted_before_password_rotation_is_rejected<DB: TenantDb>(tt: &
         .await
         .unwrap()
         .remove(0);
-    row.password_changed_at = Some(chrono::Utc::now());
+    row.password_changed_at = Some(Utc::now());
     row.save(&pool).await.unwrap();
 
     // The same cookie now bounces to login.

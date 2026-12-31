@@ -4,13 +4,14 @@
 
 #![cfg(all(feature = "admin", feature = "tenancy"))]
 
+use rustango::testkit::matrix::fresh_table;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{header, request::Parts, Method, Request};
-use axum::Json;
+use axum::{Extension, Json, Router};
 #[cfg(feature = "openapi")]
 use rustango::api::viewset::OwnedBy;
 use rustango::api::viewset::{
@@ -24,7 +25,7 @@ use rustango::orm::audit::AuditLog;
 use rustango::sql::{Auto, CounterPool as _, FetcherPool as _, ForeignKey, Pool};
 use rustango::testkit::assertions::QueryCounter;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
-use rustango::{tri_dialect_test, Model};
+use rustango::{testkit, tri_dialect_test, Model};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -113,8 +114,8 @@ rustango::register_object_permission!("vrt_card", "publish", card_publish);
 rustango::register_object_permission!("vrt_board", "view", board_view);
 
 async fn setup(pool: &Pool) {
-    use rustango::testkit::matrix::{drop_table, fresh_table};
-    rustango::testkit::migrate_framework(pool)
+    use rustango::testkit::matrix::drop_table;
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
     drop_table(pool, Card::SCHEMA.table).await;
@@ -197,12 +198,7 @@ impl ViewSetFilter for Owner {
     }
 }
 
-async fn send(
-    app: &axum::Router,
-    line: &str,
-    headers: &[(&str, &str)],
-    body: Value,
-) -> (u16, Value) {
+async fn send(app: &Router, line: &str, headers: &[(&str, &str)], body: Value) -> (u16, Value) {
     let (method, uri) = line.split_once(' ').unwrap();
     let mut req = Request::builder()
         .method(method)
@@ -227,7 +223,7 @@ async fn send(
 }
 
 /// The status and the queries one request ran.
-async fn counted(app: &axum::Router, line: &str) -> (u16, usize) {
+async fn counted(app: &Router, line: &str) -> (u16, usize) {
     let app = app.clone();
     let line = line.to_owned();
     QueryCounter::scope(async move {
@@ -400,7 +396,7 @@ async fn a_list_action_reaches_only_listed_rows(pool: &Pool) {
 
 /// A signed-in member granted `codes` (full codenames).
 async fn member(pool: &Pool, codes: &[&str]) -> AuthenticatedUser {
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     let n = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -438,7 +434,7 @@ async fn ids_of(pool: &Pool, table: &str) -> Vec<i64> {
     ids
 }
 
-fn gated(pool: &Pool, who: Option<AuthenticatedUser>) -> axum::Router {
+fn gated(pool: &Pool, who: Option<AuthenticatedUser>) -> Router {
     let cn = |c: &str| vec![format!("vrt_card.{c}")];
     let vs = ViewSet::for_model(Card::SCHEMA, &["id", "slug", "title"])
         .permissions(
@@ -480,7 +476,7 @@ fn gated(pool: &Pool, who: Option<AuthenticatedUser>) -> axum::Router {
         .bulk_destroy(5)
         .router("/cards", pool.clone());
     match who {
-        Some(who) => vs.layer(axum::Extension(who)),
+        Some(who) => vs.layer(Extension(who)),
         None => vs,
     }
 }
@@ -758,7 +754,7 @@ async fn nested_checks_the_parents_codename(pool: &Pool) {
             .read_only();
         under_boards(vs)
             .router("/boards/{board_id}/cards", pool.clone())
-            .layer(axum::Extension(who))
+            .layer(Extension(who))
     };
     let child_only = app(member(pool, &["vrt_card.view"]).await);
     let (status, _) = send(&child_only, "GET /boards/1/cards", &[], Value::Null).await;
@@ -866,7 +862,6 @@ async fn bulk_delete_refuses_a_long_list_fast(pool: &Pool) {
 
 /// 1 <- 2 <- 3, and 4 alone.
 async fn nodes(pool: &Pool) -> ViewSet {
-    use rustango::testkit::matrix::fresh_table;
     fresh_table::<Node>(pool).await;
     for (id, parent_id) in [(1, None), (2, Some(1)), (3, Some(2)), (4, None)] {
         let name = format!("n{id}");
@@ -1107,7 +1102,7 @@ async fn routes_stay_in_their_tenant<DB: rustango::tenancy::TenantDb>(tt: &TwoTe
     let flat = with_actions(cards())
         .bulk_destroy(5)
         .tenant_router("/cards")
-        .layer(axum::Extension(Arc::clone(&ctx)));
+        .layer(Extension(Arc::clone(&ctx)));
     let (status, _) = send(&flat, "GET /cards/1/shout", &b, Value::Null).await;
     assert_eq!(status, 404, "A's row");
     let (status, _) = send(&flat, "POST /cards/1/publish", &b, Value::Null).await;
@@ -1118,7 +1113,7 @@ async fn routes_stay_in_their_tenant<DB: rustango::tenancy::TenantDb>(tt: &TwoTe
     assert_eq!((status, &v["t"]), (200, &json!("A")), "{v}");
     let nested = under_boards(cards())
         .tenant_router("/boards/{board_id}/cards")
-        .layer(axum::Extension(ctx));
+        .layer(Extension(ctx));
     let (status, _) = send(&nested, "GET /boards/1/cards", &b, Value::Null).await;
     assert_eq!(status, 404, "A's board");
     let (status, v) = send(&nested, "GET /boards/1/cards", &a, Value::Null).await;

@@ -42,6 +42,10 @@
 //! For a single-tenant app, use `""` as the tenant in both the
 //! registry key and the URL.
 
+#[cfg(feature = "admin")]
+use crate::auth::login_throttle;
+#[cfg(feature = "admin")]
+use crate::auth::login_throttle::{ClientIp, LoginScope};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -181,16 +185,13 @@ type Attempt = ();
 /// This router's own SSO bucket per tenant: the resolved registry org when
 /// the request has one, so a purge clears it; else the path's tenant label.
 #[cfg(feature = "admin")]
-fn throttle_scope(
-    tenant: &str,
-    extensions: &Extensions,
-) -> crate::auth::login_throttle::LoginScope {
+fn throttle_scope(tenant: &str, extensions: &Extensions) -> LoginScope {
     #[cfg(feature = "tenancy")]
     if let Some(t) = crate::core::tenant::RequestTenant::get(extensions).and_then(|t| t.tenant()) {
-        return crate::auth::login_throttle::LoginScope::sso_tenant("app", t);
+        return LoginScope::sso_tenant("app", t);
     }
     let _ = extensions;
-    crate::auth::login_throttle::LoginScope::Sso(format!("app/{tenant}"))
+    LoginScope::Sso(format!("app/{tenant}"))
 }
 
 /// Refuse a start from an IP whose SSO failures are spent.
@@ -202,8 +203,8 @@ async fn throttle_check(
 ) -> Result<(), Response> {
     #[cfg(feature = "admin")]
     {
-        let ip = crate::auth::login_throttle::ClientIp::from_parts(extensions, headers);
-        crate::auth::login_throttle::shared()
+        let ip = ClientIp::from_parts(extensions, headers);
+        login_throttle::shared()
             .check(&throttle_scope(tenant, extensions), &ip, "")
             .await
             .map_err(|r| r.into_response())
@@ -224,8 +225,8 @@ async fn throttle_begin(
 ) -> Result<Attempt, Response> {
     #[cfg(feature = "admin")]
     {
-        let ip = crate::auth::login_throttle::ClientIp::from_parts(extensions, headers);
-        crate::auth::login_throttle::shared()
+        let ip = ClientIp::from_parts(extensions, headers);
+        login_throttle::shared()
             .begin(&throttle_scope(tenant, extensions), &ip, "")
             .await
             .map_err(|r| r.into_response())
@@ -424,20 +425,24 @@ mod tests {
     #[test]
     fn the_sso_bucket_binds_to_the_routed_org() {
         use crate::core::tenant::{RequestTenant, TenantSlug};
-        let mut ext = axum::http::Extensions::new();
+        let mut ext = Extensions::new();
         assert_eq!(
             super::throttle_scope("acme", &ext),
-            crate::auth::login_throttle::LoginScope::Sso("app/acme".into())
+            LoginScope::Sso("app/acme".into())
         );
         ext.insert(RequestTenant::Tenant(TenantSlug::new(1, "acme")));
         assert_eq!(
             super::throttle_scope("acme", &ext),
-            crate::auth::login_throttle::LoginScope::sso_tenant("app", &TenantSlug::new(1, "acme"))
+            LoginScope::sso_tenant("app", &TenantSlug::new(1, "acme"))
         );
     }
 
     use super::*;
+    #[cfg(all(feature = "admin", feature = "tenancy"))]
+    use crate::auth::login_throttle::LoginScope;
     use crate::auth::oauth2::providers;
+    use crate::error::test_env;
+    use axum::body;
     use axum::body::Body;
     use axum::http::Request;
     use axum::response::Redirect;
@@ -511,8 +516,8 @@ mod tests {
     /// A hook's `?` on a driver error does not reach the browser.
     #[test]
     fn a_hook_error_is_logged_not_sent() {
-        let _g = crate::error::test_env::lock();
-        crate::error::test_env::with(crate::error::body::DISCLOSE_ENV, None, || {
+        let _g = test_env::lock();
+        test_env::with(crate::error::body::DISCLOSE_ENV, None, || {
             let err = AuthError::from("duplicate key violates rustango_users_email_key");
             let (status, body) = hook_error(&err.0);
             assert_eq!(status, StatusCode::BAD_GATEWAY);
@@ -596,9 +601,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        let body = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let body = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         let body = std::str::from_utf8(&body).unwrap();
         assert!(
             !body.contains("access_denied") && !body.contains("user_cancelled"),
@@ -622,9 +625,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        let body = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let body = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         assert!(std::str::from_utf8(&body).unwrap().contains("flow cookie"));
     }
 
@@ -647,9 +648,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        let body = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let body = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         // A reader that never finds the cookie says "missing" instead;
         // the open error's text is not echoed.
         assert_eq!(std::str::from_utf8(&body).unwrap(), INVALID_FLOW_COOKIE);
@@ -699,9 +698,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
-        let body = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let body = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         let body = std::str::from_utf8(&body).unwrap();
         assert_eq!(body, "authentication failed at the identity provider");
     }
@@ -829,29 +826,22 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        let body = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let body = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         assert_eq!(std::str::from_utf8(&body).unwrap(), "CSRF state mismatch");
     }
 
     /// The flow cookie is `__Host-` over HTTPS and answers one callback.
     #[tokio::test]
     async fn a_flow_answers_one_callback() {
-        use axum::body::Body;
-        use axum::http::{header, Request, StatusCode};
         use axum::response::IntoResponse as _;
         use tower::ServiceExt as _;
         let registry = super::OAuth2Registry::new();
-        registry.register(
-            "acme",
-            crate::auth::oauth2::providers::google("cid", "csec", "https://app/cb"),
-        );
+        registry.register("acme", providers::google("cid", "csec", "https://app/cb"));
         let app = super::oauth2_router(
             registry,
             crate::testkit::secrets::key("oauth flow").to_vec(),
             true,
-            std::sync::Arc::new(|_| Box::pin(async { Ok(StatusCode::OK.into_response()) })),
+            Arc::new(|_| Box::pin(async { Ok(StatusCode::OK.into_response()) })),
         );
         let get = |uri: &str, cookie: &str| {
             let req = Request::builder().uri(uri).header(header::COOKIE, cookie);
@@ -867,18 +857,14 @@ mod tests {
         for _ in 0..2 {
             let resp = get(uri, cookie).await.unwrap();
             assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-            let body = axum::body::to_bytes(resp.into_body(), 1 << 16)
-                .await
-                .unwrap();
+            let body = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
             said.push(String::from_utf8(body.to_vec()).unwrap());
         }
         assert_eq!(said, ["CSRF state mismatch", super::INVALID_FLOW_COOKIE]);
         // A plain-name cookie could come from a sibling subdomain.
         let planted = cookie.trim_start_matches("__Host-");
         let resp = get(uri, planted).await.unwrap();
-        let body = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let body = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         assert!(body.starts_with(b"missing flow cookie"));
     }
 }

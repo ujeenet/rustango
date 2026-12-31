@@ -62,6 +62,7 @@ use crate::auth::oauth2::{providers, OAuth2Provider, OAuthError};
 use crate::http::outbound::TargetPolicy;
 use crate::http::reqwest::{ClientConfig, WithClientConfig};
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
@@ -160,8 +161,8 @@ pub struct ResolvedSso {
 }
 
 /// Redacted: `{:?}` must not print the client secret.
-impl std::fmt::Debug for ResolvedSso {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for ResolvedSso {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ResolvedSso")
             .field("provider", &self.provider)
             .field("issuer_url", &self.issuer_url)
@@ -204,8 +205,8 @@ impl From<OAuthError> for SsoError {
     }
 }
 
-impl std::fmt::Display for SsoError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for SsoError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SsoError::UnknownProvider(p) => write!(f, "unknown SSO provider: {p}"),
             SsoError::MissingIssuer => write!(f, "provider=oidc requires an issuer_url"),
@@ -584,6 +585,9 @@ pub fn verified_email(user: &NormalizedUser) -> Result<&str, SsoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::outbound;
+    use crate::http::outbound::Allowlist;
+    use serde_json::json;
 
     /// The admin's `kind` dropdown offers exactly what the code builds.
     #[test]
@@ -683,7 +687,7 @@ mod tests {
                 if h.fetch_add(1, Ordering::SeqCst) < fail_first {
                     return Err(axum::http::StatusCode::BAD_GATEWAY);
                 }
-                Ok(axum::Json(serde_json::json!({
+                Ok(axum::Json(json!({
                     "issuer": iss,
                     "authorization_endpoint": "https://idp.test/auth",
                     "token_endpoint": "https://idp.test/token",
@@ -702,7 +706,7 @@ mod tests {
     }
 
     fn loopback() -> TargetPolicy {
-        TargetPolicy::Public(crate::http::outbound::Allowlist::parse("127.0.0.1"))
+        TargetPolicy::Public(Allowlist::parse("127.0.0.1"))
     }
 
     /// Discovery runs once per issuer, not once per login.
@@ -776,7 +780,7 @@ mod tests {
     #[tokio::test]
     async fn the_policy_is_part_of_the_cache_key() {
         let (base, hits) = issuer(1).await;
-        let strict = TargetPolicy::Public(crate::http::outbound::Allowlist::default());
+        let strict = TargetPolicy::Public(Allowlist::default());
         assert!(
             build_provider_with(&oidc(&base, "a"), LinkSource::Admin, &strict)
                 .await
@@ -825,7 +829,7 @@ mod tests {
     async fn tenant_rows_ignore_the_operator_allowlist() {
         let mut g = crate::error::test_env::lock();
         let (base, hits) = issuer(0).await;
-        g.set(crate::http::outbound::ALLOW_ENV, "127.0.0.1");
+        g.set(outbound::ALLOW_ENV, "127.0.0.1");
         let tenant = build_provider_for(&oidc(&base, "t"), LinkSource::Tenant).await;
         let shared = build_provider_for(&oidc(&base, "s"), LinkSource::Shared).await;
         let mut preset = build_provider_for(&cfg("google"), LinkSource::Tenant)
@@ -835,11 +839,11 @@ mod tests {
         let (_, flow) = preset.begin();
         let state = flow.state.clone();
         let done = preset.complete(&flow, "code", &state).await;
-        g.remove(crate::http::outbound::ALLOW_ENV);
+        g.remove(outbound::ALLOW_ENV);
         // Only the tenant allowlist opens a private host to a tenant row.
-        g.set(crate::http::outbound::TENANT_ALLOW_ENV, "127.0.0.1");
+        g.set(outbound::TENANT_ALLOW_ENV, "127.0.0.1");
         let opted = build_provider_for(&oidc(&base, "o"), LinkSource::Tenant).await;
-        g.remove(crate::http::outbound::TENANT_ALLOW_ENV);
+        g.remove(outbound::TENANT_ALLOW_ENV);
         assert!(tenant.is_err(), "tenant row reached an allowlisted host");
         assert!(shared.is_ok(), "{:?}", shared.err());
         assert!(opted.is_ok(), "{:?}", opted.err());
@@ -913,7 +917,7 @@ mod tests {
             email_verified: false,
             name: None,
             avatar_url: None,
-            raw: serde_json::json!({}),
+            raw: json!({}),
         };
         assert!(verified_email(&u).is_err());
         u.email_verified = true;

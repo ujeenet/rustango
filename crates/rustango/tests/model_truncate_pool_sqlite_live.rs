@@ -4,7 +4,7 @@
 
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
-use rustango::Model;
+use rustango::{sql, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "mtr_post")]
@@ -106,7 +106,7 @@ async fn far_pool() -> Pool {
                 ),
                 format!("INSERT INTO {at}{t} (id) VALUES (1)"),
             ] {
-                rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
+                sql::raw_execute_pool(&sql, Vec::new(), &pool)
                     .await
                     .unwrap();
             }
@@ -120,7 +120,7 @@ async fn far_pool() -> Pool {
 
 async fn count(pool: &Pool, at: &str) -> i64 {
     let sql = format!("SELECT COUNT(*) FROM {at}");
-    rustango::sql::raw_query_pool::<(i64,)>(&sql, Vec::new(), pool)
+    sql::raw_query_pool::<(i64,)>(&sql, Vec::new(), pool)
         .await
         .unwrap()[0]
         .0

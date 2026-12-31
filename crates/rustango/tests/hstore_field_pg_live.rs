@@ -7,6 +7,7 @@
 //! Skips locally when `DATABASE_URL` is unset or `hstore` can't be
 //! created; fails in CI, where `postgres_test` provides both.
 
+use rustango::testkit::matrix;
 use std::sync::OnceLock;
 
 use rustango::sql::{sqlx, Auto, HStore, Pool};
@@ -31,14 +32,12 @@ pub struct Product {
 
 /// Connect + ensure the `hstore` extension exists, or skip (fails in CI).
 async fn pool() -> Option<Pool> {
-    let url = rustango::testkit::matrix::required_env("DATABASE_URL")?;
+    let url = matrix::required_env("DATABASE_URL")?;
     let pg = rustango::sql::PgPool::connect(&url)
         .await
         .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}"));
     let pool: Pool = pg.into();
-    rustango::testkit::matrix::pg_extension(&pool, "hstore")
-        .await
-        .then_some(pool)
+    matrix::pg_extension(&pool, "hstore").await.then_some(pool)
 }
 
 async fn fresh(pool: &Pool) {

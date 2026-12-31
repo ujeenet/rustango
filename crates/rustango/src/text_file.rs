@@ -1,6 +1,7 @@
 //! Reading text a user wrote or redirected: Windows PowerShell 5.1's `>`
 //! writes UTF-16 with a BOM, and some editors start UTF-8 with one.
 
+use std::io;
 use std::path::Path;
 
 /// `path`'s text: a UTF-8 BOM dropped, UTF-16 LE / BE decoded by its BOM,
@@ -9,13 +10,12 @@ use std::path::Path;
 /// # Errors
 /// The read's I/O error, or [`std::io::ErrorKind::InvalidData`] for text
 /// that is not valid in its encoding.
-pub(crate) fn read(path: &Path) -> std::io::Result<String> {
+pub(crate) fn read(path: &Path) -> io::Result<String> {
     decode(std::fs::read(path)?)
 }
 
-fn decode(mut bytes: Vec<u8>) -> std::io::Result<String> {
-    let invalid =
-        |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_owned());
+fn decode(mut bytes: Vec<u8>) -> io::Result<String> {
+    let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_owned());
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         bytes.drain(..3);
         return String::from_utf8(bytes).map_err(|_| invalid("not valid UTF-8"));

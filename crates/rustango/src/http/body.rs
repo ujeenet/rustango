@@ -1,6 +1,9 @@
 //! Reading a body up to a cap, keeping the rest of it for later.
 
 use axum::body::{Body, Bytes};
+use axum::BoxError;
+use std::pin::Pin;
+use std::task::Poll;
 
 /// Read a body up to `cap`. `Ok(Err(body))` gives back the whole body when it is larger.
 pub(crate) async fn collect_capped(
@@ -41,16 +44,16 @@ pub(crate) struct Prefixed {
 impl http_body::Body for Prefixed {
     type Data = Bytes;
     // Unwrapped once: axum finds a length error (413) only two wraps deep.
-    type Error = axum::BoxError;
+    type Error = BoxError;
 
     fn poll_frame(
-        mut self: std::pin::Pin<&mut Self>,
+        mut self: Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, axum::BoxError>>> {
+    ) -> Poll<Option<Result<http_body::Frame<Bytes>, BoxError>>> {
         if let Some(head) = self.head.take() {
-            return std::task::Poll::Ready(Some(Ok(http_body::Frame::data(head))));
+            return Poll::Ready(Some(Ok(http_body::Frame::data(head))));
         }
-        std::pin::Pin::new(&mut self.rest)
+        Pin::new(&mut self.rest)
             .poll_frame(cx)
             .map_err(axum::Error::into_inner)
     }

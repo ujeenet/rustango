@@ -11,6 +11,7 @@ use rustango::migrate::{
 };
 use rustango::sql::{Auto, Pool};
 use rustango::Model;
+use std::fs;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "sqat_parent", app = "sqat")]
@@ -39,12 +40,12 @@ pub struct SqatChild {
 
 /// Every file in `dir`, name to text.
 fn contents(dir: &std::path::Path) -> std::collections::BTreeMap<String, String> {
-    std::fs::read_dir(dir)
+    fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .map(|p| {
             let name = p.file_name().unwrap().to_string_lossy().into_owned();
-            (name, std::fs::read_to_string(&p).unwrap())
+            (name, fs::read_to_string(&p).unwrap())
         })
         .collect()
 }
@@ -54,7 +55,7 @@ async fn a_failed_squash_keeps_the_pending_files() {
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     // Files written without the FK, which the head snapshot then gains:
     // the models match the files, but a diff from scratch refuses it.
     let without_fk = |mut s: SchemaSnapshot| {
@@ -120,8 +121,8 @@ async fn a_leftover_backup_refuses_the_next_squash() {
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("0002_note.json.squash-bak"), "{}").unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("0002_note.json.squash-bak"), "{}").unwrap();
     let args = vec!["migrate".to_owned(), "--squash".to_owned()];
     let err = manage::run_with_writer(&pool, &dir, args, &mut Vec::new())
         .await

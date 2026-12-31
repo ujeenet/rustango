@@ -37,9 +37,10 @@
 //! ```
 
 use std::borrow::Cow;
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{PoisonError, RwLock};
+use std::{fmt, iter};
 
 pub mod admin;
 pub mod db;
@@ -357,8 +358,8 @@ fn is_rtl_base(base: &str) -> bool {
     )
 }
 
-impl std::fmt::Display for Locale {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Locale {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
@@ -428,7 +429,7 @@ impl Translator {
     /// end of the chain).
     #[must_use]
     pub fn with_fallback_chain(mut self, chain: &[&str]) -> Self {
-        let mut seen: std::collections::HashSet<Locale> = std::collections::HashSet::new();
+        let mut seen: HashSet<Locale> = HashSet::new();
         seen.insert(self.default_locale.clone());
         self.fallback_chain = chain
             .iter()
@@ -533,10 +534,10 @@ impl Translator {
             .unwrap_or_else(PoisonError::into_inner);
         // `zh-hant-tw`, then `zh-hant`, then `zh` (RFC 4647 lookup).
         let order = || {
-            std::iter::once(req)
+            iter::once(req)
                 .chain(truncations(req))
                 .chain(self.fallback_chain.iter().map(Locale::as_str))
-                .chain(std::iter::once(self.default_locale.as_str()))
+                .chain(iter::once(self.default_locale.as_str()))
         };
         let found = order().enumerate().find_map(|(i, loc)| {
             // A locale met earlier in the order was already asked.
@@ -774,8 +775,7 @@ impl Translator {
         // means "no narrowing"; non-empty means we only insert
         // catalogs whose stem matches one of the entries. Both sides are
         // `Locale`s, so `pt-BR` admits `pt_BR.json`.
-        let allowlist: Option<std::collections::HashSet<Locale>> = if settings.languages.is_empty()
-        {
+        let allowlist: Option<HashSet<Locale>> = if settings.languages.is_empty() {
             None
         } else {
             Some(settings.languages.iter().map(Locale::new).collect())
@@ -1137,15 +1137,15 @@ pub fn plural_category_is_explicit(locale: &str) -> bool {
 
 /// `dir`'s `*.json` catalogs by locale, sorted by file name. A second
 /// spelling of one locale (`pt_BR` after `pt-BR`) is skipped with a warning.
-fn catalog_files(dir: &Path) -> Result<Vec<(Locale, std::path::PathBuf)>, I18nError> {
-    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+fn catalog_files(dir: &Path) -> Result<Vec<(Locale, PathBuf)>, I18nError> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|e| I18nError::Io(format!("{}: {e}", dir.display())))?
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
         .collect();
     files.sort();
-    let mut out: Vec<(Locale, std::path::PathBuf)> = Vec::new();
+    let mut out: Vec<(Locale, PathBuf)> = Vec::new();
     for p in files {
         let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
             continue;
@@ -1224,7 +1224,7 @@ pub fn negotiate_language<S: AsRef<str>>(accept_language: &str, available: &[S])
         // The tag, then one subtag less at a time (`zh-hant-tw` takes `zh-hant`
         // before `zh`): the bare base language beats a sibling region, `en-US`
         // takes `en` over `en-GB`.
-        if let Some(matched) = std::iter::once(lang_lower.as_str())
+        if let Some(matched) = iter::once(lang_lower.as_str())
             .chain(truncations(&lang_lower))
             .find_map(|cand| avail_lower.iter().find(|a| *a == cand))
         {
@@ -1241,7 +1241,7 @@ pub fn negotiate_language<S: AsRef<str>>(accept_language: &str, available: &[S])
 
 /// `tag` with its last subtag dropped, repeatedly, down to the base language.
 fn truncations(tag: &str) -> impl Iterator<Item = &str> {
-    std::iter::successors(tag.rsplit_once('-').map(|(head, _)| head), |rest| {
+    iter::successors(tag.rsplit_once('-').map(|(head, _)| head), |rest| {
         rest.rsplit_once('-').map(|(head, _)| head)
     })
 }
@@ -1601,7 +1601,7 @@ mod tests {
             Some("fr")
         );
         // A shape an unstable sort reorders (measured on rustc 1.88).
-        let header: Vec<String> = std::iter::once("fr".to_owned())
+        let header: Vec<String> = iter::once("fr".to_owned())
             .chain((0..34).map(|i| match i % 3 {
                 0 => format!("x{i}"),
                 _ => format!("x{i};q=0.5"),

@@ -30,6 +30,7 @@
 //!
 //! Callers that miss at the same time each run the loader.
 
+use crate::sql;
 use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -117,7 +118,7 @@ impl<V: Clone + Send + Sync + 'static> StampedCache<V> {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<V, E>>,
     {
-        if crate::sql::in_any_block() {
+        if sql::in_any_block() {
             return loader().await;
         }
         // Read before the loader: a change during the load leaves an old stamp.
@@ -150,11 +151,11 @@ impl<V: Clone + Send + Sync + 'static> StampedCache<V> {
     /// The shared cache's error. Other processes may then serve the old value
     /// for up to `max_age`. A failure after a commit is logged.
     pub async fn invalidate(&self, pool: &Pool, key: &str) -> Result<(), CacheError> {
-        if !crate::sql::in_block(pool) {
+        if !sql::in_block(pool) {
             return self.restamp(key).await;
         }
         let (this, key) = (self.clone(), key.to_owned());
-        crate::sql::after_commit_on(pool, move || {
+        sql::after_commit_on(pool, move || {
             this.local().remove(&key);
             tokio::spawn(async move {
                 if let Err(error) = this.restamp(&key).await {

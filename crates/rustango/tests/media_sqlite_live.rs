@@ -8,23 +8,28 @@
 //! pre-computed cutoffs, subquery rewrites, etc.). This test
 //! exercises the SQLite path end-to-end to prove the lift works.
 
-use std::sync::Arc;
+use rustango::testkit;
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use rustango::media::{MediaManager, SaveOpts};
-use rustango::sql::Pool;
-use rustango::storage::{InMemoryStorage, StorageRegistry};
+use rustango::media::{Media, MediaManager, MediaStatus, SaveOpts, UploadIntent};
+use rustango::sql::{Auto, Pool, SqlitePool, SqlitePoolOptions};
+use rustango::storage::{
+    InMemoryStorage, ObjectMeta, PutConditions, Storage, StorageError, StorageRegistry,
+};
 
 async fn manager() -> MediaManager {
     let tmp = tempfile::NamedTempFile::new().expect("tempfile");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().display());
     std::mem::forget(tmp);
-    let pool = rustango::sql::SqlitePoolOptions::new()
+    let pool = SqlitePoolOptions::new()
         .max_connections(2)
         .connect(&url)
         .await
         .expect("sqlite connect");
     let pool_enum = Pool::Sqlite(pool);
-    rustango::testkit::migrate_framework(&pool_enum)
+    testkit::migrate_framework(&pool_enum)
         .await
         .expect("migrate framework media tables");
     let registry = StorageRegistry::new()
@@ -49,18 +54,18 @@ async fn save_get_delete_purge_roundtrip_on_sqlite() {
             .with_key_prefix("users/".into())
             .with_uploaded_by_id(Some(42))
             .with_collection_id(None)
-            .with_metadata(serde_json::json!({"source": "test"})),
+            .with_metadata(json!({"source": "test"})),
         )
         .await
         .expect("save_bytes");
     let id = match media.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => panic!("expected Auto::Set after save"),
     };
     assert_eq!(media.original_filename, "hello.txt");
     assert_eq!(media.size_bytes, 11);
     assert_eq!(media.uploaded_by_id, Some(42));
-    assert_eq!(media.metadata, serde_json::json!({"source": "test"}));
+    assert_eq!(media.metadata, json!({"source": "test"}));
 
     // get → SELECT with id = ?
     let fetched = mgr.get(id).await.expect("get").expect("row");
@@ -101,7 +106,7 @@ async fn collection_crud_and_list_in_collection_on_sqlite() {
         .await
         .expect("create_collection");
     let folder_id = match folder.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => panic!("expected Auto::Set"),
     };
     assert_eq!(folder.slug, "launch");
@@ -113,7 +118,7 @@ async fn collection_crud_and_list_in_collection_on_sqlite() {
         .await
         .expect("create_collection sub");
     let _sub_id = match sub.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => panic!(),
     };
 
@@ -152,7 +157,7 @@ async fn collection_crud_and_list_in_collection_on_sqlite() {
                 .with_key_prefix(String::new())
                 .with_uploaded_by_id(None)
                 .with_collection_id(Some(folder_id))
-                .with_metadata(serde_json::Value::Object(Default::default())),
+                .with_metadata(Value::Object(Default::default())),
         )
         .await
         .expect("save_bytes in collection");
@@ -194,12 +199,12 @@ async fn tag_lifecycle_on_sqlite() {
             .with_key_prefix(String::new())
             .with_uploaded_by_id(None)
             .with_collection_id(None)
-            .with_metadata(serde_json::Value::Object(Default::default())),
+            .with_metadata(Value::Object(Default::default())),
         )
         .await
         .expect("save_bytes");
     let media_id = match media.id {
-        rustango::sql::Auto::Set(v) => v,
+        Auto::Set(v) => v,
         _ => panic!(),
     };
 
@@ -261,11 +266,11 @@ async fn tag_lifecycle_on_sqlite() {
 
 /// Records the content type each `save_with_content_type` hands the backend.
 #[derive(Default)]
-struct RecordsType(InMemoryStorage, std::sync::Mutex<Vec<Option<String>>>);
+struct RecordsType(InMemoryStorage, Mutex<Vec<Option<String>>>);
 
 #[rustango::storage::async_trait]
-impl rustango::storage::Storage for RecordsType {
-    async fn save(&self, key: &str, data: &[u8]) -> Result<(), rustango::storage::StorageError> {
+impl Storage for RecordsType {
+    async fn save(&self, key: &str, data: &[u8]) -> Result<(), StorageError> {
         self.save_with_content_type(key, data, None).await
     }
     async fn save_with_content_type(
@@ -273,17 +278,17 @@ impl rustango::storage::Storage for RecordsType {
         key: &str,
         data: &[u8],
         content_type: Option<&str>,
-    ) -> Result<(), rustango::storage::StorageError> {
+    ) -> Result<(), StorageError> {
         self.1.lock().unwrap().push(content_type.map(str::to_owned));
         self.0.save(key, data).await
     }
-    async fn load(&self, key: &str) -> Result<Vec<u8>, rustango::storage::StorageError> {
+    async fn load(&self, key: &str) -> Result<Vec<u8>, StorageError> {
         self.0.load(key).await
     }
-    async fn delete(&self, key: &str) -> Result<(), rustango::storage::StorageError> {
+    async fn delete(&self, key: &str) -> Result<(), StorageError> {
         self.0.delete(key).await
     }
-    async fn exists(&self, key: &str) -> Result<bool, rustango::storage::StorageError> {
+    async fn exists(&self, key: &str) -> Result<bool, StorageError> {
         self.0.exists(key).await
     }
     fn url(&self, key: &str) -> Option<String> {
@@ -295,15 +300,13 @@ impl rustango::storage::Storage for RecordsType {
 /// (it would run on the bucket origin) is stored as octet-stream.
 #[tokio::test]
 async fn save_bytes_hands_a_safe_mime_to_storage() {
-    let pool = rustango::sql::SqlitePoolOptions::new()
+    let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
         .expect("sqlite connect");
     let pool = Pool::Sqlite(pool);
-    rustango::testkit::migrate_framework(&pool)
-        .await
-        .expect("migrate");
+    testkit::migrate_framework(&pool).await.expect("migrate");
     let disk = Arc::new(RecordsType::default());
     let registry = StorageRegistry::new()
         .set("default", disk.clone())
@@ -330,7 +333,7 @@ async fn save_bytes_hands_a_safe_mime_to_storage() {
                 .with_key_prefix("u/".into())
                 .with_uploaded_by_id(None)
                 .with_collection_id(None)
-                .with_metadata(serde_json::json!({})),
+                .with_metadata(json!({})),
             )
             .await
             .expect("save_bytes");
@@ -346,8 +349,8 @@ async fn save_bytes_hands_a_safe_mime_to_storage() {
 /// signature, so a test can play a client that ignores it.
 #[derive(Default)]
 struct FakeBucket {
-    files: std::sync::Mutex<std::collections::HashMap<String, (Vec<u8>, Option<String>)>>,
-    signed: std::sync::Mutex<Vec<rustango::storage::PutConditions>>,
+    files: Mutex<std::collections::HashMap<String, (Vec<u8>, Option<String>)>>,
+    signed: Mutex<Vec<PutConditions>>,
     /// Says its URLs do not enforce size and type, as Azure SAS.
     lax: bool,
 }
@@ -363,8 +366,8 @@ impl FakeBucket {
 }
 
 #[rustango::storage::async_trait]
-impl rustango::storage::Storage for FakeBucket {
-    async fn save(&self, key: &str, data: &[u8]) -> Result<(), rustango::storage::StorageError> {
+impl Storage for FakeBucket {
+    async fn save(&self, key: &str, data: &[u8]) -> Result<(), StorageError> {
         self.save_with_content_type(key, data, None).await
     }
     async fn save_with_content_type(
@@ -372,23 +375,23 @@ impl rustango::storage::Storage for FakeBucket {
         key: &str,
         data: &[u8],
         ct: Option<&str>,
-    ) -> Result<(), rustango::storage::StorageError> {
+    ) -> Result<(), StorageError> {
         let v = (data.to_vec(), ct.map(str::to_owned));
         self.files.lock().unwrap().insert(key.to_owned(), v);
         Ok(())
     }
-    async fn load(&self, key: &str) -> Result<Vec<u8>, rustango::storage::StorageError> {
+    async fn load(&self, key: &str) -> Result<Vec<u8>, StorageError> {
         let files = self.files.lock().unwrap();
         files
             .get(key)
             .map(|v| v.0.clone())
-            .ok_or_else(|| rustango::storage::StorageError::NotFound(key.into()))
+            .ok_or_else(|| StorageError::NotFound(key.into()))
     }
-    async fn delete(&self, key: &str) -> Result<(), rustango::storage::StorageError> {
+    async fn delete(&self, key: &str) -> Result<(), StorageError> {
         self.files.lock().unwrap().remove(key);
         Ok(())
     }
-    async fn exists(&self, key: &str) -> Result<bool, rustango::storage::StorageError> {
+    async fn exists(&self, key: &str) -> Result<bool, StorageError> {
         Ok(self.has(key))
     }
     fn url(&self, _key: &str) -> Option<String> {
@@ -397,8 +400,8 @@ impl rustango::storage::Storage for FakeBucket {
     async fn presigned_put_url(
         &self,
         key: &str,
-        _ttl: std::time::Duration,
-        put: &rustango::storage::PutConditions,
+        _ttl: Duration,
+        put: &PutConditions,
     ) -> Option<String> {
         self.signed.lock().unwrap().push(put.clone());
         Some(format!("mem://{key}"))
@@ -406,33 +409,26 @@ impl rustango::storage::Storage for FakeBucket {
     fn presigned_put_enforces_conditions(&self) -> bool {
         !self.lax
     }
-    async fn metadata(
-        &self,
-        key: &str,
-    ) -> Result<Option<rustango::storage::ObjectMeta>, rustango::storage::StorageError> {
+    async fn metadata(&self, key: &str) -> Result<Option<ObjectMeta>, StorageError> {
         let files = self.files.lock().unwrap();
         Ok(files
             .get(key)
-            .map(|(b, ct)| rustango::storage::ObjectMeta::new(b.len() as u64, ct.clone())))
+            .map(|(b, ct)| ObjectMeta::new(b.len() as u64, ct.clone())))
     }
 }
 
-async fn bucket_manager() -> (MediaManager, Arc<FakeBucket>, rustango::sql::SqlitePool) {
+async fn bucket_manager() -> (MediaManager, Arc<FakeBucket>, SqlitePool) {
     bucket_manager_with(FakeBucket::default()).await
 }
 
-async fn bucket_manager_with(
-    disk: FakeBucket,
-) -> (MediaManager, Arc<FakeBucket>, rustango::sql::SqlitePool) {
-    let sq = rustango::sql::SqlitePoolOptions::new()
+async fn bucket_manager_with(disk: FakeBucket) -> (MediaManager, Arc<FakeBucket>, SqlitePool) {
+    let sq = SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
         .expect("sqlite connect");
     let pool = Pool::Sqlite(sq.clone());
-    rustango::testkit::migrate_framework(&pool)
-        .await
-        .expect("migrate");
+    testkit::migrate_framework(&pool).await.expect("migrate");
     let disk = Arc::new(disk);
     let registry = StorageRegistry::new()
         .set("default", disk.clone())
@@ -444,10 +440,10 @@ async fn bucket_manager_with(
 #[tokio::test]
 async fn begin_upload_signs_a_safe_type_and_the_declared_size() {
     let (mgr, disk, _) = bucket_manager().await;
-    let intent = rustango::media::UploadIntent::new("default", "image/svg+xml", "x.svg", 10);
+    let intent = UploadIntent::new("default", "image/svg+xml", "x.svg", 10);
     let ticket = mgr.begin_upload(intent).await.expect("begin");
     assert_eq!(ticket.content_type, "application/octet-stream");
-    let want = rustango::storage::PutConditions::new()
+    let want = PutConditions::new()
         .content_type("application/octet-stream")
         .content_length(10)
         .create_only();
@@ -456,7 +452,7 @@ async fn begin_upload_signs_a_safe_type_and_the_declared_size() {
         ticket.headers.get("if-none-match").map(String::as_str),
         Some("*")
     );
-    let neg = rustango::media::UploadIntent::new("default", "image/png", "x.png", -1);
+    let neg = UploadIntent::new("default", "image/png", "x.png", -1);
     assert!(mgr.begin_upload(neg).await.is_err(), "negative size signed");
 }
 
@@ -469,22 +465,18 @@ async fn begin_upload_refuses_a_disk_that_cannot_enforce_the_put() {
         ..FakeBucket::default()
     };
     let (mgr, disk, sq) = bucket_manager_with(lax).await;
-    let intent = rustango::media::UploadIntent::new("default", "image/png", "a.png", 10);
+    let intent = UploadIntent::new("default", "image/png", "a.png", 10);
     let err = mgr.begin_upload(intent).await.expect_err("ticket issued");
     assert!(err.to_string().contains("save_bytes"), "{err}");
     assert!(disk.signed.lock().unwrap().is_empty());
     use rustango::sql::FetcherPool as _;
-    let rows = rustango::media::Media::objects()
-        .fetch(&Pool::Sqlite(sq))
-        .await
-        .unwrap();
+    let rows = Media::objects().fetch(&Pool::Sqlite(sq)).await.unwrap();
     assert!(rows.is_empty(), "a Pending row was left");
 }
 
 /// Finalize checks the object, not the client's claim.
 #[tokio::test]
 async fn finalize_refuses_an_object_of_another_size_or_type() {
-    use rustango::media::{MediaStatus, UploadIntent};
     let (mgr, disk, _) = bucket_manager().await;
     let cases: [(&[u8], &str, MediaStatus); 3] = [
         (&[b'x'; 20], "image/png", MediaStatus::Failed),
@@ -515,7 +507,7 @@ async fn save_bytes_removes_the_object_when_the_row_insert_fails() {
         .with_key_prefix("u/".into())
         .with_uploaded_by_id(None)
         .with_collection_id(None)
-        .with_metadata(serde_json::json!({}));
+        .with_metadata(json!({}));
     assert!(mgr.save_bytes(opts).await.is_err());
     assert!(disk.files.lock().unwrap().is_empty(), "object left behind");
 }
@@ -523,7 +515,6 @@ async fn save_bytes_removes_the_object_when_the_row_insert_fails() {
 /// A Ready row: a second finalize must not delete its object.
 #[tokio::test]
 async fn finalize_on_a_ready_row_is_a_no_op() {
-    use rustango::media::{MediaStatus, UploadIntent};
     let (mgr, disk, _) = bucket_manager().await;
     let t = mgr
         .begin_upload(UploadIntent::new("default", "image/png", "a.png", 10))
@@ -544,7 +535,6 @@ async fn finalize_on_a_ready_row_is_a_no_op() {
 /// A Failed row stays Failed, even once a matching object lands.
 #[tokio::test]
 async fn finalize_on_a_failed_row_stays_failed() {
-    use rustango::media::{MediaStatus, UploadIntent};
     let (mgr, disk, _) = bucket_manager().await;
     let t = mgr
         .begin_upload(UploadIntent::new("default", "image/png", "a.png", 10))
@@ -563,7 +553,6 @@ async fn finalize_on_a_failed_row_stays_failed() {
 /// key is fine, and a Ready row is kept.
 #[tokio::test]
 async fn purge_pending_deletes_unconfirmed_objects() {
-    use rustango::media::{MediaStatus, UploadIntent};
     let (mgr, disk, sq) = bucket_manager().await;
     let begin = |name: &'static str| {
         let mgr = &mgr;
@@ -593,7 +582,6 @@ async fn purge_pending_deletes_unconfirmed_objects() {
     // Older than the longest upload URL, which `purge_pending` waits out.
     {
         use rustango::core::Column as _;
-        use rustango::media::Media;
         use rustango::sql::UpdaterPool as _;
         Media::objects()
             .where_(Media::id.gt(0))
@@ -607,10 +595,7 @@ async fn purge_pending_deletes_unconfirmed_objects() {
             .expect("age them");
     }
 
-    let purged = mgr
-        .purge_pending(std::time::Duration::ZERO)
-        .await
-        .expect("purge");
+    let purged = mgr.purge_pending(Duration::ZERO).await.expect("purge");
     assert_eq!(purged, 3);
     for t in [&pending, &failed, &empty] {
         assert!(mgr.get(t.media_id).await.unwrap().is_none(), "row kept");
@@ -624,7 +609,7 @@ async fn purge_pending_deletes_unconfirmed_objects() {
 /// A declared size over the cap is refused before anything is signed.
 #[tokio::test]
 async fn begin_upload_refuses_a_size_over_the_cap() {
-    use rustango::media::{UploadIntent, DEFAULT_MAX_UPLOAD_BYTES};
+    use rustango::media::DEFAULT_MAX_UPLOAD_BYTES;
     let (mgr, disk, _) = bucket_manager().await;
     let over = i64::try_from(DEFAULT_MAX_UPLOAD_BYTES + 1).unwrap();
     let big = UploadIntent::new("default", "image/png", "a.png", over);

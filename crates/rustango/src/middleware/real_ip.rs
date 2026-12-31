@@ -30,7 +30,21 @@
 //!
 //! [`RealIp`]: crate::middleware::real_ip::RealIp
 
-use std::net::IpAddr;
+#[cfg(any(
+    all(feature = "tenancy", feature = "sso"),
+    feature = "admin-sso",
+    feature = "mcp"
+))]
+use crate::http::urls::HostAuthority;
+use axum::http::request::Parts;
+use axum::http::{Extensions, HeaderMap, StatusCode};
+#[cfg(any(
+    all(feature = "tenancy", feature = "sso"),
+    feature = "admin-sso",
+    feature = "mcp"
+))]
+use std::fmt;
+use std::net::{IpAddr, SocketAddr};
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request};
@@ -75,21 +89,18 @@ pub struct TrustedRealIp(pub IpAddr);
 /// when a trusted proxy forwarded the request, else the connecting socket.
 /// Never a bare header claim. `None` when the server runs without
 /// `into_make_service_with_connect_info::<SocketAddr>()`.
-pub fn client_ip(
-    extensions: &axum::http::Extensions,
-    headers: &axum::http::HeaderMap,
-) -> Option<IpAddr> {
+pub fn client_ip(extensions: &Extensions, headers: &HeaderMap) -> Option<IpAddr> {
     if let Some(ip) = extensions.get::<TrustedRealIp>() {
         return Some(ip.0);
     }
-    let ci = extensions.get::<ConnectInfo<std::net::SocketAddr>>()?;
+    let ci = extensions.get::<ConnectInfo<SocketAddr>>()?;
     warn_forwarded_but_unresolved(headers);
     Some(ci.ip())
 }
 
 /// Warn once that a forwarding header arrived but no [`TrustedRealIp`]
 /// did, so every client behind that proxy shows as the proxy.
-fn warn_forwarded_but_unresolved(headers: &axum::http::HeaderMap) {
+fn warn_forwarded_but_unresolved(headers: &HeaderMap) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static WARNED: AtomicBool = AtomicBool::new(false);
 
@@ -115,16 +126,13 @@ fn warn_forwarded_but_unresolved(headers: &axum::http::HeaderMap) {
 pub struct ClientAddr(pub IpAddr);
 
 impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ClientAddr {
-    type Rejection = (axum::http::StatusCode, &'static str);
+    type Rejection = (StatusCode, &'static str);
 
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        _: &S,
-    ) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
         client_ip(&parts.extensions, &parts.headers)
             .map(Self)
             .ok_or((
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                StatusCode::INTERNAL_SERVER_ERROR,
                 "client address unknown: serve with into_make_service_with_connect_info",
             ))
     }
@@ -133,10 +141,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ClientAddr {
 impl<S: Send + Sync> axum::extract::OptionalFromRequestParts<S> for ClientAddr {
     type Rejection = std::convert::Infallible;
 
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        _: &S,
-    ) -> Result<Option<Self>, Self::Rejection> {
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Option<Self>, Self::Rejection> {
         Ok(client_ip(&parts.extensions, &parts.headers).map(Self))
     }
 }
@@ -168,8 +173,8 @@ pub(crate) struct TrustedHops(usize);
     feature = "mcp"
 ))]
 pub(crate) fn trusted_forwarded<'a>(
-    headers: &'a axum::http::HeaderMap,
-    extensions: &axum::http::Extensions,
+    headers: &'a HeaderMap,
+    extensions: &Extensions,
     name: &str,
 ) -> Option<&'a str> {
     extensions.get::<TrustedRealIp>()?;
@@ -193,7 +198,7 @@ pub(crate) fn trusted_forwarded<'a>(
 pub(crate) struct ExternalOrigin<'a> {
     scheme: &'a str,
     #[cfg_attr(not(feature = "admin-sso"), allow(dead_code))]
-    pub(crate) host: crate::http::urls::HostAuthority<'a>,
+    pub(crate) host: HostAuthority<'a>,
 }
 
 #[cfg(any(
@@ -201,8 +206,8 @@ pub(crate) struct ExternalOrigin<'a> {
     feature = "admin-sso",
     feature = "mcp"
 ))]
-impl std::fmt::Display for ExternalOrigin<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for ExternalOrigin<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}://{}", self.scheme, self.host)
     }
 }
@@ -217,11 +222,12 @@ impl std::fmt::Display for ExternalOrigin<'_> {
     feature = "mcp"
 ))]
 pub(crate) fn external_origin<'a>(
-    headers: &'a axum::http::HeaderMap,
-    extensions: &axum::http::Extensions,
+    headers: &'a HeaderMap,
+    extensions: &Extensions,
     uri: &'a axum::http::Uri,
 ) -> Option<ExternalOrigin<'a>> {
-    use crate::http::urls::{is_loopback_host, request_authority, HostAuthority};
+    use crate::http::urls::is_loopback_host;
+    use crate::http::urls::request_authority;
     let raw = trusted_forwarded(headers, extensions, "x-forwarded-host")
         .or_else(|| request_authority(headers, uri))?;
     let host = HostAuthority::parse(raw)?;
@@ -373,7 +379,7 @@ impl crate::middleware::gate::Gate for RealIpLayer {
     fn check(&self, req: &mut Request<Body>) -> Option<axum::response::Response> {
         let peer = req
             .extensions()
-            .get::<ConnectInfo<std::net::SocketAddr>>()
+            .get::<ConnectInfo<SocketAddr>>()
             .map(|ci| ci.ip());
         // Trusted form, only if the peer is a named proxy.
         let trusted_peer = peer.is_some_and(|p| self.trusts(p));
@@ -418,7 +424,7 @@ fn extract(req: &Request<Body>, strategy: &HeaderStrategy) -> Option<IpAddr> {
             .or_else(|| extract(req, &HeaderStrategy::XRealIp))
             .or_else(|| {
                 req.extensions()
-                    .get::<ConnectInfo<std::net::SocketAddr>>()
+                    .get::<ConnectInfo<SocketAddr>>()
                     .map(|ci| ci.ip())
             }),
     }
@@ -483,7 +489,9 @@ fn parse_ip_raw(s: &str) -> Option<IpAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::Request;
+    use axum::body;
+    use axum::http::{HeaderValue, Request};
+    use axum::routing::get;
 
     fn req_with_header(name: &'static str, value: &str) -> Request<Body> {
         Request::builder()
@@ -610,7 +618,7 @@ mod tests {
 
     #[test]
     fn non_ascii_hop_does_not_drop_the_chain() {
-        let v = axum::http::HeaderValue::from_bytes(b"caf\xc3\xa9, 203.0.113.7, 10.0.0.2").unwrap();
+        let v = HeaderValue::from_bytes(b"caf\xc3\xa9, 203.0.113.7, 10.0.0.2").unwrap();
         let r = Request::builder()
             .header("x-forwarded-for", v)
             .body(Body::empty())
@@ -621,7 +629,7 @@ mod tests {
 
     #[test]
     fn non_ascii_hop_stops_the_walk() {
-        let v = axum::http::HeaderValue::from_bytes(b"203.0.113.7, \xff, 10.0.0.2").unwrap();
+        let v = HeaderValue::from_bytes(b"203.0.113.7, \xff, 10.0.0.2").unwrap();
         let r = Request::builder()
             .header("x-forwarded-for", v)
             .body(Body::empty())
@@ -672,11 +680,11 @@ mod tests {
     #[test]
     fn external_origin_is_what_the_browser_used() {
         let go = |uri: &str, headers: &[(&'static str, &str)], trusted: bool| {
-            let mut map = axum::http::HeaderMap::new();
+            let mut map = HeaderMap::new();
             for (name, value) in headers {
                 map.insert(*name, value.parse().unwrap());
             }
-            let mut ext = axum::http::Extensions::new();
+            let mut ext = Extensions::new();
             if trusted {
                 ext.insert(TrustedRealIp([10, 0, 0, 2].into()));
             }
@@ -714,10 +722,9 @@ mod tests {
     ))]
     #[test]
     fn trusted_forwarded_takes_the_hop_the_proxy_added() {
-        use axum::http::HeaderValue;
-        let mut ext = axum::http::Extensions::new();
+        let mut ext = Extensions::new();
         ext.insert(TrustedRealIp("10.0.0.2".parse().unwrap()));
-        let mut h = axum::http::HeaderMap::new();
+        let mut h = HeaderMap::new();
         h.insert("x-forwarded-proto", HeaderValue::from_static("http, https"));
         assert_eq!(
             trusted_forwarded(&h, &ext, "x-forwarded-proto"),
@@ -737,7 +744,7 @@ mod tests {
             Some("app.test")
         );
         assert_eq!(
-            trusted_forwarded(&h, &axum::http::Extensions::new(), "x-forwarded-host"),
+            trusted_forwarded(&h, &Extensions::new(), "x-forwarded-host"),
             None
         );
     }
@@ -751,7 +758,6 @@ mod tests {
     ))]
     #[tokio::test]
     async fn trusted_forwarded_skips_values_of_inner_trusted_proxies() {
-        use axum::routing::get;
         use tower::ServiceExt;
 
         async fn handler(req: Request<Body>) -> String {
@@ -765,7 +771,7 @@ mod tests {
         let send = |xff: &'static str, proto: &'static str, host: &'static str| {
             let app = app.clone();
             async move {
-                let peer: std::net::SocketAddr = "10.0.0.2:4000".parse().unwrap();
+                let peer: SocketAddr = "10.0.0.2:4000".parse().unwrap();
                 let res = app
                     .oneshot(
                         Request::builder()
@@ -779,9 +785,7 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                let b = axum::body::to_bytes(res.into_body(), 1 << 16)
-                    .await
-                    .unwrap();
+                let b = body::to_bytes(res.into_body(), 1 << 16).await.unwrap();
                 String::from_utf8(b.to_vec()).unwrap()
             }
         };
@@ -824,7 +828,6 @@ mod tests {
     /// untrusted peer, and is `None` as an `Option` without connect info.
     #[tokio::test]
     async fn client_ip_extractor_trusts_only_named_proxies() {
-        use axum::routing::get;
         use tower::ServiceExt;
 
         async fn handler(ip: Option<ClientAddr>) -> String {
@@ -844,13 +847,11 @@ mod tests {
                     .uri(uri)
                     .header("x-forwarded-for", "203.0.113.7");
                 if let Some(p) = peer {
-                    req = req.extension(ConnectInfo(p.parse::<std::net::SocketAddr>().unwrap()));
+                    req = req.extension(ConnectInfo(p.parse::<SocketAddr>().unwrap()));
                 }
                 let res = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
                 let status = res.status().as_u16();
-                let b = axum::body::to_bytes(res.into_body(), 1 << 16)
-                    .await
-                    .unwrap();
+                let b = body::to_bytes(res.into_body(), 1 << 16).await.unwrap();
                 (status, String::from_utf8(b.to_vec()).unwrap())
             }
         };
@@ -862,7 +863,6 @@ mod tests {
 
     #[tokio::test]
     async fn middleware_inserts_realip_into_extensions() {
-        use axum::routing::get;
         use axum::Extension;
         use tower::ServiceExt;
 
@@ -884,9 +884,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), 200);
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         assert_eq!(std::str::from_utf8(&bytes).unwrap(), "192.0.2.1");
     }
 }

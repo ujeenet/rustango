@@ -312,6 +312,8 @@ pub use executor::{bulk_insert_on, insert_on, update_on};
 /// The write path the `#[derive(Model)]` methods share. Not public API.
 #[doc(hidden)]
 pub mod __macro_internals {
+    use chrono::Utc;
+
     pub use super::executor::refuse_audited;
     pub use super::executor::refuse_unreadable_pk;
     pub use super::executor::{
@@ -323,9 +325,9 @@ pub mod __macro_internals {
     /// The clock for `auto_now*` and soft-delete stamps, cut to the
     /// microseconds every backend stores, so the copy kept on `self` equals the row.
     #[must_use]
-    pub fn now_micros() -> chrono::DateTime<chrono::Utc> {
+    pub fn now_micros() -> chrono::DateTime<Utc> {
         use chrono::SubsecRound as _;
-        chrono::Utc::now().trunc_subsecs(6)
+        Utc::now().trunc_subsecs(6)
     }
 }
 

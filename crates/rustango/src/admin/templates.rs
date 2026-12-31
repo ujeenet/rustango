@@ -4,12 +4,14 @@
 //! needs no files at runtime. The registry is built on first render
 //! and held in a `OnceLock`.
 
+use crate::styles;
+use serde_json::Value;
 use std::sync::OnceLock;
 
 /// The bundled admin templates, by name.
 pub(crate) const TEMPLATES: &[(&str, &str)] = &[
-    crate::styles::THEME_HEAD,
-    crate::styles::THEME_TOKENS,
+    styles::THEME_HEAD,
+    styles::THEME_TOKENS,
     (
         "_admin_styles.html",
         include_str!("templates/_admin_styles.html"),
@@ -89,7 +91,7 @@ pub(crate) fn templates() -> &'static tera::Tera {
 /// # Panics
 /// If the template is missing or the context is not an object. Both
 /// are bugs the tests catch.
-pub(crate) fn render_template(template: &str, ctx: serde_json::Value) -> String {
+pub(crate) fn render_template(template: &str, ctx: Value) -> String {
     let ctx = ctx.as_object().expect("admin context is an object");
     let mut tera_ctx = crate::text::tera_adapter::context_of(ctx);
     // Inline tags carry it so a strict `[security] csp` runs them.
@@ -105,12 +107,8 @@ pub(crate) fn render_template(template: &str, ctx: serde_json::Value) -> String 
 /// Render with extra chrome variables merged into `ctx` just before
 /// the render. Views use it to add the sidebar and chrome data without
 /// having to know the keys. An existing key in `ctx` wins.
-pub(crate) fn render_with_chrome(
-    template: &str,
-    mut ctx: serde_json::Value,
-    chrome: serde_json::Value,
-) -> String {
-    if let (Some(map), serde_json::Value::Object(extra)) = (ctx.as_object_mut(), chrome) {
+pub(crate) fn render_with_chrome(template: &str, mut ctx: Value, chrome: Value) -> String {
+    if let (Some(map), Value::Object(extra)) = (ctx.as_object_mut(), chrome) {
         for (k, v) in extra {
             map.entry(k).or_insert(v);
         }

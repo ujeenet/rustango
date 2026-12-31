@@ -29,9 +29,14 @@
 //! `operator_console::OperatorConsole` + `admin::TenantAdminBuilder` directly
 //! (see [`crate::server::Builder`] for how the framework wires them).
 
+use super::{provision, TenancyError};
+use crate::env;
+use crate::http::urls;
+use std::sync::{PoisonError, RwLock};
 /// Defaults for `manage run-server`. All fields are env-overridable;
 /// the struct is exposed so programmatic callers can tweak them.
-use std::sync::{PoisonError, RwLock};
+#[cfg(test)]
+use tokio::sync::Mutex;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ServerConfig {
@@ -47,7 +52,7 @@ with_setters!(ServerConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
-            bind: crate::env::default_bind(&crate::env::tier_from_env()).into(),
+            bind: env::default_bind(&env::tier_from_env()).into(),
             apex_domain: "localhost".into(),
         }
     }
@@ -59,7 +64,7 @@ impl ServerConfig {
     #[must_use]
     pub fn from_env() -> Self {
         let mut cfg = Self::default();
-        if let Some(v) = crate::env::bind_from_env() {
+        if let Some(v) = env::bind_from_env() {
             cfg.bind = v;
         }
         if let Some(v) = configured_apex_domain() {
@@ -85,7 +90,7 @@ pub(crate) fn set_apex_domain_flag(apex: String) {
 
 /// Serializes tests that touch [`APEX_FROM_FLAG`] or [`APEX_FROM_SETTINGS`].
 #[cfg(test)]
-pub(crate) static APEX_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static APEX_TEST_LOCK: Mutex<()> = Mutex::const_new(());
 
 /// Record `[tenancy] apex_domain`. The first call wins, like the other boot
 /// globals; a later, different value is logged rather than dropped silently.
@@ -195,7 +200,7 @@ impl LinkApex {
 
 /// `RUSTANGO_TENANT_PORT_ROUTING=1`: the app routes tenants by listener port itself.
 pub(crate) fn port_routing_setting() -> bool {
-    crate::env::flag("RUSTANGO_TENANT_PORT_ROUTING")
+    env::flag("RUSTANGO_TENANT_PORT_ROUTING")
 }
 
 /// `RUSTANGO_TENANT_SCHEME`, empty counted as unset. The one reader of it.
@@ -228,15 +233,13 @@ pub(crate) fn tenant_link(
     path: &str,
     request_host: Option<&str>,
     apex: &LinkApex,
-) -> Result<String, super::TenancyError> {
-    if !super::provision::is_routable(
+) -> Result<String, TenancyError> {
+    if !provision::is_routable(
         org.host_pattern.as_deref(),
         org.path_prefix.as_deref(),
         org.port,
     ) {
-        return Err(super::TenancyError::Validation(
-            super::provision::unroutable(&org.slug),
-        ));
+        return Err(TenancyError::Validation(provision::unroutable(&org.slug)));
     }
     let prefix = tenant_path_prefix(org.path_prefix.as_deref());
     let host = match org.host_pattern.as_deref().filter(|s| !s.is_empty()) {
@@ -258,7 +261,7 @@ pub(crate) fn tenant_link(
 pub(crate) fn tenant_path_prefix(path_prefix: Option<&str>) -> &str {
     path_prefix
         .map(|p| p.trim_end_matches('/'))
-        .filter(|p| crate::tenancy::provision::validate_path_prefix(p).is_ok())
+        .filter(|p| provision::validate_path_prefix(p).is_ok())
         .unwrap_or("")
 }
 
@@ -286,7 +289,7 @@ pub(crate) fn port_suffix_from(
     env_port
         .filter(|p| usable(p))
         .or_else(|| {
-            host.and_then(|h| crate::http::urls::split_host_port(h)?.1)
+            host.and_then(|h| urls::split_host_port(h)?.1)
                 .map(|p| p.to_string())
                 .filter(|p| usable(p))
         })
@@ -300,7 +303,7 @@ fn pick_tenant_scheme(setting: Option<String>, secure: bool, host: &str) -> Stri
     if let Some(scheme) = setting.filter(|s| !s.is_empty()) {
         return scheme;
     }
-    if secure && !crate::http::urls::is_loopback_host(host) {
+    if secure && !urls::is_loopback_host(host) {
         "https"
     } else {
         "http"
@@ -341,7 +344,7 @@ mod apex_tests {
         });
         assert!(matches!(
             tenant_link(&bare, "/x", None, &apex),
-            Err(crate::tenancy::TenancyError::Validation(_))
+            Err(TenancyError::Validation(_))
         ));
         let mut prefixed = bare.clone();
         prefixed.path_prefix = Some("acme".into());
@@ -384,7 +387,7 @@ mod apex_tests {
             "[::1]",
             "[::1]:8080",
         ] {
-            assert!(crate::http::urls::is_loopback_host(host), "{host}");
+            assert!(urls::is_loopback_host(host), "{host}");
         }
         for host in [
             "127.example.com",
@@ -392,7 +395,7 @@ mod apex_tests {
             "[2001:db8::1]:80",
             "10.0.0.1",
         ] {
-            assert!(!crate::http::urls::is_loopback_host(host), "{host}");
+            assert!(!urls::is_loopback_host(host), "{host}");
         }
     }
 

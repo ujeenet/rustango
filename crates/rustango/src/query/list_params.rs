@@ -33,7 +33,12 @@
 //! [`in_values_budget`]: crate::query::list_params::in_values_budget
 //! [`reject_nul`]: crate::query::list_params::reject_nul
 
+#[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
+use crate::core::JsonAs;
+#[cfg(feature = "forms")]
+use serde_json::Value;
 use std::collections::HashMap;
+use std::{error, fmt};
 
 use crate::core::{ModelSchema, OrderItem};
 
@@ -147,8 +152,8 @@ pub enum InListTooLong {
     Total(usize),
 }
 
-impl std::fmt::Display for InListTooLong {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for InListTooLong {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::One => write!(f, "an `__in` filter takes at most {MAX_IN_VALUES} values"),
             Self::Total(n) => write!(f, "the `__in` filters take at most {n} values in total"),
@@ -227,13 +232,13 @@ pub const DEFAULT_MAX_OFFSET: usize = 10_000;
 #[non_exhaustive]
 pub struct OffsetTooDeep;
 
-impl std::fmt::Display for OffsetTooDeep {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for OffsetTooDeep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("this page is too deep; narrow the list with filters or use cursor pagination")
     }
 }
 
-impl std::error::Error for OffsetTooDeep {}
+impl error::Error for OffsetTooDeep {}
 
 /// `offset`, unless it is past `max`; `max = 0` lifts the cap.
 ///
@@ -253,13 +258,13 @@ pub fn check_offset(offset: i64, max: usize) -> Result<i64, OffsetTooDeep> {
 #[non_exhaustive]
 pub struct NulInValue;
 
-impl std::fmt::Display for NulInValue {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for NulInValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a value must not contain a NUL byte")
     }
 }
 
-impl std::error::Error for NulInValue {}
+impl error::Error for NulInValue {}
 
 /// `value`, unless it holds `\0`. Postgres refuses NUL in text, so every
 /// backend answers 400 for it rather than PG alone failing with a 500.
@@ -287,8 +292,7 @@ pub(crate) fn reject_nul_in<V: AsRef<str>>(
 
 /// [`reject_nul`] on every key and string of a JSON body, nested ones too.
 #[cfg(feature = "forms")]
-pub(crate) fn reject_nul_json(value: &serde_json::Value) -> Result<(), NulInValue> {
-    use serde_json::Value;
+pub(crate) fn reject_nul_json(value: &Value) -> Result<(), NulInValue> {
     match value {
         Value::String(s) => reject_nul(s).map(drop),
         Value::Array(items) => items.iter().try_for_each(reject_nul_json),
@@ -303,15 +307,12 @@ pub(crate) fn reject_nul_json(value: &serde_json::Value) -> Result<(), NulInValu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::{FieldSchema, FieldType};
 
     /// An empty allow-list sorts on nothing, not on every column.
     #[test]
     fn parse_ordering_with_an_empty_allowlist_is_empty() {
-        static FIELDS: &[crate::core::FieldSchema] = &[crate::core::FieldSchema::new(
-            "secret",
-            "secret",
-            crate::core::FieldType::String,
-        )];
+        static FIELDS: &[FieldSchema] = &[FieldSchema::new("secret", "secret", FieldType::String)];
         let mut schema = ModelSchema::new("lp_t", "lp_t");
         schema.fields = FIELDS;
         let schema: &'static ModelSchema = Box::leak(Box::new(schema));
@@ -323,9 +324,9 @@ mod tests {
     /// Repeats collapse to the first mention, and at most eight columns sort.
     #[test]
     fn parse_ordering_dedups_and_caps() {
-        static FIELDS: &[crate::core::FieldSchema] = &[
-            crate::core::FieldSchema::new("a", "a", crate::core::FieldType::String),
-            crate::core::FieldSchema::new("b", "b", crate::core::FieldType::String),
+        static FIELDS: &[FieldSchema] = &[
+            FieldSchema::new("a", "a", FieldType::String),
+            FieldSchema::new("b", "b", FieldType::String),
         ];
         let mut schema = ModelSchema::new("lp_d", "lp_d");
         schema.fields = FIELDS;
@@ -338,11 +339,11 @@ mod tests {
         assert_eq!(got[1], OrderItem::column("b", false));
 
         let many: Vec<String> = (0..12).map(|i| format!("f{i}")).collect();
-        let fields: &'static [crate::core::FieldSchema] = Box::leak(
+        let fields: &'static [FieldSchema] = Box::leak(
             many.iter()
                 .map(|n| {
                     let n: &'static str = Box::leak(n.clone().into_boxed_str());
-                    crate::core::FieldSchema::new(n, n, crate::core::FieldType::String)
+                    FieldSchema::new(n, n, FieldType::String)
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
@@ -479,9 +480,9 @@ pub(crate) fn parse_bool_param(raw: &str) -> Option<bool> {
 pub(crate) fn check_json_filter_path(
     schema: &'static ModelSchema,
     path: &str,
-    as_: crate::core::JsonAs,
+    as_: JsonAs,
 ) -> Result<(), String> {
-    use crate::core::{FieldType, JsonAs};
+    use crate::core::FieldType;
     if !matches!(as_, JsonAs::String | JsonAs::Number | JsonAs::Bool) {
         return Err(format!("`{path}`: declare JsonAs::String, Number or Bool"));
     }
@@ -511,12 +512,12 @@ pub(crate) fn check_json_filter_path(
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
 pub(crate) fn json_path_filter(
     schema: &'static ModelSchema,
-    paths: &[(String, crate::core::JsonAs)],
+    paths: &[(String, JsonAs)],
     key: &str,
     raw: &str,
     lookups: bool,
 ) -> Option<Result<Option<crate::core::WhereExpr>, String>> {
-    use crate::core::{JsonAs, SqlValue};
+    use crate::core::SqlValue;
     let (path, as_, lookup) = paths.iter().find_map(|(p, as_)| {
         let rest = key.strip_prefix(p.as_str())?;
         match rest.strip_prefix("__") {

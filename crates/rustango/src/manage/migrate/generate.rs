@@ -1,6 +1,10 @@
 //! The `make:*` code generators.
 
 use super::*;
+use crate::core::ModelSchema;
+use crate::migrate::scaffold;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 // ============================================================ make:* generators
 
@@ -101,7 +105,7 @@ pub(super) fn parse_name_and_model_as(
     }
     // The file becomes `pub mod <snake>;`: `pub mod type;` does not parse.
     let module = pascal_to_snake(last);
-    if last == "Self" || crate::migrate::scaffold::is_reserved_module_name(&module) {
+    if last == "Self" || scaffold::is_reserved_module_name(&module) {
         return Err(MigrateError::Validation(format!(
             "`{name}` would make the module `{module}`, which is a Rust keyword or \
              shadows a built-in crate. Pick another name"
@@ -138,10 +142,10 @@ pub(super) fn pascal_to_snake(s: &str) -> String {
 
 /// Write a generated source file. A project that renamed the dependency
 /// (`rgo = { package = "rustango", .. }`) gets its name in the code.
-pub(super) fn write_source(path: &std::path::Path, body: &str) -> std::io::Result<()> {
-    match crate::migrate::scaffold::renamed_dep(std::path::Path::new(".")) {
-        Some(to) => std::fs::write(path, crate::migrate::scaffold::rename_dep(body, &to)),
-        None => std::fs::write(path, body),
+pub(super) fn write_source(path: &Path, body: &str) -> std::io::Result<()> {
+    match scaffold::renamed_dep(Path::new(".")) {
+        Some(to) => fs::write(path, scaffold::rename_dep(body, &to)),
+        None => fs::write(path, body),
     }
 }
 
@@ -169,16 +173,16 @@ fn write_module<W: Write>(
     contents: &str,
     declare: bool,
 ) -> Result<(), MigrateError> {
-    let path = std::path::PathBuf::from("src").join(file_name);
+    let path = PathBuf::from("src").join(file_name);
     refuse_overwrite(&path)?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent)?;
     }
     write_source(&path, contents)?;
     writeln!(w, "wrote {}", path.display())?;
     let module = file_name.trim_end_matches(".rs");
     let declared = if declare {
-        crate::migrate::scaffold::register_module(std::path::Path::new("."), module)?
+        scaffold::register_module(Path::new("."), module)?
     } else {
         None
     };
@@ -305,7 +309,7 @@ impl ModelRef {
 
     /// `blog::models::Post` is taken as written; a bare `Post` is looked up
     /// in `src/models.rs`, then in each `src/<app>/models.rs`.
-    pub(super) fn resolve(arg: &str, src: &std::path::Path) -> Self {
+    pub(super) fn resolve(arg: &str, src: &Path) -> Self {
         let rel = arg.strip_prefix("crate::").unwrap_or(arg);
         if let Some((_, name)) = rel.rsplit_once("::") {
             return Self {
@@ -313,16 +317,16 @@ impl ModelRef {
                 name: name.to_owned(),
             };
         }
-        let declares = |dir: &std::path::Path| {
+        let declares = |dir: &Path| {
             [dir.join("models.rs"), dir.join("models").join("mod.rs")]
                 .iter()
-                .filter_map(|f| std::fs::read_to_string(f).ok())
+                .filter_map(|f| fs::read_to_string(f).ok())
                 .any(|text| declares_struct(&text, arg))
         };
         if declares(src) {
             return Self::bare(arg);
         }
-        let mut apps: Vec<std::path::PathBuf> = std::fs::read_dir(src)
+        let mut apps: Vec<PathBuf> = fs::read_dir(src)
             .into_iter()
             .flatten()
             .flatten()
@@ -419,10 +423,7 @@ pub(super) fn make_viewset_cmd<W: Write>(
     }
     let (name, model, crate_root) = parse_name_and_model(&filtered)?;
     let snake = pascal_to_snake(&name);
-    let model = ModelRef::resolve(
-        model.as_deref().unwrap_or("Post"),
-        std::path::Path::new("src"),
-    );
+    let model = ModelRef::resolve(model.as_deref().unwrap_or("Post"), Path::new("src"));
     let app_crate = project_crate_name();
     let schema = registered_model(&model, &app_crate, registered_models());
     let route = viewset_route(&model, schema.map(|s| s.table));
@@ -453,13 +454,13 @@ pub(super) fn make_viewset_cmd<W: Write>(
         return Ok(());
     }
     write_generated(w, &format!("{snake}.rs"), body)?;
-    let root = std::path::Path::new(".");
+    let root = Path::new(".");
     let mounted = if tenant_aware {
-        crate::migrate::scaffold::merge_into_urls(root, &format!("crate::{snake}::router()"))?
+        scaffold::merge_into_urls(root, &format!("crate::{snake}::router()"))?
             .then_some("src/urls.rs")
     } else {
         let call = pool_mount(&app_crate, &snake, &name, &route);
-        crate::migrate::scaffold::add_cli_nest(root, "/api", &call)?.then_some("src/main.rs")
+        scaffold::add_cli_nest(root, "/api", &call)?.then_some("src/main.rs")
     };
     match mounted {
         Some(file) if tenant_aware => writeln!(
@@ -483,7 +484,7 @@ pub(super) fn make_viewset_cmd<W: Write>(
 
 /// The model's fields a new ViewSet lists, and the credentials it leaves out.
 pub(super) fn viewset_fields(
-    schema: &'static crate::core::ModelSchema,
+    schema: &'static ModelSchema,
 ) -> (Vec<&'static str>, Vec<&'static str>) {
     let (secret, shown): (Vec<_>, Vec<_>) =
         schema.fields.iter().partition(|f| f.stores_credential());
@@ -508,11 +509,7 @@ pub(super) fn pool_mount(app_crate: &str, snake: &str, name: &str, route: &str) 
 }
 
 /// `(module_path, name, schema)` of every model compiled into this binary.
-pub(super) fn registered_models() -> Vec<(
-    &'static str,
-    &'static str,
-    &'static crate::core::ModelSchema,
-)> {
+pub(super) fn registered_models() -> Vec<(&'static str, &'static str, &'static ModelSchema)> {
     inventory::iter::<crate::core::ModelEntry>
         .into_iter()
         .map(|e| (e.module_path, e.schema.name, e.schema))
@@ -723,7 +720,7 @@ pub(super) fn resolve_viewset_tenant_mode(
 }
 
 pub(super) fn project_uses_tenancy() -> bool {
-    crate::migrate::scaffold::dep_has_feature(std::path::Path::new("."), "tenancy")
+    scaffold::dep_has_feature(Path::new("."), "tenancy")
 }
 
 /// The project's own crate name, as a Rust path segment.
@@ -734,7 +731,7 @@ pub(super) fn project_uses_tenancy() -> bool {
 /// when there is no readable Cargo.toml: an obvious placeholder is better than
 /// a plausible-looking wrong path.
 pub(super) fn project_crate_name() -> String {
-    std::fs::read_to_string("Cargo.toml")
+    fs::read_to_string("Cargo.toml")
         .ok()
         .as_deref()
         .and_then(package_name_from_cargo_toml)
@@ -858,7 +855,7 @@ pub(super) fn make_api_routes_cmd<W: Write>(
         )));
     }
 
-    let app_dir = std::path::PathBuf::from("src").join(app);
+    let app_dir = PathBuf::from("src").join(app);
     if !app_dir.exists() {
         return Err(MigrateError::Validation(format!(
             "make:api_routes: src/{app}/ does not exist. Run `manage startapp {app}` first."
@@ -1010,10 +1007,7 @@ pub(super) fn make_serializer_cmd<W: Write>(
 ) -> Result<(), MigrateError> {
     let (name, model, crate_root) = parse_name_and_model(args)?;
     let snake = pascal_to_snake(&name);
-    let model = ModelRef::resolve(
-        model.as_deref().unwrap_or("Post"),
-        std::path::Path::new("src"),
-    );
+    let model = ModelRef::resolve(model.as_deref().unwrap_or("Post"), Path::new("src"));
     let body = serializer_template(&name, &model, &crate_root);
     let file = format!("{snake}.rs");
     if registered_model(&model, &project_crate_name(), registered_models()).is_some() {
@@ -1210,7 +1204,7 @@ pub(super) fn make_worker_cmd<W: Write>(args: &[String], w: &mut W) -> Result<()
     // `src/bin/*.rs` is its own crate, so job types must be named
     // through the project's library. `crate::` here would resolve to
     // the worker binary itself and never compile.
-    let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+    let read = |path: &str| fs::read_to_string(path).unwrap_or_default();
     let telemetry =
         has_telemetry(&read("Cargo.toml")).then(|| telemetry_init(&read("src/main.rs")));
     let body = worker_template(
@@ -1364,12 +1358,12 @@ pub(super) fn write_generated_bin<W: Write>(
     bin_name: &str,
     contents: String,
 ) -> Result<(), MigrateError> {
-    let path = std::path::PathBuf::from("src")
+    let path = PathBuf::from("src")
         .join("bin")
         .join(format!("{bin_name}.rs"));
     refuse_overwrite(&path)?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent)?;
     }
     write_source(&path, &contents)?;
     writeln!(w, "wrote {}", path.display())?;
@@ -1488,10 +1482,10 @@ async fn {snake}() {{
 "#
     );
     // Tests live in tests/ not src/
-    let path = std::path::PathBuf::from("tests").join(format!("{snake}.rs"));
+    let path = PathBuf::from("tests").join(format!("{snake}.rs"));
     refuse_overwrite(&path)?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent)?;
     }
     write_source(&path, &body)?;
     writeln!(w, "wrote {}", path.display())?;

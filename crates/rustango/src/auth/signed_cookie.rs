@@ -12,8 +12,27 @@
 //!
 //! [`sign`]: crate::auth::signed_cookie::sign
 
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+use crate::core::Model;
+#[cfg(all(
+    any(feature = "admin-sso", feature = "tenancy"),
+    feature = "tenancy",
+    feature = "totp"
+))]
+use crate::crypto::aead;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+use crate::query::QuerySet;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+use crate::sql;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+use crate::sql::{ExecError, Pool};
 use base64::Engine;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+use chrono::DateTime;
 use hmac::{Hmac, Mac};
+use std::env;
+use std::path::Path;
+use std::sync::{Once, OnceLock};
 
 #[cfg(any(feature = "csrf", feature = "passkey", feature = "oauth2"))]
 pub use crate::crypto::sealed::{Expiring, SealError, SealedToken};
@@ -88,7 +107,7 @@ impl SessionSecret {
     /// mistyped secret is visible at boot and not only in the logs.
     #[must_use]
     pub fn from_env_or_random() -> Self {
-        if let Ok(raw) = std::env::var(SESSION_SECRET_ENV) {
+        if let Ok(raw) = env::var(SESSION_SECRET_ENV) {
             // One definition of "valid secret", shared with build_jwt
             // and `check --deploy`.
             match Self::from_b64(&raw) {
@@ -119,13 +138,13 @@ impl SessionSecret {
     /// In production still set `RUSTANGO_SESSION_SECRET`, so the key
     /// comes from the environment or a secret manager, not a file.
     #[must_use]
-    pub fn from_env_or_disk(disk_path: &std::path::Path) -> Self {
-        Self::from_raw_or_disk(std::env::var(SESSION_SECRET_ENV).ok().as_deref(), disk_path)
+    pub fn from_env_or_disk(disk_path: &Path) -> Self {
+        Self::from_raw_or_disk(env::var(SESSION_SECRET_ENV).ok().as_deref(), disk_path)
     }
 
     /// [`Self::from_env_or_disk`] with the env value passed in, so a test
     /// does not depend on the caller's environment.
-    pub(crate) fn from_raw_or_disk(raw: Option<&str>, disk_path: &std::path::Path) -> Self {
+    pub(crate) fn from_raw_or_disk(raw: Option<&str>, disk_path: &Path) -> Self {
         if let Some(raw) = raw {
             match Self::from_b64(raw) {
                 Ok(secret) => return secret,
@@ -158,7 +177,7 @@ impl SessionSecret {
     /// `SessionSecretError::TooShort` when the decoded bytes are
     /// fewer than 32.
     pub fn try_from_env() -> Result<Self, SessionSecretError> {
-        if let Ok(raw) = std::env::var(SESSION_SECRET_ENV) {
+        if let Ok(raw) = env::var(SESSION_SECRET_ENV) {
             return Self::from_b64(&raw);
         }
         warn_secret_unset();
@@ -183,7 +202,7 @@ impl SessionSecret {
     /// [`SessionSecretError::Missing`] when unset; `BadBase64` /
     /// `TooShort` per [`Self::try_from_env`].
     pub fn require_from_env() -> Result<Self, SessionSecretError> {
-        match std::env::var(SESSION_SECRET_ENV) {
+        match env::var(SESSION_SECRET_ENV) {
             Ok(raw) => Self::from_b64(&raw),
             Err(_) => Err(SessionSecretError::Missing),
         }
@@ -274,7 +293,7 @@ pub fn is_prod_tier(tier: &str) -> bool {
 /// On the prod tier when `RUSTANGO_SESSION_SECRET` is missing or invalid.
 pub fn try_load_session_secret_for_tier(
     tier: &str,
-    disk_path: &std::path::Path,
+    disk_path: &Path,
 ) -> Result<SessionSecret, SessionSecretError> {
     if is_prod_tier(tier) {
         SessionSecret::require_from_env()
@@ -292,7 +311,7 @@ pub fn tier_from_env() -> String {
 
 /// Explicit override for the console-cookie `Secure` policy, set once
 /// at boot by [`set_secure_cookies`]. It beats the `RUSTANGO_ENV` default.
-static SECURE_COOKIES_OVERRIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static SECURE_COOKIES_OVERRIDE: OnceLock<bool> = OnceLock::new();
 
 /// Set the console-cookie `Secure` policy. The first call wins, and
 /// later calls return `false`.
@@ -338,8 +357,8 @@ fn plain_http_hint(env: Option<&str>) -> String {
 ///    still gets `Secure`. The first use then logs how to work over plain HTTP.
 #[must_use]
 pub fn secure_cookies() -> bool {
-    static HINTED: std::sync::Once = std::sync::Once::new();
-    let env = std::env::var("RUSTANGO_ENV").ok();
+    static HINTED: Once = Once::new();
+    let env = env::var("RUSTANGO_ENV").ok();
     let policy = SECURE_COOKIES_OVERRIDE.get().copied();
     let secure = resolve_secure_cookies(policy, env.as_deref());
     if secure && policy.is_none() {
@@ -495,7 +514,7 @@ impl PendingSecondFactor {
     #[cfg(feature = "tenancy")]
     pub(crate) fn carry_upgrade(&mut self, secret: &SessionSecret, tag: &[u8], new: Option<&str>) {
         self.upgrade = new.and_then(|new| {
-            crate::crypto::aead::encrypt_with(Some(&upgrade_key(secret)), new.as_bytes(), tag).ok()
+            aead::encrypt_with(Some(&upgrade_key(secret)), new.as_bytes(), tag).ok()
         });
     }
 
@@ -503,8 +522,7 @@ impl PendingSecondFactor {
     #[cfg(feature = "tenancy")]
     pub(crate) fn carried_upgrade(&self, secret: &SessionSecret, tag: &[u8]) -> Option<String> {
         let sealed = self.upgrade.as_deref()?;
-        let new =
-            crate::crypto::aead::decrypt_with(Some(&upgrade_key(secret)), sealed, tag).ok()?;
+        let new = aead::decrypt_with(Some(&upgrade_key(secret)), sealed, tag).ok()?;
         String::from_utf8(new).ok()
     }
 
@@ -547,8 +565,8 @@ pub(crate) fn session_survives(
     pwf: &PasswordFingerprint,
     iat: i64,
     password_hash: &str,
-    password_changed_at: Option<chrono::DateTime<chrono::Utc>>,
-    sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    password_changed_at: Option<DateTime<chrono::Utc>>,
+    sessions_revoked_at: Option<DateTime<chrono::Utc>>,
 ) -> bool {
     pwf.matches(secret, password_hash)
         && password_changed_at.is_none_or(|ts| iat >= ts.timestamp())
@@ -559,7 +577,7 @@ pub(crate) fn session_survives(
 /// the logout's own second still validates.
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 #[must_use]
-pub(crate) fn issued_at(sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>) -> i64 {
+pub(crate) fn issued_at(sessions_revoked_at: Option<DateTime<chrono::Utc>>) -> i64 {
     let now = chrono::Utc::now().timestamp();
     sessions_revoked_at.map_or(now, |ts| now.max(ts.timestamp() + 1))
 }
@@ -641,7 +659,7 @@ pub(crate) fn sets_cookie(headers: &axum::http::HeaderMap, name: &str) -> bool {
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 #[must_use]
 pub(crate) fn logout_cutoff(
-    sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    sessions_revoked_at: Option<DateTime<chrono::Utc>>,
     cookie_iat: i64,
 ) -> i64 {
     issued_at(sessions_revoked_at).max(cookie_iat.saturating_add(1))
@@ -651,10 +669,10 @@ pub(crate) fn logout_cutoff(
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 #[must_use]
 pub(crate) fn logout_cutoff_at(
-    sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    sessions_revoked_at: Option<DateTime<chrono::Utc>>,
     cookie_iat: i64,
-) -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::from_timestamp(logout_cutoff(sessions_revoked_at, cookie_iat), 0)
+) -> DateTime<chrono::Utc> {
+    DateTime::from_timestamp(logout_cutoff(sessions_revoked_at, cookie_iat), 0)
         .unwrap_or_else(chrono::Utc::now)
 }
 
@@ -665,23 +683,23 @@ pub(crate) fn logout_cutoff_at(
 /// # Errors
 /// [`crate::sql::ExecError`] from the update, when it ran at once.
 #[cfg(any(feature = "admin", feature = "tenancy"))]
-pub(crate) async fn revoke_sessions<T: crate::core::Model + Send + 'static>(
-    pool: &crate::sql::Pool,
+pub(crate) async fn revoke_sessions<T: Model + Send + 'static>(
+    pool: &Pool,
     id: i64,
-    sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    sessions_revoked_at: Option<DateTime<chrono::Utc>>,
     cookie_iat: i64,
-) -> Result<(), crate::sql::ExecError> {
+) -> Result<(), ExecError> {
     use crate::query::Q;
     use crate::sql::UpdaterPool as _;
     let cutoff = logout_cutoff_at(sessions_revoked_at, cookie_iat);
-    let stamp = crate::query::QuerySet::<T>::default()
+    let stamp = QuerySet::<T>::default()
         .filter("id", id)
         .where_(Q::is_null(SESSIONS_REVOKED_AT) | Q::lt(SESSIONS_REVOKED_AT, cutoff))
         .update()
         .set(SESSIONS_REVOKED_AT, cutoff);
     // A logout stands even when the request around it rolls back.
     let pool = pool.clone();
-    crate::sql::outside_atomic(async move { stamp.execute(&pool).await }).await?;
+    sql::outside_atomic(async move { stamp.execute(&pool).await }).await?;
     Ok(())
 }
 
@@ -695,10 +713,10 @@ pub(crate) async fn revoke_sessions<T: crate::core::Model + Send + 'static>(
 /// # Errors
 /// [`crate::sql::ExecError`] from the read or the updates.
 #[cfg(any(feature = "admin", feature = "tenancy"))]
-pub async fn deactivate<T: crate::core::Model + Send + 'static>(
-    pool: &crate::sql::Pool,
+pub async fn deactivate<T: Model + Send + 'static>(
+    pool: &Pool,
     id: i64,
-) -> Result<bool, crate::sql::ExecError> {
+) -> Result<bool, ExecError> {
     use crate::core::{SelectQuery, SqlValue};
     use crate::sql::UpdaterPool as _;
     let fields: Vec<&'static crate::core::FieldSchema> = T::SCHEMA
@@ -707,17 +725,17 @@ pub async fn deactivate<T: crate::core::Model + Send + 'static>(
         .filter(|f| f.column == SESSIONS_REVOKED_AT)
         .collect();
     let select = SelectQuery::by_pk(T::SCHEMA, "id", SqlValue::I64(id));
-    let Some(row) = crate::sql::select_one_row_as_json(&select, &fields, pool).await? else {
+    let Some(row) = sql::select_one_row_as_json(&select, &fields, pool).await? else {
         return Ok(false);
     };
     let prev = row
         .get(SESSIONS_REVOKED_AT)
         .and_then(serde_json::Value::as_str)
-        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
         .map(|d| d.with_timezone(&chrono::Utc));
     // Stamp first: a failure in between leaves an active, logged-out account.
     revoke_sessions::<T>(pool, id, prev, 0).await?;
-    crate::query::QuerySet::<T>::default()
+    QuerySet::<T>::default()
         .filter("id", id)
         .update()
         .set("active", false)
@@ -729,6 +747,14 @@ pub async fn deactivate<T: crate::core::Model + Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    use chrono::{DateTime, Utc};
+    use std::fs;
+    #[cfg(unix)]
+    use std::fs::Permissions;
+    use std::sync::Arc;
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    use std::time::Duration;
 
     /// The pending second factor is a plain [`SealedToken`]: either side opens
     /// what the other sealed, and another flow's tag does not.
@@ -755,15 +781,15 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("key");
-        std::fs::write(&path, [9u8; 32]).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-        if std::fs::read(&path).is_ok() {
+        fs::write(&path, [9u8; 32]).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&path).is_ok() {
             return; // running as root: permissions cannot make it unreadable
         }
         let got = load_or_create_key_file(&path, "test key", "TEST_KEY");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
         assert!(got.is_err(), "{got:?}");
-        assert_eq!(std::fs::read(&path).unwrap(), [9u8; 32]);
+        assert_eq!(fs::read(&path).unwrap(), [9u8; 32]);
     }
 
     /// The fingerprint is domain-tagged, not a bare MAC of the hash.
@@ -778,7 +804,6 @@ mod tests {
     #[cfg(any(feature = "admin", feature = "tenancy"))]
     #[test]
     fn an_idle_limit_ends_a_quiet_session() {
-        use std::time::Duration;
         assert_eq!(IdleLimit::new(None), None);
         assert_eq!(IdleLimit::new(Some(Duration::ZERO)), None);
         assert_eq!(IdleLimit::stamp(None), None);
@@ -810,7 +835,7 @@ mod tests {
     #[test]
     fn the_idle_message_names_the_limit() {
         let says = |secs| {
-            IdleLimit::new(Some(std::time::Duration::from_secs(secs)))
+            IdleLimit::new(Some(Duration::from_secs(secs)))
                 .unwrap()
                 .ended_message()
         };
@@ -826,8 +851,8 @@ mod tests {
     fn a_logout_cutoff_ends_older_sessions_but_not_the_next_login() {
         let secret = SessionSecret::from_bytes(vec![7u8; 32]);
         let pwf = PasswordFingerprint::of(&secret, "$h");
-        let now = chrono::Utc::now().timestamp();
-        let cut = chrono::DateTime::from_timestamp(now, 0);
+        let now = Utc::now().timestamp();
+        let cut = DateTime::from_timestamp(now, 0);
         assert!(session_survives(&secret, &pwf, now, "$h", None, None));
         assert!(!session_survives(&secret, &pwf, now, "$h", None, cut));
         let next = issued_at(cut);
@@ -839,9 +864,9 @@ mod tests {
     #[cfg(any(feature = "admin", feature = "tenancy"))]
     #[test]
     fn a_logout_cutoff_covers_a_cookie_from_a_faster_clock() {
-        let ahead = chrono::Utc::now().timestamp() + 100;
+        let ahead = Utc::now().timestamp() + 100;
         assert_eq!(logout_cutoff(None, ahead), ahead + 1);
-        let later = chrono::DateTime::from_timestamp(ahead + 50, 0);
+        let later = DateTime::from_timestamp(ahead + 50, 0);
         assert_eq!(logout_cutoff(later, ahead), ahead + 51);
     }
 
@@ -960,38 +985,34 @@ mod tests {
     fn dev_tier_loads_without_requiring_env() {
         // The dev tier must never require RUSTANGO_SESSION_SECRET — it
         // falls back to a disk-persisted (or ephemeral) >=32-byte key.
-        let dir = std::env::temp_dir().join(format!("rustango_sess_test_{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("rustango_sess_test_{}", std::process::id()));
         let path = dir.join("k.key");
         let s = try_load_session_secret_for_tier("dev", &path).unwrap();
         assert!(s.key().len() >= 32);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
-    fn mode(path: &std::path::Path) -> u32 {
+    fn mode(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::symlink_metadata(path)
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777
+        fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
     }
 
     /// A link planted at the key path must not receive the key.
     #[cfg(unix)]
     #[test]
     fn persisting_a_secret_never_writes_through_a_planted_link() {
-        assert!(std::env::var_os("RUSTANGO_SESSION_SECRET").is_none());
+        assert!(env::var_os("RUSTANGO_SESSION_SECRET").is_none());
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.key");
         let victim = dir.path().join("victim");
-        std::fs::write(&victim, b"").unwrap();
+        fs::write(&victim, b"").unwrap();
         std::os::unix::fs::symlink(&victim, &path).unwrap();
 
         let s = SessionSecret::from_env_or_disk(&path);
-        assert!(std::fs::read(&victim).unwrap().is_empty(), "key leaked");
-        assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
-        assert_eq!(std::fs::read(&path).unwrap(), s.key());
+        assert!(fs::read(&victim).unwrap().is_empty(), "key leaked");
+        assert!(fs::symlink_metadata(&path).unwrap().is_file());
+        assert_eq!(fs::read(&path).unwrap(), s.key());
         assert_eq!(mode(&path), 0o600);
     }
 
@@ -1000,11 +1021,11 @@ mod tests {
     #[test]
     fn a_loose_saved_secret_is_made_owner_only() {
         use std::os::unix::fs::PermissionsExt as _;
-        assert!(std::env::var_os("RUSTANGO_SESSION_SECRET").is_none());
+        assert!(env::var_os("RUSTANGO_SESSION_SECRET").is_none());
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.key");
-        std::fs::write(&path, [9u8; 32]).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        fs::write(&path, [9u8; 32]).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
 
         let s = SessionSecret::from_env_or_disk(&path);
         assert_eq!(s.key(), [9u8; 32]);
@@ -1014,11 +1035,11 @@ mod tests {
     /// Concurrent first boots agree on one key, in memory and on disk.
     #[test]
     fn concurrent_first_boots_share_one_key() {
-        assert!(std::env::var_os("RUSTANGO_SESSION_SECRET").is_none());
+        assert!(env::var_os("RUSTANGO_SESSION_SECRET").is_none());
         for _ in 0..20 {
             let dir = tempfile::tempdir().unwrap();
-            let path = std::sync::Arc::new(dir.path().join("var").join("s.key"));
-            let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+            let path = Arc::new(dir.path().join("var").join("s.key"));
+            let barrier = Arc::new(std::sync::Barrier::new(8));
             let keys: Vec<Vec<u8>> = (0..8)
                 .map(|_| {
                     let (path, barrier) = (path.clone(), barrier.clone());
@@ -1031,9 +1052,9 @@ mod tests {
                 .into_iter()
                 .map(|h| h.join().unwrap())
                 .collect();
-            let on_disk = std::fs::read(&*path).unwrap();
+            let on_disk = fs::read(&*path).unwrap();
             assert!(keys.iter().all(|k| *k == on_disk), "boots diverged");
-            let left: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            let left: Vec<_> = fs::read_dir(path.parent().unwrap())
                 .unwrap()
                 .map(|e| e.unwrap().file_name())
                 .collect();
@@ -1048,11 +1069,11 @@ mod tests {
     #[test]
     fn a_linked_secret_is_not_chmoded() {
         use std::os::unix::fs::PermissionsExt as _;
-        assert!(std::env::var_os("RUSTANGO_SESSION_SECRET").is_none());
+        assert!(env::var_os("RUSTANGO_SESSION_SECRET").is_none());
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("mounted");
-        std::fs::write(&target, [5u8; 32]).unwrap();
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        fs::write(&target, [5u8; 32]).unwrap();
+        fs::set_permissions(&target, Permissions::from_mode(0o644)).unwrap();
         let path = dir.path().join("s.key");
         std::os::unix::fs::symlink(&target, &path).unwrap();
         assert_eq!(SessionSecret::from_env_or_disk(&path).key(), [5u8; 32]);
@@ -1062,11 +1083,11 @@ mod tests {
     /// A new key file is created owner-only, not chmod'ed after the fact.
     #[test]
     fn a_new_secret_file_holds_the_key() {
-        assert!(std::env::var_os("RUSTANGO_SESSION_SECRET").is_none());
+        assert!(env::var_os("RUSTANGO_SESSION_SECRET").is_none());
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sub").join("s.key");
         let s = SessionSecret::from_env_or_disk(&path);
-        assert_eq!(std::fs::read(&path).unwrap(), s.key());
+        assert_eq!(fs::read(&path).unwrap(), s.key());
         assert!(!path.with_extension("tmp").exists());
         #[cfg(unix)]
         assert_eq!(mode(&path), 0o600);

@@ -22,6 +22,7 @@
 //! an export a person opens in a spreadsheet cannot run code.
 
 use super::escape_csv;
+use serde_json::Value;
 
 /// Build a [`CsvWriter`] from JSON rows and a list of column names.
 ///
@@ -40,7 +41,7 @@ use super::escape_csv;
 /// assert!(s.contains("\"Bob, Jr.\""));
 /// ```
 #[must_use]
-pub fn csv_from_json_rows(columns: &[&str], rows: &[serde_json::Value]) -> CsvWriter {
+pub fn csv_from_json_rows(columns: &[&str], rows: &[Value]) -> CsvWriter {
     let mut w = CsvWriter::new();
     w.headers(columns);
     for row in rows {
@@ -57,12 +58,12 @@ pub fn csv_from_json_rows(columns: &[&str], rows: &[serde_json::Value]) -> CsvWr
 /// Render one JSON value as a flat cell. Strings unwrap, numbers and
 /// bools stringify, null and missing keys become empty. Objects and
 /// arrays keep their JSON text so the cell stays readable.
-fn json_cell_to_string(v: Option<&serde_json::Value>) -> String {
+fn json_cell_to_string(v: Option<&Value>) -> String {
     match v {
-        None | Some(serde_json::Value::Null) => String::new(),
-        Some(serde_json::Value::String(s)) => s.clone(),
-        Some(serde_json::Value::Bool(b)) => b.to_string(),
-        Some(serde_json::Value::Number(n)) => n.to_string(),
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Bool(b)) => b.to_string(),
+        Some(Value::Number(n)) => n.to_string(),
         Some(other) => serde_json::to_string(other).unwrap_or_default(),
     }
 }

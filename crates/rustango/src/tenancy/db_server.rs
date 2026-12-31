@@ -7,15 +7,28 @@
 //! The admin URL is built in memory when a connection is made.
 
 use crate::core::TextEnum as _;
+use crate::core::{Assignment, Filter, Op, SqlValue, UpdateQuery, WhereExpr};
+use crate::sql;
 use crate::sql::server::ServerHost;
+#[cfg(feature = "mysql")]
+use crate::sql::sqlx::mysql::MySqlConnectOptions;
+#[cfg(feature = "postgres")]
+use crate::sql::sqlx::postgres::PgConnectOptions;
+#[cfg(feature = "sqlite")]
+use crate::sql::sqlx::sqlite::SqliteConnectOptions;
+use chrono::{DateTime, Utc};
+use std::fmt;
+use std::path::Path;
 use std::time::Duration;
 
 use crate::core::Column as _;
 use crate::sql::connect_diagnosis::ConnectDiagnosis;
-use crate::sql::{Auto, ExecError, FetcherPool as _, LoginPassword, Pool};
+use crate::sql::{
+    connect_diagnosis, Auto, ExecError, FetcherPool as _, Login, LoginPassword, Pool, UnsavedRow,
+};
 
 use super::server_admin::{PrivilegeReport, ServerAdmin, TenantDbError};
-use super::{SecretsResolver as _, TenantSecrets};
+use super::{SealedSecretsResolver, SecretsResolver as _, TenancyError, TenantSecrets};
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 
 /// How long a saved server's admin login gets to connect.
@@ -102,11 +115,11 @@ pub struct DbServer {
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the row was created. Set by the database.")]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
     #[rustango(auto_now)]
     #[rustango(help_text = "When the row last changed. Set on every save.")]
     #[rustango(verbose_name = "Updated at")]
-    pub updated_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub updated_at: Auto<DateTime<Utc>>,
 }
 
 /// A tenant database rustango created on a saved server, so a purge
@@ -168,11 +181,11 @@ pub struct TenantDatabase {
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the row was created. Set by the database.")]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
 }
 
-impl std::fmt::Debug for DbServer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for DbServer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DbServer")
             .field("id", &self.id)
             .field("name", &self.name)
@@ -329,7 +342,7 @@ pub enum DbServerError {
 }
 crate::sql::retry_error!(DbServerError, [Exec, Admin]);
 
-impl From<DbServerError> for super::TenancyError {
+impl From<DbServerError> for TenancyError {
     fn from(e: DbServerError) -> Self {
         match e {
             DbServerError::Exec(e) => Self::Exec(e),
@@ -351,19 +364,15 @@ impl AdminUrl {
     }
 }
 
-impl std::fmt::Debug for AdminUrl {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "AdminUrl({})",
-            crate::sql::connect_diagnosis::redact(&self.0)
-        )
+impl fmt::Debug for AdminUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "AdminUrl({})", connect_diagnosis::redact(&self.0))
     }
 }
 
-impl std::fmt::Display for AdminUrl {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&crate::sql::connect_diagnosis::redact(&self.0))
+impl fmt::Display for AdminUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&connect_diagnosis::redact(&self.0))
     }
 }
 
@@ -454,7 +463,7 @@ impl DbServer {
         }
         let password = match &self.admin_password {
             Some(sealed) => Some(
-                super::SealedSecretsResolver
+                SealedSecretsResolver
                     .resolve(sealed)
                     .await
                     .map_err(|e| DbServerError::Unseal(e.to_string()))?,
@@ -616,7 +625,7 @@ impl DbServer {
             .where_(TenantDatabase::server_name.eq(self.name.clone()))
             .fetch(registry)
             .await?;
-        let in_progress = chrono::Utc::now()
+        let in_progress = Utc::now()
             - chrono::Duration::from_std(super::provision_store::STALE_RUN_AFTER)
                 .unwrap_or_default();
         for record in created {
@@ -699,25 +708,24 @@ impl DbServer {
         use std::str::FromStr as _;
         match backend {
             #[cfg(feature = "postgres")]
-            BackendKind::Postgres => crate::sql::sqlx::postgres::PgConnectOptions::from_str(url)
-                .map_or(unparsable, |o| {
-                    same_host(&crate::sql::pg_dial_host(&o), o.get_port())
-                }),
+            BackendKind::Postgres => PgConnectOptions::from_str(url).map_or(unparsable, |o| {
+                same_host(&sql::pg_dial_host(&o), o.get_port())
+            }),
             #[cfg(feature = "mysql")]
-            BackendKind::MySql => crate::sql::sqlx::mysql::MySqlConnectOptions::from_str(url)
+            BackendKind::MySql => MySqlConnectOptions::from_str(url)
                 .map_or(unparsable, |o| same_host(o.get_host(), o.get_port())),
             #[cfg(feature = "sqlite")]
             BackendKind::Sqlite => {
                 let Some(dir) = self.sqlite_dir.as_deref() else {
                     return Uses::No;
                 };
-                let Ok(o) = crate::sql::sqlx::sqlite::SqliteConnectOptions::from_str(url) else {
+                let Ok(o) = SqliteConnectOptions::from_str(url) else {
                     return unparsable;
                 };
-                let canon = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
+                let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
                 if o.get_filename()
                     .parent()
-                    .is_some_and(|p| canon(p) == canon(std::path::Path::new(dir)))
+                    .is_some_and(|p| canon(p) == canon(Path::new(dir)))
                 {
                     Uses::Yes
                 } else {
@@ -750,33 +758,28 @@ fn url_database_and_user(backend: BackendKind, url: &str) -> (Option<String>, Op
     use std::str::FromStr as _;
     match backend {
         #[cfg(feature = "postgres")]
-        BackendKind::Postgres => crate::sql::sqlx::postgres::PgConnectOptions::from_str(url)
-            .map_or((None, None), |o| {
-                (
-                    super::db_identity::url_database(url),
-                    Some(o.get_username().to_owned()),
-                )
-            }),
+        BackendKind::Postgres => PgConnectOptions::from_str(url).map_or((None, None), |o| {
+            (
+                super::db_identity::url_database(url),
+                Some(o.get_username().to_owned()),
+            )
+        }),
         #[cfg(feature = "mysql")]
-        BackendKind::MySql => {
-            crate::sql::sqlx::mysql::MySqlConnectOptions::from_str(url).map_or((None, None), |o| {
-                (
-                    o.get_database().map(str::to_owned),
-                    Some(o.get_username().to_owned()),
-                )
-            })
-        }
+        BackendKind::MySql => MySqlConnectOptions::from_str(url).map_or((None, None), |o| {
+            (
+                o.get_database().map(str::to_owned),
+                Some(o.get_username().to_owned()),
+            )
+        }),
         #[cfg(feature = "sqlite")]
         BackendKind::Sqlite => {
-            let db = crate::sql::sqlx::sqlite::SqliteConnectOptions::from_str(url)
-                .ok()
-                .and_then(|o| {
-                    o.get_filename()
-                        .file_name()
-                        .and_then(|f| f.to_str())
-                        .and_then(|f| f.strip_suffix(".db"))
-                        .map(str::to_owned)
-                });
+            let db = SqliteConnectOptions::from_str(url).ok().and_then(|o| {
+                o.get_filename()
+                    .file_name()
+                    .and_then(|f| f.to_str())
+                    .and_then(|f| f.strip_suffix(".db"))
+                    .map(str::to_owned)
+            });
             (db, None)
         }
         #[allow(unreachable_patterns)]
@@ -813,13 +816,13 @@ impl TenantDatabase {
     ///
     /// # Errors
     /// [`TenancyError::Validation`] for a stored name no login may have.
-    pub(crate) fn login(&self) -> Result<Option<crate::sql::Login>, super::TenancyError> {
+    pub(crate) fn login(&self) -> Result<Option<Login>, TenancyError> {
         self.login_name
             .clone()
             .map(crate::sql::LoginName::new)
             .transpose()
-            .map(|n| n.map(crate::sql::Login::new))
-            .map_err(|e| super::TenancyError::Validation(e.to_string()))
+            .map(|n| n.map(Login::new))
+            .map_err(|e| TenancyError::Validation(e.to_string()))
     }
 
     /// The databases an app's setup hook made for `org`.
@@ -1002,7 +1005,7 @@ pub async fn update(
     name: &str,
     spec: &DbServerSpec,
     password: PasswordChange,
-    seen: Option<chrono::DateTime<chrono::Utc>>,
+    seen: Option<DateTime<Utc>>,
 ) -> Result<(DbServer, Vec<&'static str>), DbServerError> {
     let mut row = get(registry, name).await?;
     let read_at = row.updated_at.get().copied();
@@ -1060,11 +1063,11 @@ pub async fn update(
 async fn write_if_unchanged(
     registry: &Pool,
     row: &mut DbServer,
-    read_at: Option<chrono::DateTime<chrono::Utc>>,
+    read_at: Option<DateTime<Utc>>,
 ) -> Result<(), DbServerError> {
-    use crate::core::{Assignment, Filter, Model as _, Op, SqlValue, UpdateQuery, WhereExpr};
+    use crate::core::Model as _;
     use chrono::SubsecRound as _;
-    let now = chrono::Utc::now().trunc_subsecs(6);
+    let now = Utc::now().trunc_subsecs(6);
     let set = |column: &'static str, value: SqlValue| Assignment {
         column,
         value: value.into(),
@@ -1103,7 +1106,7 @@ async fn write_if_unchanged(
         where_clause: WhereExpr::and_predicates(filters),
         table_lock_wait: None,
     };
-    if crate::sql::update_pool(&query, registry).await? == 0 {
+    if sql::update_pool(&query, registry).await? == 0 {
         return Err(DbServerError::Stale(row.name.clone()));
     }
     row.updated_at = Auto::Set(now);
@@ -1153,12 +1156,12 @@ pub(crate) enum Resealed {
 /// Re-seal `row`'s password with the current key (opening it with the
 /// current or previous one), only over the value read.
 pub(crate) async fn reseal_password(registry: &Pool, row: &DbServer, apply: bool) -> Resealed {
-    use crate::core::{Assignment, Filter, Model as _, Op, SqlValue, UpdateQuery, WhereExpr};
+    use crate::core::Model as _;
     use chrono::SubsecRound as _;
     let Some(old) = row.admin_password.as_deref() else {
         return Resealed::Skipped;
     };
-    let plain = match super::SealedSecretsResolver.resolve(old).await {
+    let plain = match SealedSecretsResolver.resolve(old).await {
         Ok(p) => p,
         Err(e) => return Resealed::Failed(format!("cannot open: {e}")),
     };
@@ -1185,7 +1188,7 @@ pub(crate) async fn reseal_password(registry: &Pool, row: &DbServer, apply: bool
             },
             Assignment {
                 column: "updated_at",
-                value: SqlValue::DateTime(chrono::Utc::now().trunc_subsecs(6)).into(),
+                value: SqlValue::DateTime(Utc::now().trunc_subsecs(6)).into(),
             },
         ],
         where_clause: WhereExpr::and_predicates(vec![
@@ -1202,7 +1205,7 @@ pub(crate) async fn reseal_password(registry: &Pool, row: &DbServer, apply: bool
         ]),
         table_lock_wait: None,
     };
-    match crate::sql::update_pool(&query, registry).await {
+    match sql::update_pool(&query, registry).await {
         Ok(0) => Resealed::Skipped,
         Ok(_) => Resealed::Done,
         Err(e) => Resealed::Failed(e.to_string()),
@@ -1279,7 +1282,7 @@ fn validate(
             return bad("a maintenance database is for Postgres only");
         }
         let dir_ok = sqlite_dir.as_deref().is_some_and(|d| {
-            let p = std::path::Path::new(d);
+            let p = Path::new(d);
             !d.contains('\0')
                 && p.is_absolute()
                 && !p.components().any(|c| c == std::path::Component::ParentDir)
@@ -1337,8 +1340,8 @@ fn validate(
     })
 }
 
-impl From<crate::sql::UnsavedRow> for DbServerError {
-    fn from(e: crate::sql::UnsavedRow) -> Self {
+impl From<UnsavedRow> for DbServerError {
+    fn from(e: UnsavedRow) -> Self {
         Self::Exec(e.into())
     }
 }
@@ -1346,6 +1349,9 @@ impl From<crate::sql::UnsavedRow> for DbServerError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::aead;
+    #[cfg(feature = "sqlite")]
+    use crate::testkit::secrets;
 
     /// PostgreSQL connects to the user's own database when the URL names none.
     #[cfg(feature = "postgres")]
@@ -1363,7 +1369,7 @@ mod tests {
     /// A tenant URL finds its server's admin by host and port.
     #[test]
     fn a_server_is_found_by_its_place() {
-        let at = |h: &str, p: u16| crate::sql::server::ServerHost::new(h, p).unwrap();
+        let at = |h: &str, p: u16| ServerHost::new(h, p).unwrap();
         assert_eq!(
             pg("DB.internal").server_host(),
             Some(at("db.internal", 6543))
@@ -1384,7 +1390,7 @@ mod tests {
     /// Two saved servers at one place: no guess at which is the admin.
     #[test]
     fn two_servers_at_one_place_are_refused() {
-        let at = crate::sql::server::ServerHost::new("db.internal", 6543).unwrap();
+        let at = ServerHost::new("db.internal", 6543).unwrap();
         let mut other = pg("db.internal");
         other.name = "spare".into();
         assert_eq!(
@@ -1403,14 +1409,14 @@ mod tests {
         // A URL keeps the brackets and the trailing dot; the saved row has neither.
         for (saved, host) in [("::1", "[::1]"), ("db.internal", "DB.internal.")] {
             let url = format!("postgres://u:p@{host}:6543/t");
-            let at = crate::sql::server::ServerHost::of_url(&url).unwrap();
+            let at = ServerHost::of_url(&url).unwrap();
             assert!(only_at(vec![pg(saved)], &at).unwrap().is_some(), "{host}");
         }
     }
 
     fn pg(host: &str) -> DbServer {
         DbServer {
-            id: crate::sql::Auto::Unset,
+            id: Auto::Unset,
             name: "main".into(),
             backend: BackendKind::Postgres,
             host: Some(host.into()),
@@ -1421,14 +1427,14 @@ mod tests {
             maintenance_db: Some("defaultdb".into()),
             sqlite_dir: None,
             active: true,
-            created_at: crate::sql::Auto::Unset,
-            updated_at: crate::sql::Auto::Unset,
+            created_at: Auto::Unset,
+            updated_at: Auto::Unset,
         }
     }
 
     #[tokio::test]
     async fn the_admin_url_opens_the_password_and_masks_it() {
-        crate::crypto::aead::set_test_key();
+        aead::set_test_key();
         let mut s = pg("db.internal");
         s.admin_password = Some(sealed(&LoginPassword::new("p@ss/w0rd").unwrap()).unwrap());
         let url = s.admin_url().await.unwrap().unwrap();
@@ -1450,7 +1456,7 @@ mod tests {
     #[tokio::test]
     async fn a_reseal_never_overwrites_a_newer_password() {
         use crate::sql::UpdaterPool as _;
-        crate::crypto::aead::set_test_key();
+        aead::set_test_key();
         let dir = tempfile::tempdir().unwrap();
         let pool = Pool::connect(&format!(
             "sqlite://{}?mode=rwc",
@@ -1460,16 +1466,12 @@ mod tests {
         .unwrap();
         crate::testkit::migrate_framework(&pool).await.unwrap();
         let mut row = pg("db.internal");
-        row.admin_password = Some(
-            sealed(&LoginPassword::new(crate::testkit::secrets::password("first")).unwrap())
-                .unwrap(),
-        );
+        row.admin_password =
+            Some(sealed(&LoginPassword::new(secrets::password("first")).unwrap()).unwrap());
         row.insert(&pool).await.unwrap();
         let stale = row.clone();
         let id = row.id.get().copied().unwrap();
-        let newer =
-            sealed(&LoginPassword::new(crate::testkit::secrets::password("second")).unwrap())
-                .unwrap();
+        let newer = sealed(&LoginPassword::new(secrets::password("second")).unwrap()).unwrap();
         DbServer::objects()
             .where_(DbServer::id.eq(id))
             .update()
@@ -1543,7 +1545,7 @@ mod tests {
         let mut s = pg("db.internal");
         s.port = None;
         let record = TenantDatabase {
-            id: crate::sql::Auto::Unset,
+            id: Auto::Unset,
             org_slug: "acme".into(),
             org_id: Some(1),
             server_name: "main".into(),
@@ -1551,7 +1553,7 @@ mod tests {
             login_name: Some("acme".into()),
             created: true,
             made_by_app: false,
-            created_at: crate::sql::Auto::Unset,
+            created_at: Auto::Unset,
         };
         assert_eq!(
             s.names_record("postgres://acme:pw@db.internal/acme", &record),

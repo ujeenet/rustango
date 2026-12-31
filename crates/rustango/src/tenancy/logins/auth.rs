@@ -144,6 +144,7 @@ mod tests {
     use super::*;
     use crate::auth::signed_cookie::SessionSecret;
     use crate::sql::server::ServerHost;
+    use std::sync::LazyLock;
 
     fn deriver() -> LoginDeriver {
         LoginDeriver::new(
@@ -152,7 +153,7 @@ mod tests {
         )
     }
 
-    static DERIVER: std::sync::LazyLock<LoginDeriver> = std::sync::LazyLock::new(deriver);
+    static DERIVER: LazyLock<LoginDeriver> = LazyLock::new(deriver);
 
     fn on_h(db: &str) -> LoginScope {
         LoginScope::database(

@@ -5,13 +5,15 @@
 
 #![cfg(all(feature = "tenancy", feature = "sso", feature = "testkit"))]
 
+use rustango::tenancy::used_jti::UsedJti;
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{header, Request, Response, StatusCode};
 use axum::response::IntoResponse as _;
 use axum::routing::post;
-use axum::Router;
+use axum::{body, Router};
 use rustango::auth::sso::policy::{LoginPage, SsoSharedOverride};
 use rustango::auth::sso::SsoProvider;
 use rustango::auth::User;
@@ -85,7 +87,7 @@ fn page_named(name: &str) -> LoginPage {
 /// `POST /app/redeem` with `code=…&page=…`: the user id, or the error's name.
 async fn redeem(req: Request<Body>) -> axum::response::Response {
     let (parts, body) = req.into_parts();
-    let body = axum::body::to_bytes(body, 4096).await.unwrap();
+    let body = body::to_bytes(body, 4096).await.unwrap();
     let form: std::collections::HashMap<String, String> =
         serde_urlencoded::from_bytes(&body).unwrap();
     match redeem_app_code(&parts, &form["code"], page_named(&form["page"])).await {
@@ -216,7 +218,7 @@ async fn redeem_on(app: &Router, host: &str, code: &str, page: &str, cookie: &st
     }
     let body = format!("code={code}&page={page}");
     let r = send(app, req.body(Body::from(body)).unwrap()).await;
-    let bytes = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
+    let bytes = body::to_bytes(r.into_body(), 4096).await.unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
@@ -237,7 +239,7 @@ async fn an_app_code_signs_in_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let app = app(tt);
     shared_provider(tt, &idp, "open", false).await;
     let (a, b) = (tt.host(Side::A), tt.host(Side::B));
-    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-ann", "ann@client.example", &json!({}));
     let done = sign_in(&app, &idp, a, "/api/auth/sso/corp?next=/dash").await;
     let code = code_of(&done.to);
     assert!(
@@ -280,7 +282,7 @@ async fn an_app_code_signs_in_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
         redeem_on(&replica, a, &code, "staff", &done.browser).await,
         "AlreadyUsed"
     );
-    let spent: Vec<String> = rustango::tenancy::used_jti::UsedJti::objects()
+    let spent: Vec<String> = UsedJti::objects()
         .values_list_flat("jti")
         .fetch::<String>(&tt.registry())
         .await
@@ -291,12 +293,11 @@ async fn an_app_code_signs_in_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
 /// Two redeems in a row prune the spent ids once: a range delete per
 /// sign-in would lock out concurrent ones on MySQL.
 async fn two_redeems_prune_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
-    use rustango::tenancy::used_jti::UsedJti;
     let idp = Idp::start().await;
     let app = app(tt);
     shared_provider(tt, &idp, "open", false).await;
     let a = tt.host(Side::A);
-    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-ann", "ann@client.example", &json!({}));
     let mut left = Vec::new();
     for old in ["long-gone-1", "long-gone-2"] {
         UsedJti::new(old, 1).insert(&tt.registry()).await.unwrap();
@@ -321,7 +322,7 @@ async fn a_redeem_rechecks_the_user_and_the_provider<DB: TenantDb>(tt: &TwoTenan
     shared_provider(tt, &idp, "open", false).await;
     let a = tt.host(Side::A);
     let pool = tt.pool(Side::A).await.unwrap();
-    idp.sign_in_as("sub-bob", "bob@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-bob", "bob@client.example", &json!({}));
 
     let done = sign_in(&app, &idp, a, "/api/auth/sso/corp").await;
     let bob = user_id_by_email(&pool, "bob@client.example").await.unwrap();
@@ -369,7 +370,7 @@ async fn a_shared_provider_links_by_email_only_with_an_override<DB: TenantDb>(tt
     cid.email = Some("cid@client.example".into());
     cid.insert(&pool).await.unwrap();
     let cid = *cid.id.get().unwrap();
-    idp.sign_in_as("sub-cid", "cid@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-cid", "cid@client.example", &json!({}));
 
     let done = sign_in(&app, &idp, a, "/api/auth/sso/corp").await;
     assert_eq!(done.to, "/app/login?sso_error=refused");
@@ -392,7 +393,7 @@ async fn an_override_requiring_approval_holds_the_sign_up<DB: TenantDb>(tt: &Two
     let mut held = SsoSharedOverride::new("corp");
     held.signup_approval = Some("required".into());
     held.insert(&pool).await.unwrap();
-    idp.sign_in_as("sub-fay", "fay@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-fay", "fay@client.example", &json!({}));
     let done = sign_in(&app, &idp, a, "/api/auth/sso/corp").await;
     assert_eq!(done.to, "/app/login?sso_error=pending");
 }
@@ -417,14 +418,14 @@ async fn an_unmigrated_override_table_keeps_its_rules<DB: TenantDb>(tt: &TwoTena
     .await
     .expect("drop the column");
 
-    idp.sign_in_as("sub-dee", "dee@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-dee", "dee@client.example", &json!({}));
     let done = sign_in(&app, &idp, a, "/api/auth/sso/corp").await;
     let dee = user_id_by_email(&pool, "dee@client.example").await.unwrap();
     assert_eq!(
         redeem_on(&app, a, &code_of(&done.to), "staff", &done.browser).await,
         format!("{dee} corp staff ")
     );
-    idp.sign_in_as("sub-eve", "eve@elsewhere.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-eve", "eve@elsewhere.example", &json!({}));
     let done = sign_in(&app, &idp, a, "/api/auth/sso/corp").await;
     assert_eq!(done.to, "/app/login?sso_error=refused");
 }
@@ -435,8 +436,8 @@ async fn post_json(
     host: &str,
     uri: &str,
     cookie: &str,
-    body: serde_json::Value,
-) -> (StatusCode, serde_json::Value) {
+    body: Value,
+) -> (StatusCode, Value) {
     let req = Request::builder()
         .method("POST")
         .uri(uri)
@@ -447,24 +448,24 @@ async fn post_json(
         .unwrap();
     let r = send(app, req).await;
     let status = r.status();
-    let bytes = axum::body::to_bytes(r.into_body(), 65_536).await.unwrap();
+    let bytes = body::to_bytes(r.into_body(), 65_536).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap_or_default())
 }
 
 /// A claim of `reply[name]`, a JWT, without a signature check.
-fn claim(reply: &serde_json::Value, name: &str, key: &str) -> i64 {
+fn claim(reply: &Value, name: &str, key: &str) -> i64 {
     use base64::Engine as _;
     let token = reply[name].as_str().unwrap_or_else(|| panic!("{reply}"));
     let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(token.split('.').nth(1).unwrap())
         .unwrap();
-    let claims: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+    let claims: Value = serde_json::from_slice(&payload).unwrap();
     claims[key].as_i64().unwrap_or_else(|| panic!("{claims}"))
 }
 
 /// Sign in at the provider and redeem for the framework's login pair.
-async fn jwt_pair(app: &Router, host: &str, done: &Done) -> serde_json::Value {
-    let body = serde_json::json!({ "code": code_of(&done.to) });
+async fn jwt_pair(app: &Router, host: &str, done: &Done) -> Value {
+    let body = json!({ "code": code_of(&done.to) });
     let (status, pair) = post_json(app, host, "/api/auth/sso/redeem", &done.browser, body).await;
     assert_eq!(status, StatusCode::OK, "{pair}");
     pair
@@ -478,7 +479,7 @@ async fn a_login_pair_ends_with_the_providers_session<DB: TenantDb>(tt: &TwoTena
     shared_provider(tt, &idp, "open", false).await;
     let a = tt.host(Side::A);
     let pool = tt.pool(Side::A).await.unwrap();
-    idp.sign_in_as("sub-gil", "gil@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-gil", "gil@client.example", &json!({}));
 
     let done = sign_in(&app, &idp, a, "/api/auth/sso/corp").await;
     let free = jwt_pair(&app, a, &done).await;
@@ -502,7 +503,7 @@ async fn a_login_pair_ends_with_the_providers_session<DB: TenantDb>(tt: &TwoTena
         assert_eq!(claim(&pair, "refresh", "exp"), end, "{step}: refresh");
         // The access token's own 15 minutes would outlive the session.
         assert_eq!(claim(&pair, "access", "exp"), end, "{step}: access");
-        let body = serde_json::json!({ "refresh": pair["refresh"] });
+        let body = json!({ "refresh": pair["refresh"] });
         let (status, next) = post_json(&app, a, "/api/auth/refresh", "", body).await;
         assert_eq!(status, StatusCode::OK, "{step}: {next}");
         pair = next;
@@ -526,7 +527,7 @@ async fn a_login_pair_ends_with_the_providers_session<DB: TenantDb>(tt: &TwoTena
 async fn logout_with(
     app: &Router,
     host: &str,
-    pair: &serde_json::Value,
+    pair: &Value,
     content_type: &str,
     body: &'static str,
 ) -> [u16; 3] {
@@ -545,7 +546,7 @@ async fn logout_with(
     let out = send(app, out).await.status();
     let me = req("GET", "/api/auth/me").body(Body::empty()).unwrap();
     let me = send(app, me).await.status();
-    let again = serde_json::json!({ "refresh": pair["refresh"] });
+    let again = json!({ "refresh": pair["refresh"] });
     let (again, _) = post_json(app, host, "/api/auth/refresh", "", again).await;
     [out.as_u16(), me.as_u16(), again.as_u16()]
 }
@@ -557,7 +558,7 @@ async fn a_logout_ends_the_session_whatever_its_body<DB: TenantDb>(tt: &TwoTenan
     let app = app(tt);
     shared_provider(tt, &idp, "open", false).await;
     let (a, b) = (tt.host(Side::A), tt.host(Side::B));
-    idp.sign_in_as("sub-hal", "hal@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-hal", "hal@client.example", &json!({}));
     let json = "application/json";
     for (content_type, body, status) in [
         (json, "", 204),
@@ -578,7 +579,7 @@ async fn a_logout_ends_the_session_whatever_its_body<DB: TenantDb>(tt: &TwoTenan
     let pair = jwt_pair(&app, a, &done).await;
     let [out, ..] = logout_with(&app, b, &pair, json, "").await;
     assert_eq!(out, 401, "another tenant's host");
-    let again = serde_json::json!({ "refresh": pair["refresh"] });
+    let again = json!({ "refresh": pair["refresh"] });
     let (status, _) = post_json(&app, a, "/api/auth/refresh", "", again).await;
     assert_eq!(
         status,

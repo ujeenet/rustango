@@ -2,19 +2,26 @@
 //! composition, FK display-value mapping, list-cell rendering, form
 //! rendering, and pager URL composition.
 
-use std::collections::HashMap;
+use crate::auth::object_permissions::AdminWrite;
+use crate::{forms, sql, styles};
+use serde_json::{json, Value};
+use std::cmp;
+use std::collections::{HashMap, HashSet};
 
 use crate::admin::errors::AdminError;
-use crate::core::{inventory, AdminConfig, FieldSchema, Join, ModelEntry, ModelSchema, Relation};
+use crate::core::{
+    inventory, table_policy, AdminConfig, Expr, FieldSchema, FieldType, Join, ListSelectRelated,
+    ModelEntry, ModelSchema, Relation, SqlValue,
+};
 pub(crate) use crate::core::{is_secret_field, label_field, SECRET_SET};
 #[allow(unused_imports)]
 use crate::sql::sqlx;
 
 use super::fk_choices::FkChoices;
-use super::render;
 #[allow(unused_imports)]
 use super::templates::render_template;
 use super::urls::AppState;
+use super::{render, session, urls};
 
 /// `target_table → source_value_string → display_value_html`, from
 /// joined rows so list/detail rendering needs no extra per-FK queries.
@@ -65,12 +72,12 @@ pub(crate) fn inventory_entries_dedup_by_table() -> Vec<&'static ModelEntry> {
 /// Logos / theme mode / per-tenant CSS overrides come straight off
 /// the config — they're set per-request by the tenancy admin from
 /// the resolved [`crate::core::tenant::Org`].
-pub(crate) fn chrome_context(state: &AppState, active_table: Option<&str>) -> serde_json::Value {
+pub(crate) fn chrome_context(state: &AppState, active_table: Option<&str>) -> Value {
     // Pick up the request-scoped AdminSession via
     // the task-local installed by `require_session`. Falling back
     // to `None` when called outside an admin request keeps
     // non-admin chrome callers (tests, hand-rendered pages) working.
-    let session = super::session::current();
+    let session = session::current();
     chrome_context_with_session(state, active_table, session.as_ref())
 }
 
@@ -95,7 +102,7 @@ pub(crate) fn csrf_input_for(csrf_token: &str) -> String {
 
 /// The hidden CSRF field for the current request.
 pub(crate) fn current_csrf_input() -> String {
-    csrf_input_for(&super::session::current_csrf_token().unwrap_or_default())
+    csrf_input_for(&session::current_csrf_token().unwrap_or_default())
 }
 
 /// The admin index URL. A nested router's `/` answers `<prefix>`, not
@@ -114,7 +121,7 @@ pub(crate) fn chrome_context_with_session(
     state: &AppState,
     active_table: Option<&str>,
     session: Option<&super::session::AdminSession>,
-) -> serde_json::Value {
+) -> Value {
     let admin_title = state.config.title.as_deref().unwrap_or("Rustango Admin");
     let brand_name = state.config.brand_name.as_deref().unwrap_or(admin_title);
     let brand_tagline = state
@@ -130,7 +137,7 @@ pub(crate) fn chrome_context_with_session(
     // test, neither of which submits anything — and enforcement never
     // depends on the template, because `CsrfLayer` rejects an unsafe
     // request whatever was rendered.
-    let csrf_token = super::session::current_csrf_token().unwrap_or_default();
+    let csrf_token = session::current_csrf_token().unwrap_or_default();
     let csrf_input = csrf_input_for(&csrf_token);
 
     let sidebar = sidebar_context(state, active_table);
@@ -146,10 +153,10 @@ pub(crate) fn chrome_context_with_session(
         .runtime
         .lister()
         .filter(|m| state.is_visible(m.table))
-        .map(|m| serde_json::json!({ "table": m.table, "label": m.display_label_plural() }));
+        .map(|m| json!({ "table": m.table, "label": m.display_label_plural() }));
     #[cfg(not(feature = "_dynmodels"))]
-    let lister = serde_json::Value::Null;
-    let mut ctx = serde_json::json!({
+    let lister = Value::Null;
+    let mut ctx = json!({
         "csrf_token": csrf_token,
         "csrf_input": csrf_input,
         "sidebar_groups": sidebar,
@@ -222,7 +229,7 @@ pub(crate) fn chrome_context_with_session(
         // just `authenticated: true` so the Logout button still
         // renders.
         "session_user": match (session, state.config.session_secret.is_some()) {
-            (Some(s), _) => serde_json::json!({
+            (Some(s), _) => json!({
                 "authenticated": true,
                 "username": s.username,
                 // The sidebar avatar's letter.
@@ -230,14 +237,11 @@ pub(crate) fn chrome_context_with_session(
                 "is_superuser": s.is_superuser,
                 "impersonated_by": s.impersonated_by,
             }),
-            (None, true) => serde_json::json!({ "authenticated": true }),
-            (None, false) => serde_json::Value::Null,
+            (None, true) => json!({ "authenticated": true }),
+            (None, false) => Value::Null,
         },
     });
-    crate::styles::insert_vars(
-        &mut ctx,
-        crate::styles::linked_vars(&state.config.static_url),
-    );
+    styles::insert_vars(&mut ctx, styles::linked_vars(&state.config.static_url));
     ctx
 }
 
@@ -248,23 +252,20 @@ pub(crate) fn chrome_context_with_session(
 /// Sidebar shape mirrors the operator console's left rail
 /// (`tenancy/templates/op_layout.html`) so tenant operators see a
 /// consistent navigation surface across both consoles.
-pub(crate) fn sidebar_context(
-    state: &AppState,
-    active_table: Option<&str>,
-) -> Vec<serde_json::Value> {
+pub(crate) fn sidebar_context(state: &AppState, active_table: Option<&str>) -> Vec<Value> {
     let mut folded = false;
     #[cfg_attr(not(feature = "_dynmodels"), allow(unused_mut))]
-    let mut groups: Vec<serde_json::Value> = app_groups(state)
+    let mut groups: Vec<Value> = app_groups(state)
         .into_iter()
         .map(|g| {
             // Framework groups sort last; the first one opens the fold.
             let fold_start = g.framework && !folded;
             folded |= g.framework;
-            let models: Vec<serde_json::Value> = g
+            let models: Vec<Value> = g
                 .models
                 .into_iter()
                 .map(|e| {
-                    serde_json::json!({
+                    json!({
                         "name": e.schema.name,
                         // As the home page names it.
                         "label": e.schema.display_label_plural(),
@@ -273,7 +274,7 @@ pub(crate) fn sidebar_context(
                     })
                 })
                 .collect();
-            serde_json::json!({
+            json!({
                 "app": g.label,
                 "framework": g.framework,
                 "fold_start": fold_start,
@@ -325,9 +326,9 @@ pub(crate) fn app_groups(state: &AppState) -> Vec<AppGroup> {
         a.framework
             .cmp(&b.framework)
             .then_with(|| match (a.label.as_str(), b.label.as_str()) {
-                ("Project", "Project") => std::cmp::Ordering::Equal,
-                ("Project", _) => std::cmp::Ordering::Greater,
-                (_, "Project") => std::cmp::Ordering::Less,
+                ("Project", "Project") => cmp::Ordering::Equal,
+                ("Project", _) => cmp::Ordering::Greater,
+                (_, "Project") => cmp::Ordering::Less,
                 _ => a.label.cmp(&b.label),
             })
     });
@@ -348,7 +349,7 @@ pub(crate) fn resolve_model(
     table: &str,
 ) -> Result<&'static ModelSchema, AdminError> {
     lookup_model(state, table).ok_or_else(|| {
-        if crate::core::table_policy::admin_generic(table) {
+        if table_policy::admin_generic(table) {
             state.hidden(table)
         } else {
             // Closed to everyone: no codename would open it.
@@ -375,14 +376,7 @@ pub(crate) async fn resolve_model_and_pk(
     state: &AppState,
     table: &str,
     pk_raw: &str,
-) -> Result<
-    (
-        &'static ModelSchema,
-        &'static FieldSchema,
-        crate::core::SqlValue,
-    ),
-    AdminError,
-> {
+) -> Result<(&'static ModelSchema, &'static FieldSchema, SqlValue), AdminError> {
     let model = resolve_model(state, table)?;
     let pk_field = primary_key_or_internal(model)?;
     let pk_value = parse_pk(state, model, pk_field, pk_raw).await?;
@@ -396,9 +390,9 @@ pub(crate) async fn parse_pk(
     model: &'static ModelSchema,
     pk_field: &'static FieldSchema,
     pk_raw: &str,
-) -> Result<crate::core::SqlValue, AdminError> {
-    let key = crate::forms::parse_pk_string(pk_field, pk_raw).map_err(AdminError::Form)?;
-    crate::sql::stored_key(&state.pool, model, pk_field, key, pk_raw)
+) -> Result<SqlValue, AdminError> {
+    let key = forms::parse_pk_string(pk_field, pk_raw).map_err(AdminError::Form)?;
+    sql::stored_key(&state.pool, model, pk_field, key, pk_raw)
         .await?
         .ok_or_else(|| AdminError::RowNotFound {
             table: model.table.to_owned(),
@@ -413,13 +407,13 @@ pub(crate) async fn parse_keys<'r>(
     model: &'static ModelSchema,
     field: &'static FieldSchema,
     raws: impl IntoIterator<Item = &'r str>,
-) -> Result<Vec<(&'r str, crate::core::SqlValue)>, crate::sql::ExecError> {
+) -> Result<Vec<(&'r str, SqlValue)>, crate::sql::ExecError> {
     let parsed: Vec<_> = raws
         .into_iter()
-        .filter_map(|raw| Some((crate::forms::parse_pk_string(field, raw).ok()?, raw)))
+        .filter_map(|raw| Some((forms::parse_pk_string(field, raw).ok()?, raw)))
         .collect();
     let raws: Vec<&'r str> = parsed.iter().map(|(_, raw)| *raw).collect();
-    let keys = crate::sql::stored_keys(&state.pool, model, field, parsed).await?;
+    let keys = sql::stored_keys(&state.pool, model, field, parsed).await?;
     Ok(raws
         .into_iter()
         .zip(keys)
@@ -489,15 +483,13 @@ pub(crate) fn url_filterable(
 }
 
 /// A secret column's list/detail cell: whether it is set, never the value.
-pub(crate) fn render_secret_cell(row: &serde_json::Value, field: &FieldSchema) -> String {
+pub(crate) fn render_secret_cell(row: &Value, field: &FieldSchema) -> String {
     render_secret_value(row.get(field.name))
 }
 
 /// [`render_secret_cell`] for an already-read value.
-pub(crate) fn render_secret_value(value: Option<&serde_json::Value>) -> String {
-    let set = value
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|v| !v.is_empty());
+pub(crate) fn render_secret_value(value: Option<&Value>) -> String {
+    let set = value.and_then(Value::as_str).is_some_and(|v| !v.is_empty());
     if set {
         format!("<em>{SECRET_SET}</em>")
     } else {
@@ -539,7 +531,7 @@ pub(crate) fn primary_key_or_internal(
 /// as a genuinely missing table. So does one with pages of its own: every
 /// generic page, picker, inline and link asks here.
 pub(crate) fn lookup_model(state: &AppState, table: &str) -> Option<&'static ModelSchema> {
-    if !state.is_visible(table) || !crate::core::table_policy::admin_generic(table) {
+    if !state.is_visible(table) || !table_policy::admin_generic(table) {
         return None;
     }
     let schema = served_entry(table).map(|e| e.schema);
@@ -576,8 +568,8 @@ impl FkDisplay {
 pub(crate) fn fk_display_targets(state: &AppState, model: &'static ModelSchema) -> Vec<FkDisplay> {
     let admin_cfg = admin_config_or_default(model);
     let whitelist: Option<&'static [&'static str]> = match admin_cfg.list_select_related {
-        crate::core::ListSelectRelated::None => return Vec::new(),
-        crate::core::ListSelectRelated::Only(names) => Some(names),
+        ListSelectRelated::None => return Vec::new(),
+        ListSelectRelated::Only(names) => Some(names),
         _ => None,
     };
     model
@@ -629,12 +621,12 @@ pub(crate) fn build_fk_joins(
                 // Bare scope columns in the ON resolve to the joined alias.
                 on: super::queryset_hooks::RowScope::of(t.target, parts).constrain(
                     crate::core::WhereExpr::ExprCompare {
-                        lhs: crate::core::Expr::AliasedColumn {
+                        lhs: Expr::AliasedColumn {
                             alias: model.table,
                             column: t.field.column,
                         },
                         op: crate::core::Op::Eq,
-                        rhs: crate::core::Expr::AliasedColumn {
+                        rhs: Expr::AliasedColumn {
                             alias,
                             column: t.on,
                         },
@@ -731,7 +723,7 @@ use crate::http::url_codec::url_encode;
 /// admin's own pages (`/{table}/new`) gets its first letter escaped too: the
 /// router then reads it as a key.
 pub(crate) fn pk_segment(pk: &str) -> String {
-    let own_page = pk == super::urls::CREATE_SEGMENT || pk.starts_with("__");
+    let own_page = pk == urls::CREATE_SEGMENT || pk.starts_with("__");
     match pk.chars().next().filter(|_| own_page) {
         Some(first) => format!("%{:02X}{}", u32::from(first), url_encode(&pk[1..])),
         None => url_encode(pk),
@@ -747,7 +739,7 @@ pub(crate) fn pk_segment(pk: &str) -> String {
 pub(crate) fn fk_map_from_joined_rows_json(
     state: &AppState,
     model: &'static ModelSchema,
-    rows: &[serde_json::Value],
+    rows: &[Value],
 ) -> FkMap {
     let mut map = FkMap::default();
     for t in fk_display_targets(state, model) {
@@ -773,7 +765,7 @@ pub(crate) fn fk_map_from_joined_rows_json(
 /// resolution logic, but reads the row through `serde_json::Value`
 /// so it compiles + runs against any backend.
 pub(crate) fn render_cell_json(
-    row: &serde_json::Value,
+    row: &Value,
     field: &FieldSchema,
     fk_map: &FkMap,
     admin_prefix: &str,
@@ -797,7 +789,7 @@ pub(crate) fn render_cell_json(
             ),
             Some(FkName { display, pk: None }) => display.clone(),
             None if stores_secret_key(field) => {
-                render_secret_value(Some(&serde_json::Value::String(raw_value)))
+                render_secret_value(Some(&Value::String(raw_value)))
             }
             None => render::escape(&raw_value),
         };
@@ -838,8 +830,7 @@ fn form_span(f: &FieldSchema) -> u8 {
 }
 
 /// The write a form makes: `pk_locked` is the edit form.
-pub(crate) fn form_write(pk_locked: bool) -> crate::auth::object_permissions::AdminWrite {
-    use crate::auth::object_permissions::AdminWrite;
+pub(crate) fn form_write(pk_locked: bool) -> AdminWrite {
     if pk_locked {
         AdminWrite::Change
     } else {
@@ -944,8 +935,8 @@ pub(crate) fn render_form_with_inlines_and_picker(
     // when that column is being rendered. Empty when the model has no
     // `generic_fk` declarations OR the caller didn't pre-load the CT
     // list — both cases fall through to `render_input`'s default.
-    let gfk_ct_columns: std::collections::HashSet<&'static str> = if gfk_picker_cts.is_empty() {
-        std::collections::HashSet::new()
+    let gfk_ct_columns: HashSet<&'static str> = if gfk_picker_cts.is_empty() {
+        HashSet::new()
     } else {
         model
             .generic_relations
@@ -959,21 +950,19 @@ pub(crate) fn render_form_with_inlines_and_picker(
     #[cfg(not(any(feature = "tenancy", feature = "admin-staff")))]
     let codename_input: Option<render::CodenameInput> = None;
 
-    let row_for_field = |f: &'static FieldSchema| -> serde_json::Value {
+    let row_for_field = |f: &'static FieldSchema| -> Value {
         let is_secret = is_secret_field(&admin_cfg, f);
         let new_default = (prefill.is_none() && !pk_locked)
-            .then(|| crate::forms::default_form_value(f))
+            .then(|| forms::default_form_value(f))
             .flatten();
         let value = match prefill.and_then(|m| m.get(f.name)) {
             _ if is_secret => "",
             Some(v) => v.as_str(),
-            None if prefill.is_none() && f.ty == crate::core::FieldType::Bool => {
-                new_form_bool_value(f)
-            }
+            None if prefill.is_none() && f.ty == FieldType::Bool => new_form_bool_value(f),
             None => new_default.as_deref().unwrap_or(""),
         };
         // A blank create value takes the column default, so it may be left empty.
-        let takes_default = !pk_locked && crate::forms::blank_takes_default(f, Some(""));
+        let takes_default = !pk_locked && forms::blank_takes_default(f, Some(""));
         let shown = FieldSchema {
             blank: f.blank || takes_default,
             ..*f
@@ -1064,7 +1053,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
                 is_secret && prefill.is_some_and(|m| m.get(f.name).is_some_and(|v| !v.is_empty()));
             input_html = refusal.mark(input_html, f.name, f.name, typed_secret);
         }
-        serde_json::json!({
+        json!({
             "name": f.name,
             "label": render::caption(f),
             "extra": extra,
@@ -1072,9 +1061,9 @@ pub(crate) fn render_form_with_inlines_and_picker(
             // A plain checkbox has no empty state, so it is never "optional".
             "optional": note.is_empty()
                 && (f.nullable || shown.blank)
-                && !(f.ty == crate::core::FieldType::Bool && !f.nullable),
+                && !(f.ty == FieldType::Bool && !f.nullable),
             "readonly": lock_input,
-            "bool": f.ty == crate::core::FieldType::Bool && !f.nullable,
+            "bool": f.ty == FieldType::Bool && !f.nullable,
             "span": form_span(f),
             "input": input_html,
             // `help_text` — short caption rendered under the input.
@@ -1084,18 +1073,18 @@ pub(crate) fn render_form_with_inlines_and_picker(
         })
     };
 
-    let fieldsets_ctx: Vec<serde_json::Value> = FormLayout::of(model, &admin_cfg, pk_locked)
+    let fieldsets_ctx: Vec<Value> = FormLayout::of(model, &admin_cfg, pk_locked)
         .groups
         .into_iter()
         .map(|(title, fields)| {
-            let rows: Vec<serde_json::Value> = fields.into_iter().map(row_for_field).collect();
-            serde_json::json!({ "title": title, "rows": rows })
+            let rows: Vec<Value> = fields.into_iter().map(row_for_field).collect();
+            json!({ "title": title, "rows": rows })
         })
         .collect();
 
-    let inline_form_panels_ctx: Vec<serde_json::Value> = inline_panels
+    let inline_form_panels_ctx: Vec<Value> = inline_panels
         .into_iter()
-        .map(|p| serde_json::to_value(p).unwrap_or(serde_json::Value::Null))
+        .map(|p| serde_json::to_value(p).unwrap_or(Value::Null))
         .collect();
 
     // `prepopulated_fields`: build the
@@ -1105,7 +1094,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
     // rustango admin today — no `form_id-` prefix is applied to the
     // top-level form). Entries pointing at unknown fields are
     // silently dropped so a stale model attr can't break the form.
-    let prepopulated_ctx: Vec<serde_json::Value> = admin_cfg
+    let prepopulated_ctx: Vec<Value> = admin_cfg
         .prepopulated_fields
         .iter()
         .filter_map(|p| {
@@ -1123,14 +1112,14 @@ pub(crate) fn render_form_with_inlines_and_picker(
             if sources.is_empty() {
                 return None;
             }
-            Some(serde_json::json!({
+            Some(json!({
                 "target": target.name,
                 "sources": sources,
             }))
         })
         .collect();
 
-    let ctx = serde_json::json!({
+    let ctx = json!({
         "model": state.named(model),
         "title": title,
         "action": action,
@@ -1139,7 +1128,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
         "error": refusal.map(|r| r.message.as_str()),
         "delete_question": delete_question,
         "can_delete": pk_locked && state.can_delete(model.table),
-        "can_add": state.can_add(model.table) && state.has_page(model.table, super::urls::CREATE_SEGMENT),
+        "can_add": state.can_add(model.table) && state.has_page(model.table, urls::CREATE_SEGMENT),
         "audit_tracked": model.audit_track.is_some(),
         "fieldsets": fieldsets_ctx,
         "inline_form_panels": inline_form_panels_ctx,
@@ -1272,7 +1261,7 @@ mod tests {
     /// Credential columns are secret without a `password` widget.
     #[test]
     fn credential_columns_are_secret_without_a_widget() {
-        let cfg = crate::core::AdminConfig::DEFAULT;
+        let cfg = AdminConfig::DEFAULT;
         let named = |n| FieldSchema::new(n, n, FieldType::String);
         for n in [
             "password_hash",
@@ -1306,7 +1295,7 @@ mod tests {
             to: "author",
             on: "id",
         });
-        let row = serde_json::json!({ "author": 7 });
+        let row = json!({ "author": 7 });
         let mut fk_map = FkMap::default();
         fk_map.insert(
             "author",

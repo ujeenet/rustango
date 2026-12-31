@@ -3,14 +3,20 @@
 
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "testkit"))]
 
+use axum::body;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use rustango::api::viewset::ViewSet;
 use rustango::core::tenant::Org;
 use rustango::core::Column as _;
-use rustango::sql::{CounterPool as _, FetcherPool as _, Pool};
+use rustango::sql::{CounterPool as _, DialectKind, FetcherPool as _, Pool};
 use rustango::tenancy::org_edit::{apply, OrgPatch};
 use rustango::tenancy::{OrgHost, OrgResolver as _, RegisteredHostResolver, TenancyError};
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
+use serde_json::{json, Value};
+use std::sync::Arc;
+use std::time::SystemTime;
+use tokio::sync::Barrier;
 use tower::ServiceExt;
 
 // Extra hosts edited inside the Org page.
@@ -23,14 +29,14 @@ rustango::register_admin_inline!(
 
 async fn setup(pool: &Pool) {
     // Shared registry tables: create what is missing, never drop them.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
 }
 
 /// Unique per run and backend: the shared tables keep earlier rows.
 fn name(pool: &Pool, tag: &str) -> String {
-    let n = std::time::SystemTime::now()
+    let n = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
@@ -39,15 +45,15 @@ fn name(pool: &Pool, tag: &str) -> String {
 
 /// A port no tenant in the shared registry holds yet.
 async fn port(pool: &Pool, i: u32) -> i32 {
-    let run = std::time::SystemTime::now()
+    let run = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .subsec_micros()
         % 500;
     let backend = match pool.dialect().kind() {
-        rustango::sql::DialectKind::Postgres => 0,
-        rustango::sql::DialectKind::Mysql => 1,
-        rustango::sql::DialectKind::Sqlite => 2,
+        DialectKind::Postgres => 0,
+        DialectKind::Mysql => 1,
+        DialectKind::Sqlite => 2,
         _ => unreachable!("unhandled variant"),
     };
     let mut p = i32::try_from(1_000 + backend * 6_000 + run * 10 + i).unwrap();
@@ -80,14 +86,12 @@ async fn send(pool: &Pool, method: Method, uri: &str, body: String) -> (StatusCo
         .await
         .unwrap();
     let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let bytes = body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
 async fn org(pool: &Pool, slug: &str) -> i64 {
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.to_owned();
         o.display_name = slug.to_owned();
         o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
@@ -275,7 +279,7 @@ async fn admin_and_cli_racing_for_a_prefix_one_wins(pool: &Pool) {
     let mut wins = (0, 0);
     for i in 0..10 {
         let prefix = format!("/{a}-{i}");
-        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let barrier = Arc::new(Barrier::new(2));
         let admin = {
             let (pool, barrier, form) =
                 (pool.clone(), barrier.clone(), org_form(&a, "", &prefix, ""));
@@ -338,7 +342,7 @@ async fn unrelated_tenants_claim_at_once(pool: &Pool) {
 async fn admin_org_creates_racing_for_a_host_one_wins(pool: &Pool) {
     for i in 0..10 {
         let host = format!("{}.race.test", name(pool, &format!("host{i}")));
-        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let barrier = Arc::new(Barrier::new(2));
         let create = |slug: String| {
             let (pool, barrier, form) = (
                 pool.clone(),
@@ -482,7 +486,7 @@ async fn viewset_writes_clear_the_host_cache(pool: &Pool) {
     row.save(pool).await.unwrap();
     assert_eq!(resolve(pool, &host).await.as_deref(), Some(slug.as_str()));
     use rustango::core::Model as _;
-    let app = rustango::api::viewset::ViewSet::for_model(OrgHost::SCHEMA, &["id", "hostname"])
+    let app = ViewSet::for_model(OrgHost::SCHEMA, &["id", "hostname"])
         .allow_anonymous()
         .router("/hosts", pool.clone());
     let uri = format!("/hosts/{}", row.id.get().unwrap());
@@ -514,13 +518,7 @@ const ORG_FIELDS: &[&str] = &[
 ];
 
 /// A JSON request to REST ViewSets over the two routing tables.
-async fn api(
-    pool: &Pool,
-    method: Method,
-    uri: &str,
-    body: serde_json::Value,
-) -> (StatusCode, String) {
-    use rustango::api::viewset::ViewSet;
+async fn api(pool: &Pool, method: Method, uri: &str, body: Value) -> (StatusCode, String) {
     use rustango::core::Model as _;
     let app = ViewSet::for_model(Org::SCHEMA, ORG_FIELDS)
         .allow_anonymous()
@@ -542,9 +540,7 @@ async fn api(
         .await
         .unwrap();
     let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let bytes = body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -553,8 +549,8 @@ fn api_refused(status: StatusCode, body: &str, what: &str) {
     assert!(body.contains("already used"), "{what}: {body}");
 }
 
-fn org_json(slug: &str, host: &str) -> serde_json::Value {
-    serde_json::json!({
+fn org_json(slug: &str, host: &str) -> Value {
+    json!({
         "slug": slug,
         "display_name": slug,
         "storage_mode": "database",
@@ -569,7 +565,7 @@ fn org_json(slug: &str, host: &str) -> serde_json::Value {
 async fn viewset_host_create_refuses_a_base_host(pool: &Pool) {
     let (host, _, _) = owner(pool).await;
     let id = org(pool, &name(pool, "vs-extra")).await;
-    let body = serde_json::json!({"org_id": id, "hostname": host.to_uppercase(), "enabled": true});
+    let body = json!({"org_id": id, "hostname": host.to_uppercase(), "enabled": true});
     let (status, text) = api(pool, Method::POST, "/hosts", body).await;
     api_refused(status, &text, "REST extra host");
     let rows: Vec<OrgHost> = OrgHost::objects()
@@ -587,9 +583,9 @@ async fn viewset_org_edit_refuses_another_tenants_routing(pool: &Pool) {
     let id = org(pool, &slug).await;
     let uri = format!("/orgs/{id}");
     for (what, body) in [
-        ("host", serde_json::json!({"host_pattern": host})),
-        ("prefix", serde_json::json!({"path_prefix": prefix})),
-        ("port", serde_json::json!({"port": port})),
+        ("host", json!({"host_pattern": host})),
+        ("prefix", json!({"path_prefix": prefix})),
+        ("port", json!({"port": port})),
     ] {
         let (status, text) = api(pool, Method::PATCH, &uri, body).await;
         api_refused(status, &text, what);
@@ -605,17 +601,11 @@ async fn viewset_org_edit_refuses_another_tenants_routing(pool: &Pool) {
         pool,
         Method::PATCH,
         &uri,
-        serde_json::json!({"host_pattern": own.to_uppercase()}),
+        json!({"host_pattern": own.to_uppercase()}),
     )
     .await;
     assert!(status.is_success(), "{status}: {text}");
-    let (status, text) = api(
-        pool,
-        Method::PATCH,
-        &uri,
-        serde_json::json!({"host_pattern": own}),
-    )
-    .await;
+    let (status, text) = api(pool, Method::PATCH, &uri, json!({"host_pattern": own})).await;
     assert!(status.is_success(), "resaving clashed: {status}: {text}");
     let row = org_named(pool, &slug).await.unwrap();
     assert_eq!(row.host_pattern.as_deref(), Some(own.as_str()));
@@ -626,7 +616,7 @@ async fn viewset_org_edit_refuses_another_tenants_routing(pool: &Pool) {
 async fn viewset_org_creates_racing_for_a_host_one_wins(pool: &Pool) {
     for i in 0..10 {
         let host = format!("{}.vsrace.test", name(pool, &format!("vh{i}")));
-        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let barrier = Arc::new(Barrier::new(2));
         let create = |slug: String| {
             let (pool, barrier, body) = (pool.clone(), barrier.clone(), org_json(&slug, &host));
             tokio::spawn(async move {
@@ -672,7 +662,7 @@ impl rustango::api::viewset::WriteHooks for Overtaken {
 /// A claim committed after a write hook's read is still seen.
 async fn viewset_hooked_host_sees_a_claim_made_meanwhile(pool: &Pool) {
     use rustango::core::Model as _;
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         return; // One writer: nobody claims inside another's transaction.
     }
     let (mine, slug) = (name(pool, "hk-a"), name(pool, "hk-b"));
@@ -685,11 +675,11 @@ async fn viewset_hooked_host_sees_a_claim_made_meanwhile(pool: &Pool) {
         host: host.clone(),
     };
     let fields = &["id", "org_id", "hostname", "enabled"];
-    let app = rustango::api::viewset::ViewSet::for_model(OrgHost::SCHEMA, fields)
+    let app = ViewSet::for_model(OrgHost::SCHEMA, fields)
         .write_hooks(hooks)
         .allow_anonymous()
         .router("/hosts", pool.clone());
-    let body = serde_json::json!({"org_id": id, "hostname": host, "enabled": true});
+    let body = json!({"org_id": id, "hostname": host, "enabled": true});
     let req = Request::builder()
         .method(Method::POST)
         .uri("/hosts")
@@ -698,9 +688,7 @@ async fn viewset_hooked_host_sees_a_claim_made_meanwhile(pool: &Pool) {
         .unwrap();
     let resp = app.oneshot(req).await.unwrap();
     let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let bytes = body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     api_refused(status, &String::from_utf8_lossy(&bytes), "hooked host");
 }
 
@@ -752,7 +740,7 @@ async fn a_half_made_tenant_is_not_activated(pool: &Pool) {
         );
 
         let uri = format!("/orgs/{id}");
-        let live = serde_json::json!({"active": true});
+        let live = json!({"active": true});
         let (status, text) = api(pool, Method::PATCH, &uri, live).await;
         assert_eq!(status, StatusCode::CONFLICT, "REST, {state}: {text}");
         assert!(text.contains(why), "REST, {state}: {text}");
@@ -761,7 +749,7 @@ async fn a_half_made_tenant_is_not_activated(pool: &Pool) {
             "REST, {state}"
         );
 
-        let named = serde_json::json!({"display_name": "Renamed"});
+        let named = json!({"display_name": "Renamed"});
         let (status, text) = api(pool, Method::PATCH, &uri, named).await;
         assert!(status.is_success(), "{status}: {text}");
         let row = org_named(pool, &slug).await.unwrap();
@@ -780,7 +768,7 @@ async fn a_finished_tenant_is_activated(pool: &Pool) {
     assert!(org_named(pool, &slug).await.unwrap().active);
 
     half_made(pool, &slug, id, "succeeded").await;
-    let live = serde_json::json!({"active": true});
+    let live = json!({"active": true});
     let (status, text) = api(pool, Method::PATCH, &format!("/orgs/{id}"), live).await;
     assert!(status.is_success(), "{status}: {text}");
     assert!(org_named(pool, &slug).await.unwrap().active);

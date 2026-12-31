@@ -1,5 +1,6 @@
 //! `HStore`: typed PostgreSQL `hstore` column; see [`HStore`](crate::sql::HStore).
 
+use crate::core::SqlValue;
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 
@@ -124,9 +125,9 @@ impl<'de> serde::Deserialize<'de> for HStore {
 // Lowers to the backend-neutral `SqlValue::HStore` pair list; the PG
 // bind path reconstructs a native `PgHstore` (no text-literal escaping).
 
-impl From<HStore> for crate::core::SqlValue {
+impl From<HStore> for SqlValue {
     fn from(h: HStore) -> Self {
-        crate::core::SqlValue::HStore(h.0.into_iter().collect())
+        SqlValue::HStore(h.0.into_iter().collect())
     }
 }
 

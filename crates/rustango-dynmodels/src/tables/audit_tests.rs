@@ -1,6 +1,7 @@
 //! The audit log of rows that code writes, in every place.
 
 use rustango::orm::audit::{self, AuditFilter};
+use rustango::sql;
 use rustango::sql::Pool;
 use rustango::testkit::matrix::{drop_table, live_lock};
 use serde_json::{json, Map, Value};
@@ -202,7 +203,7 @@ async fn an_upsert_of_a_row_just_added_elsewhere_is_an_update() {
         make(&p, "ud_parts", columns).await;
         let plain = model(&p, "ud_parts", ReflectOptions::default()).await;
         let parts = model(&p, "ud_parts", ReflectOptions::default().audit_all()).await;
-        let mut other = rustango::sql::transaction_pool(pool).await.unwrap();
+        let mut other = sql::transaction_pool(pool).await.unwrap();
         let first = rows(&[json!({"sku": "a", "qty": 1})]);
         plain.insert_many_on(&first, &mut other).await.unwrap();
         let many = rows(&[json!({"sku": "a", "qty": 2}), json!({"sku": "b", "qty": 3})]);
@@ -455,7 +456,7 @@ async fn a_write_by_schema_is_in_the_log() {
         assert_eq!(n.unwrap(), 1, "{at}");
         let n = soft_delete::restore(pool, schema, "id", pk()).await;
         assert_eq!(n.unwrap(), 1, "{at}");
-        let mut tx = rustango::sql::transaction_pool(pool).await.unwrap();
+        let mut tx = sql::transaction_pool(pool).await.unwrap();
         let n = soft_delete::soft_delete_tx(&mut tx, schema, "id", pk()).await;
         tx.commit().await.unwrap();
         assert_eq!(n.unwrap(), 1, "{at}");

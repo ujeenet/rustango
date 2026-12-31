@@ -9,16 +9,22 @@
 //! `update_pool`) drives every backend-uniform query path so the same
 //! verb body runs on PG / MySQL / SQLite.
 
+use super::{args, operators};
+#[cfg(feature = "passkey")]
+use crate::auth::passkey;
+use crate::auth::User;
+use crate::core::Model;
+use crate::tenancy;
 use std::io::Write;
 
 use crate::core::Column as _;
-use crate::sql::{Auto, FetcherPool, UpdaterPool as _};
+use crate::sql::{Auto, ExecError, FetcherPool, Pool, UpdaterPool as _};
 
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::manage::args::{ask_required, parse, positional_or_ask, Parsed, Spec};
 use crate::tenancy::pools::TenantPools;
-use crate::tenancy::TenantDb;
 use crate::tenancy::{manage_interactive, Operator};
+use crate::tenancy::{password, TenantDb};
 
 /// Switches every new-password verb takes.
 const PASSWORD_SWITCHES: [&str; 3] = ["--generate", "--password-stdin", "--skip-validation"];
@@ -42,7 +48,7 @@ fn password_error(verb: &str, e: manage_interactive::NewPasswordError) -> Tenanc
     match e {
         E::Io(e) => TenancyError::Io(e),
         e @ (E::Mismatch | E::Invalid(_)) => TenancyError::Validation(format!("{verb}: {e}")),
-        e => super::args::usage_error(format!("{verb}: {e}")),
+        e => args::usage_error(format!("{verb}: {e}")),
     }
 }
 
@@ -53,11 +59,11 @@ fn new_password(verb: &str, parsed: &Parsed, prompt: &str) -> Result<(String, bo
     let stdin = parsed.has("--password-stdin");
     if parsed.has("--generate") {
         if password.is_some() || stdin {
-            return Err(super::args::usage_error(format!(
+            return Err(args::usage_error(format!(
                 "{verb}: --generate and --password are mutually exclusive"
             )));
         }
-        return Ok((crate::tenancy::password::generate(20), true));
+        return Ok((password::generate(20), true));
     }
     let err = |e| password_error(verb, e);
     let input = PasswordInput::from_flags(password, stdin).map_err(err)?;
@@ -76,10 +82,10 @@ struct Account<'a> {
     password_hash: &'a str,
 }
 
-impl<'a> From<&'a crate::auth::User> for Account<'a> {
-    fn from(u: &'a crate::auth::User) -> Self {
+impl<'a> From<&'a User> for Account<'a> {
+    fn from(u: &'a User) -> Self {
         Self {
-            model: <crate::auth::User as crate::core::Model>::SCHEMA,
+            model: <User as Model>::SCHEMA,
             id: u.id,
             username: &u.username,
             password_hash: &u.password_hash,
@@ -90,7 +96,7 @@ impl<'a> From<&'a crate::auth::User> for Account<'a> {
 impl<'a> From<&'a Operator> for Account<'a> {
     fn from(o: &'a Operator) -> Self {
         Self {
-            model: <Operator as crate::core::Model>::SCHEMA,
+            model: <Operator as Model>::SCHEMA,
             id: o.id,
             username: &o.username,
             password_hash: &o.password_hash,
@@ -99,13 +105,13 @@ impl<'a> From<&'a Operator> for Account<'a> {
 }
 
 async fn named_user(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     verb: &str,
     slug: &str,
     username: &str,
-) -> Result<crate::auth::User, TenancyError> {
-    let rows = crate::auth::User::objects()
-        .where_(crate::auth::User::username.eq(username.to_owned()))
+) -> Result<User, TenancyError> {
+    let rows = User::objects()
+        .where_(User::username.eq(username.to_owned()))
         .fetch(pool)
         .await?;
     rows.into_iter().next().ok_or_else(|| {
@@ -114,7 +120,7 @@ async fn named_user(
 }
 
 async fn named_operator(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     verb: &str,
     username: &str,
 ) -> Result<Operator, TenancyError> {
@@ -141,7 +147,7 @@ async fn verify_current(
     account: &Account<'_>,
     current: &str,
 ) -> Result<(), TenancyError> {
-    if crate::tenancy::password::verify_async(current, account.password_hash).await? {
+    if password::verify_async(current, account.password_hash).await? {
         return Ok(());
     }
     Err(TenancyError::Validation(format!(
@@ -152,12 +158,12 @@ async fn verify_current(
 /// `plain` over the hash just read, so a change that landed meanwhile
 /// stands; the row's id, for its audit entry.
 async fn store_password(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     verb: &str,
     account: Account<'_>,
     plain: &str,
 ) -> Result<i64, TenancyError> {
-    let hash = crate::tenancy::password::hash_async(plain).await?;
+    let hash = password::hash_async(plain).await?;
     let (model, id) = (account.model, &account.id);
     let old = account.password_hash;
     if !crate::auth::passwords::store_password_change(pool, model, id, old, &hash).await? {
@@ -171,8 +177,8 @@ async fn store_password(
 
 /// A shell's act on tenant user `id`. The verbs write it last: a failed row
 /// must not hide a generated password.
-async fn audit_user(pool: &crate::sql::Pool, id: i64, action: &str) -> Result<(), TenancyError> {
-    let table = <crate::auth::User as crate::core::Model>::SCHEMA.table;
+async fn audit_user(pool: &Pool, id: i64, action: &str) -> Result<(), TenancyError> {
+    let table = <User as Model>::SCHEMA.table;
     crate::auth::account_audit::record_cli(pool, table, id, action).await?;
     Ok(())
 }
@@ -205,12 +211,12 @@ pub(super) async fn create_operator_cmd<W: Write + Send, DB: TenantDb>(
     let registry = pools.registry_pool();
     let username = crate::tenancy::operators::free_username(&registry, &username)
         .await
-        .map_err(super::operators::explain)?;
+        .map_err(operators::explain)?;
 
     let mut op = Operator {
         id: Auto::default(),
         username: username.clone(),
-        password_hash: crate::tenancy::password::hash_async(&plain).await?,
+        password_hash: password::hash_async(&plain).await?,
         active: true,
         created_at: chrono::Utc::now(),
         password_changed_at: None,
@@ -222,20 +228,15 @@ pub(super) async fn create_operator_cmd<W: Write + Send, DB: TenantDb>(
     if generated {
         manage_interactive::print_secret_once(w, "generated password", &plain)?;
     }
-    super::operators::audit_operator(&registry, id, "operator_create").await
+    operators::audit_operator(&registry, id, "operator_create").await
 }
 
 // ---------- create-user ----------
 
 /// The error of a refused new user: a taken name or email in words, by the key
 /// that refused it; any other error as it came.
-fn refused_user(
-    e: crate::sql::ExecError,
-    slug: &str,
-    username: &str,
-    email: Option<&str>,
-) -> TenancyError {
-    let model = <crate::auth::User as crate::core::Model>::SCHEMA;
+fn refused_user(e: ExecError, slug: &str, username: &str, email: Option<&str>) -> TenancyError {
+    let model = <User as Model>::SCHEMA;
     let clash = if e.is_unique_violation() {
         e.clashing_columns(model)
     } else {
@@ -290,7 +291,7 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
         TenancyError::Validation(format!("create-user: no tenant with slug `{slug}`"))
     })?;
 
-    let hash = crate::tenancy::password::hash_async(&plain).await?;
+    let hash = password::hash_async(&plain).await?;
 
     // Open a tenant-scoped Pool enum (handles schema-mode on
     // PG, database-mode on any backend). Then drive the read/write
@@ -305,8 +306,7 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
     let mut auto_promoted = false;
     if !is_superuser {
         // `?`, not a default: a failed read is not "no users".
-        let existing: Vec<crate::auth::User> =
-            crate::auth::User::objects().limit(1).fetch(&scoped).await?;
+        let existing: Vec<User> = User::objects().limit(1).fetch(&scoped).await?;
         if existing.is_empty() {
             is_superuser = true;
             auto_promoted = true;
@@ -336,7 +336,7 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
             "created user `{username}` in tenant `{slug}` (id {row_id}, superuser={is_superuser})"
         )?;
     }
-    let field = crate::tenancy::login_field();
+    let field = tenancy::login_field();
     writeln!(w, "  signs in with: {}", field.label().to_lowercase())?;
     #[cfg(feature = "sso")]
     if field == crate::auth::login_field::LoginField::Email && email.is_none() {
@@ -402,7 +402,6 @@ pub(super) async fn set_superuser_cmd<W: Write + Send, DB: TenantDb>(
     // `--on --off` was last-wins; refused now, like every on/off verb.
     let on = parsed.on_off()?.unwrap_or(true);
     let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
-    use crate::auth::User;
     let affected = User::objects()
         .where_(User::username.eq(username.clone()))
         .update()
@@ -447,8 +446,7 @@ pub(super) async fn revoke_passkey_cmd<W: Write + Send, DB: TenantDb>(
     let slug = parsed.required(0, USAGE)?;
     let username = parsed.required(1, USAGE)?;
     let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
-    let fail = |e: crate::sql::ExecError| TenancyError::Validation(format!("revoke-passkey: {e}"));
-    use crate::auth::User;
+    let fail = |e: ExecError| TenancyError::Validation(format!("revoke-passkey: {e}"));
     let user = User::objects()
         .where_(User::username.eq(username.clone()))
         .fetch(&pool)
@@ -464,7 +462,7 @@ pub(super) async fn revoke_passkey_cmd<W: Write + Send, DB: TenantDb>(
     let uid = user.id.require()?;
     match parsed.value("--credential")? {
         Some(cred) => {
-            if !crate::auth::passkey::revoke::<User>(&pool, uid, cred)
+            if !passkey::revoke::<User>(&pool, uid, cred)
                 .await
                 .map_err(fail)?
             {
@@ -475,7 +473,7 @@ pub(super) async fn revoke_passkey_cmd<W: Write + Send, DB: TenantDb>(
             writeln!(w, "revoked passkey `{cred}` of user `{username}` in tenant `{slug}` and ended their sessions")?;
         }
         None => {
-            let n = crate::auth::passkey::revoke_all::<User>(&pool, uid)
+            let n = passkey::revoke_all::<User>(&pool, uid)
                 .await
                 .map_err(fail)?;
             writeln!(w, "revoked {n} passkey(s) of user `{username}` in tenant `{slug}` and ended their sessions")?;
@@ -493,7 +491,6 @@ pub(super) async fn reset_user_totp_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    use crate::auth::User;
     const USAGE: &str = "reset-user-totp <slug> <username>";
     let parsed = parse(
         args,
@@ -508,7 +505,7 @@ pub(super) async fn reset_user_totp_cmd<W: Write + Send, DB: TenantDb>(
     let slug = parsed.required(0, USAGE)?;
     let username = parsed.required(1, USAGE)?;
     let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
-    let fail = |e: crate::sql::ExecError| TenancyError::Validation(format!("reset-user-totp: {e}"));
+    let fail = |e: ExecError| TenancyError::Validation(format!("reset-user-totp: {e}"));
     let user = User::objects()
         .where_(User::username.eq(username.clone()))
         .fetch(&pool)
@@ -521,11 +518,7 @@ pub(super) async fn reset_user_totp_cmd<W: Write + Send, DB: TenantDb>(
                 "reset-user-totp: no user `{username}` in tenant `{slug}`"
             ))
         })?;
-    if crate::tenancy::reset_user_totp(&pool, &user)
-        .await
-        .map_err(fail)?
-        == 0
-    {
+    if tenancy::reset_user_totp(&pool, &user).await.map_err(fail)? == 0 {
         writeln!(
             w,
             "`{username}` in tenant `{slug}` has no two-factor device; their sessions are ended"
@@ -610,7 +603,7 @@ pub(super) async fn reset_operator_password_cmd<W: Write + Send, DB: TenantDb>(
     if generated {
         manage_interactive::print_secret_once(w, "generated password", &plain)?;
     }
-    super::operators::audit_operator(&registry, id, "operator_reset_password").await
+    operators::audit_operator(&registry, id, "operator_reset_password").await
 }
 
 // ---------- change-password ----------
@@ -700,7 +693,7 @@ pub(super) async fn change_operator_password_cmd<W: Write + Send, DB: TenantDb>(
     if generated {
         manage_interactive::print_secret_once(w, "generated password", &new_plain)?;
     }
-    super::operators::audit_operator(&registry, id, "change_password").await
+    operators::audit_operator(&registry, id, "change_password").await
 }
 
 /// Open a short-lived `PgPool` scoped to `slug`'s tenant — schema

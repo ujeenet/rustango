@@ -186,7 +186,7 @@ mod fragment_key_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cache::{Cache, InMemoryCache};
+    use crate::cache::{Cache, CacheError, InMemoryCache};
     use async_trait::async_trait;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -253,31 +253,22 @@ mod tests {
     struct ExplodingCache;
     #[async_trait]
     impl Cache for ExplodingCache {
-        async fn touch(
-            &self,
-            _: &str,
-            _: Option<std::time::Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+        async fn touch(&self, _: &str, _: Option<Duration>) -> Result<bool, CacheError> {
             Ok(false)
         }
-        async fn get(&self, _: &str) -> Result<Option<String>, crate::cache::CacheError> {
-            Err(crate::cache::CacheError::Connection("boom".into()))
+        async fn get(&self, _: &str) -> Result<Option<String>, CacheError> {
+            Err(CacheError::Connection("boom".into()))
         }
-        async fn set(
-            &self,
-            _: &str,
-            _: &str,
-            _: Option<Duration>,
-        ) -> Result<(), crate::cache::CacheError> {
-            Err(crate::cache::CacheError::Connection("boom".into()))
+        async fn set(&self, _: &str, _: &str, _: Option<Duration>) -> Result<(), CacheError> {
+            Err(CacheError::Connection("boom".into()))
         }
-        async fn delete(&self, _: &str) -> Result<(), crate::cache::CacheError> {
+        async fn delete(&self, _: &str) -> Result<(), CacheError> {
             Ok(())
         }
-        async fn exists(&self, _: &str) -> Result<bool, crate::cache::CacheError> {
+        async fn exists(&self, _: &str) -> Result<bool, CacheError> {
             Ok(false)
         }
-        async fn clear(&self) -> Result<(), crate::cache::CacheError> {
+        async fn clear(&self) -> Result<(), CacheError> {
             Ok(())
         }
     }

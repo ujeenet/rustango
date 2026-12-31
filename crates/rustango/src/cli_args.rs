@@ -1,6 +1,7 @@
 //! `manage` verb arguments: one parser, so every verb refuses an unknown
 //! flag the same way.
 #![cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
+use std::fmt;
 
 /// A refused `manage` argument; the message is the whole error.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,8 +52,8 @@ impl ArgError {
 
 impl std::error::Error for ArgError {}
 
-impl std::fmt::Display for ArgError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for ArgError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)
     }
 }

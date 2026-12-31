@@ -5,9 +5,10 @@
 
 #![cfg(all(feature = "signals", feature = "_axum", feature = "_tower"))]
 
+use axum::body::Body;
 use std::sync::Arc;
 
-use axum::http::StatusCode;
+use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
@@ -36,7 +37,7 @@ fn app() -> Router {
             get(|| async {
                 Response::builder()
                     .status(StatusCode::INTERNAL_SERVER_ERROR)
-                    .body(axum::body::Body::from("server error"))
+                    .body(Body::from("server error"))
                     .unwrap()
             }),
         )
@@ -45,7 +46,7 @@ fn app() -> Router {
             get(|| async {
                 Response::builder()
                     .status(StatusCode::BAD_GATEWAY)
-                    .body(axum::body::Body::from("upstream broken"))
+                    .body(Body::from("upstream broken"))
                     .unwrap()
             }),
         )
@@ -55,18 +56,18 @@ fn app() -> Router {
                 // 418 — explicitly 4xx, NOT 5xx; must NOT fire the signal.
                 Response::builder()
                     .status(StatusCode::IM_A_TEAPOT)
-                    .body(axum::body::Body::from("418"))
+                    .body(Body::from("418"))
                     .unwrap()
             }),
         )
         .layer(RequestSignalsLayer::new())
 }
 
-fn req(uri: &str) -> axum::http::Request<axum::body::Body> {
-    axum::http::Request::builder()
+fn req(uri: &str) -> Request<Body> {
+    Request::builder()
         .method("GET")
         .uri(uri)
-        .body(axum::body::Body::empty())
+        .body(Body::empty())
         .unwrap()
 }
 

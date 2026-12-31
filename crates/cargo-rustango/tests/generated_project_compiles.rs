@@ -20,8 +20,13 @@
 //! cargo test -p cargo-rustango -- --ignored
 //! ```
 
+use std::fs::File;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
+use std::{env, fs, thread};
 
 /// Absolute path to `crates/rustango` in this checkout.
 fn rustango_crate() -> PathBuf {
@@ -42,7 +47,7 @@ fn in_repo() -> bool {
 /// A unique scratch directory. No `tempfile` dep — this crate deliberately has
 /// zero dependencies, and the scaffolder must keep working without them.
 fn scratch(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = env::temp_dir().join(format!(
         "rustango-scaffold-{}-{}-{tag}",
         std::process::id(),
         std::time::SystemTime::now()
@@ -50,7 +55,7 @@ fn scratch(tag: &str) -> PathBuf {
             .map(|d| d.as_nanos())
             .unwrap_or(0),
     ));
-    std::fs::create_dir_all(&dir).expect("create scratch dir");
+    fs::create_dir_all(&dir).expect("create scratch dir");
     dir
 }
 
@@ -77,7 +82,7 @@ fn generate(template: &str, flags: &[&str], tag: &str) -> (PathBuf, PathBuf) {
 }
 
 fn scaffold_target() -> PathBuf {
-    std::env::temp_dir().join("rustango-scaffold-target")
+    env::temp_dir().join("rustango-scaffold-target")
 }
 
 /// `cargo check` the generated project, returning (compiled, warnings, log).
@@ -137,7 +142,7 @@ fn assert_compiles_with(template: &str, scaffold: &[&str], extra: &[&str], label
     }
     let (work, root) = generate(template, scaffold, label);
     let (ok, warnings, log) = check(&root, extra);
-    let _ = std::fs::remove_dir_all(&work);
+    let _ = fs::remove_dir_all(&work);
     assert!(ok, "`{template}` {label} did not compile:\n{log}");
     assert_eq!(
         warnings, 0,
@@ -287,8 +292,7 @@ fn telemetry_compiles_on_mariadb_with_the_alias() {
 
 /// Status line and headers of a signed-out `GET path` on the apex.
 fn get_head(port: u16, path: &str) -> String {
-    use std::io::{Read, Write};
-    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
     write!(
         s,
         "GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\nAccept: text/html\r\nConnection: close\r\n\r\n"
@@ -349,7 +353,7 @@ fn tenant_project_mounts_the_provisioning_pages() {
         "error printed with Debug:\n{err}"
     );
 
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
+    let port = TcpListener::bind("127.0.0.1:0")
         .and_then(|l| l.local_addr())
         .expect("free port")
         .port();
@@ -359,14 +363,14 @@ fn tenant_project_mounts_the_provisioning_pages() {
         .env("DATABASE_URL", "sqlite://./probe_dev.db?mode=rwc")
         .env("RUSTANGO_BIND", format!("127.0.0.1:{port}"))
         .env("RUSTANGO_APEX_DOMAIN", "localhost")
-        .stdout(std::fs::File::create(&log).expect("log file"))
-        .stderr(std::fs::File::create(work.join("server.err")).expect("log file"))
+        .stdout(File::create(&log).expect("log file"))
+        .stderr(File::create(work.join("server.err")).expect("log file"))
         .spawn()
         .expect("start the server");
     // An engine v2 project binds before its boot migration and answers 503
     // until `/ready` does; wait for that, as a load balancer would.
     let up = (0..600).any(|_| {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+        if TcpStream::connect(("127.0.0.1", port)).is_ok()
             && get_head(port, "/ready").starts_with("HTTP/1.1 200")
         {
             return true;
@@ -374,7 +378,7 @@ fn tenant_project_mounts_the_provisioning_pages() {
         if server.try_wait().ok().flatten().is_some() {
             return false;
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        thread::sleep(Duration::from_millis(200));
         false
     });
     let heads: Vec<_> = if up {
@@ -389,10 +393,10 @@ fn tenant_project_mounts_the_provisioning_pages() {
     let _ = server.wait();
     let logs = format!(
         "{}{}",
-        std::fs::read_to_string(&log).unwrap_or_default(),
-        std::fs::read_to_string(work.join("server.err")).unwrap_or_default()
+        fs::read_to_string(&log).unwrap_or_default(),
+        fs::read_to_string(work.join("server.err")).unwrap_or_default()
     );
-    let _ = std::fs::remove_dir_all(&work);
+    let _ = fs::remove_dir_all(&work);
     assert!(up, "the server did not come up:\n{logs}");
     for (path, head) in heads {
         let status = head.lines().next().unwrap_or_default();
@@ -451,7 +455,7 @@ fn fullstack_project_starts_on_engine_v2() {
         .output()
         .expect("run dbmigrate apply");
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let _ = std::fs::remove_dir_all(&work);
+    let _ = fs::remove_dir_all(&work);
     assert!(
         out.status.success(),
         "{text}{}",
@@ -465,7 +469,6 @@ fn fullstack_project_starts_on_engine_v2() {
 #[test]
 #[ignore = "compiles rustango; run with --ignored"]
 fn telemetry_project_sends_a_trace() {
-    use std::io::{Read, Write};
     if !in_repo() {
         eprintln!("skipping: crates/rustango not alongside — not a repo checkout");
         return;
@@ -484,18 +487,18 @@ fn telemetry_project_sends_a_trace() {
         assert!(done.success(), "cargo {args:?} failed");
     };
     cargo(&["run", "--", "make:worker", "Mailer"]);
-    let worker = std::fs::read_to_string(root.join("src/bin/mailer.rs")).expect("worker");
+    let worker = fs::read_to_string(root.join("src/bin/mailer.rs")).expect("worker");
     assert!(worker.contains("rustango_telemetry::init()"), "{worker}");
     cargo(&["build", "--bins"]);
 
     // A collector that only notes which addresses are asked for.
-    let collector = std::net::TcpListener::bind("127.0.0.1:0").expect("collector");
+    let collector = TcpListener::bind("127.0.0.1:0").expect("collector");
     let endpoint = format!("http://{}", collector.local_addr().expect("address"));
     let (seen, asked) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         for stream in collector.incoming().flatten() {
             let mut stream = stream;
-            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(300)));
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
             let mut request = Vec::new();
             let _ = stream.read_to_end(&mut request);
             let _ = stream
@@ -505,7 +508,7 @@ fn telemetry_project_sends_a_trace() {
         }
     });
 
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
+    let port = TcpListener::bind("127.0.0.1:0")
         .and_then(|l| l.local_addr())
         .expect("free port")
         .port();
@@ -516,16 +519,16 @@ fn telemetry_project_sends_a_trace() {
         .env("RUSTANGO_BIND", format!("127.0.0.1:{port}"))
         .env("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
         .env("OTEL_BSP_SCHEDULE_DELAY", "200")
-        .stdout(std::fs::File::create(&log).expect("log file"))
-        .stderr(std::fs::File::create(work.join("server.err")).expect("log file"))
+        .stdout(File::create(&log).expect("log file"))
+        .stderr(File::create(work.join("server.err")).expect("log file"))
         .spawn()
         .expect("start the server");
     // Any page will do: ask until a trace arrives.
     let traced = (0..300).any(|_| {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
             let _ = get_head(port, "/");
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        thread::sleep(Duration::from_millis(200));
         asked
             .try_iter()
             .any(|line| line.starts_with("POST /v1/traces"))
@@ -534,9 +537,9 @@ fn telemetry_project_sends_a_trace() {
     let _ = server.wait();
     let logs = format!(
         "{}{}",
-        std::fs::read_to_string(&log).unwrap_or_default(),
-        std::fs::read_to_string(work.join("server.err")).unwrap_or_default()
+        fs::read_to_string(&log).unwrap_or_default(),
+        fs::read_to_string(work.join("server.err")).unwrap_or_default()
     );
-    let _ = std::fs::remove_dir_all(&work);
+    let _ = fs::remove_dir_all(&work);
     assert!(traced, "no trace arrived:\n{logs}");
 }

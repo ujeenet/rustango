@@ -6,14 +6,15 @@
 
 use rustango::sql::sqlx;
 use rustango::tenancy::TenantPools;
+use std::{env, fs};
 
 #[tokio::test]
 async fn create_api_key_never_writes_a_key_file() {
     // A set secret or prod tier would skip the dev key file this test is about.
-    std::env::remove_var("RUSTANGO_SESSION_SECRET");
-    std::env::remove_var("RUSTANGO_ENV");
+    env::remove_var("RUSTANGO_SESSION_SECRET");
+    env::remove_var("RUSTANGO_ENV");
     let tmp = tempfile::tempdir().expect("tempdir");
-    std::env::set_current_dir(tmp.path()).expect("cwd");
+    env::set_current_dir(tmp.path()).expect("cwd");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
     let raw = rustango::sql::SqlitePool::connect(&url)
         .await
@@ -59,15 +60,15 @@ async fn create_api_key_never_writes_a_key_file() {
     .expect("user");
 
     let key_file = tmp.path().join("var/.rustango_tenant_session.key");
-    let _ = std::fs::remove_file(&key_file);
+    let _ = fs::remove_file(&key_file);
     let err = run(argv(&["create-api-key", "acme", "bob"]))
         .await
         .expect_err("a key no server holds");
     assert!(err.contains("RUSTANGO_SESSION_SECRET"), "{err}");
     assert!(!key_file.exists(), "the CLI wrote a session key file");
 
-    std::fs::create_dir_all(key_file.parent().unwrap()).unwrap();
-    std::fs::write(&key_file, [9u8; 32]).unwrap();
+    fs::create_dir_all(key_file.parent().unwrap()).unwrap();
+    fs::write(&key_file, [9u8; 32]).unwrap();
     let out = run(argv(&["create-api-key", "acme", "bob"]))
         .await
         .expect("the server's key file is used");
@@ -79,7 +80,7 @@ async fn create_api_key_never_writes_a_key_file() {
 
     // A fresh process loads the key the way a server does, so a CLI and a
     // server that disagree on the key fail here.
-    let child = std::process::Command::new(std::env::current_exe().unwrap())
+    let child = std::process::Command::new(env::current_exe().unwrap())
         .args([SERVER_CHILD, "--exact", "--ignored", "--nocapture"])
         .current_dir(tmp.path())
         .env_remove("RUSTANGO_SESSION_SECRET")
@@ -103,8 +104,8 @@ const SERVER_CHILD: &str = "cli_minted_key_verifies_in_a_server_process";
 #[ignore = "spawned by create_api_key_never_writes_a_key_file"]
 async fn cli_minted_key_verifies_in_a_server_process() {
     use rustango::tenancy::auth_backends::{ApiKeyBackend, AuthBackend};
-    let token = std::env::var("API_KEY_CHILD_TOKEN").expect("run by the parent test");
-    let db = std::env::var("API_KEY_CHILD_DB").expect("run by the parent test");
+    let token = env::var("API_KEY_CHILD_TOKEN").expect("run by the parent test");
+    let db = env::var("API_KEY_CHILD_DB").expect("run by the parent test");
     let pool = rustango::sql::Pool::connect(&format!("sqlite://{db}"))
         .await
         .expect("tenant db");

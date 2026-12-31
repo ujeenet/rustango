@@ -9,6 +9,7 @@
 use axum::body::Body;
 use axum::http::request::Parts;
 use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
 use rustango::api::viewset::{OwnedBy, ViewSet};
 use rustango::auth::{ActingSubject, Principal, SubjectResolver, UserId};
 use rustango::core::Model as _;
@@ -64,13 +65,13 @@ fn fields() -> &'static [&'static str] {
     &["id", "customer_id", "memo"]
 }
 
-fn plain(pool: &Pool) -> axum::Router {
+fn plain(pool: &Pool) -> Router {
     ViewSet::for_model(Invoice::SCHEMA, fields())
         .allow_anonymous()
         .router("/invoices", pool.clone())
 }
 
-fn scoped(pool: &Pool) -> axum::Router {
+fn scoped(pool: &Pool) -> Router {
     ViewSet::for_model(Invoice::SCHEMA, fields())
         .allow_anonymous()
         .filter_backend(OwnedBy::subject("customer", "customer_id"))
@@ -81,7 +82,7 @@ fn scoped(pool: &Pool) -> axum::Router {
 /// `uid` stands in for what an auth layer proved. The header and the raw
 /// `ActingSubject` extension are what a client or a careless layer could set.
 async fn send(
-    app: &axum::Router,
+    app: &Router,
     (method, uri): (Method, &str),
     body: &str,
     uid: Option<i64>,

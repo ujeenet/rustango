@@ -6,6 +6,7 @@
 use chrono::{DateTime, Utc};
 use rustango::prelude::*;
 use rustango::sql::{Auto, ExecError, Pool};
+use rustango::testkit::matrix;
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -29,8 +30,8 @@ pub struct Slug {
 }
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Entry>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Slug>(pool).await;
+    matrix::fresh_table::<Entry>(pool).await;
+    matrix::fresh_table::<Slug>(pool).await;
 }
 
 async fn new_entry(pool: &Pool, title: &str) -> Entry {

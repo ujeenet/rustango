@@ -9,7 +9,9 @@
 //!   3. The view's underlying SQL as a fenced ```sql doc-comment
 //!      block above the struct so reviewers can read it inline.
 
+use rustango::manage::migrate;
 use rustango::sql::Pool;
+use std::path::Path;
 
 async fn make_pool() -> Pool {
     let tmp = tempfile::NamedTempFile::new().expect("tempfile");
@@ -46,9 +48,9 @@ async fn make_pool() -> Pool {
 async fn inspectdb_walks_views_and_emits_view_marker_on_sqlite() {
     let pool = make_pool().await;
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &pool,
-        std::path::Path::new("./migrations"),
+        Path::new("./migrations"),
         vec!["inspectdb".to_owned()],
         &mut buf,
     )
@@ -96,9 +98,9 @@ async fn inspectdb_walks_views_and_emits_view_marker_on_sqlite() {
 async fn inspectdb_table_only_run_excludes_views_on_sqlite() {
     let pool = make_pool().await;
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &pool,
-        std::path::Path::new("./migrations"),
+        Path::new("./migrations"),
         vec![
             "inspectdb".to_owned(),
             "--table".to_owned(),

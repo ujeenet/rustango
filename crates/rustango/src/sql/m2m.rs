@@ -31,6 +31,9 @@
 //! `remove`, `set`, `clear`, `contains`) that takes a `&Pool` and
 //! dispatches per-backend through [`crate::sql::Pool`].
 
+use crate::orm::contenttypes::ContentType;
+use crate::sql;
+use chrono::Utc;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -40,10 +43,11 @@ pub(crate) mod changed;
 use changed::{M2mAction, M2mChangedContext};
 
 use super::error::ExecError;
-use super::{FlatScalar, Pool, PoolTx};
+use super::{executor, FlatScalar, Pool, PoolTx};
 use crate::core::{
     BulkInsertQuery, ConflictClause, CountQuery, DeleteQuery, FieldSchema, FieldType, Filter,
-    InsertQuery, ModelEntry, ModelSchema, Op, QueryError, SelectQuery, SqlValue, WhereExpr,
+    GenericM2MEntry, InsertQuery, LockMode, ModelEntry, ModelSchema, Op, QueryError, SelectQuery,
+    SqlValue, WhereExpr,
 };
 
 /// Manages the rows in a junction table for one source instance.
@@ -429,7 +433,7 @@ async fn fetch_dst<K: FlatScalar>(
 ) -> Result<Vec<K>, ExecError> {
     let mut query = SelectQuery::new(junction).where_clause(WhereExpr::and_predicates(filters));
     query.projection = Some(vec![dst_col]);
-    super::executor::fetch_values_flat(&query, pool).await
+    executor::fetch_values_flat(&query, pool).await
 }
 
 async fn exists(
@@ -438,7 +442,7 @@ async fn exists(
     pool: &Pool,
 ) -> Result<bool, ExecError> {
     let select = SelectQuery::new(junction).where_clause(WhereExpr::and_predicates(filters));
-    let n = super::executor::count_rows_pool(&CountQuery::from_select(select), pool).await?;
+    let n = executor::count_rows_pool(&CountQuery::from_select(select), pool).await?;
     Ok(n > 0)
 }
 
@@ -448,7 +452,7 @@ async fn delete(
     pool: &Pool,
 ) -> Result<u64, ExecError> {
     let query = DeleteQuery::new(junction, WhereExpr::and_predicates(filters));
-    super::executor::delete_pool(&query, pool).await
+    executor::delete_pool(&query, pool).await
 }
 
 /// `SELECT pk … FOR NO KEY UPDATE` on the source row. Without it, two PG
@@ -458,10 +462,10 @@ pub(crate) fn source_lock(source: &'static ModelSchema, pk: &SqlValue) -> Option
     let mut q =
         SelectQuery::new(source).where_clause(WhereExpr::and_predicates(vec![eq(col, pk.clone())]));
     q.projection = Some(vec![col]);
-    q.lock_mode = Some(crate::core::LockMode {
+    q.lock_mode = Some(LockMode {
         no_key: true,
         silent_on_sqlite: true,
-        ..crate::core::LockMode::default()
+        ..LockMode::default()
     });
     Some(q)
 }
@@ -478,29 +482,29 @@ async fn insert_link(
 ) -> Result<bool, ExecError> {
     // One statement when the row goes in; a skip may be another key's.
     if let LinkKey::Unique = key {
-        if super::executor::insert_or_ignore(query, pool).await? {
+        if executor::insert_or_ignore(query, pool).await? {
             return Ok(true);
         }
         // Outside a block the key orders the writers: a plain check, then
         // the insert raises the other key's error. A block's rows only its
         // own connection sees, so it checks through the block below.
-        if !crate::sql::in_block(pool) {
+        if !sql::in_block(pool) {
             if exists(query.model, link, pool).await? {
                 return Ok(false);
             }
-            super::executor::insert_pool(query, pool).await?;
+            executor::insert_pool(query, pool).await?;
             return Ok(true);
         }
     }
     query.validate()?;
     // SQLite serializes the check and insert at BEGIN; PG/MySQL can race.
-    let mut tx = crate::sql::write_tx(pool).await?;
+    let mut tx = sql::write_tx(pool).await?;
     let present = SelectQuery::new(query.model).where_clause(WhereExpr::and_predicates(link));
-    if super::executor::count_rows_on(&mut *tx, &CountQuery::from_select(present)).await? > 0 {
+    if executor::count_rows_on(&mut *tx, &CountQuery::from_select(present)).await? > 0 {
         tx.commit().await?;
         return Ok(false);
     }
-    super::executor::insert_tx(query, &mut tx).await?;
+    executor::insert_tx(query, &mut tx).await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -546,7 +550,7 @@ fn link_insert(
     mut values: Vec<SqlValue>,
 ) -> InsertQuery {
     let stamps = stamp_columns(junction, &mut columns);
-    let now = chrono::Utc::now();
+    let now = Utc::now();
     values.extend(stamps.iter().filter_map(|f| f.insert_stamp(now)));
     InsertQuery::new(junction, columns, values)
 }
@@ -582,10 +586,10 @@ async fn replace(
     // A bad key fails before anything is written.
     link_rows(junction, &owner, dst_col, dsts).validate()?;
     // SQLite has no row lock: take its write lock at BEGIN instead.
-    let mut tx = crate::sql::write_tx(pool).await?;
+    let mut tx = sql::write_tx(pool).await?;
     for lock in locks {
         let stmt = tx.render(|d| d.compile_select(&lock))?;
-        super::executor::raw_execute_stmt_tx(&mut tx, stmt).await?;
+        executor::raw_execute_stmt_tx(&mut tx, stmt).await?;
     }
     let changed = replace_in(&mut tx, (junction, owner, dst_col, key), dsts).await?;
     tx.commit().await?;
@@ -608,11 +612,11 @@ async fn replace_in(
     // replace every row and report the change as unknown.
     let Some(old) = stored_keys(tx, (junction, owner, dst_col), hint).await? else {
         let del = DeleteQuery::new(junction, WhereExpr::and_predicates(owner.to_vec()));
-        let deleted = super::executor::delete_tx(&del, tx).await?;
+        let deleted = executor::delete_tx(&del, tx).await?;
         if !dsts.is_empty() {
             let mut q = link_rows(junction, owner, dst_col, dsts);
             q.on_conflict = key.skip();
-            super::executor::bulk_insert_tx(&q, tx).await?;
+            executor::bulk_insert_tx(&q, tx).await?;
         }
         let changed = !dsts.is_empty() || deleted > 0;
         return Ok(changed.then(SetDiff::default));
@@ -632,7 +636,7 @@ fn link_rows(
     let mut columns: Vec<&'static str> = owner.iter().map(|f| f.column).collect();
     columns.push(dst_col);
     let stamps = stamp_columns(junction, &mut columns);
-    let now = chrono::Utc::now();
+    let now = Utc::now();
     let row = |d: &SqlValue| -> Vec<SqlValue> {
         let mut r: Vec<SqlValue> = owner.iter().map(|f| f.value.clone()).collect();
         r.push(d.clone());
@@ -667,7 +671,7 @@ fn key_filters(
     keys: &[SqlValue],
 ) -> Result<Vec<WhereExpr>, ExecError> {
     let base = SelectQuery::new(junction).where_clause(WhereExpr::and_predicates(owner.to_vec()));
-    let batches = super::executor::select_key_batches(tx.dialect(), &base, false, keys.to_vec())?;
+    let batches = executor::select_key_batches(tx.dialect(), &base, false, keys.to_vec())?;
     Ok(batches
         .into_iter()
         .map(|batch| {
@@ -688,7 +692,7 @@ async fn apply(tx: &mut PoolTx<'_>, owned: &Owned, diff: &SetDiff) -> Result<(),
     let side = (junction, owner, dst_col);
     if !diff.removed.is_empty() {
         for gone in key_filters(tx, side, &diff.removed)? {
-            super::executor::delete_tx(&DeleteQuery::new(junction, gone), tx).await?;
+            executor::delete_tx(&DeleteQuery::new(junction, gone), tx).await?;
         }
     }
     if diff.added.is_empty() {
@@ -697,7 +701,7 @@ async fn apply(tx: &mut PoolTx<'_>, owned: &Owned, diff: &SetDiff) -> Result<(),
     let mut new = link_rows(junction, owner, dst_col, &diff.added);
     // A link a concurrent `add` committed after the read is skipped, not an error.
     new.on_conflict = key.skip();
-    super::executor::bulk_insert_tx(&new, tx).await?;
+    executor::bulk_insert_tx(&new, tx).await?;
     // The skip also fires on a through model's other unique keys: insert
     // what did not land again, without it, so that refusal is the error.
     if new.on_conflict.is_none() || ModelEntry::for_table(junction.table).is_none() {
@@ -710,10 +714,10 @@ async fn apply(tx: &mut PoolTx<'_>, owned: &Owned, diff: &SetDiff) -> Result<(),
         q.projection = Some(vec![dst_col]);
         // MySQL's snapshot from the `old` read hides a link a
         // concurrent `add` committed: a locking read sees it.
-        q.lock_mode = Some(crate::core::LockMode {
+        q.lock_mode = Some(LockMode {
             share: true,
             silent_on_sqlite: true,
-            ..crate::core::LockMode::default()
+            ..LockMode::default()
         });
         if let Some(keys) = keys_on(tx, &q, ty).await? {
             landed.extend(keys.iter().map(SqlValue::to_display_string));
@@ -728,7 +732,7 @@ async fn apply(tx: &mut PoolTx<'_>, owned: &Owned, diff: &SetDiff) -> Result<(),
     if missing.is_empty() {
         return Ok(());
     }
-    super::executor::bulk_insert_tx(&link_rows(junction, owner, dst_col, &missing), tx).await
+    executor::bulk_insert_tx(&link_rows(junction, owner, dst_col, &missing), tx).await
 }
 
 /// One end of a relation, for a caller that writes links in its own
@@ -796,7 +800,7 @@ impl LinkSide {
             }
         }
         match all {
-            Some(q) => super::executor::bulk_insert_tx(&q, tx).await,
+            Some(q) => executor::bulk_insert_tx(&q, tx).await,
             None => Ok(()),
         }
     }
@@ -1069,7 +1073,7 @@ impl GenericM2MManager {
 /// MySQL accepts it (1093).
 pub(crate) fn generic_m2m_links(query: &DeleteQuery) -> Vec<DeleteQuery> {
     let owner = query.model;
-    let mut entries = inventory::iter::<crate::core::GenericM2MEntry>
+    let mut entries = inventory::iter::<GenericM2MEntry>
         .into_iter()
         .filter(|e| e.owner.table == owner.table)
         .peekable();
@@ -1081,7 +1085,7 @@ pub(crate) fn generic_m2m_links(query: &DeleteQuery) -> Vec<DeleteQuery> {
     };
     let app = model.resolved_app_label().unwrap_or("project");
     let name = owner.name.to_ascii_lowercase();
-    let ct = <crate::orm::contenttypes::ContentType as crate::core::Model>::SCHEMA;
+    let ct = <ContentType as crate::core::Model>::SCHEMA;
     let mut ct_ids = SelectQuery::new(ct).where_clause(WhereExpr::and_predicates(vec![
         eq("app_label", SqlValue::String(app.to_owned())),
         eq("model_name", SqlValue::String(name)),
@@ -1115,7 +1119,7 @@ pub(crate) fn generic_m2m_links(query: &DeleteQuery) -> Vec<DeleteQuery> {
 
 /// The junction deletes that emptying `table` must run first.
 pub(crate) fn generic_m2m_truncate_links(table: &str) -> Vec<DeleteQuery> {
-    inventory::iter::<crate::core::GenericM2MEntry>
+    inventory::iter::<GenericM2MEntry>
         .into_iter()
         .find(|e| e.owner.table == table)
         .map(|e| generic_m2m_links(&DeleteQuery::new(e.owner, WhereExpr::And(Vec::new()))))
@@ -1147,7 +1151,7 @@ impl GenericM2MManager {
     /// Resolve the owning model's `content_type_id`, erroring clearly
     /// when the content type hasn't been seeded.
     async fn ct_id(&self, pool: &Pool) -> Result<i64, ExecError> {
-        crate::orm::contenttypes::ContentType::get_for_schema(pool, self.src_schema)
+        ContentType::get_for_schema(pool, self.src_schema)
             .await?
             .and_then(|ct| ct.id.get().copied())
             .ok_or(ExecError::ContentTypeNotRegistered {

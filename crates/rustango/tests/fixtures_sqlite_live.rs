@@ -6,8 +6,9 @@
 
 #![cfg(feature = "sqlite")]
 
+use chrono::Utc;
 use rustango::orm::fixtures::{load_all, Fixture};
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::{sqlx, Auto, Pool};
 use serde_json::json;
 
 async fn sqlite_pool_with_table() -> Pool {
@@ -107,11 +108,11 @@ async fn load_all_pool_orders_fixtures_on_sqlite() {
 #[rustango(table = "fixture_stamped")]
 pub struct Stamped {
     #[rustango(primary_key, default_uuid_v7)]
-    pub id: rustango::sql::Auto<uuid::Uuid>,
+    pub id: Auto<uuid::Uuid>,
     #[rustango(max_length = 20)]
     pub name: String,
     #[rustango(auto_now_add)]
-    pub made: rustango::sql::Auto<chrono::DateTime<chrono::Utc>>,
+    pub made: Auto<chrono::DateTime<Utc>>,
 }
 
 /// A typed row gets what `insert` would fill; what the file gives stays.
@@ -129,7 +130,7 @@ async fn a_typed_row_gets_its_server_made_columns() {
     let rows = rustango::sql::FetcherPool::fetch(rows, &pool)
         .await
         .expect("fetch");
-    let now = chrono::Utc::now();
+    let now = Utc::now();
     let made = |i: usize| *rows[i].made.get().unwrap();
     assert!((now - made(0)).num_minutes() < 5, "{}", made(0));
     assert_eq!(made(1).to_rfc3339(), "2020-01-02T03:04:05+00:00");

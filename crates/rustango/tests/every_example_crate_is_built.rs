@@ -30,6 +30,7 @@
 //! (`- example: <name>`) or a literal `working-directory:`.
 
 use std::collections::BTreeSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 fn repo_root() -> PathBuf {
@@ -49,7 +50,7 @@ fn repo_root() -> PathBuf {
 fn severed_examples(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     for base in ["crates/rustango/examples", "examples"] {
-        let Ok(entries) = std::fs::read_dir(root.join(base)) else {
+        let Ok(entries) = fs::read_dir(root.join(base)) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -69,7 +70,7 @@ fn severed_examples(root: &Path) -> Vec<String> {
 fn every_severed_example_is_compiled_by_some_job() {
     let root = repo_root();
     let yaml =
-        std::fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml is readable");
+        fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml is readable");
 
     // Drop manifest-path rows and comments: naming a crate in
     // `deny-examples`/`lockfiles`, or mentioning it in prose, is not
@@ -135,7 +136,7 @@ fn matrix_manifests(yaml: &str, job: &str) -> BTreeSet<String> {
 fn every_example_manifest_is_scanned_and_resolved() {
     let root = repo_root();
     let yaml =
-        std::fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml is readable");
+        fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml is readable");
     let examples: BTreeSet<String> = severed_examples(&root)
         .into_iter()
         .map(|dir| format!("{dir}/Cargo.toml"))

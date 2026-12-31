@@ -9,6 +9,7 @@
 //! and `compile_*` methods that hand off to the writers.
 
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use crate::core::{
     AggregateQuery, BulkInsertQuery, BulkUpdateQuery, ConflictClause, CountQuery, DeleteQuery,
@@ -209,7 +210,7 @@ impl Dialect for Postgres {
 
     /// Autovacuum never analyzes a temp table.
     fn analyze_temp_table_sql(&self, table: &str) -> Option<String> {
-        let target = crate::sql::TableTarget::in_schema(self.temp_schema(), table);
+        let target = TableTarget::in_schema(self.temp_schema(), table);
         Some(format!("ANALYZE {}", target.quoted(self)))
     }
 
@@ -524,7 +525,7 @@ impl Dialect for Postgres {
     }
 
     fn ci_text_extension_sql(&self) -> Option<&'static str> {
-        static SQL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        static SQL: OnceLock<Option<String>> = OnceLock::new();
         SQL.get_or_init(|| {
             self.ci_text_extension()
                 .map(|e| format!("CREATE EXTENSION IF NOT EXISTS {e} SCHEMA public;"))

@@ -10,9 +10,11 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
 use rustango::api::viewset::{ViewSet, ViewSetFilter, WritePin};
 use rustango::auth::AuthenticatedUser;
 use rustango::core::Model as _;
+use rustango::core::ModelSchema;
 use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model, Serializer};
 use tower::ServiceExt as _;
@@ -48,7 +50,7 @@ impl ViewSetFilter for PinOwner {
     fn filter(
         &self,
         _p: &std::collections::HashMap<String, String>,
-        _s: &'static rustango::core::ModelSchema,
+        _s: &'static ModelSchema,
     ) -> Vec<rustango::core::WhereExpr> {
         Vec::new()
     }
@@ -56,7 +58,7 @@ impl ViewSetFilter for PinOwner {
     fn write_pins(
         &self,
         _parts: &axum::http::request::Parts,
-        _s: &'static rustango::core::ModelSchema,
+        _s: &'static ModelSchema,
     ) -> Vec<WritePin> {
         vec![WritePin::field("owner_id", 7_i64)]
     }
@@ -66,7 +68,7 @@ async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Doc>(pool).await;
 }
 
-async fn call(app: axum::Router, method: Method, uri: &str, body: &str) -> (StatusCode, String) {
+async fn call(app: Router, method: Method, uri: &str, body: &str) -> (StatusCode, String) {
     let resp = app
         .oneshot(
             Request::builder()
@@ -125,7 +127,7 @@ async fn pinned_field(pool: &Pool) {
     assert!(b.contains("owner_id"), "{b}");
 }
 
-fn as_caller(pool: &Pool, superuser: bool) -> axum::Router {
+fn as_caller(pool: &Pool, superuser: bool) -> Router {
     docs().router("/docs", pool.clone()).layer(axum::Extension(
         AuthenticatedUser::new(rustango::auth::UserId::new(1), "caller").superuser(superuser),
     ))

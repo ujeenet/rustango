@@ -59,7 +59,11 @@
 //! [`OAuth2Provider`]: crate::auth::oauth2::OAuth2Provider
 //! [`OAuth2Provider::from_discovery`]: crate::auth::oauth2::OAuth2Provider::from_discovery
 
+use crate::crypto::sealed::{Expiring, SealedToken};
+use crate::http::url_codec;
+use serde_json::Value;
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -71,7 +75,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::http::outbound::{self, bounded_text, EgressCache, TargetPolicy};
-use crate::http::reqwest::{capped_body, BodyError};
+use crate::http::reqwest::{capped_body, BodyError, ClientConfig};
 
 pub mod providers;
 pub mod registry;
@@ -156,7 +160,7 @@ pub struct NormalizedUser {
     pub name: Option<String>,
     pub avatar_url: Option<String>,
     /// Raw provider response for fields we didn't normalize.
-    pub raw: serde_json::Value,
+    pub raw: Value,
 }
 
 impl NormalizedUser {
@@ -171,7 +175,7 @@ impl NormalizedUser {
             email_verified: false,
             name: None,
             avatar_url: None,
-            raw: serde_json::Value::Null,
+            raw: Value::Null,
         }
     }
 }
@@ -210,8 +214,8 @@ impl TokenResponse {
 }
 
 /// Redacted: the tokens are bearer credentials.
-impl std::fmt::Debug for TokenResponse {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for TokenResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let hide = |v: &Option<String>| v.as_ref().map(|_| "<redacted>");
         f.debug_struct("TokenResponse")
             .field("access_token", &"<redacted>")
@@ -279,8 +283,8 @@ impl OAuth2Flow {
 }
 
 /// Redacted: state and verifier are what a callback replay needs.
-impl std::fmt::Debug for OAuth2Flow {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for OAuth2Flow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OAuth2Flow")
             .field("state", &"<redacted>")
             .field("pkce_verifier", &"<redacted>")
@@ -294,11 +298,8 @@ impl std::fmt::Debug for OAuth2Flow {
 /// User mapper — pluggable so providers with weird shapes (GitHub puts
 /// email at a different endpoint, Discord uses `id` as a string, ...)
 /// can normalize their userinfo into [`NormalizedUser`].
-pub type UserMapper = Arc<
-    dyn Fn(&str, serde_json::Value, &TokenResponse) -> Result<NormalizedUser, OAuthError>
-        + Send
-        + Sync,
->;
+pub type UserMapper =
+    Arc<dyn Fn(&str, Value, &TokenResponse) -> Result<NormalizedUser, OAuthError> + Send + Sync>;
 
 /// Configuration for one OAuth2/OIDC provider.
 ///
@@ -322,7 +323,7 @@ pub struct OAuth2Provider {
     pub user_mapper: UserMapper,
     /// Fetched after userinfo into `raw["emails"]` (GitHub `/user/emails`).
     emails_url: Option<String>,
-    client_config: Option<crate::http::reqwest::ClientConfig>,
+    client_config: Option<ClientConfig>,
     http: EgressCache,
     /// Fixed egress policy; `None` reads the operator allowlist per call.
     egress: Option<TargetPolicy>,
@@ -343,15 +344,15 @@ pub enum IssuerRule {
 impl IssuerRule {
     /// Whether `claims` carry an accepted `iss`.
     #[must_use]
-    pub fn accepts(&self, claims: &serde_json::Map<String, serde_json::Value>) -> bool {
-        let Some(iss) = claims.get("iss").and_then(serde_json::Value::as_str) else {
+    pub fn accepts(&self, claims: &serde_json::Map<String, Value>) -> bool {
+        let Some(iss) = claims.get("iss").and_then(Value::as_str) else {
             return false;
         };
         match self {
             Self::AnyOf(list) => list.iter().any(|i| i == iss),
             Self::MicrosoftTenant => claims
                 .get("tid")
-                .and_then(serde_json::Value::as_str)
+                .and_then(Value::as_str)
                 .filter(|t| !t.is_empty())
                 .is_some_and(|tid| iss == format!("https://login.microsoftonline.com/{tid}/v2.0")),
         }
@@ -390,8 +391,8 @@ fn discovered_issuer_rule(issuer: &str, doc_iss: Option<&str>) -> Result<IssuerR
     }
 }
 
-impl std::fmt::Debug for OAuth2Provider {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for OAuth2Provider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OAuth2Provider")
             .field("name", &self.name)
             .field("client_id", &self.client_id)
@@ -525,7 +526,7 @@ impl OAuth2Provider {
         client_id: impl Into<String>,
         client_secret: impl Into<String>,
         redirect_uri: impl Into<String>,
-        config: crate::http::reqwest::ClientConfig,
+        config: ClientConfig,
     ) -> Result<Self, OAuthError> {
         let mut p = Self::new(name, client_id, client_secret, redirect_uri, "", "");
         p.client_config = Some(config);
@@ -625,9 +626,9 @@ impl OAuth2Provider {
         url.push_str(&encode_form(params.iter().map(|(k, v)| (*k, v.as_str()))));
         for (k, v) in &self.extra_auth_params {
             url.push('&');
-            url.push_str(&crate::http::url_codec::url_encode(k));
+            url.push_str(&url_codec::url_encode(k));
             url.push('=');
-            url.push_str(&crate::http::url_codec::url_encode(v));
+            url.push_str(&url_codec::url_encode(v));
         }
 
         let flow = OAuth2Flow {
@@ -715,7 +716,7 @@ impl OAuth2Provider {
             .send()
             .await
             .map_err(|e| OAuthError::transport(&e))?;
-        let mut raw: serde_json::Value = decode_or_error(resp).await?;
+        let mut raw: Value = decode_or_error(resp).await?;
         if let Some(url) = self.emails_url.as_deref() {
             let resp = self
                 .checked(url, reqwest::Method::GET, policy)
@@ -731,7 +732,7 @@ impl OAuth2Provider {
                 reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::NOT_FOUND
             );
             if !denied {
-                let emails: serde_json::Value = decode_or_error(resp).await?;
+                let emails: Value = decode_or_error(resp).await?;
                 if let Some(obj) = raw.as_object_mut() {
                     obj.insert("emails".to_owned(), emails);
                 }
@@ -900,7 +901,7 @@ async fn decode_or_error<T: serde::de::DeserializeOwned>(
 /// in [`providers`].
 pub fn default_user_mapper(
     provider: &str,
-    raw: serde_json::Value,
+    raw: Value,
     _tokens: &TokenResponse,
 ) -> Result<NormalizedUser, OAuthError> {
     let sub = raw
@@ -911,7 +912,7 @@ pub fn default_user_mapper(
     let email = raw.get("email").and_then(|v| v.as_str()).map(str::to_owned);
     let email_verified = raw
         .get("email_verified")
-        .and_then(serde_json::Value::as_bool)
+        .and_then(Value::as_bool)
         .unwrap_or(false);
     let name = raw.get("name").and_then(|v| v.as_str()).map(str::to_owned);
     let avatar_url = raw
@@ -954,9 +955,9 @@ fn encode_form<'a>(pairs: impl Iterator<Item = (&'a str, &'a str)>) -> String {
             out.push('&');
         }
         first = false;
-        out.push_str(&crate::http::url_codec::url_encode(k));
+        out.push_str(&url_codec::url_encode(k));
         out.push('=');
-        out.push_str(&crate::http::url_codec::url_encode(v));
+        out.push_str(&url_codec::url_encode(v));
     }
     out
 }
@@ -1049,11 +1050,11 @@ impl OAuth2Flow {
     /// Older than [`MAX_FLOW_AGE_SECS`]; a `created_at` slightly in the future
     /// (clock skew) counts as age 0.
     fn is_stale(&self) -> bool {
-        crate::crypto::sealed::Expiring::is_expired(self)
+        Expiring::is_expired(self)
     }
 }
 
-impl crate::crypto::sealed::Expiring for OAuth2Flow {
+impl Expiring for OAuth2Flow {
     fn is_expired_at(&self, now: i64) -> bool {
         u64::try_from(now)
             .unwrap_or(0)
@@ -1065,7 +1066,7 @@ impl crate::crypto::sealed::Expiring for OAuth2Flow {
 /// Sign `flow` for `scope` with `secret`. Embed the result in a cookie or query param.
 #[must_use]
 pub fn seal_flow(flow: &OAuth2Flow, scope: FlowScope<'_>, secret: &[u8]) -> String {
-    crate::crypto::sealed::SealedToken::seal(secret, &scope.tag(), flow)
+    SealedToken::seal(secret, &scope.tag(), flow)
 }
 
 /// Verify and decode a flow sealed with [`seal_flow`]; a flow sealed for
@@ -1076,7 +1077,7 @@ pub fn open_flow(
     secret: &[u8],
 ) -> Result<OAuth2Flow, OAuthError> {
     use crate::crypto::sealed::SealError;
-    crate::crypto::sealed::SealedToken::open(secret, &scope.tag(), sealed).map_err(|e| match e {
+    SealedToken::open(secret, &scope.tag(), sealed).map_err(|e| match e {
         SealError::BadSignature => OAuthError::StateMismatch,
         SealError::Expired => OAuthError::FlowExpired,
         _ => OAuthError::BadResponse("malformed sealed flow".into()),
@@ -1106,7 +1107,16 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::outbound::Allowlist;
     use crate::http::reqwest::WithClientConfig;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::{routing, Router};
+    use serde_json::json;
+    use std::collections::HashSet;
+    use std::net::SocketAddr;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::{atomic, Mutex};
+    use tokio::net::TcpListener;
 
     /// Microsoft's /common and /organizations docs name a `{tenantid}`
     /// template; only those accept it, and then the token's `tid` decides.
@@ -1119,12 +1129,8 @@ mod tests {
         ] {
             let rule = discovered_issuer_rule(issuer, Some(TEMPLATE)).unwrap();
             assert_eq!(rule, IssuerRule::MicrosoftTenant, "{issuer}");
-            let claims = |iss: &str, tid: &str| {
-                serde_json::json!({"iss": iss, "tid": tid})
-                    .as_object()
-                    .unwrap()
-                    .clone()
-            };
+            let claims =
+                |iss: &str, tid: &str| json!({"iss": iss, "tid": tid}).as_object().unwrap().clone();
             assert!(rule.accepts(&claims("https://login.microsoftonline.com/t1/v2.0", "t1")));
             assert!(!rule.accepts(&claims("https://login.microsoftonline.com/t2/v2.0", "t1")));
             assert!(!rule.accepts(&claims(TEMPLATE, "t1")));
@@ -1249,20 +1255,20 @@ mod tests {
         assert!(url.contains("access_type=offline"));
     }
 
-    async fn serve(app: axum::Router) -> String {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    async fn serve(app: Router) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         base
     }
 
     fn loopback() -> TargetPolicy {
-        TargetPolicy::Public(crate::http::outbound::Allowlist::parse("127.0.0.1"))
+        TargetPolicy::Public(Allowlist::parse("127.0.0.1"))
     }
 
     #[tokio::test]
     async fn discovery_refuses_a_private_issuer() {
-        let issuer = serve(axum::Router::new()).await;
+        let issuer = serve(Router::new()).await;
         let err = OAuth2Provider::new("x", "c", "s", "https://app/cb", "", "")
             .discover(&issuer, &TargetPolicy::public_only())
             .await
@@ -1281,10 +1287,10 @@ mod tests {
             iss: Option<&'static str>,
             jwks: bool,
         ) -> Result<OAuth2Provider, OAuthError> {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
             let iss = iss.map(|i| i.replace("{base}", &base));
-            let mut doc = serde_json::json!({
+            let mut doc = json!({
                 "authorization_endpoint": format!("{base}/auth"),
                 "token_endpoint": format!("{base}/token"),
             });
@@ -1294,9 +1300,9 @@ mod tests {
             if jwks {
                 doc["jwks_uri"] = format!("{base}/jwks").into();
             }
-            let app = axum::Router::new().route(
+            let app = Router::new().route(
                 "/.well-known/openid-configuration",
-                axum::routing::get(move || async move { axum::Json(doc) }),
+                routing::get(move || async move { axum::Json(doc) }),
             );
             tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             OAuth2Provider::new("x", "c", "s", "https://app/cb", "", "")
@@ -1315,23 +1321,23 @@ mod tests {
     }
 
     /// A provider whose token URL redirects to `/internal`; returns the hit count.
-    async fn redirecting_provider() -> (OAuth2Provider, Arc<std::sync::atomic::AtomicUsize>) {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+    async fn redirecting_provider() -> (OAuth2Provider, Arc<AtomicUsize>) {
+        use std::sync::atomic::Ordering;
         let hits = Arc::new(AtomicUsize::new(0));
         let h = hits.clone();
-        let app = axum::Router::new()
+        let app = Router::new()
             .route(
                 "/token",
-                axum::routing::post(|| async {
+                routing::post(|| async {
                     (
-                        axum::http::StatusCode::TEMPORARY_REDIRECT,
+                        StatusCode::TEMPORARY_REDIRECT,
                         [(axum::http::header::LOCATION, "/internal")],
                     )
                 }),
             )
             .route(
                 "/internal",
-                axum::routing::post(move || {
+                routing::post(move || {
                     h.fetch_add(1, Ordering::SeqCst);
                     async { "{}" }
                 }),
@@ -1353,7 +1359,7 @@ mod tests {
             matches!(err, OAuthError::BadStatus { status: 307, .. }),
             "{err}"
         );
-        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(hits.load(atomic::Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -1369,17 +1375,17 @@ mod tests {
             matches!(err, OAuthError::BadStatus { status: 307, .. }),
             "{err}"
         );
-        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(hits.load(atomic::Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
     async fn client_config_is_applied() {
-        let app = axum::Router::new().route(
+        let app = Router::new().route(
             "/token",
-            axum::routing::post(|h: axum::http::HeaderMap| async move {
+            routing::post(|h: HeaderMap| async move {
                 let ok = h.get("x-hook").is_some_and(|v| v == "1");
                 (
-                    axum::http::StatusCode::from_u16(if ok { 418 } else { 400 }).unwrap(),
+                    StatusCode::from_u16(if ok { 418 } else { 400 }).unwrap(),
                     "",
                 )
             }),
@@ -1403,31 +1409,28 @@ mod tests {
     }
 
     /// Serves `/token` and `/userinfo`; the set holds each caller's peer address.
-    async fn peer_recording_provider() -> (
-        OAuth2Provider,
-        Arc<std::sync::Mutex<std::collections::HashSet<std::net::SocketAddr>>>,
-    ) {
+    async fn peer_recording_provider() -> (OAuth2Provider, Arc<Mutex<HashSet<SocketAddr>>>) {
         use axum::extract::ConnectInfo;
-        let peers = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+        let peers = Arc::new(Mutex::new(HashSet::new()));
         let (p1, p2) = (peers.clone(), peers.clone());
-        let app = axum::Router::new()
+        let app = Router::new()
             .route(
                 "/token",
-                axum::routing::post(move |ConnectInfo(a): ConnectInfo<std::net::SocketAddr>| {
+                routing::post(move |ConnectInfo(a): ConnectInfo<SocketAddr>| {
                     p1.lock().unwrap().insert(a);
                     async { r#"{"access_token":"t"}"# }
                 }),
             )
             .route(
                 "/userinfo",
-                axum::routing::get(move |ConnectInfo(a): ConnectInfo<std::net::SocketAddr>| {
+                routing::get(move |ConnectInfo(a): ConnectInfo<SocketAddr>| {
                     p2.lock().unwrap().insert(a);
                     async { r#"{"sub":"u1"}"# }
                 }),
             );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let svc = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+        let svc = app.into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move { axum::serve(listener, svc).await.unwrap() });
         let p = OAuth2Provider::new("t", "c", "s", "https://app/cb", "", format!("{base}/token"))
             .with_userinfo_url(format!("{base}/userinfo"));
@@ -1437,18 +1440,18 @@ mod tests {
     /// The GitHub preset reads the verified flag from `/user/emails`.
     #[tokio::test]
     async fn github_flow_fetches_user_emails() {
-        let app = axum::Router::new()
+        let app = Router::new()
             .route(
                 "/token",
-                axum::routing::post(|| async { r#"{"access_token":"t"}"# }),
+                routing::post(|| async { r#"{"access_token":"t"}"# }),
             )
             .route(
                 "/user",
-                axum::routing::get(|| async { r#"{"id":7,"email":"pub@example.com"}"# }),
+                routing::get(|| async { r#"{"id":7,"email":"pub@example.com"}"# }),
             )
             .route(
                 "/user/emails",
-                axum::routing::get(|| async {
+                routing::get(|| async {
                     r#"[{"email":"primary@example.com","primary":true,"verified":true}]"#
                 }),
             );
@@ -1471,22 +1474,19 @@ mod tests {
     /// with an unverified email instead of a 502.
     #[tokio::test]
     async fn github_emails_403_or_404_means_unverified() {
-        for status in [
-            axum::http::StatusCode::FORBIDDEN,
-            axum::http::StatusCode::NOT_FOUND,
-        ] {
-            let app = axum::Router::new()
+        for status in [StatusCode::FORBIDDEN, StatusCode::NOT_FOUND] {
+            let app = Router::new()
                 .route(
                     "/token",
-                    axum::routing::post(|| async { r#"{"access_token":"t"}"# }),
+                    routing::post(|| async { r#"{"access_token":"t"}"# }),
                 )
                 .route(
                     "/user",
-                    axum::routing::get(|| async { r#"{"id":7,"email":"pub@example.com"}"# }),
+                    routing::get(|| async { r#"{"id":7,"email":"pub@example.com"}"# }),
                 )
                 .route(
                     "/user/emails",
-                    axum::routing::get(move || async move { (status, "denied") }),
+                    routing::get(move || async move { (status, "denied") }),
                 );
             let base = serve(app).await;
             let mut p = providers::github("c", "s", "https://app/cb")
@@ -1540,13 +1540,13 @@ mod tests {
     /// Calling `with_client_config` again replaces the cached client.
     #[tokio::test]
     async fn new_client_config_resets_the_cache() {
-        let app = axum::Router::new().route(
+        let app = Router::new().route(
             "/token",
-            axum::routing::post(|h: axum::http::HeaderMap| async move {
+            routing::post(|h: HeaderMap| async move {
                 let v = h
                     .get("x-hook")
                     .map_or(0, |v| v.to_str().unwrap().parse().unwrap());
-                (axum::http::StatusCode::from_u16(400 + v).unwrap(), "")
+                (StatusCode::from_u16(400 + v).unwrap(), "")
             }),
         );
         let base = serve(app).await;
@@ -1573,11 +1573,9 @@ mod tests {
 
     #[tokio::test]
     async fn token_error_body_is_bounded() {
-        let app = axum::Router::new().route(
+        let app = Router::new().route(
             "/token",
-            axum::routing::post(|| async {
-                (axum::http::StatusCode::BAD_REQUEST, "x".repeat(1_000_000))
-            }),
+            routing::post(|| async { (StatusCode::BAD_REQUEST, "x".repeat(1_000_000)) }),
         );
         let base = serve(app).await;
         let p = OAuth2Provider::new("t", "c", "s", "https://app/cb", "", format!("{base}/token"));
@@ -1608,11 +1606,11 @@ mod tests {
     /// Only the RFC 6749 `error` code is kept; a description may echo secrets.
     #[tokio::test]
     async fn token_error_keeps_only_the_error_code() {
-        let app = axum::Router::new().route(
+        let app = Router::new().route(
             "/token",
-            axum::routing::post(|| async {
+            routing::post(|| async {
                 (
-                    axum::http::StatusCode::BAD_REQUEST,
+                    StatusCode::BAD_REQUEST,
                     r#"{"error":"invalid_grant","error_description":"code s3cr3t-code expired"}"#,
                 )
             }),
@@ -1634,9 +1632,9 @@ mod tests {
     /// A token body that fails to decode never lands in the (logged) error.
     #[tokio::test]
     async fn a_bad_token_body_is_not_echoed() {
-        let app = axum::Router::new().route(
+        let app = Router::new().route(
             "/token",
-            axum::routing::post(|| async {
+            routing::post(|| async {
                 r#"{"access_token":"SECRET_A","refresh_token":"SECRET_R","expires_in":"SECRET_E"}"#
             }),
         );
@@ -1661,11 +1659,11 @@ mod tests {
     async fn success_bodies_are_bounded() {
         let token = huge_json(r#""access_token":"a","token_type":"bearer""#);
         let doc = huge_json(r#""authorization_endpoint":"a","token_endpoint":"t""#);
-        let app = axum::Router::new()
-            .route("/token", axum::routing::post(move || async move { token }))
+        let app = Router::new()
+            .route("/token", routing::post(move || async move { token }))
             .route(
                 "/.well-known/openid-configuration",
-                axum::routing::get(move || async move { doc }),
+                routing::get(move || async move { doc }),
             );
         let base = serve(app).await;
         let p = OAuth2Provider::new("t", "c", "s", "https://app/cb", "", format!("{base}/token"));
@@ -1690,7 +1688,7 @@ mod tests {
     #[tokio::test]
     async fn streamed_success_bodies_are_bounded() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
             while let Ok((mut sock, _)) = listener.accept().await {
@@ -1735,7 +1733,7 @@ mod tests {
             "http://169.254.169.254/token",
         );
         let (_, flow) = p.begin();
-        let allow = crate::http::outbound::Allowlist::parse("10.0.5.0/24,idp.internal");
+        let allow = Allowlist::parse("10.0.5.0/24,idp.internal");
         let err = p
             .complete_with(&flow, "code", &flow.state, &TargetPolicy::Public(allow))
             .await
@@ -1793,7 +1791,7 @@ mod tests {
 
     #[test]
     fn default_user_mapper_extracts_oidc_claims() {
-        let raw = serde_json::json!({
+        let raw = json!({
             "sub": "12345",
             "email": "alice@example.com",
             "email_verified": true,
@@ -1819,7 +1817,7 @@ mod tests {
 
     #[test]
     fn default_user_mapper_errors_without_sub() {
-        let raw = serde_json::json!({"email": "x@y.z"});
+        let raw = json!({"email": "x@y.z"});
         let tokens = TokenResponse {
             access_token: "x".into(),
             refresh_token: None,

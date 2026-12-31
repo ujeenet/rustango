@@ -1,15 +1,19 @@
 //! [`PoolConn`] and [`SqlExecutor`]: run a request's queries on one
 //! pooled connection, on any backend.
 
+use super::raw_rows::statement_columns;
 use futures_util::future::BoxFuture;
 use futures_util::stream::{BoxStream, TryStreamExt as _};
 use std::borrow::Cow;
 
 use super::atomic::{self, Gate, Stmt};
-use super::{Dialect, ExecError, InsertReturningPool, PoolTx, TxConn};
+use super::{tx, Dialect, ExecError, InsertReturningPool, PoolTx, RawRows, TxConn};
 use crate::core::{BulkInsertQuery, InsertQuery};
 use crate::sql::temp::{Held, NO_TEMPS};
-use crate::sql::{BindParams, CompiledStatement, DeletePlan, Pool, PoolId, SchemaNames, TempConn};
+use crate::sql::{
+    schema_alias, BindParams, CompiledStatement, DbConn, DeletePlan, Pool, PoolId, SchemaNames,
+    SqlError, TempConn, TempHost,
+};
 
 // sqlx 0.9 no longer re-exports `TransactionManager`; `sqlx-core` is pinned
 // to sqlx's exact version for it.
@@ -86,11 +90,11 @@ pub struct PoolConn {
 #[non_exhaustive]
 pub enum PooledConn {
     #[cfg(feature = "postgres")]
-    Postgres(crate::sql::DbConn<sqlx::Postgres>),
+    Postgres(DbConn<sqlx::Postgres>),
     #[cfg(feature = "mysql")]
-    Mysql(crate::sql::DbConn<sqlx::MySql>),
+    Mysql(DbConn<sqlx::MySql>),
     #[cfg(feature = "sqlite")]
-    Sqlite(crate::sql::DbConn<sqlx::Sqlite>),
+    Sqlite(DbConn<sqlx::Sqlite>),
 }
 
 impl crate::sql::db_pool::Discard for PoolConn {
@@ -144,12 +148,12 @@ impl PoolConn {
     /// The physical names for `schema = "…"` on this connection: its
     /// pool's.
     pub(crate) fn schema_names(&self) -> SchemaNames {
-        crate::sql::schema_alias::for_pool(self.pool.pool())
+        schema_alias::for_pool(self.pool.pool())
     }
 
     /// The tenant's own database or schema: its pool's tag.
     pub(crate) fn own_name(&self) -> Option<String> {
-        crate::sql::schema_alias::tagged_tenant(self.pool.pool())
+        schema_alias::tagged_tenant(self.pool.pool())
     }
 
     /// Close the connection on drop instead of returning it to the pool, so
@@ -246,8 +250,8 @@ impl PoolConn {
     pub(crate) async fn held_tx_failed(&mut self) -> bool {
         #[cfg(feature = "postgres")]
         if matches!(self.conn, PooledConn::Postgres(_)) {
-            let probe = self.execute_unprepared(super::tx::PG_TX_PROBE).await;
-            return super::tx::pg_status(probe) != super::tx::TxStatus::Open;
+            let probe = self.execute_unprepared(tx::PG_TX_PROBE).await;
+            return tx::pg_status(probe) != super::tx::TxStatus::Open;
         }
         false
     }
@@ -365,10 +369,10 @@ pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
     #[doc(hidden)]
     fn render<R>(&self, f: impl FnOnce(&'static dyn Dialect) -> R) -> R {
         let d = self.dialect();
-        if !crate::sql::schema_alias::names_matter() {
+        if !schema_alias::names_matter() {
             return f(d);
         }
-        crate::sql::schema_alias::render_in(self.schema_names(), || f(d))
+        schema_alias::render_in(self.schema_names(), || f(d))
     }
 
     #[doc(hidden)]
@@ -443,12 +447,10 @@ pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
                     let stmt = stmts.remove(0);
                     super::write_on(self, &stmt.sql, stmt.params).await
                 }
-                _ => Err(ExecError::Sql(
-                    crate::sql::SqlError::FeatureNotSupportedInDialect {
-                        feature: "a multi-statement write on a raw sqlx executor",
-                        dialect,
-                    },
-                )),
+                _ => Err(ExecError::Sql(SqlError::FeatureNotSupportedInDialect {
+                    feature: "a multi-statement write on a raw sqlx executor",
+                    dialect,
+                })),
             }
         })
     }
@@ -491,7 +493,7 @@ pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
     {
         let _ = work;
         let dialect = self.dialect().name();
-        let refused = crate::sql::SqlError::FeatureNotSupportedInDialect {
+        let refused = SqlError::FeatureNotSupportedInDialect {
             feature: "a multi-statement write on a raw sqlx executor",
             dialect,
         };
@@ -545,7 +547,7 @@ pub trait ReusableExecutor: sealed::Reusable + Send {
         &'a mut self,
         sql: &'a str,
         params: BindParams,
-    ) -> BoxFuture<'a, Result<super::RawRows, ExecError>>
+    ) -> BoxFuture<'a, Result<RawRows, ExecError>>
     where
         Self: Sized,
     {
@@ -582,7 +584,7 @@ impl ReusableExecutor for &Pool {
         &'a mut self,
         sql: &'a str,
         params: BindParams,
-    ) -> BoxFuture<'a, Result<super::RawRows, ExecError>> {
+    ) -> BoxFuture<'a, Result<RawRows, ExecError>> {
         let pool: &Pool = self;
         Box::pin(async move {
             on_pool!(
@@ -607,7 +609,6 @@ impl ReusableExecutor for &mut PoolConn {
     }
 
     fn columns<'a>(&'a mut self, sql: &'a str) -> BoxFuture<'a, Result<Vec<String>, ExecError>> {
-        use super::raw_rows::statement_columns;
         match &mut self.conn {
             #[cfg(feature = "postgres")]
             PooledConn::Postgres(c) => Box::pin(statement_columns(c, sql)),
@@ -631,7 +632,6 @@ impl<'t> ReusableExecutor for &mut PoolTx<'t> {
     }
 
     fn columns<'a>(&'a mut self, sql: &'a str) -> BoxFuture<'a, Result<Vec<String>, ExecError>> {
-        use super::raw_rows::statement_columns;
         match &mut self.conn {
             #[cfg(feature = "postgres")]
             TxConn::Postgres(t) => Box::pin(statement_columns(&mut **t, sql)),
@@ -896,7 +896,7 @@ impl<'c> SqlExecutor<'c> for &'c Pool {
     }
 
     fn schema_names(&self) -> Option<SchemaNames> {
-        Some(crate::sql::schema_alias::for_pool(self))
+        Some(schema_alias::for_pool(self))
     }
 
     fn pool_addr(&self) -> Option<usize> {
@@ -904,7 +904,7 @@ impl<'c> SqlExecutor<'c> for &'c Pool {
     }
 
     fn own_name(&self) -> Option<String> {
-        crate::sql::schema_alias::tagged_tenant(self)
+        schema_alias::tagged_tenant(self)
     }
 
     fetch_rows_or_count!(me => me);
@@ -1010,9 +1010,7 @@ pub async fn write_tx(pool: &Pool) -> Result<WriteTx, ExecError> {
     match atomic::join(pool, Stmt::Write).await {
         Some(w) => Ok(WriteTx(WriteTxConn::Joined(w?))),
         // No block on `pool`: the write's own transaction.
-        None => Ok(WriteTx(WriteTxConn::Own(
-            super::tx::begin(pool, true).await?,
-        ))),
+        None => Ok(WriteTx(WriteTxConn::Own(tx::begin(pool, true).await?))),
     }
 }
 
@@ -1328,8 +1326,8 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolTx<'_> {
     }
 }
 
-impl<C: crate::sql::TempHost> sealed::Reusable for &mut TempConn<C> {}
-impl<C: crate::sql::TempHost> ReusableExecutor for &mut TempConn<C> {
+impl<C: TempHost> sealed::Reusable for &mut TempConn<C> {}
+impl<C: TempHost> ReusableExecutor for &mut TempConn<C> {
     type Exec<'a>
         = &'a mut TempConn<C>
     where
@@ -1346,8 +1344,8 @@ impl<C: crate::sql::TempHost> ReusableExecutor for &mut TempConn<C> {
 
 // A `TempConn` runs everything on its own connection, whose temp tables
 // the binder admits.
-impl<'c, C: crate::sql::TempHost> sealed::Sealed<'c> for &'c mut TempConn<C> {}
-impl<'c, C: crate::sql::TempHost> SqlExecutor<'c> for &'c mut TempConn<C> {
+impl<'c, C: TempHost> sealed::Sealed<'c> for &'c mut TempConn<C> {}
+impl<'c, C: TempHost> SqlExecutor<'c> for &'c mut TempConn<C> {
     fn dialect(&self) -> &'static dyn Dialect {
         TempConn::<C>::dialect(self)
     }
@@ -1547,10 +1545,8 @@ macro_rules! pg_executor {
 
 pg_executor!(
     &'c crate::sql::PgPool,
-    |me| Some(crate::sql::schema_alias::for_pool(&Pool::Postgres(
-        (*me).clone()
-    ))),
-    crate::sql::schema_alias::tagged_tenant(&Pool::Postgres((*me).clone()))
+    |me| Some(schema_alias::for_pool(&Pool::Postgres((*me).clone()))),
+    schema_alias::tagged_tenant(&Pool::Postgres((*me).clone()))
 );
 pg_executor!(
     &'c mut sqlx::PgConnection,
@@ -1562,7 +1558,7 @@ pg_executor!(
 );
 // Through the pool's connection, not its driver one, so a cancel is tracked.
 pg_executor!(
-    &'c mut crate::sql::DbConn<sqlx::Postgres>,
+    &'c mut DbConn<sqlx::Postgres>,
     |me| {
         let _ = me;
         None

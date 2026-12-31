@@ -9,7 +9,8 @@
 //!   SQLite — `json_extract(<source>, '$.k1.k2.k3')`
 
 use rustango::core::funcs::{json_path, json_path_indexed};
-use rustango::core::{Expr, JsonAs, JsonPathStep, F};
+use rustango::core::{Expr, JsonAs, JsonPathStep, Op, SqlValue, WhereExpr, F};
+use rustango::query::QuerySet;
 use rustango::sql::{Dialect, MySql, Postgres, SqlError, Sqlite};
 
 fn pg(e: &Expr) -> Result<String, SqlError> {
@@ -25,8 +26,7 @@ fn sqlite(e: &Expr) -> Result<String, SqlError> {
 }
 
 fn write_for_test(dialect: &dyn Dialect, e: &Expr) -> Result<String, SqlError> {
-    use rustango::core::{Op, SqlValue, WhereExpr};
-    let qs = rustango::query::QuerySet::<NoModel>::default().where_raw(WhereExpr::ExprCompare {
+    let qs = QuerySet::<NoModel>::default().where_raw(WhereExpr::ExprCompare {
         lhs: e.clone(),
         op: Op::Eq,
         rhs: Expr::Literal(SqlValue::Bool(true)),
@@ -160,8 +160,7 @@ fn digit_led_key_is_quoted_on_mysql_only() {
 /// fullkey, not at the path text's length.
 #[test]
 fn sqlite_object_equality_cuts_keys_at_the_root_fullkey() {
-    use rustango::core::{Op, SqlValue, WhereExpr};
-    let qs = rustango::query::QuerySet::<NoModel>::default().where_raw(WhereExpr::ExprCompare {
+    let qs = QuerySet::<NoModel>::default().where_raw(WhereExpr::ExprCompare {
         lhs: json_path(F("data"), &["2fa"], JsonAs::Json),
         op: Op::Eq,
         rhs: Expr::Literal(SqlValue::Json(serde_json::json!({"a": 1}))),
@@ -230,11 +229,10 @@ fn as_text_casts_to_text_on_sqlite() {
 fn typed(
     dialect: &dyn Dialect,
     as_: JsonAs,
-    op: rustango::core::Op,
-    v: rustango::core::SqlValue,
+    op: Op,
+    v: SqlValue,
 ) -> Result<(String, usize), SqlError> {
-    use rustango::core::WhereExpr;
-    let qs = rustango::query::QuerySet::<NoModel>::default().where_raw(WhereExpr::ExprCompare {
+    let qs = QuerySet::<NoModel>::default().where_raw(WhereExpr::ExprCompare {
         lhs: json_path(F("data"), &["a", "b"], as_),
         op,
         rhs: Expr::Literal(v),
@@ -247,7 +245,6 @@ fn typed(
 /// Keys are inlined: the path is written twice, the value bound once.
 #[test]
 fn typed_path_binds_only_the_value() {
-    use rustango::core::{Op, SqlValue};
     for d in [&Postgres as &dyn Dialect, &MySql, &Sqlite] {
         let (sql, n) = typed(d, JsonAs::Number, Op::Gt, SqlValue::I64(5)).unwrap();
         assert_eq!(n, 1, "{sql}");
@@ -261,7 +258,6 @@ fn typed_path_binds_only_the_value() {
 
 #[test]
 fn typed_path_per_dialect_shape() {
-    use rustango::core::{Op, SqlValue};
     let (pg_gt, _) = typed(&Postgres, JsonAs::Number, Op::Gt, SqlValue::I64(5)).unwrap();
     assert!(pg_gt.contains(r#"COALESCE(jsonb_typeof("data" -> 'a' -> 'b'), 'null') IN ('number') AND "data" -> 'a' -> 'b' > to_jsonb(CAST($1 AS numeric))"#), "{pg_gt}");
     let (pg_eq, _) = typed(&Postgres, JsonAs::Number, Op::Eq, SqlValue::I64(5)).unwrap();
@@ -283,7 +279,6 @@ fn typed_path_per_dialect_shape() {
 
 #[test]
 fn typed_path_refuses_projection_and_wrong_value() {
-    use rustango::core::{Op, SqlValue};
     assert!(matches!(
         typed(
             &Postgres,
@@ -299,13 +294,11 @@ fn typed_path_refuses_projection_and_wrong_value() {
         SqlError::TypedJsonPath { .. }
     ));
     let e = json_path(F("data"), &["a"], JsonAs::Number);
-    let qs = rustango::query::QuerySet::<NoModel>::default().where_raw(
-        rustango::core::WhereExpr::ExprCompare {
-            lhs: rustango::core::funcs::json_array_length(e),
-            op: Op::Gt,
-            rhs: Expr::Literal(SqlValue::I64(0)),
-        },
-    );
+    let qs = QuerySet::<NoModel>::default().where_raw(WhereExpr::ExprCompare {
+        lhs: rustango::core::funcs::json_array_length(e),
+        op: Op::Gt,
+        rhs: Expr::Literal(SqlValue::I64(0)),
+    });
     assert!(matches!(
         Sqlite.compile_select(&qs.compile().unwrap()).unwrap_err(),
         SqlError::TypedJsonPath { .. }
@@ -317,11 +310,7 @@ fn typed_path_refuses_projection_and_wrong_value() {
 #[test]
 fn key_path_lookup_parses_to_typed_path() {
     use rustango::core::QueryError;
-    let lite = |key: &str, v: rustango::core::SqlValue| {
-        rustango::query::QuerySet::<NoModel>::default()
-            .filter(key, v)
-            .compile()
-    };
+    let lite = |key: &str, v: SqlValue| QuerySet::<NoModel>::default().filter(key, v).compile();
     let q = lite("data__a__b__gt", 5_i64.into()).unwrap();
     let sql = Sqlite.compile_select(&q).unwrap().sql;
     assert!(

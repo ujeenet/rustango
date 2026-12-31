@@ -37,12 +37,22 @@
 //! your project's binary name if different; the verbs route through
 //! `rustango::manage::Cli`.)
 
+#[cfg(feature = "totp")]
+use super::user_totp::Owner;
+#[cfg(feature = "admin")]
+use crate::admin::derived_fields;
+#[cfg(feature = "admin")]
+use crate::admin::derived_fields::{AdminDerivedField, DeriveContext};
+use crate::auth::passwords;
 use crate::auth::passwords::Upgrade;
+use crate::core::tenant::TenantSlug;
 use crate::core::Column as _;
 #[cfg(feature = "postgres")]
 use crate::sql::sqlx::PgConnection;
-use crate::sql::Pool;
+use crate::sql::{ExecError, Pool};
 use crate::Model;
+use chrono::{DateTime, Utc};
+use std::fmt;
 
 use super::error::TenancyError;
 use super::password::{self, HashLane};
@@ -86,7 +96,7 @@ pub struct Operator {
     pub active: bool,
     #[rustango(help_text = "When the row was created. Set on insert.")]
     #[rustango(verbose_name = "Created at")]
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: DateTime<Utc>,
     /// Timestamp of the last password rotation.
     /// Set on every reset / change-password verb. Sessions whose
     /// `iat` (issued-at) is strictly less than this value are
@@ -96,14 +106,14 @@ pub struct Operator {
         help_text = "When the password last changed. Security: sessions issued before it are refused."
     )]
     #[rustango(verbose_name = "Password changed at")]
-    pub password_changed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub password_changed_at: Option<DateTime<Utc>>,
     /// Stamped on logout: sessions issued at or before it are refused, on
     /// every device.
     #[rustango(
         help_text = "Set on logout. Security: sessions issued at or before it are refused on every device."
     )]
     #[rustango(verbose_name = "Sessions revoked at")]
-    pub sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub sessions_revoked_at: Option<DateTime<Utc>>,
 }
 
 impl Operator {
@@ -116,7 +126,7 @@ impl Operator {
             username: username.into(),
             password_hash: password_hash.into(),
             active: true,
-            created_at: chrono::Utc::now(),
+            created_at: Utc::now(),
             password_changed_at: None,
             sessions_revoked_at: None,
         }
@@ -129,13 +139,12 @@ redacted_debug!(Operator { id, username, active, created_at, password_changed_at
 // `password_changed_at`, which ends the user's older sessions.
 #[cfg(feature = "admin")]
 fn admin_hash_password<'a>(
-    ctx: crate::admin::derived_fields::DeriveContext<'a>,
+    ctx: DeriveContext<'a>,
 ) -> crate::admin::derived_fields::DeriveFuture<'a> {
-    let crate::admin::derived_fields::DeriveContext { values, before, .. } = ctx;
+    let DeriveContext { values, before, .. } = ctx;
     use crate::core::SqlValue;
     Box::pin(async move {
-        let Some(plain) =
-            crate::admin::derived_fields::take_new_password(values, before, "password_hash")?
+        let Some(plain) = derived_fields::take_new_password(values, before, "password_hash")?
         else {
             return Ok(());
         };
@@ -145,10 +154,7 @@ fn admin_hash_password<'a>(
         values.push(("password_hash", SqlValue::String(hash)));
         if before.is_some() {
             values.retain(|(c, _)| *c != "password_changed_at");
-            values.push((
-                "password_changed_at",
-                SqlValue::DateTime(chrono::Utc::now()),
-            ));
+            values.push(("password_changed_at", SqlValue::DateTime(Utc::now())));
         }
         Ok::<(), String>(())
     })
@@ -156,30 +162,30 @@ fn admin_hash_password<'a>(
 
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField::new("rustango_users", admin_hash_password)
+    AdminDerivedField::new("rustango_users", admin_hash_password)
 }
 
 // The registry admin serves operators too; never store their password raw.
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField::new("rustango_operators", admin_hash_password)
+    AdminDerivedField::new("rustango_operators", admin_hash_password)
 }
 
 // A deactivation in the admin ends the account's sessions.
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField::new(
+    AdminDerivedField::new(
         "rustango_operators",
-        crate::admin::derived_fields::revoke_on_deactivate,
+        derived_fields::revoke_on_deactivate,
     )
 }
 
 // Tenant users too.
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField::new(
+    AdminDerivedField::new(
         "rustango_users",
-        crate::admin::derived_fields::revoke_on_deactivate,
+        derived_fields::revoke_on_deactivate,
     )
 }
 
@@ -199,7 +205,7 @@ pub(crate) struct NewUser<'a> {
 }
 
 impl NewUser<'_> {
-    pub(crate) async fn insert(self, pool: &Pool) -> Result<User, crate::sql::ExecError> {
+    pub(crate) async fn insert(self, pool: &Pool) -> Result<User, ExecError> {
         let mut user = User::new(self.username, self.password_hash);
         user.email = self.email.map(str::to_owned);
         user.is_superuser = self.is_superuser;
@@ -220,8 +226,8 @@ pub struct PasswordVerified<T> {
 }
 
 /// The upgrade is a fresh hash of the password: only whether there is one shows.
-impl<T: std::fmt::Debug> std::fmt::Debug for PasswordVerified<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<T: fmt::Debug> fmt::Debug for PasswordVerified<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PasswordVerified")
             .field("row", &self.row)
             .field("upgrades", &self.upgrade.is_some())
@@ -259,7 +265,7 @@ impl PasswordVerified<User> {
         if upgrade.is_some() {
             match row.id.require() {
                 Ok(id) => {
-                    row.password_hash = crate::auth::passwords::store_upgrade(
+                    row.password_hash = passwords::store_upgrade(
                         pool,
                         <User as crate::core::Model>::SCHEMA,
                         id,
@@ -268,7 +274,7 @@ impl PasswordVerified<User> {
                     )
                     .await;
                 }
-                Err(e) => crate::auth::passwords::rehash_unsaved(e),
+                Err(e) => passwords::rehash_unsaved(e),
             }
         }
         row
@@ -290,7 +296,7 @@ impl PasswordVerified<User> {
                     let now = stored_hash(&mut *conn, model, id);
                     row.password_hash = rehash_applied(applied, now, model, id, old, up).await;
                 }
-                Err(e) => crate::auth::passwords::rehash_unsaved(e),
+                Err(e) => passwords::rehash_unsaved(e),
             }
         }
         row
@@ -305,7 +311,7 @@ impl PasswordVerified<Operator> {
         if upgrade.is_some() {
             match row.id.require() {
                 Ok(id) => {
-                    row.password_hash = crate::auth::passwords::store_upgrade(
+                    row.password_hash = passwords::store_upgrade(
                         registry,
                         <Operator as crate::core::Model>::SCHEMA,
                         id,
@@ -314,7 +320,7 @@ impl PasswordVerified<Operator> {
                     )
                     .await;
                 }
-                Err(e) => crate::auth::passwords::rehash_unsaved(e),
+                Err(e) => passwords::rehash_unsaved(e),
             }
         }
         row
@@ -402,7 +408,7 @@ pub(crate) async fn check_operator_password(
 /// As [`authenticate_operator`].
 pub async fn authenticate_user(
     pool: &Pool,
-    tenant: &crate::core::tenant::TenantSlug,
+    tenant: &TenantSlug,
     identifier: &str,
     password: &str,
 ) -> Result<Option<Authenticated>, TenancyError> {
@@ -412,7 +418,7 @@ pub async fn authenticate_user(
     };
     #[cfg(feature = "totp")]
     {
-        use super::user_totp::{owed, Owner};
+        use super::user_totp::owed;
         let owner = Owner::new(tenant, verified.id.require()?);
         if let Some(device) = owed(pool, owner).await? {
             return Ok(Some(Authenticated::NeedsCode(CodeOwed {
@@ -446,14 +452,14 @@ pub enum Authenticated {
 #[must_use = "redeem a code with `verify` to get the user"]
 pub struct CodeOwed {
     verified: PasswordVerified<User>,
-    tenant: crate::core::tenant::TenantSlug,
-    owner: super::user_totp::Owner,
+    tenant: TenantSlug,
+    owner: Owner,
     device: crate::admin::totp_store::Stored,
 }
 
 #[cfg(feature = "totp")]
-impl std::fmt::Debug for CodeOwed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for CodeOwed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CodeOwed")
             .field("user_id", &self.verified.id)
             .finish_non_exhaustive()
@@ -513,8 +519,8 @@ pub enum CodeError {
 }
 
 #[cfg(feature = "totp")]
-impl std::fmt::Display for CodeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for CodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(_) => f.write_str("too many sign-in attempts"),
             Self::Tenancy(e) => e.fmt(f),
@@ -531,7 +537,7 @@ pub(crate) async fn password_login_allowed(
     pool: &Pool,
     registry: Option<&Pool>,
     user: &User,
-) -> Result<bool, crate::sql::ExecError> {
+) -> Result<bool, ExecError> {
     #[cfg(feature = "sso")]
     {
         crate::auth::sso::lifecycle::password_rules(pool, registry, user).await
@@ -764,7 +770,7 @@ mod tests {
         pub password_hash: String,
         pub is_superuser: bool,
         pub active: bool,
-        pub created_at: chrono::DateTime<chrono::Utc>,
+        pub created_at: DateTime<Utc>,
         // `data` deliberately omitted
     }
 

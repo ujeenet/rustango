@@ -62,6 +62,8 @@
 //! [`IdempotencyLayer::cache_status_codes`]: crate::middleware::idempotency::IdempotencyLayer::cache_status_codes
 //! [`IdempotencyLayer::body_cap`]: crate::middleware::idempotency::IdempotencyLayer::body_cap
 
+use crate::http::urls;
+use crate::sql;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -355,10 +357,10 @@ async fn handle(cfg: Arc<IdempotencyLayer>, req: Request<Body>, next: Next) -> R
                 // Released after the store, so a waiting retry finds the stored answer.
                 release(in_flight).await;
             };
-            if crate::sql::in_any_block() {
+            if sql::in_any_block() {
                 // Inside a request's `atomic` block: a response whose COMMIT
                 // fails is never replayed. A rollback drops the marker.
-                crate::sql::on_commit(move || drop(tokio::spawn(store)));
+                sql::on_commit(move || drop(tokio::spawn(store)));
             } else {
                 store.await;
             }
@@ -517,7 +519,7 @@ impl KeyHasher {
 fn key_digest(scope: &str, parts: &Parts, tenant: Option<&str>, key: &str) -> String {
     let mut h = KeyHasher(Sha256::new());
     h.field(scope.as_bytes());
-    let host = crate::http::urls::request_authority(&parts.headers, &parts.uri);
+    let host = urls::request_authority(&parts.headers, &parts.uri);
     h.opt(host.map(str::as_bytes));
     h.opt(tenant.map(str::as_bytes));
     // A resolved identity survives a token refresh; raw headers do not.
@@ -528,7 +530,7 @@ fn key_digest(scope: &str, parts: &Parts, tenant: Option<&str>, key: &str) -> St
     }
     h.field(parts.method.as_str().as_bytes());
     // A nested router strips its prefix from `uri`; key on the full path.
-    let uri = crate::http::urls::original_uri(&parts.uri, &parts.extensions);
+    let uri = urls::original_uri(&parts.uri, &parts.extensions);
     h.opt(uri.path_and_query().map(|pq| pq.as_str().as_bytes()));
     h.field(key.as_bytes());
     hex(&h.0.finalize())
@@ -627,12 +629,36 @@ fn rebuild(stored: StoredResponse) -> Response<Body> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cache::InMemoryCache;
+    #[cfg(feature = "tenancy")]
+    use crate::auth::Principal;
+    use crate::cache::{Cache, CacheError, InMemoryCache};
+    #[cfg(all(feature = "sqlite", feature = "tenancy"))]
+    use crate::core::tenant::Org;
+    #[cfg(feature = "tenancy")]
+    use crate::core::tenant::{RequestTenant, TenantSlug};
+    #[cfg(feature = "tenancy")]
+    use crate::core::UserId;
+    #[cfg(all(feature = "sqlite", feature = "tenancy"))]
+    use crate::sql::{Pool, SqlitePool};
+    #[cfg(all(feature = "sqlite", feature = "tenancy"))]
+    use crate::tenancy::extractors::TenantContext;
+    #[cfg(all(feature = "sqlite", feature = "tenancy"))]
+    use crate::tenancy::session::SessionSecret;
+    #[cfg(all(feature = "sqlite", feature = "tenancy"))]
+    use crate::tenancy::{ChainResolver, OrgResolver, TenancyError, TenantPools};
+    use axum::body;
     use axum::body::Body;
+    use axum::http::request::Builder;
     use axum::http::Request;
+    #[cfg(feature = "tenancy")]
+    use axum::middleware;
     use axum::routing::post;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[cfg(all(feature = "sqlite", feature = "tenancy"))]
+    use axum::Extension;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc as StdArc;
+    use tokio::sync::Notify;
+    use tokio::task;
     use tower::ServiceExt;
 
     fn cache() -> BoxedCache {
@@ -640,9 +666,7 @@ mod tests {
     }
 
     async fn body_string(resp: Response<Body>) -> String {
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         String::from_utf8(bytes.to_vec()).unwrap()
     }
 
@@ -1044,7 +1068,7 @@ mod tests {
             .idempotency(layer)
     }
 
-    fn keyed(path: &str) -> axum::http::request::Builder {
+    fn keyed(path: &str) -> Builder {
         Request::builder()
             .method(Method::POST)
             .uri(path)
@@ -1098,11 +1122,10 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn same_key_from_two_principals_does_not_replay() {
-        use crate::auth::Principal;
         let counter = StdArc::new(AtomicUsize::new(0));
         // Stands in for an auth layer mounted outside the idempotency layer.
         let app = counting_app(counter.clone(), IdempotencyLayer::new(cache())).layer(
-            axum::middleware::from_fn(|mut req: Request<Body>, next: Next| async move {
+            middleware::from_fn(|mut req: Request<Body>, next: Next| async move {
                 let user = req
                     .headers()
                     .get("x-test-user")
@@ -1110,7 +1133,7 @@ mod tests {
                     .and_then(|s| s.parse::<i64>().ok());
                 if let Some(id) = user {
                     req.extensions_mut()
-                        .insert(Principal::user(crate::core::UserId::new(id)));
+                        .insert(Principal::user(UserId::new(id)));
                 }
                 next.run(req).await
             }),
@@ -1201,7 +1224,7 @@ mod tests {
         assert_eq!(counter.load(Ordering::SeqCst), 1);
     }
 
-    fn parts_for(b: axum::http::request::Builder) -> Parts {
+    fn parts_for(b: Builder) -> Parts {
         b.method(Method::POST).body(()).unwrap().into_parts().0
     }
 
@@ -1237,9 +1260,7 @@ mod tests {
     #[test]
     fn host_tenant_and_credentials_are_key_components() {
         let base = || Request::builder().uri("/a").header("host", "one.example");
-        let k = |b: axum::http::request::Builder, t: Option<&str>| {
-            key_digest("", &parts_for(b), t, "k")
-        };
+        let k = |b: Builder, t: Option<&str>| key_digest("", &parts_for(b), t, "k");
         let plain = k(base(), None);
         assert_ne!(
             plain,
@@ -1270,7 +1291,7 @@ mod tests {
             .build()
             .unwrap();
         let err = rt
-            .block_on(axum::body::to_bytes(Body::from("0123456789"), 4))
+            .block_on(body::to_bytes(Body::from("0123456789"), 4))
             .unwrap_err();
         assert!(over_cap(&err));
     }
@@ -1293,11 +1314,7 @@ mod tests {
     }
 
     /// A handler that counts calls and waits for `gate` before it answers.
-    fn gated_app(
-        cache: BoxedCache,
-        counter: StdArc<AtomicUsize>,
-        gate: StdArc<tokio::sync::Notify>,
-    ) -> Router {
+    fn gated_app(cache: BoxedCache, counter: StdArc<AtomicUsize>, gate: StdArc<Notify>) -> Router {
         let handler = move || {
             let (c, gate) = (counter.clone(), gate.clone());
             async move {
@@ -1313,17 +1330,14 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_same_key_runs_the_handler_once() {
-        let (counter, gate) = (
-            StdArc::new(AtomicUsize::new(0)),
-            StdArc::new(tokio::sync::Notify::new()),
-        );
+        let (counter, gate) = (StdArc::new(AtomicUsize::new(0)), StdArc::new(Notify::new()));
         let app = gated_app(cache(), counter.clone(), gate.clone());
         let first = tokio::spawn(
             app.clone()
                 .oneshot(keyed("/a").body(Body::empty()).unwrap()),
         );
         while counter.load(Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
+            task::yield_now().await;
         }
         let retry = tokio::time::timeout(
             Duration::from_secs(2),
@@ -1401,19 +1415,15 @@ mod tests {
     /// Misses the first read of a stored answer, as if another run stored it just after.
     struct MissFirstRead {
         inner: BoxedCache,
-        missed: std::sync::atomic::AtomicBool,
+        missed: AtomicBool,
     }
 
     #[async_trait::async_trait]
-    impl crate::cache::Cache for MissFirstRead {
-        async fn touch(
-            &self,
-            k: &str,
-            ttl: Option<std::time::Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+    impl Cache for MissFirstRead {
+        async fn touch(&self, k: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
             self.inner.touch(k, ttl).await
         }
-        async fn get(&self, key: &str) -> Result<Option<String>, crate::cache::CacheError> {
+        async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
             if !key.ends_with(":inflight") && !self.missed.swap(true, Ordering::SeqCst) {
                 return Ok(None);
             }
@@ -1424,16 +1434,16 @@ mod tests {
             key: &str,
             value: &str,
             ttl: Option<Duration>,
-        ) -> Result<(), crate::cache::CacheError> {
+        ) -> Result<(), CacheError> {
             self.inner.set(key, value, ttl).await
         }
-        async fn delete(&self, key: &str) -> Result<(), crate::cache::CacheError> {
+        async fn delete(&self, key: &str) -> Result<(), CacheError> {
             self.inner.delete(key).await
         }
-        async fn exists(&self, key: &str) -> Result<bool, crate::cache::CacheError> {
+        async fn exists(&self, key: &str) -> Result<bool, CacheError> {
             self.inner.exists(key).await
         }
-        async fn clear(&self) -> Result<(), crate::cache::CacheError> {
+        async fn clear(&self) -> Result<(), CacheError> {
             self.inner.clear().await
         }
     }
@@ -1463,8 +1473,8 @@ mod tests {
     struct SlowTouch(BoxedCache, std::sync::mpsc::SyncSender<()>);
 
     #[async_trait::async_trait]
-    impl crate::cache::Cache for SlowTouch {
-        async fn get(&self, key: &str) -> Result<Option<String>, crate::cache::CacheError> {
+    impl Cache for SlowTouch {
+        async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
             self.0.get(key).await
         }
         async fn set(
@@ -1472,23 +1482,19 @@ mod tests {
             key: &str,
             value: &str,
             ttl: Option<Duration>,
-        ) -> Result<(), crate::cache::CacheError> {
+        ) -> Result<(), CacheError> {
             self.0.set(key, value, ttl).await
         }
-        async fn delete(&self, key: &str) -> Result<(), crate::cache::CacheError> {
+        async fn delete(&self, key: &str) -> Result<(), CacheError> {
             self.0.delete(key).await
         }
-        async fn exists(&self, key: &str) -> Result<bool, crate::cache::CacheError> {
+        async fn exists(&self, key: &str) -> Result<bool, CacheError> {
             self.0.exists(key).await
         }
-        async fn clear(&self) -> Result<(), crate::cache::CacheError> {
+        async fn clear(&self) -> Result<(), CacheError> {
             self.0.clear().await
         }
-        async fn touch(
-            &self,
-            key: &str,
-            _ttl: Option<Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+        async fn touch(&self, key: &str, _ttl: Option<Duration>) -> Result<bool, CacheError> {
             let Some(v) = self.0.get(key).await? else {
                 return Ok(false);
             };
@@ -1508,7 +1514,7 @@ mod tests {
         inner.set(&key, "sha:t", None).await.unwrap();
         let held = InFlight::hold(slow, key.clone(), "sha:t".into(), Duration::from_millis(20));
         // Free it once the renewal is inside `touch`.
-        tokio::task::spawn_blocking(move || rx.recv().unwrap())
+        task::spawn_blocking(move || rx.recv().unwrap())
             .await
             .unwrap();
         if by_drop {
@@ -1548,10 +1554,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_handler_longer_than_lock_ttl_keeps_its_key() {
-        let (counter, gate) = (
-            StdArc::new(AtomicUsize::new(0)),
-            StdArc::new(tokio::sync::Notify::new()),
-        );
+        let (counter, gate) = (StdArc::new(AtomicUsize::new(0)), StdArc::new(Notify::new()));
         let handler = {
             let (c, gate) = (counter.clone(), gate.clone());
             move || {
@@ -1571,7 +1574,7 @@ mod tests {
                 .oneshot(keyed("/a").body(Body::empty()).unwrap()),
         );
         while counter.load(Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
+            task::yield_now().await;
         }
         tokio::time::sleep(Duration::from_millis(700)).await;
         // Without renewal the retry runs the gated handler and never returns.
@@ -1663,8 +1666,7 @@ mod tests {
     /// standing in for an auth layer mounted outside the idempotency layer.
     #[cfg(feature = "tenancy")]
     fn with_test_identity(app: Router) -> Router {
-        use crate::{auth::Principal, core::tenant::TenantSlug};
-        app.layer(axum::middleware::from_fn(
+        app.layer(middleware::from_fn(
             |mut req: Request<Body>, next: Next| async move {
                 let h = req.headers();
                 let user = h
@@ -1678,7 +1680,7 @@ mod tests {
                     .and_then(|(id, slug)| Some(TenantSlug::new(id.parse().ok()?, slug)));
                 if let Some(id) = user {
                     req.extensions_mut()
-                        .insert(Principal::user(crate::core::UserId::new(id)));
+                        .insert(Principal::user(UserId::new(id)));
                 }
                 if let Some(t) = org {
                     req.extensions_mut().insert(t);
@@ -1759,12 +1761,12 @@ mod tests {
 
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[async_trait::async_trait]
-    impl crate::tenancy::OrgResolver for XOrgResolver {
+    impl OrgResolver for XOrgResolver {
         async fn resolve(
             &self,
             parts: &Parts,
-            _registry: &crate::sql::Pool,
-        ) -> Result<Option<crate::core::tenant::Org>, crate::tenancy::TenancyError> {
+            _registry: &Pool,
+        ) -> Result<Option<Org>, TenancyError> {
             Ok(parts
                 .headers
                 .get("x-org")
@@ -1781,19 +1783,17 @@ mod tests {
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[tokio::test]
     async fn two_tenants_by_header_on_one_host_do_not_share_replays() {
-        use crate::tenancy::extractors::TenantContext;
-        use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
         let ctx = StdArc::new(TenantContext::new(
             StdArc::new(TenantPools::new(
-                crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
+                SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
             )),
             ChainResolver::new().push(XOrgResolver),
             SessionSecret::from_bytes(vec![1; 32]),
             SessionSecret::from_bytes(vec![2; 32]),
         ));
         let counter = StdArc::new(AtomicUsize::new(0));
-        let app = counting_app(counter.clone(), IdempotencyLayer::new(cache()))
-            .layer(axum::Extension(ctx));
+        let app =
+            counting_app(counter.clone(), IdempotencyLayer::new(cache())).layer(Extension(ctx));
         let send = |org: &'static str| {
             keyed("/a")
                 .header("x-org", org)
@@ -1813,10 +1813,9 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn a_marked_tenant_keys_the_replay_without_a_context() {
-        use crate::core::tenant::{RequestTenant, TenantSlug};
         let counter = StdArc::new(AtomicUsize::new(0));
         let app = counting_app(counter.clone(), IdempotencyLayer::new(cache())).layer(
-            axum::middleware::from_fn(|mut req: Request<Body>, next: Next| async move {
+            middleware::from_fn(|mut req: Request<Body>, next: Next| async move {
                 let id: i64 = req.headers()["x-org-id"].to_str().unwrap().parse().unwrap();
                 req.extensions_mut()
                     .insert(RequestTenant::Tenant(TenantSlug::new(id, "t")));
@@ -1840,8 +1839,7 @@ mod tests {
     /// A counting app on `shared`, marked as tenant `#org:1:t`.
     #[cfg(feature = "tenancy")]
     fn tenant_app(counter: StdArc<AtomicUsize>, shared: BoxedCache) -> Router {
-        use crate::core::tenant::{RequestTenant, TenantSlug};
-        counting_app(counter, IdempotencyLayer::new(shared)).layer(axum::middleware::from_fn(
+        counting_app(counter, IdempotencyLayer::new(shared)).layer(middleware::from_fn(
             |mut req: Request<Body>, next: Next| async move {
                 req.extensions_mut()
                     .insert(RequestTenant::Tenant(TenantSlug::new(1, "t")));
@@ -1888,12 +1886,12 @@ mod tests {
 
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[async_trait::async_trait]
-    impl crate::tenancy::OrgResolver for FailOrX {
+    impl OrgResolver for FailOrX {
         async fn resolve(
             &self,
             parts: &Parts,
-            registry: &crate::sql::Pool,
-        ) -> Result<Option<crate::core::tenant::Org>, crate::tenancy::TenancyError> {
+            registry: &Pool,
+        ) -> Result<Option<Org>, TenancyError> {
             if parts.headers.get("x-org").is_some_and(|v| v == "fail") {
                 return Err(crate::sql::sqlx::Error::PoolTimedOut.into());
             }
@@ -1903,11 +1901,9 @@ mod tests {
 
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     fn with_failing_context(app: Router) -> Router {
-        use crate::tenancy::extractors::TenantContext;
-        use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
-        app.layer(axum::Extension(StdArc::new(TenantContext::new(
+        app.layer(Extension(StdArc::new(TenantContext::new(
             StdArc::new(TenantPools::new(
-                crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
+                SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
             )),
             ChainResolver::new().push(FailOrX),
             SessionSecret::from_bytes(vec![1; 32]),
@@ -2003,16 +1999,16 @@ mod tests {
     /// Counts reads of the marker; with `fail_next` the first one fails.
     struct FlakyMarker {
         inner: BoxedCache,
-        fail_next: std::sync::atomic::AtomicBool,
+        fail_next: AtomicBool,
         reads: AtomicUsize,
     }
 
     #[async_trait::async_trait]
-    impl crate::cache::Cache for FlakyMarker {
-        async fn get(&self, key: &str) -> Result<Option<String>, crate::cache::CacheError> {
+    impl Cache for FlakyMarker {
+        async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
             self.reads.fetch_add(1, Ordering::SeqCst);
             if self.fail_next.swap(false, Ordering::SeqCst) {
-                return Err(crate::cache::CacheError::Connection("blip".into()));
+                return Err(CacheError::Connection("blip".into()));
             }
             self.inner.get(key).await
         }
@@ -2021,26 +2017,22 @@ mod tests {
             key: &str,
             value: &str,
             ttl: Option<Duration>,
-        ) -> Result<(), crate::cache::CacheError> {
+        ) -> Result<(), CacheError> {
             self.inner.set(key, value, ttl).await
         }
-        async fn delete(&self, key: &str) -> Result<(), crate::cache::CacheError> {
+        async fn delete(&self, key: &str) -> Result<(), CacheError> {
             self.inner.delete(key).await
         }
-        async fn delete_if(&self, k: &str, v: &str) -> Result<bool, crate::cache::CacheError> {
+        async fn delete_if(&self, k: &str, v: &str) -> Result<bool, CacheError> {
             self.inner.delete_if(k, v).await
         }
-        async fn exists(&self, key: &str) -> Result<bool, crate::cache::CacheError> {
+        async fn exists(&self, key: &str) -> Result<bool, CacheError> {
             self.inner.exists(key).await
         }
-        async fn clear(&self) -> Result<(), crate::cache::CacheError> {
+        async fn clear(&self) -> Result<(), CacheError> {
             self.inner.clear().await
         }
-        async fn touch(
-            &self,
-            key: &str,
-            ttl: Option<Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+        async fn touch(&self, key: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
             self.inner.touch(key, ttl).await
         }
     }

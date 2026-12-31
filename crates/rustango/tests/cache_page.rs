@@ -7,19 +7,23 @@
 // Layers here are `tenant_agnostic`: under `tenancy` there is no tenant
 // context. Tenant keying is covered in `cache_page_tenant.rs`.
 
+use axum::response::Response;
+use rustango::i18n::middleware::{ActiveLocale, LocaleMiddleware};
+use rustango::middleware::csp_nonce::{CspNonceLayer, Nonce, CSP_NONCE_PLACEHOLDER};
+use std::io;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Body;
-use axum::http::{header, Method, Request, StatusCode};
+use axum::body::{Body, Bytes};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::routing::{get, post};
-use axum::Router;
+use axum::{Extension, Router};
 use http_body_util::BodyExt as _;
 use rustango::cache::page::{
-    never_cache, patch_vary_headers, vary_on, CacheControl, CachePageLayer,
+    never_cache, patch_vary_headers, vary_on, CacheControl, CachePageLayer, PageKey,
 };
-use rustango::cache::InMemoryCache;
+use rustango::cache::{Cache, CacheError, InMemoryCache};
 use tower::ServiceExt as _;
 
 async fn body_to_string(body: Body) -> String {
@@ -189,7 +193,7 @@ async fn vary_on_partitions_cache_per_header_value() {
     let app: Router = Router::new()
         .route(
             "/p",
-            get(|headers: axum::http::HeaderMap| async move {
+            get(|headers: HeaderMap| async move {
                 let n = COUNTER.fetch_add(1, Ordering::SeqCst);
                 let lang = headers
                     .get(header::ACCEPT_LANGUAGE)
@@ -332,7 +336,7 @@ async fn multi_value_headers_survive_round_trip() {
     // cache HIT. Uses `Link` — a legitimately multi-valued *and*
     // cacheable header. (`Set-Cookie` is never cached, see
     // `response_setting_a_cookie_is_never_cached`.)
-    use axum::http::{HeaderName, HeaderValue};
+    use axum::http::HeaderName;
     let link = HeaderName::from_static("link");
     let cache = Arc::new(InMemoryCache::new());
     let app: Router = Router::new()
@@ -341,7 +345,7 @@ async fn multi_value_headers_survive_round_trip() {
             get(move || {
                 let link = link.clone();
                 async move {
-                    let mut resp = axum::response::Response::new(Body::from("ok"));
+                    let mut resp = Response::new(Body::from("ok"));
                     resp.headers_mut().append(
                         link.clone(),
                         HeaderValue::from_static("</a.css>; rel=preload"),
@@ -513,7 +517,6 @@ async fn vary_response_header_is_set_for_partitioned_responses() {
 /// apps don't get cross-tenant hits without explicit configuration.
 #[tokio::test]
 async fn host_header_partitions_cache_by_default() {
-    use std::sync::atomic::AtomicU32;
     static COUNTER: AtomicU32 = AtomicU32::new(0);
     COUNTER.store(0, Ordering::SeqCst);
 
@@ -521,7 +524,7 @@ async fn host_header_partitions_cache_by_default() {
     let app: Router = Router::new()
         .route(
             "/tenant",
-            get(|hdr: axum::http::HeaderMap| async move {
+            get(|hdr: HeaderMap| async move {
                 let n = COUNTER.fetch_add(1, Ordering::SeqCst);
                 let host = hdr
                     .get(header::HOST)
@@ -768,8 +771,8 @@ async fn query_body_read_error_is_400() {
     let app = query_app(&COUNTER, cache, true);
 
     let broken = futures_util::stream::iter(vec![
-        Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"q=")),
-        Err(std::io::Error::other("reset")),
+        Ok::<_, io::Error>(Bytes::from_static(b"q=")),
+        Err(io::Error::other("reset")),
     ]);
     let req = Request::builder()
         .method(Method::from_bytes(b"QUERY").unwrap())
@@ -819,7 +822,7 @@ async fn response_setting_a_cookie_is_never_cached() {
             "/me",
             get(|| async {
                 let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-                axum::response::Response::builder()
+                Response::builder()
                     .status(StatusCode::OK)
                     .header(header::SET_COOKIE, format!("session=user-{n}"))
                     .body(Body::from(format!("hi user-{n}")))
@@ -865,7 +868,7 @@ async fn private_response_is_not_cached() {
             "/priv",
             get(|| async {
                 let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-                axum::response::Response::builder()
+                Response::builder()
                     .status(StatusCode::OK)
                     .header(header::CACHE_CONTROL, "private, max-age=60")
                     .body(Body::from(format!("body-{n}")))
@@ -944,7 +947,7 @@ async fn request_with_api_key_bypasses_shared_cache_by_default() {
     let app: Router = Router::new()
         .route(
             "/k",
-            get(|headers: axum::http::HeaderMap| async move {
+            get(|headers: HeaderMap| async move {
                 let n = COUNTER.fetch_add(1, Ordering::SeqCst);
                 let who = headers
                     .get("x-api-key")
@@ -988,7 +991,7 @@ async fn an_added_credential_header_bypasses_shared_cache() {
     let app: Router = Router::new()
         .route(
             "/t",
-            get(|headers: axum::http::HeaderMap| async move {
+            get(|headers: HeaderMap| async move {
                 let n = COUNTER.fetch_add(1, Ordering::SeqCst);
                 let who = headers
                     .get("x-team-token")
@@ -1093,7 +1096,7 @@ fn get_req(uri: &str, headers: &[(header::HeaderName, &str)]) -> Request<Body> {
     b.body(Body::empty()).unwrap()
 }
 
-fn cache_status(resp: &axum::response::Response) -> Option<&str> {
+fn cache_status(resp: &Response) -> Option<&str> {
     resp.headers()
         .get("x-cache-status")
         .and_then(|h| h.to_str().ok())
@@ -1137,7 +1140,6 @@ async fn compressed_response_is_not_replayed_to_other_encodings() {
 /// One language is not replayed to every client under `LocaleMiddleware`.
 #[tokio::test]
 async fn localized_response_is_not_replayed_to_other_languages() {
-    use rustango::i18n::middleware::{ActiveLocale, LocaleMiddleware};
     let app = |layer: CachePageLayer| -> Router {
         Router::new()
             .route("/l", get(|l: ActiveLocale| async move { l.0 }))
@@ -1178,7 +1180,6 @@ async fn vary_star_is_not_cached() {
 /// vary value. Other paths and hosts keep theirs.
 #[tokio::test]
 async fn invalidate_purges_every_variant_of_the_path() {
-    use rustango::cache::page::PageKey;
     let hits = Arc::new(AtomicU32::new(0));
     let h = hits.clone();
     let layer = CachePageLayer::new(Arc::new(InMemoryCache::new()))
@@ -1243,7 +1244,6 @@ async fn invalidate_purges_every_variant_of_the_path() {
 #[tokio::test]
 async fn nested_routers_do_not_share_pages() {
     use axum::extract::OriginalUri;
-    use rustango::cache::page::PageKey;
     let layer = CachePageLayer::new(Arc::new(InMemoryCache::new())).tenant_agnostic(true);
     let inner: Router = Router::new()
         .route(
@@ -1288,31 +1288,19 @@ struct Counting {
 }
 
 #[async_trait::async_trait]
-impl rustango::cache::Cache for Counting {
-    async fn touch(
-        &self,
-        k: &str,
-        ttl: Option<std::time::Duration>,
-    ) -> Result<bool, rustango::cache::CacheError> {
+impl Cache for Counting {
+    async fn touch(&self, k: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
         self.inner.touch(k, ttl).await
     }
-    async fn get(&self, key: &str) -> Result<Option<String>, rustango::cache::CacheError> {
+    async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
         self.text_calls.fetch_add(1, Ordering::SeqCst);
         self.inner.get(key).await
     }
-    async fn set(
-        &self,
-        key: &str,
-        value: &str,
-        ttl: Option<Duration>,
-    ) -> Result<(), rustango::cache::CacheError> {
+    async fn set(&self, key: &str, value: &str, ttl: Option<Duration>) -> Result<(), CacheError> {
         self.text_calls.fetch_add(1, Ordering::SeqCst);
         self.inner.set(key, value, ttl).await
     }
-    async fn get_bytes(
-        &self,
-        key: &str,
-    ) -> Result<Option<axum::body::Bytes>, rustango::cache::CacheError> {
+    async fn get_bytes(&self, key: &str) -> Result<Option<Bytes>, CacheError> {
         self.bytes_calls.fetch_add(1, Ordering::SeqCst);
         self.inner.get_bytes(key).await
     }
@@ -1321,18 +1309,18 @@ impl rustango::cache::Cache for Counting {
         key: &str,
         value: &[u8],
         ttl: Option<Duration>,
-    ) -> Result<(), rustango::cache::CacheError> {
+    ) -> Result<(), CacheError> {
         self.bytes_calls.fetch_add(1, Ordering::SeqCst);
         key.clone_into(&mut self.last_key.lock().unwrap());
         self.inner.set_bytes(key, value, ttl).await
     }
-    async fn delete(&self, key: &str) -> Result<(), rustango::cache::CacheError> {
+    async fn delete(&self, key: &str) -> Result<(), CacheError> {
         self.inner.delete(key).await
     }
-    async fn exists(&self, key: &str) -> Result<bool, rustango::cache::CacheError> {
+    async fn exists(&self, key: &str) -> Result<bool, CacheError> {
         self.inner.exists(key).await
     }
-    async fn clear(&self) -> Result<(), rustango::cache::CacheError> {
+    async fn clear(&self) -> Result<(), CacheError> {
         self.inner.clear().await
     }
 }
@@ -1389,9 +1377,7 @@ async fn an_old_json_entry_is_a_miss_then_replaced() {
     app.clone().oneshot(get_req("/bin", &[])).await.unwrap();
     let key = cache.last_key.lock().unwrap().clone();
     let old = r#"{"status":200,"headers":[["content-type","text/plain"]],"body_b64":"b2xk"}"#;
-    rustango::cache::Cache::set(&cache.inner, &key, old, None)
-        .await
-        .unwrap();
+    Cache::set(&cache.inner, &key, old, None).await.unwrap();
 
     let resp = app.clone().oneshot(get_req("/bin", &[])).await.unwrap();
     assert_eq!(cache_status(&resp), Some("MISS"));
@@ -1404,7 +1390,7 @@ async fn an_old_json_entry_is_a_miss_then_replaced() {
 
 // ---------------------------------------------------------------- CSP nonce
 
-fn csp_nonce_of(resp: &axum::response::Response) -> String {
+fn csp_nonce_of(resp: &Response) -> String {
     let csp = resp.headers()["content-security-policy"].to_str().unwrap();
     let start = csp.find("'nonce-").expect("a nonce source") + "'nonce-".len();
     csp[start..].split('\'').next().unwrap().to_owned()
@@ -1425,8 +1411,6 @@ async fn two_nonced_gets(app: Router) -> Vec<(String, String, Option<String>)> {
 }
 
 fn nonced_route() -> Router {
-    use axum::Extension;
-    use rustango::middleware::csp_nonce::{Nonce, CSP_NONCE_PLACEHOLDER};
     Router::new().route(
         "/n",
         get(|Extension(n): Extension<Nonce>| async move {
@@ -1445,7 +1429,7 @@ fn nonced_route() -> Router {
 /// the body too, so its inline scripts still run.
 #[tokio::test]
 async fn a_cached_page_inside_the_nonce_layer_gets_the_new_nonce() {
-    use rustango::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
+    use rustango::middleware::csp_nonce::CspNonceRouterExt as _;
     let cache = Arc::new(InMemoryCache::new());
     let app = nonced_route()
         .layer(CachePageLayer::new(cache).tenant_agnostic(true))
@@ -1466,7 +1450,7 @@ async fn a_cached_page_inside_the_nonce_layer_gets_the_new_nonce() {
 /// every visitor, so the page is not stored.
 #[tokio::test]
 async fn a_nonced_page_outside_the_nonce_layer_is_not_cached() {
-    use rustango::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
+    use rustango::middleware::csp_nonce::CspNonceRouterExt as _;
     let cache = Arc::new(InMemoryCache::new());
     let app = nonced_route()
         .csp_nonce(CspNonceLayer::default())
@@ -1483,10 +1467,7 @@ async fn a_nonced_page_outside_the_nonce_layer_is_not_cached() {
 #[tokio::test]
 async fn a_reflected_cache_token_never_gets_the_visitors_nonce() {
     use axum::extract::RawQuery;
-    use axum::Extension;
-    use rustango::middleware::csp_nonce::{
-        CspNonceLayer, CspNonceRouterExt as _, Nonce, CSP_NONCE_PLACEHOLDER,
-    };
+    use rustango::middleware::csp_nonce::CspNonceRouterExt as _;
     let cache = Arc::new(InMemoryCache::new());
     let app = Router::new()
         .route(
@@ -1529,7 +1510,7 @@ fn echo_vary_app(cache: Arc<InMemoryCache>, name: &'static str) -> Router {
     Router::new()
         .route(
             "/v",
-            get(move |headers: axum::http::HeaderMap| async move {
+            get(move |headers: HeaderMap| async move {
                 let all: Vec<String> = headers
                     .get_all(name)
                     .iter()
@@ -1588,7 +1569,7 @@ async fn a_non_utf8_vary_value_does_not_fill_the_missing_entry() {
         .uri("/v")
         .header(
             header::ACCEPT_LANGUAGE,
-            axum::http::HeaderValue::from_bytes(b"\xffen").unwrap(),
+            HeaderValue::from_bytes(b"\xffen").unwrap(),
         )
         .body(Body::empty())
         .unwrap();
@@ -1607,7 +1588,6 @@ async fn a_non_utf8_vary_value_does_not_fill_the_missing_entry() {
 /// variant does not come back when that default runs out.
 #[tokio::test]
 async fn a_short_default_ttl_does_not_resurrect_purged_pages() {
-    use rustango::cache::page::PageKey;
     let hits = Arc::new(AtomicU32::new(0));
     let h = hits.clone();
     let cache = Arc::new(InMemoryCache::with_default_ttl(Duration::from_millis(200)));
@@ -1703,16 +1683,10 @@ async fn a_locale_layer_outside_the_cache_keys_the_page_by_language() {
     let app: Router = Router::new()
         .route(
             "/home",
-            get(
-                |l: axum::Extension<rustango::i18n::middleware::ActiveLocale>| async move {
-                    l.0 .0.clone()
-                },
-            ),
+            get(|l: Extension<ActiveLocale>| async move { l.0 .0.clone() }),
         )
         .layer(CachePageLayer::new(cache).tenant_agnostic(true))
-        .layer(rustango::i18n::middleware::LocaleMiddleware::new(&[
-            "en", "fr",
-        ]));
+        .layer(LocaleMiddleware::new(&["en", "fr"]));
     for (lang, want) in [("fr", "fr"), ("en", "en"), ("fr", "fr")] {
         let r = app
             .clone()
@@ -1760,7 +1734,7 @@ async fn a_page_that_mints_a_session_token_is_not_stored() {
 /// A name on a second `Vary` line stays when another one is added.
 #[test]
 fn patch_vary_keeps_every_line() {
-    let mut headers = axum::http::HeaderMap::new();
+    let mut headers = HeaderMap::new();
     headers.append(header::VARY, "Accept".parse().unwrap());
     headers.append(header::VARY, "Cookie".parse().unwrap());
     patch_vary_headers(&mut headers, &["Origin", "cookie"]);

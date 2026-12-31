@@ -59,7 +59,7 @@ use axum::http::{Response, StatusCode};
 use axum::middleware::Next;
 use axum::response::IntoResponse;
 use axum::routing::get;
-use axum::Router;
+use axum::{Extension, Router};
 
 use crate::http::api_errors::ApiError;
 use crate::http::body::collect_capped;
@@ -152,10 +152,10 @@ pub fn livereload_router_with(layer: LiveReloadLayer) -> Router {
     let session = layer.session.clone();
     Router::new()
         .route(ENDPOINT, get(check))
-        .layer(axum::Extension(EndpointSession { session }))
+        .layer(Extension(EndpointSession { session }))
 }
 
-async fn check(axum::Extension(es): axum::Extension<EndpointSession>) -> impl IntoResponse {
+async fn check(Extension(es): Extension<EndpointSession>) -> impl IntoResponse {
     (
         [(
             SESSION_HEADER,
@@ -241,7 +241,9 @@ fn random_session() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::secrets;
     use axum::body::to_bytes;
+    use axum::response::Html;
 
     #[test]
     fn random_session_unique() {
@@ -275,7 +277,7 @@ mod tests {
     #[test]
     fn inject_script_inserts_before_body_close() {
         let html = "<html><body>Hello</body></html>";
-        let session = crate::testkit::secrets::password("session");
+        let session = secrets::password("session");
         let out = inject_script(html, &session, 1000, "");
         assert!(out.contains("<script>"));
         let body_close = out.find("</body>").unwrap();
@@ -288,19 +290,14 @@ mod tests {
     #[test]
     fn inject_script_appends_when_no_body_tag() {
         let html = "<p>fragment</p>";
-        let out = inject_script(html, &crate::testkit::secrets::password("session"), 500, "");
+        let out = inject_script(html, &secrets::password("session"), 500, "");
         assert!(out.starts_with("<p>fragment</p>"));
         assert!(out.contains("<script>"));
     }
 
     #[test]
     fn inject_script_uses_endpoint_constant() {
-        let out = inject_script(
-            "<body></body>",
-            &crate::testkit::secrets::password("session"),
-            100,
-            "",
-        );
+        let out = inject_script("<body></body>", &secrets::password("session"), 100, "");
         assert!(out.contains(ENDPOINT));
     }
 
@@ -316,7 +313,7 @@ mod tests {
         use crate::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt};
         use tower::ServiceExt;
         let app = Router::new()
-            .route("/", get(|| async { axum::response::Html("<body></body>") }))
+            .route("/", get(|| async { Html("<body></body>") }))
             .livereload(LiveReloadLayer::dev())
             .csp_nonce(CspNonceLayer::default());
         let resp = app
@@ -344,7 +341,7 @@ mod tests {
     #[tokio::test]
     async fn the_script_and_the_endpoint_share_a_session() {
         let app = Router::new()
-            .route("/", get(|| async { axum::response::Html("<body></body>") }))
+            .route("/", get(|| async { Html("<body></body>") }))
             .merge(livereload_router())
             .livereload(LiveReloadLayer::dev());
         let page = text(answer(app.clone(), "/").await).await;
@@ -358,21 +355,18 @@ mod tests {
     async fn only_whole_plain_html_gets_the_script() {
         const BIG: usize = 17 << 20;
         let html = |name: &'static str, value: &'static str| {
-            get(move || async move { ([(name, value)], axum::response::Html("<body></body>")) })
+            get(move || async move { ([(name, value)], Html("<body></body>")) })
         };
         let app = Router::new()
             .route("/gzip", html("content-encoding", "gzip"))
             .route(
                 "/part",
                 get(|| async {
-                    let page = axum::response::Html("<body></body>");
-                    (axum::http::StatusCode::PARTIAL_CONTENT, page)
+                    let page = Html("<body></body>");
+                    (StatusCode::PARTIAL_CONTENT, page)
                 }),
             )
-            .route(
-                "/big",
-                get(|| async { axum::response::Html("x".repeat(BIG)) }),
-            )
+            .route("/big", get(|| async { Html("x".repeat(BIG)) }))
             .route(
                 "/case",
                 get(|| async { ([("content-type", "Text/HTML")], "<body></body>") }),
@@ -395,7 +389,7 @@ mod tests {
                 "/",
                 get(|| async {
                     let parts = [Ok("<body>"), Err(std::io::Error::other("broken"))];
-                    axum::response::Html(Body::from_stream(futures_util::stream::iter(parts)))
+                    Html(Body::from_stream(futures_util::stream::iter(parts)))
                 }),
             )
             .livereload(LiveReloadLayer::dev());

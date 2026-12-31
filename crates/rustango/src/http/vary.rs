@@ -1,14 +1,18 @@
 //! `Vary` header merging shared by the response layers.
 
-use axum::http::header::VARY;
-use axum::http::{HeaderMap, HeaderValue};
+use axum::http::header::{CACHE_CONTROL, VARY};
+#[cfg(any(feature = "cache-page", all(feature = "admin", feature = "cache")))]
+use axum::http::HeaderName;
+use axum::http::{header, HeaderMap, HeaderValue};
+#[cfg(any(feature = "tenancy", feature = "mcp"))]
+use axum::response::Response;
 
 /// Request headers that carry a caller credential.
 #[cfg(any(feature = "cache-page", all(feature = "admin", feature = "cache")))]
-pub(crate) const CREDENTIAL_HEADERS: [axum::http::HeaderName; 3] = [
-    axum::http::header::AUTHORIZATION,
-    axum::http::header::COOKIE,
-    axum::http::HeaderName::from_static("x-api-key"),
+pub(crate) const CREDENTIAL_HEADERS: [HeaderName; 3] = [
+    header::AUTHORIZATION,
+    header::COOKIE,
+    HeaderName::from_static("x-api-key"),
 ];
 
 /// Add `token` to `Vary` unless it (or `*`) is already listed, folding
@@ -50,7 +54,7 @@ pub(crate) fn add_vary_name(headers: &mut HeaderMap, token: &str) {
 /// Whether any `Cache-Control` line holds `directive`, with or without a value.
 pub(crate) fn has_directive(headers: &HeaderMap, directive: &str) -> bool {
     headers
-        .get_all(axum::http::header::CACHE_CONTROL)
+        .get_all(header::CACHE_CONTROL)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(','))
@@ -71,7 +75,6 @@ pub(crate) fn has_directive(headers: &HeaderMap, directive: &str) -> bool {
     allow(dead_code)
 )]
 pub(crate) fn mark_private(headers: &mut HeaderMap) {
-    use axum::http::header::CACHE_CONTROL;
     // Every line, so a `no-store` on a second one survives the rewrite.
     let mut directives: Vec<String> = headers
         .get_all(CACHE_CONTROL)
@@ -95,7 +98,6 @@ pub(crate) fn mark_private(headers: &mut HeaderMap) {
     allow(dead_code)
 )]
 pub(crate) fn mark_no_store(headers: &mut HeaderMap) {
-    use axum::http::header::CACHE_CONTROL;
     mark_private(headers);
     if has_directive(headers, "no-store") {
         return;
@@ -112,8 +114,8 @@ pub(crate) fn mark_no_store(headers: &mut HeaderMap) {
 /// A reply that carries or refuses a credential: `no-store` and
 /// `Pragma: no-cache` (RFC 6749 §5.1). For `middleware::map_response`.
 #[cfg(any(feature = "tenancy", feature = "mcp"))]
-pub(crate) async fn token_reply(mut resp: axum::response::Response) -> axum::response::Response {
-    use axum::http::header::{CACHE_CONTROL, PRAGMA};
+pub(crate) async fn token_reply(mut resp: Response) -> Response {
+    use axum::http::header::PRAGMA;
     let h = resp.headers_mut();
     h.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(PRAGMA, HeaderValue::from_static("no-cache"));
@@ -138,7 +140,6 @@ mod tests {
     /// Every `Cache-Control` line is kept; only `public` goes.
     #[test]
     fn mark_private_keeps_directives_from_every_line() {
-        use axum::http::header::CACHE_CONTROL;
         let mut h = HeaderMap::new();
         h.append(
             CACHE_CONTROL,
@@ -176,7 +177,6 @@ mod tests {
 
     #[test]
     fn a_directive_is_found_on_any_line_with_or_without_a_value() {
-        use axum::http::header::CACHE_CONTROL;
         let mut h = HeaderMap::new();
         h.append(CACHE_CONTROL, HeaderValue::from_static("max-age=60"));
         h.append(

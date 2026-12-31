@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustango::cache::{
-    get_json, get_or_set, set_json, BoxedCache, Cache, InMemoryCache, NullCache,
+    get_json, get_or_set, set_json, BoxedCache, Cache, FileCache, InMemoryCache, NullCache,
+    ScopedCache,
 };
 
 #[path = "support/cache_compare_rules.rs"]
@@ -18,7 +19,7 @@ mod cache_incr_parity;
 async fn memory_and_file_follow_the_shared_incr_rules() {
     cache_incr_parity::assert_incr_rules(&InMemoryCache::new(), "memory").await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let file = rustango::cache::FileCache::new(dir.path());
+    let file = FileCache::new(dir.path());
     cache_incr_parity::assert_incr_rules(&file, "file").await;
 }
 
@@ -27,9 +28,9 @@ async fn memory_and_file_follow_the_shared_incr_rules() {
 async fn memory_and_file_replace_only_live_keys() {
     cache_incr_parity::assert_replace_rules(&InMemoryCache::new(), "memory").await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let file = rustango::cache::FileCache::new(dir.path());
+    let file = FileCache::new(dir.path());
     cache_incr_parity::assert_replace_rules(&file, "file").await;
-    let scoped = rustango::cache::ScopedCache::new(Arc::new(InMemoryCache::new()), "acme");
+    let scoped = ScopedCache::new(Arc::new(InMemoryCache::new()), "acme");
     cache_incr_parity::assert_replace_rules(&scoped, "scoped").await;
 }
 
@@ -37,9 +38,9 @@ async fn memory_and_file_replace_only_live_keys() {
 #[tokio::test]
 async fn memory_file_and_scoped_compare_before_they_act() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let file = rustango::cache::FileCache::new(dir.path());
+    let file = FileCache::new(dir.path());
     let memory = InMemoryCache::new();
-    let scoped = rustango::cache::ScopedCache::new(Arc::new(InMemoryCache::new()), "acme");
+    let scoped = ScopedCache::new(Arc::new(InMemoryCache::new()), "acme");
     tokio::join!(
         cache_compare_rules::assert_compare_rules(&memory, "memory"),
         cache_compare_rules::assert_compare_rules(&file, "file"),
@@ -544,22 +545,18 @@ async fn get_or_does_not_write_default_back() {
 /// built on it (lockout, distributed lock, rate limit) rely on this.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn inmemory_incr_is_atomic_under_contention() {
-    use std::sync::Arc;
-    let cache: Arc<rustango::cache::InMemoryCache> =
-        Arc::new(rustango::cache::InMemoryCache::new());
+    let cache: Arc<InMemoryCache> = Arc::new(InMemoryCache::new());
     let mut handles = Vec::new();
     for _ in 0..100 {
         let c = cache.clone();
         handles.push(tokio::spawn(async move {
-            rustango::cache::Cache::incr(&*c, "counter", 1, None)
-                .await
-                .unwrap()
+            Cache::incr(&*c, "counter", 1, None).await.unwrap()
         }));
     }
     for h in handles {
         h.await.unwrap();
     }
-    let final_val = rustango::cache::Cache::get(&*cache, "counter")
+    let final_val = Cache::get(&*cache, "counter")
         .await
         .unwrap()
         .and_then(|s| s.parse::<i64>().ok())
@@ -572,16 +569,12 @@ async fn inmemory_incr_is_atomic_under_contention() {
 /// a racy exists+set; `DistributedLock` acquire relies on this.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn inmemory_add_is_atomic_under_contention() {
-    use std::sync::Arc;
-    let cache: Arc<rustango::cache::InMemoryCache> =
-        Arc::new(rustango::cache::InMemoryCache::new());
+    let cache: Arc<InMemoryCache> = Arc::new(InMemoryCache::new());
     let mut handles = Vec::new();
     for _ in 0..100 {
         let c = cache.clone();
         handles.push(tokio::spawn(async move {
-            rustango::cache::Cache::add(&*c, "once", "v", None)
-                .await
-                .unwrap()
+            Cache::add(&*c, "once", "v", None).await.unwrap()
         }));
     }
     let mut winners = 0;
@@ -600,7 +593,7 @@ async fn memory_and_file_incr_overflow_is_an_error() {
     let dir = std::env::temp_dir().join(format!("rustango-incr-ovf-{}", std::process::id()));
     let caches: [Box<dyn Cache>; 2] = [
         Box::new(InMemoryCache::new()),
-        Box::new(rustango::cache::FileCache::new(&dir)),
+        Box::new(FileCache::new(&dir)),
     ];
     for cache in caches {
         cache

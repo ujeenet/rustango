@@ -5,7 +5,9 @@
 
 #![cfg(all(feature = "tenancy", any(feature = "postgres", feature = "mysql")))]
 
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 
 use serde_json::{json, Value};
 
@@ -36,7 +38,7 @@ impl Tenant {
         let admin = b.admin_url(test)?;
         // The rule lock serialises every test that installs the rule.
         let rule = test_rule::warehouse(NoTenant::Error).await;
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static SEQ: AtomicU64 = AtomicU64::new(0);
         let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let hex = format!("{:012x}", u64::from(std::process::id()) * 1000 + 600 + n);
         let (own, dw) = (format!("app_{hex}_web"), format!("app_{hex}_dw"));
@@ -155,8 +157,8 @@ fn put(dir: &Path, id: &str, parents: &[&str], ops: Value) {
     let v = json!({"engine": 2, "format": if moves { 2 } else { 1 }, "id": id,
                    "app": "project", "parents": parents, "target": "tenant",
                    "operations": ops});
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join(format!("{id}.json")), v.to_string()).unwrap();
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join(format!("{id}.json")), v.to_string()).unwrap();
 }
 
 fn id() -> Value {

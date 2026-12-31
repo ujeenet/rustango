@@ -2,8 +2,11 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use chrono::{DateTime, Utc};
+use rustango::orm::audit;
 use rustango::prelude::*;
 use rustango::sql::{Auto, Pool};
+use rustango::testkit::matrix;
 use rustango::{tri_dialect_test, Model};
 use uuid::Uuid;
 
@@ -49,7 +52,7 @@ pub struct Seat {
 #[rustango(table = "v71934_ticket", app = "v71934")]
 pub struct Ticket {
     #[rustango(auto_now_add)]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
     #[rustango(primary_key)]
     pub id: Auto<i64>,
     #[rustango(max_length = 32)]
@@ -61,7 +64,7 @@ pub struct Ticket {
 #[rustango(table = "v71934_stamp", app = "v71934")]
 pub struct Stamp {
     #[rustango(auto_now_add)]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
     #[rustango(primary_key, default_uuid_v7)]
     pub id: Auto<Uuid>,
 }
@@ -75,9 +78,9 @@ pub struct Badge {
     #[rustango(max_length = 32, unique)]
     pub name: String,
     #[rustango(auto_now_add)]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
     #[rustango(auto_now)]
-    pub updated_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub updated_at: Auto<DateTime<Utc>>,
 }
 
 /// Never created, so every insert fails.
@@ -87,18 +90,16 @@ pub struct Missing {
     #[rustango(primary_key, default_uuid_v7)]
     pub id: Auto<Uuid>,
     #[rustango(auto_now_add)]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
 }
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Badge>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Ticket>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Stamp>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Item>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Note>(pool).await;
-    rustango::orm::audit::ensure_table(pool)
-        .await
-        .expect("audit table");
+    matrix::fresh_table::<Badge>(pool).await;
+    matrix::fresh_table::<Ticket>(pool).await;
+    matrix::fresh_table::<Stamp>(pool).await;
+    matrix::fresh_table::<Item>(pool).await;
+    matrix::fresh_table::<Note>(pool).await;
+    audit::ensure_table(pool).await.expect("audit table");
 }
 
 fn item(name: &str, score: i64) -> Item {
@@ -134,7 +135,7 @@ async fn audited_insert_fills_the_pk(pool: &Pool) {
         name: "b".into(),
     };
     m.save(pool).await.expect("audited save_pool");
-    let entries = rustango::orm::audit::fetch_for_entity(pool, "v71934_note", &id.to_string())
+    let entries = audit::fetch_for_entity(pool, "v71934_note", &id.to_string())
         .await
         .expect("audit rows");
     assert_eq!(entries.len(), 1, "one audit row for the insert");
@@ -143,7 +144,7 @@ async fn audited_insert_fills_the_pk(pool: &Pool) {
 
 /// An audited upsert keeps the stored row's key, in the struct and in the log.
 async fn audited_upsert_reads_the_stored_pk_back(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Seat>(pool).await;
+    matrix::fresh_table::<Seat>(pool).await;
     let seat = |guest: &str| Seat {
         id: Auto::Unset,
         room: 1,
@@ -163,7 +164,7 @@ async fn audited_upsert_reads_the_stored_pk_back(pool: &Pool) {
     assert_eq!((stored.len(), stored[0].guest.as_str()), (1, "bob"));
     assert_eq!(stored[0].id.get(), first.id.get());
     let key = first.id.get().expect("id filled").to_string();
-    let log = rustango::orm::audit::fetch_for_entity(pool, "v71934_seat", &key)
+    let log = audit::fetch_for_entity(pool, "v71934_seat", &key)
         .await
         .expect("audit rows");
     let mut ops: Vec<_> = log.iter().map(|e| e.operation.as_str()).collect();
@@ -311,7 +312,7 @@ async fn pg_bulk_insert_set_pk_fills_unset_timestamps(pool: &Pool) {
             name: format!("t{id}"),
         };
         // One row sets its own stamp: a mixed set/unset batch keeps it.
-        let at = chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("ts");
+        let at = DateTime::from_timestamp(1_700_000_000, 0).expect("ts");
         let mut rows = vec![ticket(10), ticket(11), ticket(12)];
         rows[2].created_at = Auto::Set(at);
         Ticket::bulk_insert(&mut rows, &pg.clone().into())
@@ -337,7 +338,7 @@ async fn save_writes_the_auto_now_stamp_back(pool: &Pool) {
         updated_at: Auto::Unset,
     };
     b.insert(pool).await.expect("insert");
-    let old = chrono::DateTime::from_timestamp(1_600_000_000, 0).expect("ts");
+    let old = DateTime::from_timestamp(1_600_000_000, 0).expect("ts");
     let id = *b.id.get().expect("id");
     let stored = |pool: &Pool| {
         let qs = Badge::objects().filter("id", id);
@@ -350,9 +351,7 @@ async fn save_writes_the_auto_now_stamp_back(pool: &Pool) {
         }
     };
     // The row keeps microseconds; memory keeps the clock's nanoseconds.
-    let same = |a: chrono::DateTime<chrono::Utc>, b: chrono::DateTime<chrono::Utc>| {
-        a.timestamp_micros() == b.timestamp_micros()
-    };
+    let same = |a: DateTime<Utc>, b: DateTime<Utc>| a.timestamp_micros() == b.timestamp_micros();
 
     b.updated_at = Auto::Set(old);
     b.save(pool).await.expect("save_pool");
@@ -414,7 +413,7 @@ async fn pg_upsert_stamps_auto_now(pool: &Pool) {
             updated_at: Auto::Unset,
         };
         b.insert(pool).await.expect("insert");
-        let old = chrono::DateTime::from_timestamp(1_600_000_000, 0).expect("ts");
+        let old = DateTime::from_timestamp(1_600_000_000, 0).expect("ts");
         b.updated_at = Auto::Set(old);
         b.upsert(&pg.clone().into()).await.expect("upsert");
         let mem = *b.updated_at.get().expect("stamp");

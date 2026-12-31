@@ -7,6 +7,9 @@
     feature = "testkit"
 ))]
 
+#[cfg(feature = "totp")]
+use rustango::admin::totp_store;
+use rustango::auth::passwords;
 use rustango::prelude::*;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
@@ -20,7 +23,7 @@ use http_body_util::BodyExt;
 use rustango::admin::AdminUser;
 use rustango::orm::audit::AuditLog;
 use rustango::sql::{Auto, Pool};
-use rustango::{tri_dialect_test, Model};
+use rustango::{testkit, tri_dialect_test, Model};
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone)]
@@ -35,19 +38,17 @@ pub struct Note {
 
 async fn setup(pool: &Pool) {
     // Shared with other suites: create what is missing, never drop.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
-    rustango::testkit::add_missing_columns::<AdminUser>(pool)
+    testkit::add_missing_columns::<AdminUser>(pool)
         .await
         .expect("admin user columns");
     rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
     #[cfg(feature = "totp")]
-    rustango::admin::totp_store::ensure_table(pool)
-        .await
-        .expect("totp table");
+    totp_store::ensure_table(pool).await.expect("totp table");
     rustango::testkit::matrix::fresh_table::<Note>(pool).await;
 }
 
@@ -244,11 +245,7 @@ async fn password_verbs_replace_the_hash(pool: &Pool) {
     .expect("reset-password");
     assert!(out.contains("password reset"), "{out}");
     let after = reload(pool, &me.username).await;
-    assert!(rustango::auth::passwords::verify(
-        &secrets::password("Reset-pw-0001"),
-        &after.password_hash
-    )
-    .unwrap());
+    assert!(passwords::verify(&secrets::password("Reset-pw-0001"), &after.password_hash).unwrap());
 
     let wrong = manage(
         pool,
@@ -277,11 +274,7 @@ async fn password_verbs_replace_the_hash(pool: &Pool) {
     .await
     .expect("change-password");
     let after = reload(pool, &me.username).await;
-    assert!(rustango::auth::passwords::verify(
-        &secrets::password("Change-pw-0002"),
-        &after.password_hash
-    )
-    .unwrap());
+    assert!(passwords::verify(&secrets::password("Change-pw-0002"), &after.password_hash).unwrap());
     let pk = admin_id(&me).to_string();
     assert_eq!(
         audit_sources(pool, "rustango_admin_users", &pk).await,
@@ -363,7 +356,6 @@ async fn audit_cleanup_trims_old_entries(pool: &Pool) {
 /// The bare admin turns TOTP off for a current code, and the CLI resets it.
 #[cfg(feature = "totp")]
 async fn totp_off_by_code_and_by_cli(pool: &Pool) {
-    use rustango::admin::totp_store;
     use rustango::auth::totp::{self, TotpSecret};
     let me = seed(pool, "totp").await;
     let uid = admin_id(&me);
@@ -468,7 +460,7 @@ async fn create_admin_takes_no_flag_as_a_value(pool: &Pool) {
         .expect("create-admin");
     assert!(!out.contains(&odd), "{out}");
     let user = reload(pool, &name).await;
-    assert!(rustango::auth::passwords::verify(&odd, &user.password_hash).unwrap());
+    assert!(passwords::verify(&odd, &user.password_hash).unwrap());
     assert!(!user.is_superuser);
 
     let help = manage(pool, &["create-admin", "--help"])

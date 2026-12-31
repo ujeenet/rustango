@@ -17,7 +17,10 @@
 use rustango::core::aggregates::sum;
 use rustango::sql::Auto;
 use rustango::sql::PgPool;
+use rustango::testkit::sql;
 use rustango::Model;
+use std::sync::OnceLock;
+use tokio::sync::Mutex;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "agg_on_setlog")]
@@ -34,9 +37,9 @@ const TENANT: &str = "agg_on_tenant";
 /// Suite-wide lock. Both tests DROP/CREATE the same tables; run in parallel
 /// they race on Postgres' `pg_type_typname_nsp_index` (23505 duplicate key)
 /// rather than on anything this file is testing.
-fn lock() -> &'static tokio::sync::Mutex<()> {
-    static M: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    M.get_or_init(|| tokio::sync::Mutex::new(()))
+fn lock() -> &'static Mutex<()> {
+    static M: OnceLock<Mutex<()>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(()))
 }
 
 async fn pool() -> Option<PgPool> {
@@ -52,16 +55,16 @@ async fn pool() -> Option<PgPool> {
 async fn setup(pool: &PgPool) {
     for (schema, volumes) in [("public", [10_i64, 5]), (TENANT, [100, 50])] {
         if schema != "public" {
-            rustango::testkit::sql::query(&format!("CREATE SCHEMA IF NOT EXISTS {schema}"))
+            sql::query(&format!("CREATE SCHEMA IF NOT EXISTS {schema}"))
                 .execute(pool)
                 .await
                 .unwrap();
         }
-        rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS {schema}.agg_on_setlog"))
+        sql::query(&format!("DROP TABLE IF EXISTS {schema}.agg_on_setlog"))
             .execute(pool)
             .await
             .unwrap();
-        rustango::testkit::sql::query(&format!(
+        sql::query(&format!(
             "CREATE TABLE {schema}.agg_on_setlog \
              (id BIGSERIAL PRIMARY KEY, member_id BIGINT NOT NULL, volume BIGINT NOT NULL)"
         ))
@@ -69,7 +72,7 @@ async fn setup(pool: &PgPool) {
         .await
         .unwrap();
         for v in volumes {
-            rustango::testkit::sql::query(&format!(
+            sql::query(&format!(
                 "INSERT INTO {schema}.agg_on_setlog (member_id, volume) VALUES (1, {v})"
             ))
             .execute(pool)
@@ -92,7 +95,7 @@ async fn aggregate_fetch_on_reads_the_connections_schema() {
     setup(&pool).await;
 
     let mut conn = pool.acquire().await.unwrap();
-    rustango::testkit::sql::query(&format!("SET search_path TO {TENANT}, public"))
+    sql::query(&format!("SET search_path TO {TENANT}, public"))
         .execute(&mut *conn)
         .await
         .unwrap();
@@ -124,7 +127,7 @@ async fn values_fetch_on_reads_the_connections_schema() {
     setup(&pool).await;
 
     let mut conn = pool.acquire().await.unwrap();
-    rustango::testkit::sql::query(&format!("SET search_path TO {TENANT}, public"))
+    sql::query(&format!("SET search_path TO {TENANT}, public"))
         .execute(&mut *conn)
         .await
         .unwrap();

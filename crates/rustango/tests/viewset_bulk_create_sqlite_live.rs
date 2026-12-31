@@ -8,11 +8,14 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
 use http_body_util::BodyExt;
 use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
 use rustango::sql::{Auto, CounterPool as _, Pool};
-use rustango::Model;
+use rustango::testkit::matrix;
+use rustango::{sql, Model};
+use serde_json::{json, Value};
 use tower::ServiceExt;
 
 #[derive(Model, Debug, Clone)]
@@ -28,7 +31,7 @@ pub struct Widget {
 
 async fn fresh_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE bulk_widget (
             id       INTEGER PRIMARY KEY AUTOINCREMENT,
             label    TEXT NOT NULL,
@@ -42,13 +45,13 @@ async fn fresh_pool() -> Pool {
     pool
 }
 
-fn build_app(pool: Pool) -> axum::Router {
+fn build_app(pool: Pool) -> Router {
     ViewSet::for_model(Widget::SCHEMA, &["id", "label", "priority"])
         .allow_anonymous()
         .router("/widgets", pool)
 }
 
-async fn post_json(app: axum::Router, body: &str) -> (StatusCode, String) {
+async fn post_json(app: Router, body: &str) -> (StatusCode, String) {
     let resp = app
         .oneshot(
             Request::builder()
@@ -76,7 +79,7 @@ async fn json_array_body_bulk_creates_rows_in_order() {
     ]"#;
     let (status, body) = post_json(app, body).await;
     assert_eq!(status, StatusCode::CREATED, "got {status} {body}");
-    let arr: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let arr: Value = serde_json::from_str(&body).unwrap();
     let rows = arr.as_array().expect("expected JSON array response");
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0]["label"], "first");
@@ -105,7 +108,7 @@ async fn single_object_body_still_returns_single_row() {
     let body = r#"{"label":"solo","priority":7}"#;
     let (status, body) = post_json(app, body).await;
     assert_eq!(status, StatusCode::CREATED);
-    let row: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let row: Value = serde_json::from_str(&body).unwrap();
     assert!(
         row.is_object(),
         "single-object body should return an object, got {body}"
@@ -130,9 +133,7 @@ async fn bulk_entry_with_invalid_field_rejects_whole_bulk_atomically() {
         "error message should identify the failing index, got: {msg}"
     );
     // Atomic-validate — the first entry must NOT have been inserted.
-    let count =
-        rustango::sql::raw_execute_pool("SELECT COUNT(*) FROM bulk_widget", Vec::new(), &pool)
-            .await;
+    let count = sql::raw_execute_pool("SELECT COUNT(*) FROM bulk_widget", Vec::new(), &pool).await;
     assert!(count.is_ok());
     let sp = pool.as_sqlite().expect("test gated to sqlite");
     let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bulk_widget")
@@ -186,9 +187,9 @@ async fn rows(pool: &Pool) -> i64 {
 
 fn bulk(n: usize) -> String {
     let rows: Vec<_> = (0..n)
-        .map(|i| serde_json::json!({"label": format!("r{i}"), "priority": 1}))
+        .map(|i| json!({"label": format!("r{i}"), "priority": 1}))
         .collect();
-    serde_json::Value::from(rows).to_string()
+    Value::from(rows).to_string()
 }
 
 /// A rejected bulk charges no throttle units; one over the whole window is a 413.
@@ -239,10 +240,10 @@ pub struct Book {
 async fn fk_check_past_the_bind_cap_is_split() {
     const N: usize = 33_000;
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::testkit::matrix::fresh_table::<Shelf>(&pool).await;
-    rustango::testkit::matrix::fresh_table::<Book>(&pool).await;
+    matrix::fresh_table::<Shelf>(&pool).await;
+    matrix::fresh_table::<Book>(&pool).await;
     // Seed in one statement; the ORM path is not under test here.
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         &format!(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {N}) \
              INSERT INTO bulk_shelf (id, deleted_at) SELECT i, CASE WHEN i = {N} \
@@ -257,16 +258,14 @@ async fn fk_check_past_the_bind_cap_is_split() {
         .allow_anonymous()
         .max_bulk_create(N)
         .router("/books", pool.clone());
-    let body: Vec<_> = (1..=N)
-        .map(|i| serde_json::json!({ "shelf_id": i }))
-        .collect();
+    let body: Vec<_> = (1..=N).map(|i| json!({ "shelf_id": i })).collect();
     let resp = app
         .oneshot(
             Request::builder()
                 .method(Method::POST)
                 .uri("/books")
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(serde_json::Value::from(body).to_string()))
+                .body(Body::from(Value::from(body).to_string()))
                 .unwrap(),
         )
         .await

@@ -10,6 +10,7 @@ mod doc_snippet;
 // doc-snippet:start
 use axum::{body::Bytes, http::HeaderMap, http::StatusCode};
 use rustango::http::webhook::{verify_signature, SignatureFormat};
+use std::env;
 
 /// Stripe sends `Stripe-Signature: t=<unix>,v1=<hex>[,v1=<hex>]`
 /// and signs `"{t}.{body}"`, not the body alone.
@@ -37,7 +38,7 @@ fn verify_stripe(secret: &[u8], header: &str, body: &[u8], now: i64, tolerance: 
 }
 
 async fn handle_stripe_webhook(headers: HeaderMap, body: Bytes) -> StatusCode {
-    let Ok(secret) = std::env::var("STRIPE_WEBHOOK_SECRET") else {
+    let Ok(secret) = env::var("STRIPE_WEBHOOK_SECRET") else {
         return StatusCode::INTERNAL_SERVER_ERROR;
     };
     let header = headers
@@ -143,7 +144,7 @@ fn any_v1_entry_may_match_during_secret_rotation() {
 #[tokio::test]
 async fn handler_rejects_a_bad_signature_with_401() {
     // The only test in this binary that reads the env var.
-    std::env::set_var("STRIPE_WEBHOOK_SECRET", "whsec_test_secret");
+    env::set_var("STRIPE_WEBHOOK_SECRET", "whsec_test_secret");
     let mut headers = HeaderMap::new();
     headers.insert("stripe-signature", "t=1,v1=00".parse().unwrap());
     let status = handle_stripe_webhook(headers, Bytes::from_static(BODY)).await;

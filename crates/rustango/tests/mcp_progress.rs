@@ -2,6 +2,7 @@
 #![cfg(all(feature = "sqlite", feature = "mcp"))]
 #![allow(irrefutable_let_patterns)]
 
+use rustango::api::openapi::Schema;
 use rustango::mcp::{call_tool, CancelToken, McpAgent, McpContext, McpError};
 use rustango::sql::Pool;
 use serde_json::json;
@@ -11,8 +12,8 @@ use serde_json::json;
 struct WorkInput {}
 
 impl rustango::api::openapi::OpenApiSchema for WorkInput {
-    fn openapi_schema() -> rustango::api::openapi::Schema {
-        rustango::api::openapi::Schema::object()
+    fn openapi_schema() -> Schema {
+        Schema::object()
     }
 }
 
@@ -49,7 +50,7 @@ async fn ctx() -> McpContext {
             secret_prefix: String::new(),
         },
         progress: rustango::mcp::ProgressReporter::disabled(),
-        cancel: rustango::mcp::CancelToken::never(),
+        cancel: CancelToken::never(),
     }
 }
 

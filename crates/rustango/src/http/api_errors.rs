@@ -31,10 +31,16 @@
 //! internal detail out of them: no SQL, stack traces, file paths or
 //! secrets.
 
+use crate::error::body;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+use crate::forms::FormErrors;
+use crate::sql;
+use crate::sql::{ExecError, RetryError};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
+use std::fmt;
 
 macro_rules! error_codes {
     ($($(#[$doc:meta])+ $name:ident = $code:literal, $status:ident;)+) => {
@@ -138,8 +144,8 @@ impl ErrorCode {
     }
 }
 
-impl std::fmt::Display for ErrorCode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for ErrorCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
 }
@@ -216,7 +222,7 @@ impl ApiError {
         feature = "sessions"
     ))]
     #[must_use]
-    pub(crate) fn outage(context: &str, cause: impl std::fmt::Display) -> Self {
+    pub(crate) fn outage(context: &str, cause: impl fmt::Display) -> Self {
         Self::logged(StatusCode::SERVICE_UNAVAILABLE, context, cause).with_retry_after(1)
     }
 
@@ -226,7 +232,7 @@ impl ApiError {
         feature = "tenancy",
         all(feature = "admin", any(feature = "totp", feature = "sso"))
     ))]
-    pub(crate) fn page_outage(context: &str, cause: impl std::fmt::Display) -> Response {
+    pub(crate) fn page_outage(context: &str, cause: impl fmt::Display) -> Response {
         crate::http::error_pages::with_page_words(Self::outage(context, cause).into_response())
     }
 
@@ -236,7 +242,7 @@ impl ApiError {
     /// duplicate key a `409`, any other value or constraint the database
     /// refuses `rejected`, the rest a `500`. Driver text is logged, not sent.
     #[must_use]
-    pub(crate) fn database(context: &str, e: &crate::sql::ExecError, rejected: StatusCode) -> Self {
+    pub(crate) fn database(context: &str, e: &ExecError, rejected: StatusCode) -> Self {
         if let Some(later) = Self::try_later(context, e) {
             return later;
         }
@@ -250,9 +256,9 @@ impl ApiError {
         if status.is_server_error() {
             return Self::logged(status, context, e);
         }
-        let logged = crate::error::body::client_error_body(context, e, true);
+        let logged = body::client_error_body(context, e, true);
         #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
-        if let Some(rule) = crate::sql::broken_rule_here(e) {
+        if let Some(rule) = sql::broken_rule_here(e) {
             return Self::broken_rule(&rule.columns, rule.message(), status);
         }
         Self::from_status(status, logged)
@@ -270,14 +276,14 @@ impl ApiError {
 
     /// The `422` for the errors of a form, by field.
     #[cfg(any(feature = "admin", feature = "tenancy"))]
-    pub(crate) fn invalid(errs: &crate::forms::FormErrors) -> Self {
+    pub(crate) fn invalid(errs: &FormErrors) -> Self {
         Self::validation("invalid input").with_details(errs.to_details())
     }
 
     /// [`Self::invalid`] with one error.
     #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
     pub(crate) fn field(name: &str, message: String) -> Self {
-        let mut errs = crate::forms::FormErrors::default();
+        let mut errs = FormErrors::default();
         errs.add(name, message);
         Self::invalid(&errs)
     }
@@ -286,13 +292,13 @@ impl ApiError {
     /// is away; `None` for any other.
     pub(crate) fn try_later<E>(context: &str, e: &E) -> Option<Self>
     where
-        E: crate::sql::RetryError + std::fmt::Display,
+        E: RetryError + fmt::Display,
     {
         let exec = e.exec_error();
         if let Some(exec) = exec {
-            crate::sql::note_stale(exec);
+            sql::note_stale(exec);
         }
-        if e.is_transient() || exec.is_some_and(crate::sql::ExecError::is_lock_wait) {
+        if e.is_transient() || exec.is_some_and(ExecError::is_lock_wait) {
             tracing::warn!(target: "rustango::error", context, error = %e, "lost a conflict; answered 503");
             return Some(Self::unavailable("conflict, try again", 1));
         }
@@ -310,7 +316,7 @@ impl ApiError {
     #[cfg(any(feature = "admin", feature = "tenancy"))]
     pub(crate) fn fault<E>(context: &str, e: &E) -> Self
     where
-        E: crate::sql::RetryError + std::fmt::Display,
+        E: RetryError + fmt::Display,
     {
         Self::try_later(context, e)
             .unwrap_or_else(|| Self::logged(StatusCode::INTERNAL_SERVER_ERROR, context, e))
@@ -320,13 +326,13 @@ impl ApiError {
     #[cfg(any(feature = "admin", feature = "template_views", feature = "tenancy"))]
     pub(crate) fn page_fault<E>(context: &str, e: &E) -> Response
     where
-        E: crate::sql::RetryError + std::fmt::Display,
+        E: RetryError + fmt::Display,
     {
         match Self::try_later(context, e) {
             Some(later) => crate::http::error_pages::with_page_words(later.into_response()),
             None => (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                crate::error::body::server_error_body(context, e),
+                body::server_error_body(context, e),
             )
                 .into_response(),
         }
@@ -396,12 +402,9 @@ impl ApiError {
     /// `error::server_error_body`: logged under `context`, and sent only
     /// when `RUSTANGO_DISCLOSE_ERRORS` allows it.
     #[must_use]
-    pub fn logged(status: StatusCode, context: &str, message: impl std::fmt::Display) -> Self {
+    pub fn logged(status: StatusCode, context: &str, message: impl fmt::Display) -> Self {
         if status.is_server_error() {
-            Self::from_status(
-                status,
-                crate::error::body::server_error_body(context, &message),
-            )
+            Self::from_status(status, body::server_error_body(context, &message))
         } else {
             Self::from_status(status, message.to_string())
         }
@@ -493,11 +496,8 @@ impl ApiError {
     /// text unless disclosure is on. `details` is kept; code puts it there on
     /// purpose. A second call changes nothing.
     pub(crate) fn for_client(mut self) -> Self {
-        if self.status.is_server_error()
-            && !self.fixed
-            && !crate::error::body::disclose_server_errors()
-        {
-            let opaque = crate::error::body::OPAQUE_SERVER_ERROR;
+        if self.status.is_server_error() && !self.fixed && !body::disclose_server_errors() {
+            let opaque = body::OPAQUE_SERVER_ERROR;
             let sent = self
                 .status
                 .canonical_reason()
@@ -559,8 +559,8 @@ impl ApiError {
     }
 }
 
-impl std::fmt::Display for ApiError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "[{}] {}: {}", self.status, self.code, self.message)
     }
 }
@@ -607,6 +607,8 @@ pub(crate) fn too_large() -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::test_env;
+    use axum::http::header;
 
     #[test]
     fn json_shape_includes_required_fields() {
@@ -682,8 +684,8 @@ mod tests {
     /// A driver message names the schema; a 5xx must not send it.
     #[test]
     fn logged_hides_a_server_errors_cause_but_not_a_client_errors() {
-        let _env = crate::error::test_env::lock();
-        crate::error::test_env::with("RUSTANGO_DISCLOSE_ERRORS", None, || {
+        let _env = test_env::lock();
+        test_env::with("RUSTANGO_DISCLOSE_ERRORS", None, || {
             let e = ApiError::logged(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "test",
@@ -702,17 +704,17 @@ mod tests {
     fn too_many_requests_sets_retry_after() {
         let r = ApiError::rate_limited_response("slow down", 7);
         assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(r.headers()[axum::http::header::RETRY_AFTER], "7");
+        assert_eq!(r.headers()[header::RETRY_AFTER], "7");
     }
 
     /// A 5xx text is the log's, on a router without the renderer too; a
     /// constant of the framework and its `Retry-After` are kept.
     #[tokio::test]
     async fn a_5xx_text_never_leaves_a_bare_router() {
-        let _env = crate::error::test_env::lock();
+        let _env = test_env::lock();
         let sent = |e: ApiError| async {
             let r = e.into_response();
-            let retry = r.headers().get(axum::http::header::RETRY_AFTER).cloned();
+            let retry = r.headers().get(header::RETRY_AFTER).cloned();
             let b = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
             let v: Value = serde_json::from_slice(&b).unwrap();
             (v["message"].as_str().unwrap().to_owned(), retry)

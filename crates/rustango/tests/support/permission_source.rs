@@ -3,7 +3,10 @@
 
 #![allow(dead_code)]
 
+use axum::{Extension, Router};
+use serde_json::json;
 use std::collections::HashMap;
+use std::sync::{Mutex, Once, PoisonError};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -12,7 +15,7 @@ use rustango::auth::permissions::{
     has_perm, set_grant_source, user_permissions, GrantQuery, PermissionSource, UserId,
     UserPermission,
 };
-use rustango::auth::AuthenticatedUser;
+use rustango::auth::{AuthenticatedUser, User};
 use rustango::core::Model as _;
 use rustango::sql::query_counter::QueryCounter;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
@@ -56,13 +59,11 @@ pub const PANIC: &str = "!panic";
 pub const MISSING: &str = "!missing";
 
 /// How many times the source was asked for each user, in this process.
-static CALLS: std::sync::Mutex<Option<HashMap<UserId, usize>>> = std::sync::Mutex::new(None);
+static CALLS: Mutex<Option<HashMap<UserId, usize>>> = Mutex::new(None);
 
 /// How many times the source was asked for `uid`.
 pub fn calls(uid: UserId) -> usize {
-    let calls = CALLS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let calls = CALLS.lock().unwrap_or_else(PoisonError::into_inner);
     calls
         .as_ref()
         .and_then(|m| m.get(&uid))
@@ -77,9 +78,7 @@ pub struct AppGrants;
 impl PermissionSource for AppGrants {
     async fn codenames(&self, q: &GrantQuery<'_>) -> Result<Vec<String>, TenancyError> {
         {
-            let mut calls = CALLS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut calls = CALLS.lock().unwrap_or_else(PoisonError::into_inner);
             *calls
                 .get_or_insert_with(HashMap::new)
                 .entry(q.user())
@@ -105,7 +104,7 @@ impl PermissionSource for AppGrants {
 
 /// Install the suite's `mode()` for this process, once.
 pub fn install() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
+    static ONCE: Once = Once::new();
     ONCE.call_once(|| set_grant_source(super::mode()).expect("the first set"));
 }
 
@@ -129,7 +128,7 @@ fn unique(prefix: &str) -> String {
 
 /// A new user; `active` and `superuser` as given.
 pub async fn user(pool: &Pool, active: bool, superuser: bool) -> UserId {
-    let mut u = rustango::auth::User::new(unique("psrc"), "");
+    let mut u = User::new(unique("psrc"), "");
     u.active = active;
     u.is_superuser = superuser;
     u.insert(pool).await.expect("user");
@@ -139,7 +138,7 @@ pub async fn user(pool: &Pool, active: bool, superuser: bool) -> UserId {
 /// A new active, non-superuser user with an email.
 pub async fn user_with_email(pool: &Pool) -> UserId {
     let name = unique("psrcm");
-    let mut u = rustango::auth::User::new(name.clone(), "");
+    let mut u = User::new(name.clone(), "");
     u.email = Some(format!("{name}@example.com"));
     u.insert(pool).await.expect("user");
     u.user_id().expect("pk")
@@ -151,7 +150,7 @@ pub async fn framework_role(pool: &Pool, uid: UserId) {
         id: Auto::default(),
         name: unique("psrc_role"),
         description: String::new(),
-        data: serde_json::json!({}),
+        data: json!({}),
         managed: false,
     };
     role.insert(pool).await.expect("framework role");
@@ -181,21 +180,21 @@ pub async fn framework_row(pool: &Pool, uid: UserId, codename: &str, granted: bo
         user_id: uid.get(),
         codename: codename.to_owned(),
         granted,
-        data: serde_json::json!({}),
+        data: json!({}),
     };
     p.insert(pool).await.expect("framework row");
 }
 
 /// A ViewSet whose list needs `psrc_doc.view`, signed in as `uid`.
-pub fn gated(pool: &Pool, uid: UserId) -> axum::Router {
+pub fn gated(pool: &Pool, uid: UserId) -> Router {
     ViewSet::for_model(Doc::SCHEMA, &["id", "title"])
         .allow_anonymous()
         .permissions(ViewSetPerms::default().with_list(vec!["psrc_doc.view".to_owned()]))
         .router("/docs", pool.clone())
-        .layer(axum::Extension(AuthenticatedUser::new(uid, "u")))
+        .layer(Extension(AuthenticatedUser::new(uid, "u")))
 }
 
-pub async fn list(app: &axum::Router) -> StatusCode {
+pub async fn list(app: &Router) -> StatusCode {
     let req = Request::builder().uri("/docs").body(Body::empty()).unwrap();
     app.clone().oneshot(req).await.unwrap().status()
 }
@@ -206,7 +205,7 @@ pub const SOURCE_WORDING: &str = "permission source";
 /// The hint a missing permission gives when the framework tables count.
 pub const ROLE_HINT: &str = "Ask an admin for a role";
 
-async fn admin_html(app: axum::Router, method: &str, uri: &str) -> (StatusCode, String) {
+async fn admin_html(app: Router, method: &str, uri: &str) -> (StatusCode, String) {
     let req = Request::builder()
         .method(method)
         .uri(uri)
@@ -336,8 +335,8 @@ pub async fn a_request_asks_the_source_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let open = ViewSet::for_model(Doc::SCHEMA, &["id", "title"])
         .allow_anonymous()
         .router("/docs", pool.clone())
-        .layer(axum::Extension(AuthenticatedUser::new(uid, "u")));
-    let count = |app: axum::Router| {
+        .layer(Extension(AuthenticatedUser::new(uid, "u")));
+    let count = |app: Router| {
         QueryCounter::scope(async move {
             let status = list(&app).await;
             (QueryCounter::current(), status)

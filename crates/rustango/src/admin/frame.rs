@@ -37,6 +37,8 @@
 
 use axum::http::{Extensions, StatusCode};
 use axum::response::{Html, IntoResponse as _, Response};
+use serde_json::{json, Value};
+use std::fmt;
 
 use super::helpers::{chrome_context, current_csrf_input};
 use super::templates::render_with_chrome;
@@ -149,8 +151,8 @@ pub struct AdminViewCtx {
     tenant: Option<RequestTenant>,
 }
 
-impl std::fmt::Debug for AdminViewCtx {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for AdminViewCtx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AdminViewCtx")
             .field("table", &self.table)
             .finish_non_exhaustive()
@@ -238,7 +240,7 @@ impl AdminViewCtx {
             self.table,
             "custom_page.html",
             page,
-            serde_json::Value::Null,
+            Value::Null,
         )
     }
 
@@ -320,20 +322,20 @@ pub(crate) fn render_in_frame(
     active: &str,
     template: &str,
     page: AdminPage,
-    vars: serde_json::Value,
+    vars: Value,
 ) -> Response {
     let crumbs: Vec<_> = page
         .crumbs
         .iter()
-        .map(|c| serde_json::json!({ "label": c.label, "url": c.url }))
+        .map(|c| json!({ "label": c.label, "url": c.url }))
         .collect();
-    let mut ctx = serde_json::json!({
+    let mut ctx = json!({
         "page_title": page.title,
         "page_subtitle": page.subtitle,
         "page_crumbs": crumbs,
         "page_body": page.body.as_str(),
     });
-    if let (Some(map), serde_json::Value::Object(extra)) = (ctx.as_object_mut(), vars) {
+    if let (Some(map), Value::Object(extra)) = (ctx.as_object_mut(), vars) {
         map.extend(extra);
     }
     let html = render_with_chrome(template, ctx, chrome_context(state, Some(active)));

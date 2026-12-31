@@ -19,6 +19,12 @@
 //! cargo run -- create-admin bob --generate --role staff --role editors
 //! ```
 
+#[cfg(feature = "admin-staff")]
+use super::staff;
+#[cfg(feature = "admin-staff")]
+use super::staff::{AdminRole, AdminUserRole, StaffError};
+use crate::auth::passwords;
+use crate::sql;
 use std::io::Write;
 
 use crate::core::Model;
@@ -92,7 +98,7 @@ pub async fn create_admin_cmd<W: Write + Send>(
         let roles = parsed.values("--role");
         // Without `--role` the staff tables stay untouched.
         if !roles.is_empty() {
-            super::staff::ensure_tables(pool).await?;
+            staff::ensure_tables(pool).await?;
         }
         let mut found = Vec::with_capacity(roles.len());
         for name in roles {
@@ -109,7 +115,7 @@ pub async fn create_admin_cmd<W: Write + Send>(
         SqlValue::String(username.clone()),
     );
     let fields: Vec<&'static crate::core::FieldSchema> = AdminUser::SCHEMA.fields.iter().collect();
-    let existing = crate::sql::select_one_row_as_json(&select, &fields, pool).await?;
+    let existing = sql::select_one_row_as_json(&select, &fields, pool).await?;
     if existing.is_some() {
         return Err(MigrateError::Validation(format!(
             "create-admin: username `{username}` already exists"
@@ -117,7 +123,7 @@ pub async fn create_admin_cmd<W: Write + Send>(
     }
 
     // ---- hash + insert -------------------------------------------
-    let hash = crate::auth::passwords::hash_async(&plain)
+    let hash = passwords::hash_async(&plain)
         .await
         .map_err(|e| MigrateError::Validation(format!("password hash failed: {e}")))?;
     let mut user = AdminUser::new(username.clone(), hash);
@@ -218,7 +224,7 @@ pub async fn change_password_cmd<W: Write + Send>(
         ));
     }
     let user = admin_named(pool, "change-password", &username).await?;
-    let ok = crate::auth::passwords::verify_async(&current, &user.password_hash)
+    let ok = passwords::verify_async(&current, &user.password_hash)
         .await
         .map_err(|e| MigrateError::Validation(format!("change-password: {e}")))?;
     if !ok {
@@ -277,7 +283,7 @@ pub async fn set_admin_active_cmd<W: Write + Send>(
     }
     // The revocation commits on its own, whatever block the caller runs.
     let on = pool.clone();
-    crate::sql::outside_atomic(async move { update.execute(&on).await }).await?;
+    sql::outside_atomic(async move { update.execute(&on).await }).await?;
     let action = if active { "activate" } else { "deactivate" };
     audit_account(pool, &user, action).await?;
     writeln!(w, "{action}d `{username}`")?;
@@ -382,17 +388,17 @@ async fn store_password(
     user: &AdminUser,
     plain: &str,
 ) -> Result<(), MigrateError> {
-    let hash = crate::auth::passwords::hash_async(plain)
+    let hash = passwords::hash_async(plain)
         .await
         .map_err(|e| MigrateError::Validation(format!("{verb}: password hash failed: {e}")))?;
-    let q = crate::auth::passwords::rehash_update(
+    let q = passwords::rehash_update(
         AdminUser::SCHEMA,
         admin_id(user)?,
         &user.password_hash,
         &hash,
         None,
     );
-    if crate::sql::update_pool(&q, pool).await? != 1 {
+    if sql::update_pool(&q, pool).await? != 1 {
         return Err(MigrateError::Validation(format!(
             "{verb}: `{}`'s password changed meanwhile; try again",
             user.username
@@ -411,28 +417,24 @@ async fn audit_account(pool: &Pool, user: &AdminUser, action: &str) -> Result<()
 
 /// The managed role `name`, as a CLI error when missing or unmanaged.
 #[cfg(feature = "admin-staff")]
-async fn staff_role(
-    pool: &Pool,
-    verb: &str,
-    name: &str,
-) -> Result<super::staff::AdminRole, MigrateError> {
-    super::staff::managed_role(name, pool)
+async fn staff_role(pool: &Pool, verb: &str, name: &str) -> Result<AdminRole, MigrateError> {
+    staff::managed_role(name, pool)
         .await
         .map_err(|e| staff_error(verb, e))
 }
 
 /// A role that cannot be used is a refusal; a failed read is not.
 #[cfg(feature = "admin-staff")]
-fn staff_error(verb: &str, e: super::staff::StaffError) -> MigrateError {
+fn staff_error(verb: &str, e: StaffError) -> MigrateError {
     match e {
-        super::staff::StaffError::Exec(e) => MigrateError::during(verb, e),
+        StaffError::Exec(e) => MigrateError::during(verb, e),
         e => MigrateError::Validation(format!("{verb}: {e}")),
     }
 }
 
 /// `role`'s id, as a CLI error for an unsaved row.
 #[cfg(feature = "admin-staff")]
-fn role_id(role: &super::staff::AdminRole) -> Result<i64, MigrateError> {
+fn role_id(role: &AdminRole) -> Result<i64, MigrateError> {
     role.id
         .get()
         .copied()
@@ -441,12 +443,7 @@ fn role_id(role: &super::staff::AdminRole) -> Result<i64, MigrateError> {
 
 /// Add `user_id` to `role`; `false` when already a member.
 #[cfg(feature = "admin-staff")]
-async fn join_role(
-    pool: &Pool,
-    user_id: i64,
-    role: &super::staff::AdminRole,
-) -> Result<bool, MigrateError> {
-    use super::staff::AdminUserRole;
+async fn join_role(pool: &Pool, user_id: i64, role: &AdminRole) -> Result<bool, MigrateError> {
     use crate::sql::FetcherPool as _;
     let rid = role_id(role)?;
     let member = AdminUserRole::objects()
@@ -473,7 +470,7 @@ pub async fn create_admin_role_cmd<W: Write + Send>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), MigrateError> {
-    use super::staff::{AdminRole, AdminRolePermission};
+    use super::staff::AdminRolePermission;
     const USAGE: &str = "create-admin-role <name> [--perm <codename>]...";
     let parsed = parse(
         args,
@@ -487,7 +484,7 @@ pub async fn create_admin_role_cmd<W: Write + Send>(
     )?;
     let name = parsed.required(0, USAGE)?;
     let perms = parsed.values("--perm");
-    let known = super::staff::admin_codenames(|_| true);
+    let known = staff::admin_codenames(|_| true);
     let unknown: Vec<&str> = perms
         .iter()
         .copied()
@@ -510,10 +507,10 @@ pub async fn create_admin_role_cmd<W: Write + Send>(
             "create-admin-role: `{bad}` is not a permission of any model or table"
         )));
     }
-    super::staff::ensure_tables(pool).await?;
-    let role = match super::staff::managed_role(&name, pool).await {
+    staff::ensure_tables(pool).await?;
+    let role = match staff::managed_role(&name, pool).await {
         Ok(role) => role,
-        Err(super::staff::StaffError::NoRole(_)) => {
+        Err(StaffError::NoRole(_)) => {
             let mut role = AdminRole::new(name.clone(), String::new());
             role.managed = true;
             role.insert(pool).await?;
@@ -523,7 +520,7 @@ pub async fn create_admin_role_cmd<W: Write + Send>(
         Err(e) => return Err(staff_error("create-admin-role", e)),
     };
     let rid = role_id(&role)?;
-    let held = super::staff::role_codenames(rid, pool).await?;
+    let held = staff::role_codenames(rid, pool).await?;
     for perm in perms {
         if held.iter().any(|h| h == perm) {
             writeln!(w, "`{name}` already has `{perm}`")?;
@@ -565,7 +562,6 @@ pub async fn revoke_admin_role_cmd<W: Write + Send>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), MigrateError> {
-    use super::staff::AdminUserRole;
     use crate::sql::FetcherPool as _;
     const USAGE: &str = "revoke-admin-role <username> <role>";
     // Any role: a member of a hand-made role can still be taken out.
@@ -594,7 +590,7 @@ async fn user_and_role(
     usage: &str,
     args: &[String],
     managed: bool,
-) -> Result<(AdminUser, super::staff::AdminRole), MigrateError> {
+) -> Result<(AdminUser, AdminRole), MigrateError> {
     let parsed = parse(
         args,
         &Spec {
@@ -607,12 +603,12 @@ async fn user_and_role(
     )?;
     let username = parsed.required(0, usage)?;
     let role = parsed.required(1, usage)?;
-    super::staff::ensure_tables(pool).await?;
+    staff::ensure_tables(pool).await?;
     let user = admin_named(pool, verb, &username).await?;
     let role = if managed {
         staff_role(pool, verb, &role).await?
     } else {
-        super::staff::role_named(&role, pool)
+        staff::role_named(&role, pool)
             .await
             .map_err(|e| staff_error(verb, e))?
     };
@@ -630,7 +626,6 @@ pub async fn list_admin_roles_cmd<W: Write + Send>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), MigrateError> {
-    use super::staff::AdminRole;
     use crate::sql::FetcherPool as _;
     const USAGE: &str = "list-admin-roles [--user <username>]";
     let parsed = parse(
@@ -643,11 +638,11 @@ pub async fn list_admin_roles_cmd<W: Write + Send>(
             max_positionals: 0,
         },
     )?;
-    super::staff::ensure_tables(pool).await?;
+    staff::ensure_tables(pool).await?;
     let roles = match parsed.value("--user")? {
         Some(name) => {
             let user = admin_named(pool, "list-admin-roles", name).await?;
-            super::staff::roles_of(admin_id(&user)?, pool).await?
+            staff::roles_of(admin_id(&user)?, pool).await?
         }
         None => {
             AdminRole::objects()
@@ -660,7 +655,7 @@ pub async fn list_admin_roles_cmd<W: Write + Send>(
         writeln!(w, "no admin roles")?;
     }
     for role in &roles {
-        let perms = super::staff::role_codenames(role_id(role)?, pool).await?;
+        let perms = staff::role_codenames(role_id(role)?, pool).await?;
         let managed = if role.managed { " (managed)" } else { "" };
         writeln!(w, "{}{managed}: {}", role.name, perms.join(", "))?;
     }

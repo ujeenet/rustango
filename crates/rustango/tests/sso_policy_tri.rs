@@ -3,24 +3,41 @@
 
 #![cfg(all(feature = "sso", feature = "tenancy"))]
 
+use chrono::{DateTime, TimeDelta, Utc};
+use rustango::admin::AdminUser;
 use rustango::auth::oauth2::NormalizedUser;
+#[cfg(feature = "passkey")]
+use rustango::auth::passkey::WebauthnCredential;
+use rustango::auth::permissions::{Grantor, UserId};
 use rustango::auth::sso::link::{
     create_link, key_sha256, sign_in, Account, AccountLookup, EmailLookup, LinkRefusal, SsoLink,
 };
 use rustango::auth::sso::policy::{
     admit, AdmitRequest, Admitted, Denied, Identity, Refusal, SharedOverride, SignInPolicy,
-    SignupMode, SsoInvite, SsoSharedOverride, SsoTenantPolicy, Surface, TenantSettings,
+    SignupMode, SsoInvite, SsoLandingRule, SsoSharedOverride, SsoTenantPolicy, Surface,
+    TenantSettings,
 };
-use rustango::auth::sso::{resolve_by_slug, LinkSource, SsoProvider};
-use rustango::auth::User;
+use rustango::auth::sso::{lifecycle, link, resolve_by_slug, LinkSource, SsoProvider};
+use rustango::auth::{passwords, permissions, User};
 use rustango::core::SqlValue;
+use rustango::orm::audit;
+use rustango::orm::audit::AuditLog;
 use rustango::orm::casts::{Cast, EncryptedString};
 use rustango::sql::{Auto, FetcherPool as _, Pool, UpdaterPool as _};
+use rustango::tenancy::auth_backends::ApiKey;
 use rustango::tenancy::member_auth::TenantAccounts;
+use rustango::testkit::matrix;
+use rustango::testkit::matrix::{drop_table, fresh_table};
+#[cfg(feature = "postgres")]
+use rustango::testkit::sql;
+use serde_json::{json, Value};
+use std::future::Future;
+use std::path::Path;
+use std::slice;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
-use rustango::{tri_dialect_test, Model};
+use rustango::{testkit, tri_dialect_test, Model};
 
 /// `rustango_sso_providers` before the policy columns.
 #[derive(Model, Debug, Clone)]
@@ -47,9 +64,9 @@ pub struct LegacyProvider {
     pub scopes: Option<String>,
     pub allow_email_link: bool,
     #[rustango(auto_now_add)]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
     #[rustango(auto_now)]
-    pub updated_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub updated_at: Auto<DateTime<Utc>>,
 }
 
 /// `rustango_sso_providers` with only one of the policy columns.
@@ -79,9 +96,9 @@ pub struct PartialProvider {
     #[rustango(max_length = 2000)]
     pub allowed_email_domains: Option<String>,
     #[rustango(auto_now_add)]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
     #[rustango(auto_now)]
-    pub updated_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub updated_at: Auto<DateTime<Utc>>,
 }
 
 /// `rustango_sso_links` before `provisioned` and `last_used_at`.
@@ -102,25 +119,22 @@ pub struct LegacyLink {
     pub key_sha256: String,
     pub user_id: i64,
     #[rustango(auto_now_add)]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
 }
 
 async fn setup(pool: &Pool) {
-    use rustango::testkit::matrix::drop_table;
     std::env::set_var("RUSTANGO_SECRET_KEY", "sso-policy-tri-key");
     drop_table(pool, "rustango_sso_links").await;
-    rustango::testkit::matrix::fresh_table::<SsoProvider>(pool).await;
-    rustango::auth::sso::link::ensure_table(pool)
-        .await
-        .expect("links table");
+    matrix::fresh_table::<SsoProvider>(pool).await;
+    link::ensure_table(pool).await.expect("links table");
     // Users and roles are shared with other suites: create what is missing.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
-    rustango::testkit::matrix::fresh_table::<SsoInvite>(pool).await;
+    matrix::fresh_table::<SsoInvite>(pool).await;
 }
 
-fn person(sub: &str, email: &str, raw: serde_json::Value) -> Identity {
+fn person(sub: &str, email: &str, raw: Value) -> Identity {
     Identity::from_profile({
         let mut v = NormalizedUser::new("oidc", sub);
         v.email = Some(email.into());
@@ -244,7 +258,7 @@ async fn the_default_policy_keeps_link_outcomes(pool: &Pool) {
             let mut profile = NormalizedUser::new("oidc", format!("old-{n}"));
             profile.email = Some("Ann@Example.com".into());
             profile.email_verified = verified;
-            profile.raw = serde_json::json!({});
+            profile.raw = json!({});
             let resolved = resolve_by_slug(pool, slug, "https://x/cb".into())
                 .await
                 .unwrap()
@@ -282,7 +296,7 @@ async fn stored_rules_are_enforced(pool: &Pool) {
         decide(
             pool,
             "corp",
-            &person("s-ann", "ann@example.com", serde_json::json!({})),
+            &person("s-ann", "ann@example.com", json!({})),
             &ann
         )
         .await,
@@ -314,7 +328,7 @@ async fn stored_rules_are_enforced(pool: &Pool) {
         pool,
         "corp",
         "required_claims",
-        SqlValue::Json(serde_json::json!({"groups": ["g1"]})),
+        SqlValue::Json(json!({"groups": ["g1"]})),
     )
     .await;
     let refused = |r| Err(Denied::Refused(r));
@@ -322,7 +336,7 @@ async fn stored_rules_are_enforced(pool: &Pool) {
         decide(
             pool,
             "corp",
-            &person("s-ann", "ann@example.com", serde_json::json!({})),
+            &person("s-ann", "ann@example.com", json!({})),
             &ann
         )
         .await,
@@ -334,7 +348,7 @@ async fn stored_rules_are_enforced(pool: &Pool) {
         decide(
             pool,
             "corp",
-            &person("s-ann", "ann@evilclient.org", serde_json::json!({})),
+            &person("s-ann", "ann@evilclient.org", json!({})),
             &ann
         )
         .await,
@@ -349,7 +363,7 @@ async fn stored_rules_are_enforced(pool: &Pool) {
             &person(
                 "s-ann",
                 "ann@contractors.client.org",
-                serde_json::json!({"groups": ["g1"]})
+                json!({"groups": ["g1"]})
             ),
             &ann
         )
@@ -362,7 +376,7 @@ async fn stored_rules_are_enforced(pool: &Pool) {
         decide(
             pool,
             "corp",
-            &person("s-ann", "ann@client.org", serde_json::json!({})),
+            &person("s-ann", "ann@client.org", json!({})),
             &ann
         )
         .await,
@@ -374,11 +388,7 @@ async fn stored_rules_are_enforced(pool: &Pool) {
         decide(
             pool,
             "corp",
-            &person(
-                "s-ann",
-                "ann@eu.client.org",
-                serde_json::json!({"groups": ["x", "g1"]})
-            ),
+            &person("s-ann", "ann@eu.client.org", json!({"groups": ["x", "g1"]})),
             &ann
         )
         .await,
@@ -411,7 +421,7 @@ async fn an_unparseable_rule_refuses(pool: &Pool) {
         decide(
             pool,
             "bad",
-            &person("s-bob", "bob@client.org", serde_json::json!({})),
+            &person("s-bob", "bob@client.org", json!({})),
             &One(Some(Account::new(8, false, true)))
         )
         .await,
@@ -423,8 +433,8 @@ async fn an_unparseable_rule_refuses(pool: &Pool) {
 /// failing scenario never leaves a framework table changed for later suites.
 async fn restoring<B, R>(pool: &Pool, body: impl FnOnce(Pool) -> B, restore: impl FnOnce(Pool) -> R)
 where
-    B: std::future::Future<Output = ()> + Send + 'static,
-    R: std::future::Future<Output = ()>,
+    B: Future<Output = ()> + Send + 'static,
+    R: Future<Output = ()>,
 {
     let res = tokio::spawn(body(pool.clone())).await;
     restore(pool.clone()).await;
@@ -435,17 +445,13 @@ where
 
 /// The current provider and link tables, after a scenario swapped in old shapes.
 async fn current_sso_tables(pool: Pool) {
-    use rustango::testkit::matrix::{drop_table, fresh_table};
     fresh_table::<SsoProvider>(&pool).await;
     drop_table(&pool, "rustango_sso_links").await;
-    rustango::auth::sso::link::ensure_table(&pool)
-        .await
-        .unwrap();
+    link::ensure_table(&pool).await.unwrap();
 }
 
 /// A scenario that panics still gets its tables back.
 async fn a_failed_scenario_restores_its_tables(pool: &Pool) {
-    use rustango::testkit::matrix::fresh_table;
     let inner = pool.clone();
     let run = tokio::spawn(async move {
         restoring(
@@ -470,7 +476,6 @@ async fn pre_migration_tables_still_sign_in(pool: &Pool) {
 }
 
 async fn pre_migration_body(pool: Pool) {
-    use rustango::testkit::matrix::{drop_table, fresh_table};
     let pool = &pool;
     fresh_table::<LegacyProvider>(pool).await;
     drop_table(pool, "rustango_sso_links").await;
@@ -521,7 +526,7 @@ async fn pre_migration_body(pool: Pool) {
         decide(
             pool,
             "old",
-            &person("s-old", "x@example.com", serde_json::json!({})),
+            &person("s-old", "x@example.com", json!({})),
             &old
         )
         .await,
@@ -536,7 +541,6 @@ async fn a_partly_migrated_table_refuses(pool: &Pool) {
 }
 
 async fn partly_migrated_body(pool: Pool) {
-    use rustango::testkit::matrix::fresh_table;
     let pool = &pool;
     fresh_table::<PartialProvider>(pool).await;
     PartialProvider {
@@ -568,7 +572,7 @@ async fn partly_migrated_body(pool: Pool) {
     let res = decide(
         pool,
         "half",
-        &person("s-half", "a@client.org", serde_json::json!({})),
+        &person("s-half", "a@client.org", json!({})),
         &One(Some(Account::new(4, false, true))),
     )
     .await;
@@ -586,7 +590,7 @@ fn tok() -> String {
     format!("{nanos:x}{}", N.fetch_add(1, Ordering::Relaxed))
 }
 
-fn member(sub: &str, email: &str, raw: serde_json::Value) -> Identity {
+fn member(sub: &str, email: &str, raw: Value) -> Identity {
     Identity::from_profile({
         let mut v = NormalizedUser::new("oidc", sub);
         v.email = Some(email.into());
@@ -656,21 +660,18 @@ async fn relink_invite(pool: &Pool, slug: &str, email: &str, user_id: i64) -> Ss
 }
 
 async fn role(pool: &Pool, name: &str) -> rustango::auth::permissions::RoleId {
-    rustango::auth::permissions::get_or_create_role(name, "", pool)
+    permissions::get_or_create_role(name, "", pool)
         .await
         .unwrap()
 }
 
 async fn roles_of(pool: &Pool, user_id: i64) -> Vec<String> {
-    let mut names: Vec<String> = rustango::auth::permissions::user_roles(
-        rustango::auth::permissions::UserId::new(user_id),
-        pool,
-    )
-    .await
-    .unwrap()
-    .into_iter()
-    .map(|(_, n)| n)
-    .collect();
+    let mut names: Vec<String> = permissions::user_roles(UserId::new(user_id), pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(_, n)| n)
+        .collect();
     names.sort();
     names
 }
@@ -685,7 +686,7 @@ async fn user_by_id(pool: &Pool, id: i64) -> User {
 }
 
 async fn plain_user(pool: &Pool, name: &str, email: &str, superuser: bool) -> i64 {
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     u.username = name.into();
     u.email = Some(email.into());
     u.is_superuser = superuser;
@@ -714,7 +715,7 @@ async fn signup_rolls_back_with_the_callers_block(pool: &Pool) {
     let q = pool.clone();
     let (who, mail) = (format!("rb-{t}"), email.clone());
     let block = rustango::atomic!(pool, |_tx| {
-        let admitted = tenant(&q, "open", &member(&who, &mail, serde_json::json!({})))
+        let admitted = tenant(&q, "open", &member(&who, &mail, json!({})))
             .await
             .unwrap();
         assert!(admitted.created);
@@ -762,13 +763,9 @@ async fn open_signup_with_a_domain_rule(pool: &Pool) {
     )
     .await;
     let email = format!("ann-{t}@client.org");
-    let first = tenant(
-        pool,
-        "open",
-        &member(&format!("s-{t}"), &email, serde_json::json!({})),
-    )
-    .await
-    .unwrap();
+    let first = tenant(pool, "open", &member(&format!("s-{t}"), &email, json!({})))
+        .await
+        .unwrap();
     assert!(first.created);
     let u = user_by_id(pool, first.user_id).await;
     assert!(!u.is_superuser && u.active);
@@ -783,23 +780,15 @@ async fn open_signup_with_a_domain_rule(pool: &Pool) {
         .unwrap()
         .remove(0);
     assert!(link.provisioned);
-    let again = tenant(
-        pool,
-        "open",
-        &member(&format!("s-{t}"), &email, serde_json::json!({})),
-    )
-    .await
-    .unwrap();
+    let again = tenant(pool, "open", &member(&format!("s-{t}"), &email, json!({})))
+        .await
+        .unwrap();
     assert_eq!((again.user_id, again.created), (first.user_id, false));
     assert_eq!(
         tenant(
             pool,
             "open",
-            &member(
-                &format!("g-{t}"),
-                &format!("eve-{t}@gmail.com"),
-                serde_json::json!({})
-            )
+            &member(&format!("g-{t}"), &format!("eve-{t}@gmail.com"), json!({}))
         )
         .await,
         refused(Refusal::DomainNotAllowed {
@@ -833,13 +822,9 @@ async fn invite_only_signup(pool: &Pool) {
     let bob = format!("bob-{t}@client.org");
     let inv = invite(pool, &bob, Some(&editor), Some(1)).await;
     invite(pool, "@client.org", None, None).await;
-    let made = tenant(
-        pool,
-        "inv",
-        &member(&format!("b-{t}"), &bob, serde_json::json!({})),
-    )
-    .await
-    .unwrap();
+    let made = tenant(pool, "inv", &member(&format!("b-{t}"), &bob, json!({})))
+        .await
+        .unwrap();
     assert!(made.created);
     assert_eq!(roles_of(pool, made.user_id).await, [editor]);
     let used = SsoInvite::objects()
@@ -857,7 +842,7 @@ async fn invite_only_signup(pool: &Pool) {
             &member(
                 &format!("c-{t}"),
                 &format!("carol-{t}@client.org"),
-                serde_json::json!({})
+                json!({})
             )
         )
         .await,
@@ -866,15 +851,10 @@ async fn invite_only_signup(pool: &Pool) {
     );
     let erin = format!("erin-{t}@client.org");
     let mut old = invite(pool, &erin, None, None).await;
-    old.expires_at = Some(chrono::Utc::now() - chrono::TimeDelta::hours(1));
+    old.expires_at = Some(Utc::now() - TimeDelta::hours(1));
     old.save(pool).await.unwrap();
     assert_eq!(
-        tenant(
-            pool,
-            "inv",
-            &member(&format!("e-{t}"), &erin, serde_json::json!({}))
-        )
-        .await,
+        tenant(pool, "inv", &member(&format!("e-{t}"), &erin, json!({}))).await,
         refused(Refusal::InviteExpired)
     );
     let fred = format!("fred-{t}@client.org");
@@ -882,12 +862,7 @@ async fn invite_only_signup(pool: &Pool) {
     gone.uses = 1;
     gone.save(pool).await.unwrap();
     assert_eq!(
-        tenant(
-            pool,
-            "inv",
-            &member(&format!("f-{t}"), &fred, serde_json::json!({}))
-        )
-        .await,
+        tenant(pool, "inv", &member(&format!("f-{t}"), &fred, json!({}))).await,
         refused(Refusal::InviteUsedUp)
     );
 }
@@ -909,10 +884,10 @@ async fn an_unreadable_invite_role_is_audited(pool: &Pool) {
     let bob = format!("long-{t}@client.org");
     let long = "x".repeat(151);
     invite(pool, &bob, Some(&format!("{editor}, {long}")), None).await;
-    let who = member(&format!("l-{t}"), &bob, serde_json::json!({}));
+    let who = member(&format!("l-{t}"), &bob, json!({}));
     let made = tenant(pool, "inv", &who).await.unwrap();
     assert_eq!(roles_of(pool, made.user_id).await, [editor]);
-    let rows = rustango::orm::audit::AuditLog::objects()
+    let rows = AuditLog::objects()
         .filter("entity_table", "rustango_user_roles")
         .filter("entity_pk", made.user_id.to_string())
         .fetch(pool)
@@ -939,11 +914,7 @@ async fn allowlist_by_domain(pool: &Pool) {
     let ok = tenant(
         pool,
         "allow",
-        &member(
-            &format!("a-{t}"),
-            &format!("ann@eu.c{t}.org"),
-            serde_json::json!({}),
-        ),
+        &member(&format!("a-{t}"), &format!("ann@eu.c{t}.org"), json!({})),
     )
     .await
     .unwrap();
@@ -952,11 +923,7 @@ async fn allowlist_by_domain(pool: &Pool) {
         tenant(
             pool,
             "allow",
-            &member(
-                &format!("x-{t}"),
-                &format!("ann@c{t}.org"),
-                serde_json::json!({})
-            )
+            &member(&format!("x-{t}"), &format!("ann@c{t}.org"), json!({}))
         )
         .await,
         refused(Refusal::NotInvited),
@@ -968,11 +935,7 @@ async fn allowlist_by_domain(pool: &Pool) {
 async fn closed_refuses_signup(pool: &Pool) {
     let t = tok();
     provider(pool, "shut", false).await;
-    let who = member(
-        &format!("s-{t}"),
-        &format!("z-{t}@client.org"),
-        serde_json::json!({}),
-    );
+    let who = member(&format!("s-{t}"), &format!("z-{t}@client.org"), json!({}));
     assert_eq!(
         tenant(pool, "shut", &who).await,
         refused(Refusal::SignupClosed)
@@ -1005,13 +968,7 @@ async fn one_use_admits_one_racer(pool: &Pool) {
     let domain = format!("r{t}.org");
     invite(pool, &format!("@{domain}"), None, Some(1)).await;
     let ids: Vec<Identity> = (0..6)
-        .map(|n| {
-            member(
-                &format!("r{n}-{t}"),
-                &format!("u{n}@{domain}"),
-                serde_json::json!({}),
-            )
-        })
+        .map(|n| member(&format!("r{n}-{t}"), &format!("u{n}@{domain}"), json!({})))
         .collect();
     let runs = futures_util::future::join_all(ids.iter().map(|id| tenant(pool, "race", id))).await;
     let wins = runs.iter().filter(|r| r.is_ok()).count();
@@ -1027,13 +984,7 @@ async fn one_use_admits_one_racer(pool: &Pool) {
     let open = format!("o{t}.org");
     invite(pool, &format!("@{open}"), None, None).await;
     let ids: Vec<Identity> = (0..2)
-        .map(|n| {
-            member(
-                &format!("o{n}-{t}"),
-                &format!("u{n}@{open}"),
-                serde_json::json!({}),
-            )
-        })
+        .map(|n| member(&format!("o{n}-{t}"), &format!("u{n}@{open}"), json!({})))
         .collect();
     let runs = futures_util::future::join_all(ids.iter().map(|id| tenant(pool, "race", id))).await;
     assert!(runs.iter().all(Result::is_ok), "{runs:?}");
@@ -1045,14 +996,9 @@ async fn superusers_are_never_email_linked(pool: &Pool) {
     let t = tok();
     let editor = format!("Editor-{t}");
     let editor_id = role(pool, &editor).await;
-    rustango::auth::permissions::grant_role_perm(
-        rustango::auth::permissions::Grantor::System,
-        editor_id,
-        "post.change",
-        pool,
-    )
-    .await
-    .unwrap();
+    permissions::grant_role_perm(Grantor::System, editor_id, "post.change", pool)
+        .await
+        .unwrap();
     provider(pool, "staff", true).await;
     set(
         pool,
@@ -1070,7 +1016,7 @@ async fn superusers_are_never_email_linked(pool: &Pool) {
     .await;
     let root_email = format!("root-{t}@client.org");
     let root = plain_user(pool, &format!("root-{t}"), &root_email, true).await;
-    let who = member(&format!("su-{t}"), &root_email, serde_json::json!({}));
+    let who = member(&format!("su-{t}"), &root_email, json!({}));
     assert_eq!(
         tenant(pool, "staff", &who).await,
         refused(Refusal::Privileged)
@@ -1089,15 +1035,10 @@ async fn superusers_are_never_email_linked(pool: &Pool) {
 
     let ed_email = format!("ed-{t}@client.org");
     let ed = plain_user(pool, &format!("ed-{t}"), &ed_email, false).await;
-    rustango::auth::permissions::assign_role(
-        rustango::auth::permissions::Grantor::System,
-        rustango::auth::permissions::UserId::new(ed),
-        editor_id,
-        pool,
-    )
-    .await
-    .unwrap();
-    let ed_who = member(&format!("ed-{t}"), &ed_email, serde_json::json!({}));
+    permissions::assign_role(Grantor::System, UserId::new(ed), editor_id, pool)
+        .await
+        .unwrap();
+    let ed_who = member(&format!("ed-{t}"), &ed_email, json!({}));
     set(
         pool,
         "staff",
@@ -1137,28 +1078,19 @@ async fn a_relink_invite_links_its_user_once(pool: &Pool) {
     };
     // Another provider of the tenant cannot use it.
     assert_eq!(
-        tenant(
-            pool,
-            "re2",
-            &member(&format!("x-{t}"), &email, serde_json::json!({}))
-        )
-        .await,
+        tenant(pool, "re2", &member(&format!("x-{t}"), &email, json!({}))).await,
         refused(Refusal::EmailLinkDisabled)
     );
     assert_eq!(linked_to_uid().await, 0);
-    let got = tenant(
-        pool,
-        "re",
-        &member(&format!("new-{t}"), &email, serde_json::json!({})),
-    )
-    .await
-    .unwrap();
+    let got = tenant(pool, "re", &member(&format!("new-{t}"), &email, json!({})))
+        .await
+        .unwrap();
     assert_eq!((got.user_id, got.created), (uid, false));
     assert_eq!(
         tenant(
             pool,
             "re",
-            &member(&format!("other-{t}"), &email, serde_json::json!({}))
+            &member(&format!("other-{t}"), &email, json!({}))
         )
         .await,
         refused(Refusal::EmailLinkDisabled),
@@ -1167,26 +1099,16 @@ async fn a_relink_invite_links_its_user_once(pool: &Pool) {
 
     // A role holder needs the staff opt-in, as for an email link.
     let editor = role(pool, &format!("RE-{t}")).await;
-    rustango::auth::permissions::grant_role_perm(
-        rustango::auth::permissions::Grantor::System,
-        editor,
-        "post.change",
-        pool,
-    )
-    .await
-    .unwrap();
+    permissions::grant_role_perm(Grantor::System, editor, "post.change", pool)
+        .await
+        .unwrap();
     let staff_email = format!("st-{t}@client.org");
     let staff = plain_user(pool, &format!("st-{t}"), &staff_email, false).await;
-    rustango::auth::permissions::assign_role(
-        rustango::auth::permissions::Grantor::System,
-        rustango::auth::permissions::UserId::new(staff),
-        editor,
-        pool,
-    )
-    .await
-    .unwrap();
+    permissions::assign_role(Grantor::System, UserId::new(staff), editor, pool)
+        .await
+        .unwrap();
     relink_invite(pool, "re", &staff_email, staff).await;
-    let who = member(&format!("st-{t}"), &staff_email, serde_json::json!({}));
+    let who = member(&format!("st-{t}"), &staff_email, json!({}));
     assert_eq!(tenant(pool, "re", &who).await, refused(Refusal::Privileged));
     set(pool, "re", "allow_email_link_staff", SqlValue::Bool(true)).await;
     assert_eq!(tenant(pool, "re", &who).await.unwrap().user_id, staff);
@@ -1195,12 +1117,7 @@ async fn a_relink_invite_links_its_user_once(pool: &Pool) {
     let ghost = format!("gh-{t}@client.org");
     let inv = relink_invite(pool, "re", &ghost, i64::from(i32::MAX)).await;
     assert_eq!(
-        tenant(
-            pool,
-            "re",
-            &member(&format!("gh-{t}"), &ghost, serde_json::json!({}))
-        )
-        .await,
+        tenant(pool, "re", &member(&format!("gh-{t}"), &ghost, json!({}))).await,
         refused(Refusal::SignupClosed)
     );
     assert!(SsoInvite::objects()
@@ -1238,14 +1155,9 @@ async fn the_relink_action_checks_every_link_first(pool: &Pool) {
     )
     .await;
     let editor = role(pool, &format!("RA-{t}")).await;
-    rustango::auth::permissions::assign_role(
-        rustango::auth::permissions::Grantor::System,
-        rustango::auth::permissions::UserId::new(bob),
-        editor,
-        pool,
-    )
-    .await
-    .unwrap();
+    permissions::assign_role(Grantor::System, UserId::new(bob), editor, pool)
+        .await
+        .unwrap();
     for (sub, uid) in [(format!("ra-{t}"), ann), (format!("rb-{t}"), bob)] {
         create_link(pool, &key, &sub, uid).await.unwrap();
     }
@@ -1268,10 +1180,8 @@ async fn the_relink_action_checks_every_link_first(pool: &Pool) {
     let (a, b) = (pk(&link_of(ann).await[0]), pk(&link_of(bob).await[0]));
     // A rolled-back admin transaction undoes the re-link and the unlink.
     let mut tx = rustango::sql::write_transaction(pool).await.unwrap();
-    relink_in(pool, &mut tx, std::slice::from_ref(&a))
-        .await
-        .unwrap();
-    unlink(&mut tx, std::slice::from_ref(&b)).await.unwrap();
+    relink_in(pool, &mut tx, slice::from_ref(&a)).await.unwrap();
+    unlink(&mut tx, slice::from_ref(&b)).await.unwrap();
     tx.rollback().await.unwrap();
     assert_eq!(
         link_of(ann).await.len(),
@@ -1321,7 +1231,7 @@ async fn an_unmanaged_role_is_never_mapped(pool: &Pool) {
         id: Auto::default(),
         name: squat.clone(),
         description: String::new(),
-        data: serde_json::json!({}),
+        data: json!({}),
         managed: false,
     };
     r.insert(pool).await.expect("unmanaged role");
@@ -1340,16 +1250,10 @@ async fn an_unmanaged_role_is_never_mapped(pool: &Pool) {
         SqlValue::String(squat.clone()),
     )
     .await;
-    let who = member(
-        &format!("sq-{t}"),
-        &format!("sq-{t}@client.org"),
-        serde_json::json!({}),
-    );
+    let who = member(&format!("sq-{t}"), &format!("sq-{t}@client.org"), json!({}));
     let err = tenant(pool, "managed", &who).await.err().expect("refused");
     assert!(err.to_string().contains("not managed"), "{err}");
-    rustango::auth::permissions::adopt_role(&squat, pool)
-        .await
-        .unwrap();
+    permissions::adopt_role(&squat, pool).await.unwrap();
     let uid = tenant(pool, "managed", &who).await.unwrap().user_id;
     assert_eq!(roles_of(pool, uid).await, [squat]);
 }
@@ -1375,43 +1279,33 @@ async fn role_sync_touches_only_mapped_roles(pool: &Pool) {
         pool,
         "map",
         "role_map",
-        SqlValue::Json(serde_json::json!({"g-ed": editor})),
+        SqlValue::Json(json!({"g-ed": editor})),
     )
     .await;
     set(pool, "map", "sync_roles_on_login", SqlValue::Bool(true)).await;
     let email = format!("m-{t}@client.org");
     let sub = format!("m-{t}");
-    let with =
-        |groups: serde_json::Value| member(&sub, &email, serde_json::json!({"groups": groups}));
-    let uid = tenant(pool, "map", &with(serde_json::json!(["g-ed"])))
+    let with = |groups: Value| member(&sub, &email, json!({"groups": groups}));
+    let uid = tenant(pool, "map", &with(json!(["g-ed"])))
         .await
         .unwrap()
         .user_id;
     let mut want = vec![editor.clone(), viewer.clone()];
     want.sort();
     assert_eq!(roles_of(pool, uid).await, want);
-    rustango::auth::permissions::assign_role(
-        rustango::auth::permissions::Grantor::System,
-        rustango::auth::permissions::UserId::new(uid),
-        hand_id,
-        pool,
-    )
-    .await
-    .unwrap();
-    tenant(pool, "map", &with(serde_json::json!([])))
+    permissions::assign_role(Grantor::System, UserId::new(uid), hand_id, pool)
         .await
         .unwrap();
+    tenant(pool, "map", &with(json!([]))).await.unwrap();
     let mut want = vec![hand.clone(), viewer.clone()];
     want.sort();
     assert_eq!(roles_of(pool, uid).await, want, "only the mapped role went");
-    tenant(pool, "map", &with(serde_json::json!(["g-ed"])))
-        .await
-        .unwrap();
+    tenant(pool, "map", &with(json!(["g-ed"]))).await.unwrap();
     let mut want = vec![editor, hand, viewer];
     want.sort();
     assert_eq!(roles_of(pool, uid).await, want);
     // No groups claim at all: nothing to sync from, the roles stay.
-    tenant(pool, "map", &member(&sub, &email, serde_json::json!({})))
+    tenant(pool, "map", &member(&sub, &email, json!({})))
         .await
         .unwrap();
     assert_eq!(
@@ -1420,20 +1314,20 @@ async fn role_sync_touches_only_mapped_roles(pool: &Pool) {
         "a missing claim strips nothing"
     );
     // A mapped role with no row is audited, but not on every sign-in.
-    rustango::orm::audit::ensure_table(pool).await.unwrap();
+    audit::ensure_table(pool).await.unwrap();
     set(
         pool,
         "map",
         "role_map",
-        SqlValue::Json(serde_json::json!({"g-ghost": format!("Ghost-{t}")})),
+        SqlValue::Json(json!({"g-ghost": format!("Ghost-{t}")})),
     )
     .await;
     for _ in 0..8 {
-        tenant(pool, "map", &with(serde_json::json!(["g-ghost"])))
+        tenant(pool, "map", &with(json!(["g-ghost"])))
             .await
             .unwrap();
     }
-    let unknown = rustango::orm::audit::AuditLog::objects()
+    let unknown = AuditLog::objects()
         .filter("entity_table", "rustango_user_roles")
         .filter("entity_pk", uid.to_string())
         .fetch(pool)
@@ -1473,7 +1367,7 @@ async fn username_clash_suffix_or_refuse(pool: &Pool) {
         tenant(
             pool,
             "clash",
-            &member(&format!("g1-{t}"), &email, serde_json::json!({}))
+            &member(&format!("g1-{t}"), &email, json!({}))
         )
         .await,
         refused(Refusal::UsernameTaken)
@@ -1488,7 +1382,7 @@ async fn username_clash_suffix_or_refuse(pool: &Pool) {
     let uid = tenant(
         pool,
         "clash",
-        &member(&format!("g1-{t}"), &email, serde_json::json!({})),
+        &member(&format!("g1-{t}"), &email, json!({})),
     )
     .await
     .unwrap()
@@ -1512,7 +1406,7 @@ async fn username_clash_suffix_or_refuse(pool: &Pool) {
         &member(
             &format!("p1-{t}"),
             &format!("p1-{t}@client.org"),
-            serde_json::json!({"preferred_username": theirs}),
+            json!({"preferred_username": theirs}),
         ),
     )
     .await
@@ -1527,7 +1421,7 @@ async fn username_clash_suffix_or_refuse(pool: &Pool) {
             &member(
                 &format!("p2-{t}"),
                 &format!("p2-{t}@client.org"),
-                serde_json::json!({"preferred_username": "Ann <b>"})
+                json!({"preferred_username": "Ann <b>"})
             ),
         )
         .await,
@@ -1538,7 +1432,7 @@ async fn username_clash_suffix_or_refuse(pool: &Pool) {
 /// Only a row named exactly `default` holds the tenant settings, on every
 /// backend (MySQL's `=` alone would match `Default`).
 async fn the_settings_row_name_is_exact(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<SsoTenantPolicy>(pool).await;
+    matrix::fresh_table::<SsoTenantPolicy>(pool).await;
     SsoTenantPolicy {
         id: Auto::default(),
         name: "Default".into(),
@@ -1555,7 +1449,7 @@ async fn the_settings_row_name_is_exact(pool: &Pool) {
         TenantSettings::load(pool).await.unwrap(),
         TenantSettings::default()
     );
-    rustango::testkit::matrix::drop_table(pool, "rustango_sso_tenant_policy").await;
+    matrix::drop_table(pool, "rustango_sso_tenant_policy").await;
 }
 
 /// The member flow with no mode set follows `auto_provision`, as before.
@@ -1570,7 +1464,7 @@ async fn member_auto_provision_is_unchanged(pool: &Pool) {
     let mut profile = NormalizedUser::new("oidc", format!("mem-{t}"));
     profile.email = Some(format!("mem-{t}@example.com"));
     profile.email_verified = true;
-    profile.raw = serde_json::json!({});
+    profile.raw = json!({});
     let identity = Identity::from_profile(profile);
     let sign_in = |auto_provision: bool| {
         let policy = resolved
@@ -1608,7 +1502,7 @@ async fn member_auto_provision_is_unchanged(pool: &Pool) {
     let who = member(
         &format!("mem2-{t}"),
         &format!("mem2-{t}@example.com"),
-        serde_json::json!({}),
+        json!({}),
     );
     for (mode, ok) in [(SignupMode::Closed, false), (SignupMode::Open, true)] {
         let policy = p.effective_policy().default_signup(mode);
@@ -1623,7 +1517,7 @@ async fn member_auto_provision_is_unchanged(pool: &Pool) {
 
 /// A tenant settings row, made fresh.
 async fn tenant_settings(pool: &Pool, password_login: &str, sso_only: bool, per_hour: Option<i32>) {
-    rustango::testkit::matrix::fresh_table::<SsoTenantPolicy>(pool).await;
+    matrix::fresh_table::<SsoTenantPolicy>(pool).await;
     SsoTenantPolicy {
         id: Auto::default(),
         name: "default".into(),
@@ -1639,15 +1533,14 @@ async fn tenant_settings(pool: &Pool, password_login: &str, sso_only: bool, per_
 }
 
 async fn may_use_password(pool: &Pool, id: i64) -> bool {
-    rustango::auth::sso::lifecycle::password_login_allowed(pool, None, &user_by_id(pool, id).await)
-        .await
+    lifecycle::password_login_allowed(pool, None, &user_by_id(pool, id).await).await
 }
 
 /// `sso_only` on a provider or the tenant keeps its users off passwords;
 /// a superuser follows only `password_login`.
 async fn password_rules_follow_sso_only(pool: &Pool) {
     restoring(pool, password_rules_body, |pool| async move {
-        rustango::testkit::matrix::drop_table(&pool, "rustango_sso_tenant_policy").await;
+        matrix::drop_table(&pool, "rustango_sso_tenant_policy").await;
     })
     .await;
 }
@@ -1655,7 +1548,7 @@ async fn password_rules_follow_sso_only(pool: &Pool) {
 async fn password_rules_body(pool: Pool) {
     let pool = &pool;
     let t = tok();
-    rustango::testkit::matrix::drop_table(pool, "rustango_sso_tenant_policy").await;
+    matrix::drop_table(pool, "rustango_sso_tenant_policy").await;
     provider(pool, "strict", false).await;
     let key = resolve_by_slug(pool, "strict", String::new())
         .await
@@ -1729,8 +1622,8 @@ async fn password_rules_body(pool: Pool) {
 }
 
 /// The SSO audit rows for subject `sub` of provider `slug`, by event.
-async fn sso_events(pool: &Pool, slug: &str, sub: &str) -> Vec<serde_json::Value> {
-    rustango::orm::audit::fetch_for_entity(pool, "rustango_sso_links", &format!("{slug}:{sub}"))
+async fn sso_events(pool: &Pool, slug: &str, sub: &str) -> Vec<Value> {
+    audit::fetch_for_entity(pool, "rustango_sso_links", &format!("{slug}:{sub}"))
         .await
         .unwrap()
         .into_iter()
@@ -1741,7 +1634,7 @@ async fn sso_events(pool: &Pool, slug: &str, sub: &str) -> Vec<serde_json::Value
 /// Sign-ups, email links and role changes leave an audit row; the tenant's
 /// hourly sign-up limit refuses past it.
 async fn successes_are_audited_and_signups_capped(pool: &Pool) {
-    rustango::orm::audit::ensure_table(pool).await.unwrap();
+    audit::ensure_table(pool).await.unwrap();
     let t = tok();
     let viewer = format!("Viewer-{t}");
     role(pool, &viewer).await;
@@ -1751,18 +1644,14 @@ async fn successes_are_audited_and_signups_capped(pool: &Pool) {
         pool,
         "aud",
         "role_map",
-        SqlValue::Json(serde_json::json!({ "g1": viewer })),
+        SqlValue::Json(json!({ "g1": viewer })),
     )
     .await;
     set(pool, "aud", "sync_roles_on_login", SqlValue::Bool(true)).await;
     let made = tenant(
         pool,
         "aud",
-        &member(
-            &format!("n-{t}"),
-            &format!("new-{t}@x.org"),
-            serde_json::json!({}),
-        ),
+        &member(&format!("n-{t}"), &format!("new-{t}@x.org"), json!({})),
     )
     .await
     .unwrap();
@@ -1780,7 +1669,7 @@ async fn successes_are_audited_and_signups_capped(pool: &Pool) {
         &member(
             &format!("n-{t}"),
             &format!("new-{t}@x.org"),
-            serde_json::json!({"groups": ["g1"]}),
+            json!({"groups": ["g1"]}),
         ),
     )
     .await
@@ -1789,7 +1678,7 @@ async fn successes_are_audited_and_signups_capped(pool: &Pool) {
     assert!(
         events
             .iter()
-            .any(|e| e["event"] == "sso_roles_synced" && e["added"] == serde_json::json!([viewer])),
+            .any(|e| e["event"] == "sso_roles_synced" && e["added"] == json!([viewer])),
         "{events:?}"
     );
     // An email link.
@@ -1797,11 +1686,7 @@ async fn successes_are_audited_and_signups_capped(pool: &Pool) {
     tenant(
         pool,
         "aud",
-        &member(
-            &format!("o-{t}"),
-            &format!("old-{t}@x.org"),
-            serde_json::json!({}),
-        ),
+        &member(&format!("o-{t}"), &format!("old-{t}@x.org"), json!({})),
     )
     .await
     .unwrap();
@@ -1822,11 +1707,7 @@ async fn successes_are_audited_and_signups_capped(pool: &Pool) {
     let mut capped = TenantSettings::default();
     capped.signups_per_hour = Some(1);
     let policy = p.effective_policy().tenant(&capped);
-    let late = member(
-        &format!("l-{t}"),
-        &format!("late-{t}@x.org"),
-        serde_json::json!({}),
-    );
+    let late = member(&format!("l-{t}"), &format!("late-{t}@x.org"), json!({}));
     assert_eq!(
         admit(
             AdmitRequest::new(pool, Surface::TenantAdmin, &key, &policy, &late).provider("aud"),
@@ -1874,11 +1755,7 @@ async fn shared_roles_need_tenant_approval(pool: &Pool) {
     ov.allowed_roles = viewer.parse().unwrap();
     for (n, approved, want) in [(0, None, vec![]), (1, Some(ov), vec![viewer.clone()])] {
         let policy = p.effective_policy().shared_override(Ok(approved));
-        let who = member(
-            &format!("r{n}-{t}"),
-            &format!("r{n}-{t}@x.org"),
-            serde_json::json!({}),
-        );
+        let who = member(&format!("r{n}-{t}"), &format!("r{n}-{t}@x.org"), json!({}));
         let a = admit(
             AdmitRequest::new(pool, Surface::TenantAdmin, &key, &policy, &who).provider("sh"),
             &TenantAccounts(pool),
@@ -1888,7 +1765,7 @@ async fn shared_roles_need_tenant_approval(pool: &Pool) {
         assert_eq!(roles_of(pool, a.user_id).await, want, "case {n}");
     }
     // A stored override row parses into the same rule.
-    rustango::testkit::matrix::fresh_table::<SsoSharedOverride>(pool).await;
+    matrix::fresh_table::<SsoSharedOverride>(pool).await;
     let row = |slug: &str| {
         let mut o = SsoSharedOverride::new(slug);
         o.blocked_email_domains = Some("x.org".into());
@@ -1909,12 +1786,12 @@ async fn shared_roles_need_tenant_approval(pool: &Pool) {
     assert!(loaded.lifecycle.sso_only);
     assert!(loaded.email_link_off && !loaded.email_link_staff_off);
     assert_eq!(loaded.signup_mode, Some(SignupMode::Closed));
-    assert_eq!(loaded.allowed_roles.names(), std::slice::from_ref(&viewer));
+    assert_eq!(loaded.allowed_roles.names(), slice::from_ref(&viewer));
     let policy = p.effective_policy().shared_override(Ok(Some(loaded)));
     assert_eq!(policy.session_ttl(3600, false), 60);
     assert_eq!(
         policy
-            .check(&member("z", "z@x.org", serde_json::json!({})))
+            .check(&member("z", "z@x.org", json!({})))
             .unwrap_err()
             .rule(),
         "domain_blocked"
@@ -1954,13 +1831,13 @@ async fn shared_roles_need_tenant_approval(pool: &Pool) {
     row("sh-new").insert(pool).await.unwrap();
     row("sh-new").insert(pool).await.unwrap();
     assert!(SharedOverride::load(pool, &newer, "sh-new").await.is_err());
-    rustango::testkit::matrix::drop_table(pool, "rustango_sso_shared_overrides").await;
+    matrix::drop_table(pool, "rustango_sso_shared_overrides").await;
 }
 
 /// Idle SSO-made users are switched off; superusers, hand-linked users and
 /// recent ones are left alone.
 async fn idle_users_are_deactivated(pool: &Pool) {
-    rustango::orm::audit::ensure_table(pool).await.unwrap();
+    audit::ensure_table(pool).await.unwrap();
     let t = tok();
     provider(pool, "idle", false).await;
     set(pool, "idle", "auto_deactivate_after_days", SqlValue::I32(2)).await;
@@ -1978,13 +1855,13 @@ async fn idle_users_are_deactivated(pool: &Pool) {
         .unwrap()
         .unwrap()
         .key(LinkSource::Tenant);
-    let old = chrono::Utc::now() - chrono::TimeDelta::days(5);
+    let old = Utc::now() - TimeDelta::days(5);
     let mut ids = Vec::new();
     for (name, superuser, provisioned, last) in [
         ("gone", false, true, Some(old)),
         ("boss", true, true, Some(old)),
         ("hand", false, false, Some(old)),
-        ("fresh", false, true, Some(chrono::Utc::now())),
+        ("fresh", false, true, Some(Utc::now())),
     ] {
         let id = plain_user(
             pool,
@@ -2018,9 +1895,7 @@ async fn idle_users_are_deactivated(pool: &Pool) {
         .execute(pool)
         .await
         .unwrap();
-    let done = rustango::auth::sso::lifecycle::deactivate_idle(pool, None)
-        .await
-        .unwrap();
+    let done = lifecycle::deactivate_idle(pool, None).await.unwrap();
     assert!(user_by_id(pool, pw).await.active, "a password user stays");
     assert_eq!((done.deactivated, done.failed), (vec![ids[0]], 0));
     let gone = user_by_id(pool, ids[0]).await;
@@ -2029,7 +1904,7 @@ async fn idle_users_are_deactivated(pool: &Pool) {
         assert!(user_by_id(pool, *id).await.active);
     }
     // Run again: nothing more.
-    assert!(rustango::auth::sso::lifecycle::deactivate_idle(pool, None)
+    assert!(lifecycle::deactivate_idle(pool, None)
         .await
         .unwrap()
         .deactivated
@@ -2039,12 +1914,12 @@ async fn idle_users_are_deactivated(pool: &Pool) {
 /// An email link locks the account's password and ends its sessions, once,
 /// and says so in the audit row; a re-link does the same.
 async fn an_email_link_locks_the_password(pool: &Pool) {
-    rustango::orm::audit::ensure_table(pool).await.unwrap();
+    audit::ensure_table(pool).await.unwrap();
     let t = tok();
     provider(pool, "lock", true).await;
     let email = format!("pat-{t}@client.org");
     let id = plain_user(pool, &format!("pat-{t}"), &email, false).await;
-    let hash = rustango::auth::passwords::hash(&secrets::password("squatter-pass")).unwrap();
+    let hash = passwords::hash(&secrets::password("squatter-pass")).unwrap();
     User::objects()
         .filter("id", id)
         .update()
@@ -2052,7 +1927,7 @@ async fn an_email_link_locks_the_password(pool: &Pool) {
         .execute(pool)
         .await
         .unwrap();
-    let mut key = rustango::tenancy::auth_backends::ApiKey {
+    let mut key = ApiKey {
         id: Auto::default(),
         user_id: id,
         key_prefix: t.chars().take(8).collect(),
@@ -2065,19 +1940,19 @@ async fn an_email_link_locks_the_password(pool: &Pool) {
     #[cfg(feature = "passkey")]
     {
         rustango::auth::passkey::ensure_table(pool).await.unwrap();
-        let mut cred = rustango::auth::passkey::WebauthnCredential {
+        let mut cred = WebauthnCredential {
             id: Auto::default(),
             user_id: id,
             credential_id: format!("cred-{t}"),
             public_key: vec![1, 2, 3],
             sign_count: 0,
             label: "squatter".into(),
-            created_at: chrono::Utc::now(),
+            created_at: Utc::now(),
         };
         cred.insert(pool).await.unwrap();
     }
     // A later cut-off (a logout racing the link) is never moved earlier.
-    let later = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp() + 3600, 0).unwrap();
+    let later = DateTime::from_timestamp(Utc::now().timestamp() + 3600, 0).unwrap();
     User::objects()
         .filter("id", id)
         .update()
@@ -2085,11 +1960,11 @@ async fn an_email_link_locks_the_password(pool: &Pool) {
         .execute(pool)
         .await
         .unwrap();
-    let who = member(&format!("p-{t}"), &email, serde_json::json!({}));
+    let who = member(&format!("p-{t}"), &email, json!({}));
     assert_eq!(tenant(pool, "lock", &who).await.unwrap().user_id, id);
     let after = user_by_id(pool, id).await;
     assert_eq!(after.sessions_revoked_at, Some(later));
-    assert!(rustango::tenancy::auth_backends::ApiKey::objects()
+    assert!(ApiKey::objects()
         .filter("user_id", id)
         .fetch(pool)
         .await
@@ -2097,7 +1972,7 @@ async fn an_email_link_locks_the_password(pool: &Pool) {
         .is_empty());
     #[cfg(feature = "passkey")]
     assert!(
-        rustango::auth::passkey::WebauthnCredential::objects()
+        WebauthnCredential::objects()
             .filter("user_id", id)
             .fetch(pool)
             .await
@@ -2106,11 +1981,7 @@ async fn an_email_link_locks_the_password(pool: &Pool) {
         "the earlier registrant's passkey survived the link"
     );
     assert_ne!(after.password_hash, hash);
-    assert!(!rustango::auth::passwords::verify(
-        &secrets::password("squatter-pass"),
-        &after.password_hash
-    )
-    .unwrap());
+    assert!(!passwords::verify(&secrets::password("squatter-pass"), &after.password_hash).unwrap());
     assert!(after.sessions_revoked_at.is_some());
     let events = sso_events(pool, "lock", &format!("p-{t}")).await;
     assert!(
@@ -2132,7 +2003,7 @@ async fn an_email_link_locks_the_password(pool: &Pool) {
     let rex = plain_user(pool, &format!("rex-{t}"), &email2, false).await;
     relink_invite(pool, "lock2", &email2, rex).await;
     let before = user_by_id(pool, rex).await.password_hash;
-    let who2 = member(&format!("r-{t}"), &email2, serde_json::json!({}));
+    let who2 = member(&format!("r-{t}"), &email2, json!({}));
     assert_eq!(tenant(pool, "lock2", &who2).await.unwrap().user_id, rex);
     let rex_after = user_by_id(pool, rex).await;
     assert_ne!(rex_after.password_hash, before);
@@ -2146,15 +2017,10 @@ async fn a_role_without_permissions_is_privileged(pool: &Pool) {
     provider(pool, "rl", true).await;
     let email = format!("rho-{t}@client.org");
     let id = plain_user(pool, &format!("rho-{t}"), &email, false).await;
-    rustango::auth::permissions::assign_role(
-        rustango::auth::permissions::Grantor::System,
-        rustango::auth::permissions::UserId::new(id),
-        empty,
-        pool,
-    )
-    .await
-    .unwrap();
-    let who = member(&format!("rho-{t}"), &email, serde_json::json!({}));
+    permissions::assign_role(Grantor::System, UserId::new(id), empty, pool)
+        .await
+        .unwrap();
+    let who = member(&format!("rho-{t}"), &email, json!({}));
     assert_eq!(tenant(pool, "rl", &who).await, refused(Refusal::Privileged));
 }
 
@@ -2162,7 +2028,7 @@ async fn a_role_without_permissions_is_privileged(pool: &Pool) {
 
 /// One landing rule row, written as stored: no admin save check.
 async fn landing_rule(pool: &Pool, position: i32, kind: &str, value: Option<&str>, url: &str) {
-    rustango::auth::sso::policy::SsoLandingRule {
+    SsoLandingRule {
         id: Auto::default(),
         position,
         match_kind: kind.into(),
@@ -2186,8 +2052,7 @@ async fn bare_login(pool: &Pool, next: Option<&str>) -> String {
         .expect("totp table");
     let password = &secrets::password("landing-password-1");
     let mut admin =
-        rustango::admin::AdminUser::new_with_password(&format!("land-{}", tok()), password, true)
-            .unwrap();
+        AdminUser::new_with_password(&format!("land-{}", tok()), password, true).unwrap();
     admin.insert(pool).await.expect("seed admin");
     let app = rustango::admin::Builder::new(pool.clone())
         .admin_prefix("")
@@ -2219,8 +2084,7 @@ async fn bare_login(pool: &Pool, next: Option<&str>) -> String {
 }
 
 async fn empty_landing_rules(pool: Pool) {
-    rustango::testkit::matrix::fresh_table::<rustango::auth::sso::policy::SsoLandingRule>(&pool)
-        .await;
+    matrix::fresh_table::<SsoLandingRule>(&pool).await;
 }
 
 /// Rules apply in `(position, id)` order; a bad or looping path is skipped
@@ -2248,7 +2112,7 @@ async fn an_absent_landing_table_keeps_the_default(pool: &Pool) {
     restoring(
         pool,
         |pool| async move {
-            rustango::testkit::matrix::drop_table(&pool, "rustango_sso_landing_rules").await;
+            matrix::drop_table(&pool, "rustango_sso_landing_rules").await;
             assert_eq!(bare_login(&pool, None).await, "/");
         },
         empty_landing_rules,
@@ -2274,7 +2138,7 @@ async fn public_rules_body(pool: Pool) {
     empty_landing_rules(pool.clone()).await;
     landing_rule(&pool, 0, "any", None, "/public-leak").await;
     let schema = format!("landing_{}", tok());
-    rustango::testkit::sql::query(&format!("CREATE SCHEMA \"{schema}\""))
+    sql::query(&format!("CREATE SCHEMA \"{schema}\""))
         .execute(pg)
         .await
         .unwrap();
@@ -2284,7 +2148,7 @@ async fn public_rules_body(pool: Pool) {
         .after_connect(move |conn| {
             let path = path.clone();
             Box::pin(async move {
-                rustango::testkit::sql::query(&path).execute(conn).await?;
+                sql::query(&path).execute(conn).await?;
                 Ok(())
             })
         })
@@ -2292,12 +2156,12 @@ async fn public_rules_body(pool: Pool) {
         .await
         .unwrap();
     let tenant = Pool::from(scoped.clone());
-    rustango::testkit::create_tables_for::<rustango::admin::AdminUser>(&tenant)
+    testkit::create_tables_for::<AdminUser>(&tenant)
         .await
         .unwrap();
     let got = bare_login(&tenant, None).await;
     scoped.close().await;
-    rustango::testkit::sql::query(&format!("DROP SCHEMA \"{schema}\" CASCADE"))
+    sql::query(&format!("DROP SCHEMA \"{schema}\" CASCADE"))
         .execute(pg)
         .await
         .unwrap();
@@ -2425,7 +2289,7 @@ fn no_callback_bypasses_admit() {
     ] {
         assert!(!reaches_legacy_sign_in(fine), "false alarm: {fine}");
     }
-    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
             let p = e.path();
             if p.is_dir() {
@@ -2435,7 +2299,7 @@ fn no_callback_bypasses_admit() {
             }
         }
     }
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     walk(&src, &mut files);
     let mut offenders = Vec::new();

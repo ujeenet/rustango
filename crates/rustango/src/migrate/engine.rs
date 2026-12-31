@@ -4,6 +4,7 @@
 //! key; v1 files never do. Every v1 entry point refuses a folder or project
 //! holding one instead of misreading it, and names the `dbmigrate` verb.
 
+use super::runner;
 use std::path::{Path, PathBuf};
 
 use super::error::MigrateError;
@@ -277,7 +278,7 @@ impl ProjectEngine {
                 )));
             }
             for table in [
-                super::runner::v2_ledger(super::runner::LEDGER_TABLE),
+                runner::v2_ledger(runner::LEDGER_TABLE),
                 super::v2::ledger::SYSTEM_LEDGER.to_owned(),
             ] {
                 if super::try_table_exists_here(pool, &table).await? {
@@ -396,7 +397,11 @@ pub(crate) fn path_list(paths: &[PathBuf]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::file;
     use super::*;
+    #[cfg(all(feature = "config", feature = "sqlite"))]
+    use crate::sql::Pool;
+    use std::fs;
 
     /// The cases `embed_migrations!` is tested on too.
     const CASES: &str = include_str!("../../../rustango-macros/engine_marker_cases.json");
@@ -421,8 +426,8 @@ mod tests {
     const V2: &str = r#"{"engine": 2, "format": 1, "id": "0002_b", "operations": []}"#;
 
     fn write(dir: &Path, name: &str, body: &str) {
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join(name), body).unwrap();
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(name), body).unwrap();
     }
 
     /// The refusals name the command to run, never a release that runs
@@ -431,7 +436,7 @@ mod tests {
     fn refusals_name_the_v2_command() {
         let e = MigrateError::SwitchedToV2 { table: "t".into() }.to_string();
         assert!(e.contains("`manage dbmigrate apply`"), "{e}");
-        let e = super::super::file::parse(V2).unwrap_err().to_string();
+        let e = file::parse(V2).unwrap_err().to_string();
         assert!(e.contains("use `manage dbmigrate`"), "{e}");
         for e in [
             MigrateError::SwitchedToV2 { table: "t".into() }.to_string(),
@@ -447,25 +452,25 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let only = tmp.path().join("only");
         write(&only, "0002_b.json", V2);
-        let err = super::super::file::list_dir(&only).unwrap_err();
+        let err = file::list_dir(&only).unwrap_err();
         assert!(matches!(err, MigrateError::EngineV2 { .. }), "{err}");
         assert!(err.to_string().contains("only"), "{err}");
-        let err = super::super::file::load(&only.join("0002_b.json")).unwrap_err();
+        let err = file::load(&only.join("0002_b.json")).unwrap_err();
         assert!(err.to_string().contains("0002_b.json"), "{err}");
-        let err = super::super::file::parse(V2).unwrap_err();
+        let err = file::parse(V2).unwrap_err();
         assert!(matches!(err, MigrateError::EngineV2 { .. }), "{err}");
         assert!(err.to_string().contains("use `manage dbmigrate`"), "{err}");
 
         let mixed = tmp.path().join("mixed");
         write(&mixed, "0001_a.json", V1);
         write(&mixed, "0002_b.json", V2);
-        let err = super::super::file::list_dir(&mixed).unwrap_err();
+        let err = file::list_dir(&mixed).unwrap_err();
         assert!(matches!(err, MigrateError::MixedEngine { .. }), "{err}");
         assert!(err.to_string().contains("0001_a.json"), "{err}");
 
         let v1 = tmp.path().join("v1");
         write(&v1, "0001_a.json", V1);
-        assert_eq!(super::super::file::list_dir(&v1).unwrap().len(), 1);
+        assert_eq!(file::list_dir(&v1).unwrap().len(), 1);
     }
 
     /// A v2 file in `system` is refused: that chain stays engine v1.
@@ -527,13 +532,13 @@ mod tests {
     async fn boot_without_settings_reads_the_declared_engine() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         write(
             &tmp.path().join("config"),
             "default.toml",
             "[migrate]\nengine = \"v2\"\n",
         );
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
         let got = ProjectEngine::for_boot(&pool, &dir, None).await.unwrap();
         assert_eq!(got, ProjectEngine::V2 { files: Vec::new() });
         // Given settings win over the file.
@@ -548,9 +553,9 @@ mod tests {
     async fn a_broken_config_fails_only_an_undecided_project() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         write(&tmp.path().join("config"), "default.toml", "[migrate\n");
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
         assert!(ProjectEngine::of_project(&dir).is_err());
         assert!(ProjectEngine::for_boot(&pool, &dir, None).await.is_err());
         write(&dir, "0001_a.json", V1);

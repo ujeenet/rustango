@@ -44,6 +44,7 @@
 //! ])?;
 //! ```
 
+use crate::templates::extensions;
 use std::path::Path;
 
 use tera::{Context, Tera};
@@ -81,9 +82,7 @@ impl EmailRenderer {
     /// cannot be read.
     pub fn from_dir(dir: impl AsRef<Path>) -> Result<Self, EmailRenderError> {
         let glob = format!("{}/**/*", dir.as_ref().display());
-        Ok(Self::from_tera(
-            crate::templates::extensions::html_tera_from_glob(&glob)?,
-        ))
+        Ok(Self::from_tera(extensions::html_tera_from_glob(&glob)?))
     }
 
     /// Build from `(name, source)` pairs held in memory. Good for
@@ -92,7 +91,7 @@ impl EmailRenderer {
     /// # Errors
     /// The Tera error when a template does not parse.
     pub fn from_pairs(pairs: Vec<(&str, &str)>) -> Result<Self, EmailRenderError> {
-        let mut tera = crate::templates::extensions::html_tera();
+        let mut tera = extensions::html_tera();
         tera.add_raw_templates(pairs)
             .map_err(EmailRenderError::from)?;
         Ok(Self::from_tera(tera))
@@ -181,6 +180,8 @@ fn underlying_kind(e: &tera::Error) -> TemplateMissing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use std::fs;
     use tera::Context;
 
     fn ctx_alice() -> Context {
@@ -256,8 +257,8 @@ mod tests {
     #[test]
     fn from_dir_loads_files_and_renders() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::fs::write(dir.path().join("ping.subject.txt"), "Ping {{ n }}").unwrap();
-        std::fs::write(dir.path().join("ping.txt"), "n={{ n }}").unwrap();
+        fs::write(dir.path().join("ping.subject.txt"), "Ping {{ n }}").unwrap();
+        fs::write(dir.path().join("ping.txt"), "n={{ n }}").unwrap();
         let r = EmailRenderer::from_dir(dir.path()).unwrap();
 
         let mut c = Context::new();
@@ -290,7 +291,7 @@ mod tests {
     /// Filters registered before the load: the way to use your own.
     #[test]
     fn from_tera_keeps_filters_registered_before_the_load() {
-        let mut t = crate::templates::extensions::html_tera();
+        let mut t = extensions::html_tera();
         t.register_filter("shout", |v: &str, _: tera::Kwargs, _: &tera::State| {
             v.to_uppercase()
         });
@@ -335,8 +336,8 @@ mod tests {
         ])
         .unwrap();
         let mut c = Context::new();
-        c.insert("user", &serde_json::json!({"name": "Alice"}));
-        c.insert("order", &serde_json::json!({"id": 42, "items": [1, 2, 3]}));
+        c.insert("user", &json!({"name": "Alice"}));
+        c.insert("order", &json!({"id": 42, "items": [1, 2, 3]}));
         let e = r.render("o", &c).unwrap();
         assert_eq!(e.subject, "Order 42");
         assert_eq!(e.body, "Alice ordered 3 items.");

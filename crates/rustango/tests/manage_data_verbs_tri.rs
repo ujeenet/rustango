@@ -2,11 +2,17 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use chrono::NaiveTime;
 use rustango::core::{Model as _, ModelSchema};
 use rustango::sql::{
-    raw_execute_pool, Array, Auto, CounterPool as _, FetcherPool as _, ForeignKey, Pool,
+    raw_execute_pool, Array, Auto, CounterPool as _, DialectKind, FetcherPool as _, ForeignKey,
+    Pool,
 };
-use rustango::{tri_dialect_test, Model};
+use rustango::testkit::matrix;
+use rustango::testkit::matrix::{drop_table, fresh_table};
+use rustango::{sql, testkit, tri_dialect_test, Model};
+use serde_json::{json, Value};
+use std::fs;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "cli1912_row", app = "cli1912")]
@@ -32,7 +38,7 @@ pub struct Child {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
     pub parent: ForeignKey<Parent, i64>,
-    pub at: chrono::NaiveTime,
+    pub at: NaiveTime,
     pub n: i64,
 }
 
@@ -297,8 +303,8 @@ pub struct Measure {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
     pub score: f64,
-    pub meta: serde_json::Value,
-    pub extra: Option<serde_json::Value>,
+    pub meta: Value,
+    pub extra: Option<Value>,
 }
 
 /// The database computes `twice`; a load must leave it out.
@@ -324,7 +330,7 @@ pub struct Drift {
 
 /// A dump of a generated column loads back; the database recomputes it.
 async fn loaddata_skips_generated_columns(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Gen>(pool).await;
+    matrix::fresh_table::<Gen>(pool).await;
     let mut g = Gen {
         id: Auto::default(),
         qty: 3,
@@ -337,8 +343,8 @@ async fn loaddata_skips_generated_columns(pool: &Pool) {
     assert!(dumped.contains("\"twice\": 6"), "{dumped}");
     let dir = tempfile::tempdir().expect("tempdir");
     let fixture = dir.path().join("gen.json");
-    std::fs::write(&fixture, &dumped).unwrap();
-    rustango::testkit::matrix::fresh_table::<Gen>(pool).await;
+    fs::write(&fixture, &dumped).unwrap();
+    matrix::fresh_table::<Gen>(pool).await;
     let out = manage(
         pool,
         &["loaddata", fixture.to_str().unwrap(), "--fail-fast"],
@@ -358,7 +364,7 @@ async fn loaddata_skips_generated_columns(pool: &Pool) {
 /// A cell dumpdata cannot decode fails the dump instead of turning into
 /// `null`; the lenient reader the admin uses still shows the row.
 async fn dumpdata_refuses_an_undecodable_cell(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, Drift::SCHEMA.table).await;
+    matrix::drop_table(pool, Drift::SCHEMA.table).await;
     for sql in [
         "CREATE TABLE mdv_drift (id BIGINT PRIMARY KEY, label BIGINT NOT NULL)",
         "INSERT INTO mdv_drift (id, label) VALUES (1, 7)",
@@ -370,31 +376,31 @@ async fn dumpdata_refuses_an_undecodable_cell(pool: &Pool) {
         .expect_err("an integer in a text field dumped as null");
     assert!(err.contains("label"), "{err}");
     let fields: Vec<_> = Drift::SCHEMA.scalar_fields().collect();
-    let rows = rustango::sql::select_rows_as_json(
+    let rows = sql::select_rows_as_json(
         &rustango::core::SelectQuery::new(Drift::SCHEMA),
         &fields,
         pool,
     )
     .await
     .expect("the lenient read");
-    rustango::testkit::matrix::drop_table(pool, Drift::SCHEMA.table).await;
-    assert_eq!(rows, [serde_json::json!({"id": 1, "label": null})]);
+    matrix::drop_table(pool, Drift::SCHEMA.table).await;
+    assert_eq!(rows, [json!({"id": 1, "label": null})]);
 }
 
 /// NaN and infinity have no JSON form: dumpdata refuses them, not `null`.
 async fn dumpdata_refuses_a_non_finite_float(pool: &Pool) {
     // MySQL stores neither.
     let score = match pool.dialect().kind() {
-        rustango::sql::DialectKind::Postgres => f64::NAN,
-        rustango::sql::DialectKind::Sqlite => f64::INFINITY,
-        rustango::sql::DialectKind::Mysql => return,
+        DialectKind::Postgres => f64::NAN,
+        DialectKind::Sqlite => f64::INFINITY,
+        DialectKind::Mysql => return,
         _ => unreachable!("unhandled variant"),
     };
-    rustango::testkit::matrix::fresh_table::<Measure>(pool).await;
+    matrix::fresh_table::<Measure>(pool).await;
     let mut m = Measure {
         id: Auto::default(),
         score,
-        meta: serde_json::json!(1),
+        meta: json!(1),
         extra: None,
     };
     m.insert(pool).await.expect("measure");
@@ -421,7 +427,7 @@ async fn dumpdata_output_ignores_a_planted_link(pool: &Pool) {
         let dir = tempfile::tempdir().expect("tempdir");
         let out = dir.path().join("nodes.json");
         let victim = dir.path().join("victim");
-        std::fs::write(&victim, "KEEP").unwrap();
+        fs::write(&victim, "KEEP").unwrap();
         let planted = dir
             .path()
             .join(format!(".nodes.json.{}.tmp", std::process::id()));
@@ -438,13 +444,11 @@ async fn dumpdata_output_ignores_a_planted_link(pool: &Pool) {
         )
         .await;
         assert!(res.is_ok(), "dumpdata: {res:?}");
-        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "KEEP");
-        let meta = std::fs::symlink_metadata(&out).unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "KEEP");
+        let meta = fs::symlink_metadata(&out).unwrap();
         assert!(meta.is_file(), "the output is a link");
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
-        assert!(std::fs::read_to_string(&out)
-            .unwrap()
-            .contains("cli1911.Node"));
+        assert!(fs::read_to_string(&out).unwrap().contains("cli1911.Node"));
     }
     #[cfg(not(unix))]
     let _ = pool;
@@ -452,14 +456,14 @@ async fn dumpdata_output_ignores_a_planted_link(pool: &Pool) {
 
 /// A fixture key that is absent takes the column default, pk included.
 async fn loaddata_leaves_missing_keys_to_the_column_default(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Counter>(pool).await;
-    let fixture = serde_json::json!([
+    matrix::fresh_table::<Counter>(pool).await;
+    let fixture = json!([
         {"model": "mdv.Counter", "fields": {"name": "a"}},
         {"model": "mdv.Counter", "pk": 9, "fields": {"name": "b", "hits": 1}},
     ]);
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("partial.json");
-    std::fs::write(&path, fixture.to_string()).unwrap();
+    fs::write(&path, fixture.to_string()).unwrap();
     let out = manage(pool, &["loaddata", path.to_str().unwrap(), "--fail-fast"]).await;
     assert!(out.is_ok(), "loaddata: {out:?}");
     let mut rows: Vec<(String, i64)> = Counter::objects()
@@ -474,28 +478,28 @@ async fn loaddata_leaves_missing_keys_to_the_column_default(pool: &Pool) {
 }
 
 async fn fresh_parent_child(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, Child::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Parent>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Child>(pool).await;
+    matrix::drop_table(pool, Child::SCHEMA.table).await;
+    matrix::fresh_table::<Parent>(pool).await;
+    matrix::fresh_table::<Child>(pool).await;
 }
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Row>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Node>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Ring>(pool).await;
+    matrix::fresh_table::<Row>(pool).await;
+    matrix::fresh_table::<Node>(pool).await;
+    matrix::fresh_table::<Ring>(pool).await;
     fresh_parent_child(pool).await;
 }
 
 /// `--fail-fast` stops on a bad row but still moves the id sequence past
 /// the rows it already wrote, so the next insert does not collide.
 async fn fail_fast_still_resets_sequences(pool: &Pool) {
-    let fixture = serde_json::json!([
+    let fixture = json!([
         {"model": "cli1911.Parent", "pk": 1, "fields": {"name": "a"}},
         {"model": "nope.Unknown", "pk": 1, "fields": {}},
     ]);
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("bad.json");
-    std::fs::write(&path, fixture.to_string()).unwrap();
+    fs::write(&path, fixture.to_string()).unwrap();
     let res = manage(pool, &["loaddata", path.to_str().unwrap(), "--fail-fast"]).await;
     assert!(res.is_err(), "the unknown model must fail: {res:?}");
     let mut next = Parent {
@@ -526,7 +530,7 @@ async fn self_fk_child_before_parent_loads(pool: &Pool) {
     )
     .await
     .expect("dumpdata");
-    let before: serde_json::Value = serde_json::from_str(dumped.trim()).unwrap();
+    let before: Value = serde_json::from_str(dumped.trim()).unwrap();
     let mut rows = before.as_array().expect("array").clone();
     rows.sort_by_key(|e| e["fields"]["parent_id"].is_null());
     assert!(
@@ -535,9 +539,9 @@ async fn self_fk_child_before_parent_loads(pool: &Pool) {
     );
     let dir = tempfile::tempdir().expect("tempdir");
     let fixture = dir.path().join("nodes.json");
-    std::fs::write(&fixture, serde_json::to_string(&rows).unwrap()).unwrap();
+    fs::write(&fixture, serde_json::to_string(&rows).unwrap()).unwrap();
 
-    rustango::testkit::matrix::fresh_table::<Node>(pool).await;
+    matrix::fresh_table::<Node>(pool).await;
     let out = manage(pool, &["loaddata", fixture.to_str().unwrap()]).await;
     assert!(out.is_ok(), "loaddata: {out:?}");
     let n: Vec<Node> = Node::objects().fetch(pool).await.expect("fetch");
@@ -547,7 +551,7 @@ async fn self_fk_child_before_parent_loads(pool: &Pool) {
 /// Rows linked both ways through nullable self links (prev/next) reload: the
 /// links go in as NULL and are set once every row is in.
 async fn loaddata_breaks_a_self_link_ring(pool: &Pool) {
-    let rows = serde_json::json!([
+    let rows = json!([
         {"model": "mdv.Ring", "pk": 1, "fields": {"prev_id": 3, "next_id": 2}},
         {"model": "mdv.Ring", "pk": 2, "fields": {"prev_id": 1, "next_id": 3}},
         {"model": "mdv.Ring", "pk": 3, "fields": {"prev_id": 2, "next_id": 1}},
@@ -595,15 +599,15 @@ async fn a_utf16_or_bom_fixture_loads(pool: &Pool) {
     )
     .await
     .expect("dumpdata");
-    let text = std::fs::read_to_string(&out).expect("UTF-8 output");
+    let text = fs::read_to_string(&out).expect("UTF-8 output");
     let mut utf16 = vec![0xFF, 0xFE];
     utf16.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
     let mut bom = vec![0xEF, 0xBB, 0xBF];
     bom.extend(text.bytes());
     for (name, bytes) in [("utf16.json", utf16), ("bom.json", bom)] {
         let file = dir.path().join(name);
-        std::fs::write(&file, bytes).unwrap();
-        rustango::testkit::matrix::fresh_table::<Node>(pool).await;
+        fs::write(&file, bytes).unwrap();
+        matrix::fresh_table::<Node>(pool).await;
         let res = manage(pool, &["loaddata", file.to_str().unwrap()]).await;
         assert!(res.is_ok(), "{name}: {res:?}");
         let n: Vec<Node> = Node::objects().fetch(pool).await.expect("fetch");
@@ -615,9 +619,9 @@ async fn a_utf16_or_bom_fixture_loads(pool: &Pool) {
 async fn a_failed_dump_keeps_the_old_output(pool: &Pool) {
     let dir = tempfile::tempdir().expect("tempdir");
     let out = dir.path().join("nodes.json");
-    std::fs::write(&out, "OLD").unwrap();
+    fs::write(&out, "OLD").unwrap();
     let table = <Node as rustango::core::Model>::SCHEMA.table;
-    rustango::sql::raw_execute_pool(&format!("DROP TABLE {table}"), Vec::new(), pool)
+    sql::raw_execute_pool(&format!("DROP TABLE {table}"), Vec::new(), pool)
         .await
         .expect("drop the table");
     let res = manage(
@@ -631,11 +635,11 @@ async fn a_failed_dump_keeps_the_old_output(pool: &Pool) {
         ],
     )
     .await;
-    rustango::testkit::matrix::fresh_table::<Node>(pool).await;
+    matrix::fresh_table::<Node>(pool).await;
     assert!(res.is_err(), "the select fails: {res:?}");
-    assert_eq!(std::fs::read_to_string(&out).unwrap(), "OLD");
+    assert_eq!(fs::read_to_string(&out).unwrap(), "OLD");
     assert_eq!(
-        std::fs::read_dir(dir.path()).unwrap().count(),
+        fs::read_dir(dir.path()).unwrap().count(),
         1,
         "no temp file left"
     );
@@ -693,8 +697,8 @@ async fn flush_refuses_a_name_it_does_not_know(pool: &Pool) {
 /// `flush` leaves unmanaged tables and views alone.
 async fn flush_skips_unmanaged_tables_and_views(pool: &Pool) {
     let _ = raw_execute_pool("DROP VIEW IF EXISTS cli2285_view", vec![], pool).await;
-    rustango::testkit::matrix::fresh_table::<Owned>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Legacy>(pool).await;
+    matrix::fresh_table::<Owned>(pool).await;
+    matrix::fresh_table::<Legacy>(pool).await;
     raw_execute_pool(
         "CREATE VIEW cli2285_view AS SELECT id, name FROM cli2285_owned",
         vec![],
@@ -733,9 +737,9 @@ async fn flush_skips_unmanaged_tables_and_views(pool: &Pool) {
 
 /// An unmanaged table referencing a flushed one makes flush fail, not empty it.
 async fn flush_refuses_when_an_unmanaged_table_references_a_target(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, TargetRef::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Target>(pool).await;
-    rustango::testkit::matrix::fresh_table::<TargetRef>(pool).await;
+    matrix::drop_table(pool, TargetRef::SCHEMA.table).await;
+    matrix::fresh_table::<Target>(pool).await;
+    matrix::fresh_table::<TargetRef>(pool).await;
     let mut t = Target {
         id: Auto::default(),
         name: "t".into(),
@@ -746,7 +750,7 @@ async fn flush_refuses_when_an_unmanaged_table_references_a_target(pool: &Pool) 
         target: ForeignKey::new(t.id.get().copied().expect("pk")),
     };
     r.insert(pool).await.expect("ref");
-    rustango::testkit::matrix::fresh_table::<Bystander>(pool).await;
+    matrix::fresh_table::<Bystander>(pool).await;
     let mut b = Bystander {
         id: Auto::default(),
         n: 1,
@@ -757,7 +761,7 @@ async fn flush_refuses_when_an_unmanaged_table_references_a_target(pool: &Pool) 
     let refs: Vec<TargetRef> = TargetRef::objects().fetch(pool).await.expect("refs");
     let targets: Vec<Target> = Target::objects().fetch(pool).await.expect("targets");
     let bystanders: Vec<Bystander> = Bystander::objects().fetch(pool).await.expect("bystander");
-    rustango::testkit::matrix::drop_table(pool, TargetRef::SCHEMA.table).await;
+    matrix::drop_table(pool, TargetRef::SCHEMA.table).await;
     assert_eq!(bystanders.len(), 1, "a failed flush must clear nothing");
     assert_eq!(refs.len(), 1, "flush emptied the unmanaged table");
     assert_eq!(
@@ -767,7 +771,7 @@ async fn flush_refuses_when_an_unmanaged_table_references_a_target(pool: &Pool) 
     );
     let err = out.expect_err("flush must fail");
     // SQLite reports a deferred FK failure at COMMIT, with no table name.
-    if pool.dialect().kind() != rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() != DialectKind::Sqlite {
         assert!(
             err.contains("cli2315_ref"),
             "name the blocking table: {err}"
@@ -777,7 +781,6 @@ async fn flush_refuses_when_an_unmanaged_table_references_a_target(pool: &Pool) 
 
 /// Parents with children and a self-FK tree all clear, children first.
 async fn flush_clears_children_before_parents(pool: &Pool) {
-    use rustango::testkit::matrix::{drop_table, fresh_table};
     drop_table(pool, ChildA::SCHEMA.table).await;
     drop_table(pool, ChildB::SCHEMA.table).await;
     fresh_table::<ParentA>(pool).await;
@@ -830,7 +833,6 @@ async fn flush_clears_children_before_parents(pool: &Pool) {
 
 /// Two tables linked both ways through nullable FKs still flush.
 async fn flush_breaks_a_nullable_cycle(pool: &Pool) {
-    use rustango::testkit::matrix::drop_table;
     // Clear old links first: they block a DROP of either table on MySQL/PG.
     if let Ok(rows) = CycA::objects().fetch(pool).await {
         for mut a in rows {
@@ -849,7 +851,7 @@ async fn flush_breaks_a_nullable_cycle(pool: &Pool) {
     for t in [CycA::SCHEMA.table, CycB::SCHEMA.table] {
         drop_table(pool, t).await;
     }
-    rustango::testkit::create_tables(pool, &[CycA::SCHEMA, CycB::SCHEMA])
+    testkit::create_tables(pool, &[CycA::SCHEMA, CycB::SCHEMA])
         .await
         .expect("cycle tables");
     let mut a = CycA {
@@ -876,11 +878,10 @@ async fn flush_breaks_a_nullable_cycle(pool: &Pool) {
 
 /// Drop two tables that reference each other, then create them empty.
 async fn fresh_pair(pool: &Pool, a: &'static ModelSchema, b: &'static ModelSchema) {
-    use rustango::testkit::matrix::drop_table;
     // PG and MySQL drop the pair together; SQLite takes one table at a time.
     // MariaDB refuses a pair that references each other unless FK checks are off.
     let q = |t| pool.dialect().quote_ident(t);
-    let maria = if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
+    let maria = if pool.dialect().kind() == DialectKind::Mysql {
         "/*M! SET STATEMENT foreign_key_checks=0 FOR */ "
     } else {
         ""
@@ -889,7 +890,7 @@ async fn fresh_pair(pool: &Pool, a: &'static ModelSchema, b: &'static ModelSchem
     let _ = raw_execute_pool(&both, vec![], pool).await;
     drop_table(pool, b.table).await;
     drop_table(pool, a.table).await;
-    rustango::testkit::create_tables(pool, &[a, b])
+    testkit::create_tables(pool, &[a, b])
         .await
         .expect("cycle tables");
 }
@@ -917,9 +918,9 @@ async fn org_owners(pool: &Pool) -> Vec<(i64, Option<i64>)> {
     orgs
 }
 
-fn write_fixture(dir: &tempfile::TempDir, rows: &serde_json::Value) -> String {
+fn write_fixture(dir: &tempfile::TempDir, rows: &Value) -> String {
     let path = dir.path().join("fixture.json");
-    std::fs::write(&path, rows.to_string()).unwrap();
+    fs::write(&path, rows.to_string()).unwrap();
     path.to_str().unwrap().to_owned()
 }
 
@@ -958,11 +959,11 @@ async fn loaddata_breaks_a_nullable_cycle(pool: &Pool) {
     )
     .await
     .expect("dumpdata");
-    let mut rows: Vec<serde_json::Value> = serde_json::from_str(dumped.trim()).unwrap();
+    let mut rows: Vec<Value> = serde_json::from_str(dumped.trim()).unwrap();
     // Members first: neither order loads without breaking the cycle.
     rows.sort_by_key(|e| e["model"] != "mdv.CycMember");
     let dir = tempfile::tempdir().expect("tempdir");
-    let fixture = write_fixture(&dir, &serde_json::json!(rows));
+    let fixture = write_fixture(&dir, &json!(rows));
 
     let flush = [
         "flush",
@@ -981,7 +982,7 @@ async fn loaddata_breaks_a_nullable_cycle(pool: &Pool) {
 
 /// Load two cycle orgs whose `pk` is `pk`, after an org already in, so
 /// their ids (2, 3) differ from their fixture positions.
-async fn load_pk_less_orgs(pool: &Pool, pk: Option<serde_json::Value>) {
+async fn load_pk_less_orgs(pool: &Pool, pk: Option<Value>) {
     fresh_cycle(pool).await;
     let mut first = CycOrg {
         id: Auto::default(),
@@ -989,13 +990,13 @@ async fn load_pk_less_orgs(pool: &Pool, pk: Option<serde_json::Value>) {
     };
     first.insert(pool).await.expect("org already in");
     let org = |owner: i64| {
-        let mut row = serde_json::json!({"model": "mdv.CycOrg", "fields": {"owner_id": owner}});
+        let mut row = json!({"model": "mdv.CycOrg", "fields": {"owner_id": owner}});
         if let Some(pk) = &pk {
             row["pk"] = pk.clone();
         }
         row
     };
-    let rows = serde_json::json!([
+    let rows = json!([
         {"model": "mdv.CycMember", "pk": 1, "fields": {"org": 2}},
         {"model": "mdv.CycMember", "pk": 2, "fields": {"org": 3}},
         org(2),
@@ -1017,13 +1018,13 @@ async fn loaddata_relinks_cycle_rows_without_a_pk(pool: &Pool) {
 
 /// `"pk": null` is no pk: it went in as NULL and its relink matched no row.
 async fn loaddata_relinks_cycle_rows_with_a_null_pk(pool: &Pool) {
-    load_pk_less_orgs(pool, Some(serde_json::Value::Null)).await;
+    load_pk_less_orgs(pool, Some(Value::Null)).await;
 }
 
 /// `--fail-fast` still sets the links of the rows that went in.
 async fn loaddata_fail_fast_relinks_the_rows_in(pool: &Pool) {
     fresh_cycle(pool).await;
-    let rows = serde_json::json!([
+    let rows = json!([
         {"model": "mdv.CycOrg", "pk": 1, "fields": {"owner_id": 1}},
         {"model": "mdv.CycMember", "pk": 1, "fields": {"org": 1}},
         {"model": "mdv.CycMember", "pk": 2, "fields": {"org": 99}},
@@ -1042,17 +1043,17 @@ async fn loaddata_keeps_an_orderable_fixture_inline(pool: &Pool) {
     let table = pool.dialect().quote_ident(CkLeft::SCHEMA.table);
     let col = pool.dialect().quote_ident("right_id");
     let rule = match pool.dialect().kind() {
-        rustango::sql::DialectKind::Sqlite => format!(
+        DialectKind::Sqlite => format!(
             "CREATE TRIGGER mdv_ck_left_set BEFORE INSERT ON {table} \
              WHEN NEW.{col} IS NULL BEGIN SELECT RAISE(ABORT, 'right_id required'); END"
         ),
-        rustango::sql::DialectKind::Postgres | rustango::sql::DialectKind::Mysql => {
+        DialectKind::Postgres | DialectKind::Mysql => {
             format!("ALTER TABLE {table} ADD CONSTRAINT mdv_ck_left_set CHECK ({col} IS NOT NULL)")
         }
         _ => unreachable!("unhandled variant"),
     };
     raw_execute_pool(&rule, vec![], pool).await.expect("rule");
-    let rows = serde_json::json!([
+    let rows = json!([
         {"model": "mdv.CkLeft", "pk": 1, "fields": {"right_id": 1}},
         {"model": "mdv.CkRight", "pk": 1, "fields": {"left_id": null}},
     ]);
@@ -1065,19 +1066,17 @@ async fn loaddata_keeps_an_orderable_fixture_inline(pool: &Pool) {
 
 /// Empty post and tag tables, joined by the junction migrations build.
 async fn fresh_m2m(pool: &Pool) {
-    use rustango::testkit::matrix::{drop_table, fresh_table};
     drop_table(pool, "cli2317_post_tags").await;
     fresh_table::<M2mPost>(pool).await;
     fresh_table::<M2mTag>(pool).await;
     // The junction as migrations build it, FKs included.
-    rustango::testkit::create_junctions(pool, &[M2mPost::SCHEMA, M2mTag::SCHEMA])
+    testkit::create_junctions(pool, &[M2mPost::SCHEMA, M2mTag::SCHEMA])
         .await
         .expect("junction ddl");
 }
 
 /// An auto-created M2M junction with rows does not block the flush; it clears too.
 async fn flush_clears_auto_m2m_junctions(pool: &Pool) {
-    use rustango::testkit::matrix::drop_table;
     fresh_m2m(pool).await;
     let mut post = M2mPost {
         id: Auto::default(),
@@ -1139,12 +1138,12 @@ async fn dump_and_load_keeps_m2m_links(pool: &Pool) {
     .expect("dumpdata");
     let dir = tempfile::tempdir().expect("tempdir");
     let fixture = dir.path().join("m2m.json");
-    std::fs::write(&fixture, dumped.trim()).unwrap();
+    fs::write(&fixture, dumped.trim()).unwrap();
 
     fresh_m2m(pool).await;
     let out = manage(pool, &["loaddata", fixture.to_str().unwrap()]).await;
     let mut links = post.tags_m2m().all::<i64>(pool).await.expect("links");
-    rustango::testkit::matrix::drop_table(pool, "cli2317_post_tags").await;
+    matrix::drop_table(pool, "cli2317_post_tags").await;
     out.expect("loaddata");
     links.sort_unstable();
     assert_eq!(links, want, "the reload lost the M2M links: {dumped}");
@@ -1152,11 +1151,10 @@ async fn dump_and_load_keeps_m2m_links(pool: &Pool) {
 
 /// Empty shelf and label tables and the text-keyed junction migrations build.
 async fn fresh_text_m2m(pool: &Pool) {
-    use rustango::testkit::matrix::{drop_table, fresh_table};
     drop_table(pool, "cli1393_shelf_labels").await;
     fresh_table::<TextShelf>(pool).await;
     fresh_table::<TextLabel>(pool).await;
-    rustango::testkit::create_junctions(pool, &[TextShelf::SCHEMA, TextLabel::SCHEMA])
+    testkit::create_junctions(pool, &[TextShelf::SCHEMA, TextLabel::SCHEMA])
         .await
         .expect("junction ddl");
 }
@@ -1191,9 +1189,9 @@ async fn dumpdata_pages_rows_and_links(pool: &Pool) {
     let args = ["dumpdata", "--model", "cli2317.M2mPost", "--indent", "0"];
     // Per page: one select of posts, one of their links.
     let dumped = rustango::testkit::assertions::assert_num_queries(4, manage(pool, &args)).await;
-    rustango::testkit::matrix::drop_table(pool, "cli2317_post_tags").await;
+    matrix::drop_table(pool, "cli2317_post_tags").await;
     let dumped = dumped.expect("dumpdata");
-    let rows: serde_json::Value = serde_json::from_str(dumped.trim()).expect("json");
+    let rows: Value = serde_json::from_str(dumped.trim()).expect("json");
     let rows = rows.as_array().expect("array");
     let pks: Vec<i64> = rows.iter().filter_map(|r| r["pk"].as_i64()).collect();
     assert_eq!(
@@ -1202,8 +1200,7 @@ async fn dumpdata_pages_rows_and_links(pool: &Pool) {
         "rows skipped or repeated"
     );
     assert!(
-        rows.iter()
-            .all(|r| r["fields"]["tags"] == serde_json::json!([tag_id])),
+        rows.iter().all(|r| r["fields"]["tags"] == json!([tag_id])),
         "a row lost its link"
     );
 }
@@ -1211,7 +1208,6 @@ async fn dumpdata_pages_rows_and_links(pool: &Pool) {
 /// A marked pk that is only part of the key does not page: `pk > last`
 /// would drop the rows tied on it.
 async fn dumpdata_keeps_rows_tied_on_a_partial_pk(pool: &Pool) {
-    use rustango::testkit::matrix::drop_table;
     drop_table(pool, Line::SCHEMA.table).await;
     raw_execute_pool(
         "CREATE TABLE cli1399_line (order_id BIGINT NOT NULL, line_no BIGINT NOT NULL, \
@@ -1234,34 +1230,34 @@ async fn dumpdata_keeps_rows_tied_on_a_partial_pk(pool: &Pool) {
     )
     .await;
     drop_table(pool, Line::SCHEMA.table).await;
-    let rows: serde_json::Value = serde_json::from_str(out.expect("dumpdata").trim()).unwrap();
+    let rows: Value = serde_json::from_str(out.expect("dumpdata").trim()).unwrap();
     assert_eq!(rows.as_array().expect("array").len(), 501, "rows dropped");
 }
 
 /// Text pks keep their M2M links through dumpdata → loaddata.
 async fn dump_and_load_keeps_text_pk_m2m_links(pool: &Pool) {
     fresh_text_m2m(pool).await;
-    let fixture = serde_json::json!([
+    let fixture = json!([
         {"model": "cli1393.TextLabel", "pk": "a", "fields": {}},
         {"model": "cli1393.TextLabel", "pk": "b", "fields": {}},
         {"model": "cli1393.TextShelf", "pk": "s1", "fields": {"labels": ["b", "a"]}},
     ]);
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("text_m2m.json");
-    std::fs::write(&path, fixture.to_string()).unwrap();
+    fs::write(&path, fixture.to_string()).unwrap();
     let loaded = manage(pool, &["loaddata", path.to_str().unwrap()]).await;
     let dumped = manage(
         pool,
         &["dumpdata", "--model", "cli1393.TextShelf", "--indent", "0"],
     )
     .await;
-    rustango::testkit::matrix::drop_table(pool, "cli1393_shelf_labels").await;
+    matrix::drop_table(pool, "cli1393_shelf_labels").await;
     loaded.expect("loaddata");
     let dumped = dumped.expect("dumpdata");
-    let rows: serde_json::Value = serde_json::from_str(dumped.trim()).expect("json");
+    let rows: Value = serde_json::from_str(dumped.trim()).expect("json");
     assert_eq!(
         rows[0]["fields"]["labels"],
-        serde_json::json!(["a", "b"]),
+        json!(["a", "b"]),
         "the round trip lost the M2M links: {dumped}"
     );
 }
@@ -1269,32 +1265,32 @@ async fn dump_and_load_keeps_text_pk_m2m_links(pool: &Pool) {
 /// One bad link skips only its own row's links.
 async fn a_bad_m2m_link_skips_only_its_row(pool: &Pool) {
     fresh_text_m2m(pool).await;
-    let fixture = serde_json::json!([
+    let fixture = json!([
         {"model": "cli1393.TextLabel", "pk": "a", "fields": {}},
         {"model": "cli1393.TextShelf", "pk": "s1", "fields": {"labels": ["a"]}},
         {"model": "cli1393.TextShelf", "pk": "s2", "fields": {"labels": [{"not": "a pk"}]}},
     ]);
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("bad_link.json");
-    std::fs::write(&path, fixture.to_string()).unwrap();
+    fs::write(&path, fixture.to_string()).unwrap();
     let loaded = manage(pool, &["loaddata", path.to_str().unwrap()]).await;
     let dumped = manage(
         pool,
         &["dumpdata", "--model", "cli1393.TextShelf", "--indent", "0"],
     )
     .await;
-    rustango::testkit::matrix::drop_table(pool, "cli1393_shelf_labels").await;
+    matrix::drop_table(pool, "cli1393_shelf_labels").await;
     assert!(loaded.is_err(), "a skipped link fails the load: {loaded:?}");
     let dumped = dumped.expect("dumpdata");
-    let rows: serde_json::Value = serde_json::from_str(dumped.trim()).expect("json");
+    let rows: Value = serde_json::from_str(dumped.trim()).expect("json");
     let s1 = rows
         .as_array()
         .and_then(|r| r.iter().find(|r| r["pk"] == "s1"))
         .unwrap_or_else(|| panic!("s1 loaded: {dumped}"));
-    assert_eq!(s1["fields"]["labels"], serde_json::json!(["a"]), "{dumped}");
+    assert_eq!(s1["fields"]["labels"], json!(["a"]), "{dumped}");
 }
 
-async fn dump(pool: &Pool) -> serde_json::Value {
+async fn dump(pool: &Pool) -> Value {
     let out = manage(
         pool,
         &[
@@ -1323,7 +1319,7 @@ async fn dump_and_load_round_trip(pool: &Pool) {
     let mut c = Child {
         id: Auto::default(),
         parent: ForeignKey::new(p.id.get().copied().expect("pk")),
-        at: chrono::NaiveTime::from_hms_milli_opt(12, 34, 56, 789).unwrap(),
+        at: NaiveTime::from_hms_milli_opt(12, 34, 56, 789).unwrap(),
         n: 7,
     };
     c.insert(pool).await.expect("child");
@@ -1333,7 +1329,7 @@ async fn dump_and_load_round_trip(pool: &Pool) {
     reversed.sort_by_key(|e| e["model"] != "cli1911.Child");
     let dir = tempfile::tempdir().expect("tempdir");
     let fixture = dir.path().join("fixture.json");
-    std::fs::write(&fixture, serde_json::to_string(&reversed).unwrap()).unwrap();
+    fs::write(&fixture, serde_json::to_string(&reversed).unwrap()).unwrap();
 
     fresh_parent_child(pool).await;
     let out = manage(pool, &["loaddata", fixture.to_str().unwrap()]).await;
@@ -1349,7 +1345,7 @@ async fn dump_and_load_round_trip(pool: &Pool) {
         .expect("an insert after loaddata reused a loaded id");
 }
 
-type MeasureRow = (i64, u64, serde_json::Value, Option<serde_json::Value>);
+type MeasureRow = (i64, u64, Value, Option<Value>);
 
 async fn measures(pool: &Pool) -> Vec<MeasureRow> {
     let mut rows: Vec<MeasureRow> = Measure::objects()
@@ -1366,8 +1362,7 @@ async fn measures(pool: &Pool) -> Vec<MeasureRow> {
 /// dump -> flush -> load gives back every f64 bit and keeps JSON `null`
 /// apart from SQL NULL; an old dump's `null` still loads.
 async fn dump_and_load_keeps_floats_and_json_null(pool: &Pool) {
-    use serde_json::json;
-    rustango::testkit::matrix::fresh_table::<Measure>(pool).await;
+    matrix::fresh_table::<Measure>(pool).await;
     let seed = [
         (123_456_789.123_456_79, json!(null), Some(json!(null))),
         (0.1 + 0.2, json!({"$json": 1}), None),
@@ -1392,7 +1387,7 @@ async fn dump_and_load_keeps_floats_and_json_null(pool: &Pool) {
         .expect("dumpdata");
     let dir = tempfile::tempdir().expect("tempdir");
     let fixture = dir.path().join("measure.json");
-    std::fs::write(&fixture, &dumped).unwrap();
+    fs::write(&fixture, &dumped).unwrap();
     manage(pool, &["flush", "--yes", "--model", "mdv.Measure"])
         .await
         .expect("flush");
@@ -1409,10 +1404,10 @@ async fn dump_and_load_keeps_floats_and_json_null(pool: &Pool) {
     );
 
     // A dump from before JSON null was tagged: plain `null` everywhere.
-    rustango::testkit::matrix::fresh_table::<Measure>(pool).await;
+    matrix::fresh_table::<Measure>(pool).await;
     let old = json!([{"model": "mdv.Measure", "pk": 1,
         "fields": {"score": 1.5, "meta": null, "extra": null}}]);
-    std::fs::write(&fixture, old.to_string()).unwrap();
+    fs::write(&fixture, old.to_string()).unwrap();
     let out = manage(
         pool,
         &["loaddata", fixture.to_str().unwrap(), "--fail-fast"],

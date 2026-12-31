@@ -99,16 +99,23 @@
 //! the admin already uses. It is table-level, not row-level — see its
 //! docs for what that does and does not cover.
 
+#[cfg(feature = "tenancy")]
+use crate::auth::AuthenticatedUser;
+use crate::http::url_codec;
+#[cfg(feature = "tenancy")]
+use crate::sql::Pool;
+use axum::middleware::Next;
+use chrono::{DateTime, Utc};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::sql::Auto;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::request::Parts;
-use axum::http::StatusCode;
+use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use axum::{Json, Router};
+use axum::{middleware, Extension, Json, Router};
 
 use crate::http::api_errors::{ApiError, ErrorCode};
 use serde::{Deserialize, Serialize};
@@ -523,7 +530,7 @@ pub fn required_codenames(action: &MediaAction) -> Option<&'static [&'static str
 /// A superuser pays none.
 #[cfg(feature = "tenancy")]
 pub struct MediaPerms {
-    pool: crate::sql::Pool,
+    pool: Pool,
     allowed_disks: Option<Vec<String>>,
 }
 
@@ -537,7 +544,7 @@ impl MediaPerms {
     /// `rustango_media.add` can write to every disk in the
     /// [`crate::storage::StorageRegistry`].
     #[must_use]
-    pub fn new(pool: crate::sql::Pool) -> Self {
+    pub fn new(pool: Pool) -> Self {
         Self {
             pool,
             allowed_disks: None,
@@ -597,7 +604,7 @@ impl MediaPerms {
 #[async_trait::async_trait]
 impl MediaAuthorizer for MediaPerms {
     async fn authorize(&self, parts: &Parts, action: MediaAction) -> MediaDecision {
-        let Some(auth) = parts.extensions.get::<crate::auth::AuthenticatedUser>() else {
+        let Some(auth) = parts.extensions.get::<AuthenticatedUser>() else {
             // No principal at all — 401, so a token client refreshes
             // instead of treating the refusal as final. It also names
             // the mistake of mounting outside `require_auth`.
@@ -732,19 +739,19 @@ const MAX_GATE_COLLECTION_BODY_BYTES: usize = 2 * 1024 * 1024;
 struct TagCreatePermit(bool);
 
 /// `POST /media/{id}/tags`.
-fn is_set_tags(method: &axum::http::Method, path: &str) -> bool {
+fn is_set_tags(method: &Method, path: &str) -> bool {
     let seg: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    method == axum::http::Method::POST && matches!(seg.as_slice(), ["media", _, "tags"])
+    method == Method::POST && matches!(seg.as_slice(), ["media", _, "tags"])
 }
 
-fn gate_body_limit(method: &axum::http::Method, path: &str) -> Option<usize> {
-    if method != axum::http::Method::POST {
+fn gate_body_limit(method: &Method, path: &str) -> Option<usize> {
+    if method != Method::POST {
         return None;
     }
     let seg: Vec<String> = path
         .split('/')
         .filter(|s| !s.is_empty())
-        .map(crate::http::url_codec::percent_decode_path)
+        .map(url_codec::percent_decode_path)
         .collect();
     let s: Vec<&str> = seg.iter().map(String::as_str).collect();
     match s.as_slice() {
@@ -776,13 +783,11 @@ fn gate_body_limit(method: &axum::http::Method, path: &str) -> Option<usize> {
 /// bodies parse as the handler's own type, so the handler rejects
 /// exactly the bodies whose destination the gate could not see.
 fn classify(
-    method: &axum::http::Method,
+    method: &Method,
     path: &str,
     query: Option<&str>,
     body: Option<&[u8]>,
 ) -> Option<MediaAction> {
-    use axum::http::Method;
-
     // As the handler's `crate::http::Json` reads it, so a repeated key
     // cannot show the gate one value and the handler another.
     fn parse<T: serde::de::DeserializeOwned>(body: Option<&[u8]>) -> Option<T> {
@@ -792,7 +797,7 @@ fn classify(
     let seg: Vec<String> = path
         .split('/')
         .filter(|s| !s.is_empty())
-        .map(crate::http::url_codec::percent_decode_path)
+        .map(url_codec::percent_decode_path)
         .collect();
     let s: Vec<&str> = seg.iter().map(String::as_str).collect();
 
@@ -820,7 +825,7 @@ fn classify(
     let recursive = query.is_some_and(|q| {
         q.split('&').any(|p| {
             let key = p.split('=').next().unwrap_or(p);
-            crate::http::url_codec::url_decode(key) == "recursive"
+            url_codec::url_decode(key) == "recursive"
         })
     });
 
@@ -902,103 +907,99 @@ fn classify(
 pub fn media_router_with<A: MediaAuthorizer>(manager: MediaManager, authorizer: A) -> Router {
     let auth = Arc::new(authorizer);
     media_routes(manager)
-        .layer(axum::middleware::from_fn(
-            move |req: axum::extract::Request, next: axum::middleware::Next| {
-                let auth = Arc::clone(&auth);
-                async move {
-                    let (mut parts, body) = req.into_parts();
-                    // Three routes need their body to be classified.
-                    // Buffered under a cap and handed straight back, so
-                    // nothing downstream notices — except that the policy
-                    // now knows the disk, destination or parent it is
-                    // being asked to allow.
-                    let (bytes, body) =
-                        if let Some(limit) = gate_body_limit(&parts.method, parts.uri.path()) {
-                            // Over the cap, or the stream failed. Refusing
-                            // keeps the gate from being a place to make a
-                            // server buffer.
-                            let read = axum::body::to_bytes(body, limit).await;
-                            let bytes = match read {
-                                Ok(bytes) => bytes,
-                                Err(e) => {
-                                    tracing::debug!(
-                                        target: "rustango::media::auth",
-                                        path = %parts.uri.path(),
-                                        "refused: request body could not be read within the \
-                                         gate's limit"
-                                    );
-                                    let err = if crate::http::body::over_cap(&e) {
-                                        ApiError::from_code(
-                                            ErrorCode::PayloadTooLarge,
-                                            "request body too large",
-                                        )
-                                    } else {
-                                        ApiError::bad_request("request body could not be read")
-                                    };
-                                    return err.into_response();
-                                }
-                            };
-                            // `Bytes` clones by refcount, not by copy.
-                            (Some(bytes.clone()), axum::body::Body::from(bytes))
-                        } else {
-                            (None, body)
-                        };
-                    // No classification means no route here matches, or
-                    // the id cannot be a row id. Refuse rather than
-                    // pass an unrecognised shape through.
-                    let Some(action) = classify(
-                        &parts.method,
-                        parts.uri.path(),
-                        parts.uri.query(),
-                        bytes.as_deref(),
-                    ) else {
-                        tracing::debug!(
-                            target: "rustango::media::auth",
-                            method = %parts.method,
-                            path = %parts.uri.path(),
-                            "refused: no route in the media table matches"
-                        );
-                        return ApiError::forbidden("not a recognised media operation")
-                            .into_response();
-                    };
-                    let decision = auth.authorize(&parts, action.clone()).await;
-                    if decision != MediaDecision::Allow {
-                        // `debug`, so it costs nothing in production, but
-                        // a subtly-wrong policy stays debuggable.
-                        tracing::debug!(
-                            target: "rustango::media::auth",
-                            ?action,
-                            ?decision,
-                            method = %parts.method,
-                            path = %parts.uri.path(),
-                            "refused by the authorization policy"
-                        );
-                        // 401 means "authenticate", 403 means "you may
-                        // not". A token client treats 401 as its cue to
-                        // refresh.
-                        return match decision {
-                            MediaDecision::Unauthenticated => {
-                                ApiError::unauthorized("authentication required")
+        .layer(middleware::from_fn(move |req: Request, next: Next| {
+            let auth = Arc::clone(&auth);
+            async move {
+                let (mut parts, body) = req.into_parts();
+                // Three routes need their body to be classified.
+                // Buffered under a cap and handed straight back, so
+                // nothing downstream notices — except that the policy
+                // now knows the disk, destination or parent it is
+                // being asked to allow.
+                let (bytes, body) =
+                    if let Some(limit) = gate_body_limit(&parts.method, parts.uri.path()) {
+                        // Over the cap, or the stream failed. Refusing
+                        // keeps the gate from being a place to make a
+                        // server buffer.
+                        let read = axum::body::to_bytes(body, limit).await;
+                        let bytes = match read {
+                            Ok(bytes) => bytes,
+                            Err(e) => {
+                                tracing::debug!(
+                                    target: "rustango::media::auth",
+                                    path = %parts.uri.path(),
+                                    "refused: request body could not be read within the \
+                                     gate's limit"
+                                );
+                                let err = if crate::http::body::over_cap(&e) {
+                                    ApiError::from_code(
+                                        ErrorCode::PayloadTooLarge,
+                                        "request body too large",
+                                    )
+                                } else {
+                                    ApiError::bad_request("request body could not be read")
+                                };
+                                return err.into_response();
                             }
-                            _ => ApiError::forbidden("not authorized for this media operation"),
+                        };
+                        // `Bytes` clones by refcount, not by copy.
+                        (Some(bytes.clone()), axum::body::Body::from(bytes))
+                    } else {
+                        (None, body)
+                    };
+                // No classification means no route here matches, or
+                // the id cannot be a row id. Refuse rather than
+                // pass an unrecognised shape through.
+                let Some(action) = classify(
+                    &parts.method,
+                    parts.uri.path(),
+                    parts.uri.query(),
+                    bytes.as_deref(),
+                ) else {
+                    tracing::debug!(
+                        target: "rustango::media::auth",
+                        method = %parts.method,
+                        path = %parts.uri.path(),
+                        "refused: no route in the media table matches"
+                    );
+                    return ApiError::forbidden("not a recognised media operation").into_response();
+                };
+                let decision = auth.authorize(&parts, action.clone()).await;
+                if decision != MediaDecision::Allow {
+                    // `debug`, so it costs nothing in production, but
+                    // a subtly-wrong policy stays debuggable.
+                    tracing::debug!(
+                        target: "rustango::media::auth",
+                        ?action,
+                        ?decision,
+                        method = %parts.method,
+                        path = %parts.uri.path(),
+                        "refused by the authorization policy"
+                    );
+                    // 401 means "authenticate", 403 means "you may
+                    // not". A token client treats 401 as its cue to
+                    // refresh.
+                    return match decision {
+                        MediaDecision::Unauthenticated => {
+                            ApiError::unauthorized("authentication required")
                         }
-                        .into_response();
+                        _ => ApiError::forbidden("not authorized for this media operation"),
                     }
-                    // Replacing tags may create new ones: say whether the
-                    // caller may, for the handler to check new slugs.
-                    if is_set_tags(&parts.method, parts.uri.path()) {
-                        let add = MediaAction::Add(MediaTarget::NewTag {});
-                        let allowed = auth.authorize(&parts, add).await == MediaDecision::Allow;
-                        parts.extensions.insert(TagCreatePermit(allowed));
-                    }
-                    next.run(axum::extract::Request::from_parts(parts, body))
-                        .await
+                    .into_response();
                 }
-            },
-        ))
+                // Replacing tags may create new ones: say whether the
+                // caller may, for the handler to check new slugs.
+                if is_set_tags(&parts.method, parts.uri.path()) {
+                    let add = MediaAction::Add(MediaTarget::NewTag {});
+                    let allowed = auth.authorize(&parts, add).await == MediaDecision::Allow;
+                    parts.extensions.insert(TagCreatePermit(allowed));
+                }
+                next.run(Request::from_parts(parts, body)).await
+            }
+        }))
         // Outermost, so it also covers the gate's own early 403s: the
         // last `.layer` wraps the ones before it.
-        .layer(axum::middleware::from_fn(no_store))
+        .layer(middleware::from_fn(no_store))
 }
 
 /// `Cache-Control: no-store` and `Vary` on every response.
@@ -1032,15 +1033,13 @@ pub fn media_router_with<A: MediaAuthorizer>(manager: MediaManager, authorizer: 
 /// `.fallback()` here would close that, but `Router::merge` does not
 /// reject two fallbacks, so an integrator who merges would silently
 /// get 403 for every unknown URL in their app.
-async fn no_store(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+async fn no_store(req: Request, next: Next) -> Response {
     let mut resp = next.run(req).await;
     // `insert`, not `append`. A handler that set its own `Cache-Control`
     // would otherwise leave two directives on the response, and the
     // weaker one could win.
-    resp.headers_mut().insert(
-        axum::http::header::CACHE_CONTROL,
-        axum::http::HeaderValue::from_static("no-store"),
-    );
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     // `Vary` as well, because it works differently: `no-store` asks a
     // cache not to store, while `Vary` changes the cache key. CDNs
     // routinely override origin directives (nginx
@@ -1051,8 +1050,8 @@ async fn no_store(req: axum::extract::Request, next: axum::middleware::Next) -> 
     // Both header names, because the authorizer reads `Parts` and may
     // key off either.
     resp.headers_mut().insert(
-        axum::http::header::VARY,
-        axum::http::HeaderValue::from_static("Cookie, Authorization"),
+        header::VARY,
+        HeaderValue::from_static("Cookie, Authorization"),
     );
     resp
 }
@@ -1115,7 +1114,7 @@ fn default_ttl_secs() -> u64 {
 struct UploadTicketBody {
     media_id: i64,
     upload_url: String,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: DateTime<Utc>,
     disk: String,
     storage_key: String,
     /// The `Content-Type` header the PUT must carry.
@@ -1133,7 +1132,7 @@ struct MediaResponse {
     size_bytes: i64,
     original_filename: String,
     status: String,
-    uploaded_at: chrono::DateTime<chrono::Utc>,
+    uploaded_at: DateTime<Utc>,
     uploaded_by_id: Option<i64>,
     derived_from_id: Option<i64>,
     collection_id: Option<i64>,
@@ -1179,7 +1178,7 @@ impl MediaResponse {
             size_bytes: m.size_bytes,
             original_filename: m.original_filename,
             status: m.status,
-            uploaded_at: m.uploaded_at.into_inner().unwrap_or_else(chrono::Utc::now),
+            uploaded_at: m.uploaded_at.into_inner().unwrap_or_else(Utc::now),
             uploaded_by_id: m.uploaded_by_id,
             derived_from_id: m.derived_from_id,
             collection_id: m.collection_id,
@@ -1218,7 +1217,7 @@ struct CollectionResponse {
     slug: String,
     parent_id: Option<i64>,
     description: String,
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: DateTime<Utc>,
 }
 
 impl From<MediaCollection> for CollectionResponse {
@@ -1233,7 +1232,7 @@ impl From<MediaCollection> for CollectionResponse {
             slug: c.slug,
             parent_id: c.parent_id,
             description: c.description,
-            created_at: c.created_at.into_inner().unwrap_or_else(chrono::Utc::now),
+            created_at: c.created_at.into_inner().unwrap_or_else(Utc::now),
         }
     }
 }
@@ -1336,7 +1335,7 @@ impl IntoResponse for MediaError {
 fn upload_owner(requested: Option<i64>, parts: &Parts) -> Option<i64> {
     #[cfg(feature = "tenancy")]
     if requested.is_none() {
-        if let Some(auth) = parts.extensions.get::<crate::auth::AuthenticatedUser>() {
+        if let Some(auth) = parts.extensions.get::<AuthenticatedUser>() {
             if !crate::auth::object_permissions::is_superuser(parts) {
                 return Some(auth.id().get());
             }
@@ -1415,12 +1414,12 @@ async fn move_media_handler(
 async fn set_tags_handler(
     State(manager): State<Arc<MediaManager>>,
     Path(id): Path<i64>,
-    permit: Option<axum::Extension<TagCreatePermit>>,
+    permit: Option<Extension<TagCreatePermit>>,
     crate::http::Json(body): crate::http::Json<SetTagsBody>,
 ) -> Result<StatusCode, Response> {
     let slugs: Vec<&str> = body.slugs.iter().map(String::as_str).collect();
     // A new slug creates a tag, which needs `Add(NewTag)` as well.
-    let may_create = permit.is_none_or(|axum::Extension(p)| p.0);
+    let may_create = permit.is_none_or(|Extension(p)| p.0);
     if !may_create
         && manager
             .names_new_tag(&slugs)

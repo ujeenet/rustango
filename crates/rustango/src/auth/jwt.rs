@@ -38,6 +38,7 @@
 //! assert_eq!(verified.get::<String>("role").as_deref(), Some("admin"));
 //! ```
 
+use crate::core::clock;
 use std::time::Duration;
 
 #[cfg(feature = "jwt-asym")]
@@ -111,10 +112,8 @@ impl Claims {
     pub fn new(subject: impl Into<String>) -> Self {
         let mut c = Self::default();
         c.inner.insert("sub".into(), Value::String(subject.into()));
-        c.inner.insert(
-            "iat".into(),
-            Value::from(crate::core::clock::unix_now_or(0)),
-        );
+        c.inner
+            .insert("iat".into(), Value::from(clock::unix_now_or(0)));
         c
     }
 
@@ -162,7 +161,7 @@ impl Claims {
     pub fn ttl(self, ttl: Duration) -> Self {
         let mut c = self;
         // A broken clock mints a token that is already expired.
-        let now = crate::core::clock::unix_now_or(0);
+        let now = clock::unix_now_or(0);
         c.inner.insert("iat".into(), Value::from(now));
         c.inner
             .insert("exp".into(), Value::from(now + ttl.as_secs()));
@@ -314,7 +313,7 @@ pub fn decode_claims<T: DeserializeOwned>(
 /// # Errors
 /// See [`JwtError`]. A `secret` under 32 bytes is refused as in [`encode`].
 pub fn decode(token: &str, secret: &[u8]) -> Result<Claims, JwtError> {
-    decode_at(token, secret, crate::core::clock::unix_now_or(u64::MAX))
+    decode_at(token, secret, clock::unix_now_or(u64::MAX))
 }
 
 /// `decode` but with an explicit "current" time. Useful for tests +
@@ -461,12 +460,7 @@ pub fn decode_with(
     secret: &[u8],
     validation: &Validation,
 ) -> Result<Claims, JwtError> {
-    decode_at_with(
-        token,
-        secret,
-        crate::core::clock::unix_now_or(u64::MAX),
-        validation,
-    )
+    decode_at_with(token, secret, clock::unix_now_or(u64::MAX), validation)
 }
 
 /// [`decode_with`] with an explicit "current" time.
@@ -680,7 +674,7 @@ mod tests {
     use super::*;
 
     fn now_secs() -> u64 {
-        crate::core::clock::unix_now().unwrap()
+        clock::unix_now().unwrap()
     }
 
     /// A clock that cannot be read rejects every expiring token.
@@ -688,7 +682,7 @@ mod tests {
     fn a_broken_clock_rejects_an_unexpired_token() {
         let token = encode(&Claims::new("x").ttl(Duration::from_secs(3600)), SECRET).unwrap();
         assert!(decode(&token, SECRET).is_ok());
-        let refused = crate::core::clock::with_broken_clock(|| decode(&token, SECRET));
+        let refused = clock::with_broken_clock(|| decode(&token, SECRET));
         assert!(matches!(refused, Err(JwtError::Expired(_))), "{refused:?}");
     }
 
@@ -744,7 +738,7 @@ mod tests {
     /// a present non-number is refused.
     #[test]
     fn fractional_and_non_numeric_time_claims() {
-        let token = |exp: serde_json::Value, nbf: Option<serde_json::Value>| {
+        let token = |exp: Value, nbf: Option<Value>| {
             let mut c = Claims::new("u");
             c.set("exp", exp);
             if let Some(nbf) = nbf {
@@ -752,7 +746,7 @@ mod tests {
             }
             encode(&c, SECRET).unwrap()
         };
-        let expired = token(serde_json::json!(1000.5), None);
+        let expired = token(json!(1000.5), None);
         assert!(matches!(
             decode_at(&expired, SECRET, 2000),
             Err(JwtError::Expired(1000))
@@ -763,21 +757,14 @@ mod tests {
         ));
         assert!(decode_at(&expired, SECRET, 1000).is_ok());
 
-        let early = token(
-            serde_json::json!(9_999_999_999_u64),
-            Some(serde_json::json!(5000.5)),
-        );
+        let early = token(json!(9_999_999_999_u64), Some(json!(5000.5)));
         assert!(matches!(
             decode_at(&early, SECRET, 5000),
             Err(JwtError::NotYetValid(5001))
         ));
         assert!(decode_at(&early, SECRET, 5001).is_ok());
 
-        for bad in [
-            serde_json::json!("1000"),
-            serde_json::json!(null),
-            serde_json::json!(-5),
-        ] {
+        for bad in [json!("1000"), json!(null), json!(-5)] {
             let t = token(bad.clone(), None);
             assert!(
                 matches!(

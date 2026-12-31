@@ -11,6 +11,8 @@ mod refuse_updates;
 mod secrets;
 
 use std::sync::Arc;
+use std::time::SystemTime;
+use tokio::sync::Mutex;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
@@ -24,8 +26,8 @@ use rustango::tenancy::auth_routes::{Config, JwtAuth};
 use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::session::SessionSecret;
 use rustango::tenancy::{
-    admin::TenantAdminBuilder, routes::RouteConfig, tenant_console, ChainResolver,
-    SubdomainResolver, TenantDb,
+    admin::TenantAdminBuilder, authenticate_user, routes::RouteConfig, tenant_console,
+    Authenticated, ChainResolver, SubdomainResolver, TenantDb,
 };
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango::tri_dialect_test;
@@ -36,14 +38,14 @@ const SECRET: &[u8] = b"tenant-totp-tri-session-secret-32";
 const PENDING: &str = "rustango_tenant_totp";
 
 /// The login throttle is process-global.
-static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static SUITE: Mutex<()> = Mutex::const_new(());
 
 async fn setup(_pool: &Pool) {
     std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
 }
 
 fn unique(prefix: &str) -> String {
-    let n = std::time::SystemTime::now()
+    let n = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
@@ -368,7 +370,7 @@ impl Site {
 
 /// The code `steps` time steps from now; each sign-in needs a later step.
 fn code(secret: &TotpSecret, steps: u64) -> String {
-    let now = std::time::SystemTime::now()
+    let now = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
@@ -626,7 +628,6 @@ async fn basic_auth_refuses_an_enrolled_user(pool: &Pool) {
 /// Wrong codes on the form, the JWT login and `CodeOwed::verify` count
 /// against one lock.
 async fn the_form_and_jwt_share_the_code_lock(pool: &Pool) {
-    use rustango::tenancy::{authenticate_user, Authenticated};
     let _g = SUITE.lock().await;
     for site in sites(pool).await {
         let user = site.user().await;
@@ -670,7 +671,6 @@ async fn the_form_and_jwt_share_the_code_lock(pool: &Pool) {
 
 /// `authenticate_user` hands back an enrolled user only for a right code.
 async fn authenticate_user_owes_the_code(pool: &Pool) {
-    use rustango::tenancy::{authenticate_user, Authenticated};
     let _g = SUITE.lock().await;
     for site in sites(pool).await {
         let user = site.user().await;

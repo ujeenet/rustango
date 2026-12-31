@@ -8,7 +8,9 @@
 //! actual file writes — this module just owns the tenancy template
 //! and the argv parser.
 
+use rustango::migrate::scaffold;
 use std::io::Write;
+use std::path::Path;
 
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::manage::args::{parse, Spec};
@@ -42,7 +44,7 @@ async fn main() -> std::process::ExitCode {
 /// `dir` is the project's migrations dir, which says its engine.
 pub(super) fn startapp_cmd<W: Write>(
     args: &[String],
-    dir: &std::path::Path,
+    dir: &Path,
     w: &mut W,
 ) -> Result<(), TenancyError> {
     let cwd = std::env::current_dir().map_err(TenancyError::Io)?;
@@ -51,8 +53,8 @@ pub(super) fn startapp_cmd<W: Write>(
 
 /// [`startapp_cmd`] writing under `cwd`.
 fn startapp_in<W: Write>(
-    cwd: &std::path::Path,
-    dir: &std::path::Path,
+    cwd: &Path,
+    dir: &Path,
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
@@ -87,16 +89,15 @@ fn startapp_in<W: Write>(
             Err(e) => return Err(e.into()),
         }
     }
-    let base_dir = into.map_or_else(|| "src".into(), rustango::migrate::scaffold::into_base_dir);
-    let base_label = rustango::migrate::scaffold::slash_path(&base_dir);
+    let base_dir = into.map_or_else(|| "src".into(), scaffold::into_base_dir);
+    let base_label = scaffold::slash_path(&base_dir);
     let opts = rustango::migrate::scaffold::StartAppOptions {
         app_name: app_name.clone(),
         manage_bin: with_manage_bin.then_some(TENANCY_MANAGE_BIN),
         base_dir: Some(base_dir.clone()),
         crate_root: None,
     };
-    let report =
-        rustango::migrate::scaffold::startapp(cwd, &opts).map_err(TenancyError::Migrate)?;
+    let report = scaffold::startapp(cwd, &opts).map_err(TenancyError::Migrate)?;
 
     // Optional: drop the framework's registry+tenant bootstrap
     // migrations into the new app's `migrations/` subdirectory so a
@@ -142,6 +143,8 @@ fn usage() -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     /// The bin is its own crate, and a `Result` main prints its error with Debug.
     #[test]
     fn manage_bins_print_errors_with_display() {
@@ -188,8 +191,8 @@ mod tests {
     fn bootstrap_migration_is_refused_on_engine_v2() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
             dir.join("0001_init.json"),
             r#"{"engine": 2, "format": 1, "id": "0001_init", "operations": []}"#,
         )

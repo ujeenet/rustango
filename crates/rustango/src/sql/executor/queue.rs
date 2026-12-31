@@ -167,6 +167,9 @@ mod tests {
         InsertSelectQuery, ModelSchema, Op, OrderClause, SelectQuery, SqlValue, UpdateQuery,
         WhereExpr, F,
     };
+    use crate::sql;
+    use crate::sql::DialectKind;
+    use std::time::Duration;
 
     const fn field(name: &'static str, ty: FieldType, nullable: bool) -> FieldSchema {
         let mut field = FieldSchema::new(name, name, ty);
@@ -213,12 +216,12 @@ mod tests {
             unique: false,
             partial: None,
         };
-        crate::sql::ensure_indexes(pool, OPEN.table, &[order])
+        sql::ensure_indexes(pool, OPEN.table, &[order])
             .await
             .expect("index");
         for rank in [30_i64, 10, 20] {
             let row = InsertQuery::new(&OPEN, vec!["rank"], vec![rank.into()]);
-            crate::sql::insert_pool(&row, pool).await.expect("a row");
+            sql::insert_pool(&row, pool).await.expect("a row");
         }
     }
 
@@ -275,7 +278,7 @@ mod tests {
     /// Rows are claimed in order, once each, and read back as changed. The
     /// second question is answered whether or not a row was claimed.
     async fn a_claim_takes_each_row_once(pool: &Pool) {
-        let asked = pool.dialect().kind() != crate::sql::DialectKind::Sqlite;
+        let asked = pool.dialect().kind() != DialectKind::Sqlite;
         assert_eq!(claim(pool, 1).await, (Some((10, 1)), asked));
         assert_eq!(claim(pool, 2).await, (Some((20, 2)), asked));
         assert_eq!(claim(pool, 3).await, (None, asked));
@@ -294,7 +297,7 @@ mod tests {
         };
         assert_eq!(claim_by(pool, &all(1)).await.0, Some((10, 1)));
         let more = format!("ALTER TABLE {} ADD COLUMN later INTEGER", OPEN.table);
-        crate::sql::raw_execute_pool(&more, Vec::new(), pool)
+        sql::raw_execute_pool(&more, Vec::new(), pool)
             .await
             .expect("add a column");
         assert_eq!(claim_by(pool, &all(2)).await.0, Some((20, 2)));
@@ -302,13 +305,13 @@ mod tests {
 
     /// A row another worker is claiming is passed over, not waited for.
     async fn a_claim_never_waits_for_another(pool: &Pool) {
-        if pool.dialect().kind() == crate::sql::DialectKind::Sqlite {
+        if pool.dialect().kind() == DialectKind::Sqlite {
             return; // one writer at a time
         }
         let mut open = begin_claim(pool, false).await.expect("begin");
         let first = claim_on(&mut open, &take(1), rank_and_owner).await;
         assert_eq!(first.expect("claim").0, Some((10, 1)));
-        let second = tokio::time::timeout(std::time::Duration::from_secs(10), claim(pool, 2));
+        let second = tokio::time::timeout(Duration::from_secs(10), claim(pool, 2));
         assert_eq!(second.await.expect("it waited").0, Some((20, 2)));
         open.commit().await.expect("commit");
     }
@@ -332,7 +335,7 @@ mod tests {
         let copy = copy.only(is("rank", 12));
         assert_eq!(change_on(&copy, pool).await.expect("copy"), 1);
         let kept = CountQuery::new(&DONE, WhereExpr::And(vec![is("rank", 12), is("owner", 7)]));
-        assert_eq!(crate::sql::count_rows_on(pool, &kept).await.expect("n"), 1);
+        assert_eq!(sql::count_rows_on(pool, &kept).await.expect("n"), 1);
         let gone = RowChange::Delete(DeleteQuery::new(&OPEN, free())).only(is("rank", 99));
         assert_eq!(change_on(&gone, pool).await.expect("delete"), 0);
     }
@@ -361,10 +364,10 @@ mod tests {
     /// The generator's last id, `None` where a hand-written id moves it.
     #[cfg(feature = "admin")]
     async fn the_last_generated_id_is_read(pool: &Pool) {
-        let on_postgres = pool.dialect().kind() == crate::sql::DialectKind::Postgres;
+        let on_postgres = pool.dialect().kind() == DialectKind::Postgres;
         let last = |table| async move {
             let mut tx = begin_claim(pool, false).await.expect("begin");
-            crate::sql::last_generated_id_tx(table, "id", &mut tx)
+            sql::last_generated_id_tx(table, "id", &mut tx)
                 .await
                 .expect("the last id")
         };
@@ -375,18 +378,18 @@ mod tests {
     /// PostgreSQL: such a block refuses writes and stops a slow statement.
     #[cfg(feature = "admin")]
     async fn a_read_only_block_neither_writes_nor_hangs(pool: &Pool) {
-        if pool.dialect().kind() != crate::sql::DialectKind::Postgres {
+        if pool.dialect().kind() != DialectKind::Postgres {
             return;
         }
         for (statement, refusal) in [
             ("DELETE FROM rustango_t_queue", "read-only transaction"),
             ("SELECT pg_sleep(30)", "statement timeout"),
         ] {
-            let opts = AtomicOptions::new().read_only_within(std::time::Duration::from_millis(50));
-            let block: Result<u64, ExecError> = crate::sql::atomic_with(pool, opts, move |tx| {
+            let opts = AtomicOptions::new().read_only_within(Duration::from_millis(50));
+            let block: Result<u64, ExecError> = sql::atomic_with(pool, opts, move |tx| {
                 Box::pin(async move {
                     let mut tx = tx.lock().await?;
-                    crate::sql::raw_execute_tx(statement, Vec::new(), &mut tx).await
+                    sql::raw_execute_tx(statement, Vec::new(), &mut tx).await
                 })
             })
             .await;

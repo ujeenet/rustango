@@ -9,6 +9,7 @@
 //! operator can watch a form for. The run is opened first so the
 //! redirect has somewhere to point.
 
+use crate::http::Path;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{Response, StatusCode};
@@ -31,7 +32,7 @@ pub(super) async fn migrate_all(
 pub(super) async fn migrate_one(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Path(slug): crate::http::Path<String>,
+    Path(slug): Path<String>,
 ) -> Response<Body> {
     start(&state, &op, Some(slug)).await
 }

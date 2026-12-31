@@ -16,10 +16,12 @@
 //!
 //! Reads `DATABASE_URL`. If unset, every test returns silently.
 
+use std::collections::HashMap;
+use std::env;
 use std::sync::OnceLock;
 
 use rustango::core::Op;
-use rustango::sql::{sqlx, Auto, ExecError, ForeignKey};
+use rustango::sql::{sqlx, Auto, ExecError, ForeignKey, PgPool};
 use rustango::Model;
 use tokio::sync::Mutex;
 
@@ -27,7 +29,7 @@ use tokio::sync::Mutex;
 #[rustango(table = "rustango_fk_author", display = "name")]
 pub struct Author {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 64)]
     pub name: String,
 }
@@ -36,10 +38,10 @@ pub struct Author {
 #[rustango(table = "rustango_fk_book")]
 pub struct Book {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 128)]
     pub title: String,
-    pub author: rustango::sql::ForeignKey<Author>,
+    pub author: ForeignKey<Author>,
 }
 
 fn fk_lock() -> &'static Mutex<()> {
@@ -47,9 +49,9 @@ fn fk_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn fresh_pool() -> Option<rustango::sql::PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
-    let pool = rustango::sql::PgPool::connect(&url)
+async fn fresh_pool() -> Option<PgPool> {
+    let url = env::var("DATABASE_URL").ok()?;
+    let pool = PgPool::connect(&url)
         .await
         .expect("connect to DATABASE_URL");
     sqlx::query("DROP TABLE IF EXISTS rustango_fk_book CASCADE")
@@ -196,17 +198,17 @@ pub struct StrUser {
 #[rustango(table = "rustango_fk_str_post")]
 pub struct StrPost {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 128)]
     pub title: String,
     /// FK column carries `StrUser::user_uuid` — a `String` PK.
     #[rustango(max_length = 36)]
-    pub author: rustango::sql::ForeignKey<StrUser, String, rustango::col!(StrUser::user_uuid)>,
+    pub author: ForeignKey<StrUser, String, rustango::col!(StrUser::user_uuid)>,
 }
 
-async fn fresh_pool_str() -> Option<rustango::sql::PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
-    let pool = rustango::sql::PgPool::connect(&url).await.unwrap();
+async fn fresh_pool_str() -> Option<PgPool> {
+    let url = env::var("DATABASE_URL").ok()?;
+    let pool = PgPool::connect(&url).await.unwrap();
     sqlx::query("DROP TABLE IF EXISTS rustango_fk_str_post CASCADE")
         .execute(&pool)
         .await
@@ -298,7 +300,7 @@ async fn string_pk_fk_missing_target_renders_pk_in_error() {
 #[rustango(table = "rustango_fk_nl_author", display = "name")]
 pub struct NlAuthor {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 64)]
     pub name: String,
 }
@@ -307,16 +309,16 @@ pub struct NlAuthor {
 #[rustango(table = "rustango_fk_nl_book")]
 pub struct NlBook {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(max_length = 128)]
     pub title: String,
     /// Optional FK — books may have no author.
-    pub author: Option<rustango::sql::ForeignKey<NlAuthor>>,
+    pub author: Option<ForeignKey<NlAuthor>>,
 }
 
-async fn fresh_pool_nl() -> Option<rustango::sql::PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
-    let pool = rustango::sql::PgPool::connect(&url).await.unwrap();
+async fn fresh_pool_nl() -> Option<PgPool> {
+    let url = env::var("DATABASE_URL").ok()?;
+    let pool = PgPool::connect(&url).await.unwrap();
     sqlx::query("DROP TABLE IF EXISTS rustango_fk_nl_book CASCADE")
         .execute(&pool)
         .await
@@ -384,7 +386,7 @@ async fn nullable_fk_round_trip_with_some_and_none() {
         .await
         .unwrap();
     assert_eq!(rows.len(), 2);
-    let by_title: std::collections::HashMap<String, NlBook> =
+    let by_title: HashMap<String, NlBook> =
         rows.into_iter().map(|b| (b.title.clone(), b)).collect();
 
     let authored = &by_title["Authored"];
@@ -419,7 +421,7 @@ async fn nullable_fk_round_trip_with_some_and_none() {
 #[rustango(table = "rustango_i16_status")]
 pub struct StatusRow {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     /// Bounded code stored as Postgres SMALLINT.
     pub code: i16,
     pub label: String,
@@ -427,9 +429,9 @@ pub struct StatusRow {
     pub priority: Option<i16>,
 }
 
-async fn fresh_pool_i16() -> Option<rustango::sql::PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
-    let pool = rustango::sql::PgPool::connect(&url).await.unwrap();
+async fn fresh_pool_i16() -> Option<PgPool> {
+    let url = env::var("DATABASE_URL").ok()?;
+    let pool = PgPool::connect(&url).await.unwrap();
     sqlx::query("DROP TABLE IF EXISTS rustango_i16_status CASCADE")
         .execute(&pool)
         .await
@@ -485,7 +487,7 @@ async fn i16_field_round_trips_against_smallint() {
         .await
         .unwrap();
     assert_eq!(rows.len(), 3);
-    let by_label: std::collections::HashMap<String, StatusRow> =
+    let by_label: HashMap<String, StatusRow> =
         rows.into_iter().map(|r| (r.label.clone(), r)).collect();
     assert_eq!(by_label["draft"].code, 7);
     assert_eq!(by_label["draft"].priority, Some(-3));

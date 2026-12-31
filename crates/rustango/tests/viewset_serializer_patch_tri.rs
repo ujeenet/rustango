@@ -9,11 +9,13 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
 use rustango::api::viewset::{OwnedBy, ViewSet};
 use rustango::auth::Principal;
 use rustango::core::Model as _;
+use rustango::forms::FormErrors;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
-use rustango::{tri_dialect_test, Model, Serializer};
+use rustango::{sql, tri_dialect_test, Model, Serializer};
 use serde_json::Value;
 use tower::ServiceExt as _;
 
@@ -44,8 +46,8 @@ struct SpanSerializer {
 }
 
 impl SpanSerializer {
-    fn ordered(&self) -> Result<(), rustango::forms::FormErrors> {
-        let mut e = rustango::forms::FormErrors::default();
+    fn ordered(&self) -> Result<(), FormErrors> {
+        let mut e = FormErrors::default();
         if self.lo > self.hi {
             e.add_non_field(format!("lo {} > hi {}", self.lo, self.hi));
             return Err(e);
@@ -72,14 +74,14 @@ async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Span>(pool).await;
 }
 
-fn plain(pool: &Pool) -> axum::Router {
+fn plain(pool: &Pool) -> Router {
     ViewSet::for_model(Span::SCHEMA, &["id", "owner_id", "lo", "hi", "note"])
         .allow_anonymous()
         .serializer::<SpanSerializer>()
         .router("/spans", pool.clone())
 }
 
-fn owned(pool: &Pool) -> axum::Router {
+fn owned(pool: &Pool) -> Router {
     ViewSet::for_model(Span::SCHEMA, &["id", "owner_id", "lo", "hi", "note"])
         .allow_anonymous()
         .serializer::<SpanSerializer>()
@@ -88,7 +90,7 @@ fn owned(pool: &Pool) -> axum::Router {
 }
 
 async fn send(
-    app: &axum::Router,
+    app: &Router,
     method: Method,
     uri: &str,
     body: &str,
@@ -208,13 +210,13 @@ async fn patch_checks_the_row_it_overwrites(pool: &Pool) {
     use rustango::core::{Assignment, Filter, Op, SqlValue, UpdateQuery, WhereExpr};
     let id = seed(pool, 1, 1, 10).await;
     // A concurrent writer holds the row: lo 1 -> 8, not committed yet.
-    let mut tx = rustango::sql::transaction_pool(pool).await.expect("begin");
+    let mut tx = sql::transaction_pool(pool).await.expect("begin");
     let write = UpdateQuery::new(
         Span::SCHEMA,
         vec![Assignment::new("lo", SqlValue::I64(8))],
         WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(id))),
     );
-    rustango::sql::update_tx(&write, &mut tx)
+    sql::update_tx(&write, &mut tx)
         .await
         .expect("concurrent write");
     let app = plain(pool);

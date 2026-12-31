@@ -9,6 +9,8 @@
 //! console calls, so the lockout rules are enforced once rather than
 //! restated here.
 
+use super::args;
+use super::args::Spec;
 use std::io::Write;
 
 use crate::tenancy::error::TenancyError;
@@ -39,7 +41,7 @@ pub(super) async fn list_operators<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    super::args::no_args(args, "list-operators")?;
+    args::no_args(args, "list-operators")?;
     let rows = ops::list(&pools.registry_pool()).await.map_err(explain)?;
     if rows.is_empty() {
         writeln!(w, "(no operators — create one with `create-operator`)")?;
@@ -67,9 +69,9 @@ pub(super) async fn set_operator_active<W: Write + Send, DB: TenantDb>(
     w: &mut W,
 ) -> Result<(), TenancyError> {
     // A second positional was once ignored.
-    let parsed = super::args::parse(
+    let parsed = args::parse(
         args,
-        &super::args::Spec {
+        &Spec {
             verb: "set-operator-active",
             usage: "set-operator-active <username> --on|--off",
             switches: &["--on", "--off"],
@@ -80,14 +82,13 @@ pub(super) async fn set_operator_active<W: Write + Send, DB: TenantDb>(
     // `--on --off` is refused rather than last-wins: guessing revokes or
     // restores access, and both are wrong to do silently.
     let active = parsed.on_off()?;
-    let username = super::args::positional_or_ask(
+    let username = args::positional_or_ask(
         parsed.positional(0),
         "Operator username: ",
         "set-operator-active requires a username",
     )?;
-    let active = active.ok_or_else(|| {
-        super::args::usage_error("set-operator-active requires --on or --off".into())
-    })?;
+    let active = active
+        .ok_or_else(|| args::usage_error("set-operator-active requires --on or --off".into()))?;
 
     let registry = pools.registry_pool();
     let mut target = ops::by_username(&registry, &username)
@@ -129,9 +130,9 @@ pub(super) async fn reset_operator_totp<W: Write + Send, DB: TenantDb>(
 ) -> Result<(), TenancyError> {
     use crate::tenancy::operator_totp;
     const USAGE: &str = "reset-operator-totp <username>";
-    let parsed = super::args::parse(
+    let parsed = args::parse(
         args,
-        &super::args::Spec {
+        &Spec {
             verb: "reset-operator-totp",
             usage: USAGE,
             switches: &[],

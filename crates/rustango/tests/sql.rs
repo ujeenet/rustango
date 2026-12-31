@@ -4,7 +4,7 @@ use rustango::core::{
     Assignment, BulkInsertQuery, ConflictClause, CountQuery, DeleteQuery, Expr, Filter,
     InsertQuery, Join, Model as _, Op, SearchClause, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
 };
-use rustango::sql::{Dialect, Postgres, SqlError};
+use rustango::sql::{CompiledStatement, Dialect, MySql, Postgres, SqlError, Sqlite};
 use rustango::Model;
 
 /// Migration helper: the 4 FK-LEFT-JOIN sites in this file were written
@@ -144,7 +144,7 @@ fn is_not_null_emitted_for_false() {
     );
 }
 
-fn in_stmt(d: &dyn Dialect, op: Op, list: Vec<SqlValue>) -> rustango::sql::CompiledStatement {
+fn in_stmt(d: &dyn Dialect, op: Op, list: Vec<SqlValue>) -> CompiledStatement {
     d.compile_select(
         &User::objects()
             .filter_op("id", op, SqlValue::List(list))
@@ -212,15 +212,15 @@ fn pg_in_list_with_null_or_mixed_types_keeps_in() {
 fn mysql_spells_out_short_lists_and_binds_long_ones_as_json() {
     let ids = |n: i64| i64s(&(1..=n).collect::<Vec<_>>());
     let texts: std::collections::BTreeSet<String> = (1..=128)
-        .map(|n| in_stmt(&rustango::sql::MySql, Op::In, ids(n)).sql)
+        .map(|n| in_stmt(&MySql, Op::In, ids(n)).sql)
         .collect();
     assert_eq!(texts.len(), 5, "the lengths 1, 4, 16, 64 and 128");
-    let one = in_stmt(&rustango::sql::MySql, Op::In, ids(1));
+    let one = in_stmt(&MySql, Op::In, ids(1));
     assert!(one.sql.ends_with("WHERE `id` IN (?)"), "{}", one.sql);
-    let two = in_stmt(&rustango::sql::MySql, Op::NotIn, ids(2));
+    let two = in_stmt(&MySql, Op::NotIn, ids(2));
     assert!(two.sql.ends_with("NOT IN (?, ?, ?, ?)"), "{}", two.sql);
     assert_eq!(two.params(), i64s(&[1, 2, 2, 2]));
-    let long = in_stmt(&rustango::sql::MySql, Op::In, ids(129));
+    let long = in_stmt(&MySql, Op::In, ids(129));
     assert!(
         long.sql.ends_with(
             "WHERE `id` IN (SELECT rg_in.v FROM JSON_TABLE(?, '$[*]' COLUMNS (v BIGINT PATH '$')) AS rg_in)"
@@ -236,14 +236,14 @@ fn mysql_spells_out_short_lists_and_binds_long_ones_as_json() {
         .filter_op("id", Op::NotIn, SqlValue::List(ids(3)))
         .compile()
         .unwrap();
-    let many = rustango::sql::MySql.compile_select(&many).unwrap();
+    let many = MySql.compile_select(&many).unwrap();
     assert!(many.sql.contains("JSON_TABLE"), "{}", many.sql);
     assert_eq!(many.params().len(), 129);
 }
 
 #[test]
 fn sqlite_binds_one_json_list() {
-    let lite = in_stmt(&rustango::sql::Sqlite, Op::NotIn, i64s(&[1, 2]));
+    let lite = in_stmt(&Sqlite, Op::NotIn, i64s(&[1, 2]));
     assert!(
         lite.sql
             .ends_with(r#"WHERE "id" NOT IN (SELECT value FROM json_each(?))"#),
@@ -251,7 +251,7 @@ fn sqlite_binds_one_json_list() {
         lite.sql
     );
     assert_eq!(lite.params(), vec![SqlValue::String("[1,2]".into())]);
-    let five = in_stmt(&rustango::sql::Sqlite, Op::NotIn, i64s(&[1, 2, 3, 4, 5]));
+    let five = in_stmt(&Sqlite, Op::NotIn, i64s(&[1, 2, 3, 4, 5]));
     assert_eq!(lite.sql, five.sql);
 }
 
@@ -262,7 +262,7 @@ fn mysql_and_sqlite_expand_lists_json_cannot_hold() {
         vec![SqlValue::I64(1), SqlValue::I32(2)],
         vec![SqlValue::F64(1.5), SqlValue::F64(2.5)],
     ] {
-        let my = in_stmt(&rustango::sql::MySql, Op::In, list.clone());
+        let my = in_stmt(&MySql, Op::In, list.clone());
         assert!(my.sql.ends_with("WHERE `id` IN (?, ?)"), "{}", my.sql);
         assert_eq!(my.params(), list);
     }
@@ -912,7 +912,6 @@ fn join_with_limit_and_offset_orders_clauses() {
 /// backend cannot bind is an error before it reaches the driver.
 #[test]
 fn a_hand_written_statement_refuses_a_postgres_only_value_off_postgres() {
-    use rustango::sql::{CompiledStatement, MySql, Sqlite};
     let cases: [(&dyn Dialect, SqlValue, &str); 2] = [
         (&MySql, SqlValue::Vector(vec![1.0]), "vector"),
         (&Sqlite, SqlValue::Array(vec![SqlValue::I64(1)]), "array"),

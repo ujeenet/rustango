@@ -7,6 +7,7 @@ use super::formula::{lower, DynFunction, DynResult};
 use super::spec::DynDecimal;
 use super::text::{is_word, parse_condition, parse_expr};
 use super::{DynCondition, DynExpr, DynIdent, DynModelError, DynType};
+use std::fmt;
 
 /// The most arguments of one formula.
 const MAX_ARGS: usize = 10;
@@ -139,8 +140,8 @@ impl DynFormula {
 }
 
 /// `margin(price decimal(10, 2), cost decimal(10, 2)) = price - cost`
-impl std::fmt::Display for DynFormula {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for DynFormula {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}(", self.name)?;
         for (i, a) in self.args.iter().enumerate() {
             let comma = if i == 0 { "" } else { ", " };

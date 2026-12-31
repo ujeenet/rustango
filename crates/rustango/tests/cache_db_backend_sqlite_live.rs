@@ -6,6 +6,7 @@
 
 #![cfg(all(feature = "sqlite", feature = "cache"))]
 
+use std::fs;
 use std::time::Duration;
 
 use rustango::cache::{Cache, DatabaseCache};
@@ -401,7 +402,7 @@ async fn a_sub_second_ttl_survives_its_own_duration_on_every_backend() {
 
     let mem = rustango::cache::InMemoryCache::new();
     let dir = std::env::temp_dir().join(format!("rustango-cache-parity-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
     let file = rustango::cache::FileCache::new(&dir);
 
     let backends: Vec<(&str, &dyn Cache)> =
@@ -435,7 +436,7 @@ async fn a_sub_second_ttl_survives_its_own_duration_on_every_backend() {
         );
     }
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `get` and `purge_expired` must not disagree about the same row.

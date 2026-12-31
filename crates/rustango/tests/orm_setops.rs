@@ -17,7 +17,7 @@
 #[cfg(any(feature = "postgres", feature = "sqlite", feature = "mysql"))]
 mod scenarios {
     use rustango::core::SetOp;
-    use rustango::sql::{raw_execute_pool, FetcherPool as _, Pool};
+    use rustango::sql::{raw_execute_pool, ExecError, FetcherPool as _, Pool};
     use rustango::Model;
 
     #[derive(Model, Debug, Clone)]
@@ -196,11 +196,11 @@ mod scenarios {
     /// A set op that removes duplicates, ordered outside its projection, is
     /// refused: a wider row would change what counts as a duplicate.
     pub async fn check_deduping_set_op_ordered_outside_is_refused(pool: &Pool) {
-        let refused = |r: Result<Vec<String>, rustango::sql::ExecError>| {
+        let refused = |r: Result<Vec<String>, ExecError>| {
             assert!(
                 matches!(
                     r,
-                    Err(rustango::sql::ExecError::Sql(
+                    Err(ExecError::Sql(
                         rustango::sql::SqlError::SetOpOrderOutsideProjection { column: "rnk", .. }
                     ))
                 ),

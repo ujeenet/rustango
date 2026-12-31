@@ -10,6 +10,7 @@
 ))]
 
 use std::collections::BTreeSet;
+use std::mem;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -58,7 +59,7 @@ impl Recording {
     }
 
     fn take(&self) -> Vec<String> {
-        std::mem::take(&mut *self.written.lock().unwrap())
+        mem::take(&mut *self.written.lock().unwrap())
     }
 }
 
@@ -134,7 +135,7 @@ fn app(root: BoxedCache, pages: CachePageLayer) -> Router {
             scope.flags().enable_for_user("beta", "5").await.unwrap();
             let locks = scope.locks();
             let held = locks.try_acquire("job", Duration::from_secs(60)).await;
-            std::mem::forget(held.expect("lock"));
+            mem::forget(held.expect("lock"));
             "paid"
         }
     };

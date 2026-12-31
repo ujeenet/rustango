@@ -19,6 +19,7 @@
 #![cfg(feature = "mysql")]
 
 use std::sync::OnceLock;
+use tokio::sync::Mutex;
 
 use rustango::orm::audit::{
     self, cleanup_keep_last_n, cleanup_older_than, emit_many, emit_one, ensure_table,
@@ -27,9 +28,9 @@ use rustango::orm::audit::{
 use rustango::sql::Pool;
 use serde_json::json;
 
-fn serial_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+fn serial_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
 }
 
 async fn mysql_pool() -> Option<Pool> {

@@ -1,7 +1,10 @@
 //! One change, from the ask to the record. All of it runs under the migrate
 //! lock: the row says `pending` before the first DDL, and `ready` after the last.
 
+use chrono::Utc;
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
+use std::time::{Duration, Instant};
 
 use rustango::__dynmodels::{
     apply_change, is_lock_wait, server_version, ChangeError, Changer, Found, LiveTable,
@@ -28,7 +31,7 @@ use crate::{
 };
 
 /// How long a change waits for a refresh of its table to end.
-const REFRESH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const REFRESH_WAIT: Duration = Duration::from_secs(5);
 
 /// What the caller wants.
 pub(super) enum Ask {
@@ -1367,7 +1370,7 @@ impl Run<'_> {
         let source = |s: &Option<DynModelSpec>| s.as_ref().and_then(|s| s.source.clone());
         // The answer of another query says nothing about this one.
         let forget = source(&p.old).is_some() && source(&p.old) != source(&p.new);
-        let readers = std::mem::take(&mut self.readers);
+        let readers = mem::take(&mut self.readers);
         let name = p.new.as_ref().or(p.old.as_ref()).expect("a spec");
         let name = name.table.to_string();
         let change = DynChange {
@@ -1375,7 +1378,7 @@ impl Run<'_> {
             kind: row.kind.clone(),
             name: name.clone(),
             who,
-            at: chrono::Utc::now(),
+            at: Utc::now(),
             before: p.old.as_ref().map(json),
             after: p.new.as_ref().map(json),
             steps: json(&p.steps),
@@ -1391,7 +1394,7 @@ impl Run<'_> {
             Box::pin(async move {
                 let pool = &on;
                 if let Some(to) = moved {
-                    let from = std::mem::replace(&mut row.name, to);
+                    let from = mem::replace(&mut row.name, to);
                     move_name(&from, &mut row, pool).await?;
                     held.rename(&from, &row.name, pool).await?;
                 }
@@ -1428,7 +1431,7 @@ pub(super) async fn may_change(
     more: u64,
     pool: &Pool,
 ) -> Result<(), DynModelError> {
-    let day_ago = chrono::Utc::now() - chrono::Duration::days(1);
+    let day_ago = Utc::now() - chrono::Duration::days(1);
     let changes = DynChange::objects()
         .where_(DynChange::at.gt(day_ago))
         .count(pool)
@@ -1463,14 +1466,14 @@ fn busy(table: &DynIdent, e: DynModelError) -> DynModelError {
 /// Wait for a refresh of `table` to end, before the change takes the migrate
 /// lock that others need.
 async fn not_refreshing(table: &DynIdent, pool: &Pool) -> Result<(), DynModelError> {
-    let until = std::time::Instant::now() + REFRESH_WAIT;
+    let until = Instant::now() + REFRESH_WAIT;
     loop {
         match lock_now(table.as_str(), pool)
             .await
             .map_err(|e| busy(table, e))
         {
-            Err(DynModelError::Busy { .. }) if std::time::Instant::now() < until => {
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            Err(DynModelError::Busy { .. }) if Instant::now() < until => {
+                tokio::time::sleep(Duration::from_millis(200)).await;
             }
             done => return done,
         }

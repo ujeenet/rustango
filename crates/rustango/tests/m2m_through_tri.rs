@@ -7,7 +7,8 @@
 use rustango::core::Model as _;
 use rustango::migrate::{detect_changes, render_changes_split_with_dialect, SchemaSnapshot};
 use rustango::sql::{Auto, FetcherPool as _, Pool};
-use rustango::{tri_dialect_test, Model};
+use rustango::{sql, tri_dialect_test, Model};
+use tokio::sync::oneshot;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "tr_tag", app = "tr")]
@@ -128,7 +129,7 @@ async fn setup(pool: &Pool) {
         .iter()
         .filter(|s| !s.contains("tr_loose"));
     for sql in batch.immediate.iter().chain(enforced) {
-        rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
+        sql::raw_execute_pool(sql, Vec::new(), pool)
             .await
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
@@ -212,7 +213,7 @@ async fn set_removes_past_the_bind_limit(pool: &Pool) {
     // Past SQLite's 32766 binds per statement.
     let ids: Vec<uuid::Uuid> = (0..33_000).map(|_| uuid::Uuid::now_v7()).collect();
     let rows = ids.iter().map(|u| vec![SqlValue::Uuid(*u)]).collect();
-    rustango::sql::bulk_insert_pool(
+    sql::bulk_insert_pool(
         &BulkInsertQuery::new(TrBadge::SCHEMA, vec!["id"], rows),
         pool,
     )
@@ -233,12 +234,12 @@ async fn set_removes_past_the_bind_limit(pool: &Pool) {
 async fn set_skips_a_link_a_concurrent_add_commits(pool: &Pool) {
     let (post, tags) = post_and_tags(pool, 1).await;
     let tag = tags[0];
-    let (held, is_held) = tokio::sync::oneshot::channel();
-    let (go, wait_go) = tokio::sync::oneshot::channel::<()>();
+    let (held, is_held) = oneshot::channel();
+    let (go, wait_go) = oneshot::channel::<()>();
     let adder = {
         let (pool, post) = (pool.clone(), post.clone());
         tokio::spawn(async move {
-            rustango::sql::atomic(&pool.clone(), move |_| {
+            sql::atomic(&pool.clone(), move |_| {
                 Box::pin(async move {
                     post.loose_m2m().add(tag, &pool).await?;
                     held.send(()).unwrap();

@@ -41,7 +41,18 @@
 //! the same username from thousands of IPs, where the account is the
 //! only axis they all share. Run both.
 
-use std::sync::Arc;
+use crate::boot_slot::BootSlot;
+use crate::cache;
+#[cfg(feature = "admin")]
+use crate::env::Tier;
+#[cfg(feature = "admin")]
+use crate::weak_store::WeakStore;
+use chrono::Utc;
+#[cfg(feature = "admin")]
+use std::sync::atomic;
+#[cfg(feature = "admin")]
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::cache::{Cache, CacheError};
@@ -99,7 +110,7 @@ impl UserAccount {
 /// Per-account lockout tracker.
 pub struct Lockout {
     /// Unset until first use for the default lockout: then the shared cache, else in-process.
-    cache: std::sync::OnceLock<Arc<dyn Cache>>,
+    cache: OnceLock<Arc<dyn Cache>>,
     max_attempts: u32,
     lockout_duration: Duration,
     counter_ttl: Duration,
@@ -111,15 +122,15 @@ impl Lockout {
     /// window → 15 min lock).
     #[must_use]
     pub fn new(cache: Arc<dyn Cache>) -> Self {
-        Self::with_cache_cell(std::sync::OnceLock::from(crate::cache::unobserved(cache)))
+        Self::with_cache_cell(OnceLock::from(cache::unobserved(cache)))
     }
 
     /// The default policy on the app's shared cache, picked at first use.
     pub(crate) fn on_shared_cache() -> Self {
-        Self::with_cache_cell(std::sync::OnceLock::new())
+        Self::with_cache_cell(OnceLock::new())
     }
 
-    fn with_cache_cell(cache: std::sync::OnceLock<Arc<dyn Cache>>) -> Self {
+    fn with_cache_cell(cache: OnceLock<Arc<dyn Cache>>) -> Self {
         Self {
             cache,
             max_attempts: DEFAULT_MAX_ATTEMPTS,
@@ -486,7 +497,7 @@ impl Lockout {
 
     /// The cache the counters and locks live in.
     pub(crate) fn cache(&self) -> &Arc<dyn Cache> {
-        self.cache.get_or_init(crate::cache::shared_or_local)
+        self.cache.get_or_init(cache::shared_or_local)
     }
 
     /// Attempts counted in the current window: failures, plus reserved
@@ -547,7 +558,7 @@ impl Lockout {
             if !open {
                 break;
             }
-            let id = chrono::Utc::now().timestamp_micros().to_string();
+            let id = Utc::now().timestamp_micros().to_string();
             if self
                 .cache()
                 .add(&window_key, &id, Some(self.counter_ttl))
@@ -562,9 +573,7 @@ impl Lockout {
     /// Time left in the window that started at `window_id`, at least 1ms.
     fn window_left(&self, window_id: &str) -> Duration {
         let started = window_id.parse::<i64>().unwrap_or(i64::MAX);
-        let elapsed = chrono::Utc::now()
-            .timestamp_micros()
-            .saturating_sub(started);
+        let elapsed = Utc::now().timestamp_micros().saturating_sub(started);
         let elapsed = Duration::from_micros(u64::try_from(elapsed).unwrap_or(0));
         self.counter_ttl
             .saturating_sub(elapsed)
@@ -595,7 +604,7 @@ impl Lockout {
 
 /// Process-wide default lockout, lazily initialized to an in-memory
 /// tracker with the default policy (5 attempts → 15-min lock).
-static SHARED_LOCKOUT: crate::boot_slot::BootSlot<Lockout> = crate::boot_slot::BootSlot::new();
+static SHARED_LOCKOUT: BootSlot<Lockout> = BootSlot::new();
 
 /// The built-in login flows (admin, operator, tenant, JWT API) use
 /// this, so per-account brute-force protection is on by default with
@@ -621,21 +630,19 @@ inventory::submit! {
 
 /// Set once a router with a login route that counts on [`shared`] is built.
 #[cfg(feature = "admin")]
-static LOGIN_MOUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LOGIN_MOUNTED: AtomicBool = AtomicBool::new(false);
 
 /// Record that this process mounts a login route that uses [`shared`].
 #[cfg(feature = "admin")]
 pub(crate) fn mark_login_mounted() {
-    LOGIN_MOUNTED.store(true, std::sync::atomic::Ordering::Relaxed);
+    LOGIN_MOUNTED.store(true, atomic::Ordering::Relaxed);
 }
 
 /// Refuse to serve logins on the prod tier when the [`shared`] lockout
 /// counts per process or stores nothing.
 #[cfg(feature = "admin")]
 #[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]
-pub(crate) fn require_shared_on(
-    tier: &crate::env::Tier,
-) -> Result<(), crate::weak_store::WeakStore> {
+pub(crate) fn require_shared_on(tier: &Tier) -> Result<(), WeakStore> {
     crate::weak_store::require_shared(
         crate::weak_store::SecurityStore::AccountLockout,
         shared().cache().as_ref(),
@@ -647,10 +654,8 @@ pub(crate) fn require_shared_on(
 /// with no login never counts a failed attempt.
 #[cfg(feature = "admin")]
 #[cfg_attr(not(feature = "manage"), allow(dead_code))]
-pub(crate) fn require_shared_if_mounted(
-    tier: &crate::env::Tier,
-) -> Result<(), crate::weak_store::WeakStore> {
-    if LOGIN_MOUNTED.load(std::sync::atomic::Ordering::Relaxed) {
+pub(crate) fn require_shared_if_mounted(tier: &Tier) -> Result<(), WeakStore> {
+    if LOGIN_MOUNTED.load(atomic::Ordering::Relaxed) {
         require_shared_on(tier)?;
     }
     Ok(())
@@ -689,7 +694,13 @@ pub(crate) fn configure_from_settings(lockout: Lockout) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "sqlite")]
+    use crate::cache::DatabaseCache;
     use crate::cache::InMemoryCache;
+    #[cfg(feature = "admin")]
+    use crate::cache::Weakness;
+    #[cfg(feature = "sqlite")]
+    use crate::sql::Pool;
 
     fn lockout(max: u32) -> Lockout {
         let cache: Arc<dyn Cache> = Arc::new(InMemoryCache::new());
@@ -702,7 +713,7 @@ mod tests {
     #[tokio::test]
     async fn the_default_lockout_counts_in_the_shared_cache() {
         let shared: Arc<dyn Cache> = Arc::new(crate::cache::testing::SharedMemory::default());
-        crate::cache::with_test_shared(Some(shared), async {
+        cache::with_test_shared(Some(shared), async {
             let a = Lockout::on_shared_cache().max_attempts(2);
             let b = Lockout::on_shared_cache().max_attempts(2);
             assert!(!a.is_process_local());
@@ -711,7 +722,7 @@ mod tests {
             assert!(a.is_locked("alice").await, "replicas count apart");
         })
         .await;
-        crate::cache::with_test_shared(None, async {
+        cache::with_test_shared(None, async {
             assert!(Lockout::on_shared_cache().is_process_local());
         })
         .await;
@@ -895,8 +906,8 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_counter_window_is_fixed_in_the_database_cache() {
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        let cache = crate::cache::DatabaseCache::new(pool, "rustango_cache");
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        let cache = DatabaseCache::new(pool, "rustango_cache");
         cache.ensure_table().await.unwrap();
         slow_failures_never_lock(Arc::new(cache)).await;
     }
@@ -906,8 +917,8 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_counter_expires_with_its_window() {
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        let db = crate::cache::DatabaseCache::new(pool, "rustango_cache");
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        let db = DatabaseCache::new(pool, "rustango_cache");
         db.ensure_table().await.unwrap();
         let cache: Arc<dyn Cache> = Arc::new(db);
         let l = Lockout::new(cache.clone())
@@ -1075,7 +1086,7 @@ mod tests {
         l.record_failure("alice").await;
         l.record_failure("alice").await;
         assert!(!l.is_locked("alice").await);
-        let w = crate::cache::Weakness::of(l.cache().as_ref());
-        assert_eq!(w, Some(crate::cache::Weakness::StoresNothing));
+        let w = Weakness::of(l.cache().as_ref());
+        assert_eq!(w, Some(Weakness::StoresNothing));
     }
 }

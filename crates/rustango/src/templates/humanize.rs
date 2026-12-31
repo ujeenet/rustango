@@ -21,9 +21,13 @@
 //!
 //! [`register_filters`]: crate::templates::humanize::register_filters
 
+use crate::i18n::Locale;
+use crate::templates::extensions;
+use crate::text::{dateparse, numberformat};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
-use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use serde_json::{to_value, Value};
 use tera::Tera;
 
@@ -32,65 +36,38 @@ use tera::Tera;
 ///
 /// [`html_tera`]: crate::templates::extensions::html_tera
 pub fn register_filters(tera: &mut Tera) {
-    tera.register_filter(
-        "intcomma",
-        crate::templates::extensions::adapt_filter(intcomma_filter),
-    );
-    tera.register_filter(
-        "intword",
-        crate::templates::extensions::adapt_filter(intword_filter),
-    );
-    tera.register_filter(
-        "naturalsize",
-        crate::templates::extensions::adapt_filter(naturalsize_filter),
-    );
+    tera.register_filter("intcomma", extensions::adapt_filter(intcomma_filter));
+    tera.register_filter("intword", extensions::adapt_filter(intword_filter));
+    tera.register_filter("naturalsize", extensions::adapt_filter(naturalsize_filter));
     tera.register_filter(
         "naturalsize_si",
-        crate::templates::extensions::adapt_filter(naturalsize_si_filter),
+        extensions::adapt_filter(naturalsize_si_filter),
     );
-    tera.register_filter(
-        "ordinal",
-        crate::templates::extensions::adapt_filter(ordinal_filter),
-    );
-    tera.register_filter(
-        "apnumber",
-        crate::templates::extensions::adapt_filter(apnumber_filter),
-    );
-    tera.register_filter(
-        "naturaltime",
-        crate::templates::extensions::adapt_filter(naturaltime_filter),
-    );
+    tera.register_filter("ordinal", extensions::adapt_filter(ordinal_filter));
+    tera.register_filter("apnumber", extensions::adapt_filter(apnumber_filter));
+    tera.register_filter("naturaltime", extensions::adapt_filter(naturaltime_filter));
     tera.register_filter(
         "naturaltime_short",
-        crate::templates::extensions::adapt_filter(naturaltime_short_filter),
+        extensions::adapt_filter(naturaltime_short_filter),
     );
-    tera.register_filter(
-        "naturalday",
-        crate::templates::extensions::adapt_filter(naturalday_filter),
-    );
-    tera.register_filter(
-        "timesince",
-        crate::templates::extensions::adapt_filter(timesince),
-    );
-    tera.register_filter(
-        "timeuntil",
-        crate::templates::extensions::adapt_filter(timeuntil),
-    );
+    tera.register_filter("naturalday", extensions::adapt_filter(naturalday_filter));
+    tera.register_filter("timesince", extensions::adapt_filter(timesince));
+    tera.register_filter("timeuntil", extensions::adapt_filter(timeuntil));
     tera.register_filter(
         "format_number",
-        crate::templates::extensions::adapt_filter(format_number_filter),
+        extensions::adapt_filter(format_number_filter),
     );
     tera.register_filter(
         "format_currency",
-        crate::templates::extensions::adapt_filter(format_currency_filter),
+        extensions::adapt_filter(format_currency_filter),
     );
     tera.register_filter(
         "format_duration_long",
-        crate::templates::extensions::adapt_filter(format_duration_long_filter),
+        extensions::adapt_filter(format_duration_long_filter),
     );
     tera.register_filter(
         "format_duration_short",
-        crate::templates::extensions::adapt_filter(format_duration_short_filter),
+        extensions::adapt_filter(format_duration_short_filter),
     );
 }
 
@@ -137,10 +114,7 @@ pub fn intcomma_f64(f: f64) -> String {
     format!("{sign}{formatted}")
 }
 
-fn intcomma_filter(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn intcomma_filter(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     if let Some(n) = value.as_i64() {
         return Ok(to_value(intcomma(n))?);
     }
@@ -154,7 +128,7 @@ fn intcomma_filter(
 }
 
 fn format_with_commas_i64(n: i64) -> String {
-    crate::text::numberformat::format_i64(n, 3, ",")
+    numberformat::format_i64(n, 3, ",")
 }
 
 fn format_with_commas_u64(n: u64) -> String {
@@ -163,7 +137,7 @@ fn format_with_commas_u64(n: u64) -> String {
 
 /// Put a comma every three digits, counting from the right.
 fn comma_separate_digits(digits: &str) -> String {
-    crate::text::numberformat::group_digits(digits, 3, ",")
+    numberformat::group_digits(digits, 3, ",")
 }
 
 // ------------------------------------------------------------------ format_number / format_currency
@@ -182,7 +156,7 @@ struct NumberFmt {
 
 fn locale_number_fmt(locale: &str) -> NumberFmt {
     // Keep the base language only: "en-US" and "en_US" are "en".
-    let loc = crate::i18n::Locale::new(locale);
+    let loc = Locale::new(locale);
     match loc.base_language() {
         // Dot decimal, comma groups.
         "en" | "ja" | "zh" | "ko" | "th" => NumberFmt {
@@ -276,7 +250,7 @@ fn apply_number_fmt(integer_part: &str, frac_part: &str, fmt: NumberFmt) -> Stri
 pub fn format_number(value: f64, locale: &str, decimals: Option<usize>) -> String {
     let fmt = locale_number_fmt(locale);
     let s = match decimals {
-        Some(d) => crate::text::numberformat::round_half_up(value, d),
+        Some(d) => numberformat::round_half_up(value, d),
         // `-0.0 == 0.0`, so this prints "0", never "-0".
         None => format!("{}", if value == 0.0 { 0.0 } else { value }),
     };
@@ -291,10 +265,7 @@ pub fn format_number(value: f64, locale: &str, decimals: Option<usize>) -> Strin
     }
 }
 
-fn format_number_filter(
-    value: &Value,
-    args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn format_number_filter(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
     let locale = args.get("locale").and_then(Value::as_str).unwrap_or("en");
     let decimals = args
         .get("decimals")
@@ -331,7 +302,7 @@ fn format_number_filter(
 #[derive(Debug, Clone)]
 struct CurrencyFmt {
     /// The symbol, such as "$", "€" or "₽".
-    symbol: std::borrow::Cow<'static, str>,
+    symbol: Cow<'static, str>,
     /// `true` puts the symbol first (`$1,234.56`), `false` last
     /// (`1.234,56 €`).
     prefix: bool,
@@ -340,7 +311,6 @@ struct CurrencyFmt {
 }
 
 fn currency_fmt(code: &str) -> CurrencyFmt {
-    use std::borrow::Cow;
     let code = code.to_ascii_uppercase();
     match code.as_str() {
         "USD" | "CAD" | "AUD" | "NZD" | "HKD" | "SGD" | "MXN" => CurrencyFmt {
@@ -446,14 +416,14 @@ pub fn format_currency(amount: f64, currency: &str, locale: &str) -> String {
     let cur = currency_fmt(currency);
     let fmt = locale_number_fmt(locale);
 
-    let body_str = crate::text::numberformat::round_half_up(amount, cur.decimals as usize);
+    let body_str = numberformat::round_half_up(amount, cur.decimals as usize);
     let negative = body_str.starts_with('-');
     let unsigned = if negative { &body_str[1..] } else { &body_str };
     let (int_part, frac_part) = unsigned.split_once('.').unwrap_or((unsigned, ""));
     let formatted = apply_number_fmt(int_part, frac_part, fmt);
     let sign = if negative { "-" } else { "" };
 
-    let loc = crate::i18n::Locale::new(locale);
+    let loc = Locale::new(locale);
     let base = loc.base_language();
     let is_euro = currency.eq_ignore_ascii_case("EUR");
     // CLDR places the euro after the amount in these, and `€ 1,00` in Dutch.
@@ -491,7 +461,7 @@ pub fn format_currency(amount: f64, currency: &str, locale: &str) -> String {
 fn format_currency_filter(
     value: &Value,
     args: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+) -> extensions::Result<Value> {
     let currency = args
         .get("currency")
         .and_then(Value::as_str)
@@ -559,10 +529,7 @@ fn scale_down(mut scaled: f64, base: f64, max_step: usize) -> (f64, usize) {
     (scaled, step)
 }
 
-fn intword_filter(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn intword_filter(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let n = match value.as_i64() {
         Some(v) => v as f64,
         None => match value.as_f64() {
@@ -634,10 +601,7 @@ pub fn naturalsize_si(n: f64) -> String {
     format!("{:.1} {}", scaled, units[step + 1])
 }
 
-fn naturalsize_filter(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn naturalsize_filter(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let n = match value.as_u64() {
         Some(v) => v as f64,
         None => match value.as_i64() {
@@ -651,10 +615,7 @@ fn naturalsize_filter(
     Ok(to_value(naturalsize(n))?)
 }
 
-fn naturalsize_si_filter(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn naturalsize_si_filter(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let n = match value.as_u64() {
         Some(v) => v as f64,
         None => match value.as_i64() {
@@ -688,10 +649,7 @@ pub fn ordinal(n: i64) -> String {
     format!("{n}{}", ordinal_suffix(n.unsigned_abs()))
 }
 
-fn ordinal_filter(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn ordinal_filter(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let n = match value.as_i64() {
         Some(v) => v,
         None => return Ok(value.clone()),
@@ -742,10 +700,7 @@ pub fn apnumber(n: i64) -> String {
     }
 }
 
-fn apnumber_filter(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn apnumber_filter(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let n = match value.as_i64() {
         Some(v) => v,
         None => return Ok(value.clone()),
@@ -761,10 +716,7 @@ fn apnumber_filter(
 ///
 /// Under 30 seconds reads "now". Then the unit grows: seconds,
 /// minutes, hours, days, months, years.
-fn naturaltime_filter(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn naturaltime_filter(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let dt = match parse_datetime(value) {
         Some(d) => d,
         None => return Ok(value.clone()),
@@ -776,7 +728,7 @@ fn naturaltime_filter(
 fn naturaltime_short_filter(
     value: &Value,
     _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+) -> extensions::Result<Value> {
     let dt = match parse_datetime(value) {
         Some(d) => d,
         None => return Ok(value.clone()),
@@ -957,7 +909,7 @@ fn format_unit(n: i64, unit: &str, suffix: &str) -> String {
 fn format_duration_long_filter(
     value: &Value,
     _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+) -> extensions::Result<Value> {
     let Some(d) = duration_from_value(value) else {
         return Ok(value.clone());
     };
@@ -969,24 +921,23 @@ fn format_duration_long_filter(
 fn format_duration_short_filter(
     value: &Value,
     _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+) -> extensions::Result<Value> {
     let Some(d) = duration_from_value(value) else {
         return Ok(value.clone());
     };
     Ok(to_value(format_duration_short(d))?)
 }
 
-fn duration_from_value(value: &Value) -> Option<chrono::Duration> {
+fn duration_from_value(value: &Value) -> Option<Duration> {
     match value {
         // Past chrono's range (about ±292 million years) passes through unchanged.
-        Value::Number(n) => n.as_i64().and_then(chrono::Duration::try_seconds),
+        Value::Number(n) => n.as_i64().and_then(Duration::try_seconds),
         Value::String(s) => {
             if let Ok(secs) = s.parse::<i64>() {
-                return chrono::Duration::try_seconds(secs);
+                return Duration::try_seconds(secs);
             }
             // `parse_duration` gives a `std::time::Duration`.
-            crate::text::dateparse::parse_duration(s)
-                .and_then(|d| chrono::Duration::from_std(d).ok())
+            dateparse::parse_duration(s).and_then(|d| Duration::from_std(d).ok())
         }
         _ => None,
     }
@@ -1013,7 +964,7 @@ fn duration_from_value(value: &Value) -> Option<chrono::Duration> {
 /// assert_eq!(format_duration_long(Duration::days(2) + Duration::hours(3)), "2 days, 3 hours");
 /// ```
 #[must_use]
-pub fn format_duration_long(d: chrono::Duration) -> String {
+pub fn format_duration_long(d: Duration) -> String {
     let sign = if d.num_seconds() < 0 { "-" } else { "" };
     let total = d.num_seconds().unsigned_abs();
     if total == 0 {
@@ -1053,7 +1004,7 @@ pub fn format_duration_long(d: chrono::Duration) -> String {
 /// assert_eq!(format_duration_short(Duration::days(2) + Duration::hours(3)), "2d3h");
 /// ```
 #[must_use]
-pub fn format_duration_short(d: chrono::Duration) -> String {
+pub fn format_duration_short(d: Duration) -> String {
     let sign = if d.num_seconds() < 0 { "-" } else { "" };
     let total = d.num_seconds().unsigned_abs();
     if total == 0 {
@@ -1082,14 +1033,11 @@ pub fn format_duration_short(d: chrono::Duration) -> String {
 
 // ------------------------------------------------------------------ naturalday
 
-fn naturalday_filter(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn naturalday_filter(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let other = match parse_datetime(value) {
         Some(d) => local_date(d),
         // A date column serializes as a bare `YYYY-MM-DD`.
-        None => match value.as_str().and_then(crate::text::dateparse::parse_date) {
+        None => match value.as_str().and_then(dateparse::parse_date) {
             Some(d) => d,
             None => return Ok(value.clone()),
         },
@@ -1153,10 +1101,7 @@ fn format_magnitude(n: i64, unit: &str) -> String {
 /// time reads `"0 minutes"`; use [`timeuntil`] for those.
 ///
 /// It reports one unit, on the same cut-offs as [`naturaltime`].
-fn timesince(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn timesince(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let dt = match parse_datetime(value) {
         Some(d) => d,
         None => return Ok(value.clone()),
@@ -1168,10 +1113,7 @@ fn timesince(
 
 /// `timeuntil` — how long until `value`, as `"N units"`. The mirror
 /// of [`timesince`]. A past time reads `"0 minutes"`.
-fn timeuntil(
-    value: &Value,
-    _: &HashMap<String, Value>,
-) -> crate::templates::extensions::Result<Value> {
+fn timeuntil(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
     let dt = match parse_datetime(value) {
         Some(d) => d,
         None => return Ok(value.clone()),
@@ -1184,7 +1126,8 @@ fn timeuntil(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Duration, TimeZone};
+    use crate::i18n::timezone::with_offset;
+    use chrono::{Duration, FixedOffset, TimeZone};
 
     fn render(tera: &Tera, src: &str, ctx: tera::Context) -> String {
         let mut t = tera.clone();
@@ -1409,25 +1352,23 @@ mod tests {
 
     #[tokio::test]
     async fn naturalday_uses_the_active_offset() {
-        use crate::i18n::timezone::with_offset;
         // 12:00 on Jun 5 at UTC-8; the item is 17:00 local on Jun 4.
         let now = Utc.with_ymd_and_hms(2026, 6, 5, 20, 0, 0).unwrap();
         let then = Utc.with_ymd_and_hms(2026, 6, 5, 1, 0, 0).unwrap();
         assert_eq!(naturalday(now, then), "today");
-        let west8 = chrono::FixedOffset::west_opt(8 * 3600).unwrap();
+        let west8 = FixedOffset::west_opt(8 * 3600).unwrap();
         let local = with_offset(west8, async { naturalday(now, then) }).await;
         assert_eq!(local, "yesterday");
     }
 
     #[tokio::test]
     async fn naturalday_filter_reads_dates_in_the_active_offset() {
-        use crate::i18n::timezone::with_offset;
         let tera = setup();
         // At any hour one of these is on another date than UTC, so a
         // UTC day count fails at least one of them.
         let mut checked = 0;
         for hours in [14, -12] {
-            let tz = chrono::FixedOffset::east_opt(hours * 3600).unwrap();
+            let tz = FixedOffset::east_opt(hours * 3600).unwrap();
             let now = Utc::now();
             let local_today = now.with_timezone(&tz).date_naive();
             if local_today == now.date_naive() {
@@ -2040,24 +1981,15 @@ mod tests {
 
     #[test]
     fn format_duration_long_zero() {
-        assert_eq!(
-            format_duration_long(chrono::Duration::seconds(0)),
-            "0 seconds"
-        );
+        assert_eq!(format_duration_long(Duration::seconds(0)), "0 seconds");
     }
 
     #[test]
     fn format_duration_long_simple_units() {
+        assert_eq!(format_duration_long(Duration::seconds(45)), "45 seconds");
+        assert_eq!(format_duration_long(Duration::seconds(60)), "1 minute");
         assert_eq!(
-            format_duration_long(chrono::Duration::seconds(45)),
-            "45 seconds"
-        );
-        assert_eq!(
-            format_duration_long(chrono::Duration::seconds(60)),
-            "1 minute"
-        );
-        assert_eq!(
-            format_duration_long(chrono::Duration::seconds(125)),
+            format_duration_long(Duration::seconds(125)),
             "2 minutes, 5 seconds"
         );
     }
@@ -2065,48 +1997,39 @@ mod tests {
     #[test]
     fn format_duration_long_multiple_units() {
         assert_eq!(
-            format_duration_long(chrono::Duration::seconds(3725)),
+            format_duration_long(Duration::seconds(3725)),
             "1 hour, 2 minutes, 5 seconds"
         );
         assert_eq!(
-            format_duration_long(chrono::Duration::days(2) + chrono::Duration::hours(3)),
+            format_duration_long(Duration::days(2) + Duration::hours(3)),
             "2 days, 3 hours"
         );
     }
 
     #[test]
     fn format_duration_long_negative() {
-        assert_eq!(
-            format_duration_long(chrono::Duration::minutes(-5)),
-            "-5 minutes"
-        );
+        assert_eq!(format_duration_long(Duration::minutes(-5)), "-5 minutes");
     }
 
     #[test]
     fn format_duration_short_zero() {
-        assert_eq!(format_duration_short(chrono::Duration::seconds(0)), "0s");
+        assert_eq!(format_duration_short(Duration::seconds(0)), "0s");
     }
 
     #[test]
     fn format_duration_short_compact_shape() {
-        assert_eq!(format_duration_short(chrono::Duration::seconds(45)), "45s");
+        assert_eq!(format_duration_short(Duration::seconds(45)), "45s");
+        assert_eq!(format_duration_short(Duration::seconds(125)), "2m5s");
+        assert_eq!(format_duration_short(Duration::seconds(3725)), "1h2m5s");
         assert_eq!(
-            format_duration_short(chrono::Duration::seconds(125)),
-            "2m5s"
-        );
-        assert_eq!(
-            format_duration_short(chrono::Duration::seconds(3725)),
-            "1h2m5s"
-        );
-        assert_eq!(
-            format_duration_short(chrono::Duration::days(2) + chrono::Duration::hours(3)),
+            format_duration_short(Duration::days(2) + Duration::hours(3)),
             "2d3h"
         );
     }
 
     #[test]
     fn format_duration_short_negative() {
-        assert_eq!(format_duration_short(chrono::Duration::minutes(-5)), "-5m");
+        assert_eq!(format_duration_short(Duration::minutes(-5)), "-5m");
     }
 
     #[test]
@@ -2171,67 +2094,46 @@ mod tests {
 
     // -------- naturaltime_short --------
 
-    fn fixed_now() -> chrono::DateTime<Utc> {
-        chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 6, 5, 12, 0, 0).unwrap()
+    fn fixed_now() -> DateTime<Utc> {
+        TimeZone::with_ymd_and_hms(&Utc, 2026, 6, 5, 12, 0, 0).unwrap()
     }
 
     #[test]
     fn naturaltime_short_within_30s_returns_now() {
         let now = fixed_now();
         assert_eq!(naturaltime_short(now, now), "now");
-        assert_eq!(
-            naturaltime_short(now, now - chrono::Duration::seconds(15)),
-            "now"
-        );
+        assert_eq!(naturaltime_short(now, now - Duration::seconds(15)), "now");
     }
 
     #[test]
     fn naturaltime_short_seconds_minutes_hours() {
         let now = fixed_now();
         assert_eq!(
-            naturaltime_short(now, now - chrono::Duration::seconds(45)),
+            naturaltime_short(now, now - Duration::seconds(45)),
             "45s ago"
         );
-        assert_eq!(
-            naturaltime_short(now, now - chrono::Duration::minutes(5)),
-            "5m ago"
-        );
-        assert_eq!(
-            naturaltime_short(now, now - chrono::Duration::hours(3)),
-            "3h ago"
-        );
+        assert_eq!(naturaltime_short(now, now - Duration::minutes(5)), "5m ago");
+        assert_eq!(naturaltime_short(now, now - Duration::hours(3)), "3h ago");
     }
 
     #[test]
     fn naturaltime_short_days_months_years() {
         let now = fixed_now();
-        assert_eq!(
-            naturaltime_short(now, now - chrono::Duration::days(2)),
-            "2d ago"
-        );
+        assert_eq!(naturaltime_short(now, now - Duration::days(2)), "2d ago");
         // 100 days ≈ 3.3 months → "3mo ago".
-        assert_eq!(
-            naturaltime_short(now, now - chrono::Duration::days(100)),
-            "3mo ago"
-        );
+        assert_eq!(naturaltime_short(now, now - Duration::days(100)), "3mo ago");
         // 800 days ≈ 2.2 years → "2y ago".
-        assert_eq!(
-            naturaltime_short(now, now - chrono::Duration::days(800)),
-            "2y ago"
-        );
+        assert_eq!(naturaltime_short(now, now - Duration::days(800)), "2y ago");
     }
 
     #[test]
     fn naturaltime_short_future_uses_in_prefix() {
         let now = fixed_now();
         assert_eq!(
-            naturaltime_short(now, now + chrono::Duration::minutes(10)),
+            naturaltime_short(now, now + Duration::minutes(10)),
             "in 10m"
         );
-        assert_eq!(
-            naturaltime_short(now, now + chrono::Duration::hours(5)),
-            "in 5h"
-        );
+        assert_eq!(naturaltime_short(now, now + Duration::hours(5)), "in 5h");
     }
 
     #[test]

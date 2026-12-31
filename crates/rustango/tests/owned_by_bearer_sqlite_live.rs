@@ -22,22 +22,24 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::response::Response;
+use rustango::auth::User;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use axum::Router;
+use axum::{middleware, Router};
 use rustango::api::viewset::{OwnedBy, ViewSet};
 use rustango::core::tenant::Org;
 use rustango::core::Model as _;
-use rustango::sql::sqlx;
+use rustango::sql::{sqlx, SqlitePool};
 use rustango::sql::{Auto, FetcherPool as _, Pool};
 use rustango::tenancy::auth_routes::{require_bearer, Config, JwtAuth};
 use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
     session::SessionSecret, ChainResolver, OrgResolver, TenancyError, TenantPools,
 };
-use rustango::Model;
+use rustango::{testkit, Model};
 use serde_json::Value;
 use tower::ServiceExt as _;
 
@@ -97,8 +99,8 @@ fn org(slug: &str, name: &str) -> Org {
         .abs()
         % 1_000_000
         + 1;
-    rustango::testkit::org_with(|o| {
-        o.id = rustango::sql::Auto::Set(id);
+    testkit::org_with(|o| {
+        o.id = Auto::Set(id);
         o.slug = slug.to_owned();
         o.display_name = "Acme".into();
         o.storage_mode = rustango::core::tenant::StorageMode::Database;
@@ -108,7 +110,7 @@ fn org(slug: &str, name: &str) -> Org {
 }
 
 async fn seed_member(pool: &Pool, username: &str, active: bool) -> i64 {
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     u.username = username.into();
     u.password_hash =
         rustango::auth::passwords::hash(&secrets::password("irrelevant")).expect("hash");
@@ -125,14 +127,12 @@ async fn app(slug: &str, name: &str) -> (Router, i64, i64, i64) {
     // Fresh every run — a leftover file from a previous run would carry its
     // rows into this one and quietly change what the assertions mean.
     let _ = std::fs::remove_file(db_path(name));
-    let seeder = rustango::sql::SqlitePool::connect(&db_url(name))
-        .await
-        .expect("tenant db");
+    let seeder = SqlitePool::connect(&db_url(name)).await.expect("tenant db");
     let pool = Pool::Sqlite(seeder);
-    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
+    testkit::create_tables_for::<User>(&pool)
         .await
         .expect("users table");
-    rustango::testkit::create_tables_for::<Note>(&pool)
+    testkit::create_tables_for::<Note>(&pool)
         .await
         .expect("notes table");
 
@@ -149,11 +149,11 @@ async fn app(slug: &str, name: &str) -> (Router, i64, i64, i64) {
         n.insert(&pool).await.expect("seed note");
     }
 
-    let registry = rustango::sql::SqlitePool::connect("sqlite::memory:")
+    let registry = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry");
     // Revocations default to the registry.
-    rustango::testkit::create_tables_for::<rustango::tenancy::UsedJti>(&registry.clone().into())
+    testkit::create_tables_for::<rustango::tenancy::UsedJti>(&registry.clone().into())
         .await
         .expect("used jti table");
     let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
@@ -171,12 +171,9 @@ async fn app(slug: &str, name: &str) -> (Router, i64, i64, i64) {
         .filter_backend(OwnedBy::column("member_id"))
         .tenant_router("/notes")
         .route("/ping", axum::routing::get(|| async { "pong" }))
-        .layer(axum::middleware::from_fn_with_state(
-            auth.clone(),
-            require_bearer,
-        ))
+        .layer(middleware::from_fn_with_state(auth.clone(), require_bearer))
         .merge(auth.router())
-        .layer(axum::middleware::from_fn(
+        .layer(middleware::from_fn(
             move |mut req: Request<Body>, next: axum::middleware::Next| {
                 let ctx = ctx.clone();
                 async move {
@@ -210,11 +207,7 @@ async fn login(app: &Router, username: &str) -> String {
 
 /// A tenant database for `name`, opened outside the app.
 async fn tenant_pool(name: &str) -> Pool {
-    Pool::Sqlite(
-        rustango::sql::SqlitePool::connect(&db_url(name))
-            .await
-            .expect("tenant db"),
-    )
+    Pool::Sqlite(SqlitePool::connect(&db_url(name)).await.expect("tenant db"))
 }
 
 fn req(method: Method, uri: &str, token: Option<&str>) -> Request<Body> {
@@ -225,7 +218,7 @@ fn req(method: Method, uri: &str, token: Option<&str>) -> Request<Body> {
     b.body(Body::empty()).expect("request")
 }
 
-async fn json(resp: axum::response::Response) -> Value {
+async fn json(resp: Response) -> Value {
     let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
         .await
         .expect("body");
@@ -361,7 +354,7 @@ async fn a_token_from_another_tenant_is_refused() {
     assert_eq!(alice, globex_alice);
     // Same id and same hash on both, so only the tenant check can refuse.
     let fetch = |pool: Pool, id: i64| async move {
-        rustango::auth::User::objects()
+        User::objects()
             .filter("id", id)
             .fetch(&pool)
             .await
@@ -403,7 +396,7 @@ async fn an_outer_binding_to_another_tenant_is_refused() {
 }
 
 /// The `ApiError` 401 `require_bearer` sends.
-async fn assert_unauthorized(resp: axum::response::Response, message: &str) {
+async fn assert_unauthorized(resp: Response, message: &str) {
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     let v = json(resp).await;
     assert_eq!(v["error"], "unauthorized", "{v}");
@@ -418,7 +411,7 @@ async fn a_deactivated_account_stops_working_immediately() {
     let (app, _, _, ghost) = app("acme", "deactivated").await;
     let token = login(&app, "ghost").await;
     let pool = tenant_pool("deactivated").await;
-    let mut user = rustango::auth::User::objects()
+    let mut user = User::objects()
         .filter("id", ghost)
         .fetch(&pool)
         .await

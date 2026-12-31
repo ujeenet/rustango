@@ -26,6 +26,8 @@
     feature = "cache"
 ))]
 
+use rustango::auth::passwords;
+use rustango::sql;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -42,7 +44,7 @@ const STRONG: &str = "brand-new-strong-password-7!";
 
 async fn pool_with_user() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE IF NOT EXISTS "prp_users" (
             "id"            INTEGER PRIMARY KEY AUTOINCREMENT,
             "username"      TEXT NOT NULL,
@@ -53,7 +55,7 @@ async fn pool_with_user() -> Pool {
     )
     .await
     .expect("create");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"INSERT INTO "prp_users" ("username", "password_hash") VALUES (?, ?)"#,
         vec![
             SqlValue::String("alice".into()),
@@ -158,7 +160,7 @@ async fn a_strong_password_is_still_accepted() {
 
     let stored = current_hash(&pool).await;
     assert_ne!(stored, "OLD-HASH", "the hash must have rotated");
-    assert!(rustango::auth::passwords::verify(STRONG, &stored).unwrap());
+    assert!(passwords::verify(STRONG, &stored).unwrap());
 }
 
 // ---------------------------------------------------------------- replay
@@ -214,7 +216,7 @@ async fn a_busy_server_does_not_consume_the_link() {
     let pool = pool_with_user().await;
     let (url, c) = (link(&pool), cache());
 
-    let held = rustango::auth::passwords::hold_all_hash_slots().await;
+    let held = passwords::hold_all_hash_slots().await;
     let err = confirm_once(&pool, &url, STRONG, &c).await.unwrap_err();
     assert!(
         matches!(&err, AuthFlowError::Database(f) if f.is_try_later()),
@@ -236,7 +238,7 @@ async fn a_failed_write_gives_the_link_back() {
         let sql = format!("ALTER TABLE {from} RENAME TO {to}");
         let pool = pool.clone();
         async move {
-            rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
+            sql::raw_execute_pool(&sql, Vec::new(), &pool)
                 .await
                 .expect("rename");
         }

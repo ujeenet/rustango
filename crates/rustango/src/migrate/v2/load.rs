@@ -1,7 +1,9 @@
 //! The v2 project loader: folders → files → checksums → decoded files →
 //! one ordered DAG per target, then replay with state hashes.
 
-use std::collections::BTreeMap;
+use crate::migrate::library::Marker;
+use crate::migrate::{engine, file, library};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -43,7 +45,7 @@ pub(crate) struct Project {
     /// that ran part of a squashed range runs the rest from them.
     pub(crate) kept: BTreeMap<(String, String), Loaded>,
     /// The `library.marker` of each library folder, checked against its files.
-    pub(crate) libraries: Vec<crate::migrate::library::Marker>,
+    pub(crate) libraries: Vec<Marker>,
 }
 
 /// Each target's final state, and the state hash before and after each file.
@@ -66,8 +68,8 @@ fn engine_error(e: &crate::migrate::MigrateError) -> LoadError {
 /// [`Code::V1File`] for a v1 file in a v2 project, and every file and
 /// graph error.
 pub(crate) fn load_project(dir: &Path) -> Result<Project, LoadError> {
-    crate::migrate::engine::refuse_v2_in_system(dir).map_err(|e| engine_error(&e))?;
-    let folders = crate::migrate::file::project_migration_dirs(dir);
+    engine::refuse_v2_in_system(dir).map_err(|e| engine_error(&e))?;
+    let folders = file::project_migration_dirs(dir);
     let mut raw: Vec<(PathBuf, Vec<RawFile>)> = Vec::with_capacity(folders.len());
     for f in folders {
         let files = read_folder(&f)
@@ -97,14 +99,14 @@ pub(crate) fn load_project(dir: &Path) -> Result<Project, LoadError> {
                     "written for engine v1 after the switch: delete it and run `manage dbmigrate make` \
                      ({} v1 file(s): {})",
                     v1.len(),
-                    crate::migrate::engine::path_list(&v1)
+                    engine::path_list(&v1)
                 ),
             ))
         }
         _ => {}
     }
-    let root = crate::migrate::file::project_root_of(dir);
-    let libraries = crate::migrate::library::markers_of(root, &raw)?;
+    let root = file::project_root_of(dir);
+    let libraries = library::markers_of(root, &raw)?;
     load_folders(raw, libraries)
 }
 
@@ -169,7 +171,7 @@ pub(crate) fn load_embedded(folders: &[&[(&str, &str)]]) -> Result<Project, Load
 /// Load already-read v2 folders: one app label per folder, then the graphs.
 fn load_folders(
     raw: Vec<(PathBuf, Vec<RawFile>)>,
-    libraries: Vec<crate::migrate::library::Marker>,
+    libraries: Vec<Marker>,
 ) -> Result<Project, LoadError> {
     let mut project = Project {
         libraries,
@@ -219,10 +221,7 @@ fn load_folders(
 /// Framework tables belong to the system chain (design item 20): a project
 /// file may name one through `extern_table` and write its rows, never
 /// create, alter, drop or rename it. A library's tables belong to its app.
-fn refuse_foreign_writes(
-    files: &[Loaded],
-    libraries: &[crate::migrate::library::Marker],
-) -> Result<(), LoadError> {
+fn refuse_foreign_writes(files: &[Loaded], libraries: &[Marker]) -> Result<(), LoadError> {
     use crate::migrate::library::TableOwner;
     for l in files {
         let hit = written_tables(l)?
@@ -239,7 +238,7 @@ fn refuse_foreign_writes(
             ));
         }
     }
-    crate::migrate::library::refuse_project_owned(files, libraries)
+    library::refuse_project_owned(files, libraries)
 }
 
 /// Each table an op of `l` creates, alters, drops or renames, with the op's
@@ -311,7 +310,7 @@ pub(crate) fn remap_replaced(project: &mut Project) {
         .iter()
         .map(|l| ((l.file.app.clone(), l.file.id.clone()), l.file.target))
         .collect();
-    let live: std::collections::BTreeSet<(Target, String)> = project
+    let live: BTreeSet<(Target, String)> = project
         .files
         .iter()
         .map(|l| (l.file.target, l.file.id.clone()))
@@ -348,7 +347,7 @@ fn required_checkpoint(
     r: &str,
     replaced: &BTreeMap<(String, String), String>,
     target_of: &BTreeMap<(String, String), Target>,
-    live: &std::collections::BTreeSet<(Target, String)>,
+    live: &BTreeSet<(Target, String)>,
 ) -> Option<String> {
     let (side, rest) = r.split_once(':')?;
     let target = match side {
@@ -361,7 +360,7 @@ fn required_checkpoint(
         None if live.contains(&(target, rest.to_owned())) => return None,
         None => (None, rest),
     };
-    let hits: std::collections::BTreeSet<(&str, &str)> = replaced
+    let hits: BTreeSet<(&str, &str)> = replaced
         .iter()
         .filter(|((a, rid), c)| {
             rid == id
@@ -718,10 +717,11 @@ fn alias_order(files: &[Loaded]) -> Result<Vec<&str>, LoadError> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::fs;
 
     fn write(dir: &Path, name: &str, v: &Value) {
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join(format!("{name}.json")), v.to_string()).unwrap();
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(format!("{name}.json")), v.to_string()).unwrap();
     }
 
     fn file(app: &str, id: &str, parents: &[&str], ops: Value) -> Value {
@@ -802,17 +802,17 @@ mod tests {
             e.msg.contains("written for engine v1 after the switch"),
             "{e}"
         );
-        std::fs::remove_file(dir.join("0001_old.json")).unwrap();
+        fs::remove_file(dir.join("0001_old.json")).unwrap();
         // A v2 file with a typo is a parse error, not "delete it" or "adopt".
-        std::fs::write(dir.join("0003_typo.json"), r#"{"engine": 2, "format": 1,}"#).unwrap();
+        fs::write(dir.join("0003_typo.json"), r#"{"engine": 2, "format": 1,}"#).unwrap();
         let e = load_project(&dir).unwrap_err();
         assert_eq!(e.code, Code::File, "{e}");
         assert!(e.at.ends_with("0003_typo.json"), "{e}");
         // Alone it is still a parse error, not "this project is on engine v1".
-        std::fs::rename(dir.join("0002_a.json"), tmp.path().join("aside.json")).unwrap();
+        fs::rename(dir.join("0002_a.json"), tmp.path().join("aside.json")).unwrap();
         assert_eq!(load_project(&dir).unwrap_err().code, Code::File);
-        std::fs::rename(tmp.path().join("aside.json"), dir.join("0002_a.json")).unwrap();
-        std::fs::remove_file(dir.join("0003_typo.json")).unwrap();
+        fs::rename(tmp.path().join("aside.json"), dir.join("0002_a.json")).unwrap();
+        fs::remove_file(dir.join("0003_typo.json")).unwrap();
         write(
             &tmp.path().join("system/migrations"),
             "0001_s",
@@ -1028,7 +1028,7 @@ mod tests {
     fn aliases_that_depend_on_each_other_are_refused() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         let db = |app: &str, id: &str, alias: &str, parents: &[&str], deps: &[&str]| {
             let mut v = file(app, id, parents, json!([]));
             v["target"] = json!("database");

@@ -52,7 +52,7 @@ async fn find_or_fail_errors_for_missing_pk() {
     let pool = make_pool().await;
     let err = Post::find_or_fail(9999_i64, &pool).await;
     match err {
-        Err(ExecError::Driver(rustango::sql::sqlx::Error::RowNotFound)) => {} // expected
+        Err(ExecError::Driver(sqlx::Error::RowNotFound)) => {} // expected
         other => panic!("expected RowNotFound, got: {other:?}"),
     }
 }

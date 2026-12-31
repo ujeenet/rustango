@@ -4,13 +4,16 @@
 //!
 //! Reads `MYSQL_TEST_URL`. Tests skip silently when unset.
 
+use rustango::manage::migrate;
+use std::path::Path;
 use std::sync::OnceLock;
+use tokio::sync::Mutex;
 
 use rustango::sql::Pool;
 
-fn serial_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+fn serial_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
 }
 
 async fn make_pool() -> Option<Pool> {
@@ -63,9 +66,9 @@ async fn inspectdb_emits_model_with_auto_pk_max_length_and_fk_on_mysql() {
         return;
     };
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &pool,
-        std::path::Path::new("./migrations"),
+        Path::new("./migrations"),
         vec!["inspectdb".to_owned()],
         &mut buf,
     )
@@ -115,9 +118,9 @@ async fn inspectdb_filters_by_table_flag_on_mysql() {
         return;
     };
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &pool,
-        std::path::Path::new("./migrations"),
+        Path::new("./migrations"),
         vec![
             "inspectdb".to_owned(),
             "--table".to_owned(),
@@ -168,9 +171,9 @@ async fn inspectdb_reads_column_type_and_quotes_defaults_on_mysql() {
     .await
     .unwrap();
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &pool,
-        std::path::Path::new("./migrations"),
+        Path::new("./migrations"),
         vec!["inspectdb".into(), "--table".into(), "insp_coltype".into()],
         &mut buf,
     )
@@ -233,9 +236,9 @@ async fn inspectdb_emits_view_with_marker_and_definition_on_mysql() {
     .unwrap();
 
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &pool,
-        std::path::Path::new("./migrations"),
+        Path::new("./migrations"),
         vec!["inspectdb".to_owned()],
         &mut buf,
     )

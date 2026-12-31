@@ -300,6 +300,7 @@ fn prompt(label: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::DepName;
     use super::*;
 
     /// The line the wizard prints must re-create the same project.
@@ -328,7 +329,7 @@ mod tests {
                 backend,
                 features: features.clone(),
                 rustango_path: None,
-                dep: super::super::DepName::Rustango,
+                dep: DepName::Rustango,
                 telemetry,
             };
             let cmd = equivalent_command(&args);
@@ -425,7 +426,7 @@ mod tests {
             backend: Backend::Sqlite,
             features: vec![],
             rustango_path: Some("../rustango/crates/rustango".to_owned()),
-            dep: super::super::DepName::Rustango,
+            dep: DepName::Rustango,
             telemetry: false,
         };
         let cmd = equivalent_command(&args);

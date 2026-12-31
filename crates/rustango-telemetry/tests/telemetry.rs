@@ -5,8 +5,13 @@
 
 mod common;
 
+use axum::body::Body;
+use rustango::cache;
+use rustango::cache::NullCache;
+use serde_json::Value;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use std::{env, error, thread};
 
 use axum::extract::Path;
 use axum::http::HeaderMap;
@@ -92,7 +97,7 @@ async fn list(Path(n): Path<u32>) -> &'static str {
 
 /// As many cache calls as the visitor wants, and then a query.
 async fn cached(Path(n): Path<u32>) -> &'static str {
-    let cache = rustango::cache::observed(Arc::new(rustango::cache::NullCache));
+    let cache = cache::observed(Arc::new(NullCache));
     for _ in 0..n {
         cache.exists("zzkey").await.unwrap();
     }
@@ -134,7 +139,7 @@ async fn stream() -> Response {
         count().await;
         Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"ok"))
     });
-    let body = axum::body::Body::from_stream(rustango_telemetry::in_request(rows));
+    let body = Body::from_stream(rustango_telemetry::in_request(rows));
     Response::new(body)
 }
 
@@ -171,7 +176,7 @@ pub struct User {
 
 /// The second row is refused; the app says so in every way a span can hold.
 async fn sign_up() -> &'static str {
-    let pool = Pool::connect(&std::env::var("DATABASE_URL").unwrap())
+    let pool = Pool::connect(&env::var("DATABASE_URL").unwrap())
         .await
         .unwrap();
     rustango::testkit::create_tables_for::<User>(&pool)
@@ -188,7 +193,7 @@ async fn sign_up() -> &'static str {
     let span = tracing::info_span!("insert_user", error = tracing::field::Empty);
     span.in_scope(|| {
         tracing::error!(
-            error = &refused as &(dyn std::error::Error + 'static),
+            error = &refused as &(dyn error::Error + 'static),
             "insert failed"
         );
         tracing::error!("{} is taken: {refused}", eve.email);
@@ -199,7 +204,7 @@ async fn sign_up() -> &'static str {
 
 /// Counts further and further until one query takes longer than sqlx's second.
 async fn slow_query() -> &'static str {
-    let pool = Pool::connect(&std::env::var("DATABASE_URL").unwrap())
+    let pool = Pool::connect(&env::var("DATABASE_URL").unwrap())
         .await
         .unwrap();
     let mut rows = 1_000_000_u64;
@@ -209,7 +214,7 @@ async fn slow_query() -> &'static str {
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {rows}) \
              SELECT count(*) FROM n WHERE 'zzsql@example.com' <> ''"
         );
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
             .instrument(span.clone())
             .await
@@ -230,7 +235,7 @@ async fn slow() -> &'static str {
 
 #[allow(clippy::unused_async)]
 async fn boom() -> &'static str {
-    assert!(std::env::var_os("TEL_CHILD").is_none(), "boom");
+    assert!(env::var_os("TEL_CHILD").is_none(), "boom");
     "ok"
 }
 
@@ -253,7 +258,7 @@ async fn calls() -> String {
 #[test]
 #[ignore = "the cases below start it as a child process"]
 fn child() {
-    let Ok(args) = std::env::var("TEL_CHILD") else {
+    let Ok(args) = env::var("TEL_CHILD") else {
         return;
     };
     let app = move || {
@@ -268,14 +273,14 @@ fn child() {
     main.spawn(app).unwrap().join().unwrap();
 }
 
-async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let options = std::env::var("TEL_SETUP").unwrap_or_default();
+async fn run(args: &str) -> Result<(), Box<dyn error::Error>> {
+    let options = env::var("TEL_SETUP").unwrap_or_default();
     let has = |option: &str| options.split_whitespace().any(|o| o == option);
     if has("logs-first") {
         rustango::logging::setup();
     }
     if has("cache-first") {
-        let _ = rustango::cache::observed(std::sync::Arc::new(rustango::cache::NullCache));
+        let _ = cache::observed(Arc::new(NullCache));
     }
     let mut setup = Setup::new().span_events(has("span-events"));
     if has("trust") {
@@ -312,19 +317,19 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
     println!("{telemetry:?}");
     if has("scoped-logs") {
         // As a library or a test may do on a thread of its own.
-        std::thread::spawn(|| {
+        thread::spawn(|| {
             let quiet = tracing::subscriber::NoSubscriber::default();
             let _guard = tracing::subscriber::set_default(quiet);
-            std::thread::sleep(Duration::from_secs(600));
+            thread::sleep(Duration::from_secs(600));
         });
-        std::thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(50));
     }
     if has("twice") {
         let _second = rustango_telemetry::init()?;
     }
     if has("alone") {
         use tower::ServiceExt as _;
-        let request = axum::http::Request::get("/posts/7").body(axum::body::Body::empty());
+        let request = axum::http::Request::get("/posts/7").body(Body::empty());
         let app = rustango_telemetry::trace(api::<()>());
         app.oneshot(request?).await?;
         return Ok(());
@@ -338,17 +343,17 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
         cli = cli.tenancy();
     }
     if has("mails") {
-        cli = cli.mailer(std::sync::Arc::new(rustango::email::NullMailer));
+        cli = cli.mailer(Arc::new(rustango::email::NullMailer));
     }
     let done = cli
         .command("work", "Run two jobs", |_, _| async {
             work().await;
-            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+            Ok::<_, Box<dyn error::Error + Send + Sync>>(())
         })
         .command("count", "Print a number", |_, _| async {
             tracing::info_span!("counting").in_scope(|| tracing::warn!("a log line"));
             println!("42");
-            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+            Ok::<_, Box<dyn error::Error + Send + Sync>>(())
         })
         .api(if has("fallback") {
             api().fallback(page)
@@ -924,7 +929,7 @@ fn a_log_line_names_its_trace() {
             continue;
         }
         let lines = ended.err.lines();
-        let lines = lines.filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok());
+        let lines = lines.filter_map(|l| serde_json::from_str::<Value>(l).ok());
         let line = lines
             .into_iter()
             .find(|l| l["fields"]["message"] == "insert failed")
@@ -933,7 +938,7 @@ fn a_log_line_names_its_trace() {
         assert_eq!(line["trace_id"], trace.as_str());
         assert!(line["span_id"].as_str().is_some_and(|s| s.len() == 16));
         // Both ids of the caller's are still there, under a name of their own.
-        assert_eq!(line["span"]["trace_id"], serde_json::Value::Null);
+        assert_eq!(line["span"]["trace_id"], Value::Null);
         let caller = line["spans"][0]["caller_trace_id"].as_str();
         assert_eq!(caller, Some(OUTSIDE_TRACE), "{line}");
     }
@@ -952,7 +957,7 @@ fn a_quick_answers_lines_name_its_trace() {
     server.get("/only-get", &[]);
     server.get("/boom", &[]);
     let ended = server.stop();
-    let lines: Vec<serde_json::Value> = ended
+    let lines: Vec<Value> = ended
         .err
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
@@ -1104,9 +1109,9 @@ fn a_request_ends_before_the_task_it_started() {
     let app = App::new(&collector.url).with("OTEL_BSP_SCHEDULE_DELAY", "50");
     let server = app.serve();
     server.get("/spawn", &[]);
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     while !collector.has("after_the_answer") && start.elapsed() < Duration::from_secs(60) {
-        std::thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(50));
     }
     server.stop();
     // The task sleeps three seconds; a request held open would end with it.
@@ -1142,7 +1147,7 @@ fn a_dead_collector_holds_nobody_up() {
         .with("OTEL_LOGS_EXPORTER", "otlp")
         .with("OTEL_EXPORTER_OTLP_TIMEOUT", "120000");
     let server = app.serve();
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     assert_eq!(server.get("/posts/7", &[]), "ok");
     assert!(start.elapsed() < Duration::from_secs(30));
     let ended = server.stop();
@@ -1165,7 +1170,7 @@ fn a_failing_export_is_said_once() {
     let server = app.serve();
     for _ in 0..4 {
         server.get("/posts/7", &[]);
-        std::thread::sleep(Duration::from_millis(1500));
+        thread::sleep(Duration::from_millis(1500));
     }
     let ended = server.stop();
     let said = ended.err.matches("telemetry export failed").count();

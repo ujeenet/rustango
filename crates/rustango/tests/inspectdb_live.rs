@@ -9,7 +9,10 @@
 //!
 //! Run: `DATABASE_URL=... cargo test --test inspectdb_live -- --test-threads=1`
 
-use rustango::sql::sqlx;
+use rustango::manage::migrate;
+use rustango::sql::{sqlx, PgPool, Pool};
+use std::env;
+use std::path::Path;
 
 use tokio::sync::Mutex;
 
@@ -24,12 +27,12 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
-    Some(rustango::sql::PgPool::connect(&url).await.unwrap())
+async fn pool() -> Option<PgPool> {
+    let url = env::var("DATABASE_URL").ok()?;
+    Some(PgPool::connect(&url).await.unwrap())
 }
 
-async fn fresh_fixture(pool: &rustango::sql::PgPool) {
+async fn fresh_fixture(pool: &PgPool) {
     // Drop in dependency order so the FK doesn't block.
     for tbl in ["inspectdb_post", "inspectdb_author"] {
         rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS {tbl} CASCADE"))
@@ -81,10 +84,10 @@ async fn inspectdb_emits_models_for_fixture_tables() {
     fresh_fixture(&pool).await;
 
     let mut buf: Vec<u8> = Vec::new();
-    let pool_enum: rustango::sql::Pool = pool.clone().into();
-    rustango::manage::migrate::run_with_writer(
+    let pool_enum: Pool = pool.clone().into();
+    migrate::run_with_writer(
         &pool_enum,
-        std::path::Path::new("/tmp/_inspectdb_unused"),
+        Path::new("/tmp/_inspectdb_unused"),
         vec![
             "inspectdb".into(),
             "--table".into(),
@@ -162,15 +165,15 @@ async fn inspectdb_finds_the_pk_as_a_select_only_role() {
     ] {
         sqlx::query(sql).execute(&pool).await.unwrap();
     }
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     let host = url.rsplit_once('@').map_or(url.as_str(), |(_, h)| h);
-    let ro = rustango::sql::Pool::connect(&format!("postgres://rustango_ro_pk:ro@{host}"))
+    let ro = Pool::connect(&format!("postgres://rustango_ro_pk:ro@{host}"))
         .await
         .unwrap();
     let mut buf: Vec<u8> = Vec::new();
-    rustango::manage::migrate::run_with_writer(
+    migrate::run_with_writer(
         &ro,
-        std::path::Path::new("/tmp/_inspectdb_unused"),
+        Path::new("/tmp/_inspectdb_unused"),
         vec![
             "inspectdb".into(),
             "--table".into(),
@@ -197,10 +200,10 @@ async fn inspectdb_emits_fk_uuid_and_jsonb_correctly() {
     fresh_fixture(&pool).await;
 
     let mut buf: Vec<u8> = Vec::new();
-    let pool_enum: rustango::sql::Pool = pool.clone().into();
-    rustango::manage::migrate::run_with_writer(
+    let pool_enum: Pool = pool.clone().into();
+    migrate::run_with_writer(
         &pool_enum,
-        std::path::Path::new("/tmp/_inspectdb_unused"),
+        Path::new("/tmp/_inspectdb_unused"),
         vec![
             "inspectdb".into(),
             "--table".into(),
@@ -242,10 +245,10 @@ async fn inspectdb_unknown_schema_emits_friendly_comment() {
     let Some(pool) = pool().await else { return };
 
     let mut buf: Vec<u8> = Vec::new();
-    let pool_enum: rustango::sql::Pool = pool.clone().into();
-    rustango::manage::migrate::run_with_writer(
+    let pool_enum: Pool = pool.clone().into();
+    migrate::run_with_writer(
         &pool_enum,
-        std::path::Path::new("/tmp/_inspectdb_unused"),
+        Path::new("/tmp/_inspectdb_unused"),
         vec![
             "inspectdb".into(),
             "--schema".into(),
@@ -284,10 +287,10 @@ async fn inspectdb_emits_view_with_marker_and_definition_on_pg() {
     .unwrap();
 
     let mut buf: Vec<u8> = Vec::new();
-    let pool_enum: rustango::sql::Pool = pool.clone().into();
-    rustango::manage::migrate::run_with_writer(
+    let pool_enum: Pool = pool.clone().into();
+    migrate::run_with_writer(
         &pool_enum,
-        std::path::Path::new("/tmp/_inspectdb_unused"),
+        Path::new("/tmp/_inspectdb_unused"),
         vec!["inspectdb".into()],
         &mut buf,
     )

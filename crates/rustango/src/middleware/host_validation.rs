@@ -39,6 +39,7 @@
 //!
 //! [`AllowedHostsLayer::from_settings_list`]: crate::middleware::host_validation::AllowedHostsLayer::from_settings_list
 
+use crate::http::urls;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -165,7 +166,7 @@ impl AllowedHostsLayer {
         if self.patterns.is_empty() {
             return true;
         }
-        let Some(host) = crate::http::urls::normalize_host(host) else {
+        let Some(host) = urls::normalize_host(host) else {
             return false;
         };
         self.patterns.iter().any(|p| p.matches(&host))
@@ -196,7 +197,7 @@ fn refuse(cfg: &AllowedHostsLayer, req: &Request<Body>) -> Option<Response<Body>
         return None;
     }
     // HTTP/2 sends `:authority`, not `Host`.
-    let host = crate::http::urls::request_authority(req.headers(), req.uri()).unwrap_or("");
+    let host = urls::request_authority(req.headers(), req.uri()).unwrap_or("");
     if cfg.permits(host) {
         None
     } else {

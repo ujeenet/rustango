@@ -8,6 +8,10 @@
 #![cfg(all(feature = "sqlite", feature = "mcp", feature = "testkit"))]
 #![allow(irrefutable_let_patterns)]
 
+use rustango::api::openapi::Schema;
+use rustango::auth::AgentId;
+use rustango::core::tenant::TenantSlug;
+use rustango::{mcp, testkit};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -17,9 +21,9 @@ use rustango::mcp::{
     call_tool, issue_agent_token, list_tools, verify_agent_token, CancelToken, McpAgent,
     McpContext, McpError, ProgressReporter,
 };
-use rustango::sql::Pool;
+use rustango::sql::{Pool, SqlitePool};
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
-use rustango::tenancy::{create_agent, create_skill, grant_skill, resolve_agent_grants};
+use rustango::tenancy::{create_agent, create_skill, grant_skill, resolve_agent_grants, Agent};
 use serde_json::{json, Value};
 use tower::ServiceExt; // oneshot
 
@@ -41,10 +45,10 @@ struct AddInput {
 }
 
 impl rustango::api::openapi::OpenApiSchema for AddInput {
-    fn openapi_schema() -> rustango::api::openapi::Schema {
-        rustango::api::openapi::Schema::object()
-            .property("a", rustango::api::openapi::Schema::integer())
-            .property("b", rustango::api::openapi::Schema::integer())
+    fn openapi_schema() -> Schema {
+        Schema::object()
+            .property("a", Schema::integer())
+            .property("b", Schema::integer())
             .required(["a", "b"])
     }
 }
@@ -62,7 +66,7 @@ fn ctx(pool: &Pool, agent: &McpAgent) -> McpContext {
 
 #[tokio::test]
 async fn initialize_handshake_over_http() {
-    let app = rustango::mcp::tenant_router().allow_unauthenticated("test");
+    let app = mcp::tenant_router().allow_unauthenticated("test");
     let req = Request::builder()
         .method("POST")
         .uri("/")
@@ -84,10 +88,7 @@ async fn initialize_handshake_over_http() {
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
 
-    assert_eq!(
-        body["result"]["protocolVersion"],
-        rustango::mcp::PROTOCOL_VERSION
-    );
+    assert_eq!(body["result"]["protocolVersion"], mcp::PROTOCOL_VERSION);
     assert_eq!(body["result"]["serverInfo"]["name"], "rustango");
     assert_eq!(body["result"]["capabilities"]["tools"]["listChanged"], true);
 }
@@ -96,12 +97,8 @@ async fn initialize_handshake_over_http() {
 
 #[tokio::test]
 async fn agent_lists_and_calls_only_its_granted_tools() {
-    let pool = Pool::Sqlite(
-        rustango::sql::SqlitePool::connect("sqlite::memory:")
-            .await
-            .unwrap(),
-    );
-    rustango::testkit::migrate_framework(&pool)
+    let pool = Pool::Sqlite(SqlitePool::connect("sqlite::memory:").await.unwrap());
+    testkit::migrate_framework(&pool)
         .await
         .expect("migrate framework");
 
@@ -119,22 +116,17 @@ async fn agent_lists_and_calls_only_its_granted_tools() {
     )
     .await
     .unwrap();
-    grant_skill(
-        &pool,
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
-        "calc-bot",
-        "calculator",
-    )
-    .await
-    .unwrap();
+    grant_skill(&pool, &TenantSlug::new(1, "acme"), "calc-bot", "calculator")
+        .await
+        .unwrap();
 
     // Resolve the grant → mint a tenant-pinned, scoped agent JWT (what the
     // /token and /oauth/token endpoints do under the hood).
     let agent_id = {
         use rustango::core::Column as _;
         use rustango::sql::FetcherPool as _;
-        rustango::tenancy::Agent::objects()
-            .where_(rustango::tenancy::Agent::name.eq("calc-bot"))
+        Agent::objects()
+            .where_(Agent::name.eq("calc-bot"))
             .fetch(&pool)
             .await
             .unwrap()[0]
@@ -154,8 +146,8 @@ async fn agent_lists_and_calls_only_its_granted_tools() {
     );
     let token = issue_agent_token(
         &jwt,
-        rustango::auth::AgentId::new(agent_id),
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
+        AgentId::new(agent_id),
+        &TenantSlug::new(1, "acme"),
         &skills,
         &tools,
         None,
@@ -164,13 +156,9 @@ async fn agent_lists_and_calls_only_its_granted_tools() {
     .unwrap();
 
     // The guarded endpoint verifies the token on every request (tenant-pinned).
-    let agent = verify_agent_token(
-        &jwt,
-        &token,
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
-    )
-    .await
-    .expect("valid agent token");
+    let agent = verify_agent_token(&jwt, &token, &TenantSlug::new(1, "acme"))
+        .await
+        .expect("valid agent token");
 
     // tools/list shows ONLY the granted tool, with its JSON Schema.
     let listed = list_tools(&agent);
@@ -195,19 +183,15 @@ async fn agent_lists_and_calls_only_its_granted_tools() {
 
 #[tokio::test]
 async fn ungranted_agent_sees_nothing_and_is_refused() {
-    let pool = Pool::Sqlite(
-        rustango::sql::SqlitePool::connect("sqlite::memory:")
-            .await
-            .unwrap(),
-    );
-    rustango::testkit::migrate_framework(&pool)
+    let pool = Pool::Sqlite(SqlitePool::connect("sqlite::memory:").await.unwrap());
+    testkit::migrate_framework(&pool)
         .await
         .expect("migrate framework");
 
     // An agent with NO grants — fail-closed: empty tool list, calls refused.
     let agent = McpAgent {
         org_id: 1,
-        agent_id: rustango::auth::AgentId::new(1),
+        agent_id: AgentId::new(1),
         tenant: "acme".into(),
         skills: vec![],
         tools: vec![],

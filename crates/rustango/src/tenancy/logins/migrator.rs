@@ -8,7 +8,7 @@ use crate::sql::server::{DbIdent, Login, LoginName, LoginScope, Rights, ServerHo
 use crate::sql::{raw_execute_pool, raw_query_pool, CompiledStatement, Pool};
 
 use super::admin::{revoke_public_writes, writable, On};
-use super::{can_create, LoginError, LoginStep, PoolLogin};
+use super::{admin, can_create, LoginError, LoginStep, PoolLogin};
 
 /// The schemas an app login gets `USAGE` on beside a migrator.
 const APP_SCHEMAS: [&str; 2] = ["extensions", "public"];
@@ -94,7 +94,7 @@ pub(crate) async fn secure_beside_migrator(
         // Rows on what exists in `public` and on what the migrator makes later.
         let scope = LoginScope::database(server.clone(), db);
         let rows = Grant::new(GrantTarget::Own(scope), Rights::Rows);
-        let except = super::admin::ledger_tables_for(Rights::Rows);
+        let except = admin::ledger_tables_for(Rights::Rows);
         if let Some(q) = e.grantable_sql(&rows, &except) {
             let objects: Vec<(String, String, String)> = query(pool, &q.stmt).await?;
             stmts.extend(e.object_grants_sql(&rows, &account, &objects));
@@ -110,7 +110,7 @@ pub(crate) async fn secure_beside_migrator(
         .map_err(|err| LoginError::at(LoginStep::Harden, &err))?;
     crate::migrate::v2::ledger::Ledger::lock_down_login(&mut conn, None, login.name().as_str())
         .await
-        .map_err(super::admin::ledger_error)?;
+        .map_err(admin::ledger_error)?;
     drop(conn);
     // PG 14 and older grant PUBLIC CREATE on `public`; a superuser migrator may take it back.
     let on = &mut On::Pool(pool);

@@ -7,6 +7,7 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
 use rustango::core::Model as _;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
@@ -23,7 +24,7 @@ pub struct Post {
     pub title: String,
 }
 
-async fn make_router_and_pool(page_size: usize) -> axum::Router {
+async fn make_router_and_pool(page_size: usize) -> Router {
     let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
@@ -58,7 +59,7 @@ fn get(uri: &str) -> Request<Body> {
         .unwrap()
 }
 
-async fn seed(app: &axum::Router, n: usize) {
+async fn seed(app: &Router, n: usize) {
     for i in 1..=n {
         let body = format!(r#"{{"title":"post-{i}"}}"#);
         let resp = app

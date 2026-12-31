@@ -379,6 +379,7 @@ pub fn paragraphs(count: usize, common: bool) -> String {
 #[cfg(feature = "template_views")]
 mod tera_fn {
     use super::{paragraphs, words};
+    use crate::text::tera_adapter;
     use serde_json::{to_value, Value};
     use std::collections::HashMap;
     use tera::Tera;
@@ -396,10 +397,10 @@ mod tera_fn {
     /// {{ lorem(count=20, method="w") }}
     /// ```
     pub fn register_functions(tera: &mut Tera) {
-        tera.register_function("lorem", crate::text::tera_adapter::adapt_function(lorem));
+        tera.register_function("lorem", tera_adapter::adapt_function(lorem));
     }
 
-    fn lorem(args: &HashMap<String, Value>) -> crate::text::tera_adapter::Result<Value> {
+    fn lorem(args: &HashMap<String, Value>) -> tera_adapter::Result<Value> {
         let count = args
             .get("count")
             .and_then(|v| v.as_u64())

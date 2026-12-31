@@ -7,7 +7,7 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::core::{Filter, Op, SqlValue};
 use rustango::sql::Pool;
-use rustango::Model;
+use rustango::{sql, Model};
 use tower::ServiceExt;
 
 #[derive(Model, Debug, Clone)]
@@ -48,7 +48,7 @@ rustango::register_admin_list_filter!(
 
 async fn build_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE IF NOT EXISTS "slf_post" (
             "id"     INTEGER PRIMARY KEY AUTOINCREMENT,
             "title"  TEXT NOT NULL,
@@ -64,7 +64,7 @@ async fn build_pool() -> Pool {
         ("Visible", "published"),
         ("Pending", "draft"),
     ] {
-        rustango::sql::raw_execute_pool(
+        sql::raw_execute_pool(
             r#"INSERT INTO "slf_post" ("title", "status") VALUES (?, ?)"#,
             vec![
                 SqlValue::String(title.into()),

@@ -7,11 +7,15 @@
 //! names + table names so concurrent runs (within or across binaries)
 //! don't collide on the shared ledger or on user tables.
 
-use std::path::PathBuf;
+use rustango::testkit::sql;
+use serde_json::json;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::{env, fs, process};
 
 use rustango::migrate::{
-    self, file, DataOp, Migration, Operation, SchemaChange, SchemaSnapshot, TableSnapshot,
+    self, file, DataOp, Migration, MigrationScope, Operation, SchemaChange, SchemaSnapshot,
+    TableSnapshot,
 };
 use rustango::sql::sqlx::{self, Row};
 use rustango::sql::PgPool;
@@ -38,7 +42,7 @@ fn runner() -> migrate::Builder {
 }
 
 async fn pool() -> Option<PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
+    let url = env::var("DATABASE_URL").ok()?;
     Some(
         PgPool::connect(&url)
             .await
@@ -48,31 +52,28 @@ async fn pool() -> Option<PgPool> {
 
 fn fresh_dir(label: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
-    let mut p = std::env::temp_dir();
+    let pid = process::id();
+    let mut p = env::temp_dir();
     p.push(format!("rustango_runner_{label}_{pid}_{n}"));
-    let _ = std::fs::remove_dir_all(&p);
+    let _ = fs::remove_dir_all(&p);
     p
 }
 
 fn unique_table(prefix: &str) -> String {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
+    let pid = process::id();
     format!("mr_{prefix}_{pid}_{n}")
 }
 
 fn unique_migration(prefix: &str, idx: u32) -> String {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
+    let pid = process::id();
     format!("{idx:04}_{prefix}_{pid}_{n}")
 }
 
 async fn drop_table(pool: &PgPool, table: &str) {
     let sql = format!(r#"DROP TABLE IF EXISTS "{table}" CASCADE"#);
-    rustango::testkit::sql::query(&sql)
-        .execute(pool)
-        .await
-        .unwrap();
+    sql::query(&sql).execute(pool).await.unwrap();
 }
 
 async fn delete_ledger_entry(pool: &PgPool, name: &str) {
@@ -85,7 +86,7 @@ async fn delete_ledger_entry(pool: &PgPool, name: &str) {
 }
 
 fn snapshot_with_table(table_name: &str) -> SchemaSnapshot {
-    let table: TableSnapshot = serde_json::from_value(serde_json::json!({
+    let table: TableSnapshot = serde_json::from_value(json!({
         "name": table_name,
         "model": "T",
         "fields": [
@@ -96,9 +97,9 @@ fn snapshot_with_table(table_name: &str) -> SchemaSnapshot {
     SchemaSnapshot::new(vec![table])
 }
 
-fn write_migration(dir: &std::path::Path, mig: &Migration) {
+fn write_migration(dir: &Path, mig: &Migration) {
     if !dir.exists() {
-        std::fs::create_dir_all(dir).unwrap();
+        fs::create_dir_all(dir).unwrap();
     }
     let path = dir.join(format!("{}.json", mig.name));
     file::write(&path, mig).unwrap();
@@ -131,7 +132,7 @@ async fn migrate_creates_ledger_table_idempotently() {
 
     // Second call is fine (idempotent CREATE IF NOT EXISTS).
     let _ = runner().migrate(&pool.clone().into(), &dir).await.unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------- empty pending list ----------
@@ -145,7 +146,7 @@ async fn migrate_with_empty_dir_returns_empty_list() {
     let dir = fresh_dir("empty_dir");
     let applied = runner().migrate(&pool.clone().into(), &dir).await.unwrap();
     assert!(applied.is_empty());
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------- one migration, schema-only ----------
@@ -165,7 +166,7 @@ async fn applies_one_schema_migration_and_records_in_ledger() {
         created_at: "2026-04-28T00:00:00Z".into(),
         prev: None,
         atomic: true,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: snapshot_with_table(&table),
@@ -204,7 +205,7 @@ async fn applies_one_schema_migration_and_records_in_ledger() {
 
     drop_table(&pool, &table).await;
     delete_ledger_entry(&pool, &mig_name).await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------- re-run is a no-op ----------
@@ -224,7 +225,7 @@ async fn rerun_skips_already_applied_migrations() {
         created_at: "2026-04-28T00:00:00Z".into(),
         prev: None,
         atomic: true,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: snapshot_with_table(&table),
@@ -247,7 +248,7 @@ async fn rerun_skips_already_applied_migrations() {
 
     drop_table(&pool, &table).await;
     delete_ledger_entry(&pool, &mig_name).await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------- mid-run failure rolls back the offending file ----------
@@ -272,7 +273,7 @@ async fn atomic_failure_rolls_back_offender_keeps_priors() {
             created_at: "2026-04-28T00:00:00Z".into(),
             prev: None,
             atomic: true,
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: snapshot_with_table(&table_a),
@@ -291,7 +292,7 @@ async fn atomic_failure_rolls_back_offender_keeps_priors() {
             prev: Some(mig_a.clone()),
             atomic: true,
             // Snapshot includes table_a but the data op references a phantom table.
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: snapshot_with_table(&table_a),
@@ -344,7 +345,7 @@ async fn atomic_failure_rolls_back_offender_keeps_priors() {
     drop_table(&pool, &table_a).await;
     delete_ledger_entry(&pool, &mig_a).await;
     delete_ledger_entry(&pool, &mig_b).await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------- mixed schema + data ops ----------
@@ -365,7 +366,7 @@ async fn mixed_schema_and_data_ops_apply_in_order() {
         created_at: "2026-04-28T00:00:00Z".into(),
         prev: None,
         atomic: true,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: snapshot_with_table(&table),
@@ -385,7 +386,7 @@ async fn mixed_schema_and_data_ops_apply_in_order() {
 
     runner().migrate(&pool.clone().into(), &dir).await.unwrap();
 
-    let id: i64 = rustango::testkit::sql::query(&format!(r#"SELECT id FROM "{table}""#))
+    let id: i64 = sql::query(&format!(r#"SELECT id FROM "{table}""#))
         .fetch_one(&pool)
         .await
         .unwrap()
@@ -395,7 +396,7 @@ async fn mixed_schema_and_data_ops_apply_in_order() {
 
     drop_table(&pool, &table).await;
     delete_ledger_entry(&pool, &mig_name).await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------- atomic = false skips the wrapping tx ----------
@@ -415,7 +416,7 @@ async fn non_atomic_migration_runs_outside_a_tx() {
         created_at: "2026-04-28T00:00:00Z".into(),
         prev: None,
         atomic: false,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: snapshot_with_table(&table),
@@ -442,7 +443,7 @@ async fn non_atomic_migration_runs_outside_a_tx() {
 
     drop_table(&pool, &table).await;
     delete_ledger_entry(&pool, &mig_name).await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------- unapply ----------
@@ -464,7 +465,7 @@ async fn unapply_round_trips_a_schema_only_migration() {
             created_at: "2026-04-28T00:00:00Z".into(),
             prev: None,
             atomic: true,
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: snapshot_with_table(&table),
@@ -517,7 +518,7 @@ async fn unapply_round_trips_a_schema_only_migration() {
     assert_eq!(count, 0, "ledger entry must be removed");
 
     delete_ledger_entry(&pool, &mig_name).await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -539,7 +540,7 @@ async fn unapply_data_op_uses_reverse_sql() {
             created_at: "2026-04-28T00:00:00Z".into(),
             prev: None,
             atomic: true,
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: snapshot_with_table(&table),
@@ -555,7 +556,7 @@ async fn unapply_data_op_uses_reverse_sql() {
             created_at: "2026-04-28T00:00:00Z".into(),
             prev: Some(create_name.clone()),
             atomic: true,
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: snapshot_with_table(&table),
@@ -573,7 +574,7 @@ async fn unapply_data_op_uses_reverse_sql() {
 
     // Apply both.
     runner().migrate(&pool.clone().into(), &dir).await.unwrap();
-    let count: i64 = rustango::testkit::sql::query(&format!(r#"SELECT COUNT(*) FROM "{table}""#))
+    let count: i64 = sql::query(&format!(r#"SELECT COUNT(*) FROM "{table}""#))
         .fetch_one(&pool)
         .await
         .unwrap()
@@ -587,7 +588,7 @@ async fn unapply_data_op_uses_reverse_sql() {
         .await
         .unwrap();
 
-    let count: i64 = rustango::testkit::sql::query(&format!(r#"SELECT COUNT(*) FROM "{table}""#))
+    let count: i64 = sql::query(&format!(r#"SELECT COUNT(*) FROM "{table}""#))
         .fetch_one(&pool)
         .await
         .unwrap()
@@ -610,7 +611,7 @@ async fn unapply_data_op_uses_reverse_sql() {
     drop_table(&pool, &table).await;
     delete_ledger_entry(&pool, &create_name).await;
     delete_ledger_entry(&pool, &data_name).await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -632,7 +633,7 @@ async fn unapply_irreversible_migration_fails_fast_no_db_writes() {
             created_at: "2026-04-28T00:00:00Z".into(),
             prev: None,
             atomic: true,
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: snapshot_with_table(&table),
@@ -648,7 +649,7 @@ async fn unapply_irreversible_migration_fails_fast_no_db_writes() {
             created_at: "2026-04-28T00:00:00Z".into(),
             prev: Some(create_name.clone()),
             atomic: true,
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: snapshot_with_table(&table),
@@ -689,7 +690,7 @@ async fn unapply_irreversible_migration_fails_fast_no_db_writes() {
     drop_table(&pool, &table).await;
     delete_ledger_entry(&pool, &create_name).await;
     delete_ledger_entry(&pool, &bad_name).await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -699,14 +700,14 @@ async fn unapply_unknown_migration_returns_validation_error() {
         return;
     };
     let dir = fresh_dir("unapply_unknown");
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
 
     let err = runner()
         .unapply(&pool.clone().into(), &dir, "0042_does_not_exist")
         .await
         .unwrap_err();
     assert!(format!("{err}").contains("0042_does_not_exist"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -726,7 +727,7 @@ async fn unapply_then_reapply_round_trip() {
             created_at: "2026-04-28T00:00:00Z".into(),
             prev: None,
             atomic: true,
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: snapshot_with_table(&table),
@@ -763,7 +764,7 @@ async fn unapply_then_reapply_round_trip() {
 
     drop_table(&pool, &table).await;
     delete_ledger_entry(&pool, &mig_name).await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------- regression: FK between sibling CreateTables in one migration ----------
@@ -778,14 +779,14 @@ async fn migration_with_two_create_tables_one_having_fk_to_other_applies() {
         return;
     };
     let suffix = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
+    let pid = process::id();
     let parent = format!("fkx_parent_{pid}_{suffix}");
     let child = format!("fkx_child_{pid}_{suffix}");
     let mig_name = format!("0001_fkx_{pid}_{suffix}");
     let dir = fresh_dir("fk_cross");
 
     // Build a snapshot containing both tables, child with an FK to parent.
-    let parent_t: TableSnapshot = serde_json::from_value(serde_json::json!({
+    let parent_t: TableSnapshot = serde_json::from_value(json!({
         "name": parent.clone(),
         "model": "P",
         "fields": [
@@ -793,7 +794,7 @@ async fn migration_with_two_create_tables_one_having_fk_to_other_applies() {
         ]
     }))
     .unwrap();
-    let child_t: TableSnapshot = serde_json::from_value(serde_json::json!({
+    let child_t: TableSnapshot = serde_json::from_value(json!({
         "name": child.clone(),
         "model": "C",
         "fields": [
@@ -814,7 +815,7 @@ async fn migration_with_two_create_tables_one_having_fk_to_other_applies() {
         created_at: "2026-04-28T00:00:00Z".into(),
         prev: None,
         atomic: true,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot,
@@ -847,7 +848,7 @@ async fn migration_with_two_create_tables_one_having_fk_to_other_applies() {
     }
 
     // …and the FK is real (Postgres rejects orphan inserts).
-    let insert_orphan = rustango::testkit::sql::query(&format!(
+    let insert_orphan = sql::query(&format!(
         r#"INSERT INTO "{child}" (id, parent_id) VALUES (1, 999)"#
     ))
     .execute(&pool)
@@ -857,7 +858,7 @@ async fn migration_with_two_create_tables_one_having_fk_to_other_applies() {
     drop_table(&pool, &child).await;
     drop_table(&pool, &parent).await;
     delete_ledger_entry(&pool, &mig_name).await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------- migrate_to / downgrade ----------
@@ -886,7 +887,7 @@ fn three_migrations() -> (PathBuf, [String; 3], [String; 3]) {
                 created_at: "2026-04-28T00:00:00Z".into(),
                 prev: prev.clone(),
                 atomic: true,
-                scope: rustango::migrate::MigrationScope::default(),
+                scope: MigrationScope::default(),
                 replaces: Vec::new(),
                 merges: Vec::new(),
                 snapshot: snapshot_with_table(&tables[i]),
@@ -900,14 +901,14 @@ fn three_migrations() -> (PathBuf, [String; 3], [String; 3]) {
     (dir, names, tables)
 }
 
-async fn cleanup(pool: &PgPool, names: &[String], tables: &[String], dir: &std::path::Path) {
+async fn cleanup(pool: &PgPool, names: &[String], tables: &[String], dir: &Path) {
     for n in names {
         delete_ledger_entry(pool, n).await;
     }
     for t in tables {
         drop_table(pool, t).await;
     }
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
@@ -917,13 +918,13 @@ async fn migrate_to_unknown_target_is_validation_error() {
         return;
     };
     let dir = fresh_dir("migrate_to_unknown");
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
     let err = runner()
         .migrate_to(&pool.clone().into(), &dir, "0042_does_not_exist")
         .await
         .unwrap_err();
     assert!(format!("{err}").contains("0042_does_not_exist"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -934,7 +935,7 @@ async fn migrate_to_target_already_head_is_noop() {
     };
     let (dir, names, tables) = three_migrations();
     cleanup(&pool, &names, &tables, &dir).await;
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
     // Re-write because cleanup removed the dir.
     let (dir, names, tables) = three_migrations();
 
@@ -1108,13 +1109,13 @@ async fn downgrade_zero_steps_is_noop() {
         return;
     };
     let dir = fresh_dir("downgrade_zero");
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
     let touched = runner()
         .downgrade(&pool.clone().into(), &dir, 0)
         .await
         .unwrap();
     assert!(touched.is_empty());
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------- applied_set helper ----------
@@ -1127,7 +1128,7 @@ async fn applied_set_returns_recorded_names() {
     };
     runner().ensure_ledger(&pool.clone().into()).await.unwrap();
 
-    let unique = format!("rustango_test_applied_set_{}", std::process::id());
+    let unique = format!("rustango_test_applied_set_{}", process::id());
     sqlx::query("INSERT INTO mr_legacy_ledger (name) VALUES ($1) ON CONFLICT DO NOTHING")
         .bind(&unique)
         .execute(&pool)
@@ -1156,7 +1157,7 @@ async fn alter_column_type_applies_and_unapplies_round_trip() {
     // 0001: create table with `age` as INTEGER (i32).
     let mut create_snap = snapshot_with_table(&table);
     create_snap.tables[0].fields.push(
-        serde_json::from_value(serde_json::json!({
+        serde_json::from_value(json!({
             "name": "age", "column": "age", "ty": "i32", "nullable": false, "primary_key": false
         }))
         .unwrap(),
@@ -1168,7 +1169,7 @@ async fn alter_column_type_applies_and_unapplies_round_trip() {
             created_at: "2026-04-28T00:00:00Z".into(),
             prev: None,
             atomic: true,
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: create_snap.clone(),
@@ -1191,7 +1192,7 @@ async fn alter_column_type_applies_and_unapplies_round_trip() {
             created_at: "2026-04-28T00:00:00Z".into(),
             prev: Some(create_name.clone()),
             atomic: true,
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: alter_snap,
@@ -1243,7 +1244,7 @@ async fn alter_column_type_applies_and_unapplies_round_trip() {
     drop_table(&pool, &table).await;
     delete_ledger_entry(&pool, &create_name).await;
     delete_ledger_entry(&pool, &alter_name).await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -1259,7 +1260,7 @@ async fn rename_column_applies_and_unapplies() {
 
     let mut create_snap = snapshot_with_table(&table);
     create_snap.tables[0].fields.push(
-        serde_json::from_value(serde_json::json!({
+        serde_json::from_value(json!({
             "name": "name", "column": "name", "ty": "string", "nullable": false, "primary_key": false, "max_length": 32
         }))
         .unwrap(),
@@ -1271,7 +1272,7 @@ async fn rename_column_applies_and_unapplies() {
             created_at: "2026-04-28T00:00:00Z".into(),
             prev: None,
             atomic: true,
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: create_snap.clone(),
@@ -1293,7 +1294,7 @@ async fn rename_column_applies_and_unapplies() {
             created_at: "2026-04-28T00:00:00Z".into(),
             prev: Some(create_name.clone()),
             atomic: true,
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: renamed,
@@ -1342,7 +1343,7 @@ async fn rename_column_applies_and_unapplies() {
     drop_table(&pool, &table).await;
     delete_ledger_entry(&pool, &create_name).await;
     delete_ledger_entry(&pool, &rename_name).await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------- v0.4: migrate_dry_run ----------
@@ -1362,7 +1363,7 @@ async fn dry_run_returns_pending_sql_without_executing() {
         created_at: "2026-04-28T00:00:00Z".into(),
         prev: None,
         atomic: true,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: snapshot_with_table(&table),
@@ -1417,7 +1418,7 @@ async fn dry_run_returns_pending_sql_without_executing() {
         .unwrap();
     assert_eq!(count, 0, "dry-run must never insert into ledger");
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

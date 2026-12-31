@@ -38,6 +38,8 @@
 //! Behind the `config` feature, which is on by default. Turn it off
 //! with `default-features = false` to use the ORM without `toml`.
 
+use std::path::Path;
+
 mod loader;
 pub(crate) mod registry;
 mod sections;
@@ -74,7 +76,7 @@ impl Settings {
         if let Some(overlay) = crate::testkit::settings::overlay() {
             return Ok(overlay);
         }
-        loader::load_with_root(std::path::Path::new("config"), env)
+        loader::load_with_root(Path::new("config"), env)
     }
 
     /// Load from a given `config/` directory. Tests use this so
@@ -82,7 +84,7 @@ impl Settings {
     ///
     /// # Errors
     /// As [`Settings::load`].
-    pub fn load_from(root: &std::path::Path, env: &str) -> Result<Self, ConfigError> {
+    pub fn load_from(root: &Path, env: &str) -> Result<Self, ConfigError> {
         loader::load_with_root(root, env)
     }
 

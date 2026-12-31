@@ -39,6 +39,9 @@
 //! sane name. An empty or odd name builds fine here but produces a
 //! header the browser will reject.
 
+#[cfg(feature = "_axum")]
+use axum::http::HeaderValue;
+use std::collections::HashMap;
 use std::time::Duration;
 
 /// Values for the `SameSite` attribute. Leaving it unset on a
@@ -244,8 +247,8 @@ impl Cookie {
     /// gated; `build()` still works without the feature.
     #[cfg(feature = "_axum")]
     #[must_use]
-    pub fn header_value(&self) -> Option<axum::http::HeaderValue> {
-        axum::http::HeaderValue::from_str(&self.build()).ok()
+    pub fn header_value(&self) -> Option<HeaderValue> {
+        HeaderValue::from_str(&self.build()).ok()
     }
 }
 
@@ -281,8 +284,8 @@ fn push_part(out: &mut String, part: &str) {
 /// assert!(parse_cookie_header("").is_empty());
 /// ```
 #[must_use]
-pub fn parse_cookie_header(header: &str) -> std::collections::HashMap<String, String> {
-    let mut out = std::collections::HashMap::new();
+pub fn parse_cookie_header(header: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
     for chunk in header.split(';') {
         let chunk = chunk.trim();
         if chunk.is_empty() {
@@ -344,6 +347,8 @@ pub fn cookie_from_headers<'a>(headers: &'a axum::http::HeaderMap, name: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "_axum")]
+    use axum::http::header;
 
     // -------- basic shape --------
 
@@ -628,10 +633,10 @@ mod tests {
     fn cookie_from_headers_reads_cookie_header() {
         let mut h = axum::http::HeaderMap::new();
         assert_eq!(cookie_from_headers(&h, "a"), None);
-        h.insert(axum::http::header::COOKIE, "b=2; a=1".parse().unwrap());
+        h.insert(header::COOKIE, "b=2; a=1".parse().unwrap());
         assert_eq!(cookie_from_headers(&h, "a"), Some("1"));
         // A later `Cookie` header is read too, but the earlier one wins.
-        h.append(axum::http::header::COOKIE, "c=3; a=9".parse().unwrap());
+        h.append(header::COOKIE, "c=3; a=9".parse().unwrap());
         assert_eq!(cookie_from_headers(&h, "c"), Some("3"));
         assert_eq!(cookie_from_headers(&h, "a"), Some("1"));
     }

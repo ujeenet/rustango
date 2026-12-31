@@ -1,8 +1,10 @@
 //! One cached access token: fetched once for all waiting callers, kept
 //! past a failed refresh while it still works, dropped after a 401.
 
+use serde_json::Value;
 use std::future::Future;
 use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
 
 /// After a failed refresh, the old token is handed out this long
 /// before anyone asks the token endpoint again.
@@ -30,7 +32,7 @@ pub(crate) struct Got<T, E> {
 
 /// The lock is held across the fetch, so concurrent callers share it.
 pub(crate) struct TokenSlot<T, E> {
-    slot: tokio::sync::Mutex<Slot<T, E>>,
+    slot: Mutex<Slot<T, E>>,
 }
 
 struct Slot<T, E> {
@@ -42,7 +44,7 @@ struct Slot<T, E> {
 impl<T, E> Default for TokenSlot<T, E> {
     fn default() -> Self {
         Self {
-            slot: tokio::sync::Mutex::new(Slot {
+            slot: Mutex::new(Slot {
                 token: None,
                 failed: None,
             }),
@@ -132,7 +134,7 @@ pub(crate) enum TokenReply {
 /// Read a token reply. Nothing but a short error code is taken from a
 /// failure: a server may echo the request, secret included, in it.
 pub(crate) fn parse_token_reply(status: u16, body: &[u8]) -> TokenReply {
-    let json: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    let json: Value = serde_json::from_slice(body).unwrap_or_default();
     if !(200..300).contains(&status) {
         let code = json["error"]
             .as_str()
@@ -156,8 +158,8 @@ pub(crate) fn parse_token_reply(status: u16, body: &[u8]) -> TokenReply {
 }
 
 /// `expires_in` (seconds, a number or text) or `expires_on` (epoch seconds).
-fn life_of(json: &serde_json::Value) -> Duration {
-    let num = |v: &serde_json::Value| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok());
+fn life_of(json: &Value) -> Duration {
+    let num = |v: &Value| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok());
     let secs = num(&json["expires_in"]).or_else(|| {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -178,6 +180,7 @@ fn is_code(code: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use std::time::Duration;
 
     use super::*;
@@ -209,8 +212,8 @@ mod tests {
     #[tokio::test]
     async fn waiters_share_one_fetch_and_one_failure() {
         for outcome in [Err("down"), Ok(7)] {
-            let slot = std::sync::Arc::new(TokenSlot::<usize, &str>::default());
-            let calls = std::sync::Arc::new(AtomicUsize::new(0));
+            let slot = Arc::new(TokenSlot::<usize, &str>::default());
+            let calls = Arc::new(AtomicUsize::new(0));
             let all = (0..10).map(|_| {
                 let (slot, calls) = (slot.clone(), calls.clone());
                 async move {

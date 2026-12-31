@@ -34,10 +34,11 @@
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
+use std::convert::Infallible;
 
 use crate::tenancy::auth::{Operator, User};
 use crate::tenancy::middleware::{request_org, request_pool, session_keys};
-use crate::tenancy::{operator_console, tenant_console};
+use crate::tenancy::{operator_console, session, tenant_console};
 
 // ------------------------------------------------------------------ SessionUser
 
@@ -54,7 +55,7 @@ use crate::tenancy::{operator_console, tenant_console};
 pub struct SessionUser(pub Option<User>);
 
 impl<S: Send + Sync> FromRequestParts<S> for SessionUser {
-    type Rejection = std::convert::Infallible;
+    type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         Ok(SessionUser(Self::read(parts).await.unwrap_or(None)))
@@ -119,7 +120,7 @@ impl SessionUser {
         // Reject a session minted before the user's last password
         // change or logout, as `tenancy::admin::validate_session` does.
         let user = user.filter(|u| {
-            crate::tenancy::session::session_survives(
+            session::session_survives(
                 keys.session,
                 &payload.pwf,
                 payload.iat,
@@ -143,7 +144,7 @@ impl SessionUser {
 pub struct SessionOperator(pub Option<Operator>);
 
 impl<S: Send + Sync> FromRequestParts<S> for SessionOperator {
-    type Rejection = std::convert::Infallible;
+    type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         let Some(keys) = session_keys(&parts.extensions) else {
@@ -170,7 +171,7 @@ impl<S: Send + Sync> FromRequestParts<S> for SessionOperator {
 
         let op = ops.into_iter().next().filter(|o| {
             o.active
-                && crate::tenancy::session::session_survives(
+                && session::session_survives(
                     keys.operator,
                     &payload.pwf,
                     payload.iat,

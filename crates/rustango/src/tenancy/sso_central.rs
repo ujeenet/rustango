@@ -24,12 +24,20 @@
 //! kind has its own signature tag. A refusal on the central host goes back
 //! to the tenant's handoff with `?sso_error=<code>`.
 
+use super::sso::{NotAdmitted, SharedSsoProvider};
+use super::{member_auth, middleware, org_host, server, sso, sso_handoff, TenancyError};
+use crate::crypto::internal;
+use crate::crypto::sealed::Expiring;
+use crate::env;
+use crate::http::urls;
+use crate::sql::schema_alias::Seed;
 use axum::extract::{Path, Query};
 use axum::http::request::Parts;
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Extension, Router};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use super::impersonation_handoff::{
@@ -42,11 +50,12 @@ use crate::auth::signed_cookie::{secure_cookies, PasswordFingerprint, SealedToke
 use crate::auth::sso::link::LinkSource;
 use crate::auth::sso::policy::Surface;
 use crate::auth::sso::{
-    build_provider_for, finish_handshake, CallbackParams, FlowCookie, NoCode, OAuth2Flow,
+    build_provider_for, finish_handshake, policy, provider, CallbackParams, FlowCookie, NoCode,
+    OAuth2Flow,
 };
 use crate::auth::User;
 use crate::core::tenant::{Org, TenantSlug};
-use crate::sql::Pool;
+use crate::sql::{schema_alias, Pool};
 
 /// The browser-bound cookie a central sign-in starts with: `Path=/`, so a
 /// path-prefix tenant gets `__Host-` too and no sibling host can plant it.
@@ -76,7 +85,7 @@ impl CentralHost {
     pub fn parse(raw: &str) -> Option<Self> {
         let raw = raw.trim().to_ascii_lowercase();
         crate::http::urls::HostAuthority::parse(&raw)?;
-        let host = crate::http::urls::normalize_host(&raw)?;
+        let host = urls::normalize_host(&raw)?;
         Some(Self {
             authority: raw,
             host,
@@ -91,11 +100,11 @@ impl CentralHost {
 
     /// `scheme://host[:port]`, as tenant links pick the scheme.
     pub(crate) fn origin(&self) -> String {
-        let port = crate::http::urls::split_host_port(&self.authority)
+        let port = urls::split_host_port(&self.authority)
             .and_then(|(_, p)| p)
             .map(|p| format!(":{p}"))
             .unwrap_or_default();
-        super::server::tenant_origin(&self.host, &port)
+        server::tenant_origin(&self.host, &port)
     }
 
     /// The IdP redirect URI for `slug`.
@@ -104,12 +113,12 @@ impl CentralHost {
     }
 
     /// Whether a request is for this host.
-    pub(crate) fn serves(&self, headers: &axum::http::HeaderMap, uri: &axum::http::Uri) -> bool {
+    pub(crate) fn serves(&self, headers: &HeaderMap, uri: &axum::http::Uri) -> bool {
         let host = headers
             .get(header::HOST)
             .and_then(|v| v.to_str().ok())
             .or_else(|| uri.authority().map(axum::http::uri::Authority::as_str));
-        host.and_then(crate::http::urls::normalize_host)
+        host.and_then(urls::normalize_host)
             .is_some_and(|h| h == self.host)
     }
 }
@@ -118,11 +127,11 @@ impl CentralHost {
 ///
 /// # Errors
 /// [`super::TenancyError::Validation`] when the value is not a bare `host[:port]`.
-pub fn sso_central_host() -> Result<Option<CentralHost>, super::TenancyError> {
-    match super::server::configured_sso_central_host() {
+pub fn sso_central_host() -> Result<Option<CentralHost>, TenancyError> {
+    match server::configured_sso_central_host() {
         None => Ok(None),
         Some(raw) => CentralHost::parse(&raw).map(Some).ok_or_else(|| {
-            super::TenancyError::Validation(format!(
+            TenancyError::Validation(format!(
                 "sso_central_host `{raw}` is not a bare host[:port]"
             ))
         }),
@@ -138,7 +147,7 @@ pub(crate) fn is_central_host(host: &str) -> bool {
 /// Plain (non-`Secure`) cookies only on a dev tier: without `Secure`
 /// the `__Host-` prefix is lost and a sibling host could plant a cookie.
 pub(crate) fn cookies_ok() -> bool {
-    secure_cookies() || crate::env::is_dev_tier(&crate::env::tier_from_env())
+    secure_cookies() || env::is_dev_tier(&env::tier_from_env())
 }
 
 /// Boot checks for central sign-in: a usable host that is not the apex,
@@ -146,7 +155,7 @@ pub(crate) fn cookies_ok() -> bool {
 ///
 /// # Errors
 /// [`super::TenancyError::Validation`] naming the problem.
-pub(crate) fn check_boot(apex: &str) -> Result<(), super::TenancyError> {
+pub(crate) fn check_boot(apex: &str) -> Result<(), TenancyError> {
     check_boot_with(sso_central_host()?.as_ref(), apex, cookies_ok())
 }
 
@@ -154,7 +163,7 @@ fn check_boot_with(
     central: Option<&CentralHost>,
     apex: &str,
     cookies_ok: bool,
-) -> Result<(), super::TenancyError> {
+) -> Result<(), TenancyError> {
     let Some(central) = central else {
         return Ok(());
     };
@@ -162,13 +171,13 @@ fn check_boot_with(
         .host()
         .eq_ignore_ascii_case(apex.strip_suffix('.').unwrap_or(apex))
     {
-        return Err(super::TenancyError::Validation(format!(
+        return Err(TenancyError::Validation(format!(
             "sso_central_host `{}` is the apex; pick a host of its own",
             central.host()
         )));
     }
     if !cookies_ok {
-        return Err(super::TenancyError::Validation(
+        return Err(TenancyError::Validation(
             "sso_central_host needs Secure cookies outside the dev tier \
              ([security] secure_cookies = true, served over HTTPS)"
                 .into(),
@@ -181,12 +190,12 @@ fn check_boot_with(
 ///
 /// # Errors
 /// [`super::TenancyError::Validation`] when a tenant claims it, or a read error.
-pub(crate) async fn check_unclaimed(registry: &Pool) -> Result<(), super::TenancyError> {
+pub(crate) async fn check_unclaimed(registry: &Pool) -> Result<(), TenancyError> {
     let Some(central) = sso_central_host()? else {
         return Ok(());
     };
-    if super::org_host::host_claimed(registry, central.host(), None).await? {
-        return Err(super::TenancyError::Validation(format!(
+    if org_host::host_claimed(registry, central.host(), None).await? {
+        return Err(TenancyError::Validation(format!(
             "sso_central_host `{}` is a tenant's host; remove it from that tenant",
             central.host()
         )));
@@ -240,9 +249,9 @@ impl Bounce {
                 Self::Expired => "expired",
                 Self::Disabled => "disabled",
                 Self::Config => "config",
-                Self::Refused => super::sso::REFUSED,
+                Self::Refused => sso::REFUSED,
                 Self::Handshake => "handshake",
-                Self::Pending => super::sso::PENDING,
+                Self::Pending => sso::PENDING,
             },
             Purpose::Member => self.member().code(),
         }
@@ -290,7 +299,7 @@ pub(crate) struct Start {
     exp: i64,
 }
 
-impl crate::crypto::sealed::Expiring for Start {
+impl Expiring for Start {
     fn is_expired_at(&self, now: i64) -> bool {
         now >= self.exp
     }
@@ -303,7 +312,7 @@ struct CentralFlow {
     start: Start,
 }
 
-impl crate::crypto::sealed::Expiring for CentralFlow {
+impl Expiring for CentralFlow {
     fn is_expired_at(&self, now: i64) -> bool {
         self.flow.is_expired_at(now)
     }
@@ -332,7 +341,7 @@ struct Finish {
     pwf: PasswordFingerprint,
 }
 
-impl crate::crypto::sealed::Expiring for Finish {
+impl Expiring for Finish {
     fn is_expired_at(&self, now: i64) -> bool {
         now >= self.exp
     }
@@ -344,7 +353,7 @@ fn bind_cookie() -> FlowCookie<'static> {
 }
 
 fn sha256(s: &str) -> String {
-    crate::crypto::internal::sha256_hex(s.as_bytes())
+    internal::sha256_hex(s.as_bytes())
 }
 
 /// A tenant sign-in about to go through the central host.
@@ -376,15 +385,9 @@ pub(crate) async fn uses_central(
     if source != LinkSource::Shared {
         return Ok(false);
     }
-    match crate::auth::sso::provider::read_columns::<super::sso::SharedSsoProvider>(
-        registry,
-        row,
-        crate::auth::sso::provider::LATER_SHARED,
-    )
-    .await
-    {
+    match provider::read_columns::<SharedSsoProvider>(registry, row, provider::LATER_SHARED).await {
         Ok(None) => Ok(false),
-        Ok(Some(r)) => Ok(crate::auth::sso::provider::flag(&r, "central_callback") == Some(true)),
+        Ok(Some(r)) => Ok(provider::flag(&r, "central_callback") == Some(true)),
         Err(e) => {
             tracing::error!(target: "rustango::tenancy::sso", row, "central_callback unreadable: {e}");
             Err(())
@@ -418,7 +421,7 @@ pub(crate) fn begin(b: Begin<'_>) -> Result<Response, Bounce> {
         tracing::error!(target: "rustango::tenancy::sso", tenant = %b.org.slug, "central sign-in for a tenant no host routes");
         return Err(Bounce::Config);
     }
-    let Some(begin_origin) = super::member_auth::external_base(b.parts) else {
+    let Some(begin_origin) = member_auth::external_base(b.parts) else {
         return Err(Bounce::Config);
     };
     let Some(tenant) = TenantSlug::of(b.org) else {
@@ -439,7 +442,7 @@ pub(crate) fn begin(b: Begin<'_>) -> Result<Response, Bounce> {
         next: b.next,
         begin: begin_origin,
         bind: sha256(&bind),
-        exp: chrono::Utc::now().timestamp() + HANDOFF_TTL_SECS,
+        exp: Utc::now().timestamp() + HANDOFF_TTL_SECS,
     };
     let token = SealedToken::seal(b.secret.key(), START_TAG, &start);
     let to = format!("{}/sso/{}/start?t={token}", central.origin(), b.slug);
@@ -469,7 +472,7 @@ fn dead_end(status: StatusCode) -> Response {
         "This sign-in link is not valid. Start again from your sign-in page.",
     )
         .into_response();
-    super::sso_handoff::no_leak(resp.headers_mut());
+    sso_handoff::no_leak(resp.headers_mut());
     resp
 }
 
@@ -478,7 +481,7 @@ fn redirect(to: &str) -> Response {
     if let Ok(v) = HeaderValue::from_str(to) {
         resp.headers_mut().insert(header::LOCATION, v);
     }
-    super::sso_handoff::no_leak(resp.headers_mut());
+    sso_handoff::no_leak(resp.headers_mut());
     resp
 }
 
@@ -506,8 +509,8 @@ async fn hand_back_origin(
     apex: &LinkApex,
 ) -> Option<String> {
     let authority = start.begin.split_once("://")?.1;
-    let host = crate::http::urls::normalize_host(authority)?;
-    if let Ok(hosts) = super::org_host::list_for_org(registry, &org.slug).await {
+    let host = urls::normalize_host(authority)?;
+    if let Ok(hosts) = org_host::list_for_org(registry, &org.slug).await {
         if hosts
             .iter()
             .any(|h| h.enabled && h.hostname.eq_ignore_ascii_case(&host))
@@ -515,14 +518,14 @@ async fn hand_back_origin(
             return Some(start.begin.clone());
         }
     }
-    let prefix = super::server::tenant_path_prefix(org.path_prefix.as_deref());
+    let prefix = server::tenant_path_prefix(org.path_prefix.as_deref());
     if !prefix.is_empty()
         && crate::http::local_path::path_is_under(&start.login_path, prefix)
-        && crate::http::urls::normalize_host(&apex.get()).is_some_and(|a| a == host)
+        && urls::normalize_host(&apex.get()).is_some_and(|a| a == host)
     {
         return Some(start.begin.clone());
     }
-    let link = super::server::tenant_link(org, "", Some(authority), apex).ok()?;
+    let link = server::tenant_link(org, "", Some(authority), apex).ok()?;
     origin_of(&link)
 }
 
@@ -537,7 +540,7 @@ fn bounce(origin: &str, start: &Start, why: Bounce) -> Response {
 }
 
 /// The org a token names, if active and still the same tenant.
-async fn token_org(registry: &Pool, start: &Start) -> Result<Option<Org>, super::TenancyError> {
+async fn token_org(registry: &Pool, start: &Start) -> Result<Option<Org>, TenancyError> {
     Ok(super::active_org_by_id(registry, start.org)
         .await?
         .filter(|o| TenantSlug::of(o).is_some_and(|t| t.binds(&start.slug, start.org))))
@@ -551,7 +554,7 @@ async fn central_start(
     parts: Parts,
 ) -> Response {
     let apex = apex.map(|Extension(a)| a).unwrap_or_default();
-    let Some(keys) = super::middleware::session_keys(&parts.extensions) else {
+    let Some(keys) = middleware::session_keys(&parts.extensions) else {
         return dead_end(StatusCode::SERVICE_UNAVAILABLE);
     };
     let Ok(start) =
@@ -574,10 +577,8 @@ async fn central_start(
     let Some(origin) = hand_back_origin(&registry, &org, &start, &apex).await else {
         return dead_end(StatusCode::FORBIDDEN);
     };
-    let scope = crate::auth::sso::policy::org_throttle_scope(&org);
-    if let Err(refused) =
-        crate::auth::sso::policy::throttle_check(&scope, &parts.extensions, &parts.headers).await
-    {
+    let scope = policy::org_throttle_scope(&org);
+    if let Err(refused) = policy::throttle_check(&scope, &parts.extensions, &parts.headers).await {
         return refused;
     }
     // A member page offers shared rows only when the app opted in.
@@ -588,12 +589,9 @@ async fn central_start(
         Ok(Some(c)) if c.serves(&parts.headers, &parts.uri) => c,
         _ => return bounce(&origin, &start, Bounce::Config),
     };
-    let found = crate::auth::sso::provider::resolve_row::<super::sso::SharedSsoProvider>(
-        &registry,
-        &slug,
-        central.callback_uri(&slug),
-    )
-    .await;
+    let found =
+        provider::resolve_row::<SharedSsoProvider>(&registry, &slug, central.callback_uri(&slug))
+            .await;
     let resolved = match found {
         Ok(Some(p)) if p.id == start.row => p,
         Ok(_) => return bounce(&origin, &start, Bounce::Disabled),
@@ -635,7 +633,7 @@ async fn central_start(
 }
 
 /// The flow cookies the request carries other than `keep`, by bare name.
-fn older_flow_cookies(headers: &axum::http::HeaderMap, keep: &str) -> Vec<String> {
+fn older_flow_cookies(headers: &HeaderMap, keep: &str) -> Vec<String> {
     let mut out: Vec<String> = headers
         .get_all(header::COOKIE)
         .iter()
@@ -666,7 +664,7 @@ async fn central_callback(
     parts: Parts,
 ) -> Response {
     let apex = apex.map(|Extension(a)| a).unwrap_or_default();
-    let Some(keys) = super::middleware::session_keys(&parts.extensions) else {
+    let Some(keys) = middleware::session_keys(&parts.extensions) else {
         return dead_end(StatusCode::SERVICE_UNAVAILABLE);
     };
     let session = keys.session.clone();
@@ -700,15 +698,10 @@ async fn central_callback(
     };
     let finished = match q.code_and_state(&slug) {
         Ok(got) => {
-            let scope = crate::auth::sso::policy::org_throttle_scope(&org);
-            let door = super::sso::login_door(&org, start.purpose.signal_source(), &parts);
-            let begun = crate::auth::sso::policy::throttle_begin(
-                &scope,
-                &door,
-                &parts.extensions,
-                &parts.headers,
-            )
-            .await;
+            let scope = policy::org_throttle_scope(&org);
+            let door = sso::login_door(&org, start.purpose.signal_source(), &parts);
+            let begun =
+                policy::throttle_begin(&scope, &door, &parts.extensions, &parts.headers).await;
             let throttled = match begun {
                 Ok(attempt) => (attempt, door),
                 // The flow cookie stays, so a throttled callback can be retried.
@@ -762,12 +755,12 @@ async fn finish_central(
             HandoffError::AlreadyUsed => Bounce::Expired,
             _ => Bounce::Config,
         })?;
-    let pool = match super::middleware::request_pool(&parts.extensions, org).await {
+    let pool = match middleware::request_pool(&parts.extensions, org).await {
         Some(Ok(p)) => p,
         _ => return Err(Bounce::Config),
     };
     let seed = org_seed(org, &pool);
-    crate::sql::schema_alias::request_scope(
+    schema_alias::request_scope(
         seed,
         admit_central(
             org, start, flow, &code, &state, parts, session, registry, &pool, slug, attempt, &door,
@@ -777,9 +770,8 @@ async fn finish_central(
 }
 
 /// The schema scope a request dispatched to `org` would run in.
-fn org_seed(org: &Org, pool: &Pool) -> crate::sql::schema_alias::Seed {
-    use crate::sql::schema_alias::Seed;
-    if !crate::sql::schema_alias::schema_aliases_configured() {
+fn org_seed(org: &Org, pool: &Pool) -> Seed {
+    if !schema_alias::schema_aliases_configured() {
         return Seed::NoTenant;
     }
     match org.own_schema() {
@@ -810,7 +802,7 @@ async fn admit_central(
         _ => return Err(Bounce::Config),
     };
     // A tenant row with this slug now, or another shared row: refused.
-    let found = super::sso::resolve_on_page(
+    let found = sso::resolve_on_page(
         pool,
         Some(registry),
         slug,
@@ -846,10 +838,10 @@ async fn admit_central(
         Purpose::Member => found
             .policy
             .clone()
-            .default_signup(super::member_auth::default_signup(start.open_signup)),
+            .default_signup(member_auth::default_signup(start.open_signup)),
         Purpose::TenantAdmin => found.policy.clone(),
     };
-    let admitted = super::sso::admit_on(super::sso::AdmitOn {
+    let admitted = sso::admit_on(super::sso::AdmitOn {
         org,
         pool,
         surface: start.purpose.surface(),
@@ -863,23 +855,23 @@ async fn admit_central(
     .await;
     let admitted = match admitted {
         Ok(a) => a,
-        Err(super::sso::NotAdmitted::Pending) => {
+        Err(NotAdmitted::Pending) => {
             attempt.prompted().await;
             return Err(Bounce::Pending);
         }
-        Err(super::sso::NotAdmitted::Refused) => {
+        Err(NotAdmitted::Refused) => {
             attempt.failed().await;
             return Err(Bounce::Refused);
         }
-        Err(super::sso::NotAdmitted::Failed) => return Err(Bounce::Config),
+        Err(NotAdmitted::Failed) => return Err(Bounce::Config),
     };
-    let user = match super::member_auth::admitted_user(pool, admitted.user_id).await {
+    let user = match member_auth::admitted_user(pool, admitted.user_id).await {
         Ok(Some(u)) if u.active => u,
         Ok(_) => return Err(Bounce::Refused),
         Err(()) => return Err(Bounce::Config),
     };
     attempt.succeeded().await;
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
     Ok(Finish {
         org: start.org,
         slug: start.slug.clone(),
@@ -944,7 +936,7 @@ pub(crate) async fn redeem_finish(
     {
         return Err(HandoffError::WrongPage);
     }
-    let here = super::member_auth::external_base(parts).ok_or(HandoffError::WrongTenant)?;
+    let here = member_auth::external_base(parts).ok_or(HandoffError::WrongTenant)?;
     if here != fin.aud {
         return Err(HandoffError::WrongTenant);
     }
@@ -953,13 +945,13 @@ pub(crate) async fn redeem_finish(
         .filter(|b| !b.is_empty())
         .ok_or(HandoffError::WrongBrowser)?;
     let sent = sha256(sent);
-    if !crate::crypto::internal::constant_time_compare(sent.as_bytes(), fin.bind.as_bytes()) {
+    if !internal::constant_time_compare(sent.as_bytes(), fin.bind.as_bytes()) {
         return Err(HandoffError::WrongBrowser);
     }
     spent
         .mark_used(&format!("{FINISH_JTI_PREFIX}{}", fin.jti), fin.exp)
         .await?;
-    let user = super::member_auth::find_tenant_user(pool, fin.uid)
+    let user = member_auth::find_tenant_user(pool, fin.uid)
         .await
         .map_err(|_| HandoffError::StoreUnavailable)?
         .filter(|u| {
@@ -998,6 +990,7 @@ pub(crate) struct HandoffParams {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::Uri;
 
     /// Every kind's tag is its own: a token of one never opens as another.
     #[test]
@@ -1017,7 +1010,7 @@ mod tests {
             next: None,
             begin: "https://acme.example.com".into(),
             bind: String::new(),
-            exp: chrono::Utc::now().timestamp() + 60,
+            exp: Utc::now().timestamp() + 60,
         };
         let tags = [START_TAG, CENTRAL_FLOW_TAG, FINISH_TAG];
         for (i, tag) in tags.iter().enumerate() {
@@ -1050,14 +1043,14 @@ mod tests {
     fn the_central_host_parses_and_matches() {
         let c = CentralHost::parse("SSO.Example.com:8443").unwrap();
         assert_eq!(c.host(), "sso.example.com");
-        let mut h = axum::http::HeaderMap::new();
+        let mut h = HeaderMap::new();
         h.insert(
             header::HOST,
             HeaderValue::from_static("sso.example.com:8443"),
         );
-        assert!(c.serves(&h, &axum::http::Uri::from_static("/")));
+        assert!(c.serves(&h, &Uri::from_static("/")));
         h.insert(header::HOST, HeaderValue::from_static("acme.example.com"));
-        assert!(!c.serves(&h, &axum::http::Uri::from_static("/")));
+        assert!(!c.serves(&h, &Uri::from_static("/")));
         for bad in ["https://sso.example.com", "sso.example.com/x", "", "a b"] {
             assert!(CentralHost::parse(bad).is_none(), "{bad}");
         }

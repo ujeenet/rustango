@@ -1,6 +1,10 @@
 //! `db:dump`, `db:restore` and `db:info`.
 
 use super::*;
+use crate::cli_args::ArgError;
+use crate::dbshell::LibpqConn;
+use crate::env;
+use std::process::Command;
 
 // =====================================================================
 // db:dump / db:restore — shell out to pg_dump / psql
@@ -33,7 +37,7 @@ pub(super) fn parse_db_dump_args(args: &[String]) -> Result<DbDumpArgs, MigrateE
             "--schema-only" => schema_only = true,
             "--no-owner" => no_owner = true,
             "--help" | "-h" => {
-                return Err(crate::cli_args::ArgError::help_text(
+                return Err(ArgError::help_text(
                     "db:dump [--out <path>] [--data-only | --schema-only] [--no-owner]",
                 )
                 .into())
@@ -57,11 +61,8 @@ pub(super) fn parse_db_dump_args(args: &[String]) -> Result<DbDumpArgs, MigrateE
 }
 
 /// `pg_dump` for `url`; the password goes in its env, not argv.
-pub(super) fn pg_dump_command(
-    parsed: &DbDumpArgs,
-    url: &str,
-) -> Result<std::process::Command, MigrateError> {
-    let mut cmd = crate::dbshell::LibpqConn::new(url)
+pub(super) fn pg_dump_command(parsed: &DbDumpArgs, url: &str) -> Result<Command, MigrateError> {
+    let mut cmd = LibpqConn::new(url)
         .map_err(MigrateError::Validation)?
         .command("pg_dump");
     cmd.args(build_pg_dump_argv(parsed));
@@ -95,7 +96,7 @@ pub(super) fn build_pg_dump_argv(parsed: &DbDumpArgs) -> Vec<String> {
 /// anywhere else.
 pub(super) fn db_dump_cmd(args: &[String]) -> Result<(), MigrateError> {
     let parsed = parse_db_dump_args(args)?;
-    let url = crate::env::database_url_from_env()
+    let url = env::database_url_from_env()
         .map_err(|e| MigrateError::Validation(format!("db:dump needs a database: {e}")))?;
     let mut cmd = pg_dump_command(&parsed, &url)?;
     eprintln!("running: pg_dump {}", shown_args(&cmd));
@@ -126,10 +127,7 @@ pub(super) fn parse_db_restore_args(args: &[String]) -> Result<DbRestoreArgs, Mi
             "--clean" => clean = true,
             "--yes" => yes = true,
             "--help" | "-h" => {
-                return Err(crate::cli_args::ArgError::help_text(
-                    "db:restore <file> [--clean --yes]",
-                )
-                .into())
+                return Err(ArgError::help_text("db:restore <file> [--clean --yes]").into())
             }
             other if other.starts_with('-') => {
                 return Err(unknown_flag(other));
@@ -223,8 +221,8 @@ pub(super) fn psql_restore_command(
     psql: &str,
     parsed: &RestorePlan,
     url: &str,
-) -> Result<std::process::Command, MigrateError> {
-    let mut cmd = crate::dbshell::LibpqConn::new(url)
+) -> Result<Command, MigrateError> {
+    let mut cmd = LibpqConn::new(url)
         .map_err(MigrateError::Validation)?
         .command(psql);
     cmd.args(build_psql_argv(parsed));
@@ -251,7 +249,7 @@ pub(super) fn build_psql_argv(parsed: &RestorePlan) -> Vec<String> {
 
 pub(super) fn db_restore_cmd<W: Write>(args: &[String], w: &mut W) -> Result<(), MigrateError> {
     let parsed = RestorePlan::check(parse_db_restore_args(args)?, confirm_clean_restore)?;
-    let url = crate::env::database_url_from_env()
+    let url = env::database_url_from_env()
         .map_err(|e| MigrateError::Validation(format!("db:restore needs a database: {e}")))?;
     run_psql_restore("psql", &parsed, &url, w)
 }
@@ -284,7 +282,7 @@ pub(super) fn run_psql_restore<W: Write>(
 /// yet but you still want to confirm the runtime sees the expected
 /// backend.
 pub(super) fn db_info_cmd<W: Write>(w: &mut W) -> Result<(), MigrateError> {
-    write_db_info(w, crate::env::database_url_from_env())
+    write_db_info(w, env::database_url_from_env())
 }
 
 pub(super) fn write_db_info<W: Write>(
@@ -346,7 +344,7 @@ pub(super) fn write_db_info<W: Write>(
 }
 
 /// A command's argv for a status line; the URL in it has no password.
-pub(super) fn shown_args(cmd: &std::process::Command) -> String {
+pub(super) fn shown_args(cmd: &Command) -> String {
     cmd.get_args()
         .map(|a| a.to_string_lossy().into_owned())
         .collect::<Vec<_>>()
@@ -356,6 +354,14 @@ pub(super) fn shown_args(cmd: &std::process::Command) -> String {
 #[cfg(test)]
 mod db_cmd_tests {
     use super::*;
+    #[cfg(feature = "postgres")]
+    use crate::sql::PgPool;
+    #[cfg(feature = "postgres")]
+    use crate::testkit::sql;
+    #[cfg(feature = "postgres")]
+    use std::env;
+    use std::ffi::OsStr;
+    use std::fs;
 
     fn args(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| (*x).to_owned()).collect()
@@ -463,10 +469,7 @@ mod db_cmd_tests {
             let env: Vec<_> = cmd.get_envs().collect();
             assert_eq!(
                 env,
-                [(
-                    std::ffi::OsStr::new("PGPASSWORD"),
-                    Some(std::ffi::OsStr::new("s3cret"))
-                )]
+                [(OsStr::new("PGPASSWORD"), Some(OsStr::new("s3cret")))]
             );
         }
     }
@@ -548,7 +551,7 @@ mod db_cmd_tests {
     #[test]
     fn restore_clean_needs_yes_or_a_confirm() {
         let f = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(f.path(), "SELECT 1;\n").unwrap();
+        fs::write(f.path(), "SELECT 1;\n").unwrap();
         let path = f.path().to_str().unwrap();
         let err = RestorePlan::check(restore_args(path, true, false), |_| false).unwrap_err();
         assert!(err.to_string().contains("--yes"), "{err}");
@@ -592,21 +595,21 @@ mod db_cmd_tests {
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn restore_clean_rolls_back_a_bad_dump_on_a_private_database() {
-        let Ok(url) = std::env::var("DATABASE_URL") else {
+        let Ok(url) = env::var("DATABASE_URL") else {
             eprintln!("DATABASE_URL not set — skipping");
             return;
         };
         // `$RUSTANGO_TEST_PSQL`, else `psql` on PATH; CI must have one.
         let runs = |p: &str| {
-            std::process::Command::new(p)
+            Command::new(p)
                 .arg("--version")
                 .output()
                 .is_ok_and(|o| o.status.success())
         };
-        let psql = std::env::var("RUSTANGO_TEST_PSQL").unwrap_or_else(|_| "psql".to_owned());
+        let psql = env::var("RUSTANGO_TEST_PSQL").unwrap_or_else(|_| "psql".to_owned());
         if !runs(&psql) {
             assert!(
-                std::env::var_os("CI").is_none(),
+                env::var_os("CI").is_none(),
                 "db:restore needs `psql` on PATH in CI"
             );
             eprintln!("SKIPPED: `{psql}` does not run (set RUSTANGO_TEST_PSQL); db:restore is unproven here");
@@ -615,25 +618,20 @@ mod db_cmd_tests {
         let db = format!("rustango_restore_{}", std::process::id());
         let (base, _) = url.rsplit_once('/').expect("DATABASE_URL names a database");
         let private = format!("{base}/{db}");
-        let admin = crate::sql::PgPool::connect(&url).await.expect("connect");
+        let admin = PgPool::connect(&url).await.expect("connect");
         let drop_db = format!(r#"DROP DATABASE IF EXISTS "{db}" WITH (FORCE)"#);
-        crate::testkit::sql::query(&drop_db)
+        sql::query(&drop_db).execute(&admin).await.unwrap();
+        sql::query(&format!(r#"CREATE DATABASE "{db}""#))
             .execute(&admin)
             .await
             .unwrap();
-        crate::testkit::sql::query(&format!(r#"CREATE DATABASE "{db}""#))
-            .execute(&admin)
-            .await
-            .unwrap();
-        let p = crate::sql::PgPool::connect(&private)
-            .await
-            .expect("private db");
+        let p = PgPool::connect(&private).await.expect("private db");
         for sql in ["CREATE TABLE keep (id int)", "INSERT INTO keep VALUES (1)"] {
             sqlx::query(sql).execute(&p).await.unwrap();
         }
         let dir = tempfile::tempdir().unwrap();
         let bad = dir.path().join("bad.sql");
-        std::fs::write(
+        fs::write(
             &bad,
             "CREATE TABLE half (id int);\nSELECT * FROM no_such_table;\n",
         )
@@ -646,10 +644,7 @@ mod db_cmd_tests {
             .fetch_one(&p)
             .await;
         p.close().await;
-        crate::testkit::sql::query(&drop_db)
-            .execute(&admin)
-            .await
-            .unwrap();
+        sql::query(&drop_db).execute(&admin).await.unwrap();
         assert_eq!(kept.ok(), Some(1), "the bad dump left the DROP committed");
         assert!(res.unwrap_err().to_string().contains("psql exited"));
     }

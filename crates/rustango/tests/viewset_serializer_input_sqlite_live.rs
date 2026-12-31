@@ -11,9 +11,15 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
+use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
-use rustango::sql::{sqlx, Auto, Pool};
+use rustango::forms::FormErrors;
+use rustango::sql::{sqlx, Auto, Pool, SqlitePool};
 use rustango::{Model, Serializer};
+#[cfg(feature = "openapi")]
+use serde_json::json;
+use serde_json::Value;
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -51,8 +57,8 @@ impl ItemSerializer {
     }
 }
 
-async fn router() -> axum::Router {
-    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
+async fn router() -> Router {
+    let sq = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -65,13 +71,10 @@ async fn router() -> axum::Router {
     .execute(&sq)
     .await
     .expect("create");
-    rustango::api::viewset::ViewSet::for_model(
-        Item::SCHEMA,
-        &["id", "name", "slug", "internal_score"],
-    )
-    .allow_anonymous()
-    .serializer::<ItemSerializer>()
-    .router("/items", Pool::Sqlite(sq))
+    ViewSet::for_model(Item::SCHEMA, &["id", "name", "slug", "internal_score"])
+        .allow_anonymous()
+        .serializer::<ItemSerializer>()
+        .router("/items", Pool::Sqlite(sq))
 }
 
 fn post(uri: &str, json: &str) -> Request<Body> {
@@ -83,11 +86,11 @@ fn post(uri: &str, json: &str) -> Request<Body> {
         .unwrap()
 }
 
-async fn json_body(resp: axum::response::Response) -> serde_json::Value {
+async fn json_body(resp: axum::response::Response) -> Value {
     let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
         .await
         .expect("body bytes");
-    serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
 
 /// A bulk create's validation error names the failing entry.
@@ -240,8 +243,8 @@ struct WidgetSerializer {
     pub status: String, // inherits choices
 }
 
-async fn widget_router() -> axum::Router {
-    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
+async fn widget_router() -> Router {
+    let sq = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -253,7 +256,7 @@ async fn widget_router() -> axum::Router {
     .execute(&sq)
     .await
     .expect("create");
-    rustango::api::viewset::ViewSet::for_model(
+    ViewSet::for_model(
         Widget::SCHEMA,
         &["id", "code", "note", "priority", "status"],
     )
@@ -264,7 +267,7 @@ async fn widget_router() -> axum::Router {
 }
 
 /// Helper: POST a widget body, return (status, body).
-async fn post_widget(app: &axum::Router, body: &str) -> (StatusCode, serde_json::Value) {
+async fn post_widget(app: &Router, body: &str) -> (StatusCode, Value) {
     let resp = app.clone().oneshot(post("/widgets", body)).await.unwrap();
     let status = resp.status();
     (status, json_body(resp).await)
@@ -412,8 +415,8 @@ struct DocSerializer {
     pub content: String,
 }
 
-async fn doc_router() -> axum::Router {
-    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
+async fn doc_router() -> Router {
+    let sq = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -425,7 +428,7 @@ async fn doc_router() -> axum::Router {
     .execute(&sq)
     .await
     .expect("create");
-    rustango::api::viewset::ViewSet::for_model(Doc::SCHEMA, &["id", "title", "body"])
+    ViewSet::for_model(Doc::SCHEMA, &["id", "title", "body"])
         .allow_anonymous()
         .accept_forms()
         .serializer::<DocSerializer>()
@@ -607,8 +610,8 @@ struct SpanSerializer {
 }
 
 impl SpanSerializer {
-    fn ordered(&self) -> Result<(), rustango::forms::FormErrors> {
-        let mut e = rustango::forms::FormErrors::default();
+    fn ordered(&self) -> Result<(), FormErrors> {
+        let mut e = FormErrors::default();
         if self.lo > self.hi {
             e.add_non_field(format!("lo {} > hi {}", self.lo, self.hi));
             return Err(e);
@@ -617,8 +620,8 @@ impl SpanSerializer {
     }
 }
 
-async fn span_router() -> axum::Router {
-    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
+async fn span_router() -> Router {
+    let sq = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -629,7 +632,7 @@ async fn span_router() -> axum::Router {
     .execute(&sq)
     .await
     .expect("create");
-    rustango::api::viewset::ViewSet::for_model(Span::SCHEMA, &["id", "lo", "hi"])
+    ViewSet::for_model(Span::SCHEMA, &["id", "lo", "hi"])
         .allow_anonymous()
         .serializer::<SpanSerializer>()
         .router("/spans", Pool::Sqlite(sq))
@@ -714,7 +717,7 @@ impl AcctSerializer {
 
 #[tokio::test]
 async fn patch_skips_an_absent_write_only_field() {
-    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
+    let sq = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -725,7 +728,7 @@ async fn patch_skips_an_absent_write_only_field() {
     .execute(&sq)
     .await
     .expect("create");
-    let app = rustango::api::viewset::ViewSet::for_model(Acct::SCHEMA, &["id", "name", "secret"])
+    let app = ViewSet::for_model(Acct::SCHEMA, &["id", "name", "secret"])
         .allow_anonymous()
         .serializer::<AcctSerializer>()
         .router("/accts", Pool::Sqlite(sq));
@@ -894,7 +897,7 @@ async fn a_renamed_fields_model_column_is_not_writable() {
 
 /// The request body a ViewSet's spec advertises for `method` on `path`.
 #[cfg(feature = "openapi")]
-fn spec_body(vs: rustango::api::viewset::ViewSet, path: &str, method: &str) -> serde_json::Value {
+fn spec_body(vs: ViewSet, path: &str, method: &str) -> Value {
     let (_, item) = vs
         .openapi_paths("/x", "X")
         .into_iter()
@@ -918,7 +921,6 @@ struct WideItemSerializer {
 #[cfg(feature = "openapi")]
 #[test]
 fn spec_request_bodies_carry_the_tighter_limit() {
-    use rustango::api::viewset::ViewSet;
     let vs = ViewSet::for_model(Item::SCHEMA, &["id", "name", "slug"])
         .serializer::<WideItemSerializer>();
     let post = spec_body(vs, "/x", "post");
@@ -931,7 +933,6 @@ fn spec_request_bodies_carry_the_tighter_limit() {
 #[cfg(feature = "openapi")]
 #[test]
 fn spec_request_bodies_follow_the_serializer_write_set() {
-    use rustango::api::viewset::ViewSet;
     let item = || {
         ViewSet::for_model(Item::SCHEMA, &["id", "name", "slug", "internal_score"])
             .serializer::<ItemSerializer>()
@@ -939,13 +940,13 @@ fn spec_request_bodies_follow_the_serializer_write_set() {
     let post = spec_body(item(), "/x", "post");
     assert_eq!(
         post["properties"],
-        serde_json::json!({
+        json!({
             "name": {"type": "string", "maxLength": 120},
             "slug": {"type": "string", "maxLength": 120},
         }),
         "no id, no read_only field: {post}"
     );
-    assert_eq!(post["required"], serde_json::json!(["name", "slug"]));
+    assert_eq!(post["required"], json!(["name", "slug"]));
     assert!(spec_body(item(), "/x/{pk}", "patch")
         .get("required")
         .is_none());
@@ -955,16 +956,12 @@ fn spec_request_bodies_follow_the_serializer_write_set() {
     let put = spec_body(acct, "/x/{pk}", "put");
     assert_eq!(
         put["required"],
-        serde_json::json!(["name", "secret"]),
+        json!(["name", "secret"]),
         "write_only: {put}"
     );
 
     let doc =
         ViewSet::for_model(Doc::SCHEMA, &["id", "title", "body"]).serializer::<DocSerializer>();
     let post = spec_body(doc, "/x", "post");
-    assert_eq!(
-        post["required"],
-        serde_json::json!(["title", "content"]),
-        "{post}"
-    );
+    assert_eq!(post["required"], json!(["title", "content"]), "{post}");
 }

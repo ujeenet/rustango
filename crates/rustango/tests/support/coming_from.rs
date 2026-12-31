@@ -1,6 +1,7 @@
 //! The checks shared by the "Coming from ..." pages: the page is published,
 //! and every API name and command it cites exists in the crate source.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 #[path = "rust_files.rs"]
@@ -26,11 +27,11 @@ impl FrameworkMap {
     pub fn assert_published(&self) {
         for dir in self.locales {
             let path = self.docs_dir().join(dir).join(self.page);
-            let text = std::fs::read_to_string(&path)
+            let text = fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("{} is missing: {e}", path.display()));
             assert!(text.starts_with("# "), "{} has no title", path.display());
         }
-        let index = std::fs::read_to_string(self.docs_dir().join("index.toml")).unwrap();
+        let index = fs::read_to_string(self.docs_dir().join("index.toml")).unwrap();
         assert!(
             index.contains(&format!("\"{}\"", self.page)),
             "docs/index.toml does not list {}",
@@ -41,7 +42,7 @@ impl FrameworkMap {
     pub fn assert_every_locale_cites_the_names(&self) {
         for dir in self.locales {
             let path = self.docs_dir().join(dir).join(self.page);
-            let text = std::fs::read_to_string(&path).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
             let names = self.cited.iter().map(|(name, _)| name).chain(self.verbs);
             for name in names {
                 assert!(
@@ -58,7 +59,7 @@ impl FrameworkMap {
         rust_files::rust_files(&Path::new(self.crate_dir).join("src"), &mut files);
         let src: String = files
             .iter()
-            .map(|p| std::fs::read_to_string(p).unwrap() + "\n")
+            .map(|p| fs::read_to_string(p).unwrap() + "\n")
             .collect();
         for (name, keyword) in self.cited {
             assert!(

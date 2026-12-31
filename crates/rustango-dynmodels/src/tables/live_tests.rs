@@ -1,8 +1,13 @@
 //! Reads while a table changes, and updates with formulas, on every backend
 //! and in both tenant modes.
 
+use axum::body::Body;
+use axum::{body, Router};
+use rustango::sql;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+#[cfg(feature = "console")]
+use std::sync::Once;
 
 use axum::http::Request;
 use rustango::core::{Assignment, BinOp, Expr, Filter, Op, SqlValue, UpdateQuery, WhereExpr};
@@ -21,19 +26,17 @@ fn when(text: &str) -> DynCondition {
     DynCondition::parse(text).unwrap()
 }
 
-async fn asked(app: &axum::Router, uri: &str) -> (u16, bool, String) {
-    let req = Request::builder().uri(uri).body(axum::body::Body::empty());
+async fn asked(app: &Router, uri: &str) -> (u16, bool, String) {
+    let req = Request::builder().uri(uri).body(Body::empty());
     let res = tower::ServiceExt::oneshot(app.clone(), req.unwrap()).await;
     let res = res.unwrap();
     let again = res.headers().contains_key("retry-after");
     let status = res.status().as_u16();
-    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
-        .await
-        .unwrap();
+    let body = body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
     (status, again, String::from_utf8_lossy(&body).into_owned())
 }
 
-fn api(p: &Place) -> axum::Router {
+fn api(p: &Place) -> Router {
     let public = |v: DynView| Ok(v.public_reads());
     let specs = DynSpecs::new::<DynTable>("ud_").unwrap().view(public);
     let app = DynRouter::new(specs).access(DynAccess::Public);
@@ -42,14 +45,14 @@ fn api(p: &Place) -> axum::Router {
 
 /// The admin of `p`, once the console is there.
 #[cfg(feature = "console")]
-fn admin(p: &Place) -> axum::Router {
-    static ONCE: std::sync::Once = std::sync::Once::new();
+fn admin(p: &Place) -> Router {
+    static ONCE: Once = Once::new();
     ONCE.call_once(|| crate::Console::new("ud_").unwrap().install().unwrap());
     let app = rustango::admin::Builder::new(p.editor.pool().clone());
     app.admin_prefix("").build()
 }
 
-fn sites(p: &Place) -> Vec<(&'static str, axum::Router)> {
+fn sites(p: &Place) -> Vec<(&'static str, Router)> {
     vec![
         ("/api", api(p)),
         #[cfg(feature = "console")]
@@ -417,14 +420,10 @@ async fn the_schema_of_a_runtime_table_works_in_the_orm() {
             let rows = WhereExpr::Predicate(Filter::new("stock", Op::Gte, SqlValue::I32(1)));
             UpdateQuery::new(goods.schema(), vec![Assignment::new("stock", value)], rows)
         };
-        let n = rustango::sql::update_on(&one_less(), e.pool())
-            .await
-            .unwrap();
+        let n = sql::update_on(&one_less(), e.pool()).await.unwrap();
         assert_eq!(n, 2, "{at}");
-        let mut tx = rustango::sql::transaction_pool(e.pool()).await.unwrap();
-        let n = rustango::sql::update_on(&one_less(), &mut tx)
-            .await
-            .unwrap();
+        let mut tx = sql::transaction_pool(e.pool()).await.unwrap();
+        let n = sql::update_on(&one_less(), &mut tx).await.unwrap();
         assert_eq!(n, 2, "{at}");
         // The typed update in the same transaction.
         let set = [("sold", f("sold + 1"))];
@@ -502,13 +501,11 @@ async fn a_page_exports_only_so_many_rows_in_one_go() {
         e.create_view(&id("ud_all"), &view, "", &app).await.unwrap();
         let admin = admin(&p);
         let file = async |uri: &str| {
-            let req = Request::builder().uri(uri).body(axum::body::Body::empty());
+            let req = Request::builder().uri(uri).body(Body::empty());
             let res = tower::ServiceExt::oneshot(admin.clone(), req.unwrap()).await;
             let res = res.unwrap();
             let status = res.status().as_u16();
-            let body = axum::body::to_bytes(res.into_body(), 4 << 20)
-                .await
-                .unwrap();
+            let body = body::to_bytes(res.into_body(), 4 << 20).await.unwrap();
             (status, String::from_utf8_lossy(&body).into_owned())
         };
         let (status, body) = file("/ud_all/__data/export.csv").await;

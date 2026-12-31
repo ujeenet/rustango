@@ -35,12 +35,21 @@
 //!
 //! [`TenantField`]: crate::middleware::access_log::TenantField
 
+use crate::middleware::after::After;
+#[cfg(any(feature = "manage", feature = "tenancy"))]
+use crate::middleware::request_id::IdLayer;
+use crate::middleware::tenant_log;
+use crate::middleware::tenant_log::TenantLabel;
+use crate::secret_keys;
+use crate::secret_keys::SecretNames;
+use std::borrow::Cow;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request};
-use axum::http::Response;
+use axum::http::{Extensions, Response};
 use axum::Router;
 
 /// Configuration for the access log middleware. Build it with
@@ -280,7 +289,7 @@ pub(crate) fn mount_observability(
 /// with others under one `Router::layer`.
 #[cfg(any(feature = "manage", feature = "tenancy"))]
 pub(crate) type Observability = tower::layer::util::Stack<
-    crate::middleware::request_id::IdLayer,
+    IdLayer,
     tower::layer::util::Stack<
         tower::util::Either<AccessLog, tower::layer::util::Identity>,
         tower::layer::util::Stack<
@@ -296,7 +305,6 @@ pub(crate) fn observability(
     redact: SpanRedact,
     request_id: Option<crate::middleware::request_id::RequestIdLayer>,
 ) -> Observability {
-    use crate::middleware::request_id::IdLayer;
     // One arm, not two: if the span fell back to the default list with
     // the access log off, `[logging] access_log = false` would narrow an
     // `[audit]` setting and log a configured param in clear text.
@@ -350,7 +358,7 @@ impl<S: Clone + Send + Sync + 'static> AccessLogRouterExt for Router<S> {
 #[derive(Clone)]
 pub(crate) struct AccessLog {
     cfg: Arc<AccessLogLayer>,
-    names: Arc<crate::secret_keys::SecretNames>,
+    names: Arc<SecretNames>,
     paths: Arc<RedactPaths>,
 }
 
@@ -380,7 +388,7 @@ pub(crate) struct AccessLogService<S> {
     log: AccessLog,
 }
 
-type Slot = Arc<std::sync::OnceLock<crate::middleware::tenant_log::TenantLabel>>;
+type Slot = Arc<std::sync::OnceLock<TenantLabel>>;
 
 /// The request side of one line, held until the response.
 pub(crate) struct Pending {
@@ -388,7 +396,7 @@ pub(crate) struct Pending {
     started: Instant,
     method: axum::http::Method,
     uri: axum::http::Uri,
-    ip: Option<std::net::IpAddr>,
+    ip: Option<IpAddr>,
     slot: Slot,
 }
 
@@ -400,11 +408,7 @@ where
     type Error = S::Error;
     type Future = futures_util::future::Either<
         S::Future,
-        crate::middleware::after::After<
-            tokio::task::futures::TaskLocalFuture<Slot, S::Future>,
-            Pending,
-            Response<Body>,
-        >,
+        After<tokio::task::futures::TaskLocalFuture<Slot, S::Future>, Pending, Response<Body>>,
     >;
 
     fn poll_ready(
@@ -429,7 +433,7 @@ where
         };
         // The handler below resolves the tenant into this slot; an outer
         // scope's slot is reused, so nested layers read one tenant.
-        let slot = crate::middleware::tenant_log::slot();
+        let slot = tenant_log::slot();
         let pending = Pending {
             log: self.log.clone(),
             started: Instant::now(),
@@ -438,10 +442,9 @@ where
             ip,
             slot: Arc::clone(&slot),
         };
-        let fut = crate::middleware::tenant_log::TENANT
-            .sync_scope(Arc::clone(&slot), || self.inner.call(req));
-        let fut = crate::middleware::tenant_log::TENANT.scope(slot, fut);
-        Either::Right(crate::middleware::after::After::new(fut, pending, emit))
+        let fut = tenant_log::TENANT.sync_scope(Arc::clone(&slot), || self.inner.call(req));
+        let fut = tenant_log::TENANT.scope(slot, fut);
+        Either::Right(After::new(fut, pending, emit))
     }
 }
 
@@ -528,11 +531,7 @@ fn emit(p: Pending, response: &mut Response<Body>) {
 /// Render the request's tenant for the log line, or `-` when none
 /// resolved. Never blank, so "no tenant" does not look like a field
 /// that went missing.
-fn tenant_label(
-    field: TenantField,
-    tenant: Option<&crate::middleware::tenant_log::TenantLabel>,
-) -> std::borrow::Cow<'_, str> {
-    use std::borrow::Cow;
+fn tenant_label(field: TenantField, tenant: Option<&TenantLabel>) -> Cow<'_, str> {
     const NONE: Cow<'static, str> = Cow::Borrowed("-");
     let Some(t) = tenant else {
         return NONE;
@@ -551,7 +550,7 @@ fn tenant_label(
 /// The client IP for the line. With `use_real_ip` on it is
 /// [`crate::middleware::rate_limit::client_ip`] (a `TrustedRealIp`, else the
 /// socket); off, the socket. Never a raw forwarding header.
-fn resolve_client_ip(req: &Request, use_real_ip: bool) -> Option<std::net::IpAddr> {
+fn resolve_client_ip(req: &Request, use_real_ip: bool) -> Option<IpAddr> {
     if use_real_ip {
         crate::middleware::real_ip::client_ip(req.extensions(), req.headers())
     } else {
@@ -564,7 +563,7 @@ fn resolve_client_ip(req: &Request, use_real_ip: bool) -> Option<std::net::IpAdd
 /// Query parameters whose values are redacted by default: the shared
 /// secret words plus the OAuth / OIDC callback names they miss.
 pub(crate) fn default_redact_params() -> Vec<String> {
-    crate::secret_keys::secret_words()
+    secret_keys::secret_words()
         .chain(["code", "state", "assertion"])
         .map(str::to_owned)
         .collect()
@@ -579,9 +578,9 @@ const ALWAYS_REDACTED: &[&str] = &["signature", "code"];
 const ALWAYS_REDACTED_EXACT: &[&str] = &["t"];
 
 /// The configured list plus the credential words and [`ALWAYS_REDACTED`], split once per layer.
-pub(crate) fn query_names(redact_keys: &[String]) -> crate::secret_keys::SecretNames {
-    crate::secret_keys::SecretNames::new(
-        crate::secret_keys::CREDENTIAL_WORDS
+pub(crate) fn query_names(redact_keys: &[String]) -> SecretNames {
+    SecretNames::new(
+        secret_keys::CREDENTIAL_WORDS
             .iter()
             .chain(ALWAYS_REDACTED)
             .copied()
@@ -600,10 +599,7 @@ pub(crate) fn query_names(redact_keys: &[String]) -> crate::secret_keys::SecretN
 /// this function just cleaned.
 ///
 /// Borrows when nothing needs hiding: it runs twice on every request.
-pub(crate) fn redact_query<'a>(
-    raw: &'a str,
-    names: &crate::secret_keys::SecretNames,
-) -> std::borrow::Cow<'a, str> {
+pub(crate) fn redact_query<'a>(raw: &'a str, names: &SecretNames) -> Cow<'a, str> {
     // Decode the key: `pass%77ord=` is `password=` to the handler.
     let hidden = |pair: &str| {
         pair.split_once('=').is_some_and(|(k, _)| {
@@ -625,7 +621,7 @@ pub(crate) fn redact_query<'a>(
         found
     });
     if first.is_none() {
-        return std::borrow::Cow::Borrowed(raw);
+        return Cow::Borrowed(raw);
     }
     let mut out = String::with_capacity(raw.len());
     out.push_str(&raw[..offset]);
@@ -680,7 +676,7 @@ impl RedactPaths {
 
     /// Leave the list on the request for the panic guard inside, also one the
     /// app mounts itself. No cost when the list is empty.
-    pub(crate) fn share(self: &Arc<Self>, extensions: &mut axum::http::Extensions) {
+    pub(crate) fn share(self: &Arc<Self>, extensions: &mut Extensions) {
         if !self.0.is_empty() && extensions.get::<Arc<Self>>().is_none() {
             extensions.insert(Arc::clone(self));
         }
@@ -688,14 +684,13 @@ impl RedactPaths {
 
     /// The list [`Self::share`] left, if any.
     #[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
-    pub(crate) fn shared(extensions: &axum::http::Extensions) -> Option<Arc<Self>> {
+    pub(crate) fn shared(extensions: &Extensions) -> Option<Arc<Self>> {
         extensions.get::<Arc<Self>>().cloned()
     }
 
     /// `path` with the hidden segments of the first matching template
     /// replaced. Borrows when none matches: it runs twice per request.
-    pub(crate) fn apply<'a>(&self, path: &'a str) -> std::borrow::Cow<'a, str> {
-        use std::borrow::Cow;
+    pub(crate) fn apply<'a>(&self, path: &'a str) -> Cow<'a, str> {
         let Some(rest) = path.strip_prefix('/') else {
             return Cow::Borrowed(path);
         };
@@ -746,13 +741,16 @@ impl RedactPaths {
 
 /// [`redact_query`] over a plain list, for tests.
 #[cfg(test)]
-pub(crate) fn redact_query_list<'a>(raw: &'a str, keys: &[String]) -> std::borrow::Cow<'a, str> {
+pub(crate) fn redact_query_list<'a>(raw: &'a str, keys: &[String]) -> Cow<'a, str> {
     redact_query(raw, &query_names(keys))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "config")]
+    use crate::config::AuditSettings;
+    use std::net::SocketAddr;
 
     #[test]
     fn defaults_log_everything() {
@@ -796,8 +794,6 @@ mod tests {
     /// trust on or off: only `TrustedRealIp` or the socket do.
     #[test]
     fn resolve_client_ip_ignores_raw_forwarding_headers() {
-        use axum::body::Body;
-        use std::net::SocketAddr;
         let mut req = Request::builder()
             .uri("/")
             .header("x-forwarded-for", "203.0.113.7, 198.51.100.1")
@@ -841,8 +837,7 @@ mod tests {
     /// the usual single-host case.
     #[test]
     fn resolve_client_ip_falls_back_to_connect_info() {
-        use axum::body::Body;
-        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+        use std::net::Ipv4Addr;
         let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 54321);
         let mut req = Request::builder().uri("/").body(Body::empty()).unwrap();
         req.extensions_mut().insert(ConnectInfo(peer));
@@ -912,7 +907,7 @@ mod tests {
     #[test]
     fn redact_query_borrows_a_clean_query() {
         let r = redact_query_list("page=2&sort=name&q=a%20b", &default_redact_params());
-        assert!(matches!(r, std::borrow::Cow::Borrowed(_)), "{r:?}");
+        assert!(matches!(r, Cow::Borrowed(_)), "{r:?}");
     }
 
     /// A custom list without `token` still hides the handoff token.
@@ -1011,7 +1006,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn with_audit_settings_extends_redact_list() {
-        let mut s = crate::config::AuditSettings::default();
+        let mut s = AuditSettings::default();
         s.redact_query_params = vec!["session_id".into(), "csrf_token".into()];
         let l = AccessLogLayer::new().with_audit_settings(&s);
         // Project additions present
@@ -1026,7 +1021,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn with_audit_settings_empty_list_is_noop() {
-        let s = crate::config::AuditSettings::default();
+        let s = AuditSettings::default();
         let before = AccessLogLayer::new();
         let after = AccessLogLayer::new().with_audit_settings(&s);
         assert_eq!(before.redact_query_params, after.redact_query_params);
@@ -1047,7 +1042,7 @@ mod tests {
         assert_eq!(p.apply("/v/id-s3cret"), "/v/[redacted]");
         for kept in ["/", "/t", "/t/", "/t/a/b", "/x/abc", "/dl", "/T/abc"] {
             assert!(
-                matches!(p.apply(kept), std::borrow::Cow::Borrowed(k) if k == kept),
+                matches!(p.apply(kept), Cow::Borrowed(k) if k == kept),
                 "{kept}"
             );
         }
@@ -1056,8 +1051,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn with_audit_settings_appends_redact_paths() {
-        let s =
-            crate::config::AuditSettings::default().with_redact_paths(vec!["/t/{token}".into()]);
+        let s = AuditSettings::default().with_redact_paths(vec!["/t/{token}".into()]);
         let l = AccessLogLayer::new()
             .redact_path("/s/{token}")
             .with_audit_settings(&s);
@@ -1075,23 +1069,26 @@ mod tests {
 ))]
 mod observability_mount_tests {
     use super::*;
+    use crate::testkit::CaptureWriter;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use axum::routing::get;
+    use serde_json::Value;
+    use std::sync::{Mutex, OnceLock};
     use tower::ServiceExt as _;
 
     /// Tracing's callsite cache is process-global, so two tests
     /// installing subscribers at once would flake.
-    fn lock() -> &'static std::sync::Mutex<()> {
-        static M: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        M.get_or_init(|| std::sync::Mutex::new(()))
+    fn lock() -> &'static Mutex<()> {
+        static M: OnceLock<Mutex<()>> = OnceLock::new();
+        M.get_or_init(|| Mutex::new(()))
     }
 
     /// A secret path segment is hidden on the log line and on the span.
     #[tokio::test]
     async fn redact_paths_hide_the_segment_in_the_line_and_the_span() {
         let _l = lock().lock().unwrap_or_else(|e| e.into_inner());
-        let buf = crate::testkit::CaptureWriter::default();
+        let buf = CaptureWriter::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(buf.clone())
             .with_ansi(false)
@@ -1154,7 +1151,7 @@ mod observability_mount_tests {
         access_log: Option<AccessLogLayer>,
         redact: Vec<String>,
     ) -> (StatusCode, String) {
-        let buf = crate::testkit::CaptureWriter::default();
+        let buf = CaptureWriter::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(buf.clone())
             .with_ansi(false)
@@ -1244,7 +1241,7 @@ mod observability_mount_tests {
     #[tokio::test]
     async fn a_panicking_handler_is_a_logged_500() {
         let _l = lock().lock().unwrap_or_else(|e| e.into_inner());
-        let buf = crate::testkit::CaptureWriter::default();
+        let buf = CaptureWriter::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(buf.clone())
             .with_ansi(false)
@@ -1290,7 +1287,7 @@ mod observability_mount_tests {
 
     /// The access-log field names of one request, read from a JSON line.
     async fn access_log_field_names(uri: &str) -> std::collections::BTreeSet<String> {
-        let buf = crate::testkit::CaptureWriter::default();
+        let buf = CaptureWriter::default();
         let subscriber = tracing_subscriber::fmt()
             .json()
             .with_writer(buf.clone())
@@ -1308,7 +1305,7 @@ mod observability_mount_tests {
         let out = buf.contents();
         let line = out
             .lines()
-            .map(|l| serde_json::from_str::<serde_json::Value>(l).expect("json line"))
+            .map(|l| serde_json::from_str::<Value>(l).expect("json line"))
             .find(|v| v["target"] == "rustango::access_log")
             .unwrap_or_else(|| panic!("no access-log line:\n{out}"));
         line["fields"]
@@ -1322,7 +1319,7 @@ mod observability_mount_tests {
     /// Every access-log line of `uris`, one canonical string each: level,
     /// fields but the duration, and the span names it sits in.
     async fn access_lines(layer: AccessLogLayer, uris: &[&str]) -> Vec<String> {
-        let buf = crate::testkit::CaptureWriter::default();
+        let buf = CaptureWriter::default();
         let subscriber = tracing_subscriber::fmt()
             .json()
             .with_writer(buf.clone())
@@ -1332,7 +1329,7 @@ mod observability_mount_tests {
             Router::new().route("/", get(|| async { "ok" })).route(
                 "/t",
                 get(|| async {
-                    crate::middleware::tenant_log::record("acme", Some(7));
+                    tenant_log::record("acme", Some(7));
                     "ok"
                 }),
             ),
@@ -1348,7 +1345,7 @@ mod observability_mount_tests {
         }
         buf.contents()
             .lines()
-            .map(|l| serde_json::from_str::<serde_json::Value>(l).expect("json line"))
+            .map(|l| serde_json::from_str::<Value>(l).expect("json line"))
             .filter(|v| v["target"] == "rustango::access_log")
             .map(|v| {
                 let mut fields = v["fields"].as_object().expect("fields").clone();
@@ -1360,11 +1357,7 @@ mod observability_mount_tests {
                     .as_array()
                     .map(|a| a.iter().map(|s| s["name"].to_string()).collect())
                     .unwrap_or_default();
-                format!(
-                    "{} {} spans={spans:?}",
-                    v["level"],
-                    serde_json::Value::Object(fields)
-                )
+                format!("{} {} spans={spans:?}", v["level"], Value::Object(fields))
             })
             .collect()
     }
@@ -1438,7 +1431,7 @@ mod observability_mount_tests {
         let _l = lock().lock().unwrap_or_else(|e| e.into_inner());
         let span_status_rendered = |close: bool| async move {
             use tracing_subscriber::fmt::format::FmtSpan;
-            let buf = crate::testkit::CaptureWriter::default();
+            let buf = CaptureWriter::default();
             let subscriber = tracing_subscriber::fmt()
                 .with_writer(buf.clone())
                 .with_ansi(false)
@@ -1481,7 +1474,7 @@ mod observability_mount_tests {
     #[tokio::test]
     async fn skip_paths_drops_probe_lines_by_segment() {
         let _l = lock().lock().unwrap_or_else(|e| e.into_inner());
-        let buf = crate::testkit::CaptureWriter::default();
+        let buf = CaptureWriter::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(buf.clone())
             .with_ansi(false)

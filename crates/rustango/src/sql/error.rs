@@ -1,6 +1,11 @@
 //! SQL writer & executor errors.
 
+use super::schema_alias::SchemaAliasError;
 use crate::core::QueryError;
+#[cfg(all(any(feature = "admin", feature = "tenancy"), feature = "_dynmodels"))]
+use std::cell::Cell;
+#[cfg(all(any(feature = "admin", feature = "tenancy"), feature = "_dynmodels"))]
+use std::sync::Arc;
 
 /// One rule of a table in words, for the person whose row breaks it. Passed
 /// with each request: a text that people type is never leaked.
@@ -98,7 +103,7 @@ pub enum SqlError {
     /// A model's `schema` has no physical name here: see
     /// [`crate::sql::SchemaNames::physical`].
     #[error(transparent)]
-    SchemaAlias(#[from] super::schema_alias::SchemaAliasError),
+    SchemaAlias(#[from] SchemaAliasError),
 
     /// `InsertQuery.columns.len() != InsertQuery.values.len()`.
     #[error("INSERT columns ({columns}) and values ({values}) length mismatch")]
@@ -592,8 +597,8 @@ impl From<SqlError> for ExecError {
     }
 }
 
-impl From<super::schema_alias::SchemaAliasError> for ExecError {
-    fn from(e: super::schema_alias::SchemaAliasError) -> Self {
+impl From<SchemaAliasError> for ExecError {
+    fn from(e: SchemaAliasError) -> Self {
         Self::Sql(SqlError::SchemaAlias(e))
     }
 }
@@ -1375,18 +1380,18 @@ pub fn is_pg_dup_object_error(_e: &crate::sql::sqlx::Error) -> bool {
 tokio::task_local! {
     /// The rules of the runtime model a request serves, and whether the model
     /// is out of date.
-    static SERVED: (std::sync::Arc<[RuleText]>, std::cell::Cell<bool>);
+    static SERVED: (Arc<[RuleText]>, Cell<bool>);
 }
 
 /// Run `fut`, which serves a runtime model with `rules`, and say whether it met an
 /// error [`ExecError::is_stale_schema`].
 #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
 pub(crate) async fn watch_stale<F: std::future::Future>(
-    rules: std::sync::Arc<[RuleText]>,
+    rules: Arc<[RuleText]>,
     fut: F,
 ) -> (F::Output, bool) {
     SERVED
-        .scope((rules, std::cell::Cell::new(false)), async {
+        .scope((rules, Cell::new(false)), async {
             let out = fut.await;
             (out, SERVED.with(|(_, stale)| stale.get()))
         })
@@ -1507,26 +1512,27 @@ mod not_null_column_tests {
 mod driver_message_tests {
     use super::*;
     use std::error::Error as _;
+    use std::{error, fmt};
 
     #[derive(Debug)]
     struct Fake;
-    impl std::fmt::Display for Fake {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    impl fmt::Display for Fake {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str("violates foreign key constraint \"fk\" at line 2676")
         }
     }
-    impl std::error::Error for Fake {}
+    impl error::Error for Fake {}
     impl sqlx::error::DatabaseError for Fake {
         fn message(&self) -> &str {
             "violates foreign key constraint \"fk\""
         }
-        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+        fn as_error(&self) -> &(dyn error::Error + Send + Sync + 'static) {
             self
         }
-        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+        fn as_error_mut(&mut self) -> &mut (dyn error::Error + Send + Sync + 'static) {
             self
         }
-        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+        fn into_error(self: Box<Self>) -> Box<dyn error::Error + Send + Sync + 'static> {
             self
         }
         fn kind(&self) -> sqlx::error::ErrorKind {
@@ -1537,23 +1543,23 @@ mod driver_message_tests {
     /// MySQL-style text: its code stays, nothing is stripped.
     #[derive(Debug)]
     struct FakeMy;
-    impl std::fmt::Display for FakeMy {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    impl fmt::Display for FakeMy {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str("1093 (HY000): can't specify target table")
         }
     }
-    impl std::error::Error for FakeMy {}
+    impl error::Error for FakeMy {}
     impl sqlx::error::DatabaseError for FakeMy {
         fn message(&self) -> &str {
             "can't specify target table"
         }
-        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+        fn as_error(&self) -> &(dyn error::Error + Send + Sync + 'static) {
             self
         }
-        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+        fn as_error_mut(&mut self) -> &mut (dyn error::Error + Send + Sync + 'static) {
             self
         }
-        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+        fn into_error(self: Box<Self>) -> Box<dyn error::Error + Send + Sync + 'static> {
             self
         }
         fn kind(&self) -> sqlx::error::ErrorKind {
@@ -1593,7 +1599,7 @@ mod driver_message_tests {
 
 #[cfg(test)]
 mod error_class_tests {
-    use super::{refused_value_mysql, refused_value_sqlite, refused_value_sqlstate};
+    use super::{refused_value_mysql, refused_value_sqlite, refused_value_sqlstate, ExecError};
 
     /// A server fault is never the client's: codes no test server can raise
     /// on demand.
@@ -1630,9 +1636,9 @@ mod error_class_tests {
 
     #[test]
     fn an_audit_row_fails_for_its_own_reason() {
-        let audit = |e| super::ExecError::AuditWrite {
+        let audit = |e| ExecError::AuditWrite {
             table: "t",
-            source: Box::new(super::ExecError::Driver(e)),
+            source: Box::new(ExecError::Driver(e)),
         };
         assert!(audit(sqlx::Error::PoolTimedOut).is_transient());
         let away = audit(sqlx::Error::PoolClosed);

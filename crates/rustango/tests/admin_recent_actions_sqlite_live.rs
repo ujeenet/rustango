@@ -7,6 +7,7 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
 use http_body_util::BodyExt;
 use rustango::sql::Pool;
 use rustango::Model;
@@ -40,11 +41,11 @@ async fn build_pool() -> Pool {
     pool
 }
 
-fn build_app(pool: Pool) -> axum::Router {
+fn build_app(pool: Pool) -> Router {
     rustango::admin::Builder::new(pool).admin_prefix("").build()
 }
 
-async fn body_of(app: axum::Router, uri: &str) -> String {
+async fn body_of(app: Router, uri: &str) -> String {
     let resp = app
         .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
         .await

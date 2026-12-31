@@ -19,6 +19,7 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::{env, fs};
 
 /// Both verbs write relative to the process working directory, so these
 /// tests chdir — global state, hence one lock. Each integration test
@@ -28,27 +29,26 @@ static CWD: Mutex<()> = Mutex::new(());
 fn generate(verb: &str, tag: &str) -> String {
     let _guard = CWD.lock().unwrap_or_else(|e| e.into_inner());
 
-    let tmp: PathBuf =
-        std::env::temp_dir().join(format!("rustango-mkjob-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(tmp.join("src")).expect("mkdir src");
+    let tmp: PathBuf = env::temp_dir().join(format!("rustango-mkjob-{}-{tag}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(tmp.join("src")).expect("mkdir src");
 
-    let original = std::env::current_dir().expect("cwd");
-    std::env::set_current_dir(&tmp).expect("chdir");
+    let original = env::current_dir().expect("cwd");
+    env::set_current_dir(&tmp).expect("chdir");
     let args = vec![verb.to_owned(), "SendReceipt".to_owned()];
     let dispatched = rustango::manage::migrate::run_pool_free(
         &args,
         std::path::Path::new("migrations"),
         &mut Vec::new(),
     );
-    std::env::set_current_dir(&original).expect("chdir back");
+    env::set_current_dir(&original).expect("chdir back");
 
     dispatched
         .unwrap_or_else(|| panic!("`{verb}` must be dispatchable without a pool"))
         .unwrap_or_else(|e| panic!("`{verb}` failed: {e}"));
 
-    let written = std::fs::read_to_string(tmp.join("src/send_receipt.rs")).expect("generated file");
-    let _ = std::fs::remove_dir_all(&tmp);
+    let written = fs::read_to_string(tmp.join("src/send_receipt.rs")).expect("generated file");
+    let _ = fs::remove_dir_all(&tmp);
     written
 }
 

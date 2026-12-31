@@ -1,14 +1,20 @@
 //! `check`: database and pending-migration audits.
 
 use super::*;
-use crate::migrate::{Migration, MigrationScope};
+#[cfg(feature = "admin-sso")]
+use crate::auth::sso::check;
+use crate::core::ModelEntry;
+use crate::migrate::{Migration, MigrationScope, ProjectEngine};
+use crate::sql;
+use std::collections::HashSet;
+use std::future::Future;
 
 /// Warn when the database's default collation ignores case.
 pub(super) async fn collation_audit(pool: &Pool, audit: &mut DeployAuditFindings) {
     let Some(sql) = pool.dialect().default_collation_sql() else {
         return;
     };
-    match crate::sql::raw_query_pool::<(String,)>(sql, Vec::new(), pool).await {
+    match sql::raw_query_pool::<(String,)>(sql, Vec::new(), pool).await {
         Ok(rows) => {
             if let Some(w) = rows.first().and_then(|(c,)| collation_warning(c)) {
                 audit.warnings.push(w);
@@ -25,7 +31,7 @@ pub(super) async fn time_zone_audit(pool: &Pool, audit: &mut DeployAuditFindings
     let Some(sql) = pool.dialect().named_time_zone_sql() else {
         return;
     };
-    match crate::sql::raw_query_pool::<(Option<String>,)>(sql, Vec::new(), pool).await {
+    match sql::raw_query_pool::<(Option<String>,)>(sql, Vec::new(), pool).await {
         Ok(rows) => {
             let converted = rows.first().and_then(|(c,)| c.as_deref());
             audit.warnings.extend(time_zone_warning(converted));
@@ -70,30 +76,26 @@ pub(super) fn collation_warning(collation: &str) -> Option<String> {
 /// or weaken sign-in.
 #[cfg(feature = "admin-sso")]
 pub(super) async fn sso_link_audit(pool: &Pool, audit: &mut DeployAuditFindings) {
-    match crate::auth::sso::check::admin_providers(pool).await {
-        Ok(slugs) => audit.warnings.extend(
-            slugs
-                .iter()
-                .map(|s| crate::auth::sso::check::admin_warning(s)),
-        ),
+    match check::admin_providers(pool).await {
+        Ok(slugs) => audit
+            .warnings
+            .extend(slugs.iter().map(|s| check::admin_warning(s))),
         Err(e) => audit.warnings.push(format!(
             "[sso] could not check the admin SSO providers: {e}"
         )),
     }
-    match crate::auth::sso::check::admin_stale_links(pool).await {
+    match check::admin_stale_links(pool).await {
         Ok(0) => {}
-        Ok(n) => audit
-            .warnings
-            .push(crate::auth::sso::check::stale_warning("admin", n)),
+        Ok(n) => audit.warnings.push(check::stale_warning("admin", n)),
         Err(e) => audit
             .warnings
             .push(format!("[sso] could not check the admin SSO links: {e}")),
     }
-    match crate::auth::sso::check::admin_risks(pool).await {
+    match check::admin_risks(pool).await {
         Ok(found) => audit.warnings.extend(
             found
                 .iter()
-                .map(|r| crate::auth::sso::check::risk_warning("admin provider", r)),
+                .map(|r| check::risk_warning("admin provider", r)),
         ),
         Err(e) => audit.warnings.push(format!(
             "[sso] could not check the admin SSO providers: {e}"
@@ -106,8 +108,8 @@ pub(crate) type TenantApplied = Vec<(String, Result<TenantNames, String>)>;
 
 /// One tenant's applied names: the project ledger's and the system ledger's.
 pub(crate) struct TenantNames {
-    pub(crate) project: std::collections::HashSet<String>,
-    pub(crate) system: std::collections::HashSet<String>,
+    pub(crate) project: HashSet<String>,
+    pub(crate) system: HashSet<String>,
 }
 
 /// What a tenancy project adds to `check`: its deploy findings, awaited only
@@ -149,7 +151,7 @@ pub(super) fn check_dirs(dir: &Path, apps: bool) -> Vec<(String, std::path::Path
 /// `files`' names in `scope` (any when `None`) that `applied` lacks.
 pub(super) fn pending_names(
     files: &[(String, Vec<Migration>)],
-    applied: &std::collections::HashSet<String>,
+    applied: &HashSet<String>,
     scope: Option<MigrationScope>,
 ) -> Vec<String> {
     files
@@ -185,7 +187,7 @@ pub(super) async fn pending_migration_audit<L>(
     ledgers: Ledgers<L>,
     findings: (&mut Vec<String>, &mut Vec<String>, &mut Vec<String>),
 ) where
-    L: std::future::Future<Output = Result<TenantApplied, String>>,
+    L: Future<Output = Result<TenantApplied, String>>,
 {
     let (info, warnings, errors) = findings;
     match crate::migrate::make::planned_migrations(dir, has_registry_models()) {
@@ -333,8 +335,8 @@ pub(crate) async fn check_cmd_with<W: Write, D, L>(
     tenancy: Option<TenancyCheck<D, L>>,
 ) -> Result<(), MigrateError>
 where
-    D: std::future::Future<Output = DeployAuditFindings>,
-    L: std::future::Future<Output = Result<TenantApplied, String>>,
+    D: Future<Output = DeployAuditFindings>,
+    L: Future<Output = Result<TenantApplied, String>>,
 {
     // `--deplyo` once ran the plain check and reported all clear.
     let flags: &[&str] = if tenancy.is_some() {
@@ -369,7 +371,7 @@ where
     )?;
 
     // Always-on checks
-    let model_count = crate::core::inventory::iter::<crate::core::ModelEntry>
+    let model_count = crate::core::inventory::iter::<ModelEntry>
         .into_iter()
         .count();
     if model_count == 0 {
@@ -379,7 +381,7 @@ where
     }
 
     // DB connectivity — tri-dialect via raw_execute_pool.
-    if crate::sql::raw_execute_pool("SELECT 1", Vec::new(), pool)
+    if sql::raw_execute_pool("SELECT 1", Vec::new(), pool)
         .await
         .is_err()
     {
@@ -389,9 +391,9 @@ where
     }
 
     // Pending migrations: engine v1 only; a v2 project's are `dbmigrate check`'s.
-    let v2 = match crate::migrate::ProjectEngine::of_project(dir)? {
-        crate::migrate::ProjectEngine::V1 => false,
-        crate::migrate::ProjectEngine::V2 { .. } => true,
+    let v2 = match ProjectEngine::of_project(dir)? {
+        ProjectEngine::V1 => false,
+        ProjectEngine::V2 { .. } => true,
         mixed => return mixed.require_v1(),
     };
     if v2 {
@@ -489,7 +491,7 @@ where
         // at deploy time rather than the first runtime hit.
         let dialect = pool.dialect();
         let active = dialect.name();
-        for entry in crate::core::inventory::iter::<crate::core::ModelEntry>.into_iter() {
+        for entry in crate::core::inventory::iter::<ModelEntry>.into_iter() {
             if let Some(want) = entry.schema.required_db_vendor {
                 if want != active {
                     audit.warnings.push(format!(

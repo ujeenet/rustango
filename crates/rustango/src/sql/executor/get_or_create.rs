@@ -13,6 +13,7 @@ use crate::core::{Model, SelectQuery};
 use crate::query::QuerySet;
 use crate::sql::Pool;
 use std::future::Future;
+use std::pin::Pin;
 
 /// `get_or_create`. Runs the queryset; if it
 /// matches exactly one row return `(row, false)`; if it matches none
@@ -128,8 +129,7 @@ where
     T: Model + DecodeModel,
     F: for<'a> FnOnce(
         &'a mut PoolTx<'t>,
-    )
-        -> std::pin::Pin<Box<dyn Future<Output = Result<T, ExecError>> + Send + 'a>>,
+    ) -> Pin<Box<dyn Future<Output = Result<T, ExecError>> + Send + 'a>>,
 {
     let twin = trashed_twin(&qs);
     let select = qs.compile()?;
@@ -163,12 +163,10 @@ where
     UF: for<'a> FnOnce(
         &'a mut PoolTx<'t>,
         T,
-    )
-        -> std::pin::Pin<Box<dyn Future<Output = Result<T, ExecError>> + Send + 'a>>,
+    ) -> Pin<Box<dyn Future<Output = Result<T, ExecError>> + Send + 'a>>,
     CF: for<'a> FnOnce(
         &'a mut PoolTx<'t>,
-    )
-        -> std::pin::Pin<Box<dyn Future<Output = Result<T, ExecError>> + Send + 'a>>,
+    ) -> Pin<Box<dyn Future<Output = Result<T, ExecError>> + Send + 'a>>,
 {
     let twin = trashed_twin(&qs);
     let select = qs.compile()?;
@@ -224,8 +222,7 @@ where
     T: Model + DecodeModel,
     F: for<'a> FnOnce(
         &'a mut PoolTx<'t>,
-    )
-        -> std::pin::Pin<Box<dyn Future<Output = Result<T, ExecError>> + Send + 'a>>,
+    ) -> Pin<Box<dyn Future<Output = Result<T, ExecError>> + Send + 'a>>,
 {
     let point = Savepoint::open(tx).await?;
     let err = match create_fn(tx).await {

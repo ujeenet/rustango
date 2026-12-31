@@ -7,8 +7,12 @@ use super::model;
 use super::*;
 use rustango::core::FieldType as F;
 use rustango::sql::query_counter::QueryCounter;
-use rustango::sql::{raw_execute_pool, DialectKind, Pool};
+use rustango::sql::{raw_execute_pool, Auto, DialectKind, Pool};
+#[cfg(feature = "sqlite")]
+use rustango::testkit::matrix;
 use rustango::testkit::matrix::{drop_table, live_lock, Backend};
+#[cfg(feature = "sqlite")]
+use std::ptr;
 
 const BACKENDS: [Backend; 3] = [Backend::Postgres, Backend::MySql, Backend::Sqlite];
 
@@ -68,7 +72,7 @@ fn idents_refuse_what_quoting_or_lookups_could_misread() {
 )]
 pub struct MtPost {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
 }
 
 #[allow(dead_code)]
@@ -76,7 +80,7 @@ pub struct MtPost {
 #[rustango(table = "mt_tag")]
 pub struct MtTag {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
 }
 
 #[allow(dead_code)]
@@ -84,7 +88,7 @@ pub struct MtTag {
 #[rustango(table = "mt_post_tag", unique_together = "post_id, tag_id")]
 pub struct MtPostTag {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
     #[rustango(fk = "mt_post", on = "id", on_delete = "cascade")]
     pub post_id: i64,
     #[rustango(fk = "mt_tag", on = "id", on_delete = "cascade")]
@@ -509,8 +513,8 @@ async fn spec_shape_errors_need_no_sql() {
 async fn shapes_intern_by_content() {
     let _g = live_lock().lock().await;
     let (a, b) = (
-        rustango::testkit::matrix::sqlite_file_pool().await,
-        rustango::testkit::matrix::sqlite_file_pool().await,
+        matrix::sqlite_file_pool().await,
+        matrix::sqlite_file_pool().await,
     );
     for p in [&a, &b] {
         create(
@@ -523,13 +527,13 @@ async fn shapes_intern_by_content() {
     let used = model::interner().used();
     let ma = DynModel::reflect(&id("dyn_same"), &a).await.unwrap();
     let mb = DynModel::reflect(&id("dyn_same"), &b).await.unwrap();
-    assert!(std::ptr::eq(ma.schema(), mb.schema()));
+    assert!(ptr::eq(ma.schema(), mb.schema()));
     let secret = ReflectOptions::default().secret(&["label"]);
     let ms = DynModel::reflect_with(&id("dyn_same"), secret, &a)
         .await
         .unwrap();
     assert!(
-        !std::ptr::eq(ma.schema(), ms.schema()),
+        !ptr::eq(ma.schema(), ms.schema()),
         "secret is part of the key"
     );
     assert!(model::interner().used() > used);
@@ -540,7 +544,7 @@ async fn shapes_intern_by_content() {
     let ro = ReflectOptions::default().read_only(&["label"]);
     let new = DynModel::reflect_with(&id("dyn_same"), ro, &a).await;
     model::interner().set_cap(old);
-    assert!(std::ptr::eq(again.unwrap().schema(), ma.schema()));
+    assert!(ptr::eq(again.unwrap().schema(), ma.schema()));
     assert!(
         matches!(new, Err(DynModelError::InternLimit { .. })),
         "{new:?}"

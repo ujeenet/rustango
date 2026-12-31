@@ -35,8 +35,22 @@
 //! trusted proxies. Without it every client shares the proxy's per-IP
 //! bucket (a warning is logged once when forwarding headers arrive).
 
-use std::sync::{Arc, OnceLock};
+use crate::auth::passwords;
+use crate::boot_slot::BootSlot;
+use crate::cache;
+#[cfg(feature = "tenancy")]
+use crate::cache::CacheError;
+#[cfg(feature = "tenancy")]
+use crate::core::tenant::TenantSlug;
+use crate::http::api_errors::ApiError;
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::future::Future;
+use std::sync::atomic::AtomicBool;
+use std::sync::{atomic, Arc, OnceLock};
 use std::time::Duration;
+use tokio::runtime::Handle;
+use tokio::time::Instant;
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
@@ -45,7 +59,7 @@ use axum::response::Response;
 
 use tokio::sync::Notify;
 
-use crate::auth::account_lockout::{Reservation, ReservedSlot};
+use crate::auth::account_lockout::{Lockout, Reservation, ReservedSlot};
 #[cfg(all(
     feature = "oauth2",
     any(
@@ -55,7 +69,7 @@ use crate::auth::account_lockout::{Reservation, ReservedSlot};
     )
 ))]
 use crate::auth::oauth2::OAuthError;
-use crate::cache::{BoxedCache, OnStoreError};
+use crate::cache::{BoxedCache, OnStoreError, Weakness};
 use crate::middleware::rate_limit::RateLimitLayer;
 use crate::middleware::rate_limit_cache::CacheRateLimitLayer;
 use crate::orm::signals::auth::{
@@ -138,16 +152,16 @@ pub enum LoginScope {
     /// A tenant's admin login form and JWT login (one user table). Keyed by
     /// the org id too, so a tenant reusing a purged slug starts clean.
     #[cfg(feature = "tenancy")]
-    Tenant(crate::core::tenant::TenantSlug),
+    Tenant(TenantSlug),
     /// HTTP Basic against a tenant. Only failures keep their token.
     #[cfg(feature = "tenancy")]
-    TenantBasic(crate::core::tenant::TenantSlug),
+    TenantBasic(TenantSlug),
     /// API keys against a tenant. Only failures keep their token; no account lock.
     #[cfg(feature = "tenancy")]
-    TenantApiKey(crate::core::tenant::TenantSlug),
+    TenantApiKey(TenantSlug),
     /// MCP agent secrets against a tenant, as for API keys.
     #[cfg(feature = "tenancy")]
-    TenantAgent(crate::core::tenant::TenantSlug),
+    TenantAgent(TenantSlug),
     /// SSO callbacks: `admin`, `tenant/<slug>` (console and member flow
     /// share it) or `app/<tenant>` (OAuth2 router). Its own per-IP bucket, so refused SSO sign-ins never slow a password login.
     /// No account lock.
@@ -163,7 +177,7 @@ impl LoginScope {
     /// a tenant reusing a purged slug starts clean and the purge can clear it.
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub(crate) fn sso_tenant(kind: &str, tenant: &crate::core::tenant::TenantSlug) -> Self {
+    pub(crate) fn sso_tenant(kind: &str, tenant: &TenantSlug) -> Self {
         Self::Sso(format!("{kind}/{}", tenant.namespace()))
     }
 
@@ -224,15 +238,9 @@ impl LoginRefused {
         use axum::response::IntoResponse as _;
         match self {
             Self::Throttled { retry_after_secs } => {
-                crate::http::api_errors::ApiError::rate_limited_response(
-                    "too many login attempts",
-                    retry_after_secs,
-                )
+                ApiError::rate_limited_response("too many login attempts", retry_after_secs)
             }
-            Self::Busy => {
-                crate::http::api_errors::ApiError::unavailable("login is busy, try again", 1)
-                    .into_response()
-            }
+            Self::Busy => ApiError::unavailable("login is busy, try again", 1).into_response(),
         }
     }
 }
@@ -334,7 +342,7 @@ impl ClientIp {
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
-    type Rejection = std::convert::Infallible;
+    type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
         Ok(Self::from_parts(&parts.extensions, &parts.headers))
@@ -347,11 +355,11 @@ struct Buckets {
     /// shared cache, else in process.
     store: OnceLock<Store>,
     /// [`OnStoreError::Deny`]: a cache error refuses instead of counting in process.
-    deny_on_store_error: std::sync::atomic::AtomicBool,
+    deny_on_store_error: AtomicBool,
     in_flight: InFlight,
     /// A test's own lockout in place of the shared one.
     #[cfg(test)]
-    lockout: Option<&'static crate::auth::account_lockout::Lockout>,
+    lockout: Option<&'static Lockout>,
 }
 
 /// Where the limits count.
@@ -375,7 +383,7 @@ impl Store {
     }
 
     fn on_cache(limits: LoginLimits, cache: BoxedCache) -> Self {
-        let cache = crate::cache::unobserved(cache);
+        let cache = cache::unobserved(cache);
         let ip = CacheRateLimitLayer::new(cache.clone(), limits.ip_limit.max(1), limits.ip_window);
         let global = CacheRateLimitLayer::new(
             cache.clone(),
@@ -423,12 +431,10 @@ const IN_FLIGHT_POLL: Duration = Duration::from_millis(50);
 /// account key, `ip:<ip>` or `global:<scope>`). A limit that is full only
 /// because of these makes the next attempt wait, not fail.
 #[derive(Default)]
-struct InFlight(std::sync::Mutex<std::collections::HashMap<String, (usize, Arc<Notify>)>>);
+struct InFlight(std::sync::Mutex<HashMap<String, (usize, Arc<Notify>)>>);
 
 impl InFlight {
-    fn map(
-        &self,
-    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, (usize, Arc<Notify>)>> {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, (usize, Arc<Notify>)>> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -489,7 +495,7 @@ impl Buckets {
         Self {
             limits,
             store,
-            deny_on_store_error: std::sync::atomic::AtomicBool::new(false),
+            deny_on_store_error: AtomicBool::new(false),
             in_flight: InFlight::default(),
             #[cfg(test)]
             lockout: None,
@@ -497,16 +503,14 @@ impl Buckets {
     }
 
     fn store(&self) -> &Store {
-        self.store
-            .get_or_init(|| match crate::cache::shared_store() {
-                Some(cache) => Store::on_cache(self.limits, cache),
-                None => Store::memory(self.limits),
-            })
+        self.store.get_or_init(|| match cache::shared_store() {
+            Some(cache) => Store::on_cache(self.limits, cache),
+            None => Store::memory(self.limits),
+        })
     }
 
     fn deny(&self) -> bool {
-        self.deny_on_store_error
-            .load(std::sync::atomic::Ordering::Relaxed)
+        self.deny_on_store_error.load(atomic::Ordering::Relaxed)
     }
 
     fn ip(&self) -> LimitIn<'_> {
@@ -523,7 +527,7 @@ impl Buckets {
         }
     }
 
-    fn lockout(&self) -> &'static crate::auth::account_lockout::Lockout {
+    fn lockout(&self) -> &'static Lockout {
         #[cfg(test)]
         if let Some(l) = self.lockout {
             return l;
@@ -533,11 +537,7 @@ impl Buckets {
 
     /// Wait for an attempt in flight at the full gate to settle; refuse
     /// when none is, and answer busy past `deadline`.
-    async fn wait(
-        &self,
-        blocked: Blocked,
-        deadline: tokio::time::Instant,
-    ) -> Result<(), LoginRefused> {
+    async fn wait(&self, blocked: Blocked, deadline: Instant) -> Result<(), LoginRefused> {
         let (gate, retry_after_secs) = match blocked {
             Blocked::Refused(r) => return Err(r),
             Blocked::Full {
@@ -554,7 +554,7 @@ impl Buckets {
         if self.in_flight.busy(&gate).is_none() {
             return Ok(());
         }
-        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(LoginRefused::Busy);
         }
@@ -727,33 +727,29 @@ impl LoginThrottle {
     /// the attempt in process; [`OnStoreError::Deny`] refuses it with `429`.
     #[must_use]
     pub fn on_store_error(self, policy: OnStoreError) -> Self {
-        self.0.deny_on_store_error.store(
-            policy == OnStoreError::Deny,
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        self.0
+            .deny_on_store_error
+            .store(policy == OnStoreError::Deny, atomic::Ordering::Relaxed);
         self
     }
 
     /// `true` when each replica counts its own per-IP and global limits.
     #[must_use]
     pub fn is_process_local(&self) -> bool {
-        self.weakness() == Some(crate::cache::Weakness::ProcessLocal)
+        self.weakness() == Some(Weakness::ProcessLocal)
     }
 
     /// Why the limits don't hold across replicas, if they don't.
-    pub(crate) fn weakness(&self) -> Option<crate::cache::Weakness> {
+    pub(crate) fn weakness(&self) -> Option<Weakness> {
         match self.0.store().ip.cache() {
-            Some(c) => crate::cache::Weakness::of(c.as_ref()),
-            None => Some(crate::cache::Weakness::ProcessLocal),
+            Some(c) => Weakness::of(c.as_ref()),
+            None => Some(Weakness::ProcessLocal),
         }
     }
 
     /// See [`forget_tenant`].
     #[cfg(feature = "tenancy")]
-    async fn forget_tenant(
-        &self,
-        tenant: &crate::core::tenant::TenantSlug,
-    ) -> Result<(), crate::cache::CacheError> {
+    async fn forget_tenant(&self, tenant: &TenantSlug) -> Result<(), CacheError> {
         let lockout = self.0.lockout();
         // Prefixes grouped by cache: one `delete_prefixes` (one Redis scan) each.
         let mut batches: Vec<(&BoxedCache, Vec<String>)> = Vec::new();
@@ -831,7 +827,7 @@ impl LoginThrottle {
         ip: &ClientIp,
         username: &str,
     ) -> Result<LoginAttempt, LoginRefused> {
-        let deadline = tokio::time::Instant::now() + crate::auth::passwords::hash_wait();
+        let deadline = Instant::now() + passwords::hash_wait();
         self.begin_until(scope, ip, username, deadline).await
     }
 
@@ -841,7 +837,7 @@ impl LoginThrottle {
         scope: &LoginScope,
         ip: &ClientIp,
         username: &str,
-        deadline: tokio::time::Instant,
+        deadline: Instant,
     ) -> Result<LoginAttempt, LoginRefused> {
         loop {
             match self.try_begin(scope, ip, username).await {
@@ -970,7 +966,7 @@ impl LoginThrottle {
         ip: &ClientIp,
         username: &str,
     ) -> Result<PerRequestAttempt, LoginRefused> {
-        let deadline = tokio::time::Instant::now() + crate::auth::passwords::hash_wait();
+        let deadline = Instant::now() + passwords::hash_wait();
         let held = match self.take_quiet(scope, ip, username).await {
             Some(slot) => PerRequestHeld::Quiet(slot),
             // Not quiet, or not counted: the login path counts, waits or refuses.
@@ -1047,7 +1043,7 @@ impl LoginThrottle {
         scope: &LoginScope,
         ip: &ClientIp,
         username: &str,
-        verify: impl std::future::Future<Output = Result<bool, LoginRefused>>,
+        verify: impl Future<Output = Result<bool, LoginRefused>>,
     ) -> Result<bool, LoginRefused> {
         let attempt = self.begin(scope, ip, username).await?;
         let ok = match verify.await {
@@ -1103,7 +1099,7 @@ impl Drop for LoginAttempt {
         let Some(held) = self.0.take() else {
             return;
         };
-        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        if let Ok(rt) = Handle::try_current() {
             rt.spawn(held.release());
         }
     }
@@ -1138,7 +1134,7 @@ impl LoginAttempt {
             return Ok(());
         }
         // Waits only on attempts past `resolve`, which never wait again.
-        let deadline = tokio::time::Instant::now() + crate::auth::passwords::hash_wait();
+        let deadline = Instant::now() + passwords::hash_wait();
         loop {
             match held.reserve_lock(key.clone()).await {
                 Ok(()) => return Ok(()),
@@ -1194,7 +1190,7 @@ impl LoginAttempt {
     pub(crate) async fn check_code<E>(
         self,
         code: &str,
-        redeem: impl std::future::Future<Output = Result<bool, E>>,
+        redeem: impl Future<Output = Result<bool, E>>,
     ) -> Result<(Self, bool), E> {
         if code.is_empty() {
             return Ok((self, false));
@@ -1237,10 +1233,10 @@ pub(crate) enum CodeStep {
 /// Run a report through [`crate::sql::outside_atomic`]: on its own task, so
 /// a request cancelled half-way still finishes it, and kept when the
 /// request's `atomic` block rolls back.
-async fn detached(report: impl std::future::Future<Output = ()> + Send + 'static) {
+async fn detached(report: impl Future<Output = ()> + Send + 'static) {
     let report = async move {
         report.await;
-        Ok::<(), std::convert::Infallible>(())
+        Ok::<(), Infallible>(())
     };
     let Ok(_) = crate::sql::outside_atomic(report).await;
 }
@@ -1254,7 +1250,7 @@ pub(crate) struct PerRequestAttempt {
     ip: ClientIp,
     username: String,
     /// The one `hash_wait` this request gets, however often it waits.
-    deadline: tokio::time::Instant,
+    deadline: Instant,
     held: PerRequestHeld,
 }
 
@@ -1309,7 +1305,7 @@ impl QuietSlot {
                 held: Vec::new(),
             },
         );
-        let rt = tokio::runtime::Handle::try_current().ok()?;
+        let rt = Handle::try_current().ok()?;
         Some(rt.spawn(async move {
             counted.refund(&buckets).await;
             drop(gates);
@@ -1488,9 +1484,7 @@ impl Held {
 /// # Errors
 /// The first cache `delete_prefix` error.
 #[cfg(feature = "tenancy")]
-pub(crate) async fn forget_tenant(
-    tenant: &crate::core::tenant::TenantSlug,
-) -> Result<(), crate::cache::CacheError> {
+pub(crate) async fn forget_tenant(tenant: &TenantSlug) -> Result<(), CacheError> {
     shared().forget_tenant(tenant).await
 }
 
@@ -1519,7 +1513,7 @@ pub(crate) const PROCESS_LOCAL_NOTE: &str =
      `login_throttle::configure_shared(LoginThrottle::with_cache(limits, cache))` with a Redis or \
      database cache, each replica counts its own, so N replicas allow N times each limit";
 
-static SHARED: crate::boot_slot::BootSlot<LoginThrottle> = crate::boot_slot::BootSlot::new();
+static SHARED: BootSlot<LoginThrottle> = BootSlot::new();
 
 /// The gate every built-in login uses, with [`LoginLimits::default`]
 /// unless [`configure_shared`] or `[auth] login_*` settings set it. It
@@ -1554,7 +1548,7 @@ tokio::task_local! {
     not(all(feature = "mcp", feature = "sqlite", feature = "testkit")),
     allow(dead_code)
 )]
-pub(crate) async fn with_test_gate<F: std::future::Future>(gate: LoginThrottle, f: F) -> F::Output {
+pub(crate) async fn with_test_gate<F: Future>(gate: LoginThrottle, f: F) -> F::Output {
     TEST_GATE.scope(Box::leak(Box::new(gate)), f).await
 }
 
@@ -1575,6 +1569,10 @@ pub(crate) fn configure_from_settings(throttle: LoginThrottle) -> bool {
 #[cfg(test)]
 #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
 pub(crate) mod counting {
+    use crate::cache::CacheError;
+    use std::sync::PoisonError;
+    use std::time::Duration;
+
     /// The cache key that counts `username`'s failures in `scope`.
     pub(crate) fn account_key(scope: &super::LoginScope, username: &str) -> String {
         super::account_key(&scope.key(), username)
@@ -1585,13 +1583,13 @@ pub(crate) mod counting {
     pub(crate) struct CountingWrites {
         inner: crate::cache::InMemoryCache,
         written: std::sync::Mutex<Vec<String>>,
-        read_delay: std::time::Duration,
-        write_delay: std::time::Duration,
+        read_delay: Duration,
+        write_delay: Duration,
     }
 
     impl CountingWrites {
         /// Every read waits `delay`, like a remote cache.
-        pub(crate) fn with_read_delay(delay: std::time::Duration) -> Self {
+        pub(crate) fn with_read_delay(delay: Duration) -> Self {
             Self {
                 read_delay: delay,
                 ..Self::default()
@@ -1599,7 +1597,7 @@ pub(crate) mod counting {
         }
 
         /// Every write waits `delay` first.
-        pub(crate) fn with_write_delay(delay: std::time::Duration) -> Self {
+        pub(crate) fn with_write_delay(delay: Duration) -> Self {
             Self {
                 write_delay: delay,
                 ..Self::default()
@@ -1618,7 +1616,7 @@ pub(crate) mod counting {
             }
             self.written
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(PoisonError::into_inner)
                 .push(k.to_owned());
         }
 
@@ -1627,7 +1625,7 @@ pub(crate) mod counting {
         pub(crate) fn writes_to(&self, needles: &[&str]) -> usize {
             self.written
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(PoisonError::into_inner)
                 .iter()
                 .filter(|k| needles.iter().any(|n| k.contains(n)))
                 .count()
@@ -1636,52 +1634,33 @@ pub(crate) mod counting {
 
     #[async_trait::async_trait]
     impl crate::cache::Cache for CountingWrites {
-        async fn touch(
-            &self,
-            k: &str,
-            ttl: Option<std::time::Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+        async fn touch(&self, k: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
             self.inner.touch(k, ttl).await
         }
-        async fn get(&self, k: &str) -> Result<Option<String>, crate::cache::CacheError> {
+        async fn get(&self, k: &str) -> Result<Option<String>, CacheError> {
             self.read().await;
             self.inner.get(k).await
         }
-        async fn set(
-            &self,
-            k: &str,
-            v: &str,
-            ttl: Option<std::time::Duration>,
-        ) -> Result<(), crate::cache::CacheError> {
+        async fn set(&self, k: &str, v: &str, ttl: Option<Duration>) -> Result<(), CacheError> {
             self.wrote(k).await;
             self.inner.set(k, v, ttl).await
         }
-        async fn delete(&self, k: &str) -> Result<(), crate::cache::CacheError> {
+        async fn delete(&self, k: &str) -> Result<(), CacheError> {
             self.wrote(k).await;
             self.inner.delete(k).await
         }
-        async fn exists(&self, k: &str) -> Result<bool, crate::cache::CacheError> {
+        async fn exists(&self, k: &str) -> Result<bool, CacheError> {
             self.read().await;
             self.inner.exists(k).await
         }
-        async fn clear(&self) -> Result<(), crate::cache::CacheError> {
+        async fn clear(&self) -> Result<(), CacheError> {
             self.inner.clear().await
         }
-        async fn incr(
-            &self,
-            k: &str,
-            by: i64,
-            ttl: Option<std::time::Duration>,
-        ) -> Result<i64, crate::cache::CacheError> {
+        async fn incr(&self, k: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
             self.wrote(k).await;
             self.inner.incr(k, by, ttl).await
         }
-        async fn decr(
-            &self,
-            k: &str,
-            by: i64,
-            ttl: Option<std::time::Duration>,
-        ) -> Result<i64, crate::cache::CacheError> {
+        async fn decr(&self, k: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
             self.wrote(k).await;
             self.inner.decr(k, by, ttl).await
         }
@@ -1693,6 +1672,14 @@ pub(crate) mod counting {
 #[cfg_attr(not(feature = "tenancy"), allow(dead_code, unused_imports))]
 mod tests {
     use super::*;
+    use crate::auth::account_lockout;
+    use crate::cache::{Cache, CacheError, InMemoryCache};
+    #[cfg(feature = "tenancy")]
+    use crate::core::tenant::TenantSlug;
+    use axum::http::{header, StatusCode};
+    use std::sync::atomic::AtomicUsize;
+    #[cfg(feature = "tenancy")]
+    use tokio::task;
 
     fn ip(s: &str) -> ClientIp {
         ClientIp(Some(s.to_owned()))
@@ -1714,7 +1701,7 @@ mod tests {
         {
             let user = format!("code-victim-{n}");
             let from = ip(&format!("10.63.{n}.1"));
-            for _ in 1..crate::auth::account_lockout::DEFAULT_MAX_ATTEMPTS {
+            for _ in 1..account_lockout::DEFAULT_MAX_ATTEMPTS {
                 t.begin(&s, &from, &user).await.unwrap().failed().await;
             }
             let a = t.begin(&s, &from, &user).await.unwrap();
@@ -1737,7 +1724,7 @@ mod tests {
         });
         let s = LoginScope::App("t-code-clear".into());
         let from = ip("10.65.0.1");
-        let max = crate::auth::account_lockout::DEFAULT_MAX_ATTEMPTS;
+        let max = account_lockout::DEFAULT_MAX_ATTEMPTS;
         for _ in 1..max {
             let a = t.begin(&s, &from, "codes").await.unwrap();
             a.settle_code(Some(false), "000000", CodeStep::Account)
@@ -1770,7 +1757,7 @@ mod tests {
         let sso = LoginScope::Sso("t-app-lock".into());
         assert_ne!(app.key(), sso.key());
         for (n, (scope, locks)) in [(app, true), (sso, false)].into_iter().enumerate() {
-            for i in 0..crate::auth::account_lockout::DEFAULT_MAX_ATTEMPTS {
+            for i in 0..account_lockout::DEFAULT_MAX_ATTEMPTS {
                 t.begin(&scope, &ip(&format!("10.61.{n}.{i}")), "app-victim")
                     .await
                     .expect("refused before the lock")
@@ -1787,13 +1774,13 @@ mod tests {
     /// A tenant with an org id of its own: one id for all would hide a key
     /// that drops the tenant.
     #[cfg(feature = "tenancy")]
-    fn ts(s: &str) -> crate::core::tenant::TenantSlug {
+    fn ts(s: &str) -> TenantSlug {
         let id = s
             .bytes()
             .fold(7_i64, |h, b| h.wrapping_mul(31).wrapping_add(i64::from(b)))
             .rem_euclid(1_000_000)
             + 1;
-        crate::core::tenant::TenantSlug::new(id, s)
+        TenantSlug::new(id, s)
     }
 
     /// A lock on a name in one tenant leaves the same name in another open.
@@ -1805,7 +1792,7 @@ mod tests {
             ..LoginLimits::default()
         });
         let (a, b) = (tenant("t-lock-a"), tenant("t-lock-b"));
-        for i in 0..crate::auth::account_lockout::DEFAULT_MAX_ATTEMPTS {
+        for i in 0..account_lockout::DEFAULT_MAX_ATTEMPTS {
             let from = ip(&format!("10.66.0.{i}"));
             t.begin(&a, &from, "alice").await.unwrap().failed().await;
         }
@@ -1827,9 +1814,7 @@ mod tests {
             },
             cache.clone(),
         );
-        let lockout: &'static _ = Box::leak(Box::new(crate::auth::account_lockout::Lockout::new(
-            cache.clone(),
-        )));
+        let lockout: &'static _ = Box::leak(Box::new(Lockout::new(cache.clone())));
         Arc::get_mut(&mut t.0).expect("unshared").lockout = Some(lockout);
         let s = tenant("t-spray");
         let from = ip("10.67.0.1");
@@ -1846,8 +1831,8 @@ mod tests {
     }
 
     #[cfg(feature = "tenancy")]
-    fn acme() -> crate::core::tenant::TenantSlug {
-        crate::core::tenant::TenantSlug::new(1, "acme")
+    fn acme() -> TenantSlug {
+        TenantSlug::new(1, "acme")
     }
 
     #[cfg(feature = "tenancy")]
@@ -1865,7 +1850,7 @@ mod tests {
         );
         assert_ne!(
             LoginScope::sso_tenant("app", &ts("acme")),
-            LoginScope::sso_tenant("app", &crate::core::tenant::TenantSlug::new(2, "acme"))
+            LoginScope::sso_tenant("app", &TenantSlug::new(2, "acme"))
         );
     }
 
@@ -1873,7 +1858,7 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn forget_tenant_clears_its_sso_limit() {
-        let cache: BoxedCache = Arc::new(crate::cache::InMemoryCache::new());
+        let cache: BoxedCache = Arc::new(InMemoryCache::new());
         let limits = LoginLimits {
             global_limit: 1,
             ..LoginLimits::default()
@@ -1897,7 +1882,6 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[test]
     fn tenant_scopes_bind_to_the_org_id() {
-        use crate::core::tenant::TenantSlug;
         assert_eq!(LoginScope::Tenant(acme()).key(), "tenant:#org:1:acme");
         assert_ne!(
             tenant("acme").key(),
@@ -2082,7 +2066,7 @@ mod tests {
             ..LoginLimits::default()
         };
         known_client_passes_a_spent_global_limit(LoginThrottle::new(limits), "t-known", 30).await;
-        let cache: BoxedCache = Arc::new(crate::cache::InMemoryCache::new());
+        let cache: BoxedCache = Arc::new(InMemoryCache::new());
         let t = on_cache(&cache, limits);
         known_client_passes_a_spent_global_limit(t, "t-known-c", 31).await;
     }
@@ -2161,66 +2145,44 @@ mod tests {
         for _ in 0..3 {
             t.begin(&s, &home, "carol").await.unwrap().succeeded().await;
         }
-        let marks = counting
-            .known_sets
-            .load(std::sync::atomic::Ordering::SeqCst);
+        let marks = counting.known_sets.load(atomic::Ordering::SeqCst);
         assert_eq!(marks, 1, "the marker was rewritten");
     }
 
     /// An in-memory cache that counts `login-known:` writes.
     #[derive(Default)]
     struct CountingSets {
-        inner: crate::cache::InMemoryCache,
-        known_sets: std::sync::atomic::AtomicUsize,
+        inner: InMemoryCache,
+        known_sets: AtomicUsize,
     }
 
     #[async_trait::async_trait]
-    impl crate::cache::Cache for CountingSets {
-        async fn touch(
-            &self,
-            k: &str,
-            ttl: Option<std::time::Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+    impl Cache for CountingSets {
+        async fn touch(&self, k: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
             self.inner.touch(k, ttl).await
         }
-        async fn get(&self, k: &str) -> Result<Option<String>, crate::cache::CacheError> {
+        async fn get(&self, k: &str) -> Result<Option<String>, CacheError> {
             self.inner.get(k).await
         }
-        async fn set(
-            &self,
-            k: &str,
-            v: &str,
-            ttl: Option<Duration>,
-        ) -> Result<(), crate::cache::CacheError> {
+        async fn set(&self, k: &str, v: &str, ttl: Option<Duration>) -> Result<(), CacheError> {
             if k.contains("login-known:") {
-                self.known_sets
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.known_sets.fetch_add(1, atomic::Ordering::SeqCst);
             }
             self.inner.set(k, v, ttl).await
         }
-        async fn delete(&self, k: &str) -> Result<(), crate::cache::CacheError> {
+        async fn delete(&self, k: &str) -> Result<(), CacheError> {
             self.inner.delete(k).await
         }
-        async fn exists(&self, k: &str) -> Result<bool, crate::cache::CacheError> {
+        async fn exists(&self, k: &str) -> Result<bool, CacheError> {
             self.inner.exists(k).await
         }
-        async fn clear(&self) -> Result<(), crate::cache::CacheError> {
+        async fn clear(&self) -> Result<(), CacheError> {
             self.inner.clear().await
         }
-        async fn incr(
-            &self,
-            k: &str,
-            by: i64,
-            ttl: Option<Duration>,
-        ) -> Result<i64, crate::cache::CacheError> {
+        async fn incr(&self, k: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
             self.inner.incr(k, by, ttl).await
         }
-        async fn decr(
-            &self,
-            k: &str,
-            by: i64,
-            ttl: Option<Duration>,
-        ) -> Result<i64, crate::cache::CacheError> {
+        async fn decr(&self, k: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
             self.inner.decr(k, by, ttl).await
         }
     }
@@ -2307,7 +2269,7 @@ mod tests {
         let n = burst(&t, &s, at, "victim", 50, |_| true).await;
         assert_eq!(
             n,
-            crate::auth::account_lockout::DEFAULT_MAX_ATTEMPTS as usize,
+            account_lockout::DEFAULT_MAX_ATTEMPTS as usize,
             "the lock check must reserve, not peek"
         );
         let r = t.begin(&s, &ip("10.9.11.1"), "victim").await;
@@ -2353,7 +2315,7 @@ mod tests {
     /// refused retries do not fill the window themselves.
     #[tokio::test]
     async fn cache_backed_burst_is_capped_and_successes_wait() {
-        let cache: BoxedCache = Arc::new(crate::cache::InMemoryCache::new());
+        let cache: BoxedCache = Arc::new(InMemoryCache::new());
         let t = on_cache(
             &cache,
             LoginLimits {
@@ -2386,7 +2348,7 @@ mod tests {
             drop(t.begin(&s, &ip("10.9.13.1"), "dropper").await.unwrap());
             // The refund runs on a spawned task.
             for _ in 0..20 {
-                tokio::task::yield_now().await;
+                task::yield_now().await;
             }
         }
     }
@@ -2408,7 +2370,7 @@ mod tests {
                 let _held = a;
                 std::future::pending::<()>().await;
             });
-            tokio::task::yield_now().await;
+            task::yield_now().await;
         });
         drop(rt);
     }
@@ -2436,7 +2398,7 @@ mod tests {
     /// Two replicas on one cache share the per-IP and global limits.
     #[tokio::test]
     async fn replicas_on_one_cache_share_the_limits() {
-        let cache: BoxedCache = Arc::new(crate::cache::InMemoryCache::new());
+        let cache: BoxedCache = Arc::new(InMemoryCache::new());
         let limits = LoginLimits {
             ip_limit: 2,
             global_limit: 3,
@@ -2461,7 +2423,7 @@ mod tests {
     /// On the cache, successes still give their tokens back.
     #[tokio::test]
     async fn cache_backed_successes_do_not_use_up_the_limits() {
-        let cache: BoxedCache = Arc::new(crate::cache::InMemoryCache::new());
+        let cache: BoxedCache = Arc::new(InMemoryCache::new());
         let t = on_cache(
             &cache,
             LoginLimits {
@@ -2481,33 +2443,24 @@ mod tests {
     struct Down;
 
     #[async_trait::async_trait]
-    impl crate::cache::Cache for Down {
-        async fn touch(
-            &self,
-            _: &str,
-            _: Option<std::time::Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+    impl Cache for Down {
+        async fn touch(&self, _: &str, _: Option<Duration>) -> Result<bool, CacheError> {
             Ok(false)
         }
-        async fn get(&self, _: &str) -> Result<Option<String>, crate::cache::CacheError> {
-            Err(crate::cache::CacheError::Connection("down".into()))
+        async fn get(&self, _: &str) -> Result<Option<String>, CacheError> {
+            Err(CacheError::Connection("down".into()))
         }
-        async fn set(
-            &self,
-            _: &str,
-            _: &str,
-            _: Option<Duration>,
-        ) -> Result<(), crate::cache::CacheError> {
-            Err(crate::cache::CacheError::Connection("down".into()))
+        async fn set(&self, _: &str, _: &str, _: Option<Duration>) -> Result<(), CacheError> {
+            Err(CacheError::Connection("down".into()))
         }
-        async fn delete(&self, _: &str) -> Result<(), crate::cache::CacheError> {
-            Err(crate::cache::CacheError::Connection("down".into()))
+        async fn delete(&self, _: &str) -> Result<(), CacheError> {
+            Err(CacheError::Connection("down".into()))
         }
-        async fn exists(&self, _: &str) -> Result<bool, crate::cache::CacheError> {
-            Err(crate::cache::CacheError::Connection("down".into()))
+        async fn exists(&self, _: &str) -> Result<bool, CacheError> {
+            Err(CacheError::Connection("down".into()))
         }
-        async fn clear(&self) -> Result<(), crate::cache::CacheError> {
-            Err(crate::cache::CacheError::Connection("down".into()))
+        async fn clear(&self) -> Result<(), CacheError> {
+            Err(CacheError::Connection("down".into()))
         }
     }
 
@@ -2574,7 +2527,7 @@ mod tests {
             ip_limit: 1,
             ..LoginLimits::default()
         };
-        crate::cache::with_test_shared(Some(cache), async {
+        cache::with_test_shared(Some(cache), async {
             let a = LoginThrottle::on_shared_cache(limits);
             let b = LoginThrottle::on_shared_cache(limits);
             assert!(!a.is_process_local());
@@ -2588,7 +2541,7 @@ mod tests {
             assert!(r.is_err(), "per-IP not shared");
         })
         .await;
-        crate::cache::with_test_shared(None, async {
+        cache::with_test_shared(None, async {
             assert!(LoginThrottle::on_shared_cache(limits).is_process_local());
         })
         .await;
@@ -2608,7 +2561,6 @@ mod tests {
 
     #[test]
     fn weak_stores_are_reported() {
-        use crate::cache::Weakness;
         let limits = LoginLimits::default();
         let memory = LoginThrottle::new(limits);
         assert!(memory.is_process_local());
@@ -2627,16 +2579,16 @@ mod tests {
             retry_after_secs: 9,
         }
         .into_response();
-        assert_eq!(r.status(), axum::http::StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(r.headers()[axum::http::header::RETRY_AFTER], "9");
+        assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(r.headers()[header::RETRY_AFTER], "9");
         let r = LoginRefused::Busy.into_response();
-        assert_eq!(r.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
-        assert!(r.headers().contains_key(axum::http::header::RETRY_AFTER));
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(r.headers().contains_key(header::RETRY_AFTER));
     }
 
     /// Two replicas on one shared cache, as a load balancer spreads them.
     fn replicas(limits: LoginLimits) -> [Arc<LoginThrottle>; 2] {
-        let cache: BoxedCache = Arc::new(crate::cache::InMemoryCache::new());
+        let cache: BoxedCache = Arc::new(InMemoryCache::new());
         [
             Arc::new(LoginThrottle::with_cache(limits, cache.clone())),
             Arc::new(LoginThrottle::with_cache(limits, cache)),
@@ -2652,7 +2604,7 @@ mod tests {
         user: &str,
         n: usize,
     ) -> usize {
-        let compared = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let compared = Arc::new(AtomicUsize::new(0));
         let runs: Vec<_> = (0..n)
             .map(|i| {
                 let (t, s, ip, user) = (
@@ -2666,7 +2618,7 @@ mod tests {
                     let Ok(a) = t.begin_per_request(&s, &ip, &user).await else {
                         return;
                     };
-                    compared.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    compared.fetch_add(1, atomic::Ordering::SeqCst);
                     tokio::time::sleep(Duration::from_millis(30)).await;
                     a.settle(false).await;
                 })
@@ -2675,7 +2627,7 @@ mod tests {
         for r in runs {
             r.await.unwrap();
         }
-        compared.load(std::sync::atomic::Ordering::SeqCst)
+        compared.load(atomic::Ordering::SeqCst)
     }
 
     #[cfg(feature = "tenancy")]
@@ -2688,7 +2640,7 @@ mod tests {
         let a = r[0].begin(&s, &client, "bob").await.unwrap();
         a.succeeded().await;
         let compared = per_request_burst(&r, &s, &client, "bob", 30).await;
-        let max = crate::auth::account_lockout::shared().attempt_limit() as usize;
+        let max = account_lockout::shared().attempt_limit() as usize;
         assert!(compared <= max, "{compared} guesses were compared");
     }
 
@@ -2723,12 +2675,7 @@ mod tests {
         right.settle(true).await;
         // A known client's misses count on its own lock.
         let key = known_lock_key(&account_key(&s.key(), "carol"), "10.9.70.3");
-        assert_eq!(
-            crate::auth::account_lockout::shared()
-                .attempt_count(&key)
-                .await,
-            1
-        );
+        assert_eq!(account_lockout::shared().attempt_count(&key).await, 1);
     }
 
     #[cfg(feature = "tenancy")]
@@ -2747,12 +2694,7 @@ mod tests {
             right.settle(true).await;
         }
         let key = account_key(&s.key(), "erin");
-        assert_eq!(
-            crate::auth::account_lockout::shared()
-                .attempt_count(&key)
-                .await,
-            1
-        );
+        assert_eq!(account_lockout::shared().attempt_count(&key).await, 1);
     }
 
     #[cfg(feature = "tenancy")]
@@ -2826,9 +2768,7 @@ mod tests {
         let slow: BoxedCache = Arc::new(counting::CountingWrites::with_write_delay(
             Duration::from_millis(100),
         ));
-        let lockout: &'static _ = Box::leak(Box::new(
-            crate::auth::account_lockout::Lockout::new(slow).max_attempts(1),
-        ));
+        let lockout: &'static _ = Box::leak(Box::new(Lockout::new(slow).max_attempts(1)));
         Arc::get_mut(&mut t.0).expect("unshared").lockout = Some(lockout);
         let s = tenant("t-cancel-failed");
         let a = t.begin(&s, &ip("10.9.70.9"), "gil").await.unwrap();
@@ -2843,82 +2783,58 @@ mod tests {
     /// Counts every call; with `fail`, every call errors.
     #[derive(Default)]
     struct CountingCalls {
-        inner: crate::cache::InMemoryCache,
-        calls: std::sync::atomic::AtomicUsize,
+        inner: InMemoryCache,
+        calls: AtomicUsize,
         fail: bool,
     }
 
     impl CountingCalls {
-        fn call(&self) -> Result<(), crate::cache::CacheError> {
-            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        fn call(&self) -> Result<(), CacheError> {
+            self.calls.fetch_add(1, atomic::Ordering::SeqCst);
             if self.fail {
-                return Err(crate::cache::CacheError::Connection("down".into()));
+                return Err(CacheError::Connection("down".into()));
             }
             Ok(())
         }
 
         fn calls(&self) -> usize {
-            self.calls.load(std::sync::atomic::Ordering::SeqCst)
+            self.calls.load(atomic::Ordering::SeqCst)
         }
     }
 
     #[async_trait::async_trait]
-    impl crate::cache::Cache for CountingCalls {
-        async fn touch(
-            &self,
-            k: &str,
-            ttl: Option<std::time::Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+    impl Cache for CountingCalls {
+        async fn touch(&self, k: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
             self.inner.touch(k, ttl).await
         }
-        async fn get(&self, k: &str) -> Result<Option<String>, crate::cache::CacheError> {
+        async fn get(&self, k: &str) -> Result<Option<String>, CacheError> {
             self.call()?;
             self.inner.get(k).await
         }
-        async fn set(
-            &self,
-            k: &str,
-            v: &str,
-            ttl: Option<Duration>,
-        ) -> Result<(), crate::cache::CacheError> {
+        async fn set(&self, k: &str, v: &str, ttl: Option<Duration>) -> Result<(), CacheError> {
             self.call()?;
             self.inner.set(k, v, ttl).await
         }
-        async fn add(
-            &self,
-            k: &str,
-            v: &str,
-            ttl: Option<Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+        async fn add(&self, k: &str, v: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
             self.call()?;
             self.inner.add(k, v, ttl).await
         }
-        async fn delete(&self, k: &str) -> Result<(), crate::cache::CacheError> {
+        async fn delete(&self, k: &str) -> Result<(), CacheError> {
             self.call()?;
             self.inner.delete(k).await
         }
-        async fn exists(&self, k: &str) -> Result<bool, crate::cache::CacheError> {
+        async fn exists(&self, k: &str) -> Result<bool, CacheError> {
             self.call()?;
             self.inner.exists(k).await
         }
-        async fn clear(&self) -> Result<(), crate::cache::CacheError> {
+        async fn clear(&self) -> Result<(), CacheError> {
             self.inner.clear().await
         }
-        async fn incr(
-            &self,
-            k: &str,
-            by: i64,
-            ttl: Option<Duration>,
-        ) -> Result<i64, crate::cache::CacheError> {
+        async fn incr(&self, k: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
             self.call()?;
             self.inner.incr(k, by, ttl).await
         }
-        async fn decr(
-            &self,
-            k: &str,
-            by: i64,
-            ttl: Option<Duration>,
-        ) -> Result<i64, crate::cache::CacheError> {
+        async fn decr(&self, k: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
             self.call()?;
             self.inner.decr(k, by, ttl).await
         }
@@ -2929,18 +2845,16 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn forget_tenant_clears_its_login_state_only() {
-        let cache: BoxedCache = Arc::new(crate::cache::InMemoryCache::new());
+        let cache: BoxedCache = Arc::new(InMemoryCache::new());
         let limits = LoginLimits {
             global_limit: 1,
             ..LoginLimits::default()
         };
         let mut t = LoginThrottle::with_cache(limits, cache.clone());
-        let lockout: &'static _ = Box::leak(Box::new(crate::auth::account_lockout::Lockout::new(
-            cache.clone(),
-        )));
+        let lockout: &'static _ = Box::leak(Box::new(Lockout::new(cache.clone())));
         Arc::get_mut(&mut t.0).expect("unshared").lockout = Some(lockout);
         let acme = tenant("forget");
-        let heir = LoginScope::Tenant(crate::core::tenant::TenantSlug::new(2, "forget"));
+        let heir = LoginScope::Tenant(TenantSlug::new(2, "forget"));
         let home = ip("10.8.0.1");
         for s in [&acme, &heir] {
             t.begin(s, &home, "alice").await.unwrap().succeeded().await;
@@ -2972,69 +2886,45 @@ mod tests {
     /// Counts prefix deletes; everything else goes to an in-memory cache.
     #[derive(Default)]
     struct PrefixDeletes {
-        inner: crate::cache::InMemoryCache,
-        calls: std::sync::atomic::AtomicUsize,
+        inner: InMemoryCache,
+        calls: AtomicUsize,
     }
 
     #[async_trait::async_trait]
-    impl crate::cache::Cache for PrefixDeletes {
-        async fn get(&self, k: &str) -> Result<Option<String>, crate::cache::CacheError> {
+    impl Cache for PrefixDeletes {
+        async fn get(&self, k: &str) -> Result<Option<String>, CacheError> {
             self.inner.get(k).await
         }
-        async fn set(
-            &self,
-            k: &str,
-            v: &str,
-            ttl: Option<Duration>,
-        ) -> Result<(), crate::cache::CacheError> {
+        async fn set(&self, k: &str, v: &str, ttl: Option<Duration>) -> Result<(), CacheError> {
             self.inner.set(k, v, ttl).await
         }
-        async fn add(
-            &self,
-            k: &str,
-            v: &str,
-            ttl: Option<Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+        async fn add(&self, k: &str, v: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
             self.inner.add(k, v, ttl).await
         }
-        async fn incr(
-            &self,
-            k: &str,
-            by: i64,
-            ttl: Option<Duration>,
-        ) -> Result<i64, crate::cache::CacheError> {
+        async fn incr(&self, k: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
             self.inner.incr(k, by, ttl).await
         }
-        async fn decr(
-            &self,
-            k: &str,
-            by: i64,
-            ttl: Option<Duration>,
-        ) -> Result<i64, crate::cache::CacheError> {
+        async fn decr(&self, k: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
             self.inner.decr(k, by, ttl).await
         }
-        async fn touch(
-            &self,
-            k: &str,
-            ttl: Option<Duration>,
-        ) -> Result<bool, crate::cache::CacheError> {
+        async fn touch(&self, k: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
             self.inner.touch(k, ttl).await
         }
-        async fn delete(&self, k: &str) -> Result<(), crate::cache::CacheError> {
+        async fn delete(&self, k: &str) -> Result<(), CacheError> {
             self.inner.delete(k).await
         }
-        async fn exists(&self, k: &str) -> Result<bool, crate::cache::CacheError> {
+        async fn exists(&self, k: &str) -> Result<bool, CacheError> {
             self.inner.exists(k).await
         }
-        async fn clear(&self) -> Result<(), crate::cache::CacheError> {
+        async fn clear(&self) -> Result<(), CacheError> {
             self.inner.clear().await
         }
-        async fn delete_prefix(&self, p: &str) -> Result<(), crate::cache::CacheError> {
-            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async fn delete_prefix(&self, p: &str) -> Result<(), CacheError> {
+            self.calls.fetch_add(1, atomic::Ordering::SeqCst);
             self.inner.delete_prefix(p).await
         }
-        async fn delete_prefixes(&self, ps: &[&str]) -> Result<(), crate::cache::CacheError> {
-            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async fn delete_prefixes(&self, ps: &[&str]) -> Result<(), CacheError> {
+            self.calls.fetch_add(1, atomic::Ordering::SeqCst);
             self.inner.delete_prefixes(ps).await
         }
     }
@@ -3047,8 +2937,7 @@ mod tests {
         let counted = Arc::new(PrefixDeletes::default());
         let cache: BoxedCache = counted.clone();
         let mut t = LoginThrottle::with_cache(LoginLimits::default(), cache.clone());
-        let lockout: &'static _ =
-            Box::leak(Box::new(crate::auth::account_lockout::Lockout::new(cache)));
+        let lockout: &'static _ = Box::leak(Box::new(Lockout::new(cache)));
         Arc::get_mut(&mut t.0).expect("unshared").lockout = Some(lockout);
         let (acme, home) = (LoginScope::TenantBasic(ts("once")), ip("10.8.2.1"));
         t.begin(&acme, &home, "bob").await.unwrap().failed().await;
@@ -3056,7 +2945,7 @@ mod tests {
         assert!(lockout.attempt_count(&key).await > 0);
         t.forget_tenant(&ts("once")).await.unwrap();
         assert_eq!(lockout.attempt_count(&key).await, 0, "account lock kept");
-        assert_eq!(counted.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(counted.calls.load(atomic::Ordering::SeqCst), 1);
     }
 
     /// A known-client cache that cannot delete by prefix still lets the
@@ -3066,9 +2955,8 @@ mod tests {
     async fn forget_tenant_keeps_going_after_a_failed_step() {
         let known: BoxedCache = Arc::new(CountingCalls::default());
         let mut t = LoginThrottle::with_cache(LoginLimits::default(), known);
-        let locks: BoxedCache = Arc::new(crate::cache::InMemoryCache::new());
-        let lockout: &'static _ =
-            Box::leak(Box::new(crate::auth::account_lockout::Lockout::new(locks)));
+        let locks: BoxedCache = Arc::new(InMemoryCache::new());
+        let lockout: &'static _ = Box::leak(Box::new(Lockout::new(locks)));
         Arc::get_mut(&mut t.0).expect("unshared").lockout = Some(lockout);
         let basic = LoginScope::TenantBasic(ts("partial"));
         t.begin(&basic, &ip("10.8.1.1"), "bob")
@@ -3084,7 +2972,7 @@ mod tests {
 
     /// `t` counting account locks in `cache` instead of the shared lockout.
     fn with_lockout(mut t: LoginThrottle, cache: Arc<CountingCalls>) -> LoginThrottle {
-        let lockout = crate::auth::account_lockout::Lockout::new(cache);
+        let lockout = Lockout::new(cache);
         Arc::get_mut(&mut t.0).expect("unshared").lockout = Some(Box::leak(Box::new(lockout)));
         t
     }
@@ -3148,13 +3036,13 @@ mod tests {
         let (s, client) = (LoginScope::TenantBasic(ts("t-one-wait")), ip("10.9.70.4"));
         let a = t.begin(&s, &client, "dan").await.unwrap();
         a.succeeded().await;
-        let max = crate::auth::account_lockout::shared().attempt_limit() as usize;
+        let max = account_lockout::shared().attempt_limit() as usize;
         let mut held = Vec::new();
         for _ in 0..max {
             held.push(t.begin_per_request(&s, &client, "dan").await.unwrap());
         }
-        let wait = crate::auth::passwords::hash_wait();
-        let started = tokio::time::Instant::now();
+        let wait = passwords::hash_wait();
+        let started = Instant::now();
         let late = {
             let (t, s, client) = (Arc::clone(&t), s.clone(), client.clone());
             tokio::spawn(async move { t.begin_per_request(&s, &client, "dan").await.is_ok() })

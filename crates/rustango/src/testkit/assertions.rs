@@ -62,6 +62,11 @@
 //! [`assert_messages`]: crate::testkit::assertions::assert_messages
 //! [`query_counter`]: crate::testkit::assertions::query_counter
 
+#[cfg(feature = "_axum")]
+use chrono::{DateTime, Utc};
+#[cfg(feature = "_axum")]
+use serde_json::Value;
+
 // Every assertion below takes an `axum::Response`, so the HTTP half of this
 // module gates on `_axum`. `query_counter` lives in `sql` (the executor bumps
 // it on every query) and is re-exported here at its old path.
@@ -347,11 +352,11 @@ pub fn assert_content_type(res: &Response, expected: &str) {
 /// Panics, showing both sides, if the body is not valid JSON or does
 /// not equal `expected`.
 #[cfg(feature = "_axum")]
-pub async fn assert_json_eq(res: Response, expected: &serde_json::Value) {
+pub async fn assert_json_eq(res: Response, expected: &Value) {
     let bytes = to_bytes(res.into_body(), MAX_BODY_BYTES)
         .await
         .expect("read response body");
-    let actual: serde_json::Value = match serde_json::from_slice(&bytes) {
+    let actual: Value = match serde_json::from_slice(&bytes) {
         Ok(v) => v,
         Err(e) => panic!(
             "assert_json_eq: body is not valid JSON ({e}). Raw body:\n{}",
@@ -376,11 +381,11 @@ pub async fn assert_json_eq(res: Response, expected: &serde_json::Value) {
 /// assert_json_not_eq(res, &serde_json::json!({"password": "leaked"})).await;
 /// ```
 #[cfg(feature = "_axum")]
-pub async fn assert_json_not_eq(res: Response, unexpected: &serde_json::Value) {
+pub async fn assert_json_not_eq(res: Response, unexpected: &Value) {
     let bytes = to_bytes(res.into_body(), MAX_BODY_BYTES)
         .await
         .expect("read response body");
-    let actual: serde_json::Value = match serde_json::from_slice(&bytes) {
+    let actual: Value = match serde_json::from_slice(&bytes) {
         Ok(v) => v,
         Err(e) => panic!(
             "assert_json_not_eq: body is not valid JSON ({e}). Raw body:\n{}",
@@ -469,7 +474,7 @@ pub async fn assert_contains_count(res: Response, fragment: &str, count: usize) 
 pub fn assert_cookie_set(res: &Response, name: &str, expected_value: Option<&str>) {
     let mut matches: Vec<String> = Vec::new();
     let mut deleted = false;
-    for v in res.headers().get_all(axum::http::header::SET_COOKIE).iter() {
+    for v in res.headers().get_all(header::SET_COOKIE).iter() {
         let Ok(s) = v.to_str() else { continue };
         let first = s.split(';').next().unwrap_or("");
         if let Some(val) = first.trim().strip_prefix(&format!("{name}=")) {
@@ -484,7 +489,7 @@ pub fn assert_cookie_set(res: &Response, name: &str, expected_value: Option<&str
     if matches.is_empty() {
         let all_cookies: Vec<String> = res
             .headers()
-            .get_all(axum::http::header::SET_COOKIE)
+            .get_all(header::SET_COOKIE)
             .iter()
             .filter_map(|v| v.to_str().ok().map(str::to_owned))
             .collect();
@@ -521,14 +526,14 @@ fn deletes_cookie(set_cookie: &str) -> bool {
     }
     attr("expires")
         .and_then(|v| parse_cookie_date(&v))
-        .is_some_and(|t| t < chrono::Utc::now())
+        .is_some_and(|t| t < Utc::now())
 }
 
 /// An `Expires` date: RFC 1123, or the Netscape `Thu, 01-Jan-1970 00:00:00 GMT`.
 #[cfg(feature = "_axum")]
-fn parse_cookie_date(v: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-    if let Ok(t) = chrono::DateTime::parse_from_rfc2822(v) {
-        return Some(t.with_timezone(&chrono::Utc));
+fn parse_cookie_date(v: &str) -> Option<DateTime<Utc>> {
+    if let Ok(t) = DateTime::parse_from_rfc2822(v) {
+        return Some(t.with_timezone(&Utc));
     }
     ["%a, %d-%b-%Y %H:%M:%S GMT", "%A, %d-%b-%y %H:%M:%S GMT"]
         .iter()
@@ -541,7 +546,7 @@ fn parse_cookie_date(v: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 /// e.g. a logged-out request must not touch the session cookie.
 #[cfg(feature = "_axum")]
 pub fn assert_cookie_not_set(res: &Response, name: &str) {
-    for v in res.headers().get_all(axum::http::header::SET_COOKIE).iter() {
+    for v in res.headers().get_all(header::SET_COOKIE).iter() {
         let Ok(s) = v.to_str() else { continue };
         let first = s.split(';').next().unwrap_or("");
         if first.trim().starts_with(&format!("{name}=")) {
@@ -573,8 +578,13 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(all(test, feature = "_axum"))]
 mod tests {
     use super::*;
+    #[cfg(all(feature = "_signing", feature = "template_views"))]
+    use crate::http::messages;
     use axum::body::Body;
+    #[cfg(all(feature = "_signing", feature = "template_views"))]
+    use axum::http::HeaderMap;
     use axum::http::StatusCode;
+    use serde_json::json;
 
     fn html_response(status: StatusCode, body: &str) -> Response {
         Response::builder()
@@ -702,11 +712,10 @@ mod tests {
     #[cfg(all(feature = "template_views", feature = "_signing"))]
     #[test]
     fn assert_messages_passes_on_staged_match() {
-        use crate::http::messages;
         const SECRET: &[u8] = b"test-secret-32-bytes-aaaaaaaaaaaa";
 
         // Stand in for a handler that staged a message via `success`.
-        let cookie = messages::success(SECRET, &axum::http::HeaderMap::new(), "Item created.");
+        let cookie = messages::success(SECRET, &HeaderMap::new(), "Item created.");
         let res = Response::builder()
             .status(StatusCode::SEE_OTHER)
             .header(header::SET_COOKIE, cookie)
@@ -727,9 +736,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "messages don't match")]
     fn assert_messages_panics_on_mismatch() {
-        use crate::http::messages;
         const SECRET: &[u8] = b"test-secret-32-bytes-aaaaaaaaaaaa";
-        let cookie = messages::success(SECRET, &axum::http::HeaderMap::new(), "Item created.");
+        let cookie = messages::success(SECRET, &HeaderMap::new(), "Item created.");
         let res = Response::builder()
             .status(StatusCode::SEE_OTHER)
             .header(header::SET_COOKIE, cookie)
@@ -743,8 +751,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "does not verify")]
     fn assert_messages_panics_on_a_bad_signature() {
-        let cookie =
-            crate::http::messages::success(b"other-secret", &axum::http::HeaderMap::new(), "x");
+        let cookie = messages::success(b"other-secret", &HeaderMap::new(), "x");
         let res = Response::builder()
             .header(header::SET_COOKIE, cookie)
             .body(Body::empty())
@@ -809,7 +816,7 @@ mod tests {
             .body(Body::from(r#"{"id": 1, "name": "Alice"}"#))
             .unwrap();
         // Key order does not matter: Value equality is structural.
-        assert_json_eq(res, &serde_json::json!({"name": "Alice", "id": 1})).await;
+        assert_json_eq(res, &json!({"name": "Alice", "id": 1})).await;
     }
 
     #[tokio::test]
@@ -819,14 +826,14 @@ mod tests {
             .status(StatusCode::OK)
             .body(Body::from(r#"{"id": 1}"#))
             .unwrap();
-        assert_json_eq(res, &serde_json::json!({"id": 2})).await;
+        assert_json_eq(res, &json!({"id": 2})).await;
     }
 
     #[tokio::test]
     #[should_panic(expected = "body is not valid JSON")]
     async fn assert_json_eq_panics_on_malformed_body() {
         let res = html_response(StatusCode::OK, "<html>not json</html>");
-        assert_json_eq(res, &serde_json::json!({})).await;
+        assert_json_eq(res, &json!({})).await;
     }
 
     // -------- assert_contains_count --------
@@ -859,7 +866,7 @@ mod tests {
             .status(StatusCode::OK)
             .body(Body::from(r#"{"id": 1}"#))
             .unwrap();
-        assert_json_not_eq(res, &serde_json::json!({"id": 2})).await;
+        assert_json_not_eq(res, &json!({"id": 2})).await;
     }
 
     #[tokio::test]
@@ -870,14 +877,14 @@ mod tests {
             .body(Body::from(r#"{"id": 1, "name": "Alice"}"#))
             .unwrap();
         // Key order does not matter, so these are equal.
-        assert_json_not_eq(res, &serde_json::json!({"name": "Alice", "id": 1})).await;
+        assert_json_not_eq(res, &json!({"name": "Alice", "id": 1})).await;
     }
 
     #[tokio::test]
     #[should_panic(expected = "body is not valid JSON")]
     async fn assert_json_not_eq_panics_on_malformed_body() {
         let res = html_response(StatusCode::OK, "<html>not json</html>");
-        assert_json_not_eq(res, &serde_json::json!({})).await;
+        assert_json_not_eq(res, &json!({})).await;
     }
 
     // -------- assert_redirect_chain --------

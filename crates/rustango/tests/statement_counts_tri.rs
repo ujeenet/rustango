@@ -10,12 +10,15 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use rust_decimal::Decimal;
 use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
+use rustango::orm::audit;
 use rustango::sql::query_counter::QueryCounter;
 use rustango::sql::{Auto, DialectKind, Pool};
+use rustango::testkit::matrix;
 use rustango::{tri_dialect_test, Model, Serializer};
 use serde_json::Value;
 use tower::ServiceExt as _;
@@ -143,12 +146,10 @@ const WIDE_BODY: &str = r#"{"title":"One Two","flag":true,"small":-3,"mid":21,"r
 const FIELDS: &[&str] = &["id", "title", "stars"];
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Note>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Wide>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Audited>(pool).await;
-    rustango::orm::audit::ensure_table(pool)
-        .await
-        .expect("audit log");
+    matrix::fresh_table::<Note>(pool).await;
+    matrix::fresh_table::<Wide>(pool).await;
+    matrix::fresh_table::<Audited>(pool).await;
+    audit::ensure_table(pool).await.expect("audit log");
     if pool.dialect().kind() == DialectKind::Postgres {
         for sql in [
             "CREATE OR REPLACE FUNCTION stmt_wide_slug() RETURNS trigger AS $$ BEGIN \
@@ -176,12 +177,7 @@ fn notes() -> ViewSet {
 }
 
 /// The answer, and the statements it took (`BEGIN` and `COMMIT` not counted).
-async fn send(
-    app: &axum::Router,
-    method: Method,
-    uri: &str,
-    body: &str,
-) -> (StatusCode, String, usize) {
+async fn send(app: &Router, method: Method, uri: &str, body: &str) -> (StatusCode, String, usize) {
     let req = Request::builder()
         .method(method)
         .uri(uri)
@@ -232,7 +228,7 @@ async fn a_serializer_patch_reads_the_stored_row_once(pool: &Pool) {
 }
 
 /// The two shapes a wide row answers in: the field list and a serializer.
-fn wide(pool: &Pool) -> [axum::Router; 2] {
+fn wide(pool: &Pool) -> [Router; 2] {
     let set = || ViewSet::for_model(Wide::SCHEMA, WIDE).allow_anonymous();
     [
         set().router("/w", pool.clone()),
@@ -316,7 +312,7 @@ async fn an_audited_write_records_the_row_it_wrote(pool: &Pool) {
     assert_eq!(sent, 3 + read_backs, "locked read, UPDATE, entry");
 
     let id = v["id"].to_string();
-    let log = rustango::orm::audit::fetch_for_entity(pool, "stmt_audited", &id)
+    let log = audit::fetch_for_entity(pool, "stmt_audited", &id)
         .await
         .unwrap();
     // Newest first; an earlier run may have left entries of its own.

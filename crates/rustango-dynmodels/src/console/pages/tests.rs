@@ -1,5 +1,6 @@
 use super::super::form::{Form, Line, KINDS, ON_DELETE};
 use super::*;
+use std::fs;
 
 fn filled(name: &str, values: Value) -> String {
     filled_as(name, name, values)
@@ -26,10 +27,10 @@ fn golden(name: &str, page: &str) {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
     let file = dir.join(format!("console__{name}"));
     if std::env::var_os("RUSTANGO_BLESS_CONSOLE").is_some() {
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(&file, page).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&file, page).unwrap();
     }
-    let agreed = std::fs::read_to_string(&file).unwrap_or_default();
+    let agreed = fs::read_to_string(&file).unwrap_or_default();
     assert!(agreed == page, "{} differs from the page", file.display());
 }
 

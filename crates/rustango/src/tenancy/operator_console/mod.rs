@@ -78,16 +78,35 @@ mod sso_shared;
 #[cfg(feature = "totp")]
 mod totp;
 
+use super::routes::RouteConfig;
+use crate::admin::shown;
+use crate::api::pagination::PageMark;
+use crate::auth::login_throttle::{ClientIp, LoginDoor, LoginRefused, LoginScope};
+use crate::auth::signed_cookie;
 use crate::core::tenant::Org;
 use crate::core::Column as _;
-use crate::http::Form;
+use crate::core::{Assignment, ModelSchema, SqlValue, WhereExpr};
+use crate::error::body;
+use crate::forms::csrf;
+use crate::http::{cookies, Form};
+use crate::middleware::access_log::AccessLogLayer;
+use crate::server::{welcome, DocsLink};
+use crate::tenancy::provision::TenantProvisioner;
+use crate::tenancy::server::LinkApex;
+use crate::tenancy::{server, TenantPoolInvalidator};
+use crate::{sql, styles};
+use chrono::Utc;
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::{env, fmt, io};
 // `ConsoleState.registry` is `crate::sql::Pool`, the backend-erasing enum,
 // so every query here works on any backend.
-use crate::sql::{FetcherPool, Pool};
+use crate::sql::{ExecError, FetcherPool, Pool, UnsavedRow};
 use crate::storage::BoxedStorage;
 use axum::body::Body;
 use axum::extract::{Multipart, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, Response, StatusCode, Uri};
+use axum::http::{header, Extensions, HeaderMap, HeaderValue, Method, Response, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect};
 use axum::routing::{get, post};
@@ -101,10 +120,10 @@ use tera::{Context, Tera};
 pub use super::session::{self, SessionPayload, SessionSecret, SessionSecretError};
 use super::session::{COOKIE_NAME, SESSION_IDLE_SECS};
 
-use super::auth;
 use super::branding::{self, BrandAssetKind};
 #[allow(unused_imports)] // referenced only by rustdoc links
 use super::pools::TenantPools;
+use super::{auth, password, TenancyError, TenantDatabase};
 
 const RUSTANGO_PNG: &[u8] = include_bytes!("../static/rustango.png");
 
@@ -126,13 +145,13 @@ struct ConsoleState {
     /// mounted: rotating `database_url` must drop that org's cached
     /// `TenantPool` so the next request rebuilds against the new URL.
     /// With `None` ([`OperatorConsole::read_only`]) the console is read-only.
-    pools: Option<Arc<dyn crate::tenancy::TenantPoolInvalidator>>,
+    pools: Option<Arc<dyn TenantPoolInvalidator>>,
     /// When `Some`, the console can **create** tenants — see
     /// [`provisioning`]. Kept apart from `pools` because creating a
     /// tenant takes a database URL and connects to it, so a deployment
     /// opts in through [`OperatorConsole::provisioner`] instead of getting
     /// it along with the edit routes.
-    provisioner: Option<Arc<dyn crate::tenancy::provision::TenantProvisioner>>,
+    provisioner: Option<Arc<dyn TenantProvisioner>>,
     session_secret: Arc<SessionSecret>,
     tera: Arc<Tera>,
     /// Storage for per-tenant brand assets (logo, favicon). Defaults to
@@ -174,7 +193,7 @@ const DEFAULT_LOGO_URL: &str = "/__static__/rustango.png";
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LogoSource {
     Url(String),
-    Path(std::path::PathBuf),
+    Path(PathBuf),
 }
 
 impl LogoSource {
@@ -238,11 +257,11 @@ impl LocalLogo {
         let content_type = branding::content_type_for(name)
             .ok_or_else(|| branding::BrandError::UnsupportedContentType(name.to_owned()))?;
         use std::io::Read as _;
-        let io = |e: std::io::Error| crate::storage::StorageError::Io(e.to_string());
+        let io = |e: io::Error| crate::storage::StorageError::Io(e.to_string());
         // A FIFO or device would block boot or never end.
         let meta = std::fs::metadata(path).map_err(io)?;
         if !meta.is_file() {
-            return Err(io(std::io::Error::other("not a regular file")).into());
+            return Err(io(io::Error::other("not a regular file")).into());
         }
         branding::check_brand_size(usize::try_from(meta.len()).unwrap_or(usize::MAX))?;
         // Bounded: the file may grow after the size check.
@@ -312,7 +331,7 @@ struct OpBrand {
     logo: OpLogo,
     primary_color: Option<String>,
     theme_mode: String,
-    docs_link: crate::server::DocsLink,
+    docs_link: DocsLink,
 }
 
 impl OpBrand {
@@ -324,7 +343,7 @@ impl OpBrand {
             logo: OpLogo::Builtin,
             primary_color: None,
             theme_mode: "auto".to_owned(),
-            docs_link: crate::server::DocsLink::default(),
+            docs_link: DocsLink::default(),
         }
     }
 
@@ -347,11 +366,11 @@ impl OpBrand {
             Err(e) => warn_config_error(&e),
         }
         Self::apply_env_overrides(&mut out);
-        let env = |k: &str| std::env::var(k).ok();
+        let env = |k: &str| env::var(k).ok();
         let env_logo = LogoSource::pick(
             env("RUSTANGO_OPERATOR_LOGO_URL").as_deref(),
             env("RUSTANGO_OPERATOR_LOGO_PATH")
-                .map(std::path::PathBuf::from)
+                .map(PathBuf::from)
                 .as_deref(),
         );
         out.logo = OpLogo::load(env_logo.or(toml_logo));
@@ -383,24 +402,24 @@ impl OpBrand {
     }
 
     fn apply_env_overrides(out: &mut Self) {
-        if let Ok(v) = std::env::var("RUSTANGO_OPERATOR_BRAND_NAME") {
+        if let Ok(v) = env::var("RUSTANGO_OPERATOR_BRAND_NAME") {
             if !v.is_empty() {
                 out.name = v;
             }
         }
-        if let Ok(v) = std::env::var("RUSTANGO_OPERATOR_TAGLINE") {
+        if let Ok(v) = env::var("RUSTANGO_OPERATOR_TAGLINE") {
             if !v.is_empty() {
                 out.tagline = Some(v);
             }
         }
-        if let Some(hex) = std::env::var("RUSTANGO_OPERATOR_PRIMARY_COLOR")
+        if let Some(hex) = env::var("RUSTANGO_OPERATOR_PRIMARY_COLOR")
             .ok()
             .as_deref()
             .and_then(branding::validate_hex_color)
         {
             out.primary_color = Some(hex);
         }
-        if let Some(mode) = std::env::var("RUSTANGO_OPERATOR_THEME_MODE")
+        if let Some(mode) = env::var("RUSTANGO_OPERATOR_THEME_MODE")
             .ok()
             .as_deref()
             .and_then(branding::validate_theme_mode)
@@ -416,27 +435,27 @@ fn operator_id(op: &auth::Operator) -> Result<i64, Response<Body>> {
 }
 
 /// A `500` for a row read before it was saved.
-fn unsaved_response(e: crate::sql::UnsavedRow) -> Response<Body> {
+fn unsaved_response(e: UnsavedRow) -> Response<Body> {
     server_error("row was never saved", &e)
 }
 
 /// A logged `500` whose body withholds the cause.
-fn server_error(context: &str, e: &dyn std::fmt::Display) -> Response<Body> {
-    let body = crate::error::body::server_error_body(context, e);
+fn server_error(context: &str, e: &dyn fmt::Display) -> Response<Body> {
+    let body = body::server_error_body(context, e);
     (StatusCode::INTERNAL_SERVER_ERROR, body).into_response()
 }
 
 /// A failed registry call: a `503` when it is busy or away, else a logged `500`.
 fn registry_fault<E>(context: &str, e: &E) -> Response<Body>
 where
-    E: crate::sql::RetryError + std::fmt::Display,
+    E: crate::sql::RetryError + fmt::Display,
 {
     crate::http::api_errors::ApiError::page_fault(context, e)
 }
 
 /// Operator text for a failure whose cause is logged, not shown.
 /// The log line names the org, so the operator can find it.
-fn withheld(context: &str, slug: &str, what: &str, e: &dyn std::fmt::Display) -> String {
+fn withheld(context: &str, slug: &str, what: &str, e: &dyn fmt::Display) -> String {
     withheld_in(
         &tracing::error_span!(target: "rustango::tenancy::operator_console", "operator_console", org = %slug),
         context,
@@ -450,9 +469,9 @@ pub(crate) fn withheld_in(
     span: &tracing::Span,
     context: &str,
     what: &str,
-    e: &dyn std::fmt::Display,
+    e: &dyn fmt::Display,
 ) -> String {
-    let body = span.in_scope(|| crate::error::body::server_error_body(context, e));
+    let body = span.in_scope(|| body::server_error_body(context, e));
     format!("{what} ({body})")
 }
 
@@ -477,13 +496,13 @@ pub(crate) fn withheld_in(
 #[must_use]
 pub struct OperatorConsole {
     registry: Pool,
-    pools: Arc<dyn crate::tenancy::TenantPoolInvalidator>,
+    pools: Arc<dyn TenantPoolInvalidator>,
     edit: bool,
-    provisioner: Option<Arc<dyn crate::tenancy::provision::TenantProvisioner>>,
+    provisioner: Option<Arc<dyn TenantProvisioner>>,
     secret: SessionSecret,
     brand_storage: BoxedStorage,
     tenant_session_secret: Option<SessionSecret>,
-    routes: super::routes::RouteConfig,
+    routes: RouteConfig,
 }
 
 impl OperatorConsole {
@@ -503,7 +522,7 @@ impl OperatorConsole {
             secret,
             brand_storage: branding::default_brand_storage(),
             tenant_session_secret: None,
-            routes: super::routes::RouteConfig::default(),
+            routes: RouteConfig::default(),
         }
     }
 
@@ -520,10 +539,7 @@ impl OperatorConsole {
     /// view with its SSE stream. Opt-in, because creating a tenant takes a
     /// database URL from a form and connects to it. Build `provisioner`
     /// with [`crate::tenancy::provision::Provisioner::new`].
-    pub fn provisioner(
-        mut self,
-        provisioner: Arc<dyn crate::tenancy::provision::TenantProvisioner>,
-    ) -> Self {
+    pub fn provisioner(mut self, provisioner: Arc<dyn TenantProvisioner>) -> Self {
         self.provisioner = Some(provisioner);
         self
     }
@@ -556,13 +572,13 @@ impl OperatorConsole {
     /// Where the sidebar's "Docs" link goes; the default is the rustango
     /// docs of this version. `server::Builder` takes it from
     /// [`RouteConfig::docs_link`](super::routes::RouteConfig::docs_link).
-    pub fn docs_link(mut self, link: crate::server::DocsLink) -> Self {
+    pub fn docs_link(mut self, link: DocsLink) -> Self {
         self.routes.docs_link = link;
         self
     }
 
     /// The tenant login URL, operator session lifetime and docs link of `routes`.
-    pub(crate) fn routes(mut self, routes: &super::routes::RouteConfig) -> Self {
+    pub(crate) fn routes(mut self, routes: &RouteConfig) -> Self {
         self.routes.docs_link = routes.docs_link.clone();
         self.routes.login_url = routes.login_url.clone();
         self.routes.operator_session_ttl = routes.operator_session_ttl;
@@ -592,16 +608,16 @@ impl OperatorConsole {
 
 /// The console's own access log. `next` is redacted because the login
 /// bounce carries the attempted URL, `token` for the impersonation handoff.
-pub(crate) fn access_log_layer() -> crate::middleware::access_log::AccessLogLayer {
-    crate::middleware::access_log::AccessLogLayer::new()
+pub(crate) fn access_log_layer() -> AccessLogLayer {
+    AccessLogLayer::new()
         .redact_additional("next")
         .redact_additional("token")
 }
 
 /// The operator console's templates, by name.
 pub(crate) const OPERATOR_TEMPLATES: &[(&str, &str)] = &[
-    crate::styles::THEME_HEAD,
-    crate::styles::THEME_TOKENS,
+    styles::THEME_HEAD,
+    styles::THEME_TOKENS,
     // The sign-in layout and icons the admin uses.
     (
         "_auth_base.html",
@@ -703,12 +719,12 @@ pub(crate) fn operator_tera() -> Tera {
 #[allow(clippy::too_many_arguments)]
 fn router_unlogged(
     registry: Pool,
-    pools: Option<Arc<dyn crate::tenancy::TenantPoolInvalidator>>,
-    provisioner: Option<Arc<dyn crate::tenancy::provision::TenantProvisioner>>,
+    pools: Option<Arc<dyn TenantPoolInvalidator>>,
+    provisioner: Option<Arc<dyn TenantProvisioner>>,
     secret: SessionSecret,
     brand_storage: BoxedStorage,
     tenant_session_secret: Option<SessionSecret>,
-    routes: super::routes::RouteConfig,
+    routes: RouteConfig,
 ) -> Router {
     let tera = operator_tera();
     let edit_enabled = pools.is_some();
@@ -751,12 +767,12 @@ fn router_unlogged(
         .route(at("/__static__/rustango.png"), get(static_rustango_png))
         .route(
             at("/__static__/icon.png"),
-            get(|| async { crate::server::welcome::icon_png_response() }),
+            get(|| async { welcome::icon_png_response() }),
         )
         // Browsers ask for it whatever the page links; the admin's icon.
         .route(
             at("/favicon.ico"),
-            get(|| async { crate::server::welcome::icon_png_response() }),
+            get(|| async { welcome::icon_png_response() }),
         )
         .route(
             at(&format!(
@@ -983,7 +999,7 @@ fn router_unlogged(
         .route_layer(middleware::from_fn(
             crate::admin::csrf_context::csrf_context,
         ))
-        .route_layer(crate::forms::csrf::layer())
+        .route_layer(csrf::layer())
         .route_layer(middleware::from_fn_with_state(state.clone(), flash::layer))
         // Console pages show tenants, operators and tokens: never stored.
         .route_layer(middleware::map_response(
@@ -1049,7 +1065,7 @@ pub(super) struct Paged {
     num_pages: usize,
     has_previous: bool,
     has_next: bool,
-    marks: Vec<serde_json::Value>,
+    marks: Vec<Value>,
 }
 
 impl Paged {
@@ -1064,8 +1080,8 @@ impl Paged {
             .get_elided_page_range(page.number, 3, 2)
             .into_iter()
             .map(|mark| match mark {
-                crate::api::pagination::PageMark::Number(n) => serde_json::json!({"number": n}),
-                crate::api::pagination::PageMark::Ellipsis => serde_json::json!({"ellipsis": true}),
+                PageMark::Number(n) => json!({"number": n}),
+                PageMark::Ellipsis => json!({"ellipsis": true}),
             })
             .collect();
         Self {
@@ -1083,10 +1099,10 @@ impl Paged {
     /// Counting the model's rows first, for the lists with no filter.
     pub(super) async fn of_model(
         pool: &Pool,
-        model: &'static crate::core::ModelSchema,
+        model: &'static ModelSchema,
         requested: Option<i64>,
-    ) -> Result<Self, crate::sql::ExecError> {
-        let total = count_where(pool, model, crate::core::WhereExpr::default()).await?;
+    ) -> Result<Self, ExecError> {
+        let total = count_where(pool, model, WhereExpr::default()).await?;
         Ok(Self::from_total(total, requested))
     }
 
@@ -1131,11 +1147,11 @@ fn nav_section(path: &str) -> &'static str {
 /// page of rows cannot tell it.
 pub(super) async fn count_where(
     pool: &Pool,
-    model: &'static crate::core::ModelSchema,
-    where_clause: crate::core::WhereExpr,
-) -> Result<i64, crate::sql::ExecError> {
+    model: &'static ModelSchema,
+    where_clause: WhereExpr,
+) -> Result<i64, ExecError> {
     let count = crate::core::CountQuery::new(model, where_clause);
-    crate::sql::count_rows_pool(&count, pool).await
+    sql::count_rows_pool(&count, pool).await
 }
 
 /// The `?page=` parameter, for the list views that take nothing else.
@@ -1176,11 +1192,11 @@ fn render(state: &ConsoleState, template: &str, ctx: &Context) -> Response<Body>
     }
     ctx.insert("static_url", &static_url);
     if !ctx.contains_key("login_facts") {
-        ctx.insert("login_facts", &Vec::<serde_json::Value>::new());
+        ctx.insert("login_facts", &Vec::<Value>::new());
     }
     // `csrf_token` is for scripts that send `X-CSRF-Token`.
     if let Some(token) = crate::admin::session::current_csrf_token() {
-        ctx.insert("csrf_input", &crate::forms::csrf::csrf_input_html(&token));
+        ctx.insert("csrf_input", &csrf::csrf_input_html(&token));
         ctx.insert("csrf_token", &token);
     }
     match state.tera.render(template, &ctx) {
@@ -1269,7 +1285,7 @@ async fn require_session(
             // its own cookie (a password change): the last one wins.
             if let Some(renewed) = payload
                 .renewed_within(state.session_lifetime)
-                .filter(|_| !crate::auth::signed_cookie::sets_cookie(resp.headers(), COOKIE_NAME))
+                .filter(|_| !signed_cookie::sets_cookie(resp.headers(), COOKIE_NAME))
             {
                 resp.headers_mut().append(
                     header::SET_COOKIE,
@@ -1329,10 +1345,10 @@ async fn prewarm_pools(
         }
     };
 
-    let mut detail = serde_json::Map::new();
-    detail.insert("action".into(), serde_json::json!("pools.prewarm"));
-    detail.insert("warmed".into(), serde_json::json!(report.warmed));
-    detail.insert("failed".into(), serde_json::json!(report.failed));
+    let mut detail = Map::new();
+    detail.insert("action".into(), json!("pools.prewarm"));
+    detail.insert("warmed".into(), json!(report.warmed));
+    detail.insert("failed".into(), json!(report.failed));
     emit_registry_audit(
         &state.registry,
         "rustango_orgs",
@@ -1377,8 +1393,8 @@ fn orgs_notice(msg: &str, is_error: bool) -> Response<Body> {
 /// GET and HEAD keep the path as-is. Anything else strips back to the
 /// nearest known parent with a GET handler, or to `/` when the path is
 /// not recognised.
-fn sanitize_next_for_method(method: &axum::http::Method, path: &str) -> String {
-    if method == axum::http::Method::GET || method == axum::http::Method::HEAD {
+fn sanitize_next_for_method(method: &Method, path: &str) -> String {
+    if method == Method::GET || method == Method::HEAD {
         return path.to_owned();
     }
     // Drop query string so the rewrite is path-only.
@@ -1424,7 +1440,7 @@ struct LoginQuery {
 async fn login_form(
     State(state): State<ConsoleState>,
     Query(q): Query<LoginQuery>,
-    apex: Option<Extension<crate::tenancy::server::LinkApex>>,
+    apex: Option<Extension<LinkApex>>,
     headers: HeaderMap,
 ) -> Response<Body> {
     let mut ctx = Context::new();
@@ -1435,10 +1451,7 @@ async fn login_form(
     let apex = apex.map(|Extension(a)| a).unwrap_or_default().get();
     ctx.insert(
         "tenant_apex",
-        &format!(
-            "{apex}{}",
-            crate::tenancy::server::tenant_port_suffix(None, host)
-        ),
+        &format!("{apex}{}", server::tenant_port_suffix(None, host)),
     );
     ctx.insert("next", &q.next.unwrap_or_else(|| "/".into()));
     // Only beside the refusal: a fresh sign-in starts empty.
@@ -1460,12 +1473,8 @@ struct LoginSubmit {
 }
 
 /// The operator sign-in's door. Operators live in the registry, outside any tenant.
-fn login_door(
-    extensions: &axum::http::Extensions,
-    headers: &HeaderMap,
-    path: &str,
-) -> crate::auth::login_throttle::LoginDoor {
-    crate::auth::login_throttle::LoginDoor {
+fn login_door(extensions: &Extensions, headers: &HeaderMap, path: &str) -> LoginDoor {
+    LoginDoor {
         source: "operator",
         request: crate::orm::signals::auth::meta_from_parts(extensions, headers, Some(path)),
         tenant: None,
@@ -1474,12 +1483,11 @@ fn login_door(
 
 async fn login_submit(
     State(state): State<ConsoleState>,
-    ip: crate::auth::login_throttle::ClientIp,
-    extensions: axum::http::Extensions,
+    ip: ClientIp,
+    extensions: Extensions,
     headers: HeaderMap,
     Form(form): Form<LoginSubmit>,
 ) -> Response<Body> {
-    use crate::auth::login_throttle::{LoginRefused, LoginScope};
     use crate::orm::signals::auth::AuthFailureReason;
     let door = login_door(&extensions, &headers, "/login");
     let next = sanitize_next(form.next.as_deref());
@@ -1513,7 +1521,7 @@ async fn login_submit(
             let resp = flash::redirect(&to, flash::Flash::Error("Invalid credentials"));
             return flash::keep_username(resp, &form.username, "/");
         }
-        Err(super::TenancyError::Busy) => return LoginRefused::Busy.into_response(),
+        Err(TenancyError::Busy) => return LoginRefused::Busy.into_response(),
         Err(e) => {
             return registry_fault("operator_console: login", &e);
         }
@@ -1576,7 +1584,7 @@ async fn start_session(
 
 async fn logout(
     State(state): State<ConsoleState>,
-    extensions: axum::http::Extensions,
+    extensions: Extensions,
     headers: HeaderMap,
 ) -> Response<Body> {
     use crate::orm::signals::auth::{meta_from_parts, send_user_logged_out, UserLoggedOutContext};
@@ -1588,7 +1596,7 @@ async fn logout(
     let revoked = match live_session(&state, &headers).await {
         Ok(Some((op, payload))) => match operator_id(&op) {
             Ok(id) => {
-                crate::auth::signed_cookie::revoke_sessions::<auth::Operator>(
+                signed_cookie::revoke_sessions::<auth::Operator>(
                     &state.registry,
                     id,
                     op.sessions_revoked_at,
@@ -1608,7 +1616,7 @@ async fn logout(
     let mut resp = Redirect::to("/login").into_response();
     resp.headers_mut().append(
         header::SET_COOKIE,
-        crate::auth::signed_cookie::console_cookie(COOKIE_NAME, "", "/", 0),
+        signed_cookie::console_cookie(COOKIE_NAME, "", "/", 0),
     );
     send_user_logged_out(UserLoggedOutContext {
         source: "operator",
@@ -1629,15 +1637,15 @@ fn new_session_cookie(state: &ConsoleState, id: i64, op: &auth::Operator) -> Hea
         SESSION_IDLE_SECS.min(state.session_lifetime),
         session::PasswordFingerprint::of(&state.session_secret, &op.password_hash),
     );
-    payload.iat = crate::auth::signed_cookie::issued_at(op.sessions_revoked_at);
+    payload.iat = signed_cookie::issued_at(op.sessions_revoked_at);
     session_cookie(&state.session_secret, &payload)
 }
 
 /// The `Set-Cookie` for `payload`; the browser drops it at the idle deadline.
 fn session_cookie(secret: &SessionSecret, payload: &SessionPayload) -> HeaderValue {
-    let left = payload.exp - chrono::Utc::now().timestamp();
+    let left = payload.exp - Utc::now().timestamp();
     let value = session::encode(secret, payload);
-    crate::auth::signed_cookie::console_cookie(COOKIE_NAME, &value, "/", left)
+    signed_cookie::console_cookie(COOKIE_NAME, &value, "/", left)
 }
 
 /// The signed-in, active operator: the check every console request and
@@ -1645,7 +1653,7 @@ fn session_cookie(secret: &SessionSecret, payload: &SessionPayload) -> HeaderVal
 async fn active_session(
     state: &ConsoleState,
     headers: &HeaderMap,
-) -> Result<Option<(auth::Operator, SessionPayload)>, crate::sql::ExecError> {
+) -> Result<Option<(auth::Operator, SessionPayload)>, ExecError> {
     Ok(live_session(state, headers)
         .await?
         .filter(|(op, _)| op.active))
@@ -1656,10 +1664,10 @@ async fn active_session(
 async fn live_session(
     state: &ConsoleState,
     headers: &HeaderMap,
-) -> Result<Option<(auth::Operator, SessionPayload)>, crate::sql::ExecError> {
-    let Some(payload) = crate::http::cookies::cookie_from_headers(headers, COOKIE_NAME)
+) -> Result<Option<(auth::Operator, SessionPayload)>, ExecError> {
+    let Some(payload) = cookies::cookie_from_headers(headers, COOKIE_NAME)
         .and_then(|val| session::decode(&state.session_secret, val).ok())
-        .filter(|p| !p.outlived(state.session_lifetime, chrono::Utc::now().timestamp()))
+        .filter(|p| !p.outlived(state.session_lifetime, Utc::now().timestamp()))
     else {
         return Ok(None);
     };
@@ -1686,7 +1694,7 @@ async fn live_session(
 /// Best-effort: decode the operator session cookie to recover the
 /// operator id for audit signals. `None` on any error.
 fn decode_operator_session(headers: &HeaderMap, secret: &SessionSecret) -> Option<i64> {
-    let val = crate::http::cookies::cookie_from_headers(headers, COOKIE_NAME)?;
+    let val = cookies::cookie_from_headers(headers, COOKIE_NAME)?;
     session::decode(secret, val).ok().map(|p| p.oid)
 }
 
@@ -1729,7 +1737,7 @@ struct OpChangePasswordForm {
 async fn change_password_submit(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    ip: crate::auth::login_throttle::ClientIp,
+    ip: ClientIp,
     Form(form): Form<OpChangePasswordForm>,
 ) -> Response<Body> {
     fn redir(msg: flash::Flash<'_>) -> Response<Body> {
@@ -1737,7 +1745,7 @@ async fn change_password_submit(
     }
     let redir_err = |msg: &str| redir(flash::Flash::Error(msg));
 
-    if let Err(msg) = super::password::check_change(
+    if let Err(msg) = password::check_change(
         &form.current_password,
         &form.new_password,
         &form.confirm_password,
@@ -1766,14 +1774,9 @@ async fn change_password_submit(
             return registry_fault("operator_console: change-password lookup", &e);
         }
     };
-    let verify = super::password::verify_current(&form.current_password, &op_row.password_hash);
+    let verify = password::verify_current(&form.current_password, &op_row.password_hash);
     let ok = match crate::auth::login_throttle::shared()
-        .verify_current_password(
-            &crate::auth::login_throttle::LoginScope::Operator,
-            &ip,
-            &op_row.username,
-            verify,
-        )
+        .verify_current_password(&LoginScope::Operator, &ip, &op_row.username, verify)
         .await
     {
         Ok(ok) => ok,
@@ -1782,10 +1785,10 @@ async fn change_password_submit(
     if !ok {
         return redir_err("Current password did not match.");
     }
-    let new_hash = match super::password::hash_async(&form.new_password).await {
+    let new_hash = match password::hash_async(&form.new_password).await {
         Ok(h) => h,
-        Err(super::TenancyError::Busy) => {
-            return crate::auth::login_throttle::LoginRefused::Busy.into_response();
+        Err(TenancyError::Busy) => {
+            return LoginRefused::Busy.into_response();
         }
         Err(e) => {
             return redir_err(&withheld_in(
@@ -1817,7 +1820,7 @@ async fn change_password_submit(
         &op_id.to_string(),
         &op_row,
         "change_password",
-        serde_json::Map::new(),
+        Map::new(),
     )
     .await;
     op_row.password_hash = new_hash;
@@ -1865,12 +1868,12 @@ async fn orgs_list(
     };
     let bad_view: Vec<_> = bad
         .iter()
-        .map(|b| serde_json::json!({ "slug": b.slug, "column": b.column, "value": b.value }))
+        .map(|b| json!({ "slug": b.slug, "column": b.column, "value": b.value }))
         .collect();
     let view: Vec<_> = rows
         .into_iter()
         .map(|o| {
-            serde_json::json!({
+            json!({
                 "slug": o.slug,
                 "display_name": o.display_name,
                 "storage_mode": o.storage_mode,
@@ -1980,17 +1983,17 @@ async fn org_edit_form(
     // Serialize once to a JSON object so the per-field renderer can
     // read each column by name without us hand-rolling a per-field
     // match. Backend-agnostic — no PgRow.
-    let row_json = serde_json::to_value(&org_row).unwrap_or_else(|_| serde_json::json!({}));
+    let row_json = serde_json::to_value(&org_row).unwrap_or_else(|_| json!({}));
 
     // Build per-field render contexts. Iterating `Org::SCHEMA.fields`
     // means new columns added to Org show up automatically — the
     // template doesn't need a manual update.
-    let mut editable_rows: Vec<serde_json::Value> = Vec::new();
-    let mut locked_rows: Vec<serde_json::Value> = Vec::new();
+    let mut editable_rows: Vec<Value> = Vec::new();
+    let mut locked_rows: Vec<Value> = Vec::new();
     for field in Org::SCHEMA.scalar_fields() {
         let prefill = render::render_value_for_input_json(&row_json, field);
         if LOCKED_ORG_FIELDS.contains(&field.name) {
-            locked_rows.push(serde_json::json!({
+            locked_rows.push(json!({
                 "name": field.name,
                 "label": field.display_label(),
                 "help": field.help_text,
@@ -2007,11 +2010,11 @@ async fn org_edit_form(
                 Some(database_url_hint(&prefill)),
             )
         } else {
-            let mark = crate::admin::shown::hidden_input(Org::SCHEMA, field, &prefill, "", None);
+            let mark = shown::hidden_input(Org::SCHEMA, field, &prefill, "", None);
             let input = render::render_input(field, &prefill, false);
             (input + &mark, None::<String>)
         };
-        editable_rows.push(serde_json::json!({
+        editable_rows.push(json!({
             "name": field.name,
             "label": field.display_label(),
             "help": field.help_text,
@@ -2059,13 +2062,13 @@ async fn org_edit_form(
         "status_lines",
         &provisioning::status_lines(&state, &slug).await,
     );
-    let app_databases: Vec<serde_json::Value> = if state.provisioner.is_some() {
-        super::TenantDatabase::app_databases(&state.registry, &org_row)
+    let app_databases: Vec<Value> = if state.provisioner.is_some() {
+        TenantDatabase::app_databases(&state.registry, &org_row)
             .await
             .unwrap_or_default()
             .into_iter()
             .map(|r| {
-                serde_json::json!({
+                json!({
                     "server_name": r.server_name,
                     "database_name": r.database_name,
                     "created": r.created,
@@ -2079,7 +2082,7 @@ async fn org_edit_form(
     ctx.insert("resume_run", &resume_run);
     // A database the console made on a saved server. No password in it.
     let managed = if state.provisioner.is_some() {
-        super::TenantDatabase::of_org(&state.registry, &org_row)
+        TenantDatabase::of_org(&state.registry, &org_row)
             .await
             .ok()
             .flatten()
@@ -2089,7 +2092,7 @@ async fn org_edit_form(
     ctx.insert(
         "managed",
         &managed.map(|r| {
-            serde_json::json!({
+            json!({
                 "server_name": r.server_name,
                 "database_name": r.database_name,
                 "login_name": r.login_name,
@@ -2149,8 +2152,7 @@ async fn org_edit_submit(
     }
     // Left as shown: another operator's edit meanwhile stays.
     let org = Org::SCHEMA;
-    let untouched =
-        |f: &&'static crate::core::FieldSchema| crate::admin::shown::untouched(org, f, &form);
+    let untouched = |f: &&'static crate::core::FieldSchema| shown::untouched(org, f, &form);
     skip.extend(org.scalar_fields().filter(untouched).map(|f| f.name));
     // An unticked checkbox is absent from the form; `collect_values`
     // reads it as `false` for a NOT NULL bool (`active`), NULL if nullable.
@@ -2160,7 +2162,7 @@ async fn org_edit_submit(
         Err(e) => return redirect_with_error(&slug, &e.to_string()),
     };
     if collected.is_empty() {
-        if crate::admin::shown::marked(org, &form) {
+        if shown::marked(org, &form) {
             return redirect_with_notice(&slug, "nothing to change");
         }
         return redirect_with_error(&slug, "no editable fields supplied");
@@ -2192,20 +2194,17 @@ async fn org_edit_submit(
     // omitting `database_url` itself even on rotation (it's a
     // credentialed URL — we record the FACT of rotation, not the
     // value).
-    let mut detail = serde_json::Map::new();
-    detail.insert(
-        "action".into(),
-        serde_json::Value::String("org.edit".into()),
-    );
+    let mut detail = Map::new();
+    detail.insert("action".into(), Value::String("org.edit".into()));
     let touched_cols: Vec<&str> = applied
         .touched
         .iter()
         .copied()
         .filter(|c| *c != DATABASE_URL_FIELD)
         .collect();
-    detail.insert("fields".into(), serde_json::json!(touched_cols));
+    detail.insert("fields".into(), json!(touched_cols));
     if database_url_changed {
-        detail.insert("database_url_rotated".into(), serde_json::json!(true));
+        detail.insert("database_url_rotated".into(), json!(true));
     }
     emit_op_audit(&state.registry, &slug, &op, "edit", detail).await;
 
@@ -2263,13 +2262,10 @@ async fn emit_op_audit(
     slug: &str,
     operator: &auth::Operator,
     verb: &str,
-    extra: serde_json::Map<String, serde_json::Value>,
+    extra: Map<String, Value>,
 ) {
     let mut changes = extra;
-    changes.insert(
-        "tenant_slug".into(),
-        serde_json::Value::String(slug.to_owned()),
-    );
+    changes.insert("tenant_slug".into(), Value::String(slug.to_owned()));
     emit_registry_audit(registry, "rustango_orgs", slug, operator, verb, changes).await;
 }
 
@@ -2282,7 +2278,7 @@ async fn emit_registry_audit(
     entity_pk: &str,
     operator: &auth::Operator,
     verb: &str,
-    extra: serde_json::Map<String, serde_json::Value>,
+    extra: Map<String, Value>,
 ) {
     if let Err(e) =
         record_registry_audit(registry, entity_table, entity_pk, operator, verb, extra).await
@@ -2307,11 +2303,11 @@ async fn record_registry_audit(
     entity_pk: &str,
     operator: &auth::Operator,
     verb: &str,
-    extra: serde_json::Map<String, serde_json::Value>,
-) -> Result<(), crate::sql::UnsavedRow> {
+    extra: Map<String, Value>,
+) -> Result<(), UnsavedRow> {
     let operator_id = operator.id.require()?;
     let mut changes = extra;
-    changes.insert("operator_id".into(), serde_json::json!(operator_id));
+    changes.insert("operator_id".into(), json!(operator_id));
 
     // Log the action here, not at each call site, so the log and the
     // audit trail always cover the same actions. Field *names* only:
@@ -2338,7 +2334,7 @@ async fn record_registry_audit(
         entity_pk.to_owned(),
         crate::orm::audit::AuditOp::Action,
         crate::orm::audit::AuditSource::Custom(format!("operator:{operator_id}:{verb}")),
-        serde_json::Value::Object(changes),
+        Value::Object(changes),
     );
     if let Err(e) = crate::orm::audit::emit_one(registry, &entry).await {
         // The action happened but was not recorded. Loud on purpose: a
@@ -2460,24 +2456,24 @@ async fn org_edit_branding(
     // compiled with the right dialect (PG `$N` vs MySQL/SQLite `?`)
     // and identifier quoting per backend.
     use crate::core::Model as _;
-    let assignments: Vec<crate::core::Assignment> = updates
+    let assignments: Vec<Assignment> = updates
         .iter()
-        .map(|(_, col, v)| crate::core::Assignment {
+        .map(|(_, col, v)| Assignment {
             column: *col,
-            value: crate::core::SqlValue::String(v.clone()).into(),
+            value: SqlValue::String(v.clone()).into(),
         })
         .collect();
     let update_q = crate::core::UpdateQuery {
         model: Org::SCHEMA,
         set: assignments,
-        where_clause: crate::core::WhereExpr::and_predicates(vec![crate::core::Filter {
+        where_clause: WhereExpr::and_predicates(vec![crate::core::Filter {
             column: "slug",
             op: crate::core::Op::Eq,
-            value: crate::core::SqlValue::String(slug.clone()),
+            value: SqlValue::String(slug.clone()),
         }]),
         table_lock_wait: None,
     };
-    if let Err(e) = crate::sql::update_pool(&update_q, &state.registry).await {
+    if let Err(e) = sql::update_pool(&update_q, &state.registry).await {
         return redirect_with_error(
             &slug,
             &withheld(
@@ -2512,12 +2508,9 @@ async fn org_edit_branding(
             other => other.to_owned(),
         })
         .collect();
-    let mut detail = serde_json::Map::new();
-    detail.insert(
-        "action".into(),
-        serde_json::Value::String("org.branding.upload".into()),
-    );
-    detail.insert("assets".into(), serde_json::json!(assets));
+    let mut detail = Map::new();
+    detail.insert("action".into(), Value::String("org.branding.upload".into()));
+    detail.insert("assets".into(), json!(assets));
     emit_op_audit(&state.registry, &slug, &op, "branding", detail).await;
 
     let notice = format!("uploaded {} brand asset(s) for `{slug}`", updates.len());
@@ -2559,24 +2552,20 @@ async fn static_rustango_png() -> Response<Body> {
 
 /// A model's field labels and help texts as `label` / `help` maps, so a
 /// console form reads the same schema text as the admin.
-pub(super) fn insert_field_text(ctx: &mut Context, schema: &'static crate::core::ModelSchema) {
+pub(super) fn insert_field_text(ctx: &mut Context, schema: &'static ModelSchema) {
     insert_field_text_as(ctx, "", schema);
 }
 
 /// [`insert_field_text`] under `{prefix}_label` / `{prefix}_help`, for a
 /// form that also shows another model's fields. Every field has a key, so a
 /// field without help renders empty rather than failing the page.
-pub(super) fn insert_field_text_as(
-    ctx: &mut Context,
-    prefix: &str,
-    schema: &'static crate::core::ModelSchema,
-) {
-    let help: std::collections::BTreeMap<&str, &str> = schema
+pub(super) fn insert_field_text_as(ctx: &mut Context, prefix: &str, schema: &'static ModelSchema) {
+    let help: BTreeMap<&str, &str> = schema
         .fields
         .iter()
         .map(|f| (f.name, f.help_text.unwrap_or_default()))
         .collect();
-    let label: std::collections::BTreeMap<&str, &str> = schema
+    let label: BTreeMap<&str, &str> = schema
         .fields
         .iter()
         .map(|f| (f.name, f.display_label()))
@@ -2618,7 +2607,7 @@ fn sanitize_next(next: Option<&str>) -> String {
 async fn org_impersonate(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    apex: Option<Extension<crate::tenancy::server::LinkApex>>,
+    apex: Option<Extension<LinkApex>>,
     headers: HeaderMap,
     crate::http::Path(slug): crate::http::Path<String>,
 ) -> Response<Body> {
@@ -2655,13 +2644,13 @@ async fn org_impersonate(
         handoff::HANDOFF_TTL_SECS,
         handoff::PasswordFingerprint::of(&tenant_secret, &op.password_hash),
     );
-    payload.iat = crate::auth::signed_cookie::issued_at(op.sessions_revoked_at);
+    payload.iat = signed_cookie::issued_at(op.sessions_revoked_at);
     let token = handoff::mint(&tenant_secret, &payload);
 
     // Build the redirect: tenant host, the handoff path, and the token.
     // The token is base64url (`URL_SAFE_NO_PAD`) + a single `.` —
     // every character is already URL-safe, so no escaping needed.
-    let handoff = match crate::tenancy::server::tenant_link(
+    let handoff = match server::tenant_link(
         &org,
         &state.tenant_handoff_url,
         headers.get(header::HOST).and_then(|v| v.to_str().ok()),
@@ -2674,11 +2663,8 @@ async fn org_impersonate(
     };
     // Audit row on the operator side. The tenant admin writes its own
     // when an impersonated session first makes a change.
-    let mut detail = serde_json::Map::new();
-    detail.insert(
-        "action".into(),
-        serde_json::Value::String("impersonate.start".into()),
-    );
+    let mut detail = Map::new();
+    detail.insert("action".into(), Value::String("impersonate.start".into()));
     emit_op_audit(&state.registry, &slug, &op, "impersonating", detail).await;
 
     let redirect_to = format!("{handoff}?token={token}");
@@ -2715,11 +2701,13 @@ fn warn_config_error(e: &crate::config::ConfigError) {
 
 #[cfg(all(test, feature = "config", feature = "runtime"))]
 mod config_warn_tests {
+    use std::fs;
+
     #[test]
     fn a_broken_config_logs_its_line_not_its_text() {
         let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::create_dir(dir.path().join("config")).unwrap();
-        std::fs::write(
+        fs::create_dir(dir.path().join("config")).unwrap();
+        fs::write(
             dir.path().join("config/default.toml"),
             "[database]\nurl = \"postgres://app:s3cret@db/app\n",
         )
@@ -2740,51 +2728,46 @@ mod config_warn_tests {
 
 #[cfg(all(test, feature = "sqlite"))]
 mod flash_tests {
+    use super::{OperatorConsole, SessionSecret};
+    use crate::sql::Pool;
+    use crate::tenancy::TenantPools;
+    use axum::body;
     use axum::body::Body;
-    use axum::http::Request;
+    use axum::http::{header, Request};
+    use std::sync::Arc;
     use tower::ServiceExt as _;
 
     async fn login_page(query: &str) -> String {
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        let pools = crate::tenancy::TenantPools::new(pool.as_sqlite().unwrap().clone());
-        let app = super::OperatorConsole::new(
-            std::sync::Arc::new(pools),
-            super::SessionSecret::from_bytes(vec![3; 32]),
-        )
-        .read_only()
-        .router();
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        let pools = TenantPools::new(pool.as_sqlite().unwrap().clone());
+        let app = OperatorConsole::new(Arc::new(pools), SessionSecret::from_bytes(vec![3; 32]))
+            .read_only()
+            .router();
         let req = Request::get(format!("/login?{query}"))
             .body(Body::empty())
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
-        let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
-            .await
-            .unwrap();
+        let body = body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         String::from_utf8_lossy(&body).into_owned()
     }
 
     /// Console pages are never stored by a browser or a shared cache.
     #[tokio::test]
     async fn console_pages_are_no_store() {
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        let pools = crate::tenancy::TenantPools::new(pool.as_sqlite().unwrap().clone());
-        let app = super::OperatorConsole::new(
-            std::sync::Arc::new(pools),
-            super::SessionSecret::from_bytes(vec![3; 32]),
-        )
-        .read_only()
-        .router();
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        let pools = TenantPools::new(pool.as_sqlite().unwrap().clone());
+        let app = OperatorConsole::new(Arc::new(pools), SessionSecret::from_bytes(vec![3; 32]))
+            .read_only()
+            .router();
         for path in ["/login", "/orgs"] {
             let req = Request::get(path).body(Body::empty()).unwrap();
             let resp = app.clone().oneshot(req).await.unwrap();
-            let cc = resp.headers()[axum::http::header::CACHE_CONTROL]
-                .to_str()
-                .unwrap();
+            let cc = resp.headers()[header::CACHE_CONTROL].to_str().unwrap();
             assert!(
                 cc.contains("no-store") && cc.contains("private"),
                 "{path}: {cc}"
             );
-            let vary = resp.headers()[axum::http::header::VARY].to_str().unwrap();
+            let vary = resp.headers()[header::VARY].to_str().unwrap();
             assert!(vary.contains("Cookie"), "{path}: {vary}");
         }
     }
@@ -2802,8 +2785,8 @@ mod flash_tests {
     #[tokio::test]
     async fn a_refused_login_keeps_the_username() {
         use super::flash;
-        use axum::http::{header, HeaderMap};
-        let secret = super::SessionSecret::from_bytes(vec![3; 32]);
+        use axum::http::HeaderMap;
+        let secret = SessionSecret::from_bytes(vec![3; 32]);
         let refused = flash::Flash::Error("Invalid credentials");
         let resp = flash::signed_redirect(&secret, "/login", refused);
         let to = resp.headers()[header::LOCATION]
@@ -2825,9 +2808,9 @@ mod flash_tests {
         );
         assert!(long.headers().get(header::SET_COOKIE).is_none());
 
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        let pools = crate::tenancy::TenantPools::new(pool.as_sqlite().unwrap().clone());
-        let app = super::OperatorConsole::new(std::sync::Arc::new(pools), secret)
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        let pools = TenantPools::new(pool.as_sqlite().unwrap().clone());
+        let app = OperatorConsole::new(Arc::new(pools), secret)
             .read_only()
             .router();
         for (uri, shown) in [(to.as_str(), true), ("/login", false)] {
@@ -2836,7 +2819,7 @@ mod flash_tests {
                 .body(Body::empty())
                 .unwrap();
             let resp = app.clone().oneshot(req).await.unwrap();
-            let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await;
+            let body = body::to_bytes(resp.into_body(), 1 << 20).await;
             let page = String::from_utf8_lossy(&body.unwrap()).into_owned();
             assert_eq!(page.contains(r#"value="zoé;x""#), shown, "{uri}: {page}");
         }
@@ -2845,25 +2828,20 @@ mod flash_tests {
     /// A tenant user who lands on the apex is told to use the site's own host.
     #[tokio::test]
     async fn the_login_page_points_tenant_users_to_their_host() {
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        let pools = crate::tenancy::TenantPools::new(pool.as_sqlite().unwrap().clone());
-        let app = super::OperatorConsole::new(
-            std::sync::Arc::new(pools),
-            super::SessionSecret::from_bytes(vec![3; 32]),
-        )
-        .read_only()
-        .router()
-        .layer(axum::Extension(crate::tenancy::server::LinkApex::new(
-            "apps.test",
-        )));
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        let pools = TenantPools::new(pool.as_sqlite().unwrap().clone());
+        let app = OperatorConsole::new(Arc::new(pools), SessionSecret::from_bytes(vec![3; 32]))
+            .read_only()
+            .router()
+            .layer(axum::Extension(crate::tenancy::server::LinkApex::new(
+                "apps.test",
+            )));
         let req = Request::get("/login")
-            .header(axum::http::header::HOST, "apps.test:8080")
+            .header(header::HOST, "apps.test:8080")
             .body(Body::empty())
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
-        let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
-            .await
-            .unwrap();
+        let body = body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let page = String::from_utf8_lossy(&body);
         // No tagline configured: the default subtitle names the console.
         assert!(
@@ -3123,7 +3101,10 @@ mod sanitize_next_method_tests {
 
 #[cfg(test)]
 mod opbrand_tests {
-    use super::OpBrand;
+    use super::{LocalLogo, OpBrand};
+    #[cfg(feature = "config")]
+    use crate::config::BrandSettings;
+    use std::fs;
 
     /// Hardcoded fallback values when nothing is configured.
     #[test]
@@ -3156,13 +3137,12 @@ mod opbrand_tests {
     /// under a content-hashed URL.
     #[test]
     fn local_logo_reads_with_the_upload_checks() {
-        use super::LocalLogo;
         let dir = tempfile::tempdir().unwrap();
         let svg = dir.path().join("l.svg");
-        std::fs::write(&svg, b"<svg/>").unwrap();
+        fs::write(&svg, b"<svg/>").unwrap();
         assert!(LocalLogo::read(&svg).is_err());
         let png = dir.path().join("L.PNG");
-        std::fs::write(&png, b"png-bytes").unwrap();
+        fs::write(&png, b"png-bytes").unwrap();
         let logo = LocalLogo::read(&png).unwrap();
         assert_eq!(logo.content_type, "image/png");
         assert_eq!(logo.route, "/__static__/brand-logo.png");
@@ -3174,8 +3154,8 @@ mod opbrand_tests {
     fn local_logo_refuses_a_non_regular_file() {
         let dir = tempfile::tempdir().unwrap();
         let not_a_file = dir.path().join("logo.png");
-        std::fs::create_dir(&not_a_file).unwrap();
-        assert!(super::LocalLogo::read(&not_a_file).is_err());
+        fs::create_dir(&not_a_file).unwrap();
+        assert!(LocalLogo::read(&not_a_file).is_err());
     }
 
     /// A matching `If-None-Match` gets a bodiless 304 with the same ETag.
@@ -3184,8 +3164,8 @@ mod opbrand_tests {
         use axum::http::{header, HeaderMap, StatusCode};
         let dir = tempfile::tempdir().unwrap();
         let png = dir.path().join("l.png");
-        std::fs::write(&png, b"png-bytes").unwrap();
-        let logo = super::LocalLogo::read(&png).unwrap();
+        fs::write(&png, b"png-bytes").unwrap();
+        let logo = LocalLogo::read(&png).unwrap();
         let fresh = logo.response(&HeaderMap::new());
         assert_eq!(fresh.status(), StatusCode::OK);
         let etag = fresh.headers()[header::ETAG].clone();
@@ -3205,7 +3185,7 @@ mod opbrand_tests {
     #[test]
     fn apply_brand_settings_overrides_defaults() {
         let mut b = OpBrand::defaults();
-        let mut s = crate::config::BrandSettings::default();
+        let mut s = BrandSettings::default();
         s.name = Some("Acme Operator".into());
         s.tagline = Some("(prod)".into());
         s.primary_color = Some("#ff8800".into());
@@ -3225,7 +3205,7 @@ mod opbrand_tests {
     fn apply_brand_settings_empty_strings_skip() {
         let mut b = OpBrand::defaults();
         let original = b.name.clone();
-        let mut s = crate::config::BrandSettings::default();
+        let mut s = BrandSettings::default();
         s.name = Some(String::new());
         OpBrand::apply_brand_settings(&mut b, &s);
         assert_eq!(b.name, original);
@@ -3238,7 +3218,7 @@ mod opbrand_tests {
     #[test]
     fn apply_brand_settings_rejects_bad_hex() {
         let mut b = OpBrand::defaults();
-        let mut s = crate::config::BrandSettings::default();
+        let mut s = BrandSettings::default();
         s.primary_color = Some("not-a-color".into());
         OpBrand::apply_brand_settings(&mut b, &s);
         assert!(b.primary_color.is_none());
@@ -3251,7 +3231,7 @@ mod opbrand_tests {
     fn apply_brand_settings_rejects_bad_theme_mode() {
         let mut b = OpBrand::defaults();
         let original = b.theme_mode.clone();
-        let mut s = crate::config::BrandSettings::default();
+        let mut s = BrandSettings::default();
         s.theme_mode = Some("midnight".into());
         OpBrand::apply_brand_settings(&mut b, &s);
         assert_eq!(b.theme_mode, original);
@@ -3261,13 +3241,14 @@ mod opbrand_tests {
 #[cfg(all(test, feature = "sqlite"))]
 mod session_lifetime_tests {
     use super::*;
+    use std::time::Duration;
     use tower::ServiceExt as _;
 
     /// `operator_session_ttl` ends a console session that many seconds
     /// after sign-in, though its idle deadline has not passed.
     #[tokio::test]
     async fn the_operator_session_ttl_caps_a_console_session() {
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
         crate::testkit::create_tables_for::<auth::Operator>(&pool)
             .await
             .unwrap();
@@ -3276,7 +3257,7 @@ mod session_lifetime_tests {
             username: "op".into(),
             password_hash: "$hash".into(),
             active: true,
-            created_at: chrono::Utc::now(),
+            created_at: Utc::now(),
             password_changed_at: None,
             sessions_revoked_at: None,
         };
@@ -3284,12 +3265,12 @@ mod session_lifetime_tests {
         let secret = SessionSecret::from_bytes(b"operator-console-ttl-secret-32b!".to_vec());
         let pools = Arc::new(TenantPools::new(pool.as_sqlite().unwrap().clone()));
         let mut routes = crate::tenancy::RouteConfig::default();
-        routes.operator_session_ttl = std::time::Duration::from_secs(60);
+        routes.operator_session_ttl = Duration::from_secs(60);
         let app = OperatorConsole::new(pools, secret.clone())
             .read_only()
             .routes(&routes)
             .router_unlogged();
-        let now = chrono::Utc::now().timestamp();
+        let now = Utc::now().timestamp();
         let status = |signed_in_ago: i64| {
             let payload = SessionPayload {
                 oid: op.id.get().copied().unwrap(),
@@ -3302,7 +3283,7 @@ mod session_lifetime_tests {
                     header::COOKIE,
                     format!("{COOKIE_NAME}={}", session::encode(&secret, &payload)),
                 )
-                .body(axum::body::Body::empty())
+                .body(Body::empty())
                 .unwrap();
             let app = app.clone();
             async move { app.oneshot(req).await.unwrap().status() }
@@ -3314,7 +3295,7 @@ mod session_lifetime_tests {
     /// A renewal never moves the deadline past the configured lifetime.
     #[test]
     fn renewal_stays_inside_the_lifetime() {
-        let now = chrono::Utc::now().timestamp();
+        let now = Utc::now().timestamp();
         let p = SessionPayload {
             oid: 1,
             // An older cookie's far deadline.
@@ -3333,7 +3314,7 @@ mod session_lifetime_tests {
             p.iat + 60
         );
         assert_eq!(
-            session::lifetime_secs(std::time::Duration::from_secs(7 * 86_400)),
+            session::lifetime_secs(Duration::from_secs(7 * 86_400)),
             12 * 3600
         );
     }
@@ -3342,6 +3323,7 @@ mod session_lifetime_tests {
 #[cfg(all(test, feature = "sqlite", feature = "testkit"))]
 mod unsaved_operator_tests {
     use super::*;
+    use crate::orm::audit::AuditLog;
     use crate::sql::Auto;
 
     fn operator(id: Auto<i64>) -> auth::Operator {
@@ -3350,26 +3332,22 @@ mod unsaved_operator_tests {
             username: "ghost".into(),
             password_hash: "x".into(),
             active: true,
-            created_at: chrono::Utc::now(),
+            created_at: Utc::now(),
             password_changed_at: None,
             sessions_revoked_at: None,
         }
     }
 
-    async fn audit_rows(pool: &crate::sql::Pool) -> usize {
+    async fn audit_rows(pool: &Pool) -> usize {
         use crate::sql::FetcherPool as _;
-        crate::orm::audit::AuditLog::objects()
-            .fetch(pool)
-            .await
-            .unwrap()
-            .len()
+        AuditLog::objects().fetch(pool).await.unwrap().len()
     }
 
     /// An operator never saved must not leave an audit row for operator 0.
     #[tokio::test]
     async fn an_unsaved_operator_writes_no_audit_row() {
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        crate::testkit::create_tables_for::<crate::orm::audit::AuditLog>(&pool)
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        crate::testkit::create_tables_for::<AuditLog>(&pool)
             .await
             .unwrap();
         let r = record_registry_audit(
@@ -3378,10 +3356,10 @@ mod unsaved_operator_tests {
             "acme",
             &operator(Auto::Unset),
             "edit",
-            serde_json::Map::new(),
+            Map::new(),
         )
         .await;
-        assert!(matches!(r, Err(crate::sql::UnsavedRow { .. })), "{r:?}");
+        assert!(matches!(r, Err(UnsavedRow { .. })), "{r:?}");
         assert_eq!(audit_rows(&pool).await, 0);
 
         record_registry_audit(
@@ -3390,7 +3368,7 @@ mod unsaved_operator_tests {
             "acme",
             &operator(Auto::Set(3)),
             "edit",
-            serde_json::Map::new(),
+            Map::new(),
         )
         .await
         .unwrap();

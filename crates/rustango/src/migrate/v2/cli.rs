@@ -1,14 +1,24 @@
 //! `manage dbmigrate <verb>` (11.1): the engine v2 command group. Each
 //! verb refuses an engine v1 project and names the command for it.
 
+use super::ledger::{Ledger, Row, RowState};
+use super::load::Project;
+use super::render::Place;
+use super::squash::PruneGate;
+use crate::migrate::snapshot::SchemaSnapshot;
+use crate::server::shutdown::StopOnSignal;
+use crate::{cli_args, migrate};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
-use super::run::RunAs;
+use super::run::{Options, Report, RunAs};
 use super::state::{Backend, Target};
-use super::LoadError;
+use super::{ledger, load, make, merge, probe, render, run, squash, LoadError};
 use crate::cli_args::{Parsed, Spec};
-use crate::migrate::MigrateError;
+use crate::migrate::{file, snapshot, MigrateError};
 use crate::sql::Pool;
 
 /// The verbs; `make`, `sql` and `check --offline` need no database (a
@@ -87,7 +97,7 @@ fn backend_named(s: &str) -> Result<Backend, MigrateError> {
 fn backends(p: &Parsed, pool: &Pool) -> Result<Vec<Backend>, MigrateError> {
     match p.value("--backends")? {
         Some(list) => list.split(',').map(|s| backend_named(s.trim())).collect(),
-        None => Ok(vec![super::run::backend_of(pool)]),
+        None => Ok(vec![run::backend_of(pool)]),
     }
 }
 
@@ -133,7 +143,7 @@ pub(crate) trait Fleet: Sync {
         dir: &Path,
         folder: &Path,
         id: &str,
-    ) -> Result<super::squash::PruneGate, MigrateError>;
+    ) -> Result<PruneGate, MigrateError>;
 }
 
 /// A verb's output under tenancy.
@@ -161,12 +171,7 @@ impl Fleet for NoFleet {
     async fn backends(&self) -> Result<Vec<Backend>, MigrateError> {
         match *self {}
     }
-    async fn prune_gate(
-        &self,
-        _: &Path,
-        _: &Path,
-        _: &str,
-    ) -> Result<super::squash::PruneGate, MigrateError> {
+    async fn prune_gate(&self, _: &Path, _: &Path, _: &str) -> Result<PruneGate, MigrateError> {
         match *self {}
     }
 }
@@ -188,56 +193,56 @@ pub(crate) async fn run<W: Write + Send, F: Fleet>(
     if !matches!(verb, "" | "help" | "--help" | "-h") {
         if pool_free(args) {
             // An offline verb never needs the server: refused when it answers.
-            if let Some(e) = super::ledger::refusal(pool).await {
+            if let Some(e) = ledger::refusal(pool).await {
                 return Err(e);
             }
         } else {
-            super::ledger::refuse_unsupported(pool).await?;
+            ledger::refuse_unsupported(pool).await?;
         }
     }
     // A typo is refused, never ignored; the fleet parses its own verbs.
     let p = &match flags_of(verb, route, rest) {
-        Some(spec) => crate::cli_args::parse(rest, spec)?,
+        Some(spec) => cli_args::parse(rest, spec)?,
         None => Parsed::default(),
     };
     match (verb, route) {
         ("make", _) if p.value("--rebase")?.is_some() => {
-            crate::migrate::boxed(|| rebase(pool, dir, p, w)).await
+            migrate::boxed(|| rebase(pool, dir, p, w)).await
         }
         ("make", _) if p.has("--merge") => {
-            let path = super::merge::merge(dir, &app_folder(dir, p)?).map_err(load)?;
+            let path = merge::merge(dir, &app_folder(dir, p)?).map_err(load)?;
             writeln!(w, "Wrote {}", path.display()).map_err(io)
         }
         ("make", _) => make(pool, matches!(route, Route::Fleet(_)), dir, p, w),
         ("apply", Route::Single(pool)) => {
             // SIGTERM or Ctrl-C: the unit in flight finishes, then it stops (6.11).
-            let on_signal = crate::server::shutdown::StopOnSignal::listen();
-            crate::migrate::boxed(|| apply(pool, dir, rest, w, on_signal.flag())).await
+            let on_signal = StopOnSignal::listen();
+            migrate::boxed(|| apply(pool, dir, rest, w, on_signal.flag())).await
         }
         ("down", Route::Single(pool)) => {
             // As `apply`: the unit in flight finishes, the row records `stopped`.
-            let on_signal = crate::server::shutdown::StopOnSignal::listen();
-            crate::migrate::boxed(|| down(pool, dir, rest, w, on_signal.flag())).await
+            let on_signal = StopOnSignal::listen();
+            migrate::boxed(|| down(pool, dir, rest, w, on_signal.flag())).await
         }
-        ("status", Route::Single(pool)) => crate::migrate::boxed(|| status(pool, dir, p, w)).await,
+        ("status", Route::Single(pool)) => migrate::boxed(|| status(pool, dir, p, w)).await,
         ("check", Route::Single(pool)) if p.has("--drift") => {
-            crate::migrate::boxed(|| drift(pool, dir, p, w)).await
+            migrate::boxed(|| drift(pool, dir, p, w)).await
         }
         // Boxed: the fleet futures are large in debug builds.
-        ("apply", Route::Fleet(f)) => crate::migrate::boxed(|| f.apply(dir, rest, w)).await,
-        ("down", Route::Fleet(f)) => crate::migrate::boxed(|| f.down(dir, rest, w)).await,
-        ("status", Route::Fleet(f)) => crate::migrate::boxed(|| f.status(dir, rest, w)).await,
+        ("apply", Route::Fleet(f)) => migrate::boxed(|| f.apply(dir, rest, w)).await,
+        ("down", Route::Fleet(f)) => migrate::boxed(|| f.down(dir, rest, w)).await,
+        ("status", Route::Fleet(f)) => migrate::boxed(|| f.status(dir, rest, w)).await,
         ("check", Route::Fleet(f)) if rest.iter().any(|a| a == "--drift") => {
-            crate::migrate::boxed(|| f.drift(dir, rest, w)).await
+            migrate::boxed(|| f.drift(dir, rest, w)).await
         }
         ("check", _) => {
-            crate::migrate::boxed(|| check(pool, matches!(route, Route::Fleet(_)), dir, p, w)).await
+            migrate::boxed(|| check(pool, matches!(route, Route::Fleet(_)), dir, p, w)).await
         }
         ("sql", _) => {
             // `--dialect` reads nothing; the fleet's backends need the registry.
             let defaults = match route {
                 _ if p.value("--dialect")?.is_some() => Vec::new(),
-                Route::Single(p) => vec![super::run::backend_of(p)],
+                Route::Single(p) => vec![run::backend_of(p)],
                 Route::Fleet(f) => f.backends().await?,
             };
             sql(&defaults, dir, p, w)
@@ -272,9 +277,8 @@ fn make<W: Write>(
                 .unwrap_or_default())
         };
         let folder = app_folder(dir, p)?;
-        let made =
-            super::make::make_data_rust(dir, &folder, name, &list("--tables")?, &list("--write")?)
-                .map_err(load)?;
+        let made = make::make_data_rust(dir, &folder, name, &list("--tables")?, &list("--write")?)
+            .map_err(load)?;
         writeln!(w, "Wrote {}", made.path.display()).map_err(io)?;
         for l in &made.lines {
             writeln!(w, "  {l}").map_err(io)?;
@@ -317,37 +321,32 @@ fn make<W: Write>(
     };
     crate::migrate::make::check_models()?;
     // Its snapshots hold every scope at once.
-    crate::migrate::snapshot::check_unscoped_object_names()?;
+    snapshot::check_unscoped_object_names()?;
     let app = p.value("--app")?;
     // An app with migrations but no model is most likely one the linker dropped.
     let apps: Vec<String> = match app {
         Some(app) => vec![app.to_owned()],
-        None => super::load::load_project(dir)
+        None => load::load_project(dir)
             .map_err(load)?
             .files
             .iter()
             .map(|f| f.file.app.clone())
             .filter(|a| a != "project")
-            .collect::<std::collections::BTreeSet<_>>()
+            .collect::<BTreeSet<_>>()
             .into_iter()
             .collect(),
     };
-    for line in super::make::seen_report(&super::make::models_seen(app), &apps) {
+    for line in super::make::seen_report(&make::models_seen(app), &apps) {
         writeln!(w, "{line}").map_err(io)?;
     }
     let (folder, models): (PathBuf, _) = match app {
         Some(app) => (
-            crate::migrate::file::project_root_of(dir)
-                .join(app)
-                .join("migrations"),
-            crate::migrate::snapshot::SchemaSnapshot::from_registry_for_app(app),
+            file::project_root_of(dir).join(app).join("migrations"),
+            SchemaSnapshot::from_registry_for_app(app),
         ),
-        None => (
-            dir.to_path_buf(),
-            crate::migrate::snapshot::SchemaSnapshot::from_registry(),
-        ),
+        None => (dir.to_path_buf(), SchemaSnapshot::from_registry()),
     };
-    match super::make::make(dir, &folder, &models, &opts).map_err(load)? {
+    match make::make(dir, &folder, &models, &opts).map_err(load)? {
         None => writeln!(w, "No changes detected.").map_err(io),
         Some(made) if opts.dry_run => Err(MigrateError::Validation(format!(
             "the models have changes no migration has: {} (run `manage dbmigrate make`)",
@@ -373,13 +372,13 @@ async fn prune_gate<F: Fleet>(
     dir: &Path,
     p: &Parsed,
     id: &str,
-) -> Result<super::squash::PruneGate, MigrateError> {
+) -> Result<PruneGate, MigrateError> {
     if p.has("--assume-all-applied") {
-        return Ok(super::squash::PruneGate::Assumed);
+        return Ok(PruneGate::Assumed);
     }
     let folder = app_folder(dir, p)?;
-    let project = super::load::load_project(dir).map_err(load)?;
-    let checkpoint = &super::squash::squash_checkpoint(&project, &folder, id)
+    let project = load::load_project(dir).map_err(load)?;
+    let checkpoint = &squash::squash_checkpoint(&project, &folder, id)
         .map_err(load)?
         .file;
     match route {
@@ -387,10 +386,10 @@ async fn prune_gate<F: Fleet>(
             let state = own_row(pool, checkpoint, id)
                 .await?
                 .as_ref()
-                .map(super::ledger::Row::known_state)
+                .map(Row::known_state)
                 .transpose()?;
-            Ok(super::squash::PruneGate::Here {
-                applied: state == Some(super::ledger::RowState::Applied),
+            Ok(PruneGate::Here {
+                applied: state == Some(RowState::Applied),
             })
         }
         Route::Fleet(f) => f.prune_gate(dir, &folder, id).await,
@@ -403,10 +402,10 @@ async fn own_row(
     pool: &Pool,
     file: &super::format::File,
     id: &str,
-) -> Result<Option<super::ledger::Row>, MigrateError> {
+) -> Result<Option<Row>, MigrateError> {
     let db = file.database.as_deref().map(alias_pool).transpose()?;
     let pool = db.as_ref().map_or(pool, |(_, p)| p);
-    let rows = super::ledger::Ledger::default_names().rows(pool).await?;
+    let rows = Ledger::default_names().rows(pool).await?;
     Ok(rows.into_iter().find(|r| r.app == file.app && r.id == id))
 }
 
@@ -415,10 +414,10 @@ fn prune_with<W: Write>(
     dir: &Path,
     p: &Parsed,
     id: &str,
-    gate: &super::squash::PruneGate,
+    gate: &PruneGate,
     w: &mut W,
 ) -> Result<(), MigrateError> {
-    let removed = super::squash::prune(dir, &app_folder(dir, p)?, id, gate).map_err(load)?;
+    let removed = squash::prune(dir, &app_folder(dir, p)?, id, gate).map_err(load)?;
     for gone in removed {
         writeln!(w, "Removed {}", gone.display()).map_err(io)?;
     }
@@ -435,20 +434,18 @@ fn make_squash<W: Write>(dir: &Path, p: &Parsed, w: &mut W) -> Result<(), Migrat
     let folder = if app.as_str() == "project" {
         dir.to_path_buf()
     } else {
-        crate::migrate::file::project_root_of(dir)
+        file::project_root_of(dir)
             .join(app.as_str())
             .join("migrations")
     };
-    let path = super::squash::squash(dir, &folder, app, from, to).map_err(load)?;
+    let path = squash::squash(dir, &folder, app, from, to).map_err(load)?;
     writeln!(w, "Wrote {}", path.display()).map_err(io)
 }
 
 /// The folder `--app` names, else the flat one.
 fn app_folder(dir: &Path, p: &Parsed) -> Result<PathBuf, MigrateError> {
     Ok(match p.value("--app")? {
-        Some(app) => crate::migrate::file::project_root_of(dir)
-            .join(app)
-            .join("migrations"),
+        Some(app) => file::project_root_of(dir).join(app).join("migrations"),
         None => dir.to_path_buf(),
     })
 }
@@ -463,11 +460,11 @@ async fn rebase<W: Write>(
 ) -> Result<(), MigrateError> {
     let id = p.value("--rebase")?.unwrap_or_default();
     let folder = app_folder(dir, p)?;
-    let mine = super::merge::leaf_file(&folder, id).map_err(load)?;
+    let mine = merge::leaf_file(&folder, id).map_err(load)?;
     let applied = own_row(pool, &mine.file, id).await?.is_some();
-    let shared = super::merge::on_remote_branch(&folder.join(format!("{id}.json")));
+    let shared = merge::on_remote_branch(&folder.join(format!("{id}.json")));
     let force = p.has("--force");
-    let path = super::merge::rebase(dir, &folder, id, applied, shared, force).map_err(load)?;
+    let path = merge::rebase(dir, &folder, id, applied, shared, force).map_err(load)?;
     writeln!(w, "Moved {id} to {}", path.display()).map_err(io)
 }
 
@@ -532,8 +529,8 @@ impl Overrides {
     }
 
     /// `base` with these overrides.
-    pub(crate) fn opts(&self, base: super::run::Options) -> super::run::Options {
-        super::run::Options {
+    pub(crate) fn opts(&self, base: Options) -> Options {
+        Options {
             accept_step_change: self.step_change.clone(),
             accept_drift: self.drift.clone(),
             accept_archive_size: self.archive_size,
@@ -647,7 +644,7 @@ fn flags_of<F: Fleet>(
 pub(crate) fn write_back<W: Write + ?Sized>(
     w: &mut W,
     label: Option<&str>,
-    report: &super::run::Report,
+    report: &Report,
     dry_run: bool,
 ) -> Result<(), MigrateError> {
     let head = label.map(|l| format!("{l}: ")).unwrap_or_default();
@@ -679,9 +676,9 @@ pub(crate) async fn apply<W: Write>(
     dir: &Path,
     args: &[String],
     w: &mut W,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    stop: Arc<AtomicBool>,
 ) -> Result<(), MigrateError> {
-    let p = crate::cli_args::parse(args, &APPLY)?;
+    let p = cli_args::parse(args, &APPLY)?;
     let max_duration = p
         .value("--max-duration")?
         .map(|v| {
@@ -694,21 +691,21 @@ pub(crate) async fn apply<W: Write>(
     let target = p.positional(0).map(String::as_str);
     let db = database(&p)?;
     let pool = db.as_ref().map_or(pool, |(_, p)| p);
-    let opts = Overrides::of(&p)?.opts(super::run::Options {
+    let opts = Overrides::of(&p)?.opts(Options {
         database: db.as_ref().map(|(d, _)| d.clone()),
         max_duration,
         per_run_limits: true,
         dry_run: p.has("--plan") || p.has("--dry-run"),
         up_to: target.map(str::to_owned),
         stop: Some(stop.clone()),
-        ..super::run::Options::default()
+        ..Options::default()
     });
     // An applied target with later rows means rolling back (decision 6).
     if let Some(t) = target {
         // An alias file's ledger is on its own database, `--database` or not.
         let alias = match &db {
             Some(_) => None,
-            None => super::run::database_of(dir, t)
+            None => run::database_of(dir, t)
                 .map_err(run_err)?
                 .map(|d| alias_pool(&d))
                 .transpose()?,
@@ -716,14 +713,14 @@ pub(crate) async fn apply<W: Write>(
         let (pool, opts) = match &alias {
             Some((d, p)) => (
                 p,
-                super::run::Options {
+                Options {
                     database: Some(d.clone()),
                     ..opts.clone()
                 },
             ),
             None => (pool, opts.clone()),
         };
-        let later = super::run::applied_after(pool, dir, &opts, t)
+        let later = run::applied_after(pool, dir, &opts, t)
             .await
             .map_err(run_err)?;
         if let Some(later) = later {
@@ -737,19 +734,19 @@ pub(crate) async fn apply<W: Write>(
                     later.join(", ")
                 )));
             }
-            let report = super::run::downgrade_to(pool, dir, t, &opts)
+            let report = run::downgrade_to(pool, dir, t, &opts)
                 .await
                 .map_err(run_err)?;
             write_back(w, None, &report, opts.dry_run)?;
             return stopped(w, report.stopped);
         }
     }
-    super::run::refuse_pending_alias_deps(pool, dir, &opts)
+    run::refuse_pending_alias_deps(pool, dir, &opts)
         .await
         .map_err(run_err)?;
     if !opts.dry_run && target.is_none() {
-        let project = super::load::load_project(dir).map_err(load)?;
-        let ledger = super::ledger::Ledger::of(&opts);
+        let project = load::load_project(dir).map_err(load)?;
+        let ledger = Ledger::of(&opts);
         for (c, _) in pending_contracts(
             pool,
             &project,
@@ -768,9 +765,7 @@ pub(crate) async fn apply<W: Write>(
             .map_err(io)?;
         }
     }
-    let report = super::run::migrate(pool, dir, &opts)
-        .await
-        .map_err(run_err)?;
+    let report = run::migrate(pool, dir, &opts).await.map_err(run_err)?;
     for p in &report.planned {
         writeln!(w, "{p}").map_err(io)?;
     }
@@ -782,7 +777,7 @@ pub(crate) async fn apply<W: Write>(
         writeln!(w, "Applied {id}").map_err(io)?;
     }
     if let Some(why) = report.stopped {
-        writeln!(w, "{}: {why}", super::run::STOPPED).map_err(io)?;
+        writeln!(w, "{}: {why}", run::STOPPED).map_err(io)?;
         // Work is pending: the exit code says resumable, never success.
         return Err(MigrateError::Stopped(why));
     }
@@ -799,16 +794,16 @@ pub(crate) async fn down<W: Write>(
     dir: &Path,
     args: &[String],
     w: &mut W,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    stop: Arc<AtomicBool>,
 ) -> Result<(), MigrateError> {
-    let p = crate::cli_args::parse(args, &DOWN)?;
+    let p = cli_args::parse(args, &DOWN)?;
     let back = Back::of(&p)?;
     let db = database(&p)?;
     let pool = db.as_ref().map_or(pool, |(_, p)| p);
-    let opts = super::run::Options {
+    let opts = Options {
         database: db.as_ref().map(|(d, _)| d.clone()),
         stop: Some(stop),
-        ..back.opts(super::run::Options::default())
+        ..back.opts(Options::default())
     };
     let report = back.run(pool, dir, &opts).await?;
     write_back(w, None, &report, back.dry_run())?;
@@ -822,7 +817,7 @@ pub(crate) fn stopped<W: Write + ?Sized>(
 ) -> Result<(), MigrateError> {
     match why {
         Some(why) => {
-            writeln!(w, "{}: {why}", super::run::STOPPED).map_err(io)?;
+            writeln!(w, "{}: {why}", run::STOPPED).map_err(io)?;
             Err(MigrateError::Stopped(why))
         }
         None => Ok(()),
@@ -859,8 +854,8 @@ impl<'a> Back<'a> {
     }
 
     /// `base` with these flags.
-    pub(crate) fn opts(&self, base: super::run::Options) -> super::run::Options {
-        super::run::Options {
+    pub(crate) fn opts(&self, base: Options) -> Options {
+        Options {
             dry_run: self.dry_run,
             accept_data_loss: self.accept_data_loss,
             cascade: self.cascade,
@@ -889,8 +884,8 @@ impl<'a> Back<'a> {
         &self,
         pool: &Pool,
         dir: &Path,
-        opts: &super::run::Options,
-    ) -> Result<super::run::Report, MigrateError> {
+        opts: &Options,
+    ) -> Result<Report, MigrateError> {
         self.run_steps(pool, dir, opts, self.steps).await
     }
 
@@ -899,12 +894,12 @@ impl<'a> Back<'a> {
         &self,
         pool: &Pool,
         dir: &Path,
-        opts: &super::run::Options,
+        opts: &Options,
         steps: usize,
-    ) -> Result<super::run::Report, MigrateError> {
+    ) -> Result<Report, MigrateError> {
         match self.to {
-            Some(to) => super::run::downgrade_to(pool, dir, to, opts).await,
-            None => super::run::downgrade(pool, dir, steps, opts).await,
+            Some(to) => run::downgrade_to(pool, dir, to, opts).await,
+            None => run::downgrade(pool, dir, steps, opts).await,
         }
         .map_err(run_err)
     }
@@ -916,12 +911,12 @@ async fn status<W: Write>(
     p: &Parsed,
     w: &mut W,
 ) -> Result<(), MigrateError> {
-    let project = super::load::load_project(dir).map_err(load)?;
+    let project = load::load_project(dir).map_err(load)?;
     let db = database(p)?;
     let pool = db.as_ref().map_or(pool, |(_, p)| p);
-    let opts = super::run::Options {
+    let opts = Options {
         database: db.as_ref().map(|(d, _)| d.clone()),
-        ..super::run::Options::default()
+        ..Options::default()
     };
     for line in status_lines(pool, &project, &opts).await? {
         writeln!(w, "{line}").map_err(io)?;
@@ -935,11 +930,11 @@ async fn status<W: Write>(
 /// Reading the ledger.
 pub(crate) async fn status_lines(
     pool: &Pool,
-    project: &super::load::Project,
-    opts: &super::run::Options,
+    project: &Project,
+    opts: &Options,
 ) -> Result<Vec<String>, MigrateError> {
-    use super::ledger::{ReadState, RowState};
-    let ledger = super::ledger::Ledger::of(opts);
+    use super::ledger::ReadState;
+    let ledger = Ledger::of(opts);
     let rows = ledger.rows(pool).await?;
     let contracts = pending_contracts(
         pool,
@@ -963,10 +958,10 @@ pub(crate) async fn status_lines(
             };
             let note = match row {
                 Some(r) if r.error_class.as_deref() == Some("stopped") => {
-                    format!(" ({})", super::run::STOPPED)
+                    format!(" ({})", run::STOPPED)
                 }
                 Some(
-                    r @ super::ledger::Row {
+                    r @ Row {
                         state: ReadState::Newer(raw),
                         ..
                     },
@@ -993,8 +988,8 @@ pub(crate) async fn status_lines(
 /// Reading the ledger.
 pub(crate) async fn pending_contracts<'p>(
     pool: &Pool,
-    project: &'p super::load::Project,
-    ledger: &super::ledger::Ledger,
+    project: &'p Project,
+    ledger: &Ledger,
     chains: &[Target],
     db: Option<&str>,
 ) -> Result<Vec<(&'p super::load::Loaded, Option<i64>)>, MigrateError> {
@@ -1038,27 +1033,21 @@ async fn check<W: Write>(
         return drift(pool, dir, p, w).await;
     }
     // Its snapshots hold every scope at once.
-    crate::migrate::snapshot::check_unscoped_object_names()?;
+    snapshot::check_unscoped_object_names()?;
     // The project app, then each app with files of its own.
-    let project = super::load::load_project(dir).map_err(load)?;
-    let root = crate::migrate::file::project_root_of(dir);
-    let apps: std::collections::BTreeSet<&str> = project
+    let project = load::load_project(dir).map_err(load)?;
+    let root = file::project_root_of(dir);
+    let apps: BTreeSet<&str> = project
         .files
         .iter()
         .map(|f| f.file.app.as_str())
         .filter(|a| *a != "project")
         .collect();
-    let mut models = vec![(
-        dir.to_path_buf(),
-        crate::migrate::snapshot::SchemaSnapshot::from_registry(),
-    )];
+    let mut models = vec![(dir.to_path_buf(), SchemaSnapshot::from_registry())];
     for app in apps {
         let folder = root.join(app).join("migrations");
         if folder.is_dir() {
-            models.push((
-                folder,
-                crate::migrate::snapshot::SchemaSnapshot::from_registry_for_app(app),
-            ));
+            models.push((folder, SchemaSnapshot::from_registry_for_app(app)));
         }
     }
     let online = (!p.has("--offline")).then_some(pool);
@@ -1102,7 +1091,7 @@ async fn drift<W: Write>(
         Some(other) => return Err(usage(format!("--target {other}: `registry` or `tenant`"))),
     };
     // Files that do not load are refused, as on every other verb.
-    let project = super::load::load_project(dir).map_err(load)?;
+    let project = load::load_project(dir).map_err(load)?;
     let Some(drift) = drift_report(pool, &project, run_as).await? else {
         writeln!(w, "{NOTHING_APPLIED}").map_err(io)?;
         return Ok(());
@@ -1137,18 +1126,18 @@ pub(crate) struct Drift {
 /// A stored body that does not replay, or reading the ledger or catalog.
 pub(crate) async fn drift_report(
     pool: &Pool,
-    project: &super::load::Project,
+    project: &Project,
     run_as: RunAs,
 ) -> Result<Option<Drift>, MigrateError> {
-    let ledger = super::ledger::Ledger::default_names();
+    let ledger = Ledger::default_names();
     let rows = ledger.rows(pool).await?;
     // A row a newer release wrote may be applied: without it drift is guesswork.
     for r in &rows {
         r.known_state()?;
     }
-    let applied: Vec<&super::ledger::Row> = rows
+    let applied: Vec<&Row> = rows
         .iter()
-        .filter(|r| r.state == super::ledger::RowState::Applied)
+        .filter(|r| r.state == RowState::Applied)
         .collect();
     let placement = crate::migrate::places::Placement::for_run(pool).await?;
     let catalog = |e: super::catalog::CatalogError| MigrateError::Validation(e.to_string());
@@ -1169,12 +1158,12 @@ pub(crate) async fn drift_report(
         };
         let state = hist.state_before(hist.len(), &ctx).map_err(load)?;
         // The registry chain puts them where tenant paths find them (8.2).
-        let home = (target == Target::Registry).then_some(super::render::EXTENSIONS_SCHEMA);
-        let mut found = super::probe::missing_extensions(pool, &state.extensions, home)
+        let home = (target == Target::Registry).then_some(render::EXTENSIONS_SCHEMA);
+        let mut found = probe::missing_extensions(pool, &state.extensions, home)
             .await
             .map_err(catalog)?;
         found.extend(
-            super::probe::drift(pool, &state, super::render::Place::Run(&placement))
+            probe::drift(pool, &state, Place::Run(&placement))
                 .await
                 .map_err(catalog)?,
         );
@@ -1187,7 +1176,7 @@ pub(crate) async fn drift_report(
     };
     for (c, _) in pending_contracts(pool, project, &ledger, run_as.chains(), None).await? {
         for e in &c.file.operations {
-            if let Some((table, column)) = super::make::drops_default(&e.op) {
+            if let Some((table, column)) = make::drops_default(&e.op) {
                 out.notes.push(format!(
                     "note: `{table}.{column}` keeps a temporary default until contract file {} \
                      runs",
@@ -1215,22 +1204,21 @@ fn sql<W: Write>(
         Some(d) => vec![backend_named(d)?],
         None => defaults.to_vec(),
     };
-    let project = super::load::load_project(dir).map_err(load)?;
-    let idx = super::run::named_in(&project, target)
+    let project = load::load_project(dir).map_err(load)?;
+    let idx = run::named_in(&project, target)
         .map_err(load)?
         .ok_or_else(|| usage(format!("no migration `{target}`")))?;
     // Logical names: no connection says where each schema is.
     let mut logical: Vec<String> = Vec::new();
-    super::load::replay_with(&project, |_, i, st| {
+    load::replay_with(&project, |_, i, st| {
         if i == idx {
             logical = super::state::logical_schemas(st);
         }
     })
     .map_err(load)?;
-    let places = super::render::Place::Logical.describe(logical.iter().map(String::as_str));
+    let places = Place::Logical.describe(logical.iter().map(String::as_str));
     for b in list {
-        let units = super::render::render_project(&project, b, super::render::Place::Logical)
-            .map_err(load)?;
+        let units = render::render_project(&project, b, Place::Logical).map_err(load)?;
         let mine = units
             .into_iter()
             .find(|(i, _)| *i == idx)
@@ -1240,13 +1228,13 @@ fn sql<W: Write>(
         if let Some(p) = &places {
             writeln!(w, "{p}").map_err(io)?;
         }
-        write!(w, "{}", super::render::golden(&mine)).map_err(io)?;
+        write!(w, "{}", render::golden(&mine)).map_err(io)?;
     }
     Ok(())
 }
 
 fn adopt<W: Write>(pool: &Pool, dir: &Path, w: &mut W) -> Result<(), MigrateError> {
-    let report = super::adopt::adopt(dir, super::run::backend_of(pool)).map_err(load)?;
+    let report = super::adopt::adopt(dir, run::backend_of(pool)).map_err(load)?;
     for p in &report.written {
         writeln!(w, "Wrote {}", p.display()).map_err(io)?;
     }

@@ -13,6 +13,7 @@ use rustango::tenancy::{
 };
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango::two_tenants_test;
+use tokio::task::JoinSet;
 
 fn names(tools: &[&str]) -> Vec<String> {
     tools.iter().map(|t| (*t).to_owned()).collect()
@@ -117,7 +118,7 @@ async fn all_or_nothing<DB: TenantDb>(tt: &TwoTenants<DB>) {
 /// Callers that race for the same names add each one once.
 async fn racing_callers_add_no_doubles<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let (pool, tenant) = with_skill(tt, Side::A).await;
-    let mut calls = tokio::task::JoinSet::new();
+    let mut calls = JoinSet::new();
     for _ in 0..6 {
         let (p, t) = (pool.clone(), tenant.clone());
         calls.spawn(async move {
@@ -169,7 +170,7 @@ async fn a_new_user_key_is_all_or_nothing<DB: TenantDb>(tt: &TwoTenants<DB>) {
 /// Callers that race for one name: one gets it, the others hear it is taken.
 async fn a_taken_agent_name_is_a_duplicate<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let pool = tt.pool(Side::A).await.unwrap();
-    let mut calls = tokio::task::JoinSet::new();
+    let mut calls = JoinSet::new();
     for _ in 0..3 {
         let p = pool.clone();
         calls.spawn(async move { create_agent(&p, "bot").await.map(|_| ()) });

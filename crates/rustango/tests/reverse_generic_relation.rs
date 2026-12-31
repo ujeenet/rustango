@@ -9,6 +9,7 @@ use rustango::core::Model as _;
 use rustango::orm::contenttypes;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
+use std::collections::HashSet;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "rgr_post")]
@@ -137,7 +138,7 @@ async fn fetch_reverse_generic_returns_matching_rows() {
         .expect("fetch_reverse_generic");
 
     assert_eq!(rows.len(), 2, "should find both tags for post #1");
-    let names: std::collections::HashSet<String> = rows
+    let names: HashSet<String> = rows
         .iter()
         .filter_map(|r| r.get("name").and_then(|v| v.as_str()).map(str::to_owned))
         .collect();
@@ -272,14 +273,14 @@ async fn prefetch_reverse_generic_groups_children_by_parent_pk() {
     .expect("prefetch");
 
     assert_eq!(grouped.len(), 2);
-    let post1_tags: std::collections::HashSet<String> = grouped[&post1_pk]
+    let post1_tags: HashSet<String> = grouped[&post1_pk]
         .iter()
         .filter_map(|r| r.get("name").and_then(|v| v.as_str()).map(str::to_owned))
         .collect();
     assert!(post1_tags.contains("rust"));
     assert!(post1_tags.contains("web"));
 
-    let post2_tags: std::collections::HashSet<String> = grouped[&post2_pk]
+    let post2_tags: HashSet<String> = grouped[&post2_pk]
         .iter()
         .filter_map(|r| r.get("name").and_then(|v| v.as_str()).map(str::to_owned))
         .collect();

@@ -6,6 +6,9 @@
 //! `RUSTANGO_OPERATOR_REQUIRE_TOTP=1` makes every operator enroll there
 //! before the first session.
 
+use crate::crypto::aead;
+use crate::crypto::aead::KeyStatus;
+use crate::sql::{ExecError, Pool};
 use axum::body::Body;
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Response};
@@ -13,13 +16,14 @@ use axum::response::{IntoResponse as _, Redirect};
 use axum::Extension;
 use serde::Deserialize;
 use tera::Context;
+use tokio::sync::OnceCell;
 
 use super::{
     emit_registry_audit, flash, inject_op_brand, render, sanitize_next, start_session,
     urlencoding_lite, ConsoleState,
 };
 use crate::admin::totp_store::Stored;
-use crate::auth::login_throttle::CodeStep;
+use crate::auth::login_throttle::{ClientIp, CodeStep, LoginScope};
 use crate::auth::signed_cookie::PendingSecondFactor as Pending;
 use crate::auth::totp::TotpSecret;
 use crate::http::api_errors::ApiError;
@@ -46,7 +50,7 @@ pub(super) struct Gate {
     /// Set once `rustango_operator_totp` exists. Without it an optional
     /// policy signs in on the password (no device can exist); a read error
     /// on a table that exists fails closed.
-    ensured: tokio::sync::OnceCell<()>,
+    ensured: OnceCell<()>,
 }
 
 impl Gate {
@@ -58,11 +62,11 @@ impl Gate {
             } else {
                 Policy::Optional
             },
-            ensured: tokio::sync::OnceCell::new(),
+            ensured: OnceCell::new(),
         }
     }
 
-    async fn ensure(&self, registry: &crate::sql::Pool) {
+    async fn ensure(&self, registry: &Pool) {
         let made = self
             .ensured
             .get_or_try_init(|| operator_totp::ensure_table(registry))
@@ -82,19 +86,12 @@ pub(super) enum Owed {
     Enrollment,
 }
 
-pub(super) async fn owed(
-    state: &ConsoleState,
-    op: &auth::Operator,
-) -> Result<Owed, crate::sql::ExecError> {
+pub(super) async fn owed(state: &ConsoleState, op: &auth::Operator) -> Result<Owed, ExecError> {
     state.totp.owed(&state.registry, op.id.require()?).await
 }
 
 impl Gate {
-    async fn owed(
-        &self,
-        registry: &crate::sql::Pool,
-        operator_id: i64,
-    ) -> Result<Owed, crate::sql::ExecError> {
+    async fn owed(&self, registry: &Pool, operator_id: i64) -> Result<Owed, ExecError> {
         self.ensure(registry).await;
         let device = match operator_totp::confirmed(registry, operator_id).await {
             Ok(device) => device,
@@ -154,7 +151,7 @@ pub(super) fn challenge(
 async fn pending_operator(
     state: &ConsoleState,
     headers: &HeaderMap,
-) -> Result<Option<auth::PasswordVerified<auth::Operator>>, crate::sql::ExecError> {
+) -> Result<Option<auth::PasswordVerified<auth::Operator>>, ExecError> {
     use crate::core::Column as _;
     let Some(pending) = crate::http::cookies::cookie_from_headers(headers, PENDING_COOKIE)
         .and_then(|v| Pending::open(&state.session_secret, TAG, v))
@@ -197,7 +194,7 @@ async fn enrollment_secret(
     state: &ConsoleState,
     op: &auth::Operator,
 ) -> Result<TotpSecret, &'static str> {
-    if crate::crypto::aead::key_status() == crate::crypto::aead::KeyStatus::Missing {
+    if aead::key_status() == KeyStatus::Missing {
         return Err("RUSTANGO_SECRET_KEY is not set, so a second factor cannot be stored.");
     }
     state.totp.ensure(&state.registry).await;
@@ -304,12 +301,11 @@ pub(super) struct CodeInput {
 
 pub(super) async fn code_submit(
     State(state): State<ConsoleState>,
-    ip: crate::auth::login_throttle::ClientIp,
+    ip: ClientIp,
     extensions: axum::http::Extensions,
     headers: HeaderMap,
     Form(form): Form<CodeInput>,
 ) -> Response<Body> {
-    use crate::auth::login_throttle::LoginScope;
     use crate::orm::signals::auth::AuthFailureReason;
     let next = sanitize_next(form.next.as_deref());
     let op = match pending_operator(&state, &headers).await {
@@ -403,10 +399,7 @@ fn account_page(
     ctx.insert("error", &error);
     ctx.insert("success", &success);
     // Without a key the "Set it up" link leads back here; say what to do instead.
-    ctx.insert(
-        "key_missing",
-        &(crate::crypto::aead::key_status() == crate::crypto::aead::KeyStatus::Missing),
-    );
+    ctx.insert("key_missing", &(aead::key_status() == KeyStatus::Missing));
     no_store(render(state, "op_totp.html", &ctx))
 }
 
@@ -438,14 +431,10 @@ pub(super) struct AccountInput {
 
 async fn begin(
     op: &auth::Operator,
-    ip: &crate::auth::login_throttle::ClientIp,
+    ip: &ClientIp,
 ) -> Result<crate::auth::login_throttle::LoginAttempt, Response<Body>> {
     crate::auth::login_throttle::shared()
-        .begin(
-            &crate::auth::login_throttle::LoginScope::Operator,
-            ip,
-            &op.username,
-        )
+        .begin(&LoginScope::Operator, ip, &op.username)
         .await
         .map_err(crate::auth::login_throttle::LoginRefused::into_response)
 }
@@ -454,7 +443,7 @@ async fn begin(
 pub(super) async fn account_confirm(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    ip: crate::auth::login_throttle::ClientIp,
+    ip: ClientIp,
     Form(form): Form<AccountInput>,
 ) -> Response<Body> {
     let attempt = match begin(&op, &ip).await {
@@ -511,7 +500,7 @@ pub(super) async fn account_confirm(
 pub(super) async fn account_disable(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    ip: crate::auth::login_throttle::ClientIp,
+    ip: ClientIp,
     Form(form): Form<AccountInput>,
 ) -> Response<Body> {
     let attempt = match begin(&op, &ip).await {
@@ -588,7 +577,7 @@ mod missing_table_tests {
     fn gate(policy: Policy) -> Gate {
         Gate {
             policy,
-            ensured: tokio::sync::OnceCell::new_with(Some(())),
+            ensured: OnceCell::new_with(Some(())),
         }
     }
 
@@ -609,7 +598,7 @@ mod missing_table_tests {
     /// The table exists but the device row does not decode: refused.
     async fn an_unreadable_table_is_refused(pool: &Pool) {
         use crate::sql::UpdaterPool as _;
-        crate::crypto::aead::set_test_key();
+        aead::set_test_key();
         let db = OwnDatabase::on(pool).await;
         let pool = &db.pool;
         operator_totp::ensure_table(pool).await.unwrap();

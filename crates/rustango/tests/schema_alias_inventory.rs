@@ -4,8 +4,14 @@
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
-use rustango::sql::{Auto, SchemaAliasError};
+use rustango::sql::{sqlx, Auto, Pool, SchemaAliasError, SqlitePool};
 use rustango::Model;
+use std::fs;
+use std::path::Path;
+#[cfg(all(feature = "config", feature = "runserver"))]
+use std::thread;
+#[cfg(all(feature = "config", feature = "runserver"))]
+use tokio::runtime::Builder;
 
 /// Managed, in the tenant's `warehouse` sibling.
 #[derive(Model, Debug, Clone)]
@@ -48,10 +54,10 @@ fn install_refuses_one_table_in_two_schemas() {
 }
 
 /// A v2 project: one migration with `ops`.
-fn v2_project(root: &std::path::Path, ops: &str) -> std::path::PathBuf {
+fn v2_project(root: &Path, ops: &str) -> std::path::PathBuf {
     let dir = root.join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
         dir.join("0001_initial.json"),
         format!(
             r#"{{"app": "project", "engine": 2, "format": 1, "id": "0001_initial",
@@ -62,11 +68,7 @@ fn v2_project(root: &std::path::Path, ops: &str) -> std::path::PathBuf {
     dir
 }
 
-async fn dbmigrate(
-    pool: &rustango::sql::Pool,
-    dir: &std::path::Path,
-    verb: &str,
-) -> Result<(), String> {
+async fn dbmigrate(pool: &Pool, dir: &Path, verb: &str) -> Result<(), String> {
     rustango::manage::migrate::run_with_writer(
         pool,
         dir,
@@ -84,7 +86,7 @@ async fn engine_v2_runs_beside_a_model_in_another_database() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = v2_project(tmp.path(), "[]");
     let url = format!("sqlite:{}?mode=rwc", tmp.path().join("db.sqlite").display());
-    let pool = rustango::sql::Pool::connect(&url).await.unwrap();
+    let pool = Pool::connect(&url).await.unwrap();
     for verb in ["apply", "status"] {
         dbmigrate(&pool, &dir, verb)
             .await
@@ -104,12 +106,12 @@ async fn engine_v2_refuses_a_placed_file_on_sqlite() {
             "primary_key": true, "nullable": false}]}}]"#,
     );
     let url = format!("sqlite:{}?mode=rwc", tmp.path().join("db.sqlite").display());
-    let pool = rustango::sql::Pool::connect(&url).await.unwrap();
+    let pool = Pool::connect(&url).await.unwrap();
     let e = dbmigrate(&pool, &dir, "apply").await.unwrap_err();
     assert!(e.contains("MV2-E035"), "{e}");
-    let lite = rustango::sql::SqlitePool::connect(&url).await.unwrap();
+    let lite = SqlitePool::connect(&url).await.unwrap();
     let tables: Vec<(String,)> =
-        rustango::sql::sqlx::query_as("SELECT name FROM sqlite_master WHERE name = 'sai_far'")
+        sqlx::query_as("SELECT name FROM sqlite_master WHERE name = 'sai_far'")
             .fetch_all(&lite)
             .await
             .unwrap();
@@ -125,7 +127,7 @@ async fn engine_v2_fleet_runs_beside_a_model_in_another_database() {
         "sqlite:{}?mode=rwc",
         tmp.path().join("reg.sqlite").display()
     );
-    let pool = rustango::sql::SqlitePool::connect(&url).await.unwrap();
+    let pool = SqlitePool::connect(&url).await.unwrap();
     rustango::server::Builder::<rustango::sql::sqlx::Sqlite>::from_pool(pool, url, "localhost")
         .migrate(&dir)
         .await
@@ -158,8 +160,8 @@ fn engine_v2_boot_migrates_and_serves_beside_a_placed_model() {
         .port();
     let (tx, rx) = std::sync::mpsc::channel();
     // `Cli`'s serve future is not `Send`: a thread and runtime of its own.
-    std::thread::spawn(move || {
-        let r = tokio::runtime::Builder::new_current_thread()
+    thread::spawn(move || {
+        let r = Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
@@ -185,19 +187,19 @@ fn engine_v2_boot_migrates_and_serves_beside_a_placed_model() {
             c.read_exact(&mut buf).is_ok() && buf.starts_with(b"HTTP/1.1 200")
         });
         if !ok {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            thread::sleep(std::time::Duration::from_millis(100));
         }
         ok
     });
     assert!(ready, "boot was not ready within 60s");
-    let tables: Vec<(String,)> = tokio::runtime::Builder::new_current_thread()
+    let tables: Vec<(String,)> = Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
         .block_on(async {
             let url = format!("sqlite:{}", db.display());
-            let lite = rustango::sql::SqlitePool::connect(&url).await.unwrap();
-            rustango::sql::sqlx::query_as("SELECT name FROM sqlite_master WHERE name = 'sai_near'")
+            let lite = SqlitePool::connect(&url).await.unwrap();
+            sqlx::query_as("SELECT name FROM sqlite_master WHERE name = 'sai_near'")
                 .fetch_all(&lite)
                 .await
                 .unwrap()

@@ -273,6 +273,7 @@ impl<T> sqlx::Type<sqlx::Sqlite> for Range<T> {
 mod tests {
     use super::*;
     use crate::core::SqlValue;
+    use chrono::NaiveDate;
 
     #[test]
     fn closed_open_literal() {
@@ -297,8 +298,8 @@ mod tests {
 
     #[test]
     fn date_literal_is_iso() {
-        let d1 = chrono::NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
-        let d2 = chrono::NaiveDate::from_ymd_opt(2025, 2, 1).unwrap();
+        let d1 = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+        let d2 = NaiveDate::from_ymd_opt(2025, 2, 1).unwrap();
         let v: SqlValue = Range::closed_open(d1, d2).into();
         assert!(matches!(v, SqlValue::RangeLiteral(ref s) if s == "[2025-01-01,2025-02-01)"));
     }

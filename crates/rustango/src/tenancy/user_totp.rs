@@ -10,6 +10,7 @@ use crate::auth::totp::TotpSecret;
 use crate::core::tenant::TenantSlug;
 use crate::sql::{ExecError, Pool};
 use crate::Model;
+use std::fmt;
 
 use super::auth::User;
 
@@ -49,8 +50,8 @@ pub struct UserTotp {
     pending_secret: Option<String>,
 }
 
-impl std::fmt::Debug for UserTotp {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for UserTotp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UserTotp")
             .field("user_id", &self.user_id)
             .field("confirmed", &self.confirmed)
@@ -206,6 +207,7 @@ pub async fn reset_user_totp(pool: &Pool, user: &User) -> Result<u64, ExecError>
 #[cfg(all(test, feature = "testkit"))]
 mod missing_table_tests {
     use super::*;
+    use crate::testkit;
     use crate::testkit::matrix::OwnDatabase;
 
     fn owner() -> Owner {
@@ -230,13 +232,9 @@ mod missing_table_tests {
         crate::crypto::aead::set_test_key();
         let db = OwnDatabase::on(pool).await;
         let pool = &db.pool;
-        crate::testkit::create_tables_for::<User>(pool)
-            .await
-            .unwrap();
-        crate::testkit::create_tables_for::<UserTotp>(pool)
-            .await
-            .unwrap();
-        let mut user = crate::testkit::user();
+        testkit::create_tables_for::<User>(pool).await.unwrap();
+        testkit::create_tables_for::<UserTotp>(pool).await.unwrap();
+        let mut user = testkit::user();
         user.username = "u".into();
         user.insert(pool).await.unwrap();
         let o = Owner::new(&TenantSlug::new(1, "acme"), user.id.require().unwrap());

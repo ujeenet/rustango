@@ -7,11 +7,13 @@
 //!
 //! Skips silently when `DATABASE_URL` is unset.
 
+use chrono::Utc;
+use rustango::testkit::sql;
 use std::sync::OnceLock;
 
 use rustango::core::funcs::{extract_month, extract_weekday, extract_year, now};
 use rustango::core::F;
-use rustango::sql::{sqlx, Auto, Dialect};
+use rustango::sql::{sqlx, Auto, Dialect, PgPool};
 use rustango::Model;
 use tokio::sync::Mutex;
 
@@ -28,7 +30,7 @@ pub struct Signup {
     pub id: Auto<i64>,
     #[rustango(max_length = 50)]
     pub username: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: chrono::DateTime<Utc>,
     pub bucket_year: i64,
     pub bucket_month: i64,
     /// Stored day-of-week (0 = Sunday, 6 = Saturday). Populated via
@@ -38,16 +40,16 @@ pub struct Signup {
     pub weekday: i64,
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn fresh(pool: &rustango::sql::PgPool) {
+async fn fresh(pool: &PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "dt_signup" CASCADE"#)
         .execute(pool)
         .await
@@ -92,7 +94,7 @@ async fn now_assigns_server_timestamp() {
 
     // Re-fetch and confirm the timestamp moved forward (year != 2020).
     let rows: Vec<Signup> = Signup::objects().fetch_on(&pool).await.unwrap();
-    let year_now = chrono::Utc::now().date_naive().format("%Y").to_string();
+    let year_now = Utc::now().date_naive().format("%Y").to_string();
     let year_row = rows[0].created_at.date_naive().format("%Y").to_string();
     assert_eq!(year_row, year_now, "NOW() should set current year");
 
@@ -170,7 +172,7 @@ async fn count_signups_by_month_headline_acceptance() {
         ("e", "2024-02-20 16:00:00+00"),
         ("f", "2024-03-25 11:00:00+00"),
     ] {
-        rustango::testkit::sql::query(&format!(
+        sql::query(&format!(
             r#"INSERT INTO "dt_signup" ("username", "created_at") VALUES ('{name}', '{ts}')"#
         ))
         .execute(&pool)
@@ -302,7 +304,7 @@ async fn cookbook_store_then_filter_by_weekday_pattern() {
         ("fri", "2024-01-12 12:00:00+00"),
         ("sat", "2024-01-13 12:00:00+00"),
     ] {
-        rustango::testkit::sql::query(&format!(
+        sql::query(&format!(
             r#"INSERT INTO "dt_signup" ("username", "created_at") VALUES ('{name}', '{ts}')"#
         ))
         .execute(&pool)
@@ -364,9 +366,9 @@ async fn cookbook_rust_computed_year_boundary_pattern() {
     fresh(&pool).await;
 
     // One row from "two years ago", one from "this year".
-    let this_year = chrono::Utc::now().year();
+    let this_year = Utc::now().year();
     let two_years_ago = this_year - 2;
-    rustango::testkit::sql::query(&format!(
+    sql::query(&format!(
         r#"INSERT INTO "dt_signup" ("username", "created_at") VALUES ('old', '{two_years_ago}-06-15 12:00:00+00'), ('new', '{this_year}-06-15 12:00:00+00')"#
     )).execute(&pool)
     .await
@@ -375,9 +377,7 @@ async fn cookbook_rust_computed_year_boundary_pattern() {
     // Compute the year-start boundary in Rust — the cookbook
     // recommends this over `<start of the year>` so MySQL/SQLite get
     // typed-timestamp comparison instead of timestamp-vs-text.
-    let year_start = chrono::Utc
-        .with_ymd_and_hms(this_year, 1, 1, 0, 0, 0)
-        .unwrap();
+    let year_start = Utc.with_ymd_and_hms(this_year, 1, 1, 0, 0, 0).unwrap();
     assert_eq!(year_start.month(), 1);
     assert_eq!(year_start.day(), 1);
     assert_eq!(year_start.hour(), 0);

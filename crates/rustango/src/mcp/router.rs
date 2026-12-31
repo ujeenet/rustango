@@ -14,9 +14,13 @@
 //! Each ends in a `Router<()>` to `.merge(...)` into your API router
 //! and pass to `Cli::api(...)` or the tenancy `Builder::api(...)`.
 
+#[cfg(feature = "config")]
+use crate::config::McpSettings;
+use crate::http::vary;
+use crate::sql::Pool;
 use std::sync::Arc;
 
-use axum::extract::FromRequestParts;
+use axum::extract::{FromRequestParts, Request};
 use axum::routing::{get, post};
 use axum::Router;
 
@@ -33,7 +37,7 @@ pub(crate) struct McpState {
     /// The app's pool. `None` under [`tenant_router`], where the
     /// `Tenant` extractor supplies one per request.
     #[allow(dead_code)]
-    pub(crate) pool: Option<crate::sql::Pool>,
+    pub(crate) pool: Option<Pool>,
     /// Page size for the `*/list` methods, from
     /// `[mcp].max_tools_listed`. `None` or 0 means one page with
     /// everything in it.
@@ -41,7 +45,7 @@ pub(crate) struct McpState {
 }
 
 impl McpState {
-    fn new(pool: Option<crate::sql::Pool>) -> Self {
+    fn new(pool: Option<Pool>) -> Self {
         Self {
             pool,
             page_size: None,
@@ -166,14 +170,13 @@ impl UnauthedMcpRouter {
     pub fn with_custom_auth<L>(self, layer: L, reason: &'static str) -> Router
     where
         L: tower::Layer<axum::routing::Route> + Clone + Send + Sync + 'static,
-        L::Service: tower::Service<axum::extract::Request, Error = std::convert::Infallible>
+        L::Service: tower::Service<Request, Error = std::convert::Infallible>
             + Clone
             + Send
             + Sync
             + 'static,
-        <L::Service as tower::Service<axum::extract::Request>>::Response:
-            axum::response::IntoResponse + 'static,
-        <L::Service as tower::Service<axum::extract::Request>>::Future: Send + 'static,
+        <L::Service as tower::Service<Request>>::Response: axum::response::IntoResponse + 'static,
+        <L::Service as tower::Service<Request>>::Future: Send + 'static,
     {
         assert!(
             !reason.trim().is_empty(),
@@ -211,7 +214,7 @@ impl UnauthedMcpRouter {
 /// transport only (`initialize`, `ping`): tools need an agent token.
 /// An [`McpAuth`] needs a tenant and answers `401` here; use your own layer:
 /// `Router::new().nest("/mcp", rustango::mcp::router(pool).with_custom_auth(layer, "what it checks"))`.
-pub fn router(pool: crate::sql::Pool) -> UnauthedMcpRouter {
+pub fn router(pool: Pool) -> UnauthedMcpRouter {
     UnauthedMcpRouter(routes(McpState::new(Some(pool))))
 }
 
@@ -251,7 +254,7 @@ where
 /// limit, and `max_body_bytes` a body cap, which defaults to 1 MiB.
 #[cfg(feature = "config")]
 #[must_use]
-pub fn secure_tenant_router_from_settings(settings: &crate::config::McpSettings) -> Router {
+pub fn secure_tenant_router_from_settings(settings: &McpSettings) -> Router {
     secure_router_from_settings::<TenantScope>(settings)
 }
 
@@ -259,7 +262,7 @@ pub fn secure_tenant_router_from_settings(settings: &crate::config::McpSettings)
 /// the default, e.g. SQLite in a build that also enables `postgres`.
 #[cfg(feature = "config")]
 #[must_use]
-pub fn secure_tenant_router_from_settings_for<DB>(settings: &crate::config::McpSettings) -> Router
+pub fn secure_tenant_router_from_settings_for<DB>(settings: &McpSettings) -> Router
 where
     DB: TenantDb,
     Tenant<DB>: FromRequestParts<AuthedMcpState> + Send,
@@ -268,9 +271,7 @@ where
 }
 
 #[cfg(feature = "config")]
-fn secure_router_from_settings<T: TenantArg<AuthedMcpState>>(
-    settings: &crate::config::McpSettings,
-) -> Router {
+fn secure_router_from_settings<T: TenantArg<AuthedMcpState>>(settings: &McpSettings) -> Router {
     let jwt = Arc::new(
         JwtLifecycle::lazy(super::auth::jwt_secret).with_access_ttl(settings.token_ttl_secs()),
     );
@@ -355,11 +356,11 @@ fn authed_routes<T: TenantArg<AuthedMcpState>>(state: AuthedMcpState, enable_sse
         // Tokens, and refusals of them: no cache keeps either.
         .route(
             TOKEN_PATH,
-            post(agent_token::<T>).layer(map_response(crate::http::vary::token_reply)),
+            post(agent_token::<T>).layer(map_response(vary::token_reply)),
         )
         .route(
             OAUTH_TOKEN_PATH,
-            post(oauth::oauth_token::<T>).layer(map_response(crate::http::vary::token_reply)),
+            post(oauth::oauth_token::<T>).layer(map_response(vary::token_reply)),
         )
         .route(
             "/.well-known/oauth-protected-resource",

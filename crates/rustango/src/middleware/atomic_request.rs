@@ -335,6 +335,8 @@ async fn tenant_pool(req: Request<Body>) -> Choice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(feature = "sqlite", feature = "tenancy"))]
+    use axum::Extension;
 
     /// A mounted tenant context whose org has no stored pool (no id) is
     /// refused, never served from another pool.
@@ -379,7 +381,7 @@ mod tests {
                 }),
             )
             .layer(AtomicRequestLayer::tenant())
-            .layer(axum::Extension(ctx.clone()));
+            .layer(Extension(ctx.clone()));
         // Resolved here, and by a layer further out: the same answer.
         let outer = app.clone().layer(axum::middleware::from_fn(
             |req: Request<Body>, next: axum::middleware::Next| async move {
@@ -388,7 +390,7 @@ mod tests {
                 next.run(Request::from_parts(parts, body)).await
             },
         ));
-        let outer = outer.layer(axum::Extension(ctx.clone()));
+        let outer = outer.layer(Extension(ctx.clone()));
         for app in [app, outer] {
             let req = Request::post("/").body(Body::empty()).unwrap();
             let resp = app.oneshot(req).await.unwrap();

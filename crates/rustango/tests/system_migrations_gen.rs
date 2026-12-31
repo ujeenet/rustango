@@ -1,15 +1,22 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 use rustango::core::ModelScope;
+use rustango::migrate::{file, MigrationScope, SchemaSnapshot};
+use rustango::sql::{sqlx, Pool, SqlitePool};
+use rustango::tenancy::TenantPools;
+use rustango::{migrate, sql, tenancy};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::{env, fs, process};
 #[test]
 fn system_migrations_generate_framework_tables_by_scope() {
-    let root = std::env::temp_dir().join(format!("rustango_sysmig_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
+    let root = env::temp_dir().join(format!("rustango_sysmig_{}", process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
 
-    let reg = rustango::migrate::make_migrations_system(&root, ModelScope::Registry, None)
+    let reg = migrate::make_migrations_system(&root, ModelScope::Registry, None)
         .unwrap()
         .expect("registry system migration");
-    let ten = rustango::migrate::make_migrations_system(&root, ModelScope::Tenant, None)
+    let ten = migrate::make_migrations_system(&root, ModelScope::Tenant, None)
         .unwrap()
         .expect("tenant system migration");
 
@@ -42,29 +49,28 @@ fn system_migrations_generate_framework_tables_by_scope() {
 
     // Files land under system/migrations/, scope-tagged, and a re-run is a no-op.
     let sysdir = root.join("system").join("migrations");
-    let n = std::fs::read_dir(&sysdir).unwrap().count();
+    let n = fs::read_dir(&sysdir).unwrap().count();
     assert_eq!(n, 2, "one registry + one tenant file");
     assert!(
-        rustango::migrate::make_migrations_system(&root, ModelScope::Registry, None)
+        migrate::make_migrations_system(&root, ModelScope::Registry, None)
             .unwrap()
             .is_none(),
         "re-run registry = no-op"
     );
     assert!(
-        rustango::migrate::make_migrations_system(&root, ModelScope::Tenant, None)
+        migrate::make_migrations_system(&root, ModelScope::Tenant, None)
             .unwrap()
             .is_none(),
         "re-run tenant = no-op"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[tokio::test]
 async fn system_migrations_apply_cleanly_on_sqlite() {
-    use rustango::sql::{sqlx, Pool};
-    let root = std::env::temp_dir().join(format!("rustango_sysapply_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = env::temp_dir().join(format!("rustango_sysapply_{}", process::id()));
+    let _ = fs::remove_dir_all(&root);
 
     // Registry-scope and tenant-scope migrations target DIFFERENT
     // storage in reality: registry-scope → the registry DB; tenant-scope
@@ -76,17 +82,17 @@ async fn system_migrations_apply_cleanly_on_sqlite() {
     // were applied to a single database).
     let reg_root = root.join("reg");
     let ten_root = root.join("ten");
-    std::fs::create_dir_all(&reg_root).unwrap();
-    std::fs::create_dir_all(&ten_root).unwrap();
-    rustango::migrate::make_migrations_system(&reg_root, ModelScope::Registry, None).unwrap();
-    rustango::migrate::make_migrations_system(&ten_root, ModelScope::Tenant, None).unwrap();
+    fs::create_dir_all(&reg_root).unwrap();
+    fs::create_dir_all(&ten_root).unwrap();
+    migrate::make_migrations_system(&reg_root, ModelScope::Registry, None).unwrap();
+    migrate::make_migrations_system(&ten_root, ModelScope::Tenant, None).unwrap();
     let reg_dir = reg_root.join("system").join("migrations");
     let ten_dir = ten_root.join("system").join("migrations");
 
-    async fn apply_and_list(root: &std::path::Path, dir: &std::path::Path) -> (Pool, Vec<String>) {
+    async fn apply_and_list(root: &Path, dir: &Path) -> (Pool, Vec<String>) {
         let url = format!("sqlite:{}?mode=rwc", root.join("db.sqlite").display());
         let pool = Pool::connect(&url).await.unwrap();
-        let applied = rustango::migrate::migrate(&pool, dir).await.unwrap();
+        let applied = migrate::migrate(&pool, dir).await.unwrap();
         assert_eq!(applied.len(), 1, "one system migration applied for {dir:?}");
         let sq = pool.as_sqlite().expect("sqlite pool");
         let tables: Vec<String> = sqlx::query_scalar(
@@ -151,17 +157,17 @@ async fn system_migrations_apply_cleanly_on_sqlite() {
     assert_eq!(idx, 1, "composite unique index must exist");
 
     // Re-run is idempotent (ledger tracks applied).
-    assert!(rustango::migrate::migrate(&ten_pool, &ten_dir)
+    assert!(migrate::migrate(&ten_pool, &ten_dir)
         .await
         .unwrap()
         .is_empty());
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(feature = "admin-sso")]
 #[test]
 fn admin_sso_feature_toggles_provider_table() {
-    use rustango::migrate::{detect_changes, SchemaSnapshot};
+    use rustango::migrate::detect_changes;
     // SSO config moved off the `Org` row into dedicated models.
     // Enabling `admin-sso` now adds the registry-scoped
     // `rustango_shared_sso_providers` table (its per-tenant twin
@@ -197,21 +203,19 @@ fn admin_sso_feature_toggles_provider_table() {
 }
 
 /// `true` when `table` has `column` in the SQLite database behind `pool`.
-async fn has_column(pool: &rustango::sql::Pool, table: &str, column: &str) -> bool {
+async fn has_column(pool: &Pool, table: &str, column: &str) -> bool {
     let sq = pool.as_sqlite().expect("sqlite pool");
-    let n: i64 = rustango::sql::sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?",
-    )
-    .bind(table)
-    .bind(column)
-    .fetch_one(sq)
-    .await
-    .unwrap();
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?")
+        .bind(table)
+        .bind(column)
+        .fetch_one(sq)
+        .await
+        .unwrap();
     n == 1
 }
 
 /// `true` when `table` exists in the SQLite database behind `pool`.
-async fn has_table(pool: &rustango::sql::Pool, table: &str) -> bool {
+async fn has_table(pool: &Pool, table: &str) -> bool {
     has_column(pool, table, "id").await
 }
 
@@ -220,14 +224,13 @@ async fn has_table(pool: &rustango::sql::Pool, table: &str) -> bool {
 /// modelled by dropping one; a second dir must restore it, not skip it.
 #[tokio::test]
 async fn single_db_migrate_from_a_dir_without_system_restores_the_schema() {
-    use rustango::sql::Pool;
     let tmp = tempfile::tempdir().unwrap();
     let url = format!("sqlite:{}?mode=rwc", tmp.path().join("db.sqlite").display());
     let pool = Pool::connect(&url).await.unwrap();
-    let migrate = |dir: std::path::PathBuf| {
+    let migrate = |dir: PathBuf| {
         let pool = pool.clone();
         async move {
-            std::fs::create_dir_all(&dir).unwrap();
+            fs::create_dir_all(&dir).unwrap();
             let mut out = Vec::new();
             rustango::manage::migrate::run_with_writer(
                 &pool,
@@ -242,7 +245,7 @@ async fn single_db_migrate_from_a_dir_without_system_restores_the_schema() {
         .await
         .expect("first deploy");
     let table = "rustango_user_permissions";
-    rustango::sql::raw_execute_pool(&format!("DROP TABLE {table}"), Vec::new(), &pool)
+    sql::raw_execute_pool(&format!("DROP TABLE {table}"), Vec::new(), &pool)
         .await
         .unwrap();
 
@@ -255,22 +258,21 @@ async fn single_db_migrate_from_a_dir_without_system_restores_the_schema() {
 /// The tenancy runner takes the same path; a dropped column comes back too.
 #[tokio::test]
 async fn registry_migrate_from_a_dir_without_system_restores_the_schema() {
-    use rustango::sql::Pool;
     let tmp = tempfile::tempdir().unwrap();
     let url = format!("sqlite:{}?mode=rwc", tmp.path().join("reg.db").display());
     let pool = Pool::connect(&url).await.unwrap();
-    let migrate = |dir: std::path::PathBuf| {
+    let migrate = |dir: PathBuf| {
         let pool = pool.clone();
         async move {
-            std::fs::create_dir_all(&dir).unwrap();
-            rustango::tenancy::migrate_registry_pool(&pool, &dir).await
+            fs::create_dir_all(&dir).unwrap();
+            tenancy::migrate_registry_pool(&pool, &dir).await
         }
     };
     migrate(tmp.path().join("deploy1/migrations"))
         .await
         .expect("first deploy");
     let (table, column) = ("rustango_operators", "password_changed_at");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         &format!("ALTER TABLE {table} DROP COLUMN {column}"),
         Vec::new(),
         &pool,
@@ -288,23 +290,18 @@ async fn registry_migrate_from_a_dir_without_system_restores_the_schema() {
 }
 
 /// `manage migrate` against `pool` from `dir`, which it creates.
-async fn manage_migrate(
-    pool: &rustango::sql::Pool,
-    dir: std::path::PathBuf,
-) -> Result<(), rustango::migrate::MigrateError> {
-    std::fs::create_dir_all(&dir).unwrap();
+async fn manage_migrate(pool: &Pool, dir: PathBuf) -> Result<(), rustango::migrate::MigrateError> {
+    fs::create_dir_all(&dir).unwrap();
     let mut out = Vec::new();
     rustango::manage::migrate::run_with_writer(pool, &dir, ["migrate".to_owned()], &mut out).await
 }
 
-async fn exec(pool: &rustango::sql::Pool, sql: &str) {
-    rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
-        .await
-        .unwrap();
+async fn exec(pool: &Pool, sql: &str) {
+    sql::raw_execute_pool(sql, Vec::new(), pool).await.unwrap();
 }
 
 /// A `database`-mode SQLite tenant whose file is `<dir>/<slug>.db`.
-fn sqlite_org(dir: &std::path::Path, slug: &str) -> rustango::core::tenant::Org {
+fn sqlite_org(dir: &Path, slug: &str) -> rustango::core::tenant::Org {
     let mut o = rustango::testkit::org();
     o.slug = slug.to_owned();
     o.display_name = slug.to_owned();
@@ -318,16 +315,12 @@ fn sqlite_org(dir: &std::path::Path, slug: &str) -> rustango::core::tenant::Org 
 }
 
 /// Migrate the registry, then every tenant, from `dir`.
-async fn deploy(
-    registry: &rustango::sql::Pool,
-    pools: &rustango::tenancy::TenantPools<rustango::sql::sqlx::Sqlite>,
-    dir: &std::path::Path,
-) {
-    std::fs::create_dir_all(dir).unwrap();
-    rustango::tenancy::migrate_registry_pool(registry, dir)
+async fn deploy(registry: &Pool, pools: &TenantPools<rustango::sql::sqlx::Sqlite>, dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    tenancy::migrate_registry_pool(registry, dir)
         .await
         .expect("registry");
-    let report = rustango::tenancy::migrate_tenants_db(pools, dir, "")
+    let report = tenancy::migrate_tenants_db(pools, dir, "")
         .await
         .expect("tenants");
     assert!(report.all_ok(), "{report:?}");
@@ -337,15 +330,14 @@ async fn deploy(
 /// must still converge, so a table and column dropped in the 2nd come back.
 #[tokio::test]
 async fn tenants_after_the_registry_restore_the_schema() {
-    use rustango::sql::Pool;
     let tmp = tempfile::tempdir().unwrap();
     let reg_url = format!("sqlite:{}?mode=rwc", tmp.path().join("reg.db").display());
-    let reg = rustango::sql::SqlitePool::connect(&reg_url).await.unwrap();
-    let pools = rustango::tenancy::TenantPools::new(reg.clone());
+    let reg = SqlitePool::connect(&reg_url).await.unwrap();
+    let pools = TenantPools::new(reg.clone());
     let registry = Pool::Sqlite(reg);
     let boot = tmp.path().join("boot/migrations");
-    std::fs::create_dir_all(&boot).unwrap();
-    rustango::tenancy::migrate_registry_pool(&registry, &boot)
+    fs::create_dir_all(&boot).unwrap();
+    tenancy::migrate_registry_pool(&registry, &boot)
         .await
         .expect("registry tables");
     for slug in ["t1", "t2", "t3"] {
@@ -378,15 +370,14 @@ async fn tenants_after_the_registry_restore_the_schema() {
 /// build without `sso` migrated gains it on the next migrate.
 #[tokio::test]
 async fn a_tenant_without_the_email_column_gains_it() {
-    use rustango::sql::Pool;
     let tmp = tempfile::tempdir().unwrap();
     let reg_url = format!("sqlite:{}?mode=rwc", tmp.path().join("reg.db").display());
-    let reg = rustango::sql::SqlitePool::connect(&reg_url).await.unwrap();
-    let pools = rustango::tenancy::TenantPools::new(reg.clone());
+    let reg = SqlitePool::connect(&reg_url).await.unwrap();
+    let pools = TenantPools::new(reg.clone());
     let registry = Pool::Sqlite(reg);
     let boot = tmp.path().join("boot/migrations");
-    std::fs::create_dir_all(&boot).unwrap();
-    rustango::tenancy::migrate_registry_pool(&registry, &boot)
+    fs::create_dir_all(&boot).unwrap();
+    tenancy::migrate_registry_pool(&registry, &boot)
         .await
         .expect("registry tables");
     let mut org = sqlite_org(tmp.path(), "t1");
@@ -416,7 +407,6 @@ async fn a_tenant_without_the_email_column_gains_it() {
 /// rows; converge must still restore such a column instead of failing.
 #[tokio::test]
 async fn converge_adds_a_now_default_column_to_a_table_with_rows() {
-    use rustango::sql::Pool;
     let tmp = tempfile::tempdir().unwrap();
     let url = format!("sqlite:{}?mode=rwc", tmp.path().join("db.sqlite").display());
     let pool = Pool::connect(&url).await.unwrap();
@@ -430,7 +420,7 @@ async fn converge_adds_a_now_default_column_to_a_table_with_rows() {
     )
     .await;
     let sq = pool.as_sqlite().unwrap();
-    let indexes: Vec<String> = rustango::sql::sqlx::query_scalar(
+    let indexes: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'index' \
          AND tbl_name = 'rustango_audit_log' AND sql LIKE '%occurred_at%'",
     )
@@ -450,12 +440,11 @@ async fn converge_adds_a_now_default_column_to_a_table_with_rows() {
         .await
         .expect("a now() column on a table with rows must not fail the boot");
     assert!(has_column(&pool, "rustango_audit_log", "occurred_at").await);
-    let null_rows: i64 = rustango::sql::sqlx::query_scalar(
-        "SELECT COUNT(*) FROM rustango_audit_log WHERE occurred_at IS NULL",
-    )
-    .fetch_one(sq)
-    .await
-    .unwrap();
+    let null_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM rustango_audit_log WHERE occurred_at IS NULL")
+            .fetch_one(sq)
+            .await
+            .unwrap();
     assert_eq!(null_rows, 0, "existing rows got no timestamp");
 }
 
@@ -463,7 +452,6 @@ async fn converge_adds_a_now_default_column_to_a_table_with_rows() {
 /// must name it without telling the user to delete framework files.
 #[tokio::test]
 async fn converge_reports_what_it_cannot_add_and_fixes_the_rest() {
-    use rustango::sql::Pool;
     let tmp = tempfile::tempdir().unwrap();
     let url = format!("sqlite:{}?mode=rwc", tmp.path().join("db.sqlite").display());
     let pool = Pool::connect(&url).await.unwrap();
@@ -496,17 +484,18 @@ async fn converge_reports_what_it_cannot_add_and_fixes_the_rest() {
 /// `system/migrations/`, not a chain regenerated in a temp dir.
 #[tokio::test]
 async fn mixed_scope_tenants_use_the_committed_system_chain() {
-    use rustango::migrate::{Migration, MigrationScope, Operation, SchemaChange, SchemaSnapshot};
-    use rustango::sql::Pool;
+    use rustango::migrate::Migration;
+    use rustango::migrate::Operation;
+    use rustango::migrate::SchemaChange;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("app");
     let dir = root.join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     for (name, scope, table) in [
         ("0001_reg", MigrationScope::Registry, "reg_things"),
         ("0002_ten", MigrationScope::Tenant, "ten_things"),
     ] {
-        let table: rustango::migrate::TableSnapshot = serde_json::from_value(serde_json::json!({
+        let table: rustango::migrate::TableSnapshot = serde_json::from_value(json!({
             "name": table, "model": "T",
             "fields": [{"name": "id", "column": "id", "ty": "i64",
                         "nullable": false, "primary_key": true}]
@@ -525,28 +514,26 @@ async fn mixed_scope_tenants_use_the_committed_system_chain() {
             ))],
             snapshot: SchemaSnapshot::new(vec![table]),
         };
-        rustango::migrate::file::write(&dir.join(format!("{name}.json")), &mig).unwrap();
+        file::write(&dir.join(format!("{name}.json")), &mig).unwrap();
     }
-    rustango::migrate::make_migrations_system(&root, ModelScope::Tenant, Some("committed"))
+    migrate::make_migrations_system(&root, ModelScope::Tenant, Some("committed"))
         .unwrap()
         .expect("committed tenant chain");
 
     let reg_url = format!("sqlite:{}?mode=rwc", tmp.path().join("reg.db").display());
-    let reg = rustango::sql::SqlitePool::connect(&reg_url).await.unwrap();
-    let pools = rustango::tenancy::TenantPools::new(reg.clone());
+    let reg = SqlitePool::connect(&reg_url).await.unwrap();
+    let pools = TenantPools::new(reg.clone());
     let registry = Pool::Sqlite(reg);
-    rustango::tenancy::migrate_registry_pool(&registry, &dir)
+    tenancy::migrate_registry_pool(&registry, &dir)
         .await
         .expect("registry");
     let mut org = sqlite_org(tmp.path(), "t1");
     org.insert(&registry).await.unwrap();
-    let report = rustango::tenancy::migrate_tenants_db(&pools, &dir, "")
-        .await
-        .unwrap();
+    let report = tenancy::migrate_tenants_db(&pools, &dir, "").await.unwrap();
     assert!(report.all_ok(), "{report:?}");
 
     let tenant = Pool::connect(&org.database_url.unwrap()).await.unwrap();
-    let n: i64 = rustango::sql::sqlx::query_scalar(
+    let n: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM __rustango_system_migrations__ WHERE name = '0001_committed'",
     )
     .fetch_one(tenant.as_sqlite().unwrap())
@@ -562,7 +549,6 @@ async fn mixed_scope_tenants_use_the_committed_system_chain() {
 /// applying the stale chain.
 #[tokio::test]
 async fn migrate_fails_when_the_system_chain_cannot_be_generated() {
-    use rustango::sql::Pool;
     let tmp = tempfile::tempdir().unwrap();
     let url = format!("sqlite:{}?mode=rwc", tmp.path().join("db.sqlite").display());
     let pool = Pool::connect(&url).await.unwrap();
@@ -581,16 +567,15 @@ async fn migrate_fails_when_the_system_chain_cannot_be_generated() {
 
 /// A `min` on the committed `rustango_users.username`: no op can move a
 /// live table there, so generating the tenant chain fails.
-fn poison_users_username(sys: &std::path::Path) {
-    let last = rustango::migrate::file::list_dir(sys)
+fn poison_users_username(sys: &Path) {
+    let last = file::list_dir(sys)
         .unwrap()
         .into_iter()
         .rev()
-        .find(|m| m.scope == rustango::migrate::MigrationScope::Tenant)
+        .find(|m| m.scope == MigrationScope::Tenant)
         .expect("a tenant system migration");
     let path = sys.join(format!("{}.json", last.name));
-    let mut json: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let mut json: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     let field = json["snapshot"]["tables"]
         .as_array_mut()
         .unwrap()
@@ -604,36 +589,33 @@ fn poison_users_username(sys: &std::path::Path) {
                 .find(|f| f["column"] == "username")
         })
         .expect("rustango_users.username");
-    field["min"] = serde_json::json!(7);
-    std::fs::write(&path, serde_json::to_string_pretty(&json).unwrap()).unwrap();
+    field["min"] = json!(7);
+    fs::write(&path, serde_json::to_string_pretty(&json).unwrap()).unwrap();
 }
 
 /// On the tenant runner: a chain that can't be generated fails it.
 #[tokio::test]
 async fn migrate_tenants_fails_when_the_system_chain_cannot_be_generated() {
-    use rustango::sql::Pool;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("app");
     let dir = root.join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let reg_url = format!("sqlite:{}?mode=rwc", tmp.path().join("reg.db").display());
-    let reg = rustango::sql::SqlitePool::connect(&reg_url).await.unwrap();
-    let pools = rustango::tenancy::TenantPools::new(reg.clone());
+    let reg = SqlitePool::connect(&reg_url).await.unwrap();
+    let pools = TenantPools::new(reg.clone());
     let registry = Pool::Sqlite(reg);
-    rustango::tenancy::migrate_registry_pool(&registry, &dir)
+    tenancy::migrate_registry_pool(&registry, &dir)
         .await
         .expect("registry");
     sqlite_org(tmp.path(), "t1")
         .insert(&registry)
         .await
         .unwrap();
-    let report = rustango::tenancy::migrate_tenants_db(&pools, &dir, "")
-        .await
-        .unwrap();
+    let report = tenancy::migrate_tenants_db(&pools, &dir, "").await.unwrap();
     assert!(report.all_ok(), "{report:?}");
 
     poison_users_username(&root.join("system/migrations"));
-    let err = rustango::tenancy::migrate_tenants_db(&pools, &dir, "")
+    let err = tenancy::migrate_tenants_db(&pools, &dir, "")
         .await
         .expect_err("a generation error must fail migrate-tenants")
         .to_string();
@@ -650,17 +632,16 @@ async fn legacy_project_table_gets_the_later_system_column_on_a_fresh_db() {
     let root = tmp.path();
     let sys = root.join("system/migrations");
     for scope in [ModelScope::Registry, ModelScope::Tenant] {
-        rustango::migrate::make_migrations_system(root, scope, None).unwrap();
+        migrate::make_migrations_system(root, scope, None).unwrap();
     }
     // Age the tenant chain: its admin_users predates `sessions_revoked_at`.
     let (table, column) = ("rustango_admin_users", "sessions_revoked_at");
-    let tenant = std::fs::read_dir(&sys)
+    let tenant = fs::read_dir(&sys)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .find(|p| !std::fs::read_to_string(p).unwrap().contains("\"scope\""))
+        .find(|p| !fs::read_to_string(p).unwrap().contains("\"scope\""))
         .expect("tenant file");
-    let mut mig: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&tenant).unwrap()).unwrap();
+    let mut mig: Value = serde_json::from_str(&fs::read_to_string(&tenant).unwrap()).unwrap();
     let tables = mig["snapshot"]["tables"].as_array_mut().unwrap();
     let old = tables.iter_mut().find(|t| t["name"] == table).unwrap();
     old["fields"]
@@ -668,28 +649,28 @@ async fn legacy_project_table_gets_the_later_system_column_on_a_fresh_db() {
         .unwrap()
         .retain(|f| f["column"] != column);
     let old = old.clone();
-    std::fs::write(&tenant, mig.to_string()).unwrap();
-    let step = rustango::migrate::make_migrations_system(root, ModelScope::Tenant, None)
+    fs::write(&tenant, mig.to_string()).unwrap();
+    let step = migrate::make_migrations_system(root, ModelScope::Tenant, None)
         .unwrap()
         .expect("the AddColumn step");
     assert!(format!("{:?}", step.forward).contains(column));
     // The project's own initial creates the old table.
-    let project = serde_json::json!({
+    let project = json!({
         "name": "0001_initial",
         "created_at": "2026-01-01T00:00:00Z",
         "prev": null,
         "snapshot": { "tables": [old] },
         "forward": [{ "schema": { "CreateTable": table } }],
     });
-    std::fs::create_dir_all(root.join("migrations")).unwrap();
-    std::fs::write(
+    fs::create_dir_all(root.join("migrations")).unwrap();
+    fs::write(
         root.join("migrations/0001_initial.json"),
         project.to_string(),
     )
     .unwrap();
 
     let url = format!("sqlite:{}?mode=rwc", root.join("db.sqlite").display());
-    let pool = rustango::sql::Pool::connect(&url).await.unwrap();
+    let pool = Pool::connect(&url).await.unwrap();
     manage_migrate(&pool, root.join("migrations"))
         .await
         .expect("fresh database migrates");
@@ -704,31 +685,29 @@ async fn legacy_project_table_gets_the_later_system_column_on_a_fresh_db() {
 /// `migrate`. SQLite rebuilds each table and keeps its rows.
 #[tokio::test]
 async fn migrate_gives_an_old_database_its_cascades() {
-    use rustango::sql::Pool;
-    fn strip(v: &mut serde_json::Value) {
+    fn strip(v: &mut Value) {
         match v {
-            serde_json::Value::Object(m) => {
+            Value::Object(m) => {
                 m.remove("on_delete");
                 m.values_mut().for_each(strip);
             }
-            serde_json::Value::Array(a) => a.iter_mut().for_each(strip),
+            Value::Array(a) => a.iter_mut().for_each(strip),
             _ => {}
         }
     }
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("app");
     let sys = root.join("system").join("migrations");
-    rustango::migrate::make_migrations_system(&root, ModelScope::Tenant, None).unwrap();
+    migrate::make_migrations_system(&root, ModelScope::Tenant, None).unwrap();
     for entry in std::fs::read_dir(&sys).unwrap() {
         let path = entry.unwrap().path();
-        let mut v: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         strip(&mut v);
-        std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+        fs::write(&path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
     }
     let url = format!("sqlite:{}?mode=rwc", tmp.path().join("db.sqlite").display());
     let pool = Pool::connect(&url).await.unwrap();
-    rustango::migrate::migrate_with_ledger(&pool, &sys, "__rustango_system_migrations__")
+    migrate::migrate_with_ledger(&pool, &sys, "__rustango_system_migrations__")
         .await
         .expect("the old chain applies");
     let t = "rustango_role_permissions";
@@ -744,13 +723,11 @@ async fn migrate_gives_an_old_database_its_cascades() {
     .await;
     let action = || async {
         let sq = pool.as_sqlite().expect("sqlite pool");
-        rustango::sql::sqlx::query_scalar::<_, String>(
-            "SELECT on_delete FROM pragma_foreign_key_list(?)",
-        )
-        .bind(t)
-        .fetch_one(sq)
-        .await
-        .unwrap()
+        sqlx::query_scalar::<_, String>("SELECT on_delete FROM pragma_foreign_key_list(?)")
+            .bind(t)
+            .fetch_one(sq)
+            .await
+            .unwrap()
     };
     assert_eq!(action().await, "NO ACTION");
     const INDEXES: &str = "SELECT COUNT(*) FROM sqlite_master \
@@ -758,7 +735,7 @@ async fn migrate_gives_an_old_database_its_cascades() {
     let count = |sql: &'static str| {
         let sq = pool.as_sqlite().expect("sqlite pool");
         async move {
-            rustango::sql::sqlx::query_scalar::<_, i64>(sql)
+            sqlx::query_scalar::<_, i64>(sql)
                 .fetch_one(sq)
                 .await
                 .unwrap()

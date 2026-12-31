@@ -17,8 +17,10 @@
 //! `/mcp`, `/api/mcp` or the root. If you need the documents at the
 //! origin root, as the RFCs prefer, serve them there yourself too.
 
-use axum::extract::State;
-use axum::http::{header, HeaderMap, StatusCode};
+use super::auth;
+use crate::http::Form;
+use axum::extract::{OriginalUri, State};
+use axum::http::{header, Extensions, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
@@ -58,10 +60,10 @@ pub fn authorization_server_metadata(issuer: &str, token_endpoint: &str) -> Valu
 /// authorization server points back under that same prefix.
 pub(crate) async fn well_known_protected_resource(
     headers: HeaderMap,
-    extensions: axum::http::Extensions,
-    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    extensions: Extensions,
+    OriginalUri(uri): OriginalUri,
 ) -> Response {
-    let base = super::auth::mount_base(
+    let base = auth::mount_base(
         &headers,
         &extensions,
         &uri,
@@ -75,10 +77,10 @@ pub(crate) async fn well_known_protected_resource(
 /// follow the real mount prefix.
 pub(crate) async fn well_known_authorization_server(
     headers: HeaderMap,
-    extensions: axum::http::Extensions,
-    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    extensions: Extensions,
+    OriginalUri(uri): OriginalUri,
 ) -> Response {
-    let base = super::auth::mount_base(
+    let base = auth::mount_base(
         &headers,
         &extensions,
         &uri,
@@ -126,7 +128,7 @@ pub(crate) fn oauth_token<T: Into<TenantScope>>(
     State(state): State<AuthedMcpState>,
     ip: ClientIp,
     headers: HeaderMap,
-    crate::http::Form(form): crate::http::Form<OAuthTokenForm>,
+    Form(form): Form<OAuthTokenForm>,
 ) -> impl std::future::Future<Output = Response> + Send {
     oauth_token_in(t.into(), state, ip, headers, form)
 }
@@ -193,7 +195,7 @@ async fn oauth_token_in(
             };
             let mut resp = oauth_error(status, "temporarily_unavailable", "try again");
             resp.headers_mut()
-                .insert(axum::http::header::RETRY_AFTER, retry_after.into());
+                .insert(header::RETRY_AFTER, retry_after.into());
             resp
         }
     }

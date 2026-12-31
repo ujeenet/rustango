@@ -4,6 +4,7 @@
 
 use rustango::config::LoggingSettings;
 use rustango::logging::{Color, DEFAULT_FILTER};
+use std::{env, io};
 use tracing::Metadata;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
@@ -66,10 +67,10 @@ pub(crate) fn layers(s: &LoggingSettings) -> Console {
     }
     if out.file.is_none() || s.file_only != Some(true) {
         // A command's stdout is its output (`dumpdata > file`).
-        let writer = if std::env::args().nth(1).is_some_and(|a| is_command(&a)) {
-            BoxMakeWriter::new(std::io::stderr)
+        let writer = if env::args().nth(1).is_some_and(|a| is_command(&a)) {
+            BoxMakeWriter::new(io::stderr)
         } else {
-            BoxMakeWriter::new(std::io::stdout)
+            BoxMakeWriter::new(io::stdout)
         };
         out.layers
             .push(sink(s, format, color.should_colour(), writer));
@@ -122,7 +123,7 @@ fn sink(s: &LoggingSettings, format: &str, ansi: bool, writer: BoxMakeWriter) ->
 
 /// `RUST_LOG`, else `[logging] level`, else rustango's default.
 pub(crate) fn level(s: &LoggingSettings) -> EnvFilter {
-    std::env::var(EnvFilter::DEFAULT_ENV)
+    env::var(EnvFilter::DEFAULT_ENV)
         .ok()
         .and_then(|spec| EnvFilter::try_new(level_names(&spec)).ok())
         .unwrap_or_else(|| {

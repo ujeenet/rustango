@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use rustango::jobs::pg::PgJobQueue;
 use rustango::jobs::{Job, JobError, JobQueue, JobRegistry, JobSink};
-use rustango::sql::PgPool;
+use rustango::sql::{PgPool, Pool};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
@@ -32,7 +32,7 @@ async fn pool() -> Option<PgPool> {
         .await
         .expect("connect to DATABASE_URL");
     // Reset the table between runs so tests are deterministic.
-    PgJobQueue::ensure_table(&rustango::sql::Pool::Postgres(pool.clone()))
+    PgJobQueue::ensure_table(&Pool::Postgres(pool.clone()))
         .await
         .expect("ensure rustango_jobs");
     sqlx::query("DELETE FROM rustango_jobs")
@@ -178,12 +178,10 @@ async fn reclaim_stuck_jobs_resets_lock() {
     .await
     .unwrap();
 
-    let reclaimed = PgJobQueue::reclaim_stuck_jobs(
-        &rustango::sql::Pool::Postgres(pool.clone()),
-        Duration::from_secs(60),
-    )
-    .await
-    .unwrap();
+    let reclaimed =
+        PgJobQueue::reclaim_stuck_jobs(&Pool::Postgres(pool.clone()), Duration::from_secs(60))
+            .await
+            .unwrap();
     assert_eq!(reclaimed, 1);
 
     let still_locked: i64 =

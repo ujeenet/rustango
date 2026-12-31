@@ -38,7 +38,10 @@
 //! framework doesn't enforce non-collision — pick a prefix nothing
 //! else in your app uses.
 
+use crate::auth::signed_cookie::IdleLimit;
+use crate::env::EnvError;
 use crate::http::local_path::{has_dot_segment, path_is_under, resolved_path};
+use crate::server::DocsLink;
 use std::time::Duration;
 
 /// Seconds that override [`RouteConfig::impersonation_ttl`] on the server.
@@ -122,7 +125,7 @@ pub struct RouteConfig {
     pub impersonation_ttl: Duration,
     /// The "Docs" link signed-in users see in the tenant admin and the
     /// operator console. Default: the rustango docs of this version.
-    pub docs_link: crate::server::DocsLink,
+    pub docs_link: DocsLink,
 }
 
 with_setters!(RouteConfig {
@@ -139,7 +142,7 @@ with_setters!(RouteConfig {
     with_tenant_idle_timeout => tenant_idle_timeout: Option<Duration>,
     with_operator_session_ttl => operator_session_ttl: Duration,
     with_impersonation_ttl => impersonation_ttl: Duration,
-    with_docs_link => docs_link: crate::server::DocsLink,
+    with_docs_link => docs_link: DocsLink,
 });
 
 /// `Default` returns the friendly preset — plain paths such as
@@ -161,7 +164,7 @@ impl Default for RouteConfig {
             tenant_idle_timeout: None,
             operator_session_ttl: Duration::from_secs(12 * 60 * 60),
             impersonation_ttl: Duration::from_secs(60 * 60),
-            docs_link: crate::server::DocsLink::default(),
+            docs_link: DocsLink::default(),
         }
     }
 }
@@ -221,8 +224,8 @@ impl RouteConfig {
     }
 
     /// [`Self::tenant_idle_timeout`] as the session check reads it.
-    pub(crate) fn idle_limit(&self) -> Option<crate::auth::signed_cookie::IdleLimit> {
-        crate::auth::signed_cookie::IdleLimit::new(self.tenant_idle_timeout)
+    pub(crate) fn idle_limit(&self) -> Option<IdleLimit> {
+        IdleLimit::new(self.tenant_idle_timeout)
     }
 
     /// Public URL of a tenant's logo / favicon on a tenant host, built
@@ -242,10 +245,10 @@ impl RouteConfig {
     ///
     /// # Errors
     /// The var is set but is not a whole number of seconds, or is `0`.
-    pub(crate) fn with_env_overrides(mut self) -> Result<Self, crate::env::EnvError> {
+    pub(crate) fn with_env_overrides(mut self) -> Result<Self, EnvError> {
         if let Some(secs) = crate::env::optional::<u32>(IMPERSONATION_TTL_ENV)? {
             if secs == 0 {
-                return Err(crate::env::EnvError::Parse {
+                return Err(EnvError::Parse {
                     name: IMPERSONATION_TTL_ENV.to_owned(),
                     ty: "seconds",
                     detail: "0 ends every impersonation at once; use 1 or more".to_owned(),
@@ -418,12 +421,14 @@ pub(crate) fn stays_under(next: &str, cookie_path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::{BoxedStorage, InMemoryStorage};
+    use crate::testkit;
+    use std::sync::Arc;
 
     /// Tenant brand URLs follow the prefix the tenant host serves.
     #[test]
     fn brand_asset_url_uses_brand_url() {
-        let storage: crate::storage::BoxedStorage =
-            std::sync::Arc::new(crate::storage::InMemoryStorage::new());
+        let storage: BoxedStorage = Arc::new(InMemoryStorage::new());
         let url = |r: &RouteConfig| r.brand_asset_url("acme", Some("logo.png"), &storage);
         assert_eq!(
             url(&RouteConfig::default()).as_deref(),
@@ -504,12 +509,12 @@ mod tests {
     /// Cookies scope to the prefix only when the request is under it.
     #[test]
     fn cookie_path_follows_the_request() {
-        let org = crate::testkit::org_with(|o| {
+        let org = testkit::org_with(|o| {
             o.path_prefix = Some("/acme".into());
         });
         assert_eq!(cookie_path(&org, "/acme/__login"), "/acme");
         assert_eq!(cookie_path(&org, "/acmecorp/__login"), "/");
-        assert_eq!(cookie_path(&crate::testkit::org(), "/acme/x"), "/");
+        assert_eq!(cookie_path(&testkit::org(), "/acme/x"), "/");
     }
 
     #[test]
@@ -528,14 +533,13 @@ mod tests {
     #[test]
     fn prefixed_brand_asset_url() {
         let r = RouteConfig::default().under_prefix("/acme");
-        let local: crate::storage::BoxedStorage =
-            std::sync::Arc::new(crate::storage::InMemoryStorage::new());
+        let local: BoxedStorage = Arc::new(InMemoryStorage::new());
         assert_eq!(
             r.brand_asset_url("acme", Some("logo.png"), &local)
                 .as_deref(),
             Some("/acme/_brand/acme/logo.png")
         );
-        let cdn: crate::storage::BoxedStorage = std::sync::Arc::new(
+        let cdn: BoxedStorage = Arc::new(
             crate::storage::LocalStorage::new(std::env::temp_dir())
                 .with_base_url("https://cdn.example.com/b"),
         );

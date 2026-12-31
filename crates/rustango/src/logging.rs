@@ -20,6 +20,14 @@
 //!
 //! All functions use `try_init`, so calling them twice never panics.
 
+use crate::env;
+#[cfg(feature = "runtime")]
+use std::io;
+#[cfg(feature = "runtime")]
+use std::path::PathBuf;
+#[cfg(feature = "runtime")]
+use std::sync::atomic::AtomicBool;
+
 #[cfg(feature = "runtime")]
 use tracing_subscriber::layer::SubscriberExt;
 #[cfg(feature = "runtime")]
@@ -74,7 +82,7 @@ impl Rotation {
 /// One configured file output, built by [`Setup::with_file`].
 #[cfg(feature = "runtime")]
 struct FileSink {
-    dir: std::path::PathBuf,
+    dir: PathBuf,
     filename_prefix: String,
     rotation: Rotation,
 }
@@ -154,7 +162,7 @@ impl Color {
             Color::Never => false,
             Color::Auto => {
                 let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
-                !no_color && std::io::stdout().is_terminal()
+                !no_color && io::stdout().is_terminal()
             }
         }
     }
@@ -164,7 +172,7 @@ impl Color {
 /// (`dumpdata > fx.json`), so terminal logs move to stderr. Nothing else
 /// sets it, so a server or any other app keeps logging to stdout.
 #[cfg(feature = "runtime")]
-static CONSOLE_TO_STDERR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CONSOLE_TO_STDERR: AtomicBool = AtomicBool::new(false);
 
 /// Send terminal logs to stderr from now on, for this process.
 #[cfg(feature = "manage")]
@@ -192,14 +200,14 @@ enum ConsoleOut {
 }
 
 #[cfg(feature = "runtime")]
-impl std::io::Write for ConsoleOut {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+impl io::Write for ConsoleOut {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
             Self::Out(w) => w.write(buf),
             Self::Err(w) => w.write(buf),
         }
     }
-    fn flush(&mut self) -> std::io::Result<()> {
+    fn flush(&mut self) -> io::Result<()> {
         match self {
             Self::Out(w) => w.flush(),
             Self::Err(w) => w.flush(),
@@ -212,9 +220,9 @@ impl std::io::Write for ConsoleOut {
 #[cfg(feature = "runtime")]
 fn console() -> ConsoleOut {
     if CONSOLE_TO_STDERR.load(std::sync::atomic::Ordering::Relaxed) {
-        ConsoleOut::Err(std::io::stderr())
+        ConsoleOut::Err(io::stderr())
     } else {
-        ConsoleOut::Out(std::io::stdout())
+        ConsoleOut::Out(io::stdout())
     }
 }
 
@@ -375,7 +383,7 @@ impl Setup {
     #[must_use]
     pub fn with_file(
         mut self,
-        dir: impl Into<std::path::PathBuf>,
+        dir: impl Into<PathBuf>,
         filename_prefix: impl Into<String>,
         rotation: Rotation,
     ) -> Self {
@@ -593,7 +601,7 @@ impl Default for Setup {
 /// Returns `true` when env is `prod` or `production`, any case.
 #[must_use]
 pub fn should_use_json_for_env() -> bool {
-    crate::env::is_prod_tier(&crate::env::tier_from_env())
+    env::is_prod_tier(&env::tier_from_env())
 }
 
 /// One-call setup that picks the format from `RUSTANGO_ENV`: JSON in
@@ -645,6 +653,12 @@ fn alias_levels(spec: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(feature = "config", feature = "runtime"))]
+    use crate::config::LoggingSettings;
+    #[cfg(all(feature = "config", feature = "runtime"))]
+    use std::mem;
+    #[cfg(feature = "manage")]
+    use std::sync::atomic;
 
     /// `warning` is not a tracing level: as a bare word it is a target,
     /// which silences every other event.
@@ -713,7 +727,7 @@ mod tests {
     #[test]
     fn every_format_value_maps_to_a_distinct_formatter() {
         let of = |v: Option<&str>| {
-            Setup::from_settings(&crate::config::LoggingSettings {
+            Setup::from_settings(&LoggingSettings {
                 format: v.map(str::to_owned),
                 ..Default::default()
             })
@@ -737,7 +751,7 @@ mod tests {
     #[test]
     fn color_setting_maps_and_no_color_suppresses() {
         let of = |v: Option<&str>| {
-            Setup::from_settings(&crate::config::LoggingSettings {
+            Setup::from_settings(&LoggingSettings {
                 color: v.map(str::to_owned),
                 ..Default::default()
             })
@@ -804,7 +818,7 @@ mod tests {
     #[cfg(feature = "manage")]
     #[test]
     fn the_console_moves_to_stderr_only_when_told() {
-        CONSOLE_TO_STDERR.store(false, std::sync::atomic::Ordering::Relaxed);
+        CONSOLE_TO_STDERR.store(false, atomic::Ordering::Relaxed);
         assert!(matches!(console(), ConsoleOut::Out(_)));
         for verb in ["", "runserver", "run-server"] {
             assert!(is_server_verb(verb), "{verb:?}");
@@ -814,7 +828,7 @@ mod tests {
         }
         console_to_stderr();
         assert!(matches!(console(), ConsoleOut::Err(_)));
-        CONSOLE_TO_STDERR.store(false, std::sync::atomic::Ordering::Relaxed);
+        CONSOLE_TO_STDERR.store(false, atomic::Ordering::Relaxed);
     }
 
     #[cfg(feature = "runtime")]
@@ -833,7 +847,7 @@ mod tests {
     #[cfg(all(feature = "runtime", feature = "config"))]
     #[test]
     fn from_settings_empty_matches_new_defaults() {
-        let s = Setup::from_settings(&crate::config::LoggingSettings::default());
+        let s = Setup::from_settings(&LoggingSettings::default());
         assert_eq!(s.format, Format::Full);
         assert_eq!(s.color, Color::Auto);
         assert_eq!(s.default_filter, DEFAULT_FILTER);
@@ -851,7 +865,7 @@ mod tests {
     #[cfg(all(feature = "runtime", feature = "config"))]
     #[test]
     fn from_settings_populated_fields_drive_builder() {
-        let cfg = crate::config::LoggingSettings {
+        let cfg = LoggingSettings {
             level: Some("debug,sqlx=info".into()),
             format: Some("json".into()),
             color: None,
@@ -878,7 +892,7 @@ mod tests {
     #[test]
     fn from_settings_file_sink_resolves_rotation() {
         let mk = |rot: Option<&str>| {
-            let mut cfg = crate::config::LoggingSettings::default();
+            let mut cfg = LoggingSettings::default();
             cfg.file_dir = Some("/tmp/_logging_settings_test".into());
             cfg.file_prefix = Some("app".into());
             cfg.file_rotation = rot.map(str::to_owned);
@@ -898,7 +912,7 @@ mod tests {
                 .as_ref()
                 .expect("file sink set when file_dir is");
             assert!(
-                std::mem::discriminant(&sink.rotation) == std::mem::discriminant(&want),
+                mem::discriminant(&sink.rotation) == mem::discriminant(&want),
                 "rotation `{input:?}` resolved wrong"
             );
         }
@@ -910,14 +924,14 @@ mod tests {
     #[test]
     fn from_settings_file_only_requires_file_dir() {
         // file_only=true but no file_dir → no sink, stdout kept.
-        let mut cfg = crate::config::LoggingSettings::default();
+        let mut cfg = LoggingSettings::default();
         cfg.file_only = Some(true);
         let s = Setup::from_settings(&cfg);
         assert!(s.file_sink.is_none());
         assert!(s.keep_stdout, "no sink → stdout stays");
 
         // file_dir set + file_only=true → sink set, stdout dropped.
-        let mut cfg = crate::config::LoggingSettings::default();
+        let mut cfg = LoggingSettings::default();
         cfg.file_dir = Some("/tmp/_logging_settings_test".into());
         cfg.file_only = Some(true);
         let s = Setup::from_settings(&cfg);
@@ -934,10 +948,11 @@ mod tests {
 #[cfg(all(test, feature = "runtime"))]
 mod rendered {
     use super::*;
+    use crate::testkit::CaptureWriter;
 
     /// Emit one event through `fmt_layer` and return what was written.
     fn render(format: Format, ansi: bool) -> String {
-        let buf = crate::testkit::CaptureWriter::default();
+        let buf = CaptureWriter::default();
         let layer = fmt_layer(format, ansi, true, false, false, Some(buf.clone()));
         let subscriber = tracing_subscriber::registry().with(layer);
         tracing::subscriber::with_default(subscriber, || {
@@ -1079,7 +1094,7 @@ mod rendered {
     #[test]
     fn logging_typos_are_kept_for_install_not_lost_at_build() {
         let capture = |f: &mut dyn FnMut()| {
-            let buf = crate::testkit::CaptureWriter::default();
+            let buf = CaptureWriter::default();
             let layer = fmt_layer(Format::Full, false, true, false, false, Some(buf.clone()));
             tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), f);
             buf.contents()

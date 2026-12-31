@@ -20,15 +20,19 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use rustango::sql::Pool;
-use rustango::Model;
+use axum::{body, Router};
+#[cfg(feature = "totp")]
+use rustango::admin::totp_store;
+use rustango::admin::{AdminUser, Builder};
+use rustango::sql::{Pool, SqlitePoolOptions};
+use rustango::{admin, sql, testkit, Auto, Model};
 use tower::ServiceExt;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "csrf_post", admin(list_display = "title"))]
 pub struct CsrfPost {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     title: String,
 }
@@ -38,13 +42,13 @@ pub struct CsrfPost {
 #[rustango(table = "csrf_note", admin(list_display = "id"))]
 pub struct CsrfNote {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     body: String,
 }
 
 async fn pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE IF NOT EXISTS "csrf_post" (
             "id"    INTEGER PRIMARY KEY AUTOINCREMENT,
             "title" TEXT NOT NULL
@@ -59,8 +63,8 @@ async fn pool() -> Pool {
 
 /// The admin as a real deployment builds it: session auth on. That is
 /// the configuration CSRF is for — cookie-borne credentials.
-fn app_with_session_auth(pool: Pool) -> axum::Router {
-    rustango::admin::Builder::new(pool)
+fn app_with_session_auth(pool: Pool) -> Router {
+    Builder::new(pool)
         .admin_prefix("")
         .with_session_auth(rustango::auth::signed_cookie::SessionSecret::from_bytes(
             vec![7u8; 32],
@@ -257,22 +261,19 @@ fn csrf_cookies(resp: &axum::response::Response) -> Vec<String> {
 /// and a login posted with it goes through.
 #[tokio::test]
 async fn a_first_visit_sets_one_csrf_cookie_that_logs_in() {
-    use rustango::admin::AdminUser;
     // One connection: each `sqlite::memory:` connection is its own DB.
-    let pool: Pool = rustango::sql::SqlitePoolOptions::new()
+    let pool: Pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
         .expect("sqlite")
         .into();
-    rustango::testkit::create_tables_for::<AdminUser>(&pool)
+    testkit::create_tables_for::<AdminUser>(&pool)
         .await
         .unwrap();
     // Login fails closed without the TOTP table.
     #[cfg(feature = "totp")]
-    rustango::admin::totp_store::ensure_table(&pool)
-        .await
-        .unwrap();
+    totp_store::ensure_table(&pool).await.unwrap();
     let mut u = AdminUser::new_with_password("alice", "correct-horse", true).unwrap();
     u.insert(&pool).await.unwrap();
     let app = app_with_session_auth(pool);
@@ -310,20 +311,17 @@ async fn a_first_visit_sets_one_csrf_cookie_that_logs_in() {
 /// matching token pair alone does not sign in.
 #[tokio::test]
 async fn a_tls_login_without_an_origin_is_refused() {
-    use rustango::admin::AdminUser;
-    let pool: Pool = rustango::sql::SqlitePoolOptions::new()
+    let pool: Pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
         .expect("sqlite")
         .into();
-    rustango::testkit::create_tables_for::<AdminUser>(&pool)
+    testkit::create_tables_for::<AdminUser>(&pool)
         .await
         .unwrap();
     #[cfg(feature = "totp")]
-    rustango::admin::totp_store::ensure_table(&pool)
-        .await
-        .unwrap();
+    totp_store::ensure_table(&pool).await.unwrap();
     let mut u = AdminUser::new_with_password("alice", "correct-horse", true).unwrap();
     u.insert(&pool).await.unwrap();
     let app = app_with_session_auth(pool);
@@ -361,33 +359,28 @@ async fn a_tls_login_without_an_origin_is_refused() {
 }
 
 /// An app with `alice` signed in: `(app, "csrf=…; session=…" cookie, csrf token)`.
-async fn signed_in() -> (axum::Router, String, String) {
+async fn signed_in() -> (Router, String, String) {
     signed_in_as(true).await
 }
 
 /// As [`signed_in`], with `alice` a superuser or not.
-async fn signed_in_as(superuser: bool) -> (axum::Router, String, String) {
-    use rustango::admin::AdminUser;
-    let pool: Pool = rustango::sql::SqlitePoolOptions::new()
+async fn signed_in_as(superuser: bool) -> (Router, String, String) {
+    let pool: Pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
         .expect("sqlite")
         .into();
-    rustango::testkit::create_tables_for::<AdminUser>(&pool)
+    testkit::create_tables_for::<AdminUser>(&pool)
         .await
         .unwrap();
     #[cfg(feature = "totp")]
-    rustango::admin::totp_store::ensure_table(&pool)
-        .await
-        .unwrap();
-    rustango::sql::raw_execute_pool(r#"CREATE TABLE "csrf_post" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "title" TEXT NOT NULL)"#, Vec::new(), &pool)
+    totp_store::ensure_table(&pool).await.unwrap();
+    sql::raw_execute_pool(r#"CREATE TABLE "csrf_post" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "title" TEXT NOT NULL)"#, Vec::new(), &pool)
     .await
     .unwrap();
     rustango::i18n::db::ensure_table(&pool).await.unwrap();
-    rustango::testkit::create_tables_for::<CsrfNote>(&pool)
-        .await
-        .unwrap();
+    testkit::create_tables_for::<CsrfNote>(&pool).await.unwrap();
     // Only a superuser signs in; a non-superuser session is one demoted after sign-in.
     let mut u = AdminUser::new_with_password("alice", "correct-horse", true).unwrap();
     u.insert(&pool).await.unwrap();
@@ -479,7 +472,7 @@ fn form_csrf_token(html: &str) -> Option<String> {
 
 /// GET `uri` as a browser would: returns the status, the cookie header
 /// with any CSRF cookie the page set, and the form's `_csrf` value.
-async fn get_form(app: &axum::Router, cookie: &str, uri: &str) -> (StatusCode, String, String) {
+async fn get_form(app: &Router, cookie: &str, uri: &str) -> (StatusCode, String, String) {
     let page = app
         .clone()
         .oneshot(
@@ -497,9 +490,7 @@ async fn get_form(app: &axum::Router, cookie: &str, uri: &str) -> (StatusCode, S
         Some(t) => format!("rustango_csrf={t}; {}", cookie.split_once("; ").unwrap().1),
         None => cookie.to_owned(),
     };
-    let html = axum::body::to_bytes(page.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let html = body::to_bytes(page.into_body(), usize::MAX).await.unwrap();
     let html = String::from_utf8_lossy(&html);
     let token = form_csrf_token(&html).unwrap_or_else(|| panic!("no _csrf in form: {html}"));
     (status, cookie, token)
@@ -561,9 +552,7 @@ async fn the_translation_editor_saves_with_its_rendered_token() {
         )
         .await
         .unwrap();
-    let html = axum::body::to_bytes(after.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let html = body::to_bytes(after.into_body(), usize::MAX).await.unwrap();
     assert!(String::from_utf8_lossy(&html).contains(r#"name="tr:en:greeting" value="Hello""#));
 }
 
@@ -673,10 +662,8 @@ fn every_admin_post_form_renders_a_csrf_token() {
 /// basic-auth admin refuses a tokenless mutation and renders a token.
 #[tokio::test]
 async fn a_basic_auth_admin_has_csrf_too() {
-    let app = rustango::admin::protect_with_basic_auth(
-        rustango::admin::Builder::new(pool().await)
-            .admin_prefix("")
-            .build(),
+    let app = admin::protect_with_basic_auth(
+        Builder::new(pool().await).admin_prefix("").build(),
         "op",
         "pw",
     );
@@ -708,9 +695,7 @@ async fn a_basic_auth_admin_has_csrf_too() {
         .await
         .unwrap();
     let cookie = csrf_cookies(&form).pop().expect("a GET seeds the cookie");
-    let html = axum::body::to_bytes(form.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let html = body::to_bytes(form.into_body(), usize::MAX).await.unwrap();
     let html = String::from_utf8_lossy(&html);
     assert!(
         html.contains(&format!(r#"name="_csrf" value="{cookie}""#)),
@@ -721,11 +706,7 @@ async fn a_basic_auth_admin_has_csrf_too() {
 /// An app behind its own cookie auth can add the same protection.
 #[tokio::test]
 async fn protect_with_csrf_guards_an_app_gated_admin() {
-    let app = rustango::admin::protect_with_csrf(
-        rustango::admin::Builder::new(pool().await)
-            .admin_prefix("")
-            .build(),
-    );
+    let app = admin::protect_with_csrf(Builder::new(pool().await).admin_prefix("").build());
     let post = |cookie: &str, body: &str| {
         Request::builder()
             .method(Method::POST)
@@ -752,7 +733,7 @@ async fn protect_with_csrf_guards_an_app_gated_admin() {
 #[tokio::test]
 async fn signed_in_admin_pages_pass_a_strict_csp() {
     let (app, cookie, token) = signed_in().await;
-    let app = rustango::testkit::with_strict_csp(app);
+    let app = testkit::with_strict_csp(app);
     let created = app
         .clone()
         .oneshot(
@@ -786,7 +767,7 @@ async fn signed_in_admin_pages_pass_a_strict_csp() {
             .body(Body::empty())
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
-        rustango::testkit::assert_strict_csp_page(resp, uri).await;
+        testkit::assert_strict_csp_page(resp, uri).await;
     }
 }
 
@@ -794,7 +775,7 @@ async fn signed_in_admin_pages_pass_a_strict_csp() {
 /// token, the one its form renders.
 #[tokio::test]
 async fn nested_csrf_layers_keep_one_token() {
-    let app = rustango::admin::protect_with_csrf(app_with_session_auth(pool().await));
+    let app = admin::protect_with_csrf(app_with_session_auth(pool().await));
     let get = |uri: &str| Request::builder().uri(uri).body(Body::empty()).unwrap();
     // A gated page: both CsrfLayers see it.
     let gated = app.clone().oneshot(get("/csrf_post")).await.unwrap();
@@ -802,9 +783,7 @@ async fn nested_csrf_layers_keep_one_token() {
     let resp = app.oneshot(get("/login")).await.unwrap();
     let cookies = csrf_cookies(&resp);
     assert_eq!(cookies.len(), 1, "{cookies:?}");
-    let html = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let html = body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     let html = String::from_utf8_lossy(&html);
     assert!(
         html.contains(&format!(r#"value="{}""#, cookies[0])),

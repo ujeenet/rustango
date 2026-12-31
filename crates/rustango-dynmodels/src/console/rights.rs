@@ -1,5 +1,7 @@
 //! The four rights of a table made in the admin, and its audit entry.
 
+#[cfg(feature = "tenancy")]
+use rustango::tenancy::TenancyError;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -20,7 +22,7 @@ pub(super) const ACTIONS: [&str; 4] = ["view", "add", "change", "delete"];
 
 /// List `table`'s codenames on the permission pages of `pool`.
 #[cfg(feature = "tenancy")]
-pub(super) async fn list(table: &str, pool: &Pool) -> Result<(), rustango::tenancy::TenancyError> {
+pub(super) async fn list(table: &str, pool: &Pool) -> Result<(), TenancyError> {
     for action in ACTIONS {
         let codename = format!("{table}.{action}");
         let label = format!("Can {action} {table}");
@@ -95,10 +97,10 @@ impl From<ExecError> for Failed {
 }
 
 #[cfg(feature = "tenancy")]
-impl From<rustango::tenancy::TenancyError> for Failed {
-    fn from(e: rustango::tenancy::TenancyError) -> Self {
+impl From<TenancyError> for Failed {
+    fn from(e: TenancyError) -> Self {
         match e {
-            rustango::tenancy::TenancyError::GrantRefused(why) => {
+            TenancyError::GrantRefused(why) => {
                 Self::Refused(format!("No right was changed: {why}."))
             }
             e => Self::Broke(e.to_string()),

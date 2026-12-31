@@ -38,6 +38,7 @@
 //! [`RequestIdLayer::always_generate`]: crate::middleware::request_id::RequestIdLayer::always_generate
 //! [`record`]: crate::middleware::request_id::record
 
+use crate::middleware::after::After;
 use axum::body::Body;
 use axum::extract::{FromRequestParts, Request};
 use axum::http::header::{HeaderName, HeaderValue};
@@ -131,7 +132,7 @@ where
 {
     type Response = Response<Body>;
     type Error = S::Error;
-    type Future = crate::middleware::after::After<S::Future, Issued, Response<Body>>;
+    type Future = After<S::Future, Issued, Response<Body>>;
 
     fn poll_ready(
         &mut self,
@@ -141,7 +142,6 @@ where
     }
 
     fn call(&mut self, mut req: Request<Body>) -> Self::Future {
-        use crate::middleware::after::After;
         match issue(self.always_generate, &mut req) {
             // Recorded on first poll, so a span that only instruments the
             // future still gets the id; no span makes it a no-op.
@@ -272,6 +272,12 @@ fn is_safe(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::middleware::real_ip::RealIpLayer;
+    #[cfg(feature = "runtime")]
+    use crate::testkit::CaptureWriter;
+    use axum::extract::ConnectInfo;
+    use axum::{body, routing};
+    use std::net::SocketAddr;
 
     #[test]
     fn generated_id_is_22_chars() {
@@ -312,10 +318,10 @@ mod tests {
 
     /// The id served for `id` sent from `peer`, behind a layer trusting 10/8.
     async fn served_id_from(id: &str, peer: [u8; 4], xff: Option<&str>) -> String {
-        use crate::middleware::real_ip::{RealIpLayer, RealIpRouterExt as _};
+        use crate::middleware::real_ip::RealIpRouterExt as _;
         use tower::ServiceExt as _;
         let app = Router::new()
-            .route("/", axum::routing::get(|| async { "ok" }))
+            .route("/", routing::get(|| async { "ok" }))
             .request_id(RequestIdLayer::default())
             .real_ip(
                 RealIpLayer::default()
@@ -327,9 +333,8 @@ mod tests {
             req = req.header("x-forwarded-for", xff);
         }
         let mut req = req.body(Body::empty()).unwrap();
-        let addr = std::net::SocketAddr::from((peer, 4000));
-        req.extensions_mut()
-            .insert(axum::extract::ConnectInfo(addr));
+        let addr = SocketAddr::from((peer, 4000));
+        req.extensions_mut().insert(ConnectInfo(addr));
         let resp = app.oneshot(req).await.unwrap();
         resp.headers()[HEADER_NAME].to_str().unwrap().to_owned()
     }
@@ -372,7 +377,7 @@ mod tests {
     async fn double_mounted_layer_keeps_one_id() {
         use tower::ServiceExt as _;
         let app = Router::new()
-            .route("/", axum::routing::get(|id: RequestId| async move { id.0 }))
+            .route("/", routing::get(|id: RequestId| async move { id.0 }))
             .request_id(RequestIdLayer::default())
             .request_id(RequestIdLayer::default());
         let resp = app
@@ -380,7 +385,7 @@ mod tests {
             .await
             .unwrap();
         let header = resp.headers()[HEADER_NAME].to_str().unwrap().to_owned();
-        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        let body = body::to_bytes(resp.into_body(), 1024).await.unwrap();
         assert_eq!(header.as_bytes(), &body[..]);
     }
 
@@ -388,10 +393,10 @@ mod tests {
     /// from a trusted proxy, and handler and header agree on the new one.
     #[tokio::test]
     async fn inner_always_generate_replaces_an_inbound_id() {
-        use crate::middleware::real_ip::{RealIpLayer, RealIpRouterExt as _};
+        use crate::middleware::real_ip::RealIpRouterExt as _;
         use tower::ServiceExt as _;
         let app = Router::new()
-            .route("/", axum::routing::get(|id: RequestId| async move { id.0 }))
+            .route("/", routing::get(|id: RequestId| async move { id.0 }))
             .request_id(RequestIdLayer::always_generate())
             .request_id(RequestIdLayer::default())
             .real_ip(
@@ -405,13 +410,10 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         req.extensions_mut()
-            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
-                [10, 0, 0, 1],
-                4000,
-            ))));
+            .insert(ConnectInfo(SocketAddr::from(([10, 0, 0, 1], 4000))));
         let resp = app.oneshot(req).await.unwrap();
         let header = resp.headers()[HEADER_NAME].to_str().unwrap().to_owned();
-        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        let body = body::to_bytes(resp.into_body(), 1024).await.unwrap();
         assert_ne!(header, "edge-9");
         assert_eq!(header.as_bytes(), &body[..]);
     }
@@ -423,7 +425,7 @@ mod tests {
     async fn double_mounted_layer_records_the_id_once() {
         use tower::ServiceExt as _;
         use tracing::Instrument as _;
-        let buf = crate::testkit::CaptureWriter::default();
+        let buf = CaptureWriter::default();
         let sub = tracing_subscriber::fmt()
             .with_writer(buf.clone())
             .with_ansi(false)
@@ -432,7 +434,7 @@ mod tests {
         let app = Router::new()
             .route(
                 "/",
-                axum::routing::get(|| async {
+                routing::get(|| async {
                     tracing::info!(target: "rustango::request_id::tests", "in handler");
                     "ok"
                 }),
@@ -458,7 +460,7 @@ mod tests {
     async fn the_id_reaches_a_span_that_only_instruments_the_future() {
         use tower::{Layer as _, Service as _};
         use tracing::Instrument as _;
-        let buf = crate::testkit::CaptureWriter::default();
+        let buf = CaptureWriter::default();
         let sub = tracing_subscriber::fmt()
             .with_writer(buf.clone())
             .with_ansi(false)

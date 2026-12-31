@@ -12,8 +12,9 @@ use axum::http::{header, Method, Request, StatusCode};
 use rust_decimal::Decimal;
 use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
-use rustango::sql::{Auto, FetcherPool as _, Pool};
+use rustango::sql::{Auto, ExecError, FetcherPool as _, Pool};
 use rustango::{tri_dialect_test, Model};
+use serde_json::json;
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone)]
@@ -78,15 +79,13 @@ async fn clear(pool: &Pool) {
 /// Single and bulk creates inside a caller's `atomic` block roll back with it.
 async fn writes_roll_back_with_the_callers_block(pool: &Pool) {
     let q = pool.clone();
-    let res: Result<(), rustango::sql::ExecError> = rustango::atomic!(pool, |_tx| {
+    let res: Result<(), ExecError> = rustango::atomic!(pool, |_tx| {
         let (status, body) = send(&q, Method::POST, "/items", r#"{"qty":1}"#).await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
         let bulk = r#"[{"qty":2},{"qty":3}]"#;
         let (status, body) = send(&q, Method::POST, "/items", bulk).await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
-        Err(rustango::sql::ExecError::Sql(
-            rustango::sql::SqlError::EmptyInList,
-        ))
+        Err(ExecError::Sql(rustango::sql::SqlError::EmptyInList))
     })
     .await;
     assert!(res.is_err());
@@ -386,12 +385,12 @@ async fn a_json_value_keeps_its_type(pool: &Pool) {
 async fn a_model_form_json_value_keeps_its_type(pool: &Pool) {
     use rustango::forms::ModelFormFor;
     for body in [
-        serde_json::json!({"nickname": 5}),
-        serde_json::json!({"nickname": true}),
-        serde_json::json!({"nickname": ["a"]}),
-        serde_json::json!({"nickname": {"a": 1}}),
-        serde_json::json!({"flag": 1}),
-        serde_json::json!({"qty": true}),
+        json!({"nickname": 5}),
+        json!({"nickname": true}),
+        json!({"nickname": ["a"]}),
+        json!({"nickname": {"a": 1}}),
+        json!({"flag": 1}),
+        json!({"qty": true}),
     ] {
         let mut body = body;
         if body.get("qty").is_none() {
@@ -402,9 +401,9 @@ async fn a_model_form_json_value_keeps_its_type(pool: &Pool) {
     }
     // Unchanged: JSON strings a field parses, `""` apart from `null`.
     for body in [
-        serde_json::json!({"nickname": "5", "flag": "true", "qty": "7", "label": "x"}),
-        serde_json::json!({"nickname": "", "flag": true, "qty": 2, "label": "x"}),
-        serde_json::json!({"nickname": null, "flag": false, "qty": 3, "label": "x"}),
+        json!({"nickname": "5", "flag": "true", "qty": "7", "label": "x"}),
+        json!({"nickname": "", "flag": true, "qty": 2, "label": "x"}),
+        json!({"nickname": null, "flag": false, "qty": 3, "label": "x"}),
     ] {
         let mf = ModelFormFor::<Item>::from_json(&body).expect("valid");
         rustango::sql::insert_pool(&mf.into_insert_query(), pool)

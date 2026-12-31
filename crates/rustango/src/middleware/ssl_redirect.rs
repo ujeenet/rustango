@@ -29,6 +29,7 @@
 //! [`SslRedirectLayer::exempt`]: crate::middleware::ssl_redirect::SslRedirectLayer::exempt
 //! [`SslRedirectLayer::proxy_ssl_header`]: crate::middleware::ssl_redirect::SslRedirectLayer::proxy_ssl_header
 
+use crate::http::urls;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderName, HeaderValue, Response, StatusCode};
@@ -133,9 +134,7 @@ impl SslRedirectLayer {
     /// segment by segment.
     #[must_use]
     pub fn is_exempt(&self, path: &str) -> bool {
-        self.exempt
-            .iter()
-            .any(|p| crate::http::urls::path_under_prefix(path, p))
+        self.exempt.iter().any(|p| urls::path_under_prefix(path, p))
     }
 }
 
@@ -165,7 +164,7 @@ fn redirect(cfg: &SslRedirectLayer, req: &Request<Body>) -> Option<Response<Body
     }
     // Target URL: Host header, then path and query from the request.
     // HTTP/2 sends `:authority`, not `Host`.
-    let Some(host) = crate::http::urls::request_authority(req.headers(), req.uri())
+    let Some(host) = urls::request_authority(req.headers(), req.uri())
         .and_then(crate::http::urls::HostAuthority::parse)
     else {
         let mut resp = Response::new(Body::from("invalid Host header"));

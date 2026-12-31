@@ -1,7 +1,12 @@
 //! Every call on every backend and tenant mode this build can reach.
 //! `MYSQL_TEST_URL` may name MySQL or MariaDB.
 
+#[cfg(feature = "tenancy")]
+use crate::DynSpecs;
+use chrono::NaiveDate;
+use rustango::testkit;
 use std::any::Any;
+use std::sync::atomic::AtomicUsize;
 
 use rustango::core::FieldType;
 use rustango::sql::{raw_execute_pool, DialectKind, FetcherPool as _, Pool};
@@ -32,7 +37,7 @@ pub(super) struct Place {
 /// Raw DDL. SQLite runs a cached `ALTER TABLE` as it was first read, so each
 /// text is new.
 pub(super) async fn raw(sql: &str, pool: &Pool) {
-    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let sql = format!("{sql} /* {n} */");
     raw_execute_pool(&sql, Vec::new(), pool).await.unwrap();
@@ -43,19 +48,17 @@ fn rules() -> TableRules {
 }
 
 pub(super) async fn own(label: &'static str, pool: Pool, keep: Box<dyn Any + Send>) -> Place {
-    rustango::testkit::create_tables_for::<DynTable>(&pool)
+    testkit::create_tables_for::<DynTable>(&pool).await.unwrap();
+    testkit::create_tables_for::<DynChange>(&pool)
         .await
         .unwrap();
-    rustango::testkit::create_tables_for::<DynChange>(&pool)
+    testkit::create_tables_for::<DynImport>(&pool)
         .await
         .unwrap();
-    rustango::testkit::create_tables_for::<DynImport>(&pool)
+    testkit::create_tables_for::<DynRefresh>(&pool)
         .await
         .unwrap();
-    rustango::testkit::create_tables_for::<DynRefresh>(&pool)
-        .await
-        .unwrap();
-    rustango::testkit::create_tables_for::<DynSavedFormula>(&pool)
+    testkit::create_tables_for::<DynSavedFormula>(&pool)
         .await
         .unwrap();
     Place {
@@ -224,7 +227,7 @@ async fn a_table_with_everything_is_made_and_used() {
         let made = e.create(&shops, "Shops").await.unwrap();
         assert_eq!((made.version, made.state), (1, DynState::Ready), "{at}");
         assert_eq!(made.label, "Shops");
-        let day = chrono::NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
+        let day = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
         let mut spec = table(
             "ud_sales",
             vec![
@@ -947,7 +950,7 @@ async fn a_half_done_change_is_finished_or_taken_back() {
             refused!(served, HalfDone, at);
             #[cfg(feature = "tenancy")]
             {
-                let specs = crate::DynSpecs::new::<DynTable>("ud_").unwrap();
+                let specs = DynSpecs::new::<DynTable>("ud_").unwrap();
                 let (spec, _) = specs.load(&name, e.pool()).await.unwrap().unwrap();
                 assert_eq!(spec, old, "{at}: the old shape");
             }
@@ -1205,7 +1208,7 @@ async fn an_unknown_format_is_left_alone() {
             refused!(r.table_spec(), UnknownFormat, at);
             #[cfg(feature = "tenancy")]
             {
-                let specs = crate::DynSpecs::new::<DynTable>("ud_").unwrap();
+                let specs = DynSpecs::new::<DynTable>("ud_").unwrap();
                 refused!(specs.load("ud_t", e.pool()).await, UnknownFormat, at);
             }
         }
@@ -1401,7 +1404,7 @@ async fn formulas_give_the_same_values_everywhere() {
             assert_eq!(&saved[*name], value, "{at}: {formula}");
         }
         let least = "59.97".parse::<rust_decimal::Decimal>().unwrap();
-        let first = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let first = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
         let found = calc
             .objects()
             .filter("total__gte", least)

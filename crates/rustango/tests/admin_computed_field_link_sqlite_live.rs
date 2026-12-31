@@ -18,6 +18,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::sql::Pool;
 use rustango::Model;
+use serde_json::Value;
 use tower::ServiceExt;
 
 #[derive(Model, Debug, Clone)]
@@ -43,15 +44,12 @@ rustango::register_admin_computed!(
     "author_link",
     "Author",
     |row| {
-        let id = row
-            .get("author_id")
-            .and_then(serde_json::Value::as_i64)
-            .unwrap_or(0);
+        let id = row.get("author_id").and_then(Value::as_i64).unwrap_or(0);
         format!("user-{id}")
     },
     link = |row| {
         row.get("author_id")
-            .and_then(serde_json::Value::as_i64)
+            .and_then(Value::as_i64)
             .map(|id| format!("/auth_user/{id}"))
     },
 );
@@ -59,10 +57,7 @@ rustango::register_admin_computed!(
 // Computed field WITHOUT link callable — should render plain text,
 // no wrapping, no detail-href (table isn't in list_display_links).
 rustango::register_admin_computed!("cfl_post", "plain_summary", "Summary", |row| {
-    let t = row
-        .get("title")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
+    let t = row.get("title").and_then(Value::as_str).unwrap_or("");
     format!("re: {t}")
 });
 

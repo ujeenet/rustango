@@ -6,6 +6,8 @@
 
 #![cfg(all(feature = "sqlite", feature = "admin", feature = "tenancy"))]
 
+use axum::Router;
+use rustango::admin::{ActionPerm, Builder};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::body::Body;
@@ -14,7 +16,7 @@ use rustango::orm::signals::admin::{
     clear_all, connect_admin_post_delete, connect_admin_post_save, connect_admin_pre_delete,
     connect_admin_pre_save, AdminDeleteContext, AdminSaveContext,
 };
-use rustango::sql::{CounterPool as _, Pool};
+use rustango::sql::{CounterPool as _, FetcherPool, Pool};
 use rustango::Model;
 use tower::ServiceExt;
 
@@ -58,8 +60,8 @@ async fn build_pool() -> Pool {
     pool
 }
 
-fn build_app(pool: Pool) -> axum::Router {
-    rustango::admin::Builder::new(pool).admin_prefix("").build()
+fn build_app(pool: Pool) -> Router {
+    Builder::new(pool).admin_prefix("").build()
 }
 
 #[tokio::test]
@@ -216,7 +218,7 @@ async fn post_delete_fires_on_delete() {
     clear_all();
 }
 
-async fn post_form(app: &axum::Router, uri: &str, body: &str) -> StatusCode {
+async fn post_form(app: &Router, uri: &str, body: &str) -> StatusCode {
     app.clone()
         .oneshot(
             Request::builder()
@@ -245,9 +247,7 @@ async fn pre_save_runs_first_and_receivers_keep_their_order() {
         connect_admin_pre_save(move |_ctx| {
             let (log, pool) = (log.clone(), pool.clone());
             async move {
-                let rows: Vec<ShPost> = rustango::sql::FetcherPool::fetch(ShPost::objects(), &pool)
-                    .await
-                    .unwrap();
+                let rows: Vec<ShPost> = FetcherPool::fetch(ShPost::objects(), &pool).await.unwrap();
                 log.lock().unwrap().push(format!("pre{n}:{}", rows.len()));
             }
         });
@@ -327,9 +327,7 @@ fn log_saves(pool: &Pool) -> Arc<Mutex<Vec<String>>> {
         let (log, pool) = (pre_log.clone(), pool.clone());
         async move {
             // The title the row had before the write.
-            let rows: Vec<ShPost> = rustango::sql::FetcherPool::fetch(ShPost::objects(), &pool)
-                .await
-                .unwrap();
+            let rows: Vec<ShPost> = FetcherPool::fetch(ShPost::objects(), &pool).await.unwrap();
             let title = rows.first().map_or("-".to_owned(), |r| r.title.clone());
             log.lock()
                 .unwrap()
@@ -379,14 +377,9 @@ async fn custom_action_sends_per_row_save_signals() {
         post_form(&app, "/sh_post", &format!("title={t}")).await;
     }
     let log = log_saves(&pool);
-    let app = rustango::admin::Builder::new(pool.clone())
+    let app = Builder::new(pool.clone())
         .admin_prefix("")
-        .register_action(
-            "sh_post",
-            "touch_selected",
-            rustango::admin::ActionPerm::Change,
-            noop,
-        )
+        .register_action("sh_post", "touch_selected", ActionPerm::Change, noop)
         .build();
     let status = post_form(
         &app,
@@ -416,19 +409,14 @@ async fn refused_or_noop_bulk_action_sends_no_signal() {
         async move { log.lock().unwrap().push(format!("pre-delete {}", ctx.pk)) }
     });
 
-    let no_delete = rustango::admin::Builder::new(pool.clone())
+    let no_delete = Builder::new(pool.clone())
         .admin_prefix("")
         .with_user_perms(["sh_post.view".to_owned(), "sh_post.change".to_owned()])
         .build();
-    let read_only = rustango::admin::Builder::new(pool.clone())
+    let read_only = Builder::new(pool.clone())
         .admin_prefix("")
         .read_only(["sh_post"])
-        .register_action(
-            "sh_post",
-            "touch_selected",
-            rustango::admin::ActionPerm::Change,
-            noop,
-        )
+        .register_action("sh_post", "touch_selected", ActionPerm::Change, noop)
         .build();
     let plain = build_app(pool.clone());
     let mut signalled = Vec::new();

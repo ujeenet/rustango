@@ -47,6 +47,8 @@
 //! }
 //! ```
 
+use std::future::Future;
+use std::pin::Pin;
 use tera::Context;
 
 use crate::email::templates::{EmailRenderError, EmailRenderer};
@@ -101,7 +103,7 @@ pub trait Mailable {
         &'a self,
         renderer: &'a EmailRenderer,
         mailer: &'a BoxedMailer,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), MailableError>> + Send + 'a>>
+    ) -> Pin<Box<dyn Future<Output = Result<(), MailableError>> + Send + 'a>>
     where
         Self: Sync,
     {
@@ -123,7 +125,7 @@ pub trait Mailable {
         &'a self,
         renderer: &'a EmailRenderer,
         queue: &'a Q,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), MailableError>> + Send + 'a>>
+    ) -> Pin<Box<dyn Future<Output = Result<(), MailableError>> + Send + 'a>>
     where
         Self: Sync,
         Q: crate::jobs::JobSink + Sync,

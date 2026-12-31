@@ -1,5 +1,8 @@
+use super::super::render::Place;
+use super::super::{load, render};
 use super::*;
 use serde_json::{json, Value};
+use std::fs;
 use std::path::Path;
 
 fn users() -> Value {
@@ -32,16 +35,16 @@ fn load(ops: Value) -> Result<super::super::load::Project, LoadError> {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
     write(&dir, ops);
-    let p = super::super::load::load_project(&dir)?;
-    super::super::load::replay(&p)?;
+    let p = load::load_project(&dir)?;
+    load::replay(&p)?;
     Ok(p)
 }
 
 fn write(dir: &Path, ops: Value) {
-    std::fs::create_dir_all(dir).unwrap();
+    fs::create_dir_all(dir).unwrap();
     let f = json!({"engine": 2, "format": 1, "id": "0001_a", "app": "project",
         "parents": [], "target": "tenant", "operations": ops});
-    std::fs::write(dir.join("0001_a.json"), f.to_string()).unwrap();
+    fs::write(dir.join("0001_a.json"), f.to_string()).unwrap();
 }
 
 fn code(ops: Value) -> Code {
@@ -66,9 +69,7 @@ fn placeholders_quote_per_dialect_and_number_binds() {
         ),
     ];
     for (b, sql) in want {
-        let units =
-            super::super::render::render_project(&p, b, super::super::render::Place::Logical)
-                .unwrap();
+        let units = render::render_project(&p, b, Place::Logical).unwrap();
         let data: Vec<_> = units[0]
             .1
             .iter()
@@ -128,16 +129,16 @@ fn a_noop_down_is_verified() {
     write(&dir, json!([users()]));
     let f = json!({"engine": 2, "format": 1, "id": "0002_b", "app": "project",
         "parents": ["0001_a"], "target": "tenant", "operations": [data(json!({}))]});
-    std::fs::write(dir.join("0002_b.json"), f.to_string()).unwrap();
-    let e = super::super::load::load_project(&dir).unwrap_err();
+    fs::write(dir.join("0002_b.json"), f.to_string()).unwrap();
+    let e = load::load_project(&dir).unwrap_err();
     assert_eq!(e.code, Code::Noop, "{e}");
     // An `allow` with a reason lets it pass.
     let mut op = data(json!({}));
     op["allow"] = json!([{"code": "MV2-E028", "reason": "values are recomputed at runtime"}]);
     let f = json!({"engine": 2, "format": 1, "id": "0002_b", "app": "project",
         "parents": ["0001_a"], "target": "tenant", "operations": [op]});
-    std::fs::write(dir.join("0002_b.json"), f.to_string()).unwrap();
-    super::super::load::load_project(&dir).unwrap();
+    fs::write(dir.join("0002_b.json"), f.to_string()).unwrap();
+    load::load_project(&dir).unwrap();
     // Created earlier in the same file: verified.
     load(json!([users(), data(json!({}))])).unwrap();
 }
@@ -166,12 +167,7 @@ fn a_batch_walks_one_unique_ordered_column() {
     let ok = json!({"up": up.clone(), "binds": [],
         "batch": {"table": "user", "key": "id", "size": 10}});
     let p = load(json!([users(), data(ok)])).unwrap();
-    let units = super::super::render::render_project(
-        &p,
-        Backend::Postgres,
-        super::super::render::Place::Logical,
-    )
-    .unwrap();
+    let units = render::render_project(&p, Backend::Postgres, Place::Logical).unwrap();
     let u = units[0].1.iter().find(|u| u.batch.is_some()).unwrap();
     assert!(u.sql[0].contains("{{batch_range}}"), "{:?}", u.sql);
     let bad = |batch: Value| json!({"up": up.clone(), "binds": [], "batch": batch});

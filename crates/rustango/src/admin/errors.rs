@@ -5,6 +5,7 @@
 //! JSON payload.
 
 use crate::sql::{sqlx, ExecError};
+use crate::styles;
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use serde_json::json;
@@ -211,7 +212,7 @@ impl IntoResponse for AdminError {
             ),
             Self::TableMissing { table } => {
                 let mut ctx = json!({ "table": table });
-                crate::styles::insert_vars(&mut ctx, crate::styles::inline_vars());
+                styles::insert_vars(&mut ctx, styles::inline_vars());
                 let body = super::templates::render_template("table_missing.html", ctx);
                 // Its migrate hint beats a generic error page.
                 (
@@ -331,6 +332,7 @@ fn short_correlation_id() -> String {
 mod tests {
     use super::*;
     use axum::body::to_bytes;
+    use std::collections::HashSet;
 
     /// The table-missing page's inline style carries the CSP nonce.
     #[tokio::test]
@@ -360,7 +362,7 @@ mod tests {
                 "expected hex only, got `{id}`"
             );
         }
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut seen: HashSet<String> = HashSet::new();
         for _ in 0..32 {
             seen.insert(short_correlation_id());
         }

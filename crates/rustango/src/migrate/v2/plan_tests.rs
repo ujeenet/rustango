@@ -2,7 +2,9 @@
 //! 4.4 budget: 1,000 tenants at 1,000 distinct applied sets plan in < 5 s
 //! (release builds; a debug build checks a sample).
 
+use serde_json::json;
 use std::collections::BTreeSet;
+use std::fs;
 use std::time::{Duration, Instant};
 
 use super::super::load::{load_project, Project};
@@ -112,32 +114,32 @@ fn a_thousand_tenants_at_distinct_sets_plan_within_budget() {
 fn reverse_keeps_a_dropped_tables_pg_names() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
-    let id = serde_json::json!({"column": "id", "ty": "i64", "primary_key": true, "auto": true,
+    fs::create_dir_all(&dir).unwrap();
+    let id = json!({"column": "id", "ty": "i64", "primary_key": true, "auto": true,
         "nullable": false});
     let files = [
         (
             "0001_c",
-            serde_json::json!([{"op": "create_table", "v": 1,
+            json!([{"op": "create_table", "v": 1,
             "table": {"name": "customer", "scope": "tenant", "fields": [id]}}]),
         ),
         (
             "0002_r",
-            serde_json::json!([{"op": "rename_table", "v": 1, "from": "customer",
+            json!([{"op": "rename_table", "v": 1, "from": "customer",
             "to": "client"}]),
         ),
         (
             "0003_d",
-            serde_json::json!([{"op": "drop_table", "v": 1, "table": "client",
+            json!([{"op": "drop_table", "v": 1, "table": "client",
             "was": {"name": "client", "scope": "tenant", "columns": [id],
                     "pg_pkey": "customer_pkey", "pg_sequence": "client_id_seq"}}]),
         ),
     ];
     let mut parents: Vec<&str> = Vec::new();
     for (id, ops) in files {
-        let f = serde_json::json!({"engine": 2, "format": 1, "id": id, "app": "project",
+        let f = json!({"engine": 2, "format": 1, "id": id, "app": "project",
             "parents": parents, "target": "tenant", "operations": ops});
-        std::fs::write(dir.join(format!("{id}.json")), f.to_string()).unwrap();
+        fs::write(dir.join(format!("{id}.json")), f.to_string()).unwrap();
         parents = vec![id];
     }
     let project = load_project(&dir).unwrap();

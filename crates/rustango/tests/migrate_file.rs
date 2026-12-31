@@ -1,10 +1,13 @@
 //! Unit tests for the on-disk migration file format
 //! (`rustango::migrate::file`).
 
+use serde_json::json;
+use std::fs;
 use std::path::PathBuf;
 
 use rustango::migrate::{
-    file, DataOp, MigrateError, Migration, Operation, SchemaChange, SchemaSnapshot, TableSnapshot,
+    file, DataOp, MigrateError, Migration, MigrationScope, Operation, SchemaChange, SchemaSnapshot,
+    TableSnapshot,
 };
 
 fn empty_snapshot() -> SchemaSnapshot {
@@ -12,7 +15,7 @@ fn empty_snapshot() -> SchemaSnapshot {
 }
 
 fn user_table() -> TableSnapshot {
-    serde_json::from_value(serde_json::json!({
+    serde_json::from_value(json!({
         "name": "snap_user",
         "model": "SnapUser",
         "fields": [
@@ -39,7 +42,7 @@ fn schema_change_serializes_externally_tagged() {
     .unwrap();
     assert_eq!(
         raw,
-        serde_json::json!({"AddColumn": {"table": "article", "column": "slug"}})
+        json!({"AddColumn": {"table": "article", "column": "slug"}})
     );
 }
 
@@ -47,7 +50,7 @@ fn schema_change_serializes_externally_tagged() {
 fn operation_uses_lowercase_tags() {
     let s = Operation::Schema(SchemaChange::DropTable("ghost".into()));
     let raw = serde_json::to_value(&s).unwrap();
-    assert_eq!(raw, serde_json::json!({"schema": {"DropTable": "ghost"}}));
+    assert_eq!(raw, json!({"schema": {"DropTable": "ghost"}}));
 
     let d = Operation::Data(DataOp {
         sql: "UPDATE x SET y = 1".into(),
@@ -57,7 +60,7 @@ fn operation_uses_lowercase_tags() {
     let raw = serde_json::to_value(&d).unwrap();
     assert_eq!(
         raw,
-        serde_json::json!({
+        json!({
             "data": {"sql": "UPDATE x SET y = 1", "reverse_sql": "UPDATE x SET y = 0", "reversible": true}
         })
     );
@@ -67,7 +70,7 @@ fn operation_uses_lowercase_tags() {
 
 #[test]
 fn migration_atomic_defaults_to_true_when_omitted() {
-    let raw = serde_json::json!({
+    let raw = json!({
         "name": "0001_initial",
         "created_at": "2026-04-28T00:00:00Z",
         "snapshot": {"tables": []},
@@ -80,7 +83,7 @@ fn migration_atomic_defaults_to_true_when_omitted() {
 
 #[test]
 fn data_op_reversible_defaults_to_true() {
-    let raw = serde_json::json!({
+    let raw = json!({
         "sql": "DELETE FROM tmp",
         "reverse_sql": "INSERT INTO tmp VALUES (1)"
     });
@@ -97,7 +100,7 @@ fn round_trip_schema_only_migration() {
         created_at: "2026-04-28T00:00:00Z".into(),
         prev: None,
         atomic: true,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: SchemaSnapshot::new(vec![user_table()]),
@@ -117,7 +120,7 @@ fn round_trip_mixed_schema_and_data_ops() {
         created_at: "2026-04-28T00:00:00Z".into(),
         prev: Some("0001_initial".into()),
         atomic: true,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: SchemaSnapshot::new(vec![user_table()]),
@@ -145,7 +148,7 @@ fn round_trip_irreversible_data_op() {
         created_at: "2026-04-28T00:00:00Z".into(),
         prev: Some("0002_backfill_slugs".into()),
         atomic: false,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: empty_snapshot(),
@@ -176,7 +179,7 @@ fn write_then_load_round_trip_via_filesystem() {
         created_at: "2026-04-28T00:00:00Z".into(),
         prev: None,
         atomic: true,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: SchemaSnapshot::new(vec![user_table()]),
@@ -185,17 +188,17 @@ fn write_then_load_round_trip_via_filesystem() {
         ))],
     };
     let path = tmp_path("write_load_round_trip");
-    let _ = std::fs::remove_file(&path);
+    let _ = fs::remove_file(&path);
     file::write(&path, &mig).unwrap();
     let back = file::load(&path).unwrap();
     assert_eq!(mig, back);
-    let _ = std::fs::remove_file(&path);
+    let _ = fs::remove_file(&path);
 }
 
 #[test]
 fn load_rejects_inconsistent_reversible_without_reverse_sql() {
     // reversible=true but reverse_sql missing → contradiction.
-    let raw = serde_json::json!({
+    let raw = json!({
         "name": "0002_bad",
         "created_at": "2026-04-28T00:00:00Z",
         "prev": "0001_initial",
@@ -203,9 +206,9 @@ fn load_rejects_inconsistent_reversible_without_reverse_sql() {
         "forward": [{"data": {"sql": "UPDATE x SET y = 1", "reversible": true}}]
     });
     let path = tmp_path("inconsistent_reversible");
-    std::fs::write(&path, serde_json::to_string(&raw).unwrap()).unwrap();
+    fs::write(&path, serde_json::to_string(&raw).unwrap()).unwrap();
     let err = file::load(&path).unwrap_err();
-    let _ = std::fs::remove_file(&path);
+    let _ = fs::remove_file(&path);
     match err {
         MigrateError::Validation(msg) => {
             assert!(msg.contains("reversible=true"), "got: {msg}");
@@ -217,7 +220,7 @@ fn load_rejects_inconsistent_reversible_without_reverse_sql() {
 
 /// The documented shape: schema op first, then the callback.
 fn backfill_migration(atomic: Option<bool>) -> serde_json::Value {
-    let mut raw = serde_json::json!({
+    let mut raw = json!({
         "name": "0003_backfill",
         "created_at": "2026-09-25T00:00:00Z",
         "prev": "0002_x",
@@ -259,7 +262,7 @@ fn parse_accepts_a_callback_when_the_migration_is_not_atomic() {
 #[test]
 fn load_missing_file_is_io_error() {
     let path = tmp_path("definitely_does_not_exist_aaaa");
-    let _ = std::fs::remove_file(&path);
+    let _ = fs::remove_file(&path);
     let err = file::load(&path).unwrap_err();
     assert!(matches!(err, MigrateError::Io(_)), "{err:?}");
 }
@@ -295,7 +298,7 @@ fn migration_with_empty_forward_round_trips() {
         created_at: "2026-04-28T00:00:00Z".into(),
         prev: None,
         atomic: true,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: empty_snapshot(),
@@ -308,7 +311,7 @@ fn migration_with_empty_forward_round_trips() {
 
 #[test]
 fn migration_prev_explicit_null_parses_as_none() {
-    let raw = serde_json::json!({
+    let raw = json!({
         "name": "0001_x",
         "created_at": "2026-04-28T00:00:00Z",
         "prev": null,
@@ -321,7 +324,7 @@ fn migration_prev_explicit_null_parses_as_none() {
 
 #[test]
 fn migration_atomic_explicit_false_parses_as_false() {
-    let raw = serde_json::json!({
+    let raw = json!({
         "name": "0001_x",
         "created_at": "2026-04-28T00:00:00Z",
         "atomic": false,
@@ -336,7 +339,7 @@ fn migration_atomic_explicit_false_parses_as_false() {
 fn data_op_explicit_irreversible_with_no_reverse_sql_is_valid() {
     // Explicit `reversible: false` means the migration is intentionally
     // one-way; no reverse_sql required.
-    let raw = serde_json::json!({
+    let raw = json!({
         "sql": "DELETE FROM events WHERE created < NOW() - INTERVAL '90 days'",
         "reversible": false
     });
@@ -348,7 +351,7 @@ fn data_op_explicit_irreversible_with_no_reverse_sql_is_valid() {
 #[test]
 fn unknown_top_level_fields_are_ignored() {
     // Forward-compat: a future field on Migration shouldn't break older readers.
-    let raw = serde_json::json!({
+    let raw = json!({
         "name": "0001_x",
         "created_at": "2026-04-28T00:00:00Z",
         "snapshot": {"tables": []},
@@ -362,11 +365,11 @@ fn unknown_top_level_fields_are_ignored() {
 #[test]
 fn list_dir_propagates_malformed_file_as_json_error() {
     let dir = tmp_path("malformed");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("0001_bad.json"), "{not valid json").unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("0001_bad.json"), "{not valid json").unwrap();
     let err = file::list_dir(&dir).unwrap_err();
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
     assert!(matches!(err, MigrateError::Json(_)), "{err:?}");
 }
 
@@ -387,14 +390,14 @@ fn extract_index_handles_leading_zeros() {
 fn list_dir_rejects_broken_prev_chain() {
     // 0002 declares prev=0001 but 0001 isn't in the dir → load-time error.
     let dir = tmp_path("broken_chain");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
     let mig = Migration {
         name: "0002_orphan".into(),
         created_at: "2026-04-28T00:00:00Z".into(),
         prev: Some("0001_initial".into()),
         atomic: true,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: empty_snapshot(),
@@ -403,7 +406,7 @@ fn list_dir_rejects_broken_prev_chain() {
     file::write(&dir.join("0002_orphan.json"), &mig).unwrap();
 
     let err = file::list_dir(&dir).unwrap_err();
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
     match err {
         MigrateError::Validation(msg) => {
             assert!(msg.contains("broken migration chain"), "got: {msg}");
@@ -417,14 +420,14 @@ fn list_dir_rejects_broken_prev_chain() {
 #[test]
 fn list_dir_accepts_well_formed_chain() {
     let dir = tmp_path("good_chain");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
     let m1 = Migration {
         name: "0001_initial".into(),
         created_at: "2026-04-28T00:00:00Z".into(),
         prev: None,
         atomic: true,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: empty_snapshot(),
@@ -435,7 +438,7 @@ fn list_dir_accepts_well_formed_chain() {
         created_at: "2026-04-28T00:00:00Z".into(),
         prev: Some("0001_initial".into()),
         atomic: true,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: empty_snapshot(),
@@ -446,20 +449,20 @@ fn list_dir_accepts_well_formed_chain() {
 
     let migs = file::list_dir(&dir).unwrap();
     assert_eq!(migs.len(), 2);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn list_dir_skips_subdirectories() {
     let dir = tmp_path("list_dir_subdirs");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("nested")).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("nested")).unwrap();
     let mig = Migration {
         name: "0001_x".into(),
         created_at: "now".into(),
         prev: None,
         atomic: true,
-        scope: rustango::migrate::MigrationScope::default(),
+        scope: MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: empty_snapshot(),
@@ -469,5 +472,5 @@ fn list_dir_skips_subdirectories() {
 
     let migs = file::list_dir(&dir).unwrap();
     assert_eq!(migs.len(), 1, "subdirectories should be ignored");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }

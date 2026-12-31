@@ -5,12 +5,15 @@
 
 use axum::body::Body;
 use axum::http::{header, Request};
+use axum::Router;
 use rustango::api::viewset::ViewSet;
 use rustango::core::{InsertQuery, Model as _, SqlValue};
 use rustango::sql::{Auto, Pool};
 use rustango::testkit::assertions::QueryCounter;
+use rustango::testkit::matrix;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
-use rustango::{tri_dialect_test, Model, Serializer};
+use rustango::{sql, tri_dialect_test, Model, Serializer};
+use std::sync::Arc;
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone)]
@@ -45,8 +48,8 @@ struct ItemOut {
 }
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Item>(pool).await;
-    rustango::testkit::matrix::fresh_table::<Audited>(pool).await;
+    matrix::fresh_table::<Item>(pool).await;
+    matrix::fresh_table::<Audited>(pool).await;
     rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
@@ -62,7 +65,7 @@ struct Seen {
     transactions: usize,
 }
 
-async fn send(app: &axum::Router, org: Option<&str>, line: &str, body: &str) -> Seen {
+async fn send(app: &Router, org: Option<&str>, line: &str, body: &str) -> Seen {
     let (method, uri) = line.split_once(' ').expect("`METHOD /uri`");
     let mut req = Request::builder()
         .method(method)
@@ -207,7 +210,7 @@ fn script(qty: &str, read_back: usize) -> Vec<Line> {
     ]
 }
 
-async fn run_script(app: &axum::Router, org: Option<&str>, qty: &str, returns: bool) {
+async fn run_script(app: &Router, org: Option<&str>, qty: &str, returns: bool) {
     let script = script(qty, usize::from(!returns));
     for (line, body, status, answer, location, queries, transactions) in script {
         let want = Seen {
@@ -254,13 +257,9 @@ async fn the_counter_sees_transactions(pool: &Pool) {
         )
     };
     let count = QueryCounter::scope(async {
-        let mut tx = rustango::sql::transaction_pool(pool).await.unwrap();
-        rustango::sql::insert_tx(&insert(70), &mut tx)
-            .await
-            .unwrap();
-        rustango::sql::insert_tx(&insert(71), &mut tx)
-            .await
-            .unwrap();
+        let mut tx = sql::transaction_pool(pool).await.unwrap();
+        sql::insert_tx(&insert(70), &mut tx).await.unwrap();
+        sql::insert_tx(&insert(71), &mut tx).await.unwrap();
         tx.commit().await.unwrap();
         (QueryCounter::current(), QueryCounter::transactions())
     })
@@ -279,7 +278,7 @@ async fn the_counter_sees_transactions(pool: &Pool) {
 
     let nested = QueryCounter::scope(async {
         QueryCounter::scope(async {
-            let tx = rustango::sql::transaction_pool(pool).await.unwrap();
+            let tx = sql::transaction_pool(pool).await.unwrap();
             tx.rollback().await.unwrap();
         })
         .await;
@@ -304,8 +303,8 @@ async fn a_tenant_router_answers_and_costs_the_same<DB: rustango::tenancy::Tenan
 ) {
     use rustango::tenancy::{session::SessionSecret, ChainResolver, HeaderResolver};
     tt.create_tables(&[Item::SCHEMA]).await.expect("tables");
-    let ctx = std::sync::Arc::new(rustango::tenancy::extractors::TenantContext::new(
-        std::sync::Arc::clone(tt.pools()),
+    let ctx = Arc::new(rustango::tenancy::extractors::TenantContext::new(
+        Arc::clone(tt.pools()),
         ChainResolver::new().push(HeaderResolver::default()),
         SessionSecret::from_bytes(vec![3; 32]),
         SessionSecret::from_bytes(vec![4; 32]),

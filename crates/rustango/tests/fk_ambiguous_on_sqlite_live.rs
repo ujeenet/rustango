@@ -4,7 +4,7 @@
 #![cfg(feature = "sqlite")]
 
 use rustango::sql::{Auto, ForeignKey, Pool};
-use rustango::Model;
+use rustango::{testkit, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "amb_target")]
@@ -71,9 +71,7 @@ pub struct Price {
 #[tokio::test]
 async fn a_pk_fk_and_an_on_fk_to_one_model_both_load() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::testkit::create_tables_for::<Currency>(&pool)
-        .await
-        .unwrap();
+    testkit::create_tables_for::<Currency>(&pool).await.unwrap();
     // Each code is also another row's id spelled as text, so a wrong column misses.
     for (id, code) in [(1, "2"), (2, "USD")] {
         let mut c = Currency {
@@ -93,9 +91,7 @@ async fn a_pk_fk_and_an_on_fk_to_one_model_both_load() {
 #[tokio::test]
 async fn differing_target_columns_both_load() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::testkit::create_tables_for::<Target>(&pool)
-        .await
-        .unwrap();
+    testkit::create_tables_for::<Target>(&pool).await.unwrap();
     // Each code is the other row's slug, so the wrong column loads the wrong row.
     for (id, code, slug) in [(1, "a", "b"), (2, "b", "a")] {
         let mut t = Target {

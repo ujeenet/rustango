@@ -41,6 +41,7 @@
 //! - The bus is cheap to clone; state is shared. Pass clones into axum
 //!   state or your services.
 
+use crate::panic_guard;
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::future::Future;
@@ -142,11 +143,11 @@ impl EventBus {
             if let Ok(wrapper) = any.downcast::<TypedHandler<E>>() {
                 // One panicking subscriber must not skip the rest.
                 let event = event.clone();
-                let run = crate::panic_guard::catch_unwind(async move { (wrapper.f)(event).await });
+                let run = panic_guard::catch_unwind(async move { (wrapper.f)(event).await });
                 if let Err(panic) = run.await {
                     tracing::error!(
                         target: "rustango::events", event = std::any::type_name::<E>(),
-                        panic = crate::panic_guard::panic_message(&*panic),
+                        panic = panic_guard::panic_message(&*panic),
                         "event subscriber panicked"
                     );
                 }

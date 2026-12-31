@@ -24,13 +24,25 @@
 //! [`tenant_schema_on`] asks the server which database a bare
 //! connection is on.
 
+#[cfg(feature = "tenancy")]
+use super::server::SiblingName;
+use crate::core::ModelEntry;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+#[cfg(feature = "tenancy")]
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 #[cfg(feature = "tenancy")]
 use std::sync::RwLock;
+#[cfg(feature = "tenancy")]
+use std::sync::{OnceLock, PoisonError};
 
-use super::Pool;
+use super::{
+    executor, DialectKind, ExecError, Pool, PoolConn, PoolRole, PoolTx, SqlExecutor, TempConn,
+    TempHost,
+};
 
 /// Why a physical name could not be given, or a rule was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -471,7 +483,7 @@ enum Entry {
     /// A name per tenant: the template uses every capture of the pattern.
     PerTenant(Vec<Part>),
     /// One name for every tenant: a template with no capture.
-    Shared(super::server::SiblingName),
+    Shared(SiblingName),
 }
 
 /// The rule from `[tenancy.schema_aliases]`: a regex on the tenant's
@@ -596,7 +608,7 @@ impl SchemaAliasRule {
                 Entry::PerTenant(parts)
             } else {
                 // Granted to and read by every tenant: never a reserved name.
-                let shared = super::server::SiblingName::new(&template)?;
+                let shared = SiblingName::new(&template)?;
                 if regex.is_match(&template) {
                     return Err(tenants_name(template, "a shared name"));
                 }
@@ -749,7 +761,7 @@ impl SchemaAliasRule {
     }
 
     /// The physical names every tenant shares.
-    pub(crate) fn shared(&self) -> impl Iterator<Item = &super::server::SiblingName> {
+    pub(crate) fn shared(&self) -> impl Iterator<Item = &SiblingName> {
         self.map.values().filter_map(|e| match e {
             Entry::Shared(name) => Some(name),
             Entry::PerTenant(_) => None,
@@ -761,7 +773,7 @@ impl SchemaAliasRule {
     pub(crate) fn not_per_tenant(&self) -> impl Iterator<Item = &str> {
         let logical = (self.no_tenant == NoTenant::Logical).then_some(self.map.keys());
         self.shared()
-            .map(super::server::SiblingName::as_str)
+            .map(SiblingName::as_str)
             .chain(logical.into_iter().flatten().map(String::as_str))
     }
 
@@ -794,7 +806,7 @@ impl SchemaAliasRule {
     /// [`SchemaAliasError::MissingModels`] naming the models whose logical
     /// name the map lacks.
     pub(crate) fn check_models(&self) -> Result<(), SchemaAliasError> {
-        let mut missing: Vec<String> = crate::core::inventory::iter::<crate::core::ModelEntry>
+        let mut missing: Vec<String> = crate::core::inventory::iter::<ModelEntry>
             .into_iter()
             .filter_map(|e| {
                 let s = e.schema.table_schema?;
@@ -853,8 +865,7 @@ pub(crate) const SQLITE_UNSUPPORTED: &str =
 
 #[cfg(feature = "tenancy")]
 fn installed() -> &'static RwLock<Option<Arc<SchemaAliasRule>>> {
-    static RULE: std::sync::OnceLock<RwLock<Option<Arc<SchemaAliasRule>>>> =
-        std::sync::OnceLock::new();
+    static RULE: OnceLock<RwLock<Option<Arc<SchemaAliasRule>>>> = OnceLock::new();
     RULE.get_or_init(Default::default)
 }
 
@@ -871,9 +882,7 @@ fn installed() -> &'static RwLock<Option<Arc<SchemaAliasRule>>> {
 /// name that the rule's map lacks.
 #[cfg(feature = "tenancy")]
 pub fn install_schema_aliases(rule: SchemaAliasRule) -> Result<(), SchemaAliasError> {
-    let mut slot = installed()
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut slot = installed().write().unwrap_or_else(PoisonError::into_inner);
     if slot.is_some() {
         return Err(SchemaAliasError::AlreadyInstalled);
     }
@@ -887,14 +896,12 @@ pub fn install_schema_aliases(rule: SchemaAliasRule) -> Result<(), SchemaAliasEr
 /// Remove the rule and its cached names, so a test can install another.
 #[cfg(all(feature = "tenancy", any(test, feature = "testkit")))]
 pub(crate) fn uninstall_for_tests() {
-    let mut slot = installed()
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut slot = installed().write().unwrap_or_else(PoisonError::into_inner);
     CONFIGURED.store(false, Ordering::Release);
     *slot = None;
     cache()
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .clear();
 }
 
@@ -905,7 +912,7 @@ pub(crate) fn uninstall_for_tests() {
 /// [`SchemaAliasError::TwoSchemas`] naming the first such table.
 pub(crate) fn check_table_schemas() -> Result<(), SchemaAliasError> {
     one_schema_per_table(
-        crate::core::inventory::iter::<crate::core::ModelEntry>
+        crate::core::inventory::iter::<ModelEntry>
             .into_iter()
             .map(|e| e.schema),
     )
@@ -959,7 +966,7 @@ pub(crate) fn schema_alias_rule() -> Option<Arc<SchemaAliasRule>> {
     }
     installed()
         .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .clone()
 }
 
@@ -984,11 +991,11 @@ pub(crate) fn no_tenant_names() -> SchemaNames {
 const CACHE_CAP: usize = 10_000;
 
 #[cfg(feature = "tenancy")]
-type Cache = RwLock<std::collections::HashMap<String, SchemaNames>>;
+type Cache = RwLock<HashMap<String, SchemaNames>>;
 
 #[cfg(feature = "tenancy")]
 fn cache() -> &'static Cache {
-    static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
+    static CACHE: OnceLock<Cache> = OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 
@@ -1023,7 +1030,7 @@ pub(crate) fn tagged_names(pool: &Pool) -> Option<SchemaNames> {
 /// The schema or database `pool` was tagged with as a tenant's.
 pub(crate) fn tagged_tenant(pool: &Pool) -> Option<String> {
     pool.with_role(|r| match r {
-        Some(super::PoolRole::Tenant(place)) => Some(place.name().to_owned()),
+        Some(PoolRole::Tenant(place)) => Some(place.name().to_owned()),
         _ => None,
     })
 }
@@ -1042,12 +1049,12 @@ fn aliases_of(pool: &Pool) -> SchemaNames {
     if !schema_aliases_configured() {
         return SchemaNames::logical();
     }
-    if pool.dialect().kind() == super::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         return SchemaNames::refused(Refusal::Unsupported(SQLITE_UNSUPPORTED));
     }
     pool.with_role(|role| match role {
-        Some(super::PoolRole::Tenant(place)) => names_for_tenant(place.name()),
-        Some(super::PoolRole::Registry) => no_tenant_names(),
+        Some(PoolRole::Tenant(place)) => names_for_tenant(place.name()),
+        Some(PoolRole::Registry) => no_tenant_names(),
         None => untagged_names(pool),
     })
 }
@@ -1104,16 +1111,14 @@ pub(crate) fn names_for_tenant(name: &str) -> SchemaNames {
     if schema_aliases_configured() {
         if let Some(hit) = cache()
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .get(name)
         {
             return hit.clone();
         }
         if let Some(rule) = schema_alias_rule() {
             let names = rule.resolve_tenant(name);
-            let mut cache = cache()
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut cache = cache().write().unwrap_or_else(PoisonError::into_inner);
             insert_capped(&mut cache, CACHE_CAP, name, &names);
             return names;
         }
@@ -1126,7 +1131,7 @@ pub(crate) fn names_for_tenant(name: &str) -> SchemaNames {
 /// clear made every tenant refill at once under the write lock.
 #[cfg(feature = "tenancy")]
 fn insert_capped(
-    cache: &mut std::collections::HashMap<String, SchemaNames>,
+    cache: &mut HashMap<String, SchemaNames>,
     cap: usize,
     name: &str,
     names: &SchemaNames,
@@ -1177,9 +1182,8 @@ pub(crate) fn check_registry(registry: &Pool) -> Result<(), SchemaAliasError> {
 /// What a registry's bare connection reports as its place: MySQL its
 /// database, Postgres its first `search_path` schema (`public` by default).
 #[cfg(feature = "tenancy")]
-fn registry_places() -> &'static RwLock<std::collections::HashSet<String>> {
-    static PLACES: std::sync::OnceLock<RwLock<std::collections::HashSet<String>>> =
-        std::sync::OnceLock::new();
+fn registry_places() -> &'static RwLock<HashSet<String>> {
+    static PLACES: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
     PLACES.get_or_init(Default::default)
 }
 
@@ -1204,7 +1208,7 @@ pub(crate) fn note_registry(registry: &Pool) {
     };
     registry_places()
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .insert(place);
 }
 
@@ -1214,7 +1218,7 @@ fn names_for_place(place: &str) -> SchemaNames {
     #[cfg(feature = "tenancy")]
     if registry_places()
         .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .contains(place)
     {
         return no_tenant_names();
@@ -1227,7 +1231,7 @@ fn names_for_place(place: &str) -> SchemaNames {
 thread_local! {
     /// The names for the statement being written on this thread, set
     /// only around a synchronous compile.
-    static RENDER: std::cell::RefCell<Option<SchemaNames>> = const { std::cell::RefCell::new(None) };
+    static RENDER: RefCell<Option<SchemaNames>> = const { RefCell::new(None) };
 }
 
 tokio::task_local! {
@@ -1286,12 +1290,10 @@ tokio::task_local! {
 #[cfg(feature = "tenancy")]
 pub(crate) async fn request_scope<F, T>(seed: Seed, fut: F) -> T
 where
-    F: std::future::Future<Output = T>,
+    F: Future<Output = T>,
 {
     let joined = REQUEST.try_with(|slot| {
-        let mut slot = slot
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut slot = slot.write().unwrap_or_else(PoisonError::into_inner);
         if !slot.same(&seed) {
             *slot = Seed::Refused;
         }
@@ -1307,11 +1309,7 @@ fn request_names() -> Option<SchemaNames> {
     #[cfg(feature = "tenancy")]
     {
         REQUEST
-            .try_with(|slot| {
-                slot.read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .names()
-            })
+            .try_with(|slot| slot.read().unwrap_or_else(PoisonError::into_inner).names())
             .ok()
     }
     #[cfg(not(feature = "tenancy"))]
@@ -1358,10 +1356,7 @@ tokio::task_local! {
 
 /// Run `fut` with `schema` for every [`TENANT_SCHEMA_MARK`] table it writes.
 #[cfg(feature = "_dynmodels")]
-pub(crate) async fn in_tenant_schema<F: std::future::Future>(
-    schema: Option<Arc<str>>,
-    fut: F,
-) -> F::Output {
+pub(crate) async fn in_tenant_schema<F: Future>(schema: Option<Arc<str>>, fut: F) -> F::Output {
     match schema {
         Some(s) => TENANT_SCHEMA.scope(s, fut).await,
         None => fut.await,
@@ -1458,7 +1453,7 @@ pub(crate) fn ambient_names() -> Option<SchemaNames> {
 /// connections that do not name their database.
 pub async fn with_schema_names<F, T>(names: SchemaNames, fut: F) -> T
 where
-    F: std::future::Future<Output = T>,
+    F: Future<Output = T>,
 {
     AMBIENT.scope(names, fut).await
 }
@@ -1467,7 +1462,7 @@ where
 #[cfg(feature = "tenancy")]
 pub(crate) async fn with_pool_schema_names<F, T>(pool: &Pool, fut: F) -> T
 where
-    F: std::future::Future<Output = T>,
+    F: Future<Output = T>,
 {
     if !schema_aliases_configured() {
         return fut.await;
@@ -1495,7 +1490,7 @@ pub trait SchemaSource: sealed::Sealed {
 
     /// Its backend, when it knows one.
     #[doc(hidden)]
-    fn dialect_kind(&self) -> Option<super::DialectKind>;
+    fn dialect_kind(&self) -> Option<DialectKind>;
 }
 
 impl sealed::Sealed for SchemaNames {}
@@ -1506,7 +1501,7 @@ impl SchemaSource for SchemaNames {
     fn own_name(&self) -> Option<String> {
         self.tenant().map(str::to_owned)
     }
-    fn dialect_kind(&self) -> Option<super::DialectKind> {
+    fn dialect_kind(&self) -> Option<DialectKind> {
         None
     }
 }
@@ -1519,46 +1514,46 @@ impl SchemaSource for Pool {
     fn own_name(&self) -> Option<String> {
         tagged_tenant(self)
     }
-    fn dialect_kind(&self) -> Option<super::DialectKind> {
+    fn dialect_kind(&self) -> Option<DialectKind> {
         Some(self.dialect().kind())
     }
 }
 
-impl sealed::Sealed for super::PoolTx<'_> {}
-impl SchemaSource for super::PoolTx<'_> {
+impl sealed::Sealed for PoolTx<'_> {}
+impl SchemaSource for PoolTx<'_> {
     fn schema_names(&self) -> SchemaNames {
         self.schema_names()
     }
     fn own_name(&self) -> Option<String> {
         self.own_name()
     }
-    fn dialect_kind(&self) -> Option<super::DialectKind> {
+    fn dialect_kind(&self) -> Option<DialectKind> {
         Some(self.dialect().kind())
     }
 }
 
-impl sealed::Sealed for super::PoolConn {}
-impl SchemaSource for super::PoolConn {
+impl sealed::Sealed for PoolConn {}
+impl SchemaSource for PoolConn {
     fn schema_names(&self) -> SchemaNames {
         self.schema_names()
     }
     fn own_name(&self) -> Option<String> {
         self.own_name()
     }
-    fn dialect_kind(&self) -> Option<super::DialectKind> {
+    fn dialect_kind(&self) -> Option<DialectKind> {
         Some(self.dialect().kind())
     }
 }
 
-impl<C: super::TempHost> sealed::Sealed for super::TempConn<C> {}
-impl<C: super::TempHost> SchemaSource for super::TempConn<C> {
+impl<C: TempHost> sealed::Sealed for TempConn<C> {}
+impl<C: TempHost> SchemaSource for TempConn<C> {
     fn schema_names(&self) -> SchemaNames {
         self.conn_ref().schema_names()
     }
     fn own_name(&self) -> Option<String> {
         self.conn_ref().own_name()
     }
-    fn dialect_kind(&self) -> Option<super::DialectKind> {
+    fn dialect_kind(&self) -> Option<DialectKind> {
         Some(self.conn_ref().dialect().kind())
     }
 }
@@ -1598,7 +1593,7 @@ impl SchemaSource for CurrentTask {
     fn own_name(&self) -> Option<String> {
         current_names().tenant().map(str::to_owned)
     }
-    fn dialect_kind(&self) -> Option<super::DialectKind> {
+    fn dialect_kind(&self) -> Option<DialectKind> {
         None
     }
 }
@@ -1633,9 +1628,9 @@ pub fn tenant_schema<S: SchemaSource + ?Sized>(
 /// connection on no database, or on Postgres when the first `search_path`
 /// entry is not the schema in use (it does not exist), or as
 /// [`SchemaNames::physical`].
-pub async fn tenant_schema_on<'c, E>(logical: &str, conn: E) -> Result<String, super::ExecError>
+pub async fn tenant_schema_on<'c, E>(logical: &str, conn: E) -> Result<String, ExecError>
 where
-    E: super::SqlExecutor<'c>,
+    E: SqlExecutor<'c>,
 {
     if !schema_aliases_configured() {
         return Ok(logical.to_owned());
@@ -1689,9 +1684,9 @@ pub fn tenant_databases<S: SchemaSource + ?Sized>(
 ///
 /// # Errors
 /// The query failing, or as [`tenant_schema_strict`].
-pub async fn tenant_schema_strict_on<'c, E>(name: &str, conn: E) -> Result<String, super::ExecError>
+pub async fn tenant_schema_strict_on<'c, E>(name: &str, conn: E) -> Result<String, ExecError>
 where
-    E: super::SqlExecutor<'c>,
+    E: SqlExecutor<'c>,
 {
     check_identifier(name, STRICT_NAME)?;
     Ok(located_on(name, conn).await?.strict(name)?)
@@ -1702,9 +1697,9 @@ where
 ///
 /// # Errors
 /// The query failing, or as [`tenant_databases`].
-pub async fn tenant_databases_on<'c, E>(conn: E) -> Result<Vec<String>, super::ExecError>
+pub async fn tenant_databases_on<'c, E>(conn: E) -> Result<Vec<String>, ExecError>
 where
-    E: super::SqlExecutor<'c>,
+    E: SqlExecutor<'c>,
 {
     let at = located_on(ANY_SCHEMA, conn).await?;
     Ok(at.own(ANY_SCHEMA).map(Own::into_vec)?)
@@ -1722,7 +1717,7 @@ const NAMES_NO_TENANT: &str = "the strict resolver needs a tenant and this sourc
 struct Located {
     names: SchemaNames,
     own: Option<String>,
-    kind: Option<super::DialectKind>,
+    kind: Option<DialectKind>,
 }
 
 /// A tenant's own databases.
@@ -1752,7 +1747,7 @@ impl Located {
             logical: name.to_owned(),
             reason,
         };
-        if self.kind == Some(super::DialectKind::Sqlite) {
+        if self.kind == Some(DialectKind::Sqlite) {
             return Err(unsupported(SQLITE_UNSUPPORTED));
         }
         match &self.names.0 {
@@ -1813,9 +1808,9 @@ fn is_shared(logical: &str) -> bool {
 /// What `conn`'s queries resolve from. One that names its tenant answers
 /// from that; a bare driver connection asks the server which database it
 /// is on, and with no rule names no tenant. `logical` labels the errors.
-async fn located_on<'c, E>(logical: &str, conn: E) -> Result<Located, super::ExecError>
+async fn located_on<'c, E>(logical: &str, conn: E) -> Result<Located, ExecError>
 where
-    E: super::SqlExecutor<'c>,
+    E: SqlExecutor<'c>,
 {
     let kind = Some(conn.dialect().kind());
     if let Some(names) = conn.schema_names() {
@@ -1835,18 +1830,18 @@ where
         reason,
     };
     let sql = match conn.dialect().kind() {
-        super::DialectKind::Postgres => {
+        DialectKind::Postgres => {
             "SELECT (current_schemas(false))[1]::text, current_setting('search_path'), \
              current_user::text, current_database()::text"
         }
-        super::DialectKind::Mysql => "SELECT DATABASE()",
-        super::DialectKind::Sqlite => return Err(unsupported(SQLITE_UNSUPPORTED).into()),
+        DialectKind::Mysql => "SELECT DATABASE()",
+        DialectKind::Sqlite => return Err(unsupported(SQLITE_UNSUPPORTED).into()),
     };
-    let rows = super::executor::run_on(
+    let rows = executor::run_on(
         conn,
         sql,
         super::BindParams::default(),
-        super::executor::opt_strings,
+        executor::opt_strings,
     )
     .await?;
     let [name, path, user, database] = rows.into_iter().next().unwrap_or_default();
@@ -1935,6 +1930,7 @@ fn first_path_entry(path: &str, user: &str) -> Option<String> {
 #[cfg(feature = "tenancy")]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// The refusal points at a docs heading that exists.
     #[test]
@@ -2048,9 +2044,9 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("not a valid identifier"));
-        assert!(serde_json::from_value::<NoTenant>(serde_json::json!("ignore")).is_err());
+        assert!(serde_json::from_value::<NoTenant>(json!("ignore")).is_err());
         assert_eq!(
-            serde_json::from_value::<NoTenant>(serde_json::json!("logical")).unwrap(),
+            serde_json::from_value::<NoTenant>(json!("logical")).unwrap(),
             NoTenant::Logical
         );
     }
@@ -2381,8 +2377,11 @@ mod tests {
 /// The process-wide rule for lib tests: one at a time, removed on drop.
 #[cfg(all(test, feature = "tenancy"))]
 pub(crate) mod test_rule {
+    use super::SchemaAliasRule;
+    use tokio::sync::Mutex;
+
     /// Held by every lib test that installs the process-wide rule.
-    pub(crate) static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub(crate) static LOCK: Mutex<()> = Mutex::const_new(());
 
     /// Holds the lock while a rule is installed.
     pub(crate) struct Installed(#[allow(dead_code)] tokio::sync::MutexGuard<'static, ()>);
@@ -2396,7 +2395,7 @@ pub(crate) mod test_rule {
     /// `^(?P<prefix>app_[0-9a-f]{12})_web$`, `warehouse = "{prefix}_dw"`.
     pub(crate) async fn warehouse(no_tenant: super::NoTenant) -> Installed {
         install(
-            super::SchemaAliasRule::new(
+            SchemaAliasRule::new(
                 r"^(?P<prefix>app_[0-9a-f]{12})_web$",
                 no_tenant,
                 [("warehouse", "{prefix}_dw")],
@@ -2407,7 +2406,7 @@ pub(crate) mod test_rule {
     }
 
     /// Install `rule` while the lock is held.
-    pub(crate) async fn install(rule: super::SchemaAliasRule) -> Installed {
+    pub(crate) async fn install(rule: SchemaAliasRule) -> Installed {
         let guard = LOCK.lock().await;
         super::uninstall_for_tests();
         super::install_schema_aliases(rule).expect("install");
@@ -2420,8 +2419,16 @@ pub(crate) mod test_rule {
 mod connection_names {
     use super::test_rule::warehouse;
     use super::*;
+    #[cfg(feature = "mysql")]
+    use crate::sql::MySqlPool;
+    #[cfg(feature = "postgres")]
+    use crate::sql::PgPool;
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     use crate::sql::{PoolRole, TenantPlace};
+    #[cfg(feature = "mysql")]
+    use crate::tenancy;
+    #[cfg(feature = "mysql")]
+    use tokio::sync::OnceCell;
 
     const A: &str = "app_aaaaaaaaaaaa_web";
     #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -2434,9 +2441,8 @@ mod connection_names {
     /// A lazy pool on `db`, tagged as tenant `tenant` when given.
     #[cfg(feature = "mysql")]
     fn mysql(db: &str, role: Option<PoolRole>) -> Pool {
-        let pool = Pool::Mysql(
-            crate::sql::MySqlPool::connect_lazy(&format!("mysql://u@127.0.0.1:1/{db}")).unwrap(),
-        );
+        let pool =
+            Pool::Mysql(MySqlPool::connect_lazy(&format!("mysql://u@127.0.0.1:1/{db}")).unwrap());
         if let Some(r) = role {
             pool.tag(r);
         }
@@ -2453,9 +2459,8 @@ mod connection_names {
     async fn a_schema_tenant_on_the_registry_database_names_its_schema() {
         let _r = warehouse(NoTenant::Error).await;
         let pg = |schema: &str| {
-            let p = Pool::Postgres(
-                crate::sql::PgPool::connect_lazy("postgres://u@127.0.0.1:1/registry").unwrap(),
-            );
+            let p =
+                Pool::Postgres(PgPool::connect_lazy("postgres://u@127.0.0.1:1/registry").unwrap());
             p.tag(PoolRole::Tenant(TenantPlace::Schema(schema.to_owned())));
             p
         };
@@ -2514,7 +2519,7 @@ mod connection_names {
                 if let Some(s) = schema {
                     o = o.options([("search_path", s)]);
                 }
-                Pool::Postgres(crate::sql::PgPool::connect_lazy_with(o))
+                Pool::Postgres(PgPool::connect_lazy_with(o))
             };
             assert!(dw(&for_pool(&pg(Some(A)))).is_err());
             assert_eq!(dw(&for_pool(&pg(Some("public")))).unwrap(), "warehouse");
@@ -2548,8 +2553,7 @@ mod connection_names {
         use crate::tenancy::{TenancyError, TenantPools};
         let _r = warehouse(NoTenant::Logical).await;
         let url = format!("mysql://u@127.0.0.1:1/{A}");
-        let pools =
-            TenantPools::<sqlx::MySql>::new(crate::sql::MySqlPool::connect_lazy(&url).unwrap());
+        let pools = TenantPools::<sqlx::MySql>::new(MySqlPool::connect_lazy(&url).unwrap());
         let refused = |e: &TenancyError| {
             matches!(e, TenancyError::SchemaAlias(SchemaAliasError::Collision { name, .. })
                 if name == A)
@@ -2562,12 +2566,12 @@ mod connection_names {
             .unwrap_err();
         assert!(refused(&e), "{e:?}");
         let opts = crate::tenancy::MigrateOptions::new().registry_url(&url);
-        let e = crate::tenancy::migrate_tenants(&pools, dir.path(), opts)
+        let e = tenancy::migrate_tenants(&pools, dir.path(), opts)
             .await
             .unwrap_err();
         assert!(refused(&e), "{e:?}");
-        let off = crate::sql::MySqlPool::connect_lazy("mysql://u@127.0.0.1:1/registry").unwrap();
-        crate::tenancy::boot_checks(&TenantPools::<sqlx::MySql>::new(off))
+        let off = MySqlPool::connect_lazy("mysql://u@127.0.0.1:1/registry").unwrap();
+        tenancy::boot_checks(&TenantPools::<sqlx::MySql>::new(off))
             .await
             .expect("a registry off the pattern");
     }
@@ -2592,7 +2596,7 @@ mod connection_names {
     async fn the_request_seed_names_the_dispatched_tenant_only() {
         let _r = warehouse(NoTenant::Error).await;
         let cell = |db: &str| {
-            let c = Arc::new(tokio::sync::OnceCell::new());
+            let c = Arc::new(OnceCell::new());
             c.set(mysql(db, tenant(db))).unwrap();
             c
         };
@@ -2629,7 +2633,7 @@ mod connection_names {
     #[tokio::test]
     async fn deferred_work_keeps_the_request_tenant() {
         let _r = warehouse(NoTenant::Error).await;
-        let a = Arc::new(tokio::sync::OnceCell::new());
+        let a = Arc::new(OnceCell::new());
         a.set(mysql(A, tenant(A))).unwrap();
         let captured = request_scope(Seed::Tenant(a), async {
             crate::core::task_context::Inherited::capture()

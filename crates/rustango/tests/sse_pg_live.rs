@@ -2,12 +2,13 @@
 //! `PgEventBus` against a live PostgreSQL: keyed delivery across buses,
 //! commit-bound publish, schema scoping and resync after a lost connection.
 
+use rustango::sql;
 use std::time::Duration;
 
 use rustango::auth::signed_cookie::SessionSecret;
 use rustango::core::SqlValue;
 use rustango::http::sse::{EventChannel, EventScope, PgEventBus, Recv, Subscription};
-use rustango::sql::Pool;
+use rustango::sql::{ExecError, Pool};
 
 fn secret() -> SessionSecret {
     SessionSecret::from_bytes(vec![9; 32])
@@ -75,19 +76,19 @@ async fn a_publish_in_a_block_waits_for_the_commit() {
             .unwrap();
     let mut sub = bus.subscribe(1);
     let b = bus.clone();
-    let rolled: Result<(), _> = rustango::sql::atomic(&pool, move |_tx| {
+    let rolled: Result<(), _> = sql::atomic(&pool, move |_tx| {
         Box::pin(async move {
             b.publish(&1, &"rolled back".to_owned()).await.unwrap();
-            Err(rustango::sql::ExecError::AtomicAborted)
+            Err(ExecError::AtomicAborted)
         })
     })
     .await;
     assert!(rolled.is_err());
     let b = bus.clone();
-    rustango::sql::atomic(&pool, move |_tx| {
+    sql::atomic(&pool, move |_tx| {
         Box::pin(async move {
             b.publish(&1, &"committed".to_owned()).await.unwrap();
-            Ok::<_, rustango::sql::ExecError>(())
+            Ok::<_, ExecError>(())
         })
     })
     .await
@@ -139,7 +140,7 @@ async fn a_lost_connection_resyncs_then_delivers() {
         .await
         .unwrap();
     let mut sub = bus.subscribe(1);
-    let killed: Vec<(bool,)> = rustango::sql::raw_query_pool(
+    let killed: Vec<(bool,)> = sql::raw_query_pool(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
          WHERE query LIKE '%' || $1 || '%' AND query LIKE 'LISTEN%'",
         vec![SqlValue::String(bus.wire_channel().to_owned())],

@@ -9,15 +9,20 @@
 //! and database mode; `Tenant<sqlx::Sqlite>` and
 //! `Tenant<sqlx::MySql>` handle database mode only.
 
-use std::sync::Arc;
+use super::MountedTenantContext;
+use crate::sql;
+use crate::sql::schema_alias::sealed::Sealed;
+#[cfg(any(feature = "sqlite", feature = "mysql"))]
+use crate::sql::DbPool;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
-use crate::core::tenant::Org;
-use crate::sql::{sqlx, Pool};
+use crate::core::tenant::{Org, TenantSlug};
+use crate::sql::{schema_alias, sqlx, DialectKind, Pool, SchemaNames, SchemaSource};
 use crate::tenancy::secrets::SecretsError;
 use crate::tenancy::TenantDb;
 use crate::tenancy::{
@@ -122,7 +127,7 @@ impl<DB: TenantDb> TenantConnCell<DB> {
 pub struct Tenant<DB: TenantDb> {
     pub org: Org,
     /// The tenant as resolved, apart from the caller-mutable `org`.
-    bound: Option<crate::core::tenant::TenantSlug>,
+    bound: Option<TenantSlug>,
     conn: TenantConnCell<DB>,
     /// The tenant's pool, with the backend type erased. It is always
     /// tenant-scoped. In PG schema mode
@@ -135,7 +140,7 @@ pub struct Tenant<DB: TenantDb> {
     origin: Origin,
     /// The `atomic` block's transaction [`Tenant::conn`] lent, held until
     /// the next call, [`Tenant::pool`] or the drop.
-    lent: std::sync::Mutex<Option<crate::sql::TxGuard<'static>>>,
+    lent: Mutex<Option<crate::sql::TxGuard<'static>>>,
 }
 
 /// The registry a tenant was resolved from and its context's session key.
@@ -229,26 +234,20 @@ impl<DB: TenantDb> Tenant<DB> {
     /// on the pool can run on the block again.
     #[must_use]
     pub fn pool(&self) -> &Pool {
-        *self
-            .lent
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self.lent.lock().unwrap_or_else(PoisonError::into_inner) = None;
         &self.pool
     }
 
     fn refuse_in_block(&self, op: &'static str, reason: &'static str) -> Result<(), TenancyError> {
-        Ok(crate::sql::refuse_in_block(&self.pool, op, reason)?)
+        Ok(sql::refuse_in_block(&self.pool, op, reason)?)
     }
 
     /// Lock the open `atomic` block on the tenant's pool for `Tenant::conn`;
     /// `None` outside one.
     async fn lend(&mut self) -> Result<bool, TenancyError> {
-        let lent = self
-            .lent
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lent = self.lent.get_mut().unwrap_or_else(PoisonError::into_inner);
         *lent = None;
-        match crate::sql::lock_on(&self.pool).await {
+        match sql::lock_on(&self.pool).await {
             None => Ok(false),
             Some(guard) => {
                 *lent = Some(guard?);
@@ -260,7 +259,7 @@ impl<DB: TenantDb> Tenant<DB> {
     /// No connection yet, taken from `pool` when asked: the SQLite /
     /// MySQL extractor's shape.
     #[cfg(any(feature = "sqlite", feature = "mysql"))]
-    fn deferred(org: Org, pool: crate::sql::DbPool<DB>, origin: Origin) -> Self {
+    fn deferred(org: Org, pool: DbPool<DB>, origin: Origin) -> Self {
         let erased = DB::into_pool(pool.clone());
         let id = crate::sql::PoolId::of(&erased);
         let source: ConnSource<DB> = Arc::new(move || {
@@ -268,12 +267,12 @@ impl<DB: TenantDb> Tenant<DB> {
             Box::pin(async move { Ok(TenantConn::database(pool.acquire().await?, id)) })
         });
         Self {
-            bound: crate::core::tenant::TenantSlug::of(&org),
+            bound: TenantSlug::of(&org),
             org,
             pool: erased,
             origin,
             conn: TenantConnCell::new(source),
-            lent: std::sync::Mutex::new(None),
+            lent: Mutex::new(None),
         }
     }
 }
@@ -338,12 +337,12 @@ impl<DB: TenantDb> Tenant<DB> {
             Box::pin(async move { pools.acquire(&org).await })
         });
         Self {
-            bound: crate::core::tenant::TenantSlug::of(&org),
+            bound: TenantSlug::of(&org),
             org,
             conn: TenantConnCell::new(source),
             pool,
             origin,
-            lent: std::sync::Mutex::new(None),
+            lent: Mutex::new(None),
         }
     }
 }
@@ -364,7 +363,7 @@ impl<DB: TenantDb> Tenant<DB> {
 pub struct TenantScope {
     pub org: Org,
     /// The tenant as resolved, apart from the caller-mutable `org`.
-    bound: Option<crate::core::tenant::TenantSlug>,
+    bound: Option<TenantSlug>,
     pool: Pool,
     origin: Origin,
 }
@@ -372,7 +371,7 @@ pub struct TenantScope {
 impl<DB: TenantDb> Tenant<DB> {
     /// The tenant as it was resolved, whatever `org` holds now.
     #[cfg_attr(not(feature = "jobs-postgres"), allow(dead_code))]
-    pub(crate) fn bound(&self) -> Option<&crate::core::tenant::TenantSlug> {
+    pub(crate) fn bound(&self) -> Option<&TenantSlug> {
         self.bound.as_ref()
     }
 }
@@ -380,7 +379,7 @@ impl<DB: TenantDb> Tenant<DB> {
 impl TenantScope {
     /// The tenant as it was resolved, whatever `org` holds now.
     #[cfg_attr(not(feature = "jobs-postgres"), allow(dead_code))]
-    pub(crate) fn bound(&self) -> Option<&crate::core::tenant::TenantSlug> {
+    pub(crate) fn bound(&self) -> Option<&TenantSlug> {
         self.bound.as_ref()
     }
 
@@ -406,7 +405,7 @@ impl TenantScope {
     #[cfg(all(test, feature = "sqlite"))]
     pub(crate) fn for_test(org: Org, pool: Pool) -> Self {
         let origin = Origin::for_test(pool.clone());
-        let bound = crate::core::tenant::TenantSlug::of(&org);
+        let bound = TenantSlug::of(&org);
         Self {
             org,
             bound,
@@ -445,28 +444,28 @@ impl<DB: TenantDb> From<Tenant<DB>> for TenantScope {
 }
 
 // `tenant_schema("dw", &t)` for raw SQL in a handler.
-impl<DB: TenantDb> crate::sql::schema_alias::sealed::Sealed for Tenant<DB> {}
-impl<DB: TenantDb> crate::sql::SchemaSource for Tenant<DB> {
-    fn schema_names(&self) -> crate::sql::SchemaNames {
-        crate::sql::schema_alias::for_pool(&self.pool)
+impl<DB: TenantDb> Sealed for Tenant<DB> {}
+impl<DB: TenantDb> SchemaSource for Tenant<DB> {
+    fn schema_names(&self) -> SchemaNames {
+        schema_alias::for_pool(&self.pool)
     }
     fn own_name(&self) -> Option<String> {
-        crate::sql::schema_alias::tagged_tenant(&self.pool)
+        schema_alias::tagged_tenant(&self.pool)
     }
-    fn dialect_kind(&self) -> Option<crate::sql::DialectKind> {
+    fn dialect_kind(&self) -> Option<DialectKind> {
         Some(self.pool.dialect().kind())
     }
 }
 
-impl crate::sql::schema_alias::sealed::Sealed for TenantScope {}
-impl crate::sql::SchemaSource for TenantScope {
-    fn schema_names(&self) -> crate::sql::SchemaNames {
-        crate::sql::schema_alias::for_pool(&self.pool)
+impl Sealed for TenantScope {}
+impl SchemaSource for TenantScope {
+    fn schema_names(&self) -> SchemaNames {
+        schema_alias::for_pool(&self.pool)
     }
     fn own_name(&self) -> Option<String> {
-        crate::sql::schema_alias::tagged_tenant(&self.pool)
+        schema_alias::tagged_tenant(&self.pool)
     }
-    fn dialect_kind(&self) -> Option<crate::sql::DialectKind> {
+    fn dialect_kind(&self) -> Option<DialectKind> {
         Some(self.pool.dialect().kind())
     }
 }
@@ -608,19 +607,22 @@ impl IntoResponse for TenantRejection {
 #[cfg(test)]
 mod rejection_tests {
     use super::*;
+    use crate::error::test_env;
+    use axum::body;
+    use axum::http::header;
 
     /// A refused cold pool build is a 503 the client can retry.
     #[test]
     fn a_busy_pool_build_is_a_503() {
         let r = TenantRejection::from(TenancyError::PoolBusy).into_response();
         assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert!(r.headers().contains_key(axum::http::header::RETRY_AFTER));
+        assert!(r.headers().contains_key(header::RETRY_AFTER));
     }
 
     /// An outage is a 503 to try again; a tenant that is set up wrong a 500.
     #[tokio::test]
     async fn an_outage_is_a_503_and_a_wrong_setup_a_500() {
-        let _env = crate::error::test_env::lock();
+        let _env = test_env::lock();
         let down = || sqlx::Error::Io(std::io::Error::other("registry-db:5432 refused"));
         for (e, status) in [
             (TenancyError::Driver(down()), 503),
@@ -644,9 +646,9 @@ mod rejection_tests {
         ] {
             let r = TenantRejection::from(e).into_response();
             assert_eq!(r.status().as_u16(), status);
-            let retry = r.headers().contains_key(axum::http::header::RETRY_AFTER);
+            let retry = r.headers().contains_key(header::RETRY_AFTER);
             assert_eq!(retry, status == 503);
-            let b = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+            let b = body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
             assert!(!String::from_utf8_lossy(&b).contains("registry-db"));
         }
     }
@@ -654,11 +656,11 @@ mod rejection_tests {
     /// A wrong setup is a 500 that withholds its cause.
     #[tokio::test]
     async fn an_internal_rejection_withholds_its_cause() {
-        let _env = crate::error::test_env::lock();
+        let _env = test_env::lock();
         let r =
             TenantRejection::Internal("pool timed out on registry-db:5432".into()).into_response();
         assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        let b = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+        let b = body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
         let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
         assert_eq!(v["error"], "internal_error");
         assert!(!v.to_string().contains("registry-db"), "{v}");
@@ -670,17 +672,13 @@ mod rejection_tests {
 #[cfg(all(test, feature = "sqlite"))]
 mod one_context_tests {
     use super::*;
-    use crate::tenancy::OrgResolver;
+    use crate::tenancy::{middleware, OrgResolver};
 
     struct Fixed(Org);
 
     #[async_trait::async_trait]
     impl OrgResolver for Fixed {
-        async fn resolve(
-            &self,
-            _: &Parts,
-            _: &crate::sql::Pool,
-        ) -> Result<Option<Org>, TenancyError> {
+        async fn resolve(&self, _: &Parts, _: &Pool) -> Result<Option<Org>, TenancyError> {
             Ok(Some(self.0.clone()))
         }
     }
@@ -716,7 +714,7 @@ mod one_context_tests {
 
     /// What `request_org` resolved, i.e. the tenant auth checks against.
     async fn auth_slug(p: &Parts) -> String {
-        crate::tenancy::middleware::request_org(p, &p.extensions)
+        middleware::request_org(p, &p.extensions)
             .await
             .expect("a context is mounted")
             .unwrap()
@@ -735,7 +733,7 @@ mod one_context_tests {
             .insert(crate::core::tenant::DispatchedOrg(dispatched.clone()));
         assert_eq!(auth_slug(&p).await, "dispatched");
         // Layers share the dispatched org, they do not copy it.
-        let shared = crate::tenancy::middleware::request_org(&p, &p.extensions)
+        let shared = middleware::request_org(&p, &p.extensions)
             .await
             .unwrap()
             .unwrap()
@@ -803,7 +801,7 @@ mod one_context_tests {
     /// cache keys, limits and permission checks stay per tenant.
     #[tokio::test]
     async fn a_mounted_context_never_reads_as_global() {
-        use crate::core::tenant::{RequestTenant, TenantSlug};
+        use crate::core::tenant::RequestTenant;
         let mut acme = org("acme");
         acme.id = crate::sql::Auto::Set(7);
         let full = sqlite_ctx("acme").await;
@@ -825,7 +823,7 @@ mod one_context_tests {
 
 /// The request's Org from the mounted context, as a rejection on failure.
 async fn resolved_org(
-    mounted: super::MountedTenantContext<'_>,
+    mounted: MountedTenantContext<'_>,
     parts: &Parts,
 ) -> Result<Org, TenantRejection> {
     let org = mounted
@@ -834,7 +832,7 @@ async fn resolved_org(
         .map_err(TenantRejection::from)?
         .ok_or(TenantRejection::NotFound)?;
     // The public extractors own their org: the one copy per request.
-    Ok(std::sync::Arc::unwrap_or_clone(org))
+    Ok(Arc::unwrap_or_clone(org))
 }
 
 impl<S> FromRequestParts<S> for TenantScope
@@ -844,15 +842,15 @@ where
     type Rejection = TenantRejection;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        let mounted = super::MountedTenantContext::of(&parts.extensions)
-            .ok_or(TenantRejection::MissingContext)?;
+        let mounted =
+            MountedTenantContext::of(&parts.extensions).ok_or(TenantRejection::MissingContext)?;
         let org = resolved_org(mounted, parts).await?;
         let pool = mounted
             .pool_for(&parts.extensions, &org)
             .await
             .map_err(TenantRejection::from)?;
         let origin = Origin::of(mounted.session_keys());
-        let bound = crate::core::tenant::TenantSlug::of(&org);
+        let bound = TenantSlug::of(&org);
         Ok(Self {
             org,
             bound,
@@ -870,8 +868,8 @@ where
     type Rejection = TenantRejection;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        let mounted = super::MountedTenantContext::of(&parts.extensions)
-            .ok_or(TenantRejection::MissingContext)?;
+        let mounted =
+            MountedTenantContext::of(&parts.extensions).ok_or(TenantRejection::MissingContext)?;
         let ctx = mounted
             .full::<sqlx::Postgres>()
             .ok_or(TenantRejection::MissingContext)?
@@ -898,8 +896,8 @@ where
     DB: TenantDb,
 {
     let internal = TenantRejection::from;
-    let mounted = super::MountedTenantContext::of(&parts.extensions)
-        .ok_or(TenantRejection::MissingContext)?;
+    let mounted =
+        MountedTenantContext::of(&parts.extensions).ok_or(TenantRejection::MissingContext)?;
     if mounted.full::<DB>().is_none() {
         return Err(TenantRejection::MissingContext);
     }
@@ -919,16 +917,16 @@ where
 
 /// The backend pool inside `pool`, if it is `DB`'s.
 #[cfg(any(feature = "sqlite", feature = "mysql"))]
-fn typed<DB: TenantDb>(pool: crate::sql::Pool) -> Option<crate::sql::DbPool<DB>> {
+fn typed<DB: TenantDb>(pool: Pool) -> Option<DbPool<DB>> {
     let any: Box<dyn std::any::Any> = match pool {
         #[cfg(feature = "postgres")]
-        crate::sql::Pool::Postgres(p) => Box::new(p),
+        Pool::Postgres(p) => Box::new(p),
         #[cfg(feature = "mysql")]
-        crate::sql::Pool::Mysql(p) => Box::new(p),
+        Pool::Mysql(p) => Box::new(p),
         #[cfg(feature = "sqlite")]
-        crate::sql::Pool::Sqlite(p) => Box::new(p),
+        Pool::Sqlite(p) => Box::new(p),
     };
-    any.downcast::<crate::sql::DbPool<DB>>().ok().map(|p| *p)
+    any.downcast::<DbPool<DB>>().ok().map(|p| *p)
 }
 
 #[cfg(feature = "sqlite")]
@@ -966,7 +964,7 @@ mod tests {
             .await
             .unwrap();
         let mut t = Tenant::for_test_sqlite(crate::testkit::org(), sq);
-        crate::sql::raw_execute_pool("CREATE TABLE t (id INTEGER)", Vec::new(), t.pool())
+        sql::raw_execute_pool("CREATE TABLE t (id INTEGER)", Vec::new(), t.pool())
             .await
             .unwrap();
         sqlx::query("INSERT INTO t VALUES (1)")

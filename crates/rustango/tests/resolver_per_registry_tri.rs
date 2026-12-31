@@ -6,17 +6,18 @@
 
 use http::request::Parts;
 use http::Request;
-use rustango::core::tenant::Org;
+use rustango::core::tenant::{BackendKind, Org};
 use rustango::sql::CounterPool as _;
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::{
     invalidate_org_cache, HeaderResolver, ListenerPort, OrgResolver, PathPrefixResolver,
     PortResolver, SubdomainResolver,
 };
-use rustango::tri_dialect_test;
+use rustango::testkit::matrix;
+use rustango::{testkit, tri_dialect_test};
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
 }
@@ -38,10 +39,10 @@ fn unique(label: &str) -> String {
 /// Insert an active org whose base host is `<slug>.app.test`.
 async fn add_org(pool: &Pool, slug: &str) -> String {
     let host = format!("{slug}.app.test");
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.into();
         o.display_name = slug.into();
-        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.backend_kind = BackendKind::Sqlite;
         o.database_url = Some("sqlite::memory:".into());
         o.host_pattern = Some(host.clone());
     });
@@ -59,7 +60,7 @@ async fn resolve(pool: &Pool, host: &str) -> Result<Option<String>, String> {
 
 /// An org cached through A must not answer for B, which has no such row.
 async fn cached_orgs_stay_with_their_registry(pool: &Pool) {
-    let a = rustango::testkit::matrix::sqlite_file_pool().await;
+    let a = matrix::sqlite_file_pool().await;
     setup(&a).await;
     let slug = unique("a");
     let host = add_org(&a, &slug).await;
@@ -74,7 +75,7 @@ async fn cached_orgs_stay_with_their_registry(pool: &Pool) {
 
 /// A's open breaker must not fail lookups on a healthy B.
 async fn a_broken_registry_does_not_trip_another(pool: &Pool) {
-    let a = rustango::testkit::matrix::sqlite_file_pool().await;
+    let a = matrix::sqlite_file_pool().await;
     setup(&a).await;
     let Pool::Sqlite(sq) = &a else {
         unreachable!("A is SQLite")
@@ -162,10 +163,10 @@ async fn header_and_port_lookups_are_cached(pool: &Pool) {
     let port = free_port(pool).await;
     assert_eq!(answers(pool, &slug, port).await, [None, None, None, None]);
 
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.clone();
         o.display_name = slug.clone();
-        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.backend_kind = BackendKind::Sqlite;
         o.database_url = Some("sqlite::memory:".into());
         o.host_pattern = Some(format!("{slug}.app.test"));
         o.path_prefix = Some(format!("/{slug}"));
@@ -206,10 +207,10 @@ async fn header_and_port_lookups_are_cached(pool: &Pool) {
 async fn prefix_and_header_match_the_exact_case(pool: &Pool) {
     let slug = unique("case");
     let port = free_port(pool).await;
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.clone();
         o.display_name = slug.clone();
-        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.backend_kind = BackendKind::Sqlite;
         o.database_url = Some("sqlite::memory:".into());
         o.path_prefix = Some(format!("/{slug}"));
         o.port = Some(port);

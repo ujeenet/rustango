@@ -6,6 +6,8 @@
 
 /// What the page assumes is in scope: the guide's models and a pool.
 mod prelude {
+    use chrono::NaiveDate;
+
     pub use chrono::{DateTime, Utc};
     pub use rustango::core::Column as _;
     pub use rustango::core::Model as _;
@@ -108,7 +110,7 @@ mod prelude {
         #[rustango(primary_key)]
         pub id: Auto<i64>,
         pub created_at: DateTime<Utc>,
-        pub day_bucket: chrono::NaiveDate,
+        pub day_bucket: NaiveDate,
     }
 
     #[derive(Model, Debug, Clone)]
@@ -129,7 +131,7 @@ mod prelude {
         #[rustango(primary_key)]
         pub id: Auto<i64>,
         pub user_id: i64,
-        pub day: chrono::NaiveDate,
+        pub day: NaiveDate,
         pub count: i64,
         pub data: serde_json::Value,
     }

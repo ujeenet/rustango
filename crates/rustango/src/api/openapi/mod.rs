@@ -48,6 +48,7 @@ pub use schema_for::{FromSchema, FromTextEnum, SchemaOf};
 
 use indexmap::IndexMap;
 use serde::Serialize;
+use serde_json::Value;
 
 // =====================================================================
 // Top-level spec
@@ -518,7 +519,7 @@ pub struct Parameter {
     pub required: bool,
     pub schema: Schema,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub example: Option<serde_json::Value>,
+    pub example: Option<Value>,
 }
 
 impl Parameter {
@@ -699,7 +700,7 @@ impl Response {
 pub struct MediaType {
     pub schema: Schema,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub example: Option<serde_json::Value>,
+    pub example: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -776,11 +777,11 @@ pub struct Schema {
     #[serde(skip_serializing_if = "Vec::is_empty", rename = "anyOf")]
     pub any_of: Vec<Schema>,
     #[serde(skip_serializing_if = "Vec::is_empty", rename = "enum")]
-    pub enum_: Vec<serde_json::Value>,
+    pub enum_: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub example: Option<serde_json::Value>,
+    pub example: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub default: Option<serde_json::Value>,
+    pub default: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none", rename = "minLength")]
     pub min_length: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none", rename = "maxLength")]
@@ -967,8 +968,8 @@ impl Schema {
     #[must_use]
     pub fn nullable(mut self) -> Self {
         // An `enum` limits values whether or not `type` is set.
-        if !self.enum_.is_empty() && !self.enum_.contains(&serde_json::Value::Null) {
-            self.enum_.push(serde_json::Value::Null);
+        if !self.enum_.is_empty() && !self.enum_.contains(&Value::Null) {
+            self.enum_.push(Value::Null);
         }
         if let Some(t) = &mut self.type_ {
             if !t.0.iter().any(|n| n == "null") {
@@ -1006,16 +1007,13 @@ impl Schema {
         max: Option<i64>,
     ) -> Self {
         if let Some(choices) = field.and_then(|f| f.choices) {
-            self.enum_ = choices
-                .iter()
-                .map(|(v, _)| serde_json::Value::from(*v))
-                .collect();
+            self.enum_ = choices.iter().map(|(v, _)| Value::from(*v)).collect();
             if self
                 .type_
                 .as_ref()
                 .is_some_and(|t| t.0.iter().any(|n| n == "null"))
             {
-                self.enum_.push(serde_json::Value::Null);
+                self.enum_.push(Value::Null);
             }
         }
         if let Some(n) = max_length.or_else(|| field.and_then(|f| f.max_length).map(u64::from)) {
@@ -1223,6 +1221,7 @@ pub struct OAuth2Flow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn minimal_spec_serializes() {
@@ -1246,7 +1245,7 @@ mod tests {
         assert_eq!(v["properties"]["id"]["type"], "integer");
         assert_eq!(v["properties"]["id"]["format"], "int64");
         assert_eq!(v["properties"]["title"]["type"], "string");
-        assert_eq!(v["required"], serde_json::json!(["id", "title"]));
+        assert_eq!(v["required"], json!(["id", "title"]));
     }
 
     #[test]
@@ -1286,26 +1285,23 @@ mod tests {
     fn schema_enum_serializes_under_enum_key() {
         let s = Schema::string().enum_(["draft", "published", "archived"]);
         let v = serde_json::to_value(&s).unwrap();
-        assert_eq!(
-            v["enum"],
-            serde_json::json!(["draft", "published", "archived"])
-        );
+        assert_eq!(v["enum"], json!(["draft", "published", "archived"]));
     }
 
     #[test]
     fn nullable_field() {
         // 3.1 has no `nullable` keyword.
         let v = serde_json::to_value(Schema::string().nullable().nullable()).unwrap();
-        assert_eq!(v["type"], serde_json::json!(["string", "null"]));
+        assert_eq!(v["type"], json!(["string", "null"]));
         assert!(v.get("nullable").is_none());
     }
 
     #[test]
     fn nullable_enum_lists_null() {
         let v = serde_json::to_value(Schema::string().enum_(["a"]).nullable()).unwrap();
-        assert_eq!(v["enum"], serde_json::json!(["a", null]));
+        assert_eq!(v["enum"], json!(["a", null]));
         let v = serde_json::to_value(Schema::default().enum_([1]).nullable()).unwrap();
-        assert_eq!(v["enum"], serde_json::json!([1, null]), "no `type`");
+        assert_eq!(v["enum"], json!([1, null]), "no `type`");
     }
 
     #[test]
@@ -1313,7 +1309,7 @@ mod tests {
         let v = serde_json::to_value(Schema::ref_("Post").nullable()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"anyOf": [{"$ref": "#/components/schemas/Post"}, {"type": "null"}]})
+            json!({"anyOf": [{"$ref": "#/components/schemas/Post"}, {"type": "null"}]})
         );
     }
 
@@ -1341,7 +1337,7 @@ mod tests {
                         ),
                 ),
             );
-        let v: serde_json::Value = serde_json::from_str(&spec.to_json()).unwrap();
+        let v: Value = serde_json::from_str(&spec.to_json()).unwrap();
         assert_eq!(v["paths"]["/posts"]["get"]["summary"], "List posts");
         assert_eq!(v["paths"]["/posts"]["get"]["operationId"], "list_posts");
         assert_eq!(v["paths"]["/posts"]["get"]["tags"][0], "posts");
@@ -1378,7 +1374,7 @@ mod tests {
                             ),
                     ),
             );
-        let v: serde_json::Value = serde_json::from_str(&spec.to_json()).unwrap();
+        let v: Value = serde_json::from_str(&spec.to_json()).unwrap();
         assert_eq!(v["openapi"], "3.2.0", "QUERY op must bump the version");
         assert_eq!(v["paths"]["/posts"]["query"]["summary"], "Search posts");
         assert_eq!(v["paths"]["/posts"]["query"]["operationId"], "search_posts");
@@ -1397,7 +1393,7 @@ mod tests {
             "/posts",
             PathItem::new().get(Operation::new().response("200", Response::new("OK"))),
         );
-        let v: serde_json::Value = serde_json::from_str(&spec.to_json()).unwrap();
+        let v: Value = serde_json::from_str(&spec.to_json()).unwrap();
         assert_eq!(v["openapi"], "3.1.0");
         assert!(v["paths"]["/posts"].get("query").is_none());
     }
@@ -1478,8 +1474,8 @@ mod tests {
         let spec = OpenApiSpec::new("API", "1.0")
             .add_security_scheme("bearerAuth", SecurityScheme::bearer("JWT"))
             .require_security("bearerAuth", []);
-        let v: serde_json::Value = serde_json::from_str(&spec.to_json()).unwrap();
-        assert_eq!(v["security"][0]["bearerAuth"], serde_json::json!([]));
+        let v: Value = serde_json::from_str(&spec.to_json()).unwrap();
+        assert_eq!(v["security"][0]["bearerAuth"], json!([]));
         assert_eq!(
             v["components"]["securitySchemes"]["bearerAuth"]["type"],
             "http"
@@ -1493,7 +1489,7 @@ mod tests {
             .no_security()
             .response("200", Response::new("OK"));
         let v = serde_json::to_value(&op).unwrap();
-        assert_eq!(v["security"], serde_json::json!([]));
+        assert_eq!(v["security"], json!([]));
     }
 
     #[test]
@@ -1502,10 +1498,7 @@ mod tests {
             .require_security("oauth2", ["read".to_owned(), "write".to_owned()])
             .response("200", Response::new("OK"));
         let v = serde_json::to_value(&op).unwrap();
-        assert_eq!(
-            v["security"][0]["oauth2"],
-            serde_json::json!(["read", "write"])
-        );
+        assert_eq!(v["security"][0]["oauth2"], json!(["read", "write"]));
     }
 
     #[test]
@@ -1516,7 +1509,7 @@ mod tests {
             .server("https://staging.example.com", "Staging")
             .contact("Devs", Some("devs@example.com".into()))
             .license("MIT", Some("https://opensource.org/license/mit".into()));
-        let v: serde_json::Value = serde_json::from_str(&spec.to_json()).unwrap();
+        let v: Value = serde_json::from_str(&spec.to_json()).unwrap();
         assert_eq!(v["info"]["description"], "My great API");
         assert_eq!(v["servers"][0]["url"], "https://api.example.com");
         assert_eq!(v["servers"][1]["description"], "Staging");

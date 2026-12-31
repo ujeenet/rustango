@@ -9,12 +9,17 @@
 ))]
 
 use axum::body::Body;
+use axum::http::request::Parts;
 use axum::http::{header, Request, StatusCode};
+use chrono::Utc;
 use http_body_util::BodyExt;
+use rustango::admin::Builder;
 use rustango::core::{Filter, Op, SqlValue};
+use rustango::orm::audit;
 use rustango::prelude::*;
 use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model};
+use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
 /// The queryset hook shows owner 1's live projects only.
@@ -28,10 +33,10 @@ pub struct Project {
     pub name: String,
     pub owner_id: i64,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<chrono::DateTime<Utc>>,
 }
 
-fn owner_one(_: &axum::http::request::Parts) -> Vec<Filter> {
+fn owner_one(_: &Parts) -> Vec<Filter> {
     vec![Filter::new("owner_id", Op::Eq, SqlValue::I64(1))]
 }
 rustango::register_queryset_scope!("wt_project", owner_one);
@@ -47,7 +52,7 @@ pub struct Label {
     pub name: String,
 }
 
-fn not_secret(_: &axum::http::request::Parts, row: Option<&serde_json::Value>) -> bool {
+fn not_secret(_: &Parts, row: Option<&Value>) -> bool {
     row.and_then(|r| r["name"].as_str())
         .is_none_or(|n| !n.starts_with("secret"))
 }
@@ -143,9 +148,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<Shop>(pool).await;
     fresh_table::<Visit>(pool).await;
     fresh_table::<Note>(pool).await;
-    rustango::orm::audit::ensure_table(pool)
-        .await
-        .expect("audit table");
+    audit::ensure_table(pool).await.expect("audit table");
     rustango::orm::audit::AuditLog::delete_where("entity_table", "wt_note", pool)
         .await
         .expect("clear audit rows");
@@ -158,14 +161,10 @@ struct Reply {
 }
 
 async fn send(pool: &Pool, req: axum::http::request::Builder, body: String) -> Reply {
-    send_as(rustango::admin::Builder::new(pool.clone()), req, body).await
+    send_as(Builder::new(pool.clone()), req, body).await
 }
 
-async fn send_as(
-    admin: rustango::admin::Builder,
-    req: axum::http::request::Builder,
-    body: String,
-) -> Reply {
+async fn send_as(admin: Builder, req: axum::http::request::Builder, body: String) -> Reply {
     let app = admin.admin_prefix("").build();
     let res = app
         .oneshot(req.body(Body::from(body)).unwrap())
@@ -202,7 +201,7 @@ async fn project(pool: &Pool, name: &str, owner_id: i64, deleted: bool) -> i64 {
         id: Auto::default(),
         name: name.into(),
         owner_id,
-        deleted_at: deleted.then(chrono::Utc::now),
+        deleted_at: deleted.then(Utc::now),
     };
     p.insert(pool).await.expect("insert project");
     *p.id.get().expect("pk")
@@ -384,10 +383,10 @@ async fn autocomplete_reads_renamed_columns(pool: &Pool) {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+    let v: Value = serde_json::from_str(&r.body).expect("json");
     assert_eq!(
         v["results"],
-        serde_json::json!([{ "id": id, "text": "alpha" }]),
+        json!([{ "id": id, "text": "alpha" }]),
         "{}",
         r.body
     );
@@ -405,10 +404,10 @@ async fn autocomplete_offers_the_fk_column(pool: &Pool) {
     let get = |uri: &str| send(pool, Request::builder().uri(uri.to_owned()), String::new());
     let r = get("/wt_shop/__autocomplete?from=wt_visit.shop&q=").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+    let v: Value = serde_json::from_str(&r.body).expect("json");
     assert_eq!(
         v["results"],
-        serde_json::json!([{ "id": "ab-7", "text": "Corner" }]),
+        json!([{ "id": "ab-7", "text": "Corner" }]),
         "{}",
         r.body
     );
@@ -450,7 +449,7 @@ async fn fk_on_code_links_the_target_pk(pool: &Pool) {
 }
 
 async fn note_entries(pool: &Pool, pk: &str) -> Vec<String> {
-    rustango::orm::audit::fetch_for_entity(pool, "wt_note", pk)
+    audit::fetch_for_entity(pool, "wt_note", pk)
         .await
         .expect("audit entries")
         .into_iter()
@@ -472,10 +471,8 @@ async fn audit_files_the_canonical_key(pool: &Pool) {
 
     // The detail page finds it whichever way the URL spells the key.
     let viewer = || {
-        rustango::admin::Builder::new(pool.clone()).with_user_perms([
-            rustango::orm::audit::VIEW_CODENAME.to_owned(),
-            "wt_note.view".to_owned(),
-        ])
+        Builder::new(pool.clone())
+            .with_user_perms([audit::VIEW_CODENAME.to_owned(), "wt_note.view".to_owned()])
     };
     for uri in [format!("/wt_note/{id}"), format!("/wt_note/00{id}")] {
         let r = send_as(viewer(), Request::builder().uri(&uri), String::new()).await;

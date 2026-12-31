@@ -9,7 +9,10 @@ use super::render::{snapshot, TableRef};
 use super::state::ColumnDef;
 use super::typemap::{self, TypeFacts};
 use crate::core::SqlValue;
-use crate::sql::{raw_query_pool, DialectKind, Pool};
+use crate::migrate::diff;
+#[cfg(feature = "_dynmodels")]
+use crate::sql::routines;
+use crate::sql::{raw_execute_tx, raw_query_pool, DialectKind, ExecError, Pool};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveTable {
@@ -115,8 +118,8 @@ pub struct LiveFk {
 #[error("catalog read: {0}")]
 pub struct CatalogError(pub String);
 
-impl From<crate::sql::ExecError> for CatalogError {
-    fn from(e: crate::sql::ExecError) -> Self {
+impl From<ExecError> for CatalogError {
+    fn from(e: ExecError) -> Self {
         Self(e.to_string())
     }
 }
@@ -399,6 +402,7 @@ mod pg {
 
 mod my {
     use super::*;
+    use crate::sql;
 
     /// `<prefix>TABLE_SCHEMA = … AND <prefix>TABLE_NAME = ?` for `at`, and
     /// its binds in text order.
@@ -427,7 +431,7 @@ mod my {
             &format!(
                 "SELECT CAST(TABLE_COMMENT AS CHAR), CAST(VERSION() AS CHAR) \
                  FROM information_schema.TABLES WHERE {here} AND {}",
-                crate::sql::BASE_TABLE
+                sql::BASE_TABLE
             ),
             t(table),
             pool,
@@ -459,7 +463,7 @@ mod my {
         );
         // MariaDB's JSON is LONGTEXT in `COLUMN_TYPE`; `DATA_TYPE` names it.
         let mut type_sql = String::new();
-        crate::sql::MYSQL_DATA_TYPE.write(&mut type_sql);
+        sql::MYSQL_DATA_TYPE.write(&mut type_sql);
         let (col_here, col_binds) = place(at, "c.");
         let cols: Vec<ColRow> = raw_query_pool(
             &format!(
@@ -1001,10 +1005,9 @@ pub(crate) enum ExprKind<'a> {
 /// table and one default row, in a transaction rolled back on a pinned
 /// connection closed afterwards. `Err` carries the server's message.
 pub(crate) async fn default_runs(pool: &Pool, c: &ColumnDef, declared: &str) -> Result<(), String> {
-    use crate::sql::raw_execute_tx;
     let d = pool.dialect();
     let name = d.quote_ident("_rgo_v2_default");
-    let ty = crate::migrate::diff::sql_type_with_dialect(&snapshot(c), d);
+    let ty = diff::sql_type_with_dialect(&snapshot(c), d);
     let not_null = if c.nullable { "" } else { " NOT NULL" };
     let (temp, tail) = match d.kind() {
         DialectKind::Postgres => ("TEMP", " ON COMMIT DROP"),
@@ -1038,13 +1041,13 @@ pub(crate) async fn roundtrip(
     kind: &ExprKind<'_>,
     declared: &str,
 ) -> Result<Option<String>, CatalogError> {
-    use crate::sql::{raw_execute_tx, raw_query_tx};
+    use crate::sql::raw_query_tx;
     let d = pool.dialect();
     let k = d.kind();
     if !matches!(k, DialectKind::Postgres | DialectKind::Mysql) {
         return Ok(None);
     }
-    let sql_type = |c: &ColumnDef| crate::migrate::diff::sql_type_with_dialect(&snapshot(c), d);
+    let sql_type = |c: &ColumnDef| diff::sql_type_with_dialect(&snapshot(c), d);
     let name = "_rgo_v2_canon";
     let mut cols: Vec<String> = live
         .columns
@@ -1417,7 +1420,7 @@ pub(crate) async fn own_function(pool: &Pool, name: &str) -> Result<Option<bool>
                WHERE proname::text = $1 AND pronamespace = current_schema()::regnamespace";
     let binds = vec![
         SqlValue::from(name.to_owned()),
-        SqlValue::from(crate::sql::routines::OWN_FUNCTION.to_owned()),
+        SqlValue::from(routines::OWN_FUNCTION.to_owned()),
     ];
     let rows: Vec<(bool,)> = raw_query_pool(sql, binds, pool).await?;
     Ok((!rows.is_empty()).then(|| rows.iter().all(|r| r.0)))
@@ -1442,7 +1445,7 @@ pub(crate) async fn own_functions(
                WHERE proname::text = $1 AND pronamespace = current_schema()::regnamespace \
                  AND obj_description(oid, 'pg_proc') = $2";
     let (call, names, gives) = like.map_or(("", "", ""), |s| (&s.call, &s.names, s.gives));
-    let own = crate::sql::routines::OWN_FUNCTION;
+    let own = routines::OWN_FUNCTION;
     let binds = [name, own, call, names, gives].map(|t| SqlValue::from(t.to_owned()));
     raw_query_pool(sql, binds.to_vec(), pool)
         .await
@@ -1504,7 +1507,7 @@ pub(crate) struct DeleteLink {
 pub(crate) async fn delete_links<'c, E: crate::sql::SqlExecutor<'c>>(
     exec: E,
     schema: Option<&str>,
-) -> Result<Vec<DeleteLink>, crate::sql::ExecError> {
+) -> Result<Vec<DeleteLink>, ExecError> {
     let binds = schema.map(t).unwrap_or_default();
     let own = |named: &'static str, current: &'static str| match schema {
         Some(_) => named,

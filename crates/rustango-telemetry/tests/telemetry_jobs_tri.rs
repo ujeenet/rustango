@@ -4,6 +4,7 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use chrono::Utc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -140,7 +141,7 @@ async fn a_unique_key_holds(pool: &Pool) {
 /// A delayed job waits for its time, and a cancelled one never runs.
 async fn a_delay_and_a_cancel_hold(pool: &Pool) {
     let queue = queue(pool).await;
-    let soon = chrono::Utc::now() + chrono::Duration::seconds(2);
+    let soon = Utc::now() + chrono::Duration::seconds(2);
     let later = soon + chrono::Duration::hours(1);
     let cancelled = async {
         queue.dispatch_at(&Note { n: 1 }, soon).await.unwrap();
@@ -153,7 +154,7 @@ async fn a_delay_and_a_cancel_hold(pool: &Pool) {
     assert!(!queue.cancel(&cancelled).await.unwrap(), "it is gone");
     assert_eq!(waiting(pool).await, [1]);
     assert_eq!(run_all(pool, &queue).await, [1]);
-    assert!(chrono::Utc::now() >= soon, "it ran before its time");
+    assert!(Utc::now() >= soon, "it ran before its time");
 }
 
 tri_dialect_test! {

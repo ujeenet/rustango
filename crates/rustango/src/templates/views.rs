@@ -78,23 +78,50 @@
 //! [`UpdateView`]: crate::templates::views::UpdateView
 //! [`DeleteView`]: crate::templates::views::DeleteView
 
+use crate::api::pagination::PageMark;
+use crate::auth::access;
+#[cfg(feature = "admin")]
+use crate::auth::object_permissions::cascade::Cascaded;
+#[cfg(feature = "admin")]
+use crate::auth::object_permissions::Verdict;
+#[cfg(not(feature = "admin"))]
+use crate::core::LockMode;
+use crate::error::body;
+use crate::forms::csrf::CsrfCookieSpec;
+use crate::forms::{csrf, input_value, Encoding, Form, FormErrors};
+use crate::http::api_errors::ApiError;
+use crate::http::{error_pages, shortcuts, url_codec, urls, vary};
+use crate::orm::audit;
+use crate::query::list_params;
+use crate::query::list_params::NulInValue;
+use crate::templates::debug;
+use crate::{forms, sql};
+use axum::body::Body;
+use axum::middleware::Next;
+use chrono::Utc;
 use std::collections::HashMap;
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::request::Parts;
-use axum::http::StatusCode;
-use axum::response::{Html, IntoResponse, Response};
+use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
-use axum::Router;
-use serde_json::Value;
+use axum::{routing, Router};
+use serde_json::{json, Value};
 use tera::{Context, Tera};
 
 use crate::auth::access::Gate;
 use crate::core::{
-    CountQuery, FieldSchema, Filter, ModelSchema, Op, OrderItem, SelectQuery, SqlValue, WhereExpr,
+    table_policy, Assignment, CountQuery, DeleteQuery, FieldSchema, FieldType, Filter, InsertQuery,
+    JsonAs, ModelSchema, Op, OrderItem, SelectQuery, SqlValue, UpdateQuery, WhereExpr, WriteKind,
 };
-use crate::sql::{count_rows_pool, select_one_row_as_json, select_rows_as_json};
+use crate::sql::{
+    count_rows_pool, select_one_row_as_json, select_rows_as_json, InsertReturningPool,
+};
 use crate::sql::{ExecError, Pool, PoolTx};
 use crate::text::tera_adapter::json_to_tera;
 
@@ -152,12 +179,7 @@ macro_rules! impl_visible {
         }
     )*};
 }
-impl_visible!(
-    SelectQuery,
-    CountQuery,
-    crate::core::UpdateQuery,
-    crate::core::DeleteQuery
-);
+impl_visible!(SelectQuery, CountQuery, UpdateQuery, DeleteQuery);
 
 /// Open the write's transaction and judge the row `q` selects, locked in it,
 /// when a hook is registered: the write then changes the row the hooks saw.
@@ -168,7 +190,7 @@ async fn lock_row(
     q: SelectQuery,
     action: Option<&'static str>,
 ) -> Result<crate::sql::WriteTx, Response> {
-    let tx = crate::sql::write_tx(pool)
+    let tx = sql::write_tx(pool)
         .await
         .map_err(|e| read_failed("begin write", &e))?;
     #[cfg(feature = "admin")]
@@ -252,23 +274,22 @@ impl WrittenCheck {
 }
 
 fn refused() -> Response {
-    crate::http::api_errors::ApiError::forbidden("permission denied").into_response()
+    ApiError::forbidden("permission denied").into_response()
 }
 
 /// Missing and hidden alike: one body, so a hidden row cannot be told apart.
 fn not_found() -> Response {
-    crate::http::api_errors::ApiError::not_found("not found").into_response()
+    ApiError::not_found("not found").into_response()
 }
 
 /// A bad request, in the app's error format.
 fn bad_request(message: impl Into<String>) -> Response {
-    crate::http::api_errors::ApiError::bad_request(message).into_response()
+    ApiError::bad_request(message).into_response()
 }
 
 /// Missing or hidden is a 404, refused a 403.
 #[cfg(feature = "admin")]
-fn verdict(v: Option<crate::auth::object_permissions::Verdict>) -> Result<(), Response> {
-    use crate::auth::object_permissions::Verdict;
+fn verdict(v: Option<Verdict>) -> Result<(), Response> {
     match v {
         None | Some(Verdict::Hidden) => Err(not_found()),
         Some(Verdict::Refused) => Err(refused()),
@@ -332,7 +353,7 @@ async fn hide_from_list(
     #[cfg(feature = "admin")]
     {
         use crate::auth::object_permissions::{view_hook_rows, Hooks, ViewHookRows};
-        let budget = crate::query::list_params::in_values_budget(pool.dialect().max_bind_params());
+        let budget = list_params::in_values_budget(pool.dialect().max_bind_params());
         let query = (where_clause.clone(), None);
         match view_hook_rows(pool, (parts, Hooks::All), model, query, (cap, budget)).await {
             Ok(ViewHookRows::All) => Ok(()),
@@ -362,8 +383,7 @@ async fn hide_from_list(
 /// the shape `admin::AdminActionFuture` uses so handlers feel
 /// consistent across the framework. Errors render as a 400 response
 /// with the supplied string in the body.
-pub type BulkActionFuture<'a> =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
+pub type BulkActionFuture<'a> = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
 
 /// Handler closure for a bulk action mounted on the static-pool
 /// [`ListView::router`] path. Receives the captured `&Pool` and
@@ -455,7 +475,7 @@ pub struct ListView {
     order_by: Vec<(String, bool)>,
     filter_fields: Vec<String>,
     /// Typed JSON key paths, matched on the full path; see [`ListView::filter_json_paths`].
-    filter_json_paths: Vec<(String, crate::core::JsonAs)>,
+    filter_json_paths: Vec<(String, JsonAs)>,
     search_fields: Vec<String>,
     /// Allowlist for `?ordering=col` / `?ordering=-col` overrides.
     /// Empty = no override allowed; the builder-side `order_by`
@@ -694,7 +714,7 @@ fn guarded(
     if writes != Writes::No {
         routes.push(("POST", &access.write));
     }
-    crate::auth::access::require_decided(surface, schema.table, &routes, VIEW_ACCESS_FIX);
+    access::require_decided(surface, schema.table, &routes, VIEW_ACCESS_FIX);
     let deletes = (writes == Writes::Deletes).then_some(schema);
     let state = Arc::new(GateState {
         access,
@@ -715,44 +735,23 @@ struct GateState {
 /// lacks, set by a codename gate. Absent: the gate named no codenames.
 #[cfg(feature = "admin")]
 #[derive(Clone)]
-struct CascadeDenied(
-    Vec<(
-        &'static str,
-        crate::auth::object_permissions::cascade::Cascaded,
-    )>,
-);
+struct CascadeDenied(Vec<(&'static str, Cascaded)>);
 
 /// [`CascadeDenied`] of this request; empty when the gate set none.
 #[cfg(feature = "admin")]
-fn cascade_denied(
-    parts: &Parts,
-) -> &[(
-    &'static str,
-    crate::auth::object_permissions::cascade::Cascaded,
-)] {
+fn cascade_denied(parts: &Parts) -> &[(&'static str, Cascaded)] {
     parts
         .extensions
         .get::<CascadeDenied>()
         .map_or(&[], |d| d.0.as_slice())
 }
 
-async fn gate_request(
-    State(g): State<Arc<GateState>>,
-    req: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> Response {
-    crate::http::error_pages::with_page_words(gated_answer(&g, req, next).await)
+async fn gate_request(State(g): State<Arc<GateState>>, req: Request, next: Next) -> Response {
+    error_pages::with_page_words(gated_answer(&g, req, next).await)
 }
 
-async fn gated_answer(
-    g: &GateState,
-    req: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> Response {
-    let read = matches!(
-        *req.method(),
-        axum::http::Method::GET | axum::http::Method::HEAD
-    );
+async fn gated_answer(g: &GateState, req: Request, next: Next) -> Response {
+    let read = matches!(*req.method(), Method::GET | Method::HEAD);
     let gate = if read {
         &g.access.read
     } else {
@@ -769,10 +768,7 @@ async fn gated_answer(
     };
     match outcome.refusal() {
         Some(resp) => resp,
-        None => {
-            next.run(axum::extract::Request::from_parts(parts, body))
-                .await
-        }
+        None => next.run(Request::from_parts(parts, body)).await,
     }
 }
 
@@ -810,9 +806,7 @@ async fn view_outcome(
     if let (crate::auth::access::Outcome::Allow, Gate::Codenames { .. }, Some(model)) =
         (&outcome, gate, deletes)
     {
-        match crate::auth::access::lacking_cascade_perms(model, caller.as_ref(), &pool, &perms)
-            .await
-        {
+        match access::lacking_cascade_perms(model, caller.as_ref(), &pool, &perms).await {
             Ok(denied) => {
                 parts.extensions.insert(CascadeDenied(denied));
             }
@@ -845,7 +839,7 @@ impl ListView {
             .chain(&self.ordering_fields)
             .chain(self.order_by.iter().map(|(n, _)| n))
             .map(String::as_str);
-        crate::core::table_policy::assert_no_credentials(self.schema, who, names);
+        table_policy::assert_no_credentials(self.schema, who, names);
     }
 
     /// Start a `ListView` for the given schema. Defaults: template
@@ -857,14 +851,14 @@ impl ListView {
     /// On a table only the admin or its own flow serves (API keys, SSO, TOTP).
     #[must_use]
     pub fn for_model(schema: &'static ModelSchema) -> Self {
-        crate::core::table_policy::assert_generic(schema, "ListView::for_model");
+        table_policy::assert_generic(schema, "ListView::for_model");
         Self {
             schema,
             template: format!("{}_list.html", schema.table),
             page_size: 20,
             max_page_size: 100,
-            max_offset: crate::query::list_params::DEFAULT_MAX_OFFSET,
-            view_hook_scan_cap: crate::query::list_params::DEFAULT_VIEW_HOOK_SCAN_CAP,
+            max_offset: list_params::DEFAULT_MAX_OFFSET,
+            view_hook_scan_cap: list_params::DEFAULT_VIEW_HOOK_SCAN_CAP,
             fields: None,
             order_by: Vec::new(),
             filter_fields: Vec::new(),
@@ -919,17 +913,17 @@ impl ListView {
     /// list is a `400`; a queryset scope scales.
     #[must_use]
     pub fn view_hook_scan_cap(mut self, rows: usize) -> Self {
-        self.view_hook_scan_cap = rows.clamp(1, crate::query::list_params::MAX_VIEW_HOOK_SCAN_CAP);
+        self.view_hook_scan_cap = rows.clamp(1, list_params::MAX_VIEW_HOOK_SCAN_CAP);
         self
     }
 
     /// `(page, page_size, offset)` for `params`, or the `400` for a page
     /// past [`Self::max_offset`].
     fn page_window(&self, params: &HashMap<String, String>) -> Result<(i64, i64, i64), Response> {
-        let page = crate::query::list_params::parse_page(params);
+        let page = list_params::parse_page(params);
         let page_size = resolve_page_size(self.page_size, self.max_page_size, params);
-        let offset = crate::query::list_params::page_offset(page, page_size);
-        crate::query::list_params::check_offset(offset, self.max_offset)
+        let offset = list_params::page_offset(page, page_size);
+        list_params::check_offset(offset, self.max_offset)
             .map(|offset| (page, page_size, offset))
             .map_err(|e| bad_request(e.to_string()))
     }
@@ -993,11 +987,9 @@ impl ListView {
     /// # Panics
     /// As [`crate::api::viewset::ViewSet::filter_json_paths`].
     #[must_use]
-    pub fn filter_json_paths(mut self, paths: &[(&str, crate::core::JsonAs)]) -> Self {
+    pub fn filter_json_paths(mut self, paths: &[(&str, JsonAs)]) -> Self {
         for (path, as_) in paths {
-            if let Err(e) =
-                crate::query::list_params::check_json_filter_path(self.schema, path, *as_)
-            {
+            if let Err(e) = list_params::check_json_filter_path(self.schema, path, *as_) {
                 panic!("ListView filter_json_paths: {e}");
             }
             self.filter_json_paths.push(((*path).to_owned(), *as_));
@@ -1336,8 +1328,8 @@ fn page_marks(total: i64, page_size: i64, page: i64) -> Vec<Value> {
         .get_elided_page_range(number, 3, 2)
         .into_iter()
         .map(|mark| match mark {
-            crate::api::pagination::PageMark::Number(n) => serde_json::json!({"number": n}),
-            crate::api::pagination::PageMark::Ellipsis => serde_json::json!({"ellipsis": true}),
+            PageMark::Number(n) => json!({"number": n}),
+            PageMark::Ellipsis => json!({"ellipsis": true}),
         })
         .collect()
 }
@@ -1489,7 +1481,7 @@ async fn read_page(
     let hooked = crate::auth::object_permissions::Hooks::All.any(vs.schema.table, "view");
     #[cfg(not(feature = "admin"))]
     let hooked = false;
-    let shown = crate::query::list_params::total_of_last_page(offset, page_size, rows.len());
+    let shown = list_params::total_of_last_page(offset, page_size, rows.len());
     let total = match shown.filter(|_| !hooked) {
         Some(total) => total,
         None => count_rows_pool(count_q, pool)
@@ -1539,10 +1531,7 @@ fn list_context(
 /// before nesting the route). On success returns `303 See Other`
 /// to the same prefix so the browser refresh after redirect doesn't
 /// replay the action; failures render a plain-text 400.
-async fn handle_list_action(
-    State(state): State<Arc<ListViewState>>,
-    req: axum::extract::Request,
-) -> Response {
+async fn handle_list_action(State(state): State<Arc<ListViewState>>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let form = match read_repeating_form(body).await {
         Ok(f) => f,
@@ -1594,7 +1583,7 @@ async fn handle_list_action(
 
     // Dispatch: user-registered actions first, then built-ins.
     // Back to the list as the browser addressed it, nest prefix included.
-    let dispatch_path = crate::http::urls::original_uri(&parts.uri, &parts.extensions)
+    let dispatch_path = urls::original_uri(&parts.uri, &parts.extensions)
         .path()
         .to_owned();
     let result: Result<(), String> = if let Some(custom) = state
@@ -1638,7 +1627,7 @@ async fn handle_list_action(
     };
 
     match result {
-        Ok(()) => axum::response::Redirect::to(&dispatch_path).into_response(),
+        Ok(()) => Redirect::to(&dispatch_path).into_response(),
         Err(msg) => bad_request(msg),
     }
 }
@@ -1647,17 +1636,14 @@ async fn handle_list_action(
 /// preserving repeated keys (every `_selected_action` value).
 /// `axum::Form<HashMap<...>>` collapses repeats into a single value,
 /// which would lose every selected row past the first.
-async fn read_repeating_form(
-    body: axum::body::Body,
-) -> Result<HashMap<String, Vec<String>>, String> {
+async fn read_repeating_form(body: Body) -> Result<HashMap<String, Vec<String>>, String> {
     use axum::body::to_bytes;
     let bytes = to_bytes(body, 4 * 1024 * 1024)
         .await
         .map_err(|e| e.to_string())?;
     let pairs: Vec<(String, String)> =
         serde_urlencoded::from_bytes(&bytes).map_err(|e| e.to_string())?;
-    crate::query::list_params::reject_nul_in(pairs.iter().map(|(_, v)| v))
-        .map_err(|e| e.to_string())?;
+    list_params::reject_nul_in(pairs.iter().map(|(_, v)| v)).map_err(|e| e.to_string())?;
     let mut out: HashMap<String, Vec<String>> = HashMap::new();
     for (k, v) in pairs {
         out.entry(k).or_default().push(v);
@@ -1698,14 +1684,14 @@ impl DetailView {
     /// Refuse to mount when a field list names a credential column.
     fn refuse_credentials(&self, who: &str) {
         let names = self.fields.iter().flatten().map(String::as_str);
-        crate::core::table_policy::assert_no_credentials(self.schema, who, names);
+        table_policy::assert_no_credentials(self.schema, who, names);
     }
 
     /// # Panics
     /// On a table only the admin or its own flow serves (API keys, SSO, TOTP).
     #[must_use]
     pub fn for_model(schema: &'static ModelSchema) -> Self {
-        crate::core::table_policy::assert_generic(schema, "DetailView::for_model");
+        table_policy::assert_generic(schema, "DetailView::for_model");
         Self {
             schema,
             template: format!("{}_detail.html", schema.table),
@@ -1859,7 +1845,7 @@ impl DeleteView {
     /// Refuse to mount when a field list names a credential column.
     fn refuse_credentials(&self, who: &str) {
         let names = self.fields.iter().flatten().map(String::as_str);
-        crate::core::table_policy::assert_no_credentials(self.schema, who, names);
+        table_policy::assert_no_credentials(self.schema, who, names);
     }
 
     /// Start a `DeleteView` for the given schema. Defaults: template
@@ -1870,7 +1856,7 @@ impl DeleteView {
     /// Also on `rustango_orgs` and `rustango_org_hosts`, whose writes must claim the host.
     #[must_use]
     pub fn for_model(schema: &'static ModelSchema) -> Self {
-        crate::core::table_policy::assert_generic(schema, "DeleteView::for_model");
+        table_policy::assert_generic(schema, "DeleteView::for_model");
         refuse_routing_table(schema, "DeleteView");
         Self {
             schema,
@@ -1902,7 +1888,7 @@ impl DeleteView {
             Router::new()
                 .route(
                     &path,
-                    axum::routing::get(handle_delete_confirm).post(handle_delete_submit),
+                    routing::get(handle_delete_confirm).post(handle_delete_submit),
                 )
                 .with_state(state),
         );
@@ -1933,8 +1919,7 @@ impl DeleteView {
             Router::new()
                 .route(
                     &path,
-                    axum::routing::get(handle_delete_confirm_tenant)
-                        .post(handle_delete_submit_tenant),
+                    routing::get(handle_delete_confirm_tenant).post(handle_delete_submit_tenant),
                 )
                 .with_state(state),
         );
@@ -2008,7 +1993,7 @@ async fn delete_submit(
     };
     // A soft-delete model stamps its column instead, as the admin does.
     let stamp = schema.soft_delete_column.map(|col| {
-        let now = Some(chrono::Utc::now());
+        let now = Some(Utc::now());
         crate::orm::soft_delete::__mark_query(schema, col, pk_field.column, key, now).visible(parts)
     });
     if stamp.is_none() {
@@ -2017,8 +2002,7 @@ async fn delete_submit(
             return resp;
         }
     }
-    let deleted =
-        crate::orm::audit::remove_rows_tx(&mut tx, schema, (row_where, by_pk), stamp.as_ref());
+    let deleted = audit::remove_rows_tx(&mut tx, schema, (row_where, by_pk), stamp.as_ref());
     let deleted = match deleted.await {
         Ok(n) if n > 0 => tx.commit().await.map(|()| n),
         other => {
@@ -2070,7 +2054,7 @@ impl CreateView {
     /// Refuse to mount when a field list names a credential column.
     fn refuse_credentials(&self, who: &str) {
         let names = self.fields.iter().map(String::as_str);
-        crate::core::table_policy::assert_no_credentials(self.schema, who, names);
+        table_policy::assert_no_credentials(self.schema, who, names);
     }
 
     /// Start a `CreateView` that renders and writes only `fields` (names or
@@ -2082,7 +2066,7 @@ impl CreateView {
     /// Also on `rustango_orgs` and `rustango_org_hosts`, whose writes must claim the host.
     #[must_use]
     pub fn for_model(schema: &'static ModelSchema, fields: &[&str]) -> Self {
-        crate::core::table_policy::assert_generic(schema, "CreateView::for_model");
+        table_policy::assert_generic(schema, "CreateView::for_model");
         refuse_routing_table(schema, "CreateView");
         Self {
             schema,
@@ -2117,10 +2101,7 @@ impl CreateView {
     #[must_use]
     pub fn validator<F>(mut self, f: F) -> Self
     where
-        F: Fn(&HashMap<String, String>) -> Result<(), crate::forms::FormErrors>
-            + Send
-            + Sync
-            + 'static,
+        F: Fn(&HashMap<String, String>) -> Result<(), FormErrors> + Send + Sync + 'static,
     {
         self.validator = Some(Arc::new(f));
         self
@@ -2163,7 +2144,7 @@ impl CreateView {
     ///     .router("/posts", tera, pool)
     /// ```
     #[must_use]
-    pub fn form<F: crate::forms::Form>(self) -> Self {
+    pub fn form<F: Form>(self) -> Self {
         self.validator(|data| F::parse(data).map(|_| ()))
     }
 
@@ -2186,7 +2167,7 @@ impl CreateView {
             Router::new()
                 .route(
                     &path,
-                    axum::routing::get(handle_create_get).post(handle_create_post),
+                    routing::get(handle_create_get).post(handle_create_post),
                 )
                 .with_state(state),
         );
@@ -2219,7 +2200,7 @@ impl CreateView {
             Router::new()
                 .route(
                     &path,
-                    axum::routing::get(handle_create_get_tenant).post(handle_create_post_tenant),
+                    routing::get(handle_create_get_tenant).post(handle_create_post_tenant),
                 )
                 .with_state(state),
         );
@@ -2266,7 +2247,7 @@ impl UpdateView {
             .iter()
             .chain(&self.context_fields)
             .map(String::as_str);
-        crate::core::table_policy::assert_no_credentials(self.schema, who, names);
+        table_policy::assert_no_credentials(self.schema, who, names);
     }
 
     /// Start an `UpdateView` that renders and writes only `fields`; see
@@ -2277,7 +2258,7 @@ impl UpdateView {
     /// Also on `rustango_orgs` and `rustango_org_hosts`, whose writes must claim the host.
     #[must_use]
     pub fn for_model(schema: &'static ModelSchema, fields: &[&str]) -> Self {
-        crate::core::table_policy::assert_generic(schema, "UpdateView::for_model");
+        table_policy::assert_generic(schema, "UpdateView::for_model");
         refuse_routing_table(schema, "UpdateView");
         Self {
             schema,
@@ -2322,10 +2303,7 @@ impl UpdateView {
     #[must_use]
     pub fn validator<F>(mut self, f: F) -> Self
     where
-        F: Fn(&HashMap<String, String>) -> Result<(), crate::forms::FormErrors>
-            + Send
-            + Sync
-            + 'static,
+        F: Fn(&HashMap<String, String>) -> Result<(), FormErrors> + Send + Sync + 'static,
     {
         self.validator = Some(Arc::new(f));
         self
@@ -2334,7 +2312,7 @@ impl UpdateView {
     /// Wire a `#[derive(Form)]` struct as the validator. Same shape
     /// and semantics as [`CreateView::form`].
     #[must_use]
-    pub fn form<F: crate::forms::Form>(self) -> Self {
+    pub fn form<F: Form>(self) -> Self {
         self.validator(|data| F::parse(data).map(|_| ()))
     }
 
@@ -2357,7 +2335,7 @@ impl UpdateView {
             Router::new()
                 .route(
                     &path,
-                    axum::routing::get(handle_update_get).post(handle_update_post),
+                    routing::get(handle_update_get).post(handle_update_post),
                 )
                 .with_state(state),
         );
@@ -2390,7 +2368,7 @@ impl UpdateView {
             Router::new()
                 .route(
                     &path,
-                    axum::routing::get(handle_update_get_tenant).post(handle_update_post_tenant),
+                    routing::get(handle_update_get_tenant).post(handle_update_post_tenant),
                 )
                 .with_state(state),
         );
@@ -2414,8 +2392,7 @@ impl UpdateView {
 /// max_length / min / max bounds (which the framework owns) but
 /// *before* the SQL INSERT/UPDATE. Returning `Err(FormErrors)`
 /// re-renders the form with the merged error map and a 422 status.
-pub type Validator =
-    Arc<dyn Fn(&HashMap<String, String>) -> Result<(), crate::forms::FormErrors> + Send + Sync>;
+pub type Validator = Arc<dyn Fn(&HashMap<String, String>) -> Result<(), FormErrors> + Send + Sync>;
 
 #[derive(Clone)]
 struct FormViewState {
@@ -2480,7 +2457,7 @@ fn form_fields(
     schema: &'static ModelSchema,
     allowed: &[String],
     values: &HashMap<String, String>,
-    kind: crate::core::WriteKind,
+    kind: WriteKind,
 ) -> Vec<FormField> {
     schema
         .fields
@@ -2490,9 +2467,9 @@ fn form_fields(
             let value = values.get(f.name).or_else(|| values.get(f.column));
             let value = match f.ty {
                 // `on` from a POST, `true` from a row: one spelling for the template.
-                crate::core::FieldType::Bool => {
+                FieldType::Bool => {
                     let raw = value.map_or("", String::as_str);
-                    crate::forms::checkbox(raw).map_or_else(|| raw.to_owned(), |b| b.to_string())
+                    forms::checkbox(raw).map_or_else(|| raw.to_owned(), |b| b.to_string())
                 }
                 _ => value.cloned().unwrap_or_default(),
             };
@@ -2513,16 +2490,15 @@ fn form_fields(
 /// `blank` string may be empty, empty JSON is `{}`, an empty list has no
 /// items, and on create an empty defaulted field takes its column default,
 /// so none of those is `required`.
-fn input_required(f: &FieldSchema, kind: crate::core::WriteKind) -> bool {
+fn input_required(f: &FieldSchema, kind: WriteKind) -> bool {
     use crate::core::FieldType as T;
     !f.nullable
         && !matches!(f.ty, T::Bool | T::Json | T::Array(_))
         && !(f.blank && f.ty == T::String)
-        && !(kind == crate::core::WriteKind::Insert
-            && crate::forms::absent_takes_default(f, crate::forms::Encoding::Form))
+        && !(kind == WriteKind::Insert && forms::absent_takes_default(f, Encoding::Form))
 }
 
-fn field_type_label(ty: crate::core::FieldType) -> &'static str {
+fn field_type_label(ty: FieldType) -> &'static str {
     use crate::core::FieldType as T;
     match ty {
         T::String => "string",
@@ -2564,7 +2540,7 @@ fn substitute_pk(template: &str, pk: &str) -> String {
         return template.to_owned();
     }
     // Encoded as a path segment: a raw CR/LF panics `Redirect::to`.
-    crate::http::url_codec::fill_pk_segment(template, pk)
+    url_codec::fill_pk_segment(template, pk)
 }
 
 /// Each placeholder's value on the saved row: the PK as written (not
@@ -2573,14 +2549,14 @@ fn substitute_pk(template: &str, pk: &str) -> String {
 async fn saved_values<'t>(
     pool: &Pool,
     fields: &[(&'t str, &'static FieldSchema)],
-    query: &crate::core::InsertQuery,
-    row: &crate::sql::InsertReturningPool,
+    query: &InsertQuery,
+    row: &InsertReturningPool,
 ) -> Result<Vec<(&'t str, String)>, String> {
     let schema = query.model;
     let pk_field = schema
         .primary_key()
         .ok_or("success_url placeholders need a primary key")?;
-    let pk = crate::sql::inserted_pk(query, row, pk_field).map_err(|e| e.to_string())?;
+    let pk = sql::inserted_pk(query, row, pk_field).map_err(|e| e.to_string())?;
     let others: Vec<&'static FieldSchema> = fields
         .iter()
         .map(|(_, f)| *f)
@@ -2633,7 +2609,7 @@ impl SuccessTarget {
     /// On a name no `register_url!` holds, or a param the view cannot fill:
     /// after an update or delete (`pk_only`) only the primary key is known.
     fn new(spec: &str, schema: &'static ModelSchema, view: &str, pk_only: bool) -> Self {
-        if let Some(path) = crate::http::shortcuts::same_site_url(spec) {
+        if let Some(path) = shortcuts::same_site_url(spec) {
             // `{id}` is the key there too, as on a name.
             let id_is_pk = placeholder_field(schema, "id").is_some_and(|f| f.primary_key);
             return Self::Path(if pk_only && id_is_pk {
@@ -2642,7 +2618,7 @@ impl SuccessTarget {
                 path
             });
         }
-        let keys = crate::http::urls::route_params(spec)
+        let keys = urls::route_params(spec)
             .unwrap_or_else(|e| panic!("{view} success_url `{spec}` is no same-site path: {e}"));
         let params: Vec<_> = keys
             .into_iter()
@@ -2692,14 +2668,14 @@ impl SuccessTarget {
             Self::Path(t) => {
                 let mut out = t.clone();
                 for (name, v) in values {
-                    let encoded = crate::http::url_codec::encode_segment(v);
+                    let encoded = url_codec::encode_segment(v);
                     out = out.replace(&format!("{{{name}}}"), &encoded);
                 }
                 out
             }
             Self::Route { name, .. } => {
                 let params = values.iter().map(|(k, v)| (*k, v.clone())).collect();
-                crate::http::urls::reverse(name, &params).map_err(|e| e.to_string())?
+                urls::reverse(name, &params).map_err(|e| e.to_string())?
             }
         };
         same_site(url)
@@ -2715,7 +2691,7 @@ impl SuccessTarget {
             }
         };
         match url {
-            Ok(url) => axum::response::Redirect::to(&url).into_response(),
+            Ok(url) => Redirect::to(&url).into_response(),
             Err(e) => template_error(&format!("success_url: {e}")),
         }
     }
@@ -2723,8 +2699,7 @@ impl SuccessTarget {
 
 /// `url` when it stays on this site; the last check before a `Location`.
 fn same_site(url: String) -> Result<String, String> {
-    crate::http::shortcuts::same_site_url(&url)
-        .ok_or_else(|| format!("`{url}` is not a same-site URL"))
+    shortcuts::same_site_url(&url).ok_or_else(|| format!("`{url}` is not a same-site URL"))
 }
 
 /// The field a `success_url` `{name}` reads: `{pk}` is the primary key, and so
@@ -2807,10 +2782,10 @@ fn success_url_fields<'t>(
 /// A URL-path PK (or lookup) value bound as the field's type, or `None`
 /// when it does not parse, so the caller 404s instead of a PG cast 500.
 fn coerce_pk(field: &FieldSchema, raw: &str) -> Option<SqlValue> {
-    match crate::forms::parse_pk_string(field, raw) {
+    match forms::parse_pk_string(field, raw) {
         // Only a type no key can have falls back; a refused key stays refused.
         Err(crate::forms::FormError::UnsupportedPk { .. }) => {
-            crate::forms::parse_form_value(field, Some(raw)).ok()
+            forms::parse_form_value(field, Some(raw)).ok()
         }
         parsed => parsed.ok(),
     }
@@ -2826,7 +2801,7 @@ async fn stored_pk(
     let Some(key) = coerce_pk(field, raw) else {
         return Ok(None);
     };
-    crate::sql::stored_key(pool, schema, field, key, raw).await
+    sql::stored_key(pool, schema, field, key, raw).await
 }
 
 async fn handle_create_get(
@@ -2861,8 +2836,8 @@ async fn save_create(
 ) -> Response {
     let schema = page.schema;
     let mut form = canonical_form(schema, form);
-    crate::forms::input_value::settle_text(schema, &mut form, None);
-    let kind = crate::core::WriteKind::Insert;
+    input_value::settle_text(schema, &mut form, None);
+    let kind = WriteKind::Insert;
     let (mut columns, mut values, mut errors) =
         parse_request_form((schema, page.fields), &form, kind, parts);
     merge_validator_errors(validator, &form, &mut errors);
@@ -2874,9 +2849,9 @@ async fn save_create(
         return again(errors);
     }
     // Schema-driven INSERT: nothing else supplies these.
-    crate::forms::stamp_auto_timestamps(schema, &mut columns, &mut values);
+    forms::stamp_auto_timestamps(schema, &mut columns, &mut values);
     match create_insert((pool, parts), schema, success, columns, values).await {
-        Ok(url) => axum::response::Redirect::to(&url).into_response(),
+        Ok(url) => Redirect::to(&url).into_response(),
         Err(WriteFailed::Refused(errors)) => again(errors),
         Err(WriteFailed::Error(resp)) => resp,
     }
@@ -2904,7 +2879,7 @@ fn refused_errors(r: crate::sql::Refusal, e: &ExecError) -> WriteFailed {
 /// anything else a logged 500.
 fn delete_failed(e: &ExecError) -> Response {
     if e.is_still_referenced() {
-        return (StatusCode::CONFLICT, crate::sql::STILL_REFERENCED).into_response();
+        return (StatusCode::CONFLICT, sql::STILL_REFERENCED).into_response();
     }
     read_failed("delete row", &e)
 }
@@ -2927,13 +2902,13 @@ async fn create_insert(
     // An audited create needs the new PK for its audit row.
     let audited_pk = schema
         .primary_key()
-        .filter(|_| crate::orm::audit::audits_creates(schema));
+        .filter(|_| audit::audits_creates(schema));
     let returning: Vec<&'static str> = schema
         .primary_key()
         .filter(|_| !fields.is_empty() || audited_pk.is_some() || check.is_some())
         .map(|pk| vec![pk.column])
         .unwrap_or_default();
-    let insert_q = crate::core::InsertQuery {
+    let insert_q = InsertQuery {
         model: schema,
         columns,
         values,
@@ -2953,17 +2928,13 @@ async fn create_insert(
             Err(e) => Err(e),
         }
     } else if let Some(pk) = audited_pk {
-        crate::orm::audit::insert_returning(pool, &insert_q, pk)
+        audit::insert_returning(pool, &insert_q, pk)
             .await
             .map(|(_, row)| Some(row))
     } else if insert_q.returning.is_empty() {
-        crate::sql::insert_pool(&insert_q, pool)
-            .await
-            .map(|()| None)
+        sql::insert_pool(&insert_q, pool).await.map(|()| None)
     } else {
-        crate::sql::insert_returning_pool(&insert_q, pool)
-            .await
-            .map(Some)
+        sql::insert_returning_pool(&insert_q, pool).await.map(Some)
     };
     match result {
         Ok(row) => {
@@ -3010,12 +2981,12 @@ async fn create_insert(
 /// written row: `Ok(None)` when it does not.
 async fn insert_checked(
     (pool, parts): (&Pool, &Parts),
-    query: &crate::core::InsertQuery,
+    query: &InsertQuery,
     pk_field: &'static FieldSchema,
     check: &WrittenCheck,
-) -> Result<Option<crate::sql::InsertReturningPool>, ExecError> {
-    let mut tx = crate::sql::write_tx(pool).await?;
-    let written = match crate::orm::audit::insert_returning_tx(&mut tx, query, pk_field).await {
+) -> Result<Option<InsertReturningPool>, ExecError> {
+    let mut tx = sql::write_tx(pool).await?;
+    let written = match audit::insert_returning_tx(&mut tx, query, pk_field).await {
         Ok((pk, row)) => check
             .admits(&mut tx, parts, (query.model, pk_field, pk))
             .await
@@ -3111,18 +3082,18 @@ async fn update_row(
         .collect();
     // An empty form stays an error, not a bare restamp.
     if !stamped.is_empty() {
-        crate::forms::stamp_auto_now(schema, &mut stamped);
+        forms::stamp_auto_now(schema, &mut stamped);
     }
     let set = stamped
         .into_iter()
-        .map(|(column, value)| crate::core::Assignment::new(column, value))
+        .map(|(column, value)| Assignment::new(column, value))
         .collect();
-    let update_q = crate::core::UpdateQuery::new(schema, set, this_row.clone()).visible(parts);
+    let update_q = UpdateQuery::new(schema, set, this_row.clone()).visible(parts);
     let stored = Some((pk_field, &key));
     // Audited only on a pool, with nothing to re-check: one unlocked write.
     let Some(update) = update else {
         hidden_fk((pool, None, parts), schema, (&columns, &values), stored).await?;
-        let written = crate::orm::audit::update(pool, &update_q).await.map(Some);
+        let written = audit::update(pool, &update_q).await.map(Some);
         return update_outcome(written, (pool, schema), (columns, &values), &this_row).await;
     };
     let row = SelectQuery::by_pk(schema, pk_field.column, key.clone()).visible(parts);
@@ -3270,8 +3241,8 @@ async fn save_update(
         Err(resp) => return resp,
     };
     let mut form = canonical_form(schema, form);
-    crate::forms::input_value::settle_text(schema, &mut form, Some(&before));
-    let kind = crate::core::WriteKind::Update;
+    input_value::settle_text(schema, &mut form, Some(&before));
+    let kind = WriteKind::Update;
     let (columns, values, mut errors) =
         parse_request_form((schema, page.fields), &form, kind, parts);
     merge_validator_errors(validator, &form, &mut errors);
@@ -3280,7 +3251,7 @@ async fn save_update(
     }
     let sent_any = !columns.is_empty();
     let mut set: Vec<(&'static str, SqlValue)> = columns.into_iter().zip(values).collect();
-    crate::forms::input_value::keep_echoed_lossy(schema, &form, Some(&before), &mut set);
+    input_value::keep_echoed_lossy(schema, &form, Some(&before), &mut set);
     // Every field came back as shown: nothing to write.
     if sent_any && set.is_empty() {
         return success.after_write(pk);
@@ -3298,7 +3269,7 @@ async fn save_update(
 }
 
 /// Whether a form may set `f`; only DeleteView stamps the soft-delete column.
-fn takes_input(schema: &ModelSchema, f: &FieldSchema, kind: crate::core::WriteKind) -> bool {
+fn takes_input(schema: &ModelSchema, f: &FieldSchema, kind: WriteKind) -> bool {
     f.accepts_input(kind) && schema.soft_delete_column != Some(f.column)
 }
 
@@ -3324,13 +3295,13 @@ fn canonical_form(
 }
 
 /// The superuser-only fields of `table` this request may not write.
-fn locked_fields(table: &str, kind: crate::core::WriteKind, parts: &Parts) -> Vec<&'static str> {
+fn locked_fields(table: &str, kind: WriteKind, parts: &Parts) -> Vec<&'static str> {
     #[cfg(feature = "admin")]
     {
         use crate::auth::object_permissions::{locked_for, AdminWrite};
         let action = match kind {
-            crate::core::WriteKind::Insert => AdminWrite::Add,
-            crate::core::WriteKind::Update => AdminWrite::Change,
+            WriteKind::Insert => AdminWrite::Add,
+            WriteKind::Update => AdminWrite::Change,
         };
         locked_for(table, action, parts)
     }
@@ -3363,7 +3334,7 @@ fn writable_fields(
 fn parse_request_form(
     (schema, fields): (&'static ModelSchema, &[String]),
     submitted: &HashMap<String, String>,
-    kind: crate::core::WriteKind,
+    kind: WriteKind,
     parts: &Parts,
 ) -> (Vec<&'static str>, Vec<SqlValue>, HashMap<String, String>) {
     let locked = locked_fields(schema.table, kind, parts);
@@ -3371,7 +3342,7 @@ fn parse_request_form(
     #[cfg_attr(not(feature = "admin"), allow(unused_mut))]
     let (mut columns, mut values, errors) = parse_form(schema, &allowed, submitted, kind);
     #[cfg(feature = "admin")]
-    if kind == crate::core::WriteKind::Insert {
+    if kind == WriteKind::Insert {
         let mut pairs: Vec<(&'static str, SqlValue)> = columns.into_iter().zip(values).collect();
         crate::auth::object_permissions::default_locked_flags(schema, &locked, &mut pairs);
         (columns, values) = pairs.into_iter().unzip();
@@ -3388,7 +3359,7 @@ fn parse_form(
     schema: &'static ModelSchema,
     allowed: &[String],
     submitted: &HashMap<String, String>,
-    kind: crate::core::WriteKind,
+    kind: WriteKind,
 ) -> (Vec<&'static str>, Vec<SqlValue>, HashMap<String, String>) {
     let mut columns: Vec<&'static str> = Vec::new();
     let mut values: Vec<SqlValue> = Vec::new();
@@ -3400,23 +3371,18 @@ fn parse_form(
         // By name only: [`canonical_form`] dropped a renamed column's key.
         let raw = submitted.get(f.name);
         // An unsent field keeps its value on update; an unsent Bool is an unticked box.
-        if raw.is_none()
-            && kind == crate::core::WriteKind::Update
-            && !matches!(f.ty, crate::core::FieldType::Bool)
-        {
+        if raw.is_none() && kind == WriteKind::Update && !matches!(f.ty, FieldType::Bool) {
             continue;
         }
         // An unsent defaulted field takes the column default on create, as in `ModelForm`.
         if raw.is_none()
-            && kind == crate::core::WriteKind::Insert
-            && crate::forms::absent_takes_default(f, crate::forms::Encoding::Form)
+            && kind == WriteKind::Insert
+            && forms::absent_takes_default(f, Encoding::Form)
         {
             continue;
         }
         // An unticked box of a nullable bool is `false` too, not NULL.
-        let unticked = raw.is_none()
-            && kind == crate::core::WriteKind::Update
-            && f.ty == crate::core::FieldType::Bool;
+        let unticked = raw.is_none() && kind == WriteKind::Update && f.ty == FieldType::Bool;
         let raw = if unticked {
             "false".to_owned()
         } else {
@@ -3424,10 +3390,10 @@ fn parse_form(
         };
         // Sent empty where empty is no value: a defaulted field's create takes the default.
         if raw.is_empty()
-            && kind == crate::core::WriteKind::Insert
+            && kind == WriteKind::Insert
             && !f.nullable
-            && !(f.blank && f.ty == crate::core::FieldType::String)
-            && crate::forms::absent_takes_default(f, crate::forms::Encoding::Form)
+            && !(f.blank && f.ty == FieldType::String)
+            && forms::absent_takes_default(f, Encoding::Form)
         {
             continue;
         }
@@ -3435,7 +3401,7 @@ fn parse_form(
             errors.insert(f.name.to_owned(), "this field is required".to_owned());
             continue;
         }
-        match crate::forms::parse_form_value(f, Some(&raw)).map_err(|e| e.to_string()) {
+        match forms::parse_form_value(f, Some(&raw)).map_err(|e| e.to_string()) {
             Ok(v) => {
                 // Bounds validation — `max_length` / `min` / `max`
                 // declared on the schema. Surface as a per-field
@@ -3509,11 +3475,11 @@ fn merge_validator_errors(
     }
 }
 
-fn write_kind(is_update: bool) -> crate::core::WriteKind {
+fn write_kind(is_update: bool) -> WriteKind {
     if is_update {
-        crate::core::WriteKind::Update
+        WriteKind::Update
     } else {
-        crate::core::WriteKind::Insert
+        WriteKind::Insert
     }
 }
 
@@ -3578,10 +3544,7 @@ impl FormPage<'_> {
         let allowed = writable_fields((self.schema, self.fields), &locked);
         let fields = form_fields(self.schema, &allowed, values, kind);
         let mut ctx = Context::new();
-        ctx.insert(
-            "form",
-            &serde_json::json!({"fields": fields, "errors": errors}),
-        );
+        ctx.insert("form", &json!({"fields": fields, "errors": errors}));
         if let FormMode::Update { pk, object } = mode {
             ctx.insert("object", object);
             ctx.insert("pk", pk);
@@ -3592,7 +3555,7 @@ impl FormPage<'_> {
         let mut resp = render(self.tera, self.template, ctx, parts);
         if !errors.is_empty() {
             *resp.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
-            crate::http::error_pages::keep_own_page(&mut resp);
+            error_pages::keep_own_page(&mut resp);
         }
         apply_csrf_cookie(&mut resp, set_cookie);
         resp
@@ -3605,7 +3568,7 @@ fn input_values(schema: &'static ModelSchema, row: &Value) -> HashMap<String, St
         .fields
         .iter()
         .map(|f| {
-            let v = crate::forms::input_value::render_value_for_input_json(row, f);
+            let v = input_value::render_value_for_input_json(row, f);
             (f.name.to_owned(), v)
         })
         .collect()
@@ -3709,18 +3672,18 @@ fn resolve_active_order(
 /// Why a ListView filter was refused, as a `400`.
 #[derive(Debug)]
 enum ListFilterError {
-    Nul(crate::query::list_params::NulInValue),
+    Nul(NulInValue),
     Json(String),
 }
 
-impl From<crate::query::list_params::NulInValue> for ListFilterError {
-    fn from(e: crate::query::list_params::NulInValue) -> Self {
+impl From<NulInValue> for ListFilterError {
+    fn from(e: NulInValue) -> Self {
         Self::Nul(e)
     }
 }
 
-impl std::fmt::Display for ListFilterError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for ListFilterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Nul(e) => e.fmt(f),
             Self::Json(e) => f.write_str(e),
@@ -3752,11 +3715,10 @@ impl std::fmt::Display for ListFilterError {
 /// injection).
 fn build_list_where(
     schema: &'static ModelSchema,
-    (filter_fields, json_paths): (&[String], &[(String, crate::core::JsonAs)]),
+    (filter_fields, json_paths): (&[String], &[(String, JsonAs)]),
     search_fields: &[String],
     params: &HashMap<String, String>,
 ) -> Result<WhereExpr, ListFilterError> {
-    use crate::core::Filter;
     use crate::query::list_params::reject_nul;
 
     let mut predicates: Vec<WhereExpr> = Vec::new();
@@ -3769,16 +3731,10 @@ fn build_list_where(
         // `"cursor"`). Now sourced from the shared
         // `list_params::is_reserved_list_key` so any drift falls
         // out automatically.
-        if crate::query::list_params::is_reserved_list_key(key) {
+        if list_params::is_reserved_list_key(key) {
             continue;
         }
-        let built = crate::query::list_params::json_path_filter(
-            schema,
-            json_paths,
-            key,
-            reject_nul(val)?,
-            false,
-        );
+        let built = list_params::json_path_filter(schema, json_paths, key, reject_nul(val)?, false);
         if let Some(built) = built {
             predicates.extend(built.map_err(ListFilterError::Json)?);
             continue;
@@ -3838,21 +3794,21 @@ fn filter_value(field: &FieldSchema, raw: &str) -> Option<SqlValue> {
     if raw.is_empty() {
         return None;
     }
-    crate::forms::parse_form_value(field, Some(raw)).ok()
+    forms::parse_form_value(field, Some(raw)).ok()
 }
 
 /// The request's CSRF cookie as its CSRF layer configures it: an app's
 /// `CsrfConfig` name and `Secure` flag.
 struct CsrfCookie {
     headers: axum::http::HeaderMap,
-    spec: crate::forms::csrf::CsrfCookieSpec,
+    spec: CsrfCookieSpec,
 }
 
 impl CsrfCookie {
     fn of(parts: &Parts) -> Self {
         Self {
             headers: parts.headers.clone(),
-            spec: crate::forms::csrf::CsrfCookieSpec::active(&parts.extensions),
+            spec: CsrfCookieSpec::active(&parts.extensions),
         }
     }
 }
@@ -3867,7 +3823,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for CsrfCookie {
 
 /// Stamp `csrf_token` and `csrf_input` into the context.
 fn stamp_csrf(csrf: &CsrfCookie, ctx: &mut Context) -> Option<String> {
-    crate::forms::csrf::stamp_cookie_into_context(&csrf.headers, &csrf.spec, ctx)
+    csrf::stamp_cookie_into_context(&csrf.headers, &csrf.spec, ctx)
 }
 
 /// [`render`] with `csrf_token` and `csrf_input`, for a GET-only page
@@ -3882,19 +3838,18 @@ fn render_with_csrf(tera: &Tera, name: &str, mut ctx: Context, parts: &Parts) ->
 /// Every CBV router with a POST route goes through here, so each
 /// write must carry the token [`stamp_csrf`] rendered.
 fn csrf_protected(router: Router<()>) -> Router<()> {
-    router.route_layer(crate::forms::csrf::layer())
+    router.route_layer(csrf::layer())
 }
 
 /// Append a `Set-Cookie` header to a ready response when
 /// [`stamp_csrf`] minted a fresh token. The page holds the user's token,
 /// so it is always marked private to shared caches.
 fn apply_csrf_cookie(resp: &mut Response, set_cookie: Option<String>) {
-    crate::http::vary::mark_private(resp.headers_mut());
-    crate::http::vary::add_vary(resp.headers_mut(), "Cookie");
+    vary::mark_private(resp.headers_mut());
+    vary::add_vary(resp.headers_mut(), "Cookie");
     let Some(c) = set_cookie else { return };
-    if let Ok(hv) = axum::http::HeaderValue::from_str(&c) {
-        resp.headers_mut()
-            .append(axum::http::header::SET_COOKIE, hv);
+    if let Ok(hv) = HeaderValue::from_str(&c) {
+        resp.headers_mut().append(header::SET_COOKIE, hv);
     }
 }
 
@@ -3976,7 +3931,7 @@ fn build_pagination_query(params: &HashMap<String, String>, target_page: i64) ->
 /// readable + so we can swap encoders centrally without touching
 /// every caller.
 fn urlencode(s: &str) -> String {
-    crate::http::url_codec::url_encode(s)
+    url_codec::url_encode(s)
 }
 
 /// Stamp the active filter values + search query back into the
@@ -4074,7 +4029,7 @@ fn parse_bulk_action_form(
         return Err("no rows selected (_selected_action missing)".into());
     }
     // The selection becomes one `IN (...)`; past the cap it hits bind limits.
-    let max = crate::query::list_params::MAX_IN_VALUES;
+    let max = list_params::MAX_IN_VALUES;
     if pks.len() > max {
         return Err(format!("too many rows selected (at most {max})"));
     }
@@ -4097,13 +4052,13 @@ async fn coerce_selected_pks(
     let keys = raws
         .iter()
         .map(|s| {
-            crate::forms::parse_pk_string(pk_field, s)
+            forms::parse_pk_string(pk_field, s)
                 .map(|k| (k, s.as_str()))
                 .map_err(|e| e.to_string())
         })
         .collect::<Result<Vec<_>, _>>()
         .map_err(bad_request)?;
-    crate::sql::stored_keys(pool, schema, pk_field, keys)
+    sql::stored_keys(pool, schema, pk_field, keys)
         .await
         .map(|keys| keys.into_iter().flatten().collect())
         .map_err(|e| read_failed("read keys", &e))
@@ -4214,7 +4169,7 @@ fn collect_fk_target_lookups(schema: &'static ModelSchema, object_list: &[Value]
             let Some(key) = row.get(field.name).and_then(json_value_as_lookup_key) else {
                 continue;
             };
-            let Ok(val) = crate::forms::parse_form_value(target_field, Some(&key)) else {
+            let Ok(val) = forms::parse_form_value(target_field, Some(&key)) else {
                 continue;
             };
             if !distinct.contains(&val) {
@@ -4431,7 +4386,7 @@ async fn visible_pks_pool(
     let failed = |e: ExecError| read_failed("scope selected rows", &e);
     let parsed = |v: &Value| {
         let raw = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
-        crate::forms::parse_pk_string(pk_field, &raw).ok()
+        forms::parse_pk_string(pk_field, &raw).ok()
     };
     if pks.is_empty() {
         return Ok(Vec::new());
@@ -4458,7 +4413,7 @@ async fn visible_pks_pool(
         return Ok(pks.to_vec());
     }
     // The visible rows' own stored keys, as `pks` were bound.
-    let visible = match crate::sql::select_stored_uuids(pool, &q, pk_field)
+    let visible = match sql::select_stored_uuids(pool, &q, pk_field)
         .await
         .map_err(failed)?
     {
@@ -4486,7 +4441,7 @@ fn admitted_pks(
     (schema, pk_field): (&'static ModelSchema, &'static FieldSchema),
     parts: &Parts,
     pks: &[SqlValue],
-    judged: impl IntoIterator<Item = (Value, crate::auth::object_permissions::Verdict)>,
+    judged: impl IntoIterator<Item = (Value, Verdict)>,
     named: Option<&str>,
 ) -> Result<Vec<SqlValue>, Response> {
     let admitted = crate::auth::object_permissions::Hooks::All
@@ -4499,7 +4454,7 @@ fn admitted_pks(
 fn kept_pks(pk_field: &'static FieldSchema, pks: &[SqlValue], rows: &[Value]) -> Vec<SqlValue> {
     let parsed = |v: &Value| {
         let raw = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
-        crate::forms::parse_pk_string(pk_field, &raw).ok()
+        forms::parse_pk_string(pk_field, &raw).ok()
     };
     let kept: Vec<SqlValue> = rows
         .iter()
@@ -4540,11 +4495,11 @@ async fn locked_pks(
     {
         let _ = (perm, named);
         let mut q = q;
-        q.lock_mode = Some(crate::core::LockMode {
+        q.lock_mode = Some(LockMode {
             silent_on_sqlite: true,
-            ..crate::core::LockMode::default()
+            ..LockMode::default()
         });
-        let rows = crate::sql::select_rows_as_json_tx(tx, &q, &[pk_field])
+        let rows = sql::select_rows_as_json_tx(tx, &q, &[pk_field])
             .await
             .map_err(failed)?;
         Ok(kept_pks(pk_field, pks, &rows))
@@ -4560,7 +4515,7 @@ async fn run_tx_action(
     pks: &[SqlValue],
     rule: (&'static str, Option<&str>),
 ) -> Result<Result<(), String>, Response> {
-    let mut tx = crate::sql::write_tx(pool)
+    let mut tx = sql::write_tx(pool)
         .await
         .map_err(|e| read_failed("begin write", &e))?;
     let pks = match locked_pks(&mut tx, model, parts, pks, rule).await {
@@ -4596,7 +4551,7 @@ async fn run_delete_selected_pool(
     if pks.is_empty() {
         return Ok(());
     }
-    let mut tx = crate::sql::write_tx(pool)
+    let mut tx = sql::write_tx(pool)
         .await
         .map_err(|e| read_failed("begin write", &e))?;
     let pks = match locked_delete_pks(&mut tx, schema, pk_field, parts, pks).await {
@@ -4606,12 +4561,12 @@ async fn run_delete_selected_pool(
             return other.map(drop);
         }
     };
-    let by_pk = crate::core::DeleteQuery::by_pk_in(schema, pk_field.column, pks).where_clause;
-    let rows = crate::core::DeleteQuery::new(schema, by_pk.clone()).visible(parts);
+    let by_pk = DeleteQuery::by_pk_in(schema, pk_field.column, pks).where_clause;
+    let rows = DeleteQuery::new(schema, by_pk.clone()).visible(parts);
     let stamp = schema.soft_delete_column.map(|col| {
-        let now = SqlValue::from(chrono::Utc::now());
-        let set = vec![crate::core::Assignment::new(col, now)];
-        crate::core::UpdateQuery::new(schema, set, rows.where_clause.clone())
+        let now = SqlValue::from(Utc::now());
+        let set = vec![Assignment::new(col, now)];
+        UpdateQuery::new(schema, set, rows.where_clause.clone())
     });
     if stamp.is_none() {
         if let Err(resp) = refuse_cascade(&mut tx, parts, schema, rows.where_clause.clone()).await {
@@ -4619,12 +4574,8 @@ async fn run_delete_selected_pool(
             return Err(resp);
         }
     }
-    let removed = crate::orm::audit::remove_rows_tx(
-        &mut tx,
-        schema,
-        (rows.where_clause, by_pk),
-        stamp.as_ref(),
-    );
+    let removed =
+        audit::remove_rows_tx(&mut tx, schema, (rows.where_clause, by_pk), stamp.as_ref());
     match removed.await {
         Ok(_) => tx.commit().await.map_err(|e| delete_failed(&e)),
         Err(e) => {
@@ -4742,11 +4693,11 @@ fn render(tera: &Tera, name: &str, mut ctx: Context, parts: &Parts) -> Response 
             // this is a *dev* build; `disclose_server_errors` governs
             // whether a response body may carry a cause. An overlay is
             // a response body, so it needs both.
-            if crate::templates::debug::enabled() && crate::error::body::disclose_server_errors() {
+            if debug::enabled() && body::disclose_server_errors() {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     crate::http::error_pages::KeepBody,
-                    Html(crate::templates::debug::error_page_html(&e, name)),
+                    Html(debug::error_page_html(&e, name)),
                 )
                     .into_response();
             }
@@ -4765,12 +4716,12 @@ fn render(tera: &Tera, name: &str, mut ctx: Context, parts: &Parts) -> Response 
 
 /// A failed `what`: a `503` when the database is busy or away, else a logged `500`.
 fn read_failed(what: &str, e: &ExecError) -> Response {
-    crate::http::api_errors::ApiError::page_fault(&format!("rustango::template_views: {what}"), e)
+    ApiError::page_fault(&format!("rustango::template_views: {what}"), e)
 }
 
 /// A logged `500`; the body withholds `msg`, which may carry driver text.
 fn template_error(msg: &str) -> Response {
-    let body = crate::error::body::server_error_body("rustango::template_views", &msg);
+    let body = body::server_error_body("rustango::template_views", &msg);
     (StatusCode::INTERNAL_SERVER_ERROR, body).into_response()
 }
 
@@ -4913,7 +4864,6 @@ impl RedirectView {
 }
 
 async fn handle_redirect_view(State(state): State<Arc<RedirectView>>) -> Response {
-    use axum::http::{header, HeaderValue};
     let status = if state.permanent {
         StatusCode::MOVED_PERMANENTLY
     } else {
@@ -4921,7 +4871,7 @@ async fn handle_redirect_view(State(state): State<Arc<RedirectView>>) -> Respons
     };
     let mut res = Response::builder()
         .status(status)
-        .body(axum::body::Body::empty())
+        .body(Body::empty())
         .expect("status + empty body is always valid");
     if let Ok(v) = HeaderValue::from_str(&state.url) {
         res.headers_mut().insert(header::LOCATION, v);
@@ -4973,20 +4923,17 @@ async fn handle_redirect_view(State(state): State<Arc<RedirectView>>) -> Respons
 /// `{{ csrf_input | safe }}` in the form) does not match the cookie.
 pub struct FormView<F>
 where
-    F: crate::forms::Form,
+    F: Form,
 {
     template: String,
     success_url: String,
-    handler: Arc<
-        dyn Fn(F) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
-            + Send
-            + Sync,
-    >,
+    handler:
+        Arc<dyn Fn(F) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>,
 }
 
 impl<F> Clone for FormView<F>
 where
-    F: crate::forms::Form,
+    F: Form,
 {
     fn clone(&self) -> Self {
         Self {
@@ -4999,7 +4946,7 @@ where
 
 impl<F> FormView<F>
 where
-    F: crate::forms::Form + Send + 'static,
+    F: Form + Send + 'static,
 {
     /// Construct a `FormView` that hands every successfully-parsed
     /// form to `on_valid`. The handler returns `Ok(())` to trigger
@@ -5009,7 +4956,7 @@ where
     pub fn for_form<H, Fut>(on_valid: H) -> Self
     where
         H: Fn(F) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
     {
         Self {
             template: "form.html".into(),
@@ -5040,7 +4987,7 @@ where
 
 struct StandaloneFormViewState<F>
 where
-    F: crate::forms::Form,
+    F: Form,
 {
     vs: FormView<F>,
     tera: Arc<Tera>,
@@ -5053,7 +5000,7 @@ fn render_standalone_form<F>(
     parts: &Parts,
 ) -> Response
 where
-    F: crate::forms::Form,
+    F: Form,
 {
     render_with_csrf(&state.tera, &state.vs.template, ctx, parts)
 }
@@ -5063,7 +5010,7 @@ async fn handle_form_view_get<F>(
     parts: Parts,
 ) -> Response
 where
-    F: crate::forms::Form,
+    F: Form,
 {
     let mut ctx = Context::new();
     ctx.insert("errors", &HashMap::<String, Vec<String>>::new());
@@ -5077,16 +5024,15 @@ async fn handle_form_view_post<F>(
     crate::http::Form(payload): crate::http::Form,
 ) -> Response
 where
-    F: crate::forms::Form,
+    F: Form,
 {
     match F::parse(&payload) {
         Ok(form) => match (state.vs.handler)(form).await {
             Ok(()) => {
                 // 303 See Other for POST → GET redirect (RFC 7231).
-                use axum::http::{header, HeaderValue};
                 let mut res = Response::builder()
                     .status(StatusCode::SEE_OTHER)
-                    .body(axum::body::Body::empty())
+                    .body(Body::empty())
                     .expect("303 + empty body is always valid");
                 if let Ok(v) = HeaderValue::from_str(&state.vs.success_url) {
                     res.headers_mut().insert(header::LOCATION, v);
@@ -5115,7 +5061,7 @@ where
             ctx.insert("values", &payload);
             let mut resp = render_standalone_form(&state, ctx, &parts);
             *resp.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
-            crate::http::error_pages::keep_own_page(&mut resp);
+            error_pages::keep_own_page(&mut resp);
             resp
         }
     }
@@ -5136,6 +5082,8 @@ where
 #[cfg(feature = "tenancy")]
 mod tenant {
     use super::*;
+    use super::{BulkActionHandler, FormMode, FormPage, SuccessTarget};
+    use crate::http::Form;
     // Any mounted backend: a SQLite tenant works in a build that also has Postgres.
     use crate::tenancy::extractors::TenantScope;
 
@@ -5211,7 +5159,7 @@ mod tenant {
     pub(super) async fn handle_list_action_tenant(
         State(state): State<Arc<TenantListViewState>>,
         t: TenantScope,
-        req: axum::extract::Request,
+        req: Request,
     ) -> Response {
         let (parts, body) = req.into_parts();
         let form = match super::read_repeating_form(body).await {
@@ -5264,7 +5212,7 @@ mod tenant {
             );
         }
 
-        let dispatch_path = crate::http::urls::original_uri(&parts.uri, &parts.extensions)
+        let dispatch_path = urls::original_uri(&parts.uri, &parts.extensions)
             .path()
             .to_owned();
         let pool = t.pool().clone();
@@ -5279,18 +5227,18 @@ mod tenant {
             let model = (state.vs.schema, pk_field);
             let visible = || super::visible_pks_pool(model.0, pk_field, at, &pks, rule);
             let ran = match &custom.handler {
-                super::BulkActionHandler::Tx(f) => {
+                BulkActionHandler::Tx(f) => {
                     super::run_tx_action(f, model, at, &pks, rule).await
                 }
                 #[cfg(feature = "postgres")]
-                super::BulkActionHandler::Tenant(f) => match visible().await {
+                BulkActionHandler::Tenant(f) => match visible().await {
                     // The Tenant handler takes &mut PgConnection (PG
                     // bulk action API); only firable when the tenant
                     // pool is actually PG.
                     Ok(pks) => Ok(if let Some(pg) = pool.as_postgres() {
                         match pg.acquire().await {
                             Ok(mut conn) => f(&mut *conn, &pks).await,
-                            Err(e) => Err(crate::error::body::client_error_body(
+                            Err(e) => Err(body::client_error_body(
                                 "template_views::bulk_action",
                                 &e,
                                 false,
@@ -5306,11 +5254,11 @@ mod tenant {
                 },
                 // Tri-dialect tenant handler. Works on PG /
                 // MySQL / SQLite tenants uniformly.
-                super::BulkActionHandler::TenantPool(f) => match visible().await {
+                BulkActionHandler::TenantPool(f) => match visible().await {
                     Ok(pks) => Ok(f(&pool, &pks).await),
                     Err(resp) => Err(resp),
                 },
-                super::BulkActionHandler::Pool(_) => Ok(Err("this action was registered via \
+                BulkActionHandler::Pool(_) => Ok(Err("this action was registered via \
                      .action(...) — mount the ListView via router(...) (single-pool) to dispatch it"
                     .into())),
             };
@@ -5331,7 +5279,7 @@ mod tenant {
         };
 
         match result {
-            Ok(()) => axum::response::Redirect::to(&dispatch_path).into_response(),
+            Ok(()) => Redirect::to(&dispatch_path).into_response(),
             Err(msg) => bad_request(msg),
         }
     }
@@ -5378,7 +5326,7 @@ mod tenant {
     #[derive(Clone)]
     pub(super) struct TenantDeleteViewState {
         pub(super) vs: DeleteView,
-        pub(super) success: super::SuccessTarget,
+        pub(super) success: SuccessTarget,
         pub(super) tera: Arc<Tera>,
     }
 
@@ -5425,7 +5373,7 @@ mod tenant {
     pub(super) struct TenantFormViewState {
         pub(super) schema: &'static ModelSchema,
         pub(super) template: String,
-        pub(super) success: super::SuccessTarget,
+        pub(super) success: SuccessTarget,
         pub(super) fields: Vec<String>,
         pub(super) context_fields: Vec<String>,
         pub(super) tera: Arc<Tera>,
@@ -5435,8 +5383,8 @@ mod tenant {
     }
 
     impl TenantFormViewState {
-        fn page(&self) -> super::FormPage<'_> {
-            super::FormPage {
+        fn page(&self) -> FormPage<'_> {
+            FormPage {
                 schema: self.schema,
                 fields: &self.fields,
                 context_fields: &self.context_fields,
@@ -5451,7 +5399,7 @@ mod tenant {
         parts: Parts,
         csrf: CsrfCookie,
     ) -> Response {
-        let (create, none) = (super::FormMode::Create, HashMap::new());
+        let (create, none) = (FormMode::Create, HashMap::new());
         state.page().render(&create, &none, &none, &csrf, &parts)
     }
 
@@ -5459,7 +5407,7 @@ mod tenant {
         State(state): State<Arc<TenantFormViewState>>,
         parts: Parts,
         t: TenantScope,
-        crate::http::Form(form): crate::http::Form,
+        Form(form): Form,
     ) -> Response {
         let to = (state.validator.as_ref(), &state.success);
         super::save_create((t.pool(), &parts), &state.page(), form, to).await
@@ -5478,7 +5426,7 @@ mod tenant {
             Err(resp) => return resp,
         };
         let values = super::input_values(state.schema, &object);
-        let mode = super::FormMode::Update { pk: &pk, object };
+        let mode = FormMode::Update { pk: &pk, object };
         page.render(&mode, &values, &HashMap::new(), &csrf, &parts)
     }
 
@@ -5487,7 +5435,7 @@ mod tenant {
         Path(pk): Path<String>,
         parts: Parts,
         t: TenantScope,
-        crate::http::Form(form): crate::http::Form,
+        Form(form): Form,
     ) -> Response {
         let to = (state.validator.as_ref(), &state.success);
         super::save_update((t.pool(), &parts), &state.page(), &pk, form, to).await
@@ -5507,7 +5455,13 @@ use tenant::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::FieldType;
+    #[cfg(feature = "sqlite")]
+    use crate::auth::signed_cookie;
+    use crate::core::{FieldType, Model, ModelScope, QueryError};
+    #[cfg(feature = "sqlite")]
+    use crate::forms::csrf::CsrfConfig;
+    use axum::body;
+    use std::collections::BTreeSet;
 
     /// A hidden object answers byte for byte like a missing one, in the format.
     #[cfg(feature = "admin")]
@@ -5524,7 +5478,7 @@ mod tests {
                 .code()
                 .to_owned();
             assert_eq!(tag, "not_found");
-            axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap()
+            body::to_bytes(r.into_body(), 1 << 16).await.unwrap()
         };
         let missing = body(verdict(None).unwrap_err()).await;
         let hidden = body(verdict(Some(Verdict::Hidden)).unwrap_err()).await;
@@ -5591,10 +5545,7 @@ mod tests {
             ty,
             ..title.clone()
         };
-        for kind in [
-            crate::core::WriteKind::Insert,
-            crate::core::WriteKind::Update,
-        ] {
+        for kind in [WriteKind::Insert, WriteKind::Update] {
             assert!(input_required(title, kind));
             for ty in [
                 FieldType::Json,
@@ -5613,7 +5564,7 @@ mod tests {
             table_schema: None,
             shape: None,
             fields: Box::leak(Box::new([
-                crate::core::FieldSchema {
+                FieldSchema {
                     name: "id",
                     column: "id",
                     ty: FieldType::I64,
@@ -5641,7 +5592,7 @@ mod tests {
                     secret: None,
                     decimal: None,
                 },
-                crate::core::FieldSchema {
+                FieldSchema {
                     name: "title",
                     column: "title",
                     ty: FieldType::String,
@@ -5683,7 +5634,7 @@ mod tests {
             default_permissions: &[],
             composite_relations: &[],
             generic_relations: &[],
-            scope: crate::core::ModelScope::Tenant,
+            scope: ModelScope::Tenant,
             default_order: &[],
             is_view: false,
             verbose_name: None,
@@ -5714,7 +5665,7 @@ mod tests {
             table_schema: None,
             shape: None,
             fields: Box::leak(Box::new([
-                crate::core::FieldSchema {
+                FieldSchema {
                     name: "id",
                     column: "id",
                     ty: FieldType::I64,
@@ -5742,7 +5693,7 @@ mod tests {
                     secret: None,
                     decimal: None,
                 },
-                crate::core::FieldSchema {
+                FieldSchema {
                     name: "title",
                     column: "title",
                     ty: FieldType::String,
@@ -5770,7 +5721,7 @@ mod tests {
                     secret: None,
                     decimal: None,
                 },
-                crate::core::FieldSchema {
+                FieldSchema {
                     name: "score",
                     column: "score",
                     ty: FieldType::I32,
@@ -5812,7 +5763,7 @@ mod tests {
             default_permissions: &[],
             composite_relations: &[],
             generic_relations: &[],
-            scope: crate::core::ModelScope::Tenant,
+            scope: ModelScope::Tenant,
             default_order: &[],
             is_view: false,
             verbose_name: None,
@@ -6006,7 +5957,6 @@ mod tests {
     /// Only a declared JSON path filters, parsed to its type; a bad value is an error.
     #[test]
     fn build_list_where_json_paths_match_the_full_path() {
-        use crate::core::JsonAs;
         let s = schema_with_json();
         let paths = [("title__n".to_owned(), JsonAs::Number)];
         let run = |k: &str, v: &str| {
@@ -6135,16 +6085,16 @@ mod tests {
     /// cookie was already there.
     #[test]
     fn stamp_csrf_reuses_existing_cookie() {
-        let mut headers = axum::http::HeaderMap::new();
+        let mut headers = HeaderMap::new();
         headers.insert(
-            axum::http::header::COOKIE,
-            axum::http::HeaderValue::from_static(
+            header::COOKIE,
+            HeaderValue::from_static(
                 "session=abc; rustango_csrf=existing-token-existing-token-existing-toke",
             ),
         );
         let csrf = CsrfCookie {
             headers,
-            spec: crate::forms::csrf::CsrfCookieSpec::active(&axum::http::Extensions::new()),
+            spec: CsrfCookieSpec::active(&Extensions::new()),
         };
         let mut ctx = Context::new();
         let set_cookie = stamp_csrf(&csrf, &mut ctx);
@@ -6163,8 +6113,8 @@ mod tests {
     #[test]
     fn stamp_csrf_mints_fresh_when_absent() {
         let csrf = CsrfCookie {
-            headers: axum::http::HeaderMap::new(),
-            spec: crate::forms::csrf::CsrfCookieSpec::active(&axum::http::Extensions::new()),
+            headers: HeaderMap::new(),
+            spec: CsrfCookieSpec::active(&Extensions::new()),
         };
         let mut ctx = Context::new();
         let set_cookie = stamp_csrf(&csrf, &mut ctx);
@@ -6189,18 +6139,14 @@ mod tests {
     fn apply_csrf_cookie_appends_when_some() {
         let mut resp = (StatusCode::OK, "ok").into_response();
         apply_csrf_cookie(&mut resp, Some("rustango_csrf=tok; Path=/".into()));
-        let cookies: Vec<_> = resp
-            .headers()
-            .get_all(axum::http::header::SET_COOKIE)
-            .iter()
-            .collect();
+        let cookies: Vec<_> = resp.headers().get_all(header::SET_COOKIE).iter().collect();
         assert_eq!(cookies.len(), 1);
         assert!(cookies[0].to_str().unwrap().contains("rustango_csrf=tok"));
 
         // None branch — no header added.
         let mut resp = (StatusCode::OK, "ok").into_response();
         apply_csrf_cookie(&mut resp, None);
-        assert!(resp.headers().get(axum::http::header::SET_COOKIE).is_none());
+        assert!(resp.headers().get(header::SET_COOKIE).is_none());
     }
 
     /// No filters/search → `filters` empty, `search` empty string.
@@ -6226,7 +6172,7 @@ mod tests {
             table: "audits",
             table_schema: None,
             shape: None,
-            fields: Box::leak(Box::new([crate::core::FieldSchema {
+            fields: Box::leak(Box::new([FieldSchema {
                 name: "msg",
                 column: "msg",
                 ty: FieldType::String,
@@ -6267,7 +6213,7 @@ mod tests {
             default_permissions: &[],
             composite_relations: &[],
             generic_relations: &[],
-            scope: crate::core::ModelScope::Tenant,
+            scope: ModelScope::Tenant,
             default_order: &[],
             is_view: false,
             verbose_name: None,
@@ -6357,7 +6303,6 @@ mod tests {
     /// and required on create.
     #[test]
     fn parse_form_writes_only_the_allow_list() {
-        use crate::core::WriteKind;
         let s = schema_two_fields();
         let listed = ["title".to_owned()];
         let none: HashMap<String, String> = HashMap::new();
@@ -6374,7 +6319,7 @@ mod tests {
     fn form_fields_skips_pk_and_auto() {
         let s = schema_two_fields();
         let values = HashMap::new();
-        let ff = form_fields(s, &every(s), &values, crate::core::WriteKind::Insert);
+        let ff = form_fields(s, &every(s), &values, WriteKind::Insert);
         assert_eq!(ff.len(), 1);
         assert_eq!(ff[0].name, "title");
     }
@@ -6392,8 +6337,7 @@ mod tests {
     /// CreateView renders and parses a natural PK; UpdateView does not.
     #[test]
     fn create_view_keeps_a_natural_pk() {
-        use crate::core::WriteKind;
-        let s = <Tag as crate::core::Model>::SCHEMA;
+        let s = <Tag as Model>::SCHEMA;
         let names = |kind| -> Vec<&str> {
             form_fields(s, &every(s), &HashMap::new(), kind)
                 .iter()
@@ -6417,7 +6361,7 @@ mod tests {
         let s = schema_two_fields();
         let mut values = HashMap::new();
         values.insert("title".to_owned(), "Hello".to_owned());
-        let ff = form_fields(s, &every(s), &values, crate::core::WriteKind::Insert);
+        let ff = form_fields(s, &every(s), &values, WriteKind::Insert);
         assert_eq!(ff[0].value, "Hello");
     }
 
@@ -6432,8 +6376,8 @@ mod tests {
         pub note: String,
         #[rustango(max_length = 64)]
         pub title: String,
-        pub at: Option<chrono::DateTime<chrono::Utc>>,
-        pub meta: serde_json::Value,
+        pub at: Option<chrono::DateTime<Utc>>,
+        pub meta: Value,
         #[rustango(default = "3")]
         pub rank: i32,
     }
@@ -6449,8 +6393,7 @@ mod tests {
     /// neither input is `required`; a box reads `true`/`false`.
     #[test]
     fn checkboxes_and_blank_strings_are_not_required() {
-        use crate::core::WriteKind;
-        let s = <Flagged as crate::core::Model>::SCHEMA;
+        let s = <Flagged as Model>::SCHEMA;
         let ff = form_fields(
             s,
             &every(s),
@@ -6472,8 +6415,7 @@ mod tests {
     /// takes the column default; on update it stays required.
     #[test]
     fn a_defaulted_field_is_optional_on_create() {
-        use crate::core::WriteKind;
-        let s = <Flagged as crate::core::Model>::SCHEMA;
+        let s = <Flagged as Model>::SCHEMA;
         let required = |kind| {
             form_fields(s, &every(s), &HashMap::new(), kind)
                 .into_iter()
@@ -6495,8 +6437,8 @@ mod tests {
     /// string keeps its quotes.
     #[test]
     fn update_values_fit_their_inputs() {
-        let s = <Flagged as crate::core::Model>::SCHEMA;
-        let row = serde_json::json!({
+        let s = <Flagged as Model>::SCHEMA;
+        let row = json!({
             "at": "2026-10-28T12:00:00+00:00",
             "meta": "abc",
             "live": 1,
@@ -6509,7 +6451,7 @@ mod tests {
 
     /// Pull the backticked names out of the "each entry in `form.fields`
     /// carries …" sentence, whatever language the page is written in.
-    fn documented_field_keys(text: &str) -> std::collections::BTreeSet<String> {
+    fn documented_field_keys(text: &str) -> BTreeSet<String> {
         // The template example names `form.fields` too, but inside a
         // fence and without backticks. The sentence wanted is the one
         // where a backticked mention is followed by the field list.
@@ -6552,10 +6494,10 @@ mod tests {
             value: String::new(),
         })
         .expect("serialize FormField");
-        let serde_json::Value::Object(map) = value else {
+        let Value::Object(map) = value else {
             panic!("FormField no longer serializes as an object: {value:?}")
         };
-        let stamped: std::collections::BTreeSet<String> = map.keys().cloned().collect();
+        let stamped: BTreeSet<String> = map.keys().cloned().collect();
 
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for page in [
@@ -6591,7 +6533,7 @@ mod tests {
     fn substitute_pk_percent_encodes_the_segment() {
         // A raw CR/LF would panic `Redirect::to`.
         assert_eq!(substitute_pk("/p/{pk}", "a\r\nb/c"), "/p/a%0D%0Ab%2Fc");
-        let _ = axum::response::Redirect::to(&substitute_pk("/p/{pk}", "a\nb"));
+        let _ = Redirect::to(&substitute_pk("/p/{pk}", "a\nb"));
     }
 
     #[test]
@@ -6680,7 +6622,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "is no same-site path: no URL registered")]
     fn success_target_refuses_an_off_site_url() {
-        assert!(crate::http::shortcuts::same_site_url("//evil.example/x").is_none());
+        assert!(shortcuts::same_site_url("//evil.example/x").is_none());
         SuccessTarget::new("//evil.example/x", schema_two_fields(), "CreateView", false);
     }
 
@@ -6688,7 +6630,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "is no same-site path")]
     fn success_target_refuses_a_control_character() {
-        assert!(crate::http::shortcuts::same_site_url("./\tx").is_none());
+        assert!(shortcuts::same_site_url("./\tx").is_none());
         SuccessTarget::new("./\tx", schema_two_fields(), "UpdateView", true);
     }
 
@@ -6806,7 +6748,7 @@ mod tests {
             table: "docs",
             table_schema: None,
             shape: None,
-            fields: Box::leak(Box::new([crate::core::FieldSchema {
+            fields: Box::leak(Box::new([FieldSchema {
                 name: "id",
                 column: "id",
                 ty: FieldType::Uuid,
@@ -6847,7 +6789,7 @@ mod tests {
             default_permissions: &[],
             composite_relations: &[],
             generic_relations: &[],
-            scope: crate::core::ModelScope::Tenant,
+            scope: ModelScope::Tenant,
             default_order: &[],
             is_view: false,
             verbose_name: None,
@@ -6883,7 +6825,7 @@ mod tests {
             table: "slugs",
             table_schema: None,
             shape: None,
-            fields: Box::leak(Box::new([crate::core::FieldSchema {
+            fields: Box::leak(Box::new([FieldSchema {
                 name: "slug",
                 column: "slug",
                 ty: FieldType::String,
@@ -6924,7 +6866,7 @@ mod tests {
             default_permissions: &[],
             composite_relations: &[],
             generic_relations: &[],
-            scope: crate::core::ModelScope::Tenant,
+            scope: ModelScope::Tenant,
             default_order: &[],
             is_view: false,
             verbose_name: None,
@@ -6948,7 +6890,6 @@ mod tests {
     /// A list filter reads the same yes/no words as a form and the API.
     #[test]
     fn a_bool_filter_knows_yes_and_no() {
-        use crate::core::{FieldSchema, FieldType, SqlValue};
         let field = FieldSchema::new("live", "live", FieldType::Bool);
         for (raw, want) in [
             ("yes", Some(true)),
@@ -6966,7 +6907,7 @@ mod tests {
     /// A lookup field `parse_pk_string` refuses (a date) goes through `parse_form_value`.
     #[test]
     fn coerce_pk_falls_back_to_the_form_parser() {
-        let day = crate::core::FieldSchema {
+        let day = FieldSchema {
             name: "day",
             column: "day",
             ty: FieldType::Date,
@@ -6996,8 +6937,7 @@ mod tests {
     fn parse_form_flags_required_missing() {
         let s = schema_two_fields();
         let submitted = HashMap::new();
-        let (cols, vals, errors) =
-            parse_form(s, &every(s), &submitted, crate::core::WriteKind::Insert);
+        let (cols, vals, errors) = parse_form(s, &every(s), &submitted, WriteKind::Insert);
         assert!(cols.is_empty());
         assert!(vals.is_empty());
         assert_eq!(errors.len(), 1);
@@ -7011,8 +6951,7 @@ mod tests {
         let s = schema_two_fields();
         let mut submitted = HashMap::new();
         submitted.insert("title".to_owned(), "Hello".to_owned());
-        let (cols, vals, errors) =
-            parse_form(s, &every(s), &submitted, crate::core::WriteKind::Insert);
+        let (cols, vals, errors) = parse_form(s, &every(s), &submitted, WriteKind::Insert);
         assert!(errors.is_empty());
         assert_eq!(cols, vec!["title"]);
         assert_eq!(vals.len(), 1);
@@ -7046,8 +6985,7 @@ mod tests {
         let mut submitted = HashMap::new();
         submitted.insert("title".to_owned(), "way too long".to_owned()); // 12 > 5
         submitted.insert("score".to_owned(), "50".to_owned());
-        let (cols, vals, errors) =
-            parse_form(s, &every(s), &submitted, crate::core::WriteKind::Insert);
+        let (cols, vals, errors) = parse_form(s, &every(s), &submitted, WriteKind::Insert);
         assert!(cols.is_empty() || !cols.contains(&"title"));
         assert!(
             vals.is_empty() || vals.len() == 1,
@@ -7069,7 +7007,7 @@ mod tests {
         let mut submitted = HashMap::new();
         submitted.insert("title".to_owned(), "ok".to_owned());
         submitted.insert("score".to_owned(), "150".to_owned()); // > 100
-        let (_, _, errors) = parse_form(s, &every(s), &submitted, crate::core::WriteKind::Insert);
+        let (_, _, errors) = parse_form(s, &every(s), &submitted, WriteKind::Insert);
         let score_err = errors.get("score").expect("score error present");
         assert!(
             score_err.contains("100") && score_err.contains("150"),
@@ -7082,7 +7020,6 @@ mod tests {
     /// already the error key, so the message just needs the rule.
     #[test]
     fn bounds_error_message_strips_framing() {
-        use crate::core::QueryError;
         let max = QueryError::MaxLengthExceeded {
             model: "Post",
             field: "title".into(),
@@ -7112,7 +7049,6 @@ mod tests {
     /// readable "must be ≥ N" / "must be ≤ N" message.
     #[test]
     fn bounds_error_message_one_sided_range() {
-        use crate::core::QueryError;
         let only_min = QueryError::OutOfRange {
             model: "X",
             field: "n".into(),
@@ -7313,7 +7249,7 @@ mod tests {
     #[test]
     fn merge_validator_field_errors_land_under_field_key() {
         let v: Validator = Arc::new(|_data| {
-            let mut e = crate::forms::FormErrors::default();
+            let mut e = FormErrors::default();
             e.add("title", "must be at least 5 characters");
             e.add("title", "must not contain whitespace");
             e.add("body", "required");
@@ -7332,7 +7268,7 @@ mod tests {
     #[test]
     fn merge_validator_non_field_errors_land_under_all_key() {
         let v: Validator = Arc::new(|_data| {
-            let mut e = crate::forms::FormErrors::default();
+            let mut e = FormErrors::default();
             e.add_non_field("password and confirm_password must match");
             Err(e)
         });
@@ -7347,7 +7283,7 @@ mod tests {
     #[test]
     fn merge_validator_appends_to_existing_field_error() {
         let v: Validator = Arc::new(|_data| {
-            let mut e = crate::forms::FormErrors::default();
+            let mut e = FormErrors::default();
             e.add("title", "regex mismatch");
             Err(e)
         });
@@ -7380,8 +7316,8 @@ mod tests {
 
         // Typed Form trait
         struct Tiny;
-        impl crate::forms::Form for Tiny {
-            fn parse(_: &HashMap<String, String>) -> Result<Self, crate::forms::FormErrors> {
+        impl Form for Tiny {
+            fn parse(_: &HashMap<String, String>) -> Result<Self, FormErrors> {
                 Ok(Tiny)
             }
         }
@@ -7454,7 +7390,7 @@ mod tests {
         assert_eq!(pks, vec!["1", "2", "3"]);
 
         // A selection past the IN-list cap is refused before any SQL.
-        let max = crate::query::list_params::MAX_IN_VALUES;
+        let max = list_params::MAX_IN_VALUES;
         f.insert(
             "_selected_action".into(),
             (0..=max).map(|n| n.to_string()).collect(),
@@ -7471,7 +7407,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn bulk_delete_failure_hides_the_driver_error() {
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
         // No `posts` table, so the DELETE fails in the driver.
         let app = ListView::for_model(schema_two_fields())
             .allow_anonymous()
@@ -7485,7 +7421,7 @@ mod tests {
             .await
             .unwrap();
         assert!(res.status().is_server_error(), "{}", res.status());
-        let body = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        let body = body::to_bytes(res.into_body(), 4096).await.unwrap();
         let body = String::from_utf8_lossy(&body);
         assert!(!body.contains("posts"), "{body}");
     }
@@ -7494,7 +7430,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn custom_action_scope_failure_hides_the_driver_error() {
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
         let mut schema = schema_two_fields().clone();
         // A soft-delete column makes the action scope its selection first.
         schema.soft_delete_column = Some("title");
@@ -7509,7 +7445,7 @@ mod tests {
             .await
             .unwrap();
         assert!(res.status().is_server_error(), "{}", res.status());
-        let body = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        let body = body::to_bytes(res.into_body(), 4096).await.unwrap();
         let body = String::from_utf8_lossy(&body);
         assert!(!body.contains("posts"), "{body}");
     }
@@ -7529,9 +7465,9 @@ mod tests {
         let v = serde_json::to_value(ctx.get("bulk_actions")).unwrap();
         let arr = v.as_array().unwrap();
         assert_eq!(arr.len(), 2);
-        assert_eq!(arr[0]["name"], serde_json::json!("delete_selected"));
-        assert_eq!(arr[0]["label"], serde_json::json!("Delete selected"));
-        assert_eq!(arr[1]["name"], serde_json::json!("publish"));
+        assert_eq!(arr[0]["name"], json!("delete_selected"));
+        assert_eq!(arr[0]["label"], json!("Delete selected"));
+        assert_eq!(arr[1]["name"], json!("publish"));
     }
 
     /// `with_delete_confirmation(true)` flips both fields; the
@@ -7598,20 +7534,17 @@ mod tests {
     /// regardless of integer vs UUID PK.
     #[test]
     fn json_value_as_lookup_key_handles_numbers_and_strings() {
+        assert_eq!(json_value_as_lookup_key(&json!(42)), Some("42".to_string()));
         assert_eq!(
-            json_value_as_lookup_key(&serde_json::json!(42)),
-            Some("42".to_string())
-        );
-        assert_eq!(
-            json_value_as_lookup_key(&serde_json::json!("550e8400-e29b-41d4-a716-446655440000")),
+            json_value_as_lookup_key(&json!("550e8400-e29b-41d4-a716-446655440000")),
             Some("550e8400-e29b-41d4-a716-446655440000".to_string())
         );
         assert_eq!(
-            json_value_as_lookup_key(&serde_json::json!(null)),
+            json_value_as_lookup_key(&json!(null)),
             None,
             "NULL FK has no lookup key"
         );
-        assert_eq!(json_value_as_lookup_key(&serde_json::json!(true)), None);
+        assert_eq!(json_value_as_lookup_key(&json!(true)), None);
     }
 
     /// `stamp_display_into_rows` walks a `Vec<Value>`, looks up
@@ -7631,19 +7564,19 @@ mod tests {
             distinct_values: vec![],
         };
         let mut rows = vec![
-            serde_json::json!({"id": 1, "title": "first", "author_id": 7}),
-            serde_json::json!({"id": 2, "title": "second", "author_id": 99}),
-            serde_json::json!({"id": 3, "title": "third", "author_id": null}),
+            json!({"id": 1, "title": "first", "author_id": 7}),
+            json!({"id": 2, "title": "second", "author_id": 99}),
+            json!({"id": 3, "title": "third", "author_id": null}),
         ];
-        let mut map: HashMap<String, serde_json::Value> = HashMap::new();
-        map.insert("7".into(), serde_json::json!("Alice"));
+        let mut map: HashMap<String, Value> = HashMap::new();
+        map.insert("7".into(), json!("Alice"));
         // No entry for 99 — target row missing.
 
         stamp_display_into_rows(&fk, &map, &mut rows);
 
         assert_eq!(
             rows[0]["author_id_display"],
-            serde_json::json!("Alice"),
+            json!("Alice"),
             "resolved FK gets display sibling"
         );
         assert!(
@@ -7740,7 +7673,7 @@ mod tests {
     // ---- TemplateView / RedirectView / FormView ----
 
     use axum::body::Body;
-    use axum::http::{Request, StatusCode};
+    use axum::http::{Extensions, HeaderMap, Request, StatusCode};
     use tower::ServiceExt as _;
 
     #[tokio::test]
@@ -7762,7 +7695,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        let body = body::to_bytes(res.into_body(), 1024).await.unwrap();
         assert_eq!(
             std::str::from_utf8(&body).unwrap(),
             "About — contact hello@example.com."
@@ -7775,14 +7708,14 @@ mod tests {
         tera.add_raw_template("t.html", "{{ a }} / {{ b }}")
             .unwrap();
         let app = TemplateView::new("t.html")
-            .context(serde_json::json!({"a": "first", "b": "second"}))
+            .context(json!({"a": "first", "b": "second"}))
             .router("/", Arc::new(tera));
 
         let res = app
             .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
-        let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        let body = body::to_bytes(res.into_body(), 1024).await.unwrap();
         assert_eq!(std::str::from_utf8(&body).unwrap(), "first / second");
     }
 
@@ -7801,7 +7734,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::FOUND);
         assert_eq!(
             res.headers()
-                .get(axum::http::header::LOCATION)
+                .get(header::LOCATION)
                 .and_then(|v| v.to_str().ok()),
             Some("/new-home")
         );
@@ -7817,7 +7750,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::MOVED_PERMANENTLY);
         assert_eq!(
             res.headers()
-                .get(axum::http::header::LOCATION)
+                .get(header::LOCATION)
                 .and_then(|v| v.to_str().ok()),
             Some("/canonical")
         );
@@ -7837,15 +7770,13 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::FOUND);
         assert!(
-            res.headers().get(axum::http::header::LOCATION).is_none(),
+            res.headers().get(header::LOCATION).is_none(),
             "CRLF-injected URL must NOT produce a Location header"
         );
     }
 
     #[tokio::test]
     async fn form_view_get_renders_empty_form_context() {
-        use crate::forms::{Form, FormErrors};
-
         struct DummyForm;
         impl Form for DummyForm {
             fn parse(_: &HashMap<String, String>) -> Result<Self, FormErrors> {
@@ -7868,7 +7799,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        let body = body::to_bytes(res.into_body(), 1024).await.unwrap();
         assert_eq!(std::str::from_utf8(&body).unwrap(), "errors:0");
     }
 
@@ -7903,12 +7834,12 @@ mod tests {
                 .to_ascii_lowercase()
         };
         assert!(
-            header(axum::http::header::CACHE_CONTROL).contains("private"),
+            header(header::CACHE_CONTROL).contains("private"),
             "{:?}",
             res.headers()
         );
         assert!(
-            header(axum::http::header::VARY).contains("cookie"),
+            header(header::VARY).contains("cookie"),
             "{:?}",
             res.headers()
         );
@@ -7916,8 +7847,6 @@ mod tests {
 
     #[tokio::test]
     async fn form_view_post_invalid_re_renders_with_errors() {
-        use crate::forms::{Form, FormErrors};
-
         struct StrictForm;
         impl Form for StrictForm {
             fn parse(_: &HashMap<String, String>) -> Result<Self, FormErrors> {
@@ -7940,7 +7869,7 @@ mod tests {
 
         let res = app.oneshot(csrf_form_post("/", "name=")).await.unwrap();
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        let body = body::to_bytes(res.into_body(), 1024).await.unwrap();
         assert_eq!(std::str::from_utf8(&body).unwrap(), "name:1");
     }
 
@@ -7948,8 +7877,6 @@ mod tests {
     /// GET, and posting it back with the GET's cookie passes the CSRF layer.
     #[tokio::test]
     async fn form_view_round_trips_the_rendered_csrf_token() {
-        use crate::forms::{Form, FormErrors};
-
         struct OkForm;
         impl Form for OkForm {
             fn parse(_: &HashMap<String, String>) -> Result<Self, FormErrors> {
@@ -7973,14 +7900,14 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         let cookies: Vec<String> = res
             .headers()
-            .get_all(axum::http::header::SET_COOKIE)
+            .get_all(header::SET_COOKIE)
             .iter()
             .filter_map(|v| v.to_str().ok())
             .filter_map(|c| c.split(';').next())
             .map(str::to_owned)
             .collect();
         assert_eq!(cookies.len(), 1, "one CSRF cookie: {cookies:?}");
-        let body = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        let body = body::to_bytes(res.into_body(), 4096).await.unwrap();
         let body = std::str::from_utf8(&body).unwrap();
         let token = body
             .split(r#"name="_csrf" value=""#)
@@ -8006,7 +7933,7 @@ mod tests {
         use crate::http::error_pages::{ErrorPagesLayer, ErrorPagesRouterExt as _};
         let mut tera = Tera::default();
         tera.add_raw_template("f.html", "<p>my form</p>").unwrap();
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
         let app = CreateView::for_model(schema_two_fields(), &["title"])
             .allow_anonymous()
             .template("f.html")
@@ -8014,12 +7941,10 @@ mod tests {
             .error_pages(ErrorPagesLayer::new());
         let mut req = csrf_form_post("/c/new", "");
         req.headers_mut()
-            .insert(axum::http::header::ACCEPT, "text/html".parse().unwrap());
+            .insert(header::ACCEPT, "text/html".parse().unwrap());
         let res = app.oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
-            .await
-            .unwrap();
+        let body = body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
         let body = std::str::from_utf8(&body).unwrap();
         assert_eq!(body, "<p>my form</p>");
     }
@@ -8035,7 +7960,7 @@ mod tests {
             .router("/", Arc::new(tera));
         let res = app.oneshot(csrf_form_post("/", "")).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        let body = body::to_bytes(res.into_body(), 4096).await.unwrap();
         assert!(
             std::str::from_utf8(&body).unwrap().contains(TEST_CSRF),
             "re-render must carry the cookie's token"
@@ -8043,8 +7968,8 @@ mod tests {
     }
 
     struct AnyForm;
-    impl crate::forms::Form for AnyForm {
-        fn parse(_: &HashMap<String, String>) -> Result<Self, crate::forms::FormErrors> {
+    impl Form for AnyForm {
+        fn parse(_: &HashMap<String, String>) -> Result<Self, FormErrors> {
             Ok(AnyForm)
         }
     }
@@ -8074,8 +7999,8 @@ mod tests {
     async fn cbv_uses_the_apps_csrf_cookie_name() {
         let mut tera = Tera::default();
         tera.add_raw_template("f.html", "{{ csrf_token }}").unwrap();
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        let cfg = crate::forms::csrf::CsrfConfig {
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        let cfg = CsrfConfig {
             cookie_name: "app_csrf".into(),
             ..Default::default()
         };
@@ -8083,7 +8008,7 @@ mod tests {
             .allow_anonymous()
             .template("f.html")
             .router("/c", Arc::new(tera), pool)
-            .layer(crate::forms::csrf::with_config(cfg));
+            .layer(csrf::with_config(cfg));
         let res = app
             .clone()
             .oneshot(
@@ -8096,11 +8021,11 @@ mod tests {
             .unwrap();
         let cookies: Vec<String> = res
             .headers()
-            .get_all(axum::http::header::SET_COOKIE)
+            .get_all(header::SET_COOKIE)
             .iter()
             .map(|v| v.to_str().unwrap().to_owned())
             .collect();
-        let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        let body = body::to_bytes(res.into_body(), 1024).await.unwrap();
         let token = std::str::from_utf8(&body).unwrap().to_owned();
         assert_eq!(cookies.len(), 1, "{cookies:?}");
         assert!(
@@ -8142,20 +8067,17 @@ mod tests {
     async fn cbv_cookie_follows_the_layers_secure_flag() {
         let mut tera = Tera::default();
         tera.add_raw_template("f.html", "{{ csrf_token }}").unwrap();
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
         let tera = Arc::new(tera);
         for (cfg, secure) in [
-            (crate::forms::csrf::CsrfConfig::default(), true),
-            (
-                crate::forms::csrf::CsrfConfig::default().allow_insecure_for_dev(),
-                false,
-            ),
+            (CsrfConfig::default(), true),
+            (CsrfConfig::default().allow_insecure_for_dev(), false),
         ] {
             let app = CreateView::for_model(schema_two_fields(), &["title"])
                 .allow_anonymous()
                 .template("f.html")
                 .router("/c", tera.clone(), pool.clone())
-                .layer(crate::forms::csrf::with_config(cfg));
+                .layer(csrf::with_config(cfg));
             let req = Request::builder()
                 .uri("/c/new")
                 .body(Body::empty())
@@ -8163,7 +8085,7 @@ mod tests {
             let res = app.oneshot(req).await.unwrap();
             let cookies: Vec<&str> = res
                 .headers()
-                .get_all(axum::http::header::SET_COOKIE)
+                .get_all(header::SET_COOKIE)
                 .iter()
                 .map(|v| v.to_str().unwrap())
                 .collect();
@@ -8178,13 +8100,13 @@ mod tests {
     #[tokio::test]
     async fn cbv_cookie_without_an_app_layer_follows_the_session_policy() {
         // nextest gives each test its own process, so the `OnceLock` is ours.
-        let ours = crate::auth::signed_cookie::set_secure_cookies(false);
-        if !ours && crate::auth::signed_cookie::secure_cookies() {
+        let ours = signed_cookie::set_secure_cookies(false);
+        if !ours && signed_cookie::secure_cookies() {
             return;
         }
         let mut tera = Tera::default();
         tera.add_raw_template("f.html", "{{ csrf_token }}").unwrap();
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
         let app = CreateView::for_model(schema_two_fields(), &["title"])
             .allow_anonymous()
             .template("f.html")
@@ -8196,7 +8118,7 @@ mod tests {
         let res = app.oneshot(req).await.unwrap();
         let cookies: Vec<&str> = res
             .headers()
-            .get_all(axum::http::header::SET_COOKIE)
+            .get_all(header::SET_COOKIE)
             .iter()
             .map(|v| v.to_str().unwrap())
             .collect();
@@ -8211,13 +8133,13 @@ mod tests {
     async fn an_outer_exempt_prefix_keeps_the_cbv_guard() {
         let mut tera = Tera::default();
         tera.add_raw_template("f.html", "").unwrap();
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        let cfg = crate::forms::csrf::CsrfConfig::default().exempt_prefix("/c");
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        let cfg = CsrfConfig::default().exempt_prefix("/c");
         let app = CreateView::for_model(schema_two_fields(), &["title"])
             .allow_anonymous()
             .template("f.html")
             .router("/c", Arc::new(tera), pool)
-            .layer(crate::forms::csrf::with_config(cfg));
+            .layer(csrf::with_config(cfg));
         let post = Request::builder()
             .method("POST")
             .uri("/c/new")
@@ -8232,8 +8154,6 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn cbv_post_without_csrf_token_is_forbidden() {
-        use crate::forms::{Form, FormErrors};
-
         struct OkForm;
         impl Form for OkForm {
             fn parse(_: &HashMap<String, String>) -> Result<Self, FormErrors> {
@@ -8244,7 +8164,7 @@ mod tests {
         let mut tera = Tera::default();
         tera.add_raw_template("f.html", "").unwrap();
         let schema = schema_two_fields();
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
         let tera = Arc::new(tera);
         let routers: Vec<(&str, Router<()>)> = vec![
             (
@@ -8357,8 +8277,6 @@ mod tests {
 
     #[tokio::test]
     async fn form_view_post_valid_redirects_to_success_url() {
-        use crate::forms::{Form, FormErrors};
-
         struct OkForm;
         impl Form for OkForm {
             fn parse(_: &HashMap<String, String>) -> Result<Self, FormErrors> {
@@ -8378,7 +8296,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
         assert_eq!(
             res.headers()
-                .get(axum::http::header::LOCATION)
+                .get(header::LOCATION)
                 .and_then(|v| v.to_str().ok()),
             Some("/thanks")
         );
@@ -8386,8 +8304,6 @@ mod tests {
 
     #[tokio::test]
     async fn form_view_post_valid_drops_crlf_injected_success_url() {
-        use crate::forms::{Form, FormErrors};
-
         struct OkForm;
         impl Form for OkForm {
             fn parse(_: &HashMap<String, String>) -> Result<Self, FormErrors> {
@@ -8409,7 +8325,7 @@ mod tests {
         let res = app.oneshot(csrf_form_post("/", "")).await.unwrap();
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
         assert!(
-            res.headers().get(axum::http::header::LOCATION).is_none(),
+            res.headers().get(header::LOCATION).is_none(),
             "CRLF-injected success_url must NOT produce a Location header"
         );
     }

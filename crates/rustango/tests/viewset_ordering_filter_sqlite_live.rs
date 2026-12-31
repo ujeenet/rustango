@@ -21,10 +21,11 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
-use serde_json::Value;
+use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -77,8 +78,7 @@ fn get(uri: &str) -> Request<Body> {
 }
 
 async fn post_row(app: &axum::Router, title: &str, rating: i32) {
-    let payload =
-        serde_json::json!({ "title": title, "rating": rating, "secret_score": "x" }).to_string();
+    let payload = json!({ "title": title, "rating": rating, "secret_score": "x" }).to_string();
     let resp = app
         .clone()
         .oneshot(
@@ -106,7 +106,7 @@ fn ids(body: &Value) -> Vec<i64> {
 #[tokio::test]
 async fn default_ordering_applies_when_no_query_param() {
     let pool = fresh_pool().await;
-    let app = rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, POST_FIELDS)
+    let app = ViewSet::for_model(Post::SCHEMA, POST_FIELDS)
         .allow_anonymous()
         .page_size(50)
         .ordering(&[("rating", true)])
@@ -126,7 +126,7 @@ async fn default_ordering_applies_when_no_query_param() {
 #[tokio::test]
 async fn explicit_ordering_overrides_default_and_handles_desc_prefix() {
     let pool = fresh_pool().await;
-    let app = rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, POST_FIELDS)
+    let app = ViewSet::for_model(Post::SCHEMA, POST_FIELDS)
         .allow_anonymous()
         .page_size(50)
         .ordering(&[("rating", true)]) // default DESC on rating
@@ -160,7 +160,7 @@ async fn explicit_ordering_overrides_default_and_handles_desc_prefix() {
 #[tokio::test]
 async fn comma_separated_multi_field_ordering() {
     let pool = fresh_pool().await;
-    let app = rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, POST_FIELDS)
+    let app = ViewSet::for_model(Post::SCHEMA, POST_FIELDS)
         .allow_anonymous()
         .page_size(50)
         .router("/posts", pool);
@@ -185,7 +185,7 @@ async fn comma_separated_multi_field_ordering() {
 #[tokio::test]
 async fn ordering_fields_whitelist_drops_off_list_names() {
     let pool = fresh_pool().await;
-    let app = rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, POST_FIELDS)
+    let app = ViewSet::for_model(Post::SCHEMA, POST_FIELDS)
         .allow_anonymous()
         .page_size(50)
         .ordering(&[("id", false)])
@@ -244,11 +244,11 @@ async fn ordering_fields_whitelist_drops_off_list_names() {
 /// Seeds through an unrestricted ViewSet: a `fields()` one cannot write
 /// `secret_score`.
 async fn seed_divergent(pool: &Pool) {
-    let app = rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, POST_FIELDS)
+    let app = ViewSet::for_model(Post::SCHEMA, POST_FIELDS)
         .allow_anonymous()
         .router("/posts", pool.clone());
     for (title, rating, secret) in [("a", 1, "zzz"), ("b", 2, "mmm"), ("c", 3, "aaa")] {
-        let payload = serde_json::json!({
+        let payload = json!({
             "title": title, "rating": rating, "secret_score": secret
         })
         .to_string();
@@ -272,7 +272,7 @@ async fn seed_divergent(pool: &Pool) {
 async fn ordering_on_an_unexposed_field_is_dropped_by_default() {
     let pool = fresh_pool().await;
     // secret_score NOT exposed
-    let app = rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title", "rating"])
+    let app = ViewSet::for_model(Post::SCHEMA, &["id", "title", "rating"])
         .allow_anonymous()
         .page_size(50)
         .ordering(&[("id", false)])
@@ -301,7 +301,7 @@ async fn ordering_on_an_unexposed_field_is_dropped_by_default() {
 #[tokio::test]
 async fn ordering_on_an_exposed_field_still_works() {
     let pool = fresh_pool().await;
-    let app = rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title", "rating"])
+    let app = ViewSet::for_model(Post::SCHEMA, &["id", "title", "rating"])
         .allow_anonymous()
         .page_size(50)
         .router("/posts", pool.clone());
@@ -322,7 +322,7 @@ async fn ordering_on_an_exposed_field_still_works() {
 #[tokio::test]
 async fn ordering_stays_open_when_every_field_is_listed() {
     let pool = fresh_pool().await;
-    let app = rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, POST_FIELDS)
+    let app = ViewSet::for_model(Post::SCHEMA, POST_FIELDS)
         .allow_anonymous()
         .page_size(50)
         .router("/posts", pool.clone());
@@ -367,7 +367,7 @@ impl rustango::api::serializer::ModelSerializer for HandPost {
 #[tokio::test]
 async fn ordering_is_closed_when_the_serializer_renders_no_model_field() {
     let pool = fresh_pool().await;
-    let app = rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, POST_FIELDS)
+    let app = ViewSet::for_model(Post::SCHEMA, POST_FIELDS)
         .allow_anonymous()
         .page_size(50)
         .serializer::<HandPost>()
@@ -389,7 +389,7 @@ async fn ordering_is_closed_when_the_serializer_renders_no_model_field() {
 #[tokio::test]
 async fn an_empty_ordering_fields_list_sorts_on_nothing() {
     let pool = fresh_pool().await;
-    let app = rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, POST_FIELDS)
+    let app = ViewSet::for_model(Post::SCHEMA, POST_FIELDS)
         .allow_anonymous()
         .page_size(50)
         .ordering(&[("id", false)])

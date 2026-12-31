@@ -5,7 +5,15 @@
 //! is not a breaking change there. The hooks that take a reqwest client
 //! or builder live here and may break in any release.
 
+#[cfg(any(
+    feature = "oauth2",
+    feature = "http-client",
+    feature = "azure-identity"
+))]
+use std::fmt;
 use std::sync::{Arc, LazyLock, Once};
+#[cfg(any(feature = "http-client", feature = "webhook-delivery"))]
+use std::time::Duration;
 
 pub use ::reqwest::{Client, ClientBuilder, Method, StatusCode, Url};
 
@@ -54,13 +62,13 @@ pub fn client() -> Client {
 pub(crate) fn retry_after(
     headers: &::reqwest::header::HeaderMap,
     now: chrono::DateTime<chrono::Utc>,
-) -> Option<std::time::Duration> {
+) -> Option<Duration> {
     let v = headers.get(::reqwest::header::RETRY_AFTER)?.to_str().ok()?;
     let secs = v.trim().parse::<u64>().ok().or_else(|| {
         let now = u64::try_from(now.timestamp()).unwrap_or(0);
         crate::text::http_date::parse_http_date(v).map(|at| at.saturating_sub(now))
     })?;
-    Some(std::time::Duration::from_secs(secs))
+    Some(Duration::from_secs(secs))
 }
 
 /// reqwest 0.13 builds no client until a rustls crypto provider is the
@@ -177,8 +185,8 @@ pub(crate) enum BodyError {
     feature = "http-client",
     feature = "azure-identity"
 ))]
-impl std::fmt::Display for BodyError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for BodyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TooLarge { max } => write!(f, "response body exceeds {max} bytes"),
             Self::Read(e) => write!(f, "read body: {e}"),

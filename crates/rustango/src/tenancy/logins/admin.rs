@@ -5,6 +5,7 @@
 // Only Postgres schema mode calls it until database mode does.
 #![cfg_attr(not(feature = "postgres"), allow(dead_code))]
 
+use crate::migrate::v2::ledger::Ledger;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -141,7 +142,6 @@ fn ledger_tables(plan: &GrantPlan) -> Vec<String> {
 
 /// [`ledger_tables`] for a login with `own` rights on its scope.
 pub(super) fn ledger_tables_for(own: Rights) -> Vec<String> {
-    use crate::migrate::v2::ledger::Ledger;
     if own == Rights::Migrate {
         return Vec::new();
     }
@@ -242,7 +242,6 @@ impl LoginReport {
 /// The ledgers a tenant login reads but never writes under a migrator
 /// (8.1): before the plan's rules, as the first match wins.
 fn ledger_rules(container: &str) -> Vec<Allowed> {
-    use crate::migrate::v2::ledger::Ledger;
     let table = |t: &str| Object::Named(format!("{container}.{t}"));
     let mut out = Vec::new();
     for l in [Ledger::default_names(), Ledger::system()] {
@@ -2069,7 +2068,6 @@ impl On<'_> {
         schema: Option<&str>,
         login: &str,
     ) -> Result<(), LoginError> {
-        use crate::migrate::v2::ledger::Ledger;
         let done = match self {
             On::Locked(l) => Ledger::lock_down_login(&mut l.conn, schema, login).await,
             On::Pool(p) => match p.acquire().await {

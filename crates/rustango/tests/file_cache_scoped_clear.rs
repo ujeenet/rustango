@@ -20,6 +20,7 @@
 // rather than "chose not to run here".
 #![cfg(feature = "cache")]
 
+use std::fs;
 use std::sync::Arc;
 
 use rustango::cache::{BoxedCache, Cache, FileCache, ScopedCache};
@@ -33,7 +34,7 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     ));
-    let _ = std::fs::remove_dir_all(&d);
+    let _ = fs::remove_dir_all(&d);
     d
 }
 
@@ -76,7 +77,7 @@ async fn clearing_one_tenant_leaves_the_others_entries() {
         "another tenant's entry must survive — this is the cross-tenant wipe"
     );
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A prefix that matches nothing must delete nothing. Guards the other
@@ -95,7 +96,7 @@ async fn a_prefix_matching_nothing_deletes_nothing() {
     assert_eq!(cache.get("alpha").await.unwrap().as_deref(), Some("1"));
     assert_eq!(cache.get("beta").await.unwrap().as_deref(), Some("2"));
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Prefix matching is on the key, not a substring of it.
@@ -116,7 +117,7 @@ async fn prefix_matches_the_start_of_the_key_only() {
         "the prefix appears mid-key here and must not match"
     );
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A file written by the pre-`RCF1` format is discarded rather than
@@ -133,7 +134,7 @@ async fn entries_in_the_old_format_are_evicted_not_misread() {
     let mut legacy = 0_i64.to_be_bytes().to_vec();
     legacy.extend_from_slice(b"stale-value");
     // Any filename in the right shape — the reader finds it by scan.
-    std::fs::write(dir.join("deadbeef.cache"), &legacy).unwrap();
+    fs::write(dir.join("deadbeef.cache"), &legacy).unwrap();
 
     // A scan must not trip over it, and must not resurrect it.
     cache.delete_prefix("nothing-matches-this").await.unwrap();
@@ -147,5 +148,5 @@ async fn entries_in_the_old_format_are_evicted_not_misread() {
         "well-formed neighbours are untouched"
     );
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }

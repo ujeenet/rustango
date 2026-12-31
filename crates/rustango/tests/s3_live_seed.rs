@@ -17,14 +17,15 @@
 
 use rustango::storage::s3::{S3Config, S3Credentials, S3Storage};
 use rustango::storage::Storage;
+use std::env;
 use std::time::Duration;
 
 fn maybe_storage() -> Option<S3Storage> {
-    let key = std::env::var("RUSTANGO_S3_TEST_KEY").ok()?;
-    let secret = std::env::var("RUSTANGO_S3_TEST_SECRET").ok()?;
-    let bucket = std::env::var("RUSTANGO_S3_TEST_BUCKET").ok()?;
-    let endpoint = std::env::var("RUSTANGO_S3_TEST_ENDPOINT").ok();
-    let region = std::env::var("RUSTANGO_S3_TEST_REGION").unwrap_or_else(|_| "us-east-1".into());
+    let key = env::var("RUSTANGO_S3_TEST_KEY").ok()?;
+    let secret = env::var("RUSTANGO_S3_TEST_SECRET").ok()?;
+    let bucket = env::var("RUSTANGO_S3_TEST_BUCKET").ok()?;
+    let endpoint = env::var("RUSTANGO_S3_TEST_ENDPOINT").ok();
+    let region = env::var("RUSTANGO_S3_TEST_REGION").unwrap_or_else(|_| "us-east-1".into());
     let mut cfg = S3Config::new(bucket, region).with_path_style(endpoint.is_some());
     cfg.endpoint = endpoint;
     Some(S3Storage::new(cfg, S3Credentials::new(key, secret)))

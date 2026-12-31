@@ -7,6 +7,8 @@
 
 use rustango::config::I18nSettings;
 use rustango::i18n::Translator;
+use std::fs;
+use std::path::Path;
 
 fn tempdir() -> std::path::PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,13 +17,13 @@ fn tempdir() -> std::path::PathBuf {
     let pid = std::process::id();
     let mut p = std::env::temp_dir();
     p.push(format!("rustango_i18n_settings_{pid}_{n}"));
-    let _ = std::fs::remove_dir_all(&p);
-    std::fs::create_dir_all(&p).unwrap();
+    let _ = fs::remove_dir_all(&p);
+    fs::create_dir_all(&p).unwrap();
     p
 }
 
-fn write_catalog(dir: &std::path::Path, name: &str, body: &str) {
-    std::fs::write(dir.join(name), body).unwrap();
+fn write_catalog(dir: &Path, name: &str, body: &str) {
+    fs::write(dir.join(name), body).unwrap();
 }
 
 #[test]
@@ -52,7 +54,7 @@ fn from_settings_loads_catalogs_from_locale_paths() {
         t.translate("fr", "welcome", &[("name", "Alice")]),
         "Bienvenue, Alice !"
     );
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -75,7 +77,7 @@ fn from_settings_narrows_to_languages_allowlist() {
         !t.has_locale("ja"),
         "ja catalog must be filtered out by languages allowlist"
     );
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -94,7 +96,7 @@ fn from_settings_threads_fallback_chain() {
     assert_eq!(t.translate("fr", "key", &[]), "PT");
     // The configured chain is queryable.
     assert_eq!(t.fallback_chain().len(), 1);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -140,13 +142,13 @@ fn from_settings_allowlist_matches_normalised_locales() {
     assert_eq!(t.translate("pt-BR", "hi", &[]), "Olá");
     assert_eq!(t.translate("en-GB", "hi", &[]), "Hello");
     assert!(!t.has_locale("ja"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `xx-YY.json` and `xx_YY.json` are one locale: the first by name (`-`)
 /// wins whatever order the directory lists them in. Several pairs, written
 /// in both orders, so an unsorted read loses on any filesystem.
-fn write_spelling_pairs(dir: &std::path::Path) -> Vec<&'static str> {
+fn write_spelling_pairs(dir: &Path) -> Vec<&'static str> {
     let tags = [
         "pt-BR", "en-GB", "zh-CN", "fr-CA", "es-MX", "de-AT", "sr-RS", "nl-BE",
     ];
@@ -180,7 +182,7 @@ fn from_settings_keeps_the_first_of_two_spellings() {
     for tag in tags {
         assert_eq!(t.translate(tag, "hi", &[]), "hyphen", "{tag}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -191,5 +193,5 @@ fn from_directory_keeps_the_first_of_two_spellings() {
     for tag in tags {
         assert_eq!(t.translate(tag, "hi", &[]), "hyphen", "{tag}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }

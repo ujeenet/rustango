@@ -11,6 +11,7 @@
 #[path = "support/made_views.rs"]
 mod made_views;
 
+use rustango::tenancy::TenantDb;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -30,7 +31,7 @@ use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, U
 use rustango::testkit::matrix::{drop_table, fresh_table};
 use rustango::testkit::secrets;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
 use tower::ServiceExt as _;
 
 const CSRF: &str = "make-views-csrf-token-make-views-csrf-token-x";
@@ -142,10 +143,10 @@ fn refs(names: &[String]) -> Vec<&str> {
 }
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
-    rustango::testkit::add_missing_columns::<AdminUser>(pool)
+    testkit::add_missing_columns::<AdminUser>(pool)
         .await
         .expect("admin user columns");
     #[cfg(feature = "totp")]
@@ -524,7 +525,7 @@ tri_dialect_test! {
 }
 
 /// The tenant module.
-fn tenant_app<DB: rustango::tenancy::TenantDb>(tt: &TwoTenants<DB>) -> Router {
+fn tenant_app<DB: TenantDb>(tt: &TwoTenants<DB>) -> Router {
     use rustango::tenancy::{session, ChainResolver, HeaderResolver};
     let m = made(&["Gadget", "--tenant"]);
     let (schema, t) = (Gadget::SCHEMA, &m.tera);
@@ -573,7 +574,7 @@ fn tenant_app<DB: rustango::tenancy::TenantDb>(tt: &TwoTenants<DB>) -> Router {
 }
 
 /// Each page asks for a login, then its codename, and stays in its tenant.
-async fn tenant_pages_stay_home<DB: rustango::tenancy::TenantDb>(tt: &TwoTenants<DB>) {
+async fn tenant_pages_stay_home<DB: TenantDb>(tt: &TwoTenants<DB>) {
     use rustango::auth::permissions::{set_user_perm, Grantor, UserId};
     tt.create_tables(&schemas()).await.expect("tables");
     let app = tenant_app(tt);

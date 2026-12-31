@@ -1,7 +1,8 @@
-//! A type the file imports at its top is written by its short name: a full
-//! `crate::sql::Pool` beside `use crate::sql::Pool` is noise.
+//! A path used more than once in a file is imported at its top: a full
+//! `crate::sql::Pool` on every line is noise. Functions and constants go
+//! through their module: `use crate::server::shutdown;`, `shutdown::wait()`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 
@@ -109,15 +110,152 @@ fn written_out(src: &str) -> Vec<String> {
     out
 }
 
+/// `path (times)` for each path written out twice or more that a plain import
+/// could shorten. A short name the file uses for anything else, feature-only
+/// lines, inline modules, macros and strings are skipped.
+fn repeated(src: &str) -> Vec<String> {
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut words: HashMap<&str, usize> = HashMap::new();
+    let mut skip_to = None;
+    let mut gated = false;
+    for line in src.lines() {
+        let text = line.trim_start();
+        if text.starts_with("//") {
+            continue;
+        }
+        let word = |c: char| !(c.is_alphanumeric() || c == '_');
+        for w in text.split(word).filter(|w| !w.is_empty()) {
+            *words.entry(w).or_default() += 1;
+        }
+        if let Some(end) = &skip_to {
+            if line == end {
+                skip_to = None;
+            }
+            continue;
+        }
+        let indent = &line[..line.len() - text.len()];
+        if gated || text.starts_with("macro_rules!") || opens_module(text) {
+            gated = text.starts_with("#[");
+            if !gated && text.ends_with('{') {
+                skip_to = Some(format!("{indent}}}"));
+            } else if !gated && !text.ends_with([';', ',', '}']) {
+                gated = true;
+            }
+            continue;
+        }
+        if text.starts_with("#[cfg") {
+            gated = true;
+            continue;
+        }
+        if text.starts_with('#') || text.contains('"') || is_use(text) {
+            continue;
+        }
+        for path in paths(text) {
+            *seen.entry(path).or_default() += 1;
+        }
+    }
+    seen.into_iter()
+        .filter(|(path, n)| {
+            let name = path.rsplit("::").next().unwrap_or(path);
+            *n > 1 && words.get(name) == Some(n)
+        })
+        .map(|(path, n)| format!("`{path}` ({n} times)"))
+        .collect()
+}
+
+fn is_use(text: &str) -> bool {
+    text.starts_with("use ") || text.starts_with("pub use ") || text.starts_with("pub(crate) use ")
+}
+
+fn opens_module(text: &str) -> bool {
+    text.ends_with('{')
+        && text.split_once("mod ").is_some_and(|(vis, _)| {
+            vis.is_empty() || (vis.starts_with("pub") && vis.ends_with(' '))
+        })
+}
+
+/// What an import could name in `line`: a type, or the module of a function.
+fn paths(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for root in ["crate::", "std::"] {
+        for (at, _) in line.match_indices(root) {
+            let before = line[..at].chars().next_back();
+            if before.is_some_and(|c| c.is_alphanumeric() || "_:$".contains(c)) {
+                continue;
+            }
+            let end = line[at..]
+                .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
+                .map_or(line.len(), |n| at + n);
+            let parts: Vec<&str> = line[at..end].split("::").collect();
+            let is_type =
+                |p: &&str| p.starts_with(char::is_uppercase) && p.contains(char::is_lowercase);
+            match parts.iter().position(is_type) {
+                Some(n) => out.push(parts[..=n].join("::")),
+                None if parts.len() > 3 => out.push(parts[..parts.len() - 1].join("::")),
+                None => {}
+            }
+        }
+    }
+    out
+}
+
 /// The old migration engine, which is no longer edited.
 const FROZEN: &[&str] = &[
+    "src/migrate/chains.rs",
+    "src/migrate/ddl.rs",
+    "src/migrate/diff.rs",
+    "src/migrate/ensure.rs",
+    "src/migrate/file.rs",
+    "src/migrate/invert.rs",
+    "src/migrate/make.rs",
     "src/migrate/places.rs",
+    "src/migrate/progress.rs",
+    "src/migrate/rebuild.rs",
     "src/migrate/runner.rs",
+    "src/migrate/snapshot.rs",
+    "src/manage/migrate/makemigrations.rs",
+    "src/manage/migrate/migrate.rs",
+    "src/manage/migrate/showmigrations.rs",
+    "src/tenancy/manage/migrations.rs",
     "src/tenancy/migrate.rs",
 ];
 
+/// Repeated paths that stay written out: file, path, reason.
+const KEPT: &[(&str, &str, &str)] = &[
+    (
+        "src/admin/runtime.rs",
+        "std::collections::BTreeSet",
+        "one use is behind `admin-staff`",
+    ),
+    (
+        "src/middleware/access_log.rs",
+        "crate::middleware::tracing_layer::TracingLayer",
+        "both uses are behind features",
+    ),
+    (
+        "src/migrate/scaffold.rs",
+        "std::process::ExitCode",
+        "part of a generated file",
+    ),
+    (
+        "src/orm/audit.rs",
+        "crate::sql::temp",
+        "one use for each backend, behind its feature",
+    ),
+    (
+        "src/templates/views.rs",
+        "crate::auth::access::Outcome",
+        "its two functions are behind opposite features",
+    ),
+];
+
+fn is_kept(file: &Path, said: &str) -> bool {
+    KEPT.iter()
+        .any(|(f, path, _)| file.ends_with(f) && said.starts_with(&format!("`{path}` ")))
+}
+
 #[test]
-fn an_imported_type_is_written_short() {
+fn a_repeated_path_is_imported_once() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut offenders = Vec::new();
     let mut seen = 0;
@@ -136,6 +274,7 @@ fn an_imported_type_is_written_short() {
             offenders.extend(
                 written_out(&src)
                     .into_iter()
+                    .chain(repeated(&src).into_iter().filter(|o| !is_kept(&path, o)))
                     .map(|o| format!("{} {o}", path.display())),
             );
         }
@@ -143,7 +282,7 @@ fn an_imported_type_is_written_short() {
     assert!(seen > 500, "only {seen} files read");
     assert!(
         offenders.is_empty(),
-        "use the short name:\n  {}",
+        "import it at the top and use the short name:\n  {}",
         offenders.join("\n  ")
     );
 }
@@ -164,5 +303,21 @@ fn the_guard_sees_a_written_out_import() {
     assert!(
         said[1].starts_with("line 10: `crate::sql::sub::Auto`"),
         "{said:?}"
+    );
+}
+
+#[test]
+fn the_guard_sees_a_repeated_path() {
+    let src = "fn a(p: &crate::sql::Pool) {}\nfn b(p: &crate::sql::Pool) {}\n\
+               fn c() { crate::a::waits::go(); }\nfn d() { crate::a::waits::stop(); }\n\
+               fn e(o: crate::x::Once) {}\n\
+               fn f(e: crate::x::Error) {}\nfn g(e: crate::x::Error, f: std::io::Error) {}\n\
+               #[cfg(feature = \"x\")]\nfn h(m: crate::x::Mail) {\n    crate::x::Mail::new();\n}\n";
+    assert_eq!(
+        repeated(src),
+        [
+            "`crate::a::waits` (2 times)",
+            "`crate::sql::Pool` (2 times)"
+        ]
     );
 }

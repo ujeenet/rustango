@@ -1,5 +1,6 @@
 //! OAuth2 client credentials: a service signs in as itself, with no user.
 
+use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -45,8 +46,8 @@ pub struct ClientCredentials {
     slot: Arc<TokenSlot<HeaderValue, String>>,
 }
 
-impl std::fmt::Debug for ClientCredentials {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for ClientCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClientCredentials").finish_non_exhaustive()
     }
 }
@@ -202,7 +203,11 @@ fn sensitive(value: &str) -> Result<HeaderValue, String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "runtime")]
+    use std::io;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use tokio::net::TcpListener;
 
     use axum::extract::State;
     use axum::http::{HeaderMap, StatusCode};
@@ -223,7 +228,7 @@ mod tests {
         tokens: Arc<AtomicUsize>,
         calls: Arc<AtomicUsize>,
         /// The last token request: its Authorization header and form.
-        asked: Arc<std::sync::Mutex<(Option<String>, String)>>,
+        asked: Arc<Mutex<(Option<String>, String)>>,
         reply: Arc<dyn Fn(usize) -> Response + Send + Sync>,
         /// The API answers 401 to this token.
         revoked: &'static str,
@@ -278,7 +283,7 @@ mod tests {
                     }),
                 )
                 .with_state(self.clone());
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             url
@@ -475,7 +480,7 @@ mod tests {
             "/go",
             any(move || async move { (StatusCode::FOUND, [("location", target)]) }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let first = format!("http://{}/go", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let c = HttpClient::builder()
@@ -547,13 +552,13 @@ mod tests {
     #[tokio::test]
     async fn debug_and_logs_never_show_the_secret_or_the_token() {
         #[derive(Clone, Default)]
-        struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Sink {
-            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        struct Sink(Arc<Mutex<Vec<u8>>>);
+        impl io::Write for Sink {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
                 self.0.lock().unwrap().extend_from_slice(b);
                 Ok(b.len())
             }
-            fn flush(&mut self) -> std::io::Result<()> {
+            fn flush(&mut self) -> io::Result<()> {
                 Ok(())
             }
         }

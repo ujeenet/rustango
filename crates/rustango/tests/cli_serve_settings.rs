@@ -14,6 +14,7 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use std::{env, fs};
 
 use axum::{routing::get, Router};
 use rustango::manage::Cli;
@@ -29,7 +30,7 @@ const ARGS: &str = "RUSTANGO_TEST_SERVE_SETTINGS_ARGS";
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "started by the cases below as a child process"]
 async fn child() {
-    let Ok(app) = std::env::var(APP) else {
+    let Ok(app) = env::var(APP) else {
         return;
     };
     tracing_subscriber::fmt()
@@ -53,7 +54,7 @@ async fn child() {
         assert_eq!(app, "single");
         cli.api(routes)
     };
-    let args = std::env::var(ARGS).unwrap();
+    let args = env::var(ARGS).unwrap();
     let args = args.split(' ').map(str::to_owned).collect();
     if let Err(e) = cli.run_with_args(args).await {
         eprintln!("{e}");
@@ -70,8 +71,8 @@ struct Project {
 impl Project {
     async fn new(app: &'static str, settings: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("config")).unwrap();
-        std::fs::write(dir.path().join("config/default.toml"), settings).unwrap();
+        fs::create_dir(dir.path().join("config")).unwrap();
+        fs::write(dir.path().join("config/default.toml"), settings).unwrap();
         let project = Self { dir, app };
         // A tenancy server resolves hosts against an empty registry.
         #[cfg(feature = "tenancy")]
@@ -92,7 +93,7 @@ impl Project {
     }
 
     fn run(&self, args: &str, env: &[(&str, &str)]) -> Command {
-        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        let mut cmd = Command::new(env::current_exe().unwrap());
         cmd.args(["--ignored", "--exact", "child", "--nocapture"])
             .current_dir(self.dir.path())
             .env(APP, self.app)
@@ -157,7 +158,7 @@ impl Drop for Server {
 
 impl Server {
     fn log(&self) -> String {
-        std::fs::read_to_string(self.project.path("log")).unwrap()
+        fs::read_to_string(self.project.path("log")).unwrap()
     }
 
     async fn connect(&self) -> TcpStream {

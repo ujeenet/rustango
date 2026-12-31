@@ -4,6 +4,7 @@
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
+use std::fmt;
 
 use crate::storage::transport::xml_text;
 use crate::storage::StorageError;
@@ -27,8 +28,8 @@ pub(super) struct DelegationKey {
     pub expires: DateTime<Utc>,
 }
 
-impl std::fmt::Debug for DelegationKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for DelegationKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DelegationKey")
             .field("oid", &self.oid)
             .field("expiry", &self.expiry)

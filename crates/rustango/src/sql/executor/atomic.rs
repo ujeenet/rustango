@@ -5,18 +5,25 @@
 //! pool runs in a savepoint on it. Each block's future carries its
 //! own context in a task-local, so `join!`ed blocks cannot see each other's.
 
+use crate::core::task_context::Inherited;
+use crate::panic_guard;
 use std::future::Future;
 use std::marker::PhantomData;
+use std::ops::{Deref, DerefMut};
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+#[cfg(feature = "_dynmodels")]
+use std::time::Instant;
+use std::{fmt, iter, mem, panic, ptr};
 
 use tokio::sync::OwnedMutexGuard;
 
 use super::tx::TxStatus;
 use super::{ExecError, PoolTx};
-use crate::sql::{Pool, PoolId};
+use crate::sql::{DialectKind, Pool, PoolId};
 
 /// What runs after the commit: a callback, or work the commit waits for.
 enum Callback {
@@ -189,7 +196,7 @@ async fn kept<T: Send + 'static>(fut: impl Future<Output = T> + Send + 'static) 
         .await
     {
         Ok(v) => Some(v),
-        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(e) if e.is_panic() => panic::resume_unwind(e.into_panic()),
         Err(_) => None,
     }
 }
@@ -248,8 +255,8 @@ impl Gate {
 /// Look up the `atomic` transaction `tx` belongs to, and refuse to run on it
 /// once the server ended it. Called by every `_tx` statement helper.
 pub(crate) fn gate(tx: &PoolTx<'_>) -> Result<Gate, ExecError> {
-    let key = std::ptr::from_ref::<PoolTx<'_>>(tx) as usize;
-    let slot = std::iter::successors(current(), |b| b.enclosing.clone())
+    let key = ptr::from_ref::<PoolTx<'_>>(tx) as usize;
+    let slot = iter::successors(current(), |b| b.enclosing.clone())
         .map(|b| Arc::clone(&b.slot))
         .find(|s| s.tx_key == key);
     if slot
@@ -342,7 +349,7 @@ impl Block {
     }
 
     fn take_callbacks(&self) -> Vec<Callback> {
-        std::mem::take(
+        mem::take(
             &mut self
                 .callbacks
                 .lock()
@@ -351,7 +358,7 @@ impl Block {
     }
 
     fn take_survivors(&self) -> Vec<Survivor> {
-        std::mem::take(
+        mem::take(
             &mut self
                 .survivors
                 .lock()
@@ -364,10 +371,10 @@ impl Block {
 async fn run_survivors(work: Vec<Survivor>) {
     use futures_util::FutureExt as _;
     for w in work {
-        if let Err(panic) = std::panic::AssertUnwindSafe(w).catch_unwind().await {
+        if let Err(panic) = AssertUnwindSafe(w).catch_unwind().await {
             tracing::error!(
                 target: "rustango::error",
-                panic = crate::panic_guard::panic_message(&*panic),
+                panic = panic_guard::panic_message(&*panic),
                 "outside_atomic work panicked"
             );
         }
@@ -430,10 +437,10 @@ pub async fn outside_atomic<F, T, E>(work: F) -> Result<Option<T>, E>
 where
     F: Future<Output = Result<T, E>> + Send + 'static,
     T: Send + 'static,
-    E: std::fmt::Display + Send + 'static,
+    E: fmt::Display + Send + 'static,
 {
     // Boxed before and after the scopes, so no layer copies a large future.
-    let work = Box::pin(crate::core::task_context::Inherited::capture().scope(Box::pin(work)));
+    let work = Box::pin(Inherited::capture().scope(Box::pin(work)));
     let Some(block) = current() else {
         return match kept(work).await {
             Some(r) => r.map(Some),
@@ -443,7 +450,7 @@ where
             }
         };
     };
-    let root = std::iter::successors(Some(block), |b| b.enclosing.clone())
+    let root = iter::successors(Some(block), |b| b.enclosing.clone())
         .last()
         .expect("a block");
     let queued: Survivor = Box::pin(async move {
@@ -521,14 +528,14 @@ impl Drop for TxGuard<'_> {
     }
 }
 
-impl std::ops::Deref for TxGuard<'_> {
+impl Deref for TxGuard<'_> {
     type Target = PoolTx<'static>;
     fn deref(&self) -> &PoolTx<'static> {
         self.guard.tx.as_ref().expect("atomic transaction is open")
     }
 }
 
-impl std::ops::DerefMut for TxGuard<'_> {
+impl DerefMut for TxGuard<'_> {
     fn deref_mut(&mut self) -> &mut PoolTx<'static> {
         self.guard.tx()
     }
@@ -580,7 +587,7 @@ impl Drop for OpenSavepoint {
 /// The innermost [`atomic`] block on `pool` around the running task.
 /// No pool clone: outside a block this is a task-local probe only.
 fn block_on(pool: &Pool) -> Option<Arc<Block>> {
-    std::iter::successors(current(), |b| b.enclosing.clone()).find(|b| b.pool.is(pool))
+    iter::successors(current(), |b| b.enclosing.clone()).find(|b| b.pool.is(pool))
 }
 
 /// Whether the running task is inside an [`atomic`] block on `pool`.
@@ -679,7 +686,7 @@ impl Joined {
                     .guard
                     .tx
                     .as_ref()
-                    .is_some_and(|t| t.dialect().kind() == crate::sql::DialectKind::Postgres)
+                    .is_some_and(|t| t.dialect().kind() == DialectKind::Postgres)
             {
                 self.slot.fatal.store(true, Ordering::SeqCst);
             }
@@ -714,14 +721,14 @@ impl Drop for Joined {
     }
 }
 
-impl std::ops::Deref for Joined {
+impl Deref for Joined {
     type Target = PoolTx<'static>;
     fn deref(&self) -> &PoolTx<'static> {
         self.guard.tx.as_ref().expect("atomic transaction is open")
     }
 }
 
-impl std::ops::DerefMut for Joined {
+impl DerefMut for Joined {
     fn deref_mut(&mut self) -> &mut PoolTx<'static> {
         self.guard.tx()
     }
@@ -1203,7 +1210,7 @@ pub struct AtomicOptions {
     begin: Option<Begin>,
     /// SQLite: when its running statement is interrupted.
     #[cfg(feature = "_dynmodels")]
-    interrupt_at: Option<std::time::Instant>,
+    interrupt_at: Option<Instant>,
 }
 
 impl AtomicOptions {
@@ -1256,7 +1263,7 @@ impl AtomicOptions {
     /// SQLite: interrupt what runs in the block at `end`, also when its caller
     /// is gone. No effect on PG and MySQL.
     #[cfg(feature = "_dynmodels")]
-    pub(crate) fn interrupt_at(mut self, end: std::time::Instant) -> Self {
+    pub(crate) fn interrupt_at(mut self, end: Instant) -> Self {
         self.interrupt_at = Some(end);
         self
     }
@@ -1326,8 +1333,8 @@ pub struct TxSetting {
 }
 
 /// The value may be an account id or a token: never logged.
-impl std::fmt::Debug for TxSetting {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for TxSetting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TxSetting")
             .field("name", &self.name)
             .field("value", &"<redacted>")
@@ -1512,8 +1519,8 @@ where
 {
     let id = PoolId::of(pool);
     let enclosing = current();
-    let same_pool = std::iter::successors(enclosing.clone(), |b| b.enclosing.clone())
-        .find(|b| b.pool.same(&id));
+    let same_pool =
+        iter::successors(enclosing.clone(), |b| b.enclosing.clone()).find(|b| b.pool.same(&id));
     match same_pool {
         // PG keeps a nested `set_config` past RELEASE; levels are refused.
         Some(_) if opts.changes_the_begin() => Err(ExecError::InAtomic {
@@ -1565,8 +1572,7 @@ pub(super) async fn begin_block(
     };
     // `tx::begin` counts its own.
     #[cfg(any(feature = "postgres", feature = "mysql"))]
-    if opts.isolation.is_some() && !matches!(pool.dialect().kind(), crate::sql::DialectKind::Sqlite)
-    {
+    if opts.isolation.is_some() && !matches!(pool.dialect().kind(), DialectKind::Sqlite) {
         crate::sql::query_counter::bump_begin();
     }
     if let Some(sql) = settings {
@@ -1629,7 +1635,7 @@ where
     let tx_key = state
         .try_lock()
         .ok()
-        .and_then(|g| g.tx.as_ref().map(|t| std::ptr::from_ref(t) as usize))
+        .and_then(|g| g.tx.as_ref().map(|t| ptr::from_ref(t) as usize))
         .unwrap_or(0);
     let slot = Arc::new(Slot {
         state,
@@ -1640,7 +1646,7 @@ where
         fatal,
         transient: AtomicBool::new(false),
         tx_key,
-        sqlite_write_lock: immediate && pool.dialect().kind() == crate::sql::DialectKind::Sqlite,
+        sqlite_write_lock: immediate && pool.dialect().kind() == DialectKind::Sqlite,
     });
     let root = enclosing.is_none();
     let block = Arc::new(Block::new(id, Arc::clone(&slot), 0, enclosing));
@@ -1741,11 +1747,11 @@ fn run_callbacks(callbacks: Vec<Callback>) -> Vec<AfterCommit> {
             }
         };
         // The data is committed: one panicking hook must not skip the rest.
-        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(cb));
+        let run = panic::catch_unwind(AssertUnwindSafe(cb));
         if let Err(panic) = run {
             tracing::error!(
                 target: "rustango::error",
-                panic = crate::panic_guard::panic_message(&*panic),
+                panic = panic_guard::panic_message(&*panic),
                 "on_commit callback panicked"
             );
         }
@@ -1763,7 +1769,7 @@ async fn run_after_commit(work: Vec<AfterCommit>) {
         if let Ok(panic) = e.try_into_panic() {
             tracing::error!(
                 target: "rustango::error",
-                panic = crate::panic_guard::panic_message(&*panic),
+                panic = panic_guard::panic_message(&*panic),
                 "after-commit work panicked"
             );
         }
@@ -1784,7 +1790,7 @@ pub(crate) async fn commit_then(
     }
     // It runs on another task: carry the caller's task-locals.
     let after = after.into_iter().map(|work| -> AfterCommit {
-        let carried = crate::core::task_context::Inherited::capture();
+        let carried = Inherited::capture();
         Box::pin(carried.scope(work))
     });
     match block_on(pool).filter(|b| !b.committed.load(Ordering::SeqCst)) {
@@ -1993,7 +1999,7 @@ where
         f();
     } else {
         // It runs on the commit's own task: carry the caller's task-locals.
-        let carried = crate::core::task_context::Inherited::capture();
+        let carried = Inherited::capture();
         block
             .callbacks
             .lock()
@@ -2007,7 +2013,7 @@ where
 /// called outside an `atomic` block.
 #[must_use]
 pub fn on_commit_pending() -> usize {
-    std::iter::successors(current(), |b| b.enclosing.clone())
+    iter::successors(current(), |b| b.enclosing.clone())
         .map(|b| {
             b.callbacks
                 .lock()
@@ -2020,14 +2026,15 @@ pub fn on_commit_pending() -> usize {
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use crate::sql::pool::POOL_IDS_TAKEN;
+    use std::cell::Cell;
 
     /// Outside a block a statement's route probes the task-local only.
     #[tokio::test]
     async fn no_block_takes_no_pool_clone() {
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        let before = POOL_IDS_TAKEN.with(std::cell::Cell::get);
+        let before = POOL_IDS_TAKEN.with(Cell::get);
         assert!(!super::in_block(&pool));
         assert!(super::join(&pool, super::Stmt::Plain).await.is_none());
-        assert_eq!(POOL_IDS_TAKEN.with(std::cell::Cell::get), before);
+        assert_eq!(POOL_IDS_TAKEN.with(Cell::get), before);
     }
 }

@@ -1139,6 +1139,7 @@ mod tests {
     }
 
     use super::*;
+    use std::{env, process};
 
     #[test]
     fn mm_version_strips_patch() {
@@ -1184,10 +1185,10 @@ mod tests {
             for template in ["api", "fullstack", "tenant"] {
                 for (on, alias) in [(true, "rustango"), (true, "rgo"), (false, "rustango")] {
                     let what = format!("{template} {backend} {alias} {on}");
-                    let root = std::env::temp_dir().join(format!(
+                    let root = env::temp_dir().join(format!(
                         "cargo_rustango_tel_{}_{}",
                         what.replace(' ', "_"),
-                        std::process::id()
+                        process::id()
                     ));
                     let _ = fs::remove_dir_all(&root);
                     let mut argv = vec![
@@ -1307,7 +1308,7 @@ mod tests {
             let rustango = crates.join("rustango");
             telemetry::check_beside(rustango.to_str().unwrap()).expect("both crates are here");
         }
-        let alone = std::env::temp_dir().join(format!("rgo_alone_{}/rustango", std::process::id()));
+        let alone = env::temp_dir().join(format!("rgo_alone_{}/rustango", process::id()));
         fs::create_dir_all(&alone).unwrap();
         let err = telemetry::check_beside(alone.to_str().unwrap()).unwrap_err();
         assert!(err.contains("rustango-telemetry"), "{err}");
@@ -1318,8 +1319,7 @@ mod tests {
     /// text claiming a tier's `[server] bind` applies.
     #[test]
     fn api_template_writes_no_inert_config() {
-        let root =
-            std::env::temp_dir().join(format!("cargo_rustango_api_cfg_{}", std::process::id()));
+        let root = env::temp_dir().join(format!("cargo_rustango_api_cfg_{}", process::id()));
         let _ = fs::remove_dir_all(&root);
         let args = parse(&["demo", "--template", "api"]).expect("args");
         write_project(&root, &args).expect("scaffold");
@@ -1397,8 +1397,7 @@ mod tests {
     /// apps in `PROD_TUNED` tune `prod_settings.toml`, and no tier has root keys.
     #[test]
     fn example_configs_match_the_templates() {
-        let examples =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rustango/examples");
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rustango/examples");
         const PROD_TUNED: &[&str] = &["platform_commerce", "platform_commerce_saas"];
         let mut checked = 0;
         let mut drifted = Vec::new();
@@ -1417,7 +1416,7 @@ mod tests {
                 "prod_settings",
             ] {
                 let file = root.join(format!("config/{tier}.toml"));
-                let body = std::fs::read_to_string(&file).unwrap_or_default();
+                let body = fs::read_to_string(&file).unwrap_or_default();
                 let tree: toml::Table = toml::from_str(&body).expect("example tier parses");
                 if tree.values().any(|v| !v.is_table()) {
                     rooted.push(format!("{name}/{tier}"));
@@ -1474,13 +1473,13 @@ mod tests {
                 rendered(pick)
                     .into_iter()
                     .filter(|(file, want)| {
-                        std::fs::read_to_string(root.join(file)).ok().as_ref() != Some(want)
+                        fs::read_to_string(root.join(file)).ok().as_ref() != Some(want)
                     })
                     .map(|(file, _)| file)
                     .collect()
             };
             // Only a tenancy example gets the tenant `.env.example`.
-            let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
+            let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
             let template = if manifest.contains("tenancy") {
                 Template::Tenant
             } else {
@@ -1720,9 +1719,9 @@ mod tests {
     fn image_ships_the_folders_of_its_engine() {
         for backend in ["postgres", "mysql", "sqlite", "mariadb"] {
             for template in ["api", "fullstack", "tenant"] {
-                let root = std::env::temp_dir().join(format!(
+                let root = env::temp_dir().join(format!(
                     "cargo_rustango_image_{backend}_{template}_{}",
-                    std::process::id()
+                    process::id()
                 ));
                 let _ = fs::remove_dir_all(&root);
                 let args =
@@ -1812,12 +1811,11 @@ mod tests {
     /// ignore files; regenerate them when a template changes.
     #[test]
     fn generated_examples_carry_the_current_ignore_files() {
-        let examples =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rustango/examples");
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rustango/examples");
         let mut checked = 0;
         for entry in std::fs::read_dir(&examples).expect("read examples") {
             let dir = entry.expect("entry").path();
-            let readme = std::fs::read_to_string(dir.join("README.md")).unwrap_or_default();
+            let readme = fs::read_to_string(dir.join("README.md")).unwrap_or_default();
             if !readme.contains("Generated with `cargo rustango new") {
                 continue;
             }
@@ -1825,7 +1823,7 @@ mod tests {
                 (".gitignore", templates::GITIGNORE),
                 (".dockerignore", templates::DOCKERIGNORE),
             ] {
-                let got = std::fs::read_to_string(dir.join(file)).unwrap_or_default();
+                let got = fs::read_to_string(dir.join(file)).unwrap_or_default();
                 assert_eq!(got, want, "{} is stale", dir.join(file).display());
             }
             checked += 1;
@@ -2215,7 +2213,7 @@ mod tests {
         }
         assert_eq!(issue_refs("ok (#1309).\n#2c6fb0 #333; # 123\n#77").len(), 1);
 
-        let work = std::env::temp_dir().join(format!("rustango-refs-{}", std::process::id()));
+        let work = env::temp_dir().join(format!("rustango-refs-{}", process::id()));
         let _ = fs::remove_dir_all(&work);
         for (label, template, _) in wizard::TEMPLATES {
             for (backend_label, backend, _) in wizard::BACKENDS {
@@ -2745,9 +2743,9 @@ mod tests {
             ("mariadb", false),
         ] {
             for template in ["api", "fullstack", "tenant"] {
-                let root = std::env::temp_dir().join(format!(
+                let root = env::temp_dir().join(format!(
                     "cargo_rustango_v2_{backend}_{template}_{}",
-                    std::process::id()
+                    process::id()
                 ));
                 let _ = fs::remove_dir_all(&root);
                 let args =

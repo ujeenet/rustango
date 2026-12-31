@@ -3,6 +3,7 @@
 //! the output trivially auditable. We can swap in `maud` later if it
 //! becomes worth it.
 
+use serde_json::Value;
 use std::fmt::Write as _;
 
 use super::fk_choices::FkWidget;
@@ -19,8 +20,7 @@ pub(crate) use crate::text::html_escape as escape;
 /// Falls back to `Value::String(raw)` when the raw doesn't parse as
 /// the field's type (e.g. a malformed integer); the emit path's job
 /// is to record what happened, not to validate.
-pub(crate) fn coerce_form_to_json(field: &FieldSchema, raw: &str) -> serde_json::Value {
-    use serde_json::Value;
+pub(crate) fn coerce_form_to_json(field: &FieldSchema, raw: &str) -> Value {
     if raw.is_empty() && field.nullable {
         return Value::Null;
     }
@@ -711,9 +711,9 @@ pub(crate) fn keep_box(field: &FieldSchema, value: &str, widget: Option<&str>) -
 /// PG path's NULL marker. Decode errors aren't possible at this
 /// layer (JSON is already typed); shape mismatches fall back to a
 /// best-effort `to_string` of the underlying JSON node.
-pub(crate) fn render_value_json(row: &serde_json::Value, field: &FieldSchema) -> String {
+pub(crate) fn render_value_json(row: &Value, field: &FieldSchema) -> String {
     let v = row.get(field.name);
-    if matches!(v, None | Some(serde_json::Value::Null)) {
+    if matches!(v, None | Some(Value::Null)) {
         // Bool keeps its icon shape even for NULL — admin
         // list rows scan cleaner as a vertical line of icons than
         // text/NULL mixed.
@@ -791,10 +791,7 @@ pub(crate) fn render_value_json(row: &serde_json::Value, field: &FieldSchema) ->
 /// Read a value as a string (map key or URL fragment). JSON-shape
 /// version: read the value at `field.name` and return its string
 /// form, or `None` for `NULL` / missing / unsupported types.
-pub(crate) fn read_value_as_string_json(
-    row: &serde_json::Value,
-    field: &FieldSchema,
-) -> Option<String> {
+pub(crate) fn read_value_as_string_json(row: &Value, field: &FieldSchema) -> Option<String> {
     read_value_as_string_at_json(row, field, field.name)
 }
 
@@ -806,7 +803,7 @@ pub(crate) fn read_value_as_string_json(
 /// `DateTime` / `Json` are NOT supported as PK/FK key shapes and
 /// return `None`.
 pub(crate) fn read_value_as_string_at_json(
-    row: &serde_json::Value,
+    row: &Value,
     field: &FieldSchema,
     key: &str,
 ) -> Option<String> {
@@ -828,7 +825,7 @@ pub(crate) fn read_value_as_string_at_json(
 /// already-HTML-escaped text or `None` for `NULL` (LEFT JOIN miss)
 /// and unsupported types (`FieldType::Json`).
 pub(crate) fn read_joined_value_as_html_json(
-    row: &serde_json::Value,
+    row: &Value,
     alias: &str,
     field: &FieldSchema,
 ) -> Option<String> {
@@ -842,7 +839,7 @@ pub(crate) fn read_joined_value_as_html_json(
 
 /// The value of a `display` field as the name of its row; `None` for a NULL
 /// and for the types no name can be made of.
-pub(crate) fn name_text(v: &serde_json::Value, field: &FieldSchema) -> Option<String> {
+pub(crate) fn name_text(v: &Value, field: &FieldSchema) -> Option<String> {
     match field.ty {
         FieldType::I16 | FieldType::I32 | FieldType::I64 => v.as_i64().map(|n| n.to_string()),
         FieldType::F32 | FieldType::F64 => v.as_f64().map(|n| n.to_string()),
@@ -876,11 +873,7 @@ pub(crate) fn name_text(v: &serde_json::Value, field: &FieldSchema) -> Option<St
 /// identity passthrough since the row is already JSON; provides the
 /// same coercion fallbacks as the PG path (e.g. strings parsing as
 /// numbers when the field type is `I64`).
-pub(crate) fn read_value_as_json_from_json(
-    row: &serde_json::Value,
-    field: &FieldSchema,
-) -> serde_json::Value {
-    use serde_json::Value;
+pub(crate) fn read_value_as_json_from_json(row: &Value, field: &FieldSchema) -> Value {
     let v = row.get(field.name).cloned().unwrap_or(Value::Null);
     if v.is_null() {
         return Value::Null;

@@ -16,6 +16,11 @@
 
 pub use crate::auth::sso::*;
 
+use crate::auth::login_throttle::LoginDoor;
+use crate::auth::sso::policy::{LoginPage, Surface};
+use crate::auth::sso::FlowCookie;
+use crate::http::Path;
+use axum::http::{Extensions, Uri};
 use axum::{
     extract::{Query, State},
     http::{header, HeaderMap, HeaderValue},
@@ -24,9 +29,9 @@ use axum::{
     Router,
 };
 
-use super::session;
 use super::urls::AppState;
 use super::user::AdminUser;
+use super::{login_view, session, sso_provider};
 use crate::auth::sso::link::{signal_refused, Account, AccountLookup, EmailLookup};
 use crate::orm::signals::auth::{
     meta_from_parts, send_user_logged_in, AuthFailureReason, AuthRequestMeta, UserLoggedInContext,
@@ -72,8 +77,8 @@ fn login_path(state: &AppState) -> String {
 /// `None` for a host the admin's allowed hosts do not list.
 fn derive_bare_redirect(
     headers: &HeaderMap,
-    extensions: &axum::http::Extensions,
-    uri: &axum::http::Uri,
+    extensions: &Extensions,
+    uri: &Uri,
     state: &AppState,
     slug: &str,
 ) -> Option<String> {
@@ -89,8 +94,8 @@ fn derive_bare_redirect(
 
 fn redirect_for(
     headers: &HeaderMap,
-    extensions: &axum::http::Extensions,
-    uri: &axum::http::Uri,
+    extensions: &Extensions,
+    uri: &Uri,
     login_path: &str,
     allowed: Option<&crate::middleware::host_validation::AllowedHostsLayer>,
     slug: &str,
@@ -113,10 +118,10 @@ fn login_error(state: &AppState, code: &str) -> Response {
 // GET /login/sso/{slug}: start the handshake for one provider.
 async fn sso_begin(
     State(state): State<AppState>,
-    crate::http::Path(slug): crate::http::Path<String>,
+    Path(slug): Path<String>,
     headers: HeaderMap,
-    extensions: axum::http::Extensions,
-    uri: axum::http::Uri,
+    extensions: Extensions,
+    uri: Uri,
 ) -> Response {
     let Some(secret) = state.config.session_secret.as_ref() else {
         return login_error(&state, "disabled");
@@ -131,9 +136,9 @@ async fn sso_begin(
     else {
         return login_error(&state, "config");
     };
-    let cfg = match super::sso_provider::resolve_by_slug(&state.pool, &slug, redirect_uri).await {
+    let cfg = match sso_provider::resolve_by_slug(&state.pool, &slug, redirect_uri).await {
         // Only a row offered on the bare admin login.
-        Ok(Some(c)) if c.pages.serves(crate::auth::sso::policy::LoginPage::ADMIN) => c,
+        Ok(Some(c)) if c.pages.serves(LoginPage::ADMIN) => c,
         Ok(_) => return login_error(&state, "disabled"),
         Err(e) => {
             tracing::error!(target: "rustango::admin::sso", "begin resolve: {e}");
@@ -150,7 +155,7 @@ async fn sso_begin(
     let (url, mut flow) = provider.begin();
     let params: BeginParams =
         serde_urlencoded::from_str(uri.query().unwrap_or("")).unwrap_or_default();
-    flow.next = super::login_view::admin_next(&state, params.next.as_deref());
+    flow.next = login_view::admin_next(&state, params.next.as_deref());
     let sealed = seal_flow(
         &flow,
         FlowScope::new(FlowPurpose::Admin, "", &slug),
@@ -168,10 +173,10 @@ async fn sso_begin(
 // account, mint the session.
 async fn sso_callback(
     State(state): State<AppState>,
-    crate::http::Path(slug): crate::http::Path<String>,
+    Path(slug): Path<String>,
     headers: HeaderMap,
-    extensions: axum::http::Extensions,
-    uri: axum::http::Uri,
+    extensions: Extensions,
+    uri: Uri,
     Query(params): Query<CallbackParams>,
 ) -> Response {
     let Some(secret) = state.config.session_secret.as_ref() else {
@@ -216,9 +221,9 @@ async fn sso_callback(
     else {
         return login_error(&state, "config");
     };
-    let cfg = match super::sso_provider::resolve_by_slug(&state.pool, &slug, redirect_uri).await {
+    let cfg = match sso_provider::resolve_by_slug(&state.pool, &slug, redirect_uri).await {
         // Only a row offered on the bare admin login.
-        Ok(Some(c)) if c.pages.serves(crate::auth::sso::policy::LoginPage::ADMIN) => c,
+        Ok(Some(c)) if c.pages.serves(LoginPage::ADMIN) => c,
         Ok(_) => return login_error(&state, "disabled"),
         Err(e) => {
             tracing::error!(target: "rustango::admin::sso", "callback resolve: {e}");
@@ -250,7 +255,7 @@ async fn sso_callback(
         .with_lifecycle(cfg.lifecycle.clone());
     let request = crate::auth::sso::policy::AdmitRequest::new(
         &state.pool,
-        crate::auth::sso::policy::Surface::BareAdmin,
+        Surface::BareAdmin,
         &key,
         &policy,
         &identity,
@@ -272,7 +277,7 @@ async fn sso_callback(
         Err(crate::auth::sso::policy::Denied::Refused(r)) => {
             let ctx = crate::auth::sso::policy::RefusalContext {
                 pool: &state.pool,
-                surface: crate::auth::sso::policy::Surface::BareAdmin,
+                surface: Surface::BareAdmin,
                 signal_source: SIGNAL_SOURCE,
                 provider: &slug,
                 key: &key,
@@ -319,7 +324,7 @@ async fn sso_callback(
         Some(n) => Some(n),
         None => {
             let scoped = policy.scope(&identity);
-            super::login_view::admin_rule_landing(&state, Some(&scoped)).await
+            login_view::admin_rule_landing(&state, Some(&scoped)).await
         }
     };
     let ttl = policy.session_ttl(session::DEFAULT_TTL_SECS, user.is_superuser);
@@ -355,7 +360,7 @@ async fn mint_session(
         return login_error(state, "config");
     };
     // After the IdP and the code, as on the password login: no access, no cookie.
-    if super::login_view::sign_in_access(state, uid, user.is_superuser)
+    if login_view::sign_in_access(state, uid, user.is_superuser)
         .await
         .is_err()
     {
@@ -374,7 +379,7 @@ async fn mint_session(
         ttl_secs,
         state.config.idle,
     );
-    let redirect_to = super::login_view::admin_landing(state, next);
+    let redirect_to = login_view::admin_landing(state, next);
     let mut resp = Redirect::to(&redirect_to).into_response();
     if let Some(v) = session::set_cookie(&cookie_value, state.config.secure_cookies()) {
         resp.headers_mut().append(header::SET_COOKIE, v);
@@ -393,11 +398,8 @@ async fn mint_session(
 }
 
 /// The door of every SSO sign-in to the bare admin.
-fn login_door(
-    state: &AppState,
-    request: AuthRequestMeta,
-) -> crate::auth::login_throttle::LoginDoor {
-    crate::auth::login_throttle::LoginDoor {
+fn login_door(state: &AppState, request: AuthRequestMeta) -> LoginDoor {
+    LoginDoor {
         source: SIGNAL_SOURCE,
         request,
         tenant: state.config.tenant.clone(),
@@ -411,8 +413,8 @@ async fn signal_refused_user(username: &str, request: AuthRequestMeta, state: &A
 }
 
 /// The bare admin's flow cookie: at `/`, so `__Host-` over HTTPS.
-fn flow_cookie(state: &AppState) -> crate::auth::sso::FlowCookie<'static> {
-    crate::auth::sso::FlowCookie::new(SSO_FLOW_COOKIE, "/", state.config.secure_cookies())
+fn flow_cookie(state: &AppState) -> FlowCookie<'static> {
+    FlowCookie::new(SSO_FLOW_COOKIE, "/", state.config.secure_cookies())
 }
 
 /// Expire the flow cookie.
@@ -436,8 +438,11 @@ fn clear_cookie(resp: &mut Response, name: &str) {
 /// user is; a signed, short-lived cookie carries that to the code form.
 #[cfg(feature = "totp")]
 mod second_factor {
+    use super::super::totp_store;
     use super::*;
     use crate::auth::signed_cookie::PendingSecondFactor as Pending;
+    use crate::http::api_errors::ApiError;
+    use crate::http::Form;
 
     const PENDING_COOKIE: &str = "rustango_admin_sso_totp";
     /// Domain tag: a pending cookie is never a valid MAC of a session.
@@ -455,7 +460,7 @@ mod second_factor {
     /// Ask for the code: the TOTP-only login form plus the pending cookie.
     pub(super) async fn prompt(
         state: &AppState,
-        extensions: &axum::http::Extensions,
+        extensions: &Extensions,
         headers: &HeaderMap,
         secret: &session::AdminSessionSecret,
         user: &AdminUser,
@@ -479,8 +484,7 @@ mod second_factor {
             "{PENDING_COOKIE}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={TTL_SECS}{secure}",
             seal(secret, &pending),
         );
-        let mut resp =
-            crate::admin::login_view::sso_totp_response(state, extensions, headers, None).await;
+        let mut resp = login_view::sso_totp_response(state, extensions, headers, None).await;
         if let Ok(v) = HeaderValue::from_str(&cookie) {
             resp.headers_mut().append(header::SET_COOKIE, v);
         }
@@ -500,10 +504,10 @@ mod second_factor {
     pub(super) async fn submit(
         State(state): State<AppState>,
         ip: crate::auth::login_throttle::ClientIp,
-        uri: axum::http::Uri,
-        extensions: axum::http::Extensions,
+        uri: Uri,
+        extensions: Extensions,
         headers: HeaderMap,
-        crate::http::Form(form): crate::http::Form<CodeInput>,
+        Form(form): Form<CodeInput>,
     ) -> Response {
         use crate::auth::login_throttle::LoginScope;
         let Some(secret) = state.config.session_secret.as_ref() else {
@@ -514,7 +518,7 @@ mod second_factor {
             &extensions,
             form.csrf_token.as_deref(),
         ) {
-            return crate::admin::login_view::sso_totp_response(
+            return login_view::sso_totp_response(
                 &state,
                 &extensions,
                 &headers,
@@ -530,12 +534,7 @@ mod second_factor {
         let user = match AdminAccounts(&state.pool).user(pending.uid).await {
             Ok(Some(user)) => user,
             Ok(None) => return login_error(&state, "nouser"),
-            Err(e) => {
-                return crate::http::api_errors::ApiError::page_outage(
-                    "admin SSO: reading the user",
-                    &e,
-                )
-            }
+            Err(e) => return ApiError::page_outage("admin SSO: reading the user", &e),
         };
         if !user.active || !pending.pwf.matches(secret, &user.password_hash) {
             return login_error(&state, "expired");
@@ -547,12 +546,7 @@ mod second_factor {
             Ok(a) => a,
             Err(refused) => return refused,
         };
-        let device = match super::super::totp_store::confirmed_secret_checked(
-            &state.pool,
-            pending.uid,
-        )
-        .await
-        {
+        let device = match totp_store::confirmed_secret_checked(&state.pool, pending.uid).await {
             Ok(Some(device)) => device,
             Ok(None) => {
                 attempt.prompted().await;
@@ -560,22 +554,14 @@ mod second_factor {
             }
             Err(e) => {
                 attempt.prompted().await;
-                return crate::http::api_errors::ApiError::page_outage(
-                    "admin SSO: reading the TOTP device",
-                    &e,
-                );
+                return ApiError::page_outage("admin SSO: reading the TOTP device", &e);
             }
         };
         let code = form.totp_code.as_deref().unwrap_or("").trim();
-        let redeem = super::super::totp_store::redeem_code(&state.pool, pending.uid, &device, code);
+        let redeem = totp_store::redeem_code(&state.pool, pending.uid, &device, code);
         let (attempt, accepted) = match attempt.check_code(code, redeem).await {
             Ok(checked) => checked,
-            Err(e) => {
-                return crate::http::api_errors::ApiError::page_outage(
-                    "admin SSO: redeeming a code",
-                    &e,
-                )
-            }
+            Err(e) => return ApiError::page_outage("admin SSO: redeeming a code", &e),
         };
         if !accepted {
             if code.is_empty() {
@@ -585,17 +571,11 @@ mod second_factor {
                 let source = crate::orm::audit::AuditSource::User {
                     id: pending.uid.to_string(),
                 };
-                crate::admin::login_view::account_audit_as(
-                    &state,
-                    pending.uid,
-                    source,
-                    "totp_failed",
-                )
-                .await;
-                let reason = crate::orm::signals::auth::AuthFailureReason::InvalidCredentials;
+                login_view::account_audit_as(&state, pending.uid, source, "totp_failed").await;
+                let reason = AuthFailureReason::InvalidCredentials;
                 door.failed(&user.username, reason).await;
             }
-            return crate::admin::login_view::sso_totp_response(
+            return login_view::sso_totp_response(
                 &state,
                 &extensions,
                 &headers,
@@ -666,6 +646,8 @@ impl AccountLookup for AdminAccounts<'_> {
 
 #[cfg(test)]
 mod redirect_tests {
+    use axum::http::Extensions;
+
     /// The redirect URI uses only a Host the allowed hosts list.
     #[test]
     fn the_redirect_uri_needs_an_allowed_host() {
@@ -674,7 +656,7 @@ mod redirect_tests {
             h.insert(axum::http::header::HOST, host.parse().unwrap());
             h
         };
-        let ext = axum::http::Extensions::new();
+        let ext = Extensions::new();
         let allowed =
             crate::middleware::host_validation::AllowedHostsLayer::new(["admin.example.com"]);
         let uri = axum::http::Uri::from_static("/login/sso/g");
@@ -694,7 +676,7 @@ mod redirect_tests {
         // The public host is the one checked, not the proxy's own.
         let mut behind = headers("app-internal");
         behind.insert("x-forwarded-host", "admin.example.com".parse().unwrap());
-        let mut trusted = axum::http::Extensions::new();
+        let mut trusted = Extensions::new();
         trusted.insert(crate::middleware::real_ip::TrustedRealIp(
             [10, 0, 0, 2].into(),
         ));
@@ -708,12 +690,13 @@ mod redirect_tests {
 #[cfg(all(test, feature = "testkit"))]
 mod tests {
     use super::AdminUser;
+    use chrono::TimeDelta;
 
     /// The admin account carries its creation and insert times, so stale links are noticed.
     #[test]
     fn admin_account_carries_created_at_and_joined_at() {
-        let at = chrono::Utc::now() - chrono::TimeDelta::days(3);
-        let joined = at - chrono::TimeDelta::days(1);
+        let at = chrono::Utc::now() - TimeDelta::days(3);
+        let joined = at - TimeDelta::days(1);
         let u = AdminUser {
             id: crate::sql::Auto::Set(7),
             created_at: at,

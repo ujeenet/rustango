@@ -1,6 +1,7 @@
 //! Hand-written migration files: an empty scaffold, a data migration, or a
 //! data op appended to an existing file.
 
+use crate::migrate;
 use crate::migrate::MigrationScope;
 use std::path::Path;
 
@@ -43,7 +44,7 @@ pub(crate) fn write_scaffold(
     scope: MigrationScope,
     forward: Vec<Operation>,
 ) -> Result<Migration, MigrateError> {
-    crate::migrate::require_v1_project(dir)?;
+    migrate::require_v1_project(dir)?;
     let prior = file::list_dir(dir)?;
     let chain: Vec<&Migration> = prior.iter().filter(|m| m.scope == scope).collect();
     let head = chain.last().copied();
@@ -137,7 +138,7 @@ pub fn append_data_op(
     sql: &str,
     reverse_sql: Option<&str>,
 ) -> Result<(), MigrateError> {
-    crate::migrate::require_v1_project(dir)?;
+    migrate::require_v1_project(dir)?;
     let path = file_path(dir, migration_name);
     let mut mig = file::load(&path).map_err(|e| match e {
         MigrateError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => {

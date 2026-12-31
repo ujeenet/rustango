@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::ModelSerializer;
+use std::any;
 
 /// One field's column and codename. Not public API.
 #[derive(Clone, Debug)]
@@ -52,12 +53,12 @@ impl FieldGuards {
 
     /// The fields of `S`, nested in a shown field.
     pub fn child<S: ModelSerializer>(&mut self) {
-        let name = std::any::type_name::<S>();
+        let name = any::type_name::<S>();
         if self.seen.contains(&name) {
             return;
         }
         self.seen.push(name);
-        let parent = std::mem::replace(&mut self.model, std::any::type_name::<S::Model>());
+        let parent = std::mem::replace(&mut self.model, any::type_name::<S::Model>());
         S::field_guards(self);
         self.model = parent;
     }

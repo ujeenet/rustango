@@ -3,7 +3,7 @@
 #![allow(irrefutable_let_patterns)]
 
 use rustango::mcp::utilities::{complete, set_log_level};
-use rustango::mcp::{McpAgent, McpContext};
+use rustango::mcp::{codes, McpAgent, McpContext};
 use rustango::sql::Pool;
 use rustango::tenancy::{add_skill_resource, create_skill};
 use serde_json::json;
@@ -42,9 +42,9 @@ fn set_log_level_validates() {
         json!({})
     );
     let bad = set_log_level(json!({ "level": "loud" })).unwrap_err();
-    assert_eq!(bad.code, rustango::mcp::codes::INVALID_PARAMS);
+    assert_eq!(bad.code, codes::INVALID_PARAMS);
     let missing = set_log_level(json!({})).unwrap_err();
-    assert_eq!(missing.code, rustango::mcp::codes::INVALID_PARAMS);
+    assert_eq!(missing.code, codes::INVALID_PARAMS);
 }
 
 rustango::register_mcp_resource!("rustango://about", "About", "text/plain", || {

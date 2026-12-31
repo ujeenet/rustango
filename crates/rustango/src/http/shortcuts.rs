@@ -22,9 +22,13 @@
 //!
 //! Behind the `template_views` feature, which brings in axum and Tera.
 
+use crate::http::urls;
+use crate::http::urls::ReverseError;
 use axum::body::Body;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use std::collections::HashMap;
+use std::{error, fmt};
 
 use crate::core::Model;
 use crate::query::QuerySet;
@@ -60,8 +64,8 @@ impl ShortcutError {
     }
 }
 
-impl std::fmt::Display for ShortcutError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for ShortcutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound { message } => write!(f, "{message}"),
             Self::Database(_) => f.write_str("database error"),
@@ -69,8 +73,8 @@ impl std::fmt::Display for ShortcutError {
     }
 }
 
-impl std::error::Error for ShortcutError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl error::Error for ShortcutError {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match self {
             Self::NotFound { .. } => None,
             Self::Database(e) => Some(e),
@@ -255,13 +259,10 @@ pub fn redirect(url: impl Into<String>) -> Response {
 /// params.insert("id", "42".into());
 /// assert_eq!(resolve_url("post_detail", &params).unwrap(), "/posts/42");
 /// ```
-pub fn resolve_url(
-    spec: &str,
-    params: &std::collections::HashMap<&str, String>,
-) -> Result<String, crate::http::urls::ReverseError> {
+pub fn resolve_url(spec: &str, params: &HashMap<&str, String>) -> Result<String, ReverseError> {
     match same_site_url(spec) {
         Some(url) => Ok(url),
-        None => crate::http::urls::reverse(spec, params),
+        None => urls::reverse(spec, params),
     }
 }
 
@@ -298,9 +299,9 @@ pub(crate) fn same_site_url(spec: &str) -> Option<String> {
 /// ```
 pub fn redirect_to_view(
     name: &str,
-    params: &std::collections::HashMap<&str, String>,
-) -> Result<Response, crate::http::urls::ReverseError> {
-    let url = crate::http::urls::reverse(name, params)?;
+    params: &HashMap<&str, String>,
+) -> Result<Response, ReverseError> {
+    let url = urls::reverse(name, params)?;
     Ok(build_redirect(StatusCode::FOUND, url))
 }
 
@@ -690,6 +691,10 @@ fn sanitize_attachment_filename(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::test_env;
+    use crate::sql::SqlError;
+    use axum::body;
+    use serde_json::{json, Value};
 
     #[test]
     fn not_found_message_round_trips() {
@@ -710,7 +715,7 @@ mod tests {
         // `From<ExecError> for Http404` impl that silently routed DB
         // failures through a 404 response. Pin the correct split:
         // NotFound → 404, Database → 500.
-        let exec_err = ExecError::Sql(crate::sql::SqlError::EmptyInList);
+        let exec_err = ExecError::Sql(SqlError::EmptyInList);
         let err = ShortcutError::Database(exec_err);
         let res = err.into_response();
         assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -718,7 +723,7 @@ mod tests {
 
     #[test]
     fn from_exec_error_routes_to_database_variant() {
-        let exec_err = ExecError::Sql(crate::sql::SqlError::EmptyInList);
+        let exec_err = ExecError::Sql(SqlError::EmptyInList);
         let err: ShortcutError = exec_err.into();
         assert!(matches!(err, ShortcutError::Database(_)), "got: {err:?}");
     }
@@ -736,7 +741,7 @@ mod tests {
         // Content-type defaults to text/html via axum's Html wrapper.
         let ct = res
             .headers()
-            .get(axum::http::header::CONTENT_TYPE)
+            .get(header::CONTENT_TYPE)
             .expect("content-type");
         assert!(ct.to_str().unwrap().starts_with("text/html"), "got: {ct:?}");
     }
@@ -753,10 +758,7 @@ mod tests {
     async fn redirect_is_302_with_location_header() {
         let res = redirect("/posts/42");
         assert_eq!(res.status(), StatusCode::FOUND);
-        let loc = res
-            .headers()
-            .get(axum::http::header::LOCATION)
-            .expect("location");
+        let loc = res.headers().get(header::LOCATION).expect("location");
         assert_eq!(loc.to_str().unwrap(), "/posts/42");
     }
 
@@ -764,10 +766,7 @@ mod tests {
     async fn redirect_permanent_is_301_with_location_header() {
         let res = redirect_permanent("/posts/42");
         assert_eq!(res.status(), StatusCode::MOVED_PERMANENTLY);
-        let loc = res
-            .headers()
-            .get(axum::http::header::LOCATION)
-            .expect("location");
+        let loc = res.headers().get(header::LOCATION).expect("location");
         assert_eq!(loc.to_str().unwrap(), "/posts/42");
     }
 
@@ -777,7 +776,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
         let loc = res
             .headers()
-            .get(axum::http::header::LOCATION)
+            .get(header::LOCATION)
             .unwrap()
             .to_str()
             .unwrap();
@@ -790,7 +789,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT);
         let loc = res
             .headers()
-            .get(axum::http::header::LOCATION)
+            .get(header::LOCATION)
             .unwrap()
             .to_str()
             .unwrap();
@@ -812,7 +811,7 @@ mod tests {
         let res = redirect("/posts/42\r\nSet-Cookie: pwned=1");
         assert_eq!(res.status(), StatusCode::FOUND);
         assert!(
-            res.headers().get(axum::http::header::LOCATION).is_none(),
+            res.headers().get(header::LOCATION).is_none(),
             "CRLF-injected URL must NOT produce a Location header"
         );
     }
@@ -844,7 +843,7 @@ mod tests {
     // ---------------- json_response / json_ok / json_bad_request ----------------
 
     async fn body_bytes(res: Response) -> Vec<u8> {
-        axum::body::to_bytes(res.into_body(), 1024 * 1024)
+        body::to_bytes(res.into_body(), 1024 * 1024)
             .await
             .unwrap()
             .to_vec()
@@ -852,33 +851,33 @@ mod tests {
 
     #[tokio::test]
     async fn json_response_emits_status_content_type_and_serialized_body() {
-        let res = json_response(&serde_json::json!({"id": 1, "name": "Alice"}), 201);
+        let res = json_response(&json!({"id": 1, "name": "Alice"}), 201);
         assert_eq!(res.status(), StatusCode::CREATED);
         assert_eq!(
             res.headers()
-                .get(axum::http::header::CONTENT_TYPE)
+                .get(header::CONTENT_TYPE)
                 .unwrap()
                 .to_str()
                 .unwrap(),
             "application/json"
         );
         let body = body_bytes(res).await;
-        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(v, serde_json::json!({"id": 1, "name": "Alice"}));
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v, json!({"id": 1, "name": "Alice"}));
     }
 
     #[tokio::test]
     async fn json_ok_is_200() {
-        let res = json_ok(&serde_json::json!({"hello": "world"}));
+        let res = json_ok(&json!({"hello": "world"}));
         assert_eq!(res.status(), StatusCode::OK);
     }
 
     #[tokio::test]
     async fn json_bad_request_is_400() {
-        let res = json_bad_request(&serde_json::json!({"error": "validation"}));
+        let res = json_bad_request(&json!({"error": "validation"}));
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
         let body = body_bytes(res).await;
-        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["error"], "validation");
     }
 
@@ -887,7 +886,7 @@ mod tests {
         // Valid HTTP statuses are 100-999. Anything below 100 fails
         // `from_u16` and the helper falls back to 200 OK so the
         // response still parses.
-        let res = json_response(&serde_json::json!({}), 42);
+        let res = json_response(&json!({}), 42);
         assert_eq!(res.status(), StatusCode::OK);
     }
 
@@ -901,31 +900,31 @@ mod tests {
         let res = json_response(&Out { ok: true, count: 7 }, 200);
         assert_eq!(res.status(), StatusCode::OK);
         let body = body_bytes(res).await;
-        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(v, serde_json::json!({"ok": true, "count": 7}));
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v, json!({"ok": true, "count": 7}));
     }
 
     #[tokio::test]
     async fn json_unauthorized_is_401() {
-        let res = json_unauthorized(&serde_json::json!({"error": "login required"}));
+        let res = json_unauthorized(&json!({"error": "login required"}));
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
     async fn json_forbidden_is_403() {
-        let res = json_forbidden(&serde_json::json!({"error": "no access"}));
+        let res = json_forbidden(&json!({"error": "no access"}));
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
     async fn json_not_found_is_404() {
-        let res = json_not_found(&serde_json::json!({"error": "no such item"}));
+        let res = json_not_found(&json!({"error": "no such item"}));
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
     async fn json_server_error_is_500() {
-        let res = json_server_error(&serde_json::json!({"error": "internal"}));
+        let res = json_server_error(&json!({"error": "internal"}));
         assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
@@ -935,16 +934,16 @@ mod tests {
         // — a single switched-off helper would silently break
         // browser dev-tools "Parsed as JSON" indicators and tests
         // that assertContent-Type.
-        let cases: Vec<axum::response::Response> = vec![
-            json_unauthorized(&serde_json::json!({})),
-            json_forbidden(&serde_json::json!({})),
-            json_not_found(&serde_json::json!({})),
-            json_server_error(&serde_json::json!({})),
+        let cases: Vec<Response> = vec![
+            json_unauthorized(&json!({})),
+            json_forbidden(&json!({})),
+            json_not_found(&json!({})),
+            json_server_error(&json!({})),
         ];
         for res in cases {
             let ct = res
                 .headers()
-                .get(axum::http::header::CONTENT_TYPE)
+                .get(header::CONTENT_TYPE)
                 .unwrap()
                 .to_str()
                 .unwrap()
@@ -961,7 +960,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(
             res.headers()
-                .get(axum::http::header::CONTENT_TYPE)
+                .get(header::CONTENT_TYPE)
                 .unwrap()
                 .to_str()
                 .unwrap(),
@@ -989,7 +988,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(
             res.headers()
-                .get(axum::http::header::CONTENT_TYPE)
+                .get(header::CONTENT_TYPE)
                 .unwrap()
                 .to_str()
                 .unwrap(),
@@ -1013,7 +1012,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         let cd = res
             .headers()
-            .get(axum::http::header::CONTENT_DISPOSITION)
+            .get(header::CONTENT_DISPOSITION)
             .unwrap()
             .to_str()
             .unwrap()
@@ -1026,7 +1025,7 @@ mod tests {
         let res = file_response(b"PDF...".to_vec(), "x.pdf", "application/pdf");
         let ct = res
             .headers()
-            .get(axum::http::header::CONTENT_TYPE)
+            .get(header::CONTENT_TYPE)
             .unwrap()
             .to_str()
             .unwrap()
@@ -1049,7 +1048,7 @@ mod tests {
         let res = file_response(b"".to_vec(), r#"a"; injected=bad.txt"#, "text/plain");
         let cd = res
             .headers()
-            .get(axum::http::header::CONTENT_DISPOSITION)
+            .get(header::CONTENT_DISPOSITION)
             .unwrap()
             .to_str()
             .unwrap()
@@ -1069,7 +1068,7 @@ mod tests {
         let res = file_response(b"".to_vec(), "a\r\nX-Hack: y.txt", "text/plain");
         let cd = res
             .headers()
-            .get(axum::http::header::CONTENT_DISPOSITION)
+            .get(header::CONTENT_DISPOSITION)
             .unwrap()
             .to_str()
             .unwrap()
@@ -1090,7 +1089,7 @@ mod tests {
             let res = file_response(b"<script>".to_vec(), name, "text/html");
             let cd = res
                 .headers()
-                .get(axum::http::header::CONTENT_DISPOSITION)
+                .get(header::CONTENT_DISPOSITION)
                 .unwrap_or_else(|| panic!("{name:?}: no Content-Disposition"));
             assert!(cd.as_bytes().starts_with(b"attachment"), "{name:?}");
             assert!(!cd.as_bytes().iter().any(u8::is_ascii_control), "{name:?}");
@@ -1120,10 +1119,10 @@ mod tests {
         tera.add_raw_template("t.html", "{{ secret_var_xyz | nofilter }}")
             .unwrap();
         let (db, tpl) = {
-            let _g = crate::error::test_env::lock();
+            let _g = test_env::lock();
             let mut out = None;
-            crate::error::test_env::with(crate::error::body::DISCLOSE_ENV, None, || {
-                let exec = ExecError::Sql(crate::sql::SqlError::EmptyInList);
+            test_env::with(crate::error::body::DISCLOSE_ENV, None, || {
+                let exec = ExecError::Sql(SqlError::EmptyInList);
                 out = Some((
                     ShortcutError::Database(exec).into_response(),
                     render(&tera, "t.html", &tera::Context::new()),
@@ -1133,9 +1132,7 @@ mod tests {
         };
         for (res, marker) in [(db, "`IN`"), (tpl, "t.html")] {
             assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
-            let body = axum::body::to_bytes(res.into_body(), 1 << 16)
-                .await
-                .unwrap();
+            let body = body::to_bytes(res.into_body(), 1 << 16).await.unwrap();
             let body = String::from_utf8_lossy(&body);
             assert!(!body.contains(marker), "{body}");
             assert!(
@@ -1153,7 +1150,7 @@ mod tests {
         let res = file_response(b"".to_vec(), "x.bin", "text/x\0bad");
         let ct = res
             .headers()
-            .get(axum::http::header::CONTENT_TYPE)
+            .get(header::CONTENT_TYPE)
             .unwrap()
             .to_str()
             .unwrap()
@@ -1226,7 +1223,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::FOUND);
         let loc = resp
             .headers()
-            .get(axum::http::header::LOCATION)
+            .get(header::LOCATION)
             .unwrap()
             .to_str()
             .unwrap();
@@ -1245,7 +1242,7 @@ mod tests {
     async fn not_modified_is_304_with_empty_body() {
         let res = not_modified();
         assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
-        let bytes = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        let bytes = body::to_bytes(res.into_body(), 1024).await.unwrap();
         assert!(bytes.is_empty(), "304 must have empty body per RFC 7232");
     }
 
@@ -1260,7 +1257,7 @@ mod tests {
     async fn gone_is_410_with_body() {
         let res = gone("user deleted");
         assert_eq!(res.status(), StatusCode::GONE);
-        let bytes = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        let bytes = body::to_bytes(res.into_body(), 1024).await.unwrap();
         assert_eq!(&bytes[..], b"user deleted");
     }
 
@@ -1280,7 +1277,7 @@ mod tests {
     async fn gone_accepts_empty_body() {
         let res = gone("");
         assert_eq!(res.status(), StatusCode::GONE);
-        let bytes = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        let bytes = body::to_bytes(res.into_body(), 1024).await.unwrap();
         assert!(bytes.is_empty());
     }
 
@@ -1290,7 +1287,7 @@ mod tests {
     async fn no_content_is_204_with_empty_body() {
         let res = no_content();
         assert_eq!(res.status(), StatusCode::NO_CONTENT);
-        let bytes = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        let bytes = body::to_bytes(res.into_body(), 1024).await.unwrap();
         assert!(bytes.is_empty(), "204 must have empty body per RFC 7231");
     }
 
@@ -1298,7 +1295,7 @@ mod tests {
     async fn accepted_is_202_with_body() {
         let res = accepted("Job 42 queued");
         assert_eq!(res.status(), StatusCode::ACCEPTED);
-        let bytes = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        let bytes = body::to_bytes(res.into_body(), 1024).await.unwrap();
         assert_eq!(&bytes[..], b"Job 42 queued");
     }
 
@@ -1306,7 +1303,7 @@ mod tests {
     async fn unsupported_media_type_is_415() {
         let res = unsupported_media_type("Only application/json accepted");
         assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
-        let bytes = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        let bytes = body::to_bytes(res.into_body(), 1024).await.unwrap();
         assert!(bytes.starts_with(b"Only "));
     }
 
@@ -1320,7 +1317,7 @@ mod tests {
     async fn unprocessable_entity_is_422() {
         let res = unprocessable_entity("Validation failed: title required");
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let bytes = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        let bytes = body::to_bytes(res.into_body(), 1024).await.unwrap();
         assert!(std::str::from_utf8(&bytes).unwrap().contains("required"));
     }
 

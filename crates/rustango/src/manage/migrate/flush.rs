@@ -1,7 +1,9 @@
 //! `flush`.
 
 use super::*;
-use crate::core::ModelSchema;
+use crate::core::{ModelEntry, ModelSchema};
+use crate::sql;
+use crate::sql::ExecError;
 
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct FlushArgs {
@@ -56,9 +58,9 @@ pub(crate) enum FlushScope<'a> {
 }
 
 /// The DETAIL line of a Postgres error, if there is one.
-pub(super) fn pg_error_detail(e: &crate::sql::ExecError) -> Option<String> {
+pub(super) fn pg_error_detail(e: &ExecError) -> Option<String> {
     #[cfg(feature = "postgres")]
-    if let crate::sql::ExecError::Driver(sqlx::Error::Database(db)) = e {
+    if let ExecError::Driver(sqlx::Error::Database(db)) = e {
         return db
             .try_downcast_ref::<sqlx::postgres::PgDatabaseError>()
             .and_then(|pg| pg.detail())
@@ -95,7 +97,7 @@ pub(super) fn flush_junctions(
 ) -> Vec<&'static ModelSchema> {
     let is_target = |t: &str| targets.iter().any(|s| s.table == t);
     let mut out: Vec<&'static ModelSchema> = Vec::new();
-    for entry in inventory::iter::<crate::core::ModelEntry>() {
+    for entry in inventory::iter::<ModelEntry>() {
         let s = entry.schema;
         if !flush_eligible(s, scope) {
             continue;
@@ -204,12 +206,12 @@ pub(super) async fn delete_all_in_tx(
         let why = "they reference each other through NOT NULL foreign keys; no delete order exists";
         return Err((tables, why.to_owned()));
     }
-    let mut tx = crate::sql::own_transaction(pool)
+    let mut tx = sql::own_transaction(pool)
         .await
         .map_err(|e| ("BEGIN".to_owned(), e.to_string()))?;
     // SQLite: FK checks wait for COMMIT, for this transaction only.
     if let Some(sql) = defer {
-        crate::sql::raw_execute_tx(sql, Vec::new(), &mut tx)
+        sql::raw_execute_tx(sql, Vec::new(), &mut tx)
             .await
             .map_err(|e| ("BEGIN".to_owned(), e.to_string()))?;
     }
@@ -225,7 +227,7 @@ pub(super) async fn delete_all_in_tx(
             where_clause: WhereExpr::And(Vec::new()),
             table_lock_wait: None,
         };
-        crate::sql::update_tx(&unlink, &mut tx)
+        sql::update_tx(&unlink, &mut tx)
             .await
             .map_err(|e| (schema.table.to_owned(), e.to_string()))?;
     }
@@ -234,7 +236,7 @@ pub(super) async fn delete_all_in_tx(
             model: schema,
             where_clause: WhereExpr::And(Vec::new()),
         };
-        crate::sql::delete_tx(&all, &mut tx)
+        sql::delete_tx(&all, &mut tx)
             .await
             .map_err(|e| (schema.table.to_owned(), e.to_string()))?;
     }
@@ -303,7 +305,7 @@ pub(crate) async fn flush_cmd<W: Write>(
     // Names still to be found: a typo must not flush the rest.
     let mut unknown_apps: Vec<&String> = parsed.apps.iter().collect();
     let mut unknown_models: Vec<&String> = parsed.models.iter().collect();
-    for entry in inventory::iter::<crate::core::ModelEntry>() {
+    for entry in inventory::iter::<ModelEntry>() {
         let schema = entry.schema;
         let app = entry.resolved_app_label().unwrap_or("");
         let dotted = if app.is_empty() {
@@ -369,7 +371,7 @@ pub(crate) async fn flush_cmd<W: Write>(
             .collect();
         // No CASCADE: a table outside the targets that references one makes PG refuse.
         let sql = format!("TRUNCATE TABLE {} RESTART IDENTITY", quoted.join(", "));
-        match crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await {
+        match sql::raw_execute_pool(&sql, Vec::new(), pool).await {
             Ok(_) => cleared = quoted.len(),
             // PG's DETAIL names the blocking table; the message alone does not.
             Err(e) => failures.push((

@@ -1,18 +1,19 @@
 //! A stored value as its form input expects it, shared by the admin and template views.
 
+use serde_json::Value;
 use std::collections::HashMap;
 
 use crate::core::{FieldSchema, FieldType, ModelSchema, SqlValue};
 
 /// A bool cell: JSON `true`/`false`, or the `1`/`0` SQLite and MySQL
 /// store when a row reaches JSON without the typed decode.
-pub(crate) fn json_bool(v: &serde_json::Value) -> Option<bool> {
+pub(crate) fn json_bool(v: &Value) -> Option<bool> {
     v.as_bool().or_else(|| v.as_i64().map(|n| n != 0))
 }
 
 /// `field`'s value in `row` as its HTML input expects it: no offset on a
 /// datetime, at most 3 fraction digits on a time, pretty JSON.
-pub(crate) fn render_value_for_input_json(row: &serde_json::Value, field: &FieldSchema) -> String {
+pub(crate) fn render_value_for_input_json(row: &Value, field: &FieldSchema) -> String {
     let v = row.get(field.column).or_else(|| row.get(field.name));
     let Some(v) = v else { return String::new() };
     if v.is_null() {
@@ -56,7 +57,7 @@ pub(crate) fn render_value_for_input_json(row: &serde_json::Value, field: &Field
         }
         FieldType::Json => {
             // A nullable field saves "" as NULL, so its `{}` must show.
-            if !field.nullable && v == &serde_json::Value::Object(serde_json::Map::new()) {
+            if !field.nullable && v == &Value::Object(serde_json::Map::new()) {
                 String::new()
             } else {
                 serde_json::to_string_pretty(v).unwrap_or_default()
@@ -100,7 +101,7 @@ pub(crate) fn lf(s: &str) -> String {
 pub(crate) fn settle_text(
     model: &'static ModelSchema,
     form: &mut HashMap<String, String>,
-    before: Option<&serde_json::Value>,
+    before: Option<&Value>,
 ) {
     for f in model.scalar_fields().filter(|f| f.ty == FieldType::String) {
         let Some(sent) = form.get_mut(f.name) else {
@@ -151,7 +152,7 @@ fn prefill_is_lossy(f: &FieldSchema, shown: &str) -> bool {
 pub(crate) fn keep_echoed_lossy(
     model: &'static ModelSchema,
     form: &HashMap<String, String>,
-    before: Option<&serde_json::Value>,
+    before: Option<&Value>,
     values: &mut Vec<(&'static str, SqlValue)>,
 ) {
     for f in model.scalar_fields() {

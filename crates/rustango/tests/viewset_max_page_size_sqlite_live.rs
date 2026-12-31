@@ -13,9 +13,11 @@
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use rustango::api::viewset::ViewSet;
+use axum::{body, Router};
+use rustango::api::viewset::{PaginationStyle, ViewSet};
 use rustango::core::Model as _;
-use rustango::sql::{sqlx, Auto, Pool};
+use rustango::query::list_params;
+use rustango::sql::{sqlx, Auto, Pool, SqlitePool};
 use rustango::Model;
 use serde_json::Value;
 use tower::ServiceExt as _;
@@ -32,7 +34,7 @@ pub struct Note {
 
 /// 250 rows — more than the new default ceiling (100), so a clamp is visible.
 async fn pool_with_rows() -> Pool {
-    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
+    let sq = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite");
     sqlx::query(
@@ -51,7 +53,7 @@ async fn pool_with_rows() -> Pool {
     Pool::Sqlite(sq)
 }
 
-async fn count_returned(app: axum::Router, uri: &str) -> usize {
+async fn count_returned(app: Router, uri: &str) -> usize {
     let res = app
         .oneshot(
             Request::builder()
@@ -63,7 +65,7 @@ async fn count_returned(app: axum::Router, uri: &str) -> usize {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK, "{uri} should succeed");
-    let bytes = axum::body::to_bytes(res.into_body(), 4 * 1024 * 1024)
+    let bytes = body::to_bytes(res.into_body(), 4 * 1024 * 1024)
         .await
         .unwrap();
     let json: Value = serde_json::from_slice(&bytes).unwrap();
@@ -119,7 +121,7 @@ async fn limit_offset_respects_the_same_ceiling() {
     let app = ViewSet::for_model(Note::SCHEMA, &["id", "title"])
         .allow_anonymous()
         .max_page_size(30)
-        .pagination(rustango::api::viewset::PaginationStyle::LimitOffset)
+        .pagination(PaginationStyle::LimitOffset)
         .router("/notes", pool_with_rows().await);
     let n = count_returned(app, "/notes?limit=1000").await;
     assert_eq!(n, 30, "?limit= must clamp to max_page_size too");
@@ -138,7 +140,7 @@ async fn default_page_size_is_clamped_to_the_ceiling() {
     assert_eq!(n, 50, "the default must be clamped by the ceiling as well");
 }
 
-async fn status_of(app: axum::Router, uri: &str) -> StatusCode {
+async fn status_of(app: Router, uri: &str) -> StatusCode {
     app.oneshot(Request::get(uri).body(Body::empty()).unwrap())
         .await
         .unwrap()
@@ -163,7 +165,7 @@ async fn offset_past_the_cap_is_a_400() {
     let max = rustango::api::viewset::DEFAULT_MAX_OFFSET;
     let lo = ViewSet::for_model(Note::SCHEMA, &["id", "title"])
         .allow_anonymous()
-        .pagination(rustango::api::viewset::PaginationStyle::LimitOffset)
+        .pagination(PaginationStyle::LimitOffset)
         .router("/notes", pool_with_rows().await);
     let at = status_of(lo.clone(), &format!("/notes?offset={max}")).await;
     assert_eq!(at, StatusCode::OK);
@@ -184,7 +186,7 @@ async fn offset_past_the_cap_is_a_400() {
 
     let open = ViewSet::for_model(Note::SCHEMA, &["id", "title"])
         .allow_anonymous()
-        .pagination(rustango::api::viewset::PaginationStyle::LimitOffset)
+        .pagination(PaginationStyle::LimitOffset)
         .max_offset(0)
         .router("/notes", pool_with_rows().await);
     let far = status_of(open, &format!("/notes?offset={}", max * 100)).await;
@@ -204,9 +206,7 @@ async fn count_can_be_skipped() {
             .oneshot(Request::get("/notes?page=2").body(Body::empty()).unwrap())
             .await
             .unwrap();
-        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
         let json: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json["count"], expect, "count({count})");
         assert_eq!(json["results"].as_array().map(Vec::len), Some(10));
@@ -216,7 +216,7 @@ async fn count_can_be_skipped() {
 /// An `__in` list over the cap is a 400; one at the cap still runs.
 #[tokio::test]
 async fn in_list_over_the_cap_is_a_400() {
-    let cap = rustango::query::list_params::MAX_IN_VALUES;
+    let cap = list_params::MAX_IN_VALUES;
     let ids = |n: usize| (1..=n).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
     let app = ViewSet::for_model(Note::SCHEMA, &["id", "title"])
         .allow_anonymous()
@@ -259,9 +259,7 @@ pub struct Wide {
 #[cfg(feature = "admin")]
 #[tokio::test]
 async fn in_lists_over_the_bind_total_are_a_400() {
-    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
-        .await
-        .unwrap();
+    let sq = SqlitePool::connect("sqlite::memory:").await.unwrap();
     let pool = Pool::Sqlite(sq);
     rustango::testkit::create_tables_for::<Wide>(&pool)
         .await
@@ -272,7 +270,7 @@ async fn in_lists_over_the_bind_total_are_a_400() {
         .allow_anonymous()
         .filter_fields(&refs)
         .router("/wide", pool);
-    let ids = (1..=rustango::query::list_params::MAX_IN_VALUES)
+    let ids = (1..=list_params::MAX_IN_VALUES)
         .map(|i| i.to_string())
         .collect::<Vec<_>>()
         .join(",");

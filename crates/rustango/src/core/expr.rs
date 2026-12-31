@@ -36,6 +36,7 @@
 
 #![deny(clippy::exhaustive_structs)]
 
+use super::query::WhereExpr;
 use std::ops;
 
 use super::value::SqlValue;
@@ -319,14 +320,14 @@ pub enum JsonPathStep {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct CaseBranch {
-    pub condition: super::query::WhereExpr,
+    pub condition: WhereExpr,
     pub then: Expr,
 }
 
 impl CaseBranch {
     /// `WHEN condition THEN then`.
     #[must_use]
-    pub fn new(condition: super::query::WhereExpr, then: impl Into<Expr>) -> Self {
+    pub fn new(condition: WhereExpr, then: impl Into<Expr>) -> Self {
         Self {
             condition,
             then: then.into(),

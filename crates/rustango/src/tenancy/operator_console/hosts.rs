@@ -25,6 +25,7 @@
 //! guesses the `POST` should get the same answer as one who reads the
 //! page.
 
+use crate::core::tenant::Org;
 use axum::body::Body;
 use axum::extract::{Query, State};
 use axum::http::{Response, StatusCode};
@@ -159,11 +160,11 @@ pub(super) async fn org_hosts_toggle(
 // ------------------------------------------------------------- helpers
 
 async fn org_exists(state: &ConsoleState, slug: &str) -> bool {
-    crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(slug.to_owned()))
+    Org::objects()
+        .where_(Org::slug.eq(slug.to_owned()))
         .fetch(&state.registry)
         .await
-        .is_ok_and(|rows: Vec<crate::core::tenant::Org>| !rows.is_empty())
+        .is_ok_and(|rows: Vec<Org>| !rows.is_empty())
 }
 
 /// Post/Redirect/Get back to the page, carrying the outcome.

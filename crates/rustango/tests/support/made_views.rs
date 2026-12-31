@@ -1,7 +1,10 @@
 //! `make:views` run in a project of its own, for the model `Gadget`.
 #![allow(dead_code)]
 
+use chrono::{DateTime, Utc};
 use std::collections::HashMap;
+use std::sync::Mutex;
+use std::{env, fs};
 
 use rustango::core::ModelSchema;
 use rustango::prelude::*;
@@ -42,7 +45,7 @@ pub struct Gadget {
     pub made_on: Option<chrono::NaiveDate>,
     pub notes: Option<String>,
     #[rustango(verbose_name = "Extra \"data\"")]
-    pub extra: Option<serde_json::Value>,
+    pub extra: Option<Value>,
     pub checked: Option<bool>,
     #[rustango(fk = "mv_owner", on = "id")]
     pub owner_id: Option<i64>,
@@ -51,9 +54,9 @@ pub struct Gadget {
     #[rustango(editable = false, default = "0")]
     pub score: i32,
     #[rustango(auto_now_add)]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 pub fn schemas() -> [&'static ModelSchema; 2] {
@@ -85,27 +88,27 @@ impl Project {
 
     pub fn write(&self, path: &str, text: &str) {
         let path = self.dir.path().join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
     }
 
     /// The file, or `""` when there is none.
     pub fn read(&self, path: &str) -> String {
-        std::fs::read_to_string(self.dir.path().join(path)).unwrap_or_default()
+        fs::read_to_string(self.dir.path().join(path)).unwrap_or_default()
     }
 
     /// Run `make:views args`: what it printed, or its refusal.
     pub fn make_views(&self, args: &[&str]) -> Result<String, String> {
         // The verb writes to the process's folder.
-        static CWD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        static CWD: Mutex<()> = Mutex::new(());
         let _guard = CWD.lock().unwrap_or_else(|e| e.into_inner());
-        let before = std::env::current_dir().unwrap();
-        std::env::set_current_dir(self.dir.path()).unwrap();
+        let before = env::current_dir().unwrap();
+        env::set_current_dir(self.dir.path()).unwrap();
         let mut argv = vec!["make:views".to_owned()];
         argv.extend(args.iter().map(|a| (*a).to_owned()));
         let mut out = Vec::new();
         let ran = rustango::manage::migrate::run_pool_free(&argv, "migrations".as_ref(), &mut out);
-        std::env::set_current_dir(before).unwrap();
+        env::set_current_dir(before).unwrap();
         let ran = ran.expect("needs no database");
         ran.map(|()| String::from_utf8(out).unwrap())
             .map_err(|e| e.to_string())

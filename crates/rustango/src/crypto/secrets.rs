@@ -41,6 +41,7 @@
 //! [`InMemorySecrets`]: crate::crypto::secrets::InMemorySecrets
 
 use std::collections::HashMap;
+use std::env::VarError;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -123,8 +124,8 @@ impl Secrets for EnvSecrets {
         let full = format!("{}{key}", self.prefix);
         match std::env::var(&full) {
             Ok(v) => Ok(Some(v)),
-            Err(std::env::VarError::NotPresent) => Ok(None),
-            Err(std::env::VarError::NotUnicode(_)) => Err(SecretsError::Backend(format!(
+            Err(VarError::NotPresent) => Ok(None),
+            Err(VarError::NotUnicode(_)) => Err(SecretsError::Backend(format!(
                 "env var `{full}` is not valid UTF-8"
             ))),
         }
@@ -197,10 +198,11 @@ impl Secrets for InMemorySecrets {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::test_env;
 
     #[tokio::test]
     async fn env_secrets_no_prefix_reads_var() {
-        let mut g = crate::error::test_env::lock();
+        let mut g = test_env::lock();
         g.set("RUSTANGO_TEST_SECRET_PLAIN", "foo");
         let s = EnvSecrets::new();
         let v = s.get("RUSTANGO_TEST_SECRET_PLAIN").await.unwrap();
@@ -210,7 +212,7 @@ mod tests {
 
     #[tokio::test]
     async fn env_secrets_with_prefix_prepends() {
-        let mut g = crate::error::test_env::lock();
+        let mut g = test_env::lock();
         g.set("MYAPP_DB_PASSWORD", "hunter2");
         let s = EnvSecrets::with_prefix("MYAPP_");
         let v = s.get("DB_PASSWORD").await.unwrap();
@@ -220,7 +222,7 @@ mod tests {
 
     #[tokio::test]
     async fn env_secrets_missing_returns_none() {
-        let mut g = crate::error::test_env::lock();
+        let mut g = test_env::lock();
         g.remove("RUSTANGO_TEST_MISSING_SECRET");
         let s = EnvSecrets::new();
         let v = s.get("RUSTANGO_TEST_MISSING_SECRET").await.unwrap();
@@ -229,7 +231,7 @@ mod tests {
 
     #[tokio::test]
     async fn require_errors_when_missing() {
-        let mut g = crate::error::test_env::lock();
+        let mut g = test_env::lock();
         g.remove("RUSTANGO_TEST_REQUIRED_MISSING");
         let s = EnvSecrets::new();
         let r = s.require("RUSTANGO_TEST_REQUIRED_MISSING").await;
@@ -249,7 +251,7 @@ mod tests {
 
     #[tokio::test]
     async fn require_returns_value_when_present() {
-        let mut g = crate::error::test_env::lock();
+        let mut g = test_env::lock();
         g.set("RUSTANGO_TEST_REQUIRED_OK", "value");
         let s = EnvSecrets::new();
         let r = s.require("RUSTANGO_TEST_REQUIRED_OK").await.unwrap();

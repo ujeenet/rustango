@@ -1,11 +1,13 @@
 //! HTTP plumbing the S3 and Azure backends share: clients with the
 //! timeouts object storage needs, and the encodings both signers use.
 
+use chrono::DateTime;
 use std::pin::Pin;
+use std::sync::Mutex;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use super::{ByteStream, StorageError};
+use super::{ByteStream, ObjectMeta, StorageError};
 
 /// The longest a presigned URL lives: 7 days, S3's ceiling, used for Azure too.
 pub(super) const MAX_PRESIGN_SECS: u64 = 604_800;
@@ -80,7 +82,7 @@ pub(super) fn upload_timeout(read_timeout: Duration, len: u64) -> Duration {
 /// A request body of exactly `len` bytes, sent as they arrive.
 pub(super) fn stream_body(body: ByteStream, len: u64) -> reqwest::Body {
     reqwest::Body::wrap(StreamBody {
-        body: std::sync::Mutex::new(body.exact(len)),
+        body: Mutex::new(body.exact(len)),
         len,
     })
 }
@@ -88,7 +90,7 @@ pub(super) fn stream_body(body: ByteStream, len: u64) -> reqwest::Body {
 /// reqwest wants a `Sync` body; the mutex gives that without locking,
 /// as `poll_frame` has `&mut self`.
 struct StreamBody {
-    body: std::sync::Mutex<ByteStream>,
+    body: Mutex<ByteStream>,
     len: u64,
 }
 
@@ -315,10 +317,7 @@ pub(super) fn meta_headers(
 }
 
 /// `ETag` and `Last-Modified` from a HEAD answer onto `meta`.
-pub(super) fn with_version(
-    meta: super::ObjectMeta,
-    headers: &reqwest::header::HeaderMap,
-) -> super::ObjectMeta {
+pub(super) fn with_version(meta: ObjectMeta, headers: &reqwest::header::HeaderMap) -> ObjectMeta {
     let header = |name| headers.get(name).and_then(|v| v.to_str().ok());
     let meta = match header(reqwest::header::ETAG) {
         Some(etag) => meta.etag(quoted_etag(etag)),
@@ -342,9 +341,9 @@ pub(super) fn quoted_etag(etag: &str) -> String {
 }
 
 /// An HTTP date (`Sun, 06 Nov 1994 08:49:37 GMT`).
-pub(super) fn http_date(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+pub(super) fn http_date(s: &str) -> Option<DateTime<chrono::Utc>> {
     let secs = crate::text::http_date::parse_http_date(s)?;
-    chrono::DateTime::from_timestamp(i64::try_from(secs).ok()?, 0)
+    DateTime::from_timestamp(i64::try_from(secs).ok()?, 0)
 }
 
 /// A header value as the signers sign it: trimmed, inner runs of spaces
@@ -387,7 +386,9 @@ pub(super) fn split_endpoint(endpoint: &str) -> (String, String) {
 #[cfg(test)]
 pub(super) mod testing {
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::task::JoinHandle;
 
     use bytes::Bytes;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -411,7 +412,7 @@ pub(super) mod testing {
         status: u16,
         extra: String,
         reply: Vec<u8>,
-    ) -> (String, tokio::task::JoinHandle<Served>) {
+    ) -> (String, JoinHandle<Served>) {
         serve_counted(status, extra, reply, None).await
     }
 
@@ -421,8 +422,8 @@ pub(super) mod testing {
         extra: String,
         reply: Vec<u8>,
         count: Option<Arc<AtomicU64>>,
-    ) -> (String, tokio::task::JoinHandle<Served>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    ) -> (String, JoinHandle<Served>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
@@ -443,13 +444,13 @@ pub(super) mod testing {
     pub(in crate::storage) async fn serve_many<F>(
         respond: F,
         count: Option<Arc<AtomicU64>>,
-    ) -> (String, Arc<std::sync::Mutex<Vec<Served>>>)
+    ) -> (String, Arc<Mutex<Vec<Served>>>)
     where
         F: Fn(&str) -> Reply + Send + Sync + 'static,
     {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::new(Mutex::new(Vec::new()));
         let respond = Arc::new(respond);
         let log = seen.clone();
         tokio::spawn(async move {
@@ -477,7 +478,7 @@ pub(super) mod testing {
         }
     }
 
-    async fn write_reply(sock: &mut tokio::net::TcpStream, (status, extra, reply): Reply) {
+    async fn write_reply(sock: &mut TcpStream, (status, extra, reply): Reply) {
         let head = format!(
             "HTTP/1.1 {status} X\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n",
             reply.len()
@@ -487,7 +488,7 @@ pub(super) mod testing {
     }
 
     /// Read one request off `sock`, its body counted into `count` if given.
-    async fn read_request(sock: &mut tokio::net::TcpStream, count: Option<&AtomicU64>) -> Served {
+    async fn read_request(sock: &mut TcpStream, count: Option<&AtomicU64>) -> Served {
         let mut buf = Vec::new();
         let mut chunk = vec![0u8; 64 * 1024];
         // A client that gives up mid-body resets the connection.

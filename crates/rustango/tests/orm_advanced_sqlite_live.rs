@@ -22,7 +22,7 @@
 
 use rustango::core::{Column as _, InsertQuery, Model as _, SqlValue};
 use rustango::sql::{sqlx, Auto, CounterPool, FetcherPool, ForeignKey, Pool};
-use rustango::Model;
+use rustango::{sql, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "adv_author")]
@@ -240,9 +240,7 @@ async fn upsert_via_insert_query_with_do_update_works_on_sqlite() {
         ],
     )
     .on_conflict(ConflictClause::do_update(vec!["title"], vec!["published"]));
-    rustango::sql::insert_pool(&q, &pool)
-        .await
-        .expect("first upsert");
+    sql::insert_pool(&q, &pool).await.expect("first upsert");
     // Conflict insert with different `published` flips the row.
     let q2 = InsertQuery::new(
         Post::SCHEMA,
@@ -254,9 +252,7 @@ async fn upsert_via_insert_query_with_do_update_works_on_sqlite() {
         ],
     )
     .on_conflict(ConflictClause::do_update(vec!["title"], vec!["published"]));
-    rustango::sql::insert_pool(&q2, &pool)
-        .await
-        .expect("conflict upsert");
+    sql::insert_pool(&q2, &pool).await.expect("conflict upsert");
     // Verify there's still only one row + `published` is now true.
     let rows: Vec<Post> = Post::objects()
         .where_(Post::title.eq("unique-slot".to_owned()))

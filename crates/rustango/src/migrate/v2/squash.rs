@@ -3,7 +3,9 @@
 //! the ops a fresh install runs that the state cannot hold (data ops,
 //! extensions, stateless raw SQL); prune deletes the replaced files.
 
+use crate::migrate::library;
 use std::collections::{BTreeSet, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -14,7 +16,7 @@ use super::invert::{invert, Allow};
 use super::load::{load_project, Project};
 use super::replay::{apply_file, Ctx};
 use super::state::{HashMemo, State, Target};
-use super::{Code, LoadError};
+use super::{load, Code, LoadError};
 
 fn err(code: Code, at: impl Into<String>, msg: impl Into<String>) -> LoadError {
     LoadError::new(code, at, msg)
@@ -98,7 +100,7 @@ pub(crate) fn squash(
     from: &str,
     to: &str,
 ) -> Result<PathBuf, LoadError> {
-    crate::migrate::library::refuse_marked(folder)?;
+    library::refuse_marked(folder)?;
     let at = folder.display().to_string();
     let project = load_project(dir)?;
     let pos = project
@@ -256,12 +258,11 @@ pub(crate) fn squash(
     if path.exists() {
         return Err(err(Code::Io, path.display().to_string(), "the file exists"));
     }
-    let before = super::load::replay(&project)?.states.remove(&target);
+    let before = load::replay(&project)?.states.remove(&target);
     let text = super::format::text(&mut body, &path.display().to_string())?;
-    std::fs::write(&path, text)
-        .map_err(|e| err(Code::Io, path.display().to_string(), e.to_string()))?;
+    fs::write(&path, text).map_err(|e| err(Code::Io, path.display().to_string(), e.to_string()))?;
     // Self-check: the project with the checkpoint replays to the same tip.
-    let check = load_project(dir).and_then(|p| super::load::replay(&p));
+    let check = load_project(dir).and_then(|p| load::replay(&p));
     let mut memo = HashMemo::default();
     let same = match &check {
         Ok(r) => {
@@ -271,7 +272,7 @@ pub(crate) fn squash(
         Err(_) => false,
     };
     if !same {
-        let _ = std::fs::remove_file(&path);
+        let _ = fs::remove_file(&path);
         return Err(match check {
             Err(e) => e,
             Ok(_) => err(
@@ -512,7 +513,7 @@ pub(crate) fn prune(
     checkpoint: &str,
     gate: &PruneGate,
 ) -> Result<Vec<PathBuf>, LoadError> {
-    crate::migrate::library::refuse_marked(folder)?;
+    library::refuse_marked(folder)?;
     let project = load_project(dir)?;
     let c = squash_checkpoint(&project, folder, checkpoint)?;
     let refusal = match gate {
@@ -541,7 +542,7 @@ pub(crate) fn prune(
     for id in gone {
         let p = folder.join(format!("{id}.json"));
         if p.exists() {
-            std::fs::remove_file(&p)
+            fs::remove_file(&p)
                 .map_err(|e| err(Code::Io, p.display().to_string(), e.to_string()))?;
             removed.push(p);
         }
@@ -592,6 +593,8 @@ pub(crate) fn needs_replaced(c: &super::format::File, applied: &HashSet<String>)
 
 #[cfg(test)]
 mod tests {
+    #[cfg(all(feature = "postgres", feature = "tenancy"))]
+    use super::super::run;
     use super::*;
 
     /// A squash from the adopt checkpoint replaces it too: one root, so
@@ -602,7 +605,7 @@ mod tests {
         const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         let adopt = json!({"engine": 2, "format": 1, "kind": "checkpoint", "id": "0003_adopt",
             "app": "project", "target": "tenant", "parents": [],
             "base": {"legacy": "0002_x", "state_sha256": EMPTY}, "state": {}, "operations": []});
@@ -611,11 +614,11 @@ mod tests {
             "v": 1, "table": {"name": "sq_t", "scope": "tenant", "fields": [
                 {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]});
         for (id, body) in [("0003_adopt", adopt), ("0004_changes", next)] {
-            std::fs::write(dir.join(format!("{id}.json")), body.to_string()).unwrap();
+            fs::write(dir.join(format!("{id}.json")), body.to_string()).unwrap();
         }
         let path = squash(&dir, &dir, "project", "0003_adopt", "0004_changes")
             .unwrap_or_else(|e| panic!("{e}"));
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
         assert_eq!(v["replaces"], json!(["0003_adopt", "0004_changes"]));
         let p = load_project(&dir).unwrap();
         assert_eq!(p.files.len(), 1, "only the squash is in the graph");
@@ -628,7 +631,7 @@ mod tests {
     fn a_squash_keeps_extensions_and_raw_sql() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         let f = |id: &str, parents: Value, ops: Value| {
             json!({"engine": 2, "format": 1, "id": id, "app": "project",
                    "target": "every_database", "parents": parents, "operations": ops})
@@ -651,11 +654,11 @@ mod tests {
              "column": {"column": "x", "ty": "i32", "nullable": true}}]),
         );
         for (id, body) in [("0001_a", a), ("0002_b", b)] {
-            std::fs::write(dir.join(format!("{id}.json")), body.to_string()).unwrap();
+            fs::write(dir.join(format!("{id}.json")), body.to_string()).unwrap();
         }
         let path =
             squash(&dir, &dir, "project", "0001_a", "0002_b").unwrap_or_else(|e| panic!("{e}"));
-        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let kinds: Vec<&str> = v["operations"]
             .as_array()
             .unwrap()
@@ -664,19 +667,16 @@ mod tests {
             .collect();
         assert_eq!(kinds, ["create_extension", "raw_sql"]);
         for id in ["0001_a", "0002_b"] {
-            std::fs::remove_file(dir.join(format!("{id}.json"))).unwrap();
+            fs::remove_file(dir.join(format!("{id}.json"))).unwrap();
         }
         #[cfg(all(feature = "tenancy", feature = "postgres"))]
         {
             let p = load_project(&dir).unwrap();
-            assert!(
-                super::super::run::declared_extensions(&p, &[Target::EveryDatabase])
-                    .contains_key("citext")
-            );
+            assert!(run::declared_extensions(&p, &[Target::EveryDatabase]).contains_key("citext"));
         }
         // A checkpoint an older release wrote names it in its state only.
         v["operations"] = json!([]);
-        std::fs::write(&path, v.to_string()).unwrap();
+        fs::write(&path, v.to_string()).unwrap();
         let p = load_project(&dir).unwrap();
         let ops = p.files[0].file.extension_ops();
         assert!(
@@ -684,10 +684,7 @@ mod tests {
             "{ops:?}"
         );
         #[cfg(all(feature = "tenancy", feature = "postgres"))]
-        assert!(
-            super::super::run::declared_extensions(&p, &[Target::EveryDatabase])
-                .contains_key("citext")
-        );
+        assert!(run::declared_extensions(&p, &[Target::EveryDatabase]).contains_key("citext"));
     }
 
     /// A kept raw_sql runs on the final schema: a later rename, or a check
@@ -698,7 +695,7 @@ mod tests {
         let run = |later: Value| {
             let tmp = tempfile::tempdir().unwrap();
             let dir = tmp.path().join("migrations");
-            std::fs::create_dir_all(&dir).unwrap();
+            fs::create_dir_all(&dir).unwrap();
             let f = |id: &str, parents: Value, ops: Value| {
                 json!({"engine": 2, "format": 1, "id": id, "app": "project",
                        "target": "tenant", "parents": parents, "operations": ops})
@@ -714,7 +711,7 @@ mod tests {
             );
             let b = f("0002_b", json!(["0001_a"]), later);
             for (id, body) in [("0001_a", a), ("0002_b", b)] {
-                std::fs::write(dir.join(format!("{id}.json")), body.to_string()).unwrap();
+                fs::write(dir.join(format!("{id}.json")), body.to_string()).unwrap();
             }
             squash(&dir, &dir, "project", "0001_a", "0002_b").map(|_| ())
         };

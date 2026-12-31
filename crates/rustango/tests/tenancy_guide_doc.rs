@@ -6,6 +6,9 @@
 #![cfg(all(feature = "tenancy", feature = "cache"))]
 #![allow(dead_code)]
 
+#[cfg(feature = "manage")]
+use rustango::manage::Cli;
+use rustango::server::Builder;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -60,7 +63,7 @@ async fn count_invoices_every_hour(pools: rustango::tenancy::TenantPoolsHandle) 
 }
 
 #[cfg(feature = "manage")]
-fn with_tasks(cli: rustango::manage::Cli) -> rustango::manage::Cli {
+fn with_tasks(cli: Cli) -> Cli {
     cli.tenancy().tenant_tasks(|pools| async move {
         tokio::spawn(count_invoices_every_hour(pools)); // start it, do not wait for it
         Ok(())
@@ -96,7 +99,7 @@ async fn add_free_plan(tenant: rustango::tenancy::TenantMigrated) -> Result<(), 
 }
 
 #[cfg(feature = "manage")]
-fn with_hook(cli: rustango::manage::Cli) -> rustango::manage::Cli {
+fn with_hook(cli: Cli) -> Cli {
     cli.tenancy().on_tenant_migrated(add_free_plan)
 }
 
@@ -113,7 +116,7 @@ async fn invoice_count(t: TenantScope) -> Result<String, StatusCode> {
 
 // --- "Pools" example.
 
-fn sized<DB: TenantDb>(b: rustango::server::Builder<DB>) -> rustango::server::Builder<DB> {
+fn sized<DB: TenantDb>(b: Builder<DB>) -> Builder<DB> {
     b.tenant_pools(
         TenantPoolsConfig::default()
             .with_max_cached_database_pools(200)

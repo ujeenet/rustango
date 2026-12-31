@@ -8,10 +8,12 @@
 #![deny(clippy::exhaustive_structs)]
 
 use std::borrow::Cow;
+use std::hash::Hasher;
 use std::time::Duration;
+use std::{fmt, ptr};
 
 use super::expr::Expr;
-use super::{validate::validate_value, ModelSchema, QueryError, SqlValue};
+use super::{validate::validate_value, FieldSchema, ModelSchema, QueryError, SqlValue};
 
 /// Comparison operator on a single column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -527,7 +529,7 @@ impl WhereExpr {
 /// [`QueryError::TypeMismatch`] when the value has another type.
 pub(crate) fn check_value_type(
     model: &'static ModelSchema,
-    field: &super::FieldSchema,
+    field: &FieldSchema,
     op: Op,
     value: &SqlValue,
 ) -> Result<(), QueryError> {
@@ -999,7 +1001,7 @@ impl PartialEq for SelectQuery {
             computed,
             index_hint,
         } = self;
-        std::ptr::eq(*model, other.model)
+        ptr::eq(*model, other.model)
             && *where_clause == other.where_clause
             && *search == other.search
             && *joins == other.joins
@@ -1033,7 +1035,7 @@ impl PartialEq for Join {
             on,
             project,
         } = self;
-        std::ptr::eq(*target, other.target)
+        ptr::eq(*target, other.target)
             && *alias == other.alias
             && *kind == other.kind
             && *on == other.on
@@ -1754,16 +1756,16 @@ struct ConflictKey<'a> {
 }
 
 impl std::hash::Hash for ConflictKey<'_> {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+    fn hash<H: Hasher>(&self, state: &mut H) {
         struct Feed<'h, H>(&'h mut H);
-        impl<H: std::hash::Hasher> std::fmt::Write for Feed<'_, H> {
-            fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        impl<H: Hasher> fmt::Write for Feed<'_, H> {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
                 self.0.write(s.as_bytes());
                 Ok(())
             }
         }
         for &k in self.idx {
-            let _ = std::fmt::Write::write_fmt(&mut Feed(state), format_args!("{:?}", self.row[k]));
+            let _ = fmt::Write::write_fmt(&mut Feed(state), format_args!("{:?}", self.row[k]));
             // Never in UTF-8: ends the cell, so cells cannot run together.
             state.write_u8(0xff);
         }
@@ -2567,7 +2569,7 @@ pub(crate) fn aggregate_field(
     model: &'static ModelSchema,
     joins: impl Iterator<Item = (&'static str, &'static ModelSchema)> + Clone,
     name: &str,
-) -> Option<&'static crate::core::FieldSchema> {
+) -> Option<&'static FieldSchema> {
     if let Some((alias, col)) = name.split_once('.') {
         let own = (alias == model.table).then_some(model);
         let joined = || joins.clone().find(|(a, _)| *a == alias).map(|(_, m)| m);
@@ -2606,7 +2608,7 @@ impl PartialEq for AggregateQuery {
             offset,
             source,
         } = self;
-        std::ptr::eq(*model, other.model)
+        ptr::eq(*model, other.model)
             && *joins == other.joins
             && *where_clause == other.where_clause
             && *group_by == other.group_by

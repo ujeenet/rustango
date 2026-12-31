@@ -36,12 +36,15 @@
 //! - Bodies over `max_body_bytes`, since we buffer the whole body.
 //! - Bodies with no known size (streams), and `206 Partial Content`.
 
+use crate::http::vary;
+use std::cell::RefCell;
 use std::future::Future;
+use std::io;
 use std::io::Write;
 use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 
-use axum::body::{Body, HttpBody as _};
+use axum::body::{Body, Bytes, HttpBody as _};
 use axum::http::header::{
     ACCEPT_ENCODING, ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, ETAG,
 };
@@ -188,7 +191,7 @@ impl Compressor {
             // A 206's `Content-Range` counts the raw bytes.
             && response.status() != StatusCode::PARTIAL_CONTENT
             && !headers.contains_key(CONTENT_ENCODING)
-            && !crate::http::vary::has_directive(response.headers(), "no-transform")
+            && !vary::has_directive(response.headers(), "no-transform")
             && !headers
                 .get(CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
@@ -336,7 +339,7 @@ async fn pack(cfg: Compressor, encoding: Encoding, response: Response<Body>) -> 
 /// let restored = decompress_string(&compressed).unwrap();
 /// assert_eq!(restored, original);
 /// ```
-pub fn compress_string(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+pub fn compress_string(bytes: &[u8]) -> io::Result<Vec<u8>> {
     encode(Encoding::Gzip, bytes, 6)
 }
 
@@ -362,7 +365,7 @@ pub fn compress_string(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
 ///
 /// # Errors
 /// As [`compress_string`].
-pub fn compress_string_with_level(bytes: &[u8], level: u32) -> std::io::Result<Vec<u8>> {
+pub fn compress_string_with_level(bytes: &[u8], level: u32) -> io::Result<Vec<u8>> {
     encode(Encoding::Gzip, bytes, level.min(9))
 }
 
@@ -371,7 +374,7 @@ pub fn compress_string_with_level(bytes: &[u8], level: u32) -> std::io::Result<V
 /// # Errors
 /// Returns `std::io::Error` for malformed gzip input: a truncated
 /// stream, bad magic bytes, or a checksum mismatch.
-pub fn decompress_string(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+pub fn decompress_string(bytes: &[u8]) -> io::Result<Vec<u8>> {
     use flate2::read::GzDecoder;
     use std::io::Read as _;
     let mut decoder = GzDecoder::new(bytes);
@@ -383,11 +386,7 @@ pub fn decompress_string(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
 /// Bodies from this size compress on the blocking pool, not the async worker.
 const BLOCKING_THRESHOLD: usize = 64 * 1024;
 
-async fn encode_off_runtime(
-    enc: Encoding,
-    bytes: axum::body::Bytes,
-    level: u32,
-) -> std::io::Result<Vec<u8>> {
+async fn encode_off_runtime(enc: Encoding, bytes: Bytes, level: u32) -> io::Result<Vec<u8>> {
     if matches!(enc, Encoding::Gzip) && bytes.len() < BLOCKING_THRESHOLD {
         return gzip_reused(&bytes, level);
     }
@@ -395,25 +394,25 @@ async fn encode_off_runtime(
 }
 
 /// Run `f` on `bytes`, on the blocking pool from [`BLOCKING_THRESHOLD`] up.
-async fn off_runtime<F>(bytes: axum::body::Bytes, f: F) -> std::io::Result<Vec<u8>>
+async fn off_runtime<F>(bytes: Bytes, f: F) -> io::Result<Vec<u8>>
 where
-    F: FnOnce(&[u8]) -> std::io::Result<Vec<u8>> + Send + 'static,
+    F: FnOnce(&[u8]) -> io::Result<Vec<u8>> + Send + 'static,
 {
     if bytes.len() < BLOCKING_THRESHOLD {
         return f(&bytes);
     }
     tokio::task::spawn_blocking(move || f(&bytes))
         .await
-        .map_err(std::io::Error::other)?
+        .map_err(io::Error::other)?
 }
 
 /// [`encode`] to gzip with this thread's compressor. Its state is about
 /// 300 KB, so making a new one costs more than compressing a small body. Not
 /// for the blocking pool, whose many threads would each keep one.
-fn gzip_reused(bytes: &[u8], level: u32) -> std::io::Result<Vec<u8>> {
+fn gzip_reused(bytes: &[u8], level: u32) -> io::Result<Vec<u8>> {
     thread_local! {
-        static LAST: std::cell::RefCell<Option<(u32, Compress)>> =
-            const { std::cell::RefCell::new(None) };
+        static LAST: RefCell<Option<(u32, Compress)>> =
+            const { RefCell::new(None) };
     }
     /// Deflate, no optional fields, no time, unknown system.
     const HEADER: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255];
@@ -451,7 +450,7 @@ fn gzip_reused(bytes: &[u8], level: u32) -> std::io::Result<Vec<u8>> {
     })
 }
 
-fn encode(enc: Encoding, bytes: &[u8], level: u32) -> std::io::Result<Vec<u8>> {
+fn encode(enc: Encoding, bytes: &[u8], level: u32) -> io::Result<Vec<u8>> {
     let level = Compression::new(level);
     match enc {
         Encoding::Gzip => {
@@ -533,12 +532,13 @@ fn ensure_vary(mut response: Response<Body>) -> Response<Body> {
 fn ensure_vary_in_place(headers: &mut axum::http::HeaderMap) {
     // Vary on Accept-Encoding so caches keep compressed and
     // uncompressed responses apart.
-    crate::http::vary::add_vary(headers, "Accept-Encoding");
+    vary::add_vary(headers, "Accept-Encoding");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::body::Prefixed;
     use axum::body::to_bytes;
     use axum::http::header::{CACHE_CONTROL, VARY};
     use axum::response::IntoResponse;
@@ -584,7 +584,7 @@ mod tests {
     }
 
     async fn req(app: Router, accept: Option<&str>, path: &str) -> Response<Body> {
-        let mut b = axum::http::Request::builder().uri(path);
+        let mut b = Request::builder().uri(path);
         if let Some(a) = accept {
             b = b.header(ACCEPT_ENCODING, a);
         }
@@ -864,7 +864,7 @@ mod tests {
                 "/stream",
                 get(|| async {
                     // No size hint: a stream.
-                    let body = Body::new(crate::http::body::Prefixed {
+                    let body = Body::new(Prefixed {
                         head: Some("y".repeat(32 * 1024).into()),
                         rest: Body::from("y".repeat(32 * 1024)),
                     });
@@ -889,7 +889,7 @@ mod tests {
             .route(
                 "/stream",
                 get(|| async {
-                    let body = Body::new(crate::http::body::Prefixed {
+                    let body = Body::new(Prefixed {
                         head: Some("y".repeat(2048).into()),
                         rest: Body::from("y".repeat(2048)),
                     });
@@ -908,14 +908,14 @@ mod tests {
     struct Failing;
 
     impl http_body::Body for Failing {
-        type Data = axum::body::Bytes;
-        type Error = std::io::Error;
+        type Data = Bytes;
+        type Error = io::Error;
 
         fn poll_frame(
-            self: std::pin::Pin<&mut Self>,
-            _: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
-            std::task::Poll::Ready(Some(Err(std::io::Error::other("upstream reset"))))
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+            Poll::Ready(Some(Err(io::Error::other("upstream reset"))))
         }
 
         fn size_hint(&self) -> http_body::SizeHint {
@@ -998,10 +998,10 @@ mod tests {
     async fn a_large_body_does_not_block_the_runtime() {
         let (tx, rx) = std::sync::mpsc::channel();
         tokio::spawn(async move { tx.send(()).unwrap() });
-        let body = axum::body::Bytes::from(vec![b'a'; BLOCKING_THRESHOLD]);
+        let body = Bytes::from(vec![b'a'; BLOCKING_THRESHOLD]);
         let out = off_runtime(body, move |b| {
             rx.recv_timeout(std::time::Duration::from_secs(5))
-                .map_err(|_| std::io::Error::other("the encoder held the runtime thread"))?;
+                .map_err(|_| io::Error::other("the encoder held the runtime thread"))?;
             encode(Encoding::Gzip, b, 6)
         })
         .await;
@@ -1063,7 +1063,7 @@ mod tests {
     fn decompress_rejects_garbage() {
         // Not a gzip stream — should error, not panic.
         let err = decompress_string(b"not actually gzipped bytes here").unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
@@ -1077,7 +1077,7 @@ mod tests {
         assert!(
             matches!(
                 err.kind(),
-                std::io::ErrorKind::InvalidInput | std::io::ErrorKind::UnexpectedEof
+                io::ErrorKind::InvalidInput | io::ErrorKind::UnexpectedEof
             ),
             "got unexpected error kind: {:?}",
             err.kind()

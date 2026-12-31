@@ -2,7 +2,7 @@
 //! re-exports it; it sits here so `SqlExecutor` and `TempHost` stay sealed in `sql`.
 
 use crate::sql::sqlx::Database;
-use crate::sql::{DbConn, PoolId};
+use crate::sql::{DbConn, PoolId, SchemaNames};
 
 /// A connection scoped to a tenant. Generic over the backend, named
 /// at every use (`TenantConn<sqlx::Postgres>`). For schema mode the connection comes from a per-tenant
@@ -50,11 +50,11 @@ impl<DB: Database> TenantConn<DB> {
 
     /// The names for `schema = "…"` on this connection: its schema's on a
     /// schema tenant (its pool may be the registry's), else its pool's.
-    pub(crate) fn schema_names(&self) -> crate::sql::SchemaNames {
+    pub(crate) fn schema_names(&self) -> SchemaNames {
         use crate::sql::schema_alias::{for_pool, names_for_tenant, schema_aliases_configured};
         let names = match &self.schema {
             Some(schema) if schema_aliases_configured() => names_for_tenant(schema),
-            Some(_) => crate::sql::SchemaNames::logical(),
+            Some(_) => SchemaNames::logical(),
             None => return for_pool(self.pool.pool()),
         };
         #[cfg(feature = "_dynmodels")]
@@ -89,7 +89,7 @@ impl<DB: Database> TenantConn<DB> {
 // `tenant_schema("dw", &conn)` for raw SQL on a held connection.
 impl<DB: Database> crate::sql::schema_alias::sealed::Sealed for TenantConn<DB> {}
 impl<DB: Database> crate::sql::SchemaSource for TenantConn<DB> {
-    fn schema_names(&self) -> crate::sql::SchemaNames {
+    fn schema_names(&self) -> SchemaNames {
         TenantConn::schema_names(self)
     }
     fn own_name(&self) -> Option<String> {

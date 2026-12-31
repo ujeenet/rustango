@@ -1,7 +1,9 @@
 //! How long a migration statement waits for a table or row lock: one
 //! setting for both engines, set on every connection a migration writes on.
 
-use crate::sql::{sqlx, DialectKind, PoolConn, PoolTx, PooledConn};
+use super::MigrateError;
+use crate::sql::{sqlx, DialectKind, ExecError, PoolConn, PoolTx, PooledConn};
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -22,10 +24,7 @@ tokio::task_local! {
 static INSTALLED_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Run `fut` with migrations whose statements wait at most `timeout` for a lock.
-pub async fn with_table_lock_timeout<F: std::future::Future>(
-    timeout: TableLockTimeout,
-    fut: F,
-) -> F::Output {
+pub async fn with_table_lock_timeout<F: Future>(timeout: TableLockTimeout, fut: F) -> F::Output {
     TABLE_LOCK_TIMEOUT.scope(timeout, fut).await
 }
 
@@ -33,9 +32,7 @@ pub async fn with_table_lock_timeout<F: std::future::Future>(
 /// [`with_lock_timeout`](super::with_lock_timeout)), for a task it spawns:
 /// a spawned task starts without task-locals.
 #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-pub(crate) fn carry<F: std::future::Future>(
-    fut: F,
-) -> impl std::future::Future<Output = F::Output> {
+pub(crate) fn carry<F: Future>(fut: F) -> impl Future<Output = F::Output> {
     let table = TABLE_LOCK_TIMEOUT.try_with(|t| *t).ok();
     let lock = super::runner::lock_timeout_in_scope();
     async move {
@@ -56,9 +53,7 @@ pub(crate) fn carry<F: std::future::Future>(
 ///
 /// # Errors
 /// A missing or out-of-range value.
-pub(crate) fn take_flag(
-    args: &mut Vec<String>,
-) -> Result<Option<TableLockTimeout>, super::MigrateError> {
+pub(crate) fn take_flag(args: &mut Vec<String>) -> Result<Option<TableLockTimeout>, MigrateError> {
     let Some(i) = args.iter().position(|a| a == "--table-lock-timeout") else {
         return Ok(None);
     };
@@ -66,9 +61,7 @@ pub(crate) fn take_flag(
         .get(i + 1)
         .and_then(|v| v.trim_end_matches('s').parse::<u64>().ok())
         .ok_or_else(|| {
-            super::MigrateError::Validation(
-                "`--table-lock-timeout` needs whole seconds, e.g. 30".into(),
-            )
+            MigrateError::Validation("`--table-lock-timeout` needs whole seconds, e.g. 30".into())
         })?;
     let t = TableLockTimeout::from_secs(secs)?;
     args.drain(i..=i + 1);
@@ -93,9 +86,9 @@ impl TableLockTimeout {
     /// # Errors
     /// [`MigrateError::Validation`](super::MigrateError::Validation) for 0
     /// or more than [`Self::MAX_SECS`].
-    pub fn from_secs(secs: u64) -> Result<Self, super::MigrateError> {
+    pub fn from_secs(secs: u64) -> Result<Self, MigrateError> {
         if secs == 0 || secs > Self::MAX_SECS {
-            return Err(super::MigrateError::Validation(format!(
+            return Err(MigrateError::Validation(format!(
                 "a table lock timeout of {secs}s: give 1 to {} seconds",
                 Self::MAX_SECS
             )));
@@ -191,10 +184,7 @@ impl TableLockTimeout {
     ///
     /// # Errors
     /// Driver errors.
-    pub(crate) async fn begin(
-        self,
-        conn: &mut PoolConn,
-    ) -> Result<PoolTx<'_>, crate::sql::ExecError> {
+    pub(crate) async fn begin(self, conn: &mut PoolConn) -> Result<PoolTx<'_>, ExecError> {
         let kind = conn.dialect().kind();
         if kind == DialectKind::Mysql {
             self.on_conn(conn).await?;
@@ -210,19 +200,18 @@ impl TableLockTimeout {
     /// when it is a lock wait that ran out, else unchanged.
     pub(crate) fn name(
         self,
-        e: super::MigrateError,
+        e: MigrateError,
         migration: &str,
         table: Option<&str>,
-    ) -> super::MigrateError {
+    ) -> MigrateError {
         let gave_up = match &e {
-            super::MigrateError::Driver(d)
-            | super::MigrateError::Exec(crate::sql::ExecError::Driver(d)) => is_lock_wait(d),
+            MigrateError::Driver(d) | MigrateError::Exec(ExecError::Driver(d)) => is_lock_wait(d),
             _ => false,
         };
         if !gave_up {
             return e;
         }
-        super::MigrateError::TableLocked {
+        MigrateError::TableLocked {
             migration: migration.to_owned(),
             table: table.map(str::to_owned),
             waited: self.0,

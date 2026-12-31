@@ -57,7 +57,12 @@
 //!   upload with [`Storage::metadata`]. `media` gives no direct-upload
 //!   ticket on an Azure disk; use `save_bytes`.
 
+use chrono::{DateTime, Utc};
+use std::collections::BTreeMap;
+use std::fmt;
 use std::fmt::Write as _;
+use std::time::Duration;
+use tokio::sync::Mutex;
 
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -216,8 +221,8 @@ impl AzureConfig {
     }
 }
 
-impl std::fmt::Debug for AzureConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for AzureConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AzureConfig")
             .field("account", &self.account)
             .field("account_key", &"<redacted>")
@@ -251,7 +256,7 @@ enum Auth {
     /// Bearer tokens for calls, a user delegation SAS from the cached key.
     Entra {
         credential: AzureCredential,
-        key: tokio::sync::Mutex<Option<DelegationKey>>,
+        key: Mutex<Option<DelegationKey>>,
     },
     /// A SAS token added to every call's query.
     Sas(String),
@@ -261,7 +266,7 @@ impl Auth {
     fn entra(credential: AzureCredential) -> Self {
         Self::Entra {
             credential,
-            key: tokio::sync::Mutex::new(None),
+            key: Mutex::new(None),
         }
     }
 }
@@ -493,7 +498,7 @@ impl AzureBlobStorage {
             Payload::Bytes(b) => b.len() as u64,
             Payload::Stream(_, len) => *len,
         };
-        let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap_or(0);
+        let now = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
         let date = crate::text::http_date::http_date(now);
         let mut ms: Vec<(&str, String)> = vec![
             ("x-ms-date", date),
@@ -567,14 +572,14 @@ impl AzureBlobStorage {
         &self,
         key: &str,
         permissions: &str,
-        ttl: std::time::Duration,
+        ttl: Duration,
         overrides: Option<(&str, &str)>,
     ) -> Result<String, StorageError> {
         validate_key(key)?;
         let secs = ttl.as_secs().clamp(1, MAX_PRESIGN_SECS);
         let secs = i64::try_from(secs).unwrap_or(i64::MAX);
-        let until = chrono::Utc::now() + chrono::Duration::seconds(secs);
-        let fmt = |t: chrono::DateTime<chrono::Utc>| t.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let until = Utc::now() + chrono::Duration::seconds(secs);
+        let fmt = |t: DateTime<Utc>| t.format("%Y-%m-%dT%H:%M:%SZ").to_string();
         match &self.auth {
             Auth::SharedKey(account_key) => Ok(self.sas_url_with(
                 key,
@@ -604,8 +609,8 @@ impl AzureBlobStorage {
     /// A user delegation key good until `until`, from `cached` or fetched.
     async fn delegation_key(
         &self,
-        cached: &tokio::sync::Mutex<Option<DelegationKey>>,
-        until: chrono::DateTime<chrono::Utc>,
+        cached: &Mutex<Option<DelegationKey>>,
+        until: DateTime<Utc>,
     ) -> Result<DelegationKey, StorageError> {
         let mut slot = cached.lock().await;
         if let Some(k) = slot.as_ref().filter(|k| k.covers(until)) {
@@ -1084,7 +1089,7 @@ impl Storage for AzureBlobStorage {
         Some(format!("{}{}", self.origin, self.path(key)))
     }
 
-    async fn presigned_get_url(&self, key: &str, ttl: std::time::Duration) -> Option<String> {
+    async fn presigned_get_url(&self, key: &str, ttl: Duration) -> Option<String> {
         self.sas_url(key, "r", ttl, download_override(key))
             .await
             .ok()
@@ -1093,7 +1098,7 @@ impl Storage for AzureBlobStorage {
     async fn presigned_put_url(
         &self,
         key: &str,
-        ttl: std::time::Duration,
+        ttl: Duration,
         put: &PutConditions,
     ) -> Option<String> {
         let permissions = if put.create_only { "c" } else { "cw" };
@@ -1105,10 +1110,7 @@ impl Storage for AzureBlobStorage {
         false
     }
 
-    fn presigned_put_headers(
-        &self,
-        put: &PutConditions,
-    ) -> std::collections::BTreeMap<String, String> {
+    fn presigned_put_headers(&self, put: &PutConditions) -> BTreeMap<String, String> {
         let mut headers = put.headers();
         headers.insert("x-ms-blob-type".to_owned(), "BlockBlob".to_owned());
         headers
@@ -1237,8 +1239,8 @@ fn blob_name(head: &str) -> Option<String> {
 }
 
 /// `<name>value</name>` pairs of a flat XML block, names lowercased.
-fn xml_children(block: &str) -> std::collections::BTreeMap<String, String> {
-    let mut out = std::collections::BTreeMap::new();
+fn xml_children(block: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
     let mut rest = block;
     while let Some(i) = rest.find('<') {
         let Some(j) = rest[i..].find('>') else { break };
@@ -1263,6 +1265,11 @@ mod tests {
         self, paced_body, serve, serve_counted, serve_many, Reply, Served,
     };
     use super::*;
+    use crate::http::url_codec;
+    use std::env;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
 
     /// Azurite's well-known development key.
     const DEV_KEY: &str =
@@ -1286,7 +1293,7 @@ mod tests {
             .1
             .split('&')
             .find_map(|p| p.strip_prefix(&format!("{name}=")))
-            .map(crate::http::url_codec::percent_decode_path)
+            .map(url_codec::percent_decode_path)
     }
 
     #[test]
@@ -1424,7 +1431,7 @@ mod tests {
     async fn sas_get_is_read_only_and_verifies() {
         let s = AzureBlobStorage::new(cfg()).unwrap();
         let url = s
-            .presigned_get_url("dir/a b.csv", std::time::Duration::from_secs(60))
+            .presigned_get_url("dir/a b.csv", Duration::from_secs(60))
             .await
             .unwrap();
         assert!(url.starts_with("https://acct.blob.core.windows.net/media/dir/a%20b.csv?"));
@@ -1449,7 +1456,7 @@ mod tests {
     async fn sas_get_downloads_active_types() {
         let s = AzureBlobStorage::new(cfg()).unwrap();
         let url = s
-            .presigned_get_url("up/page.HTML", std::time::Duration::from_secs(60))
+            .presigned_get_url("up/page.HTML", Duration::from_secs(60))
             .await
             .unwrap();
         assert_eq!(query(&url, "rscd").as_deref(), Some("attachment"));
@@ -1467,7 +1474,7 @@ mod tests {
         ));
         assert_eq!(query(&url, "sig").unwrap(), want);
         let csv = s
-            .presigned_get_url("up/a.csv", std::time::Duration::from_secs(60))
+            .presigned_get_url("up/a.csv", Duration::from_secs(60))
             .await
             .unwrap();
         assert_eq!(query(&csv, "rscd"), None);
@@ -1477,7 +1484,7 @@ mod tests {
     #[tokio::test]
     async fn create_only_put_cannot_overwrite() {
         let s = AzureBlobStorage::new(cfg()).unwrap();
-        let ttl = std::time::Duration::from_secs(60);
+        let ttl = Duration::from_secs(60);
         let once = PutConditions::new().content_length(3).create_only();
         let url = s.presigned_put_url("k", ttl, &once).await.unwrap();
         assert_eq!(query(&url, "sp").as_deref(), Some("c"));
@@ -1492,11 +1499,11 @@ mod tests {
     async fn sas_expiry_is_capped_at_seven_days() {
         let s = AzureBlobStorage::new(cfg()).unwrap();
         let url = s
-            .presigned_get_url("k", std::time::Duration::from_secs(30 * 86_400))
+            .presigned_get_url("k", Duration::from_secs(30 * 86_400))
             .await
             .unwrap();
-        let se = chrono::DateTime::parse_from_rfc3339(&query(&url, "se").unwrap()).unwrap();
-        let days = (se.with_timezone(&chrono::Utc) - chrono::Utc::now()).num_hours();
+        let se = DateTime::parse_from_rfc3339(&query(&url, "se").unwrap()).unwrap();
+        let days = (se.with_timezone(&Utc) - Utc::now()).num_hours();
         assert!((167..=168).contains(&days), "{days}h");
     }
 
@@ -1700,7 +1707,7 @@ mod tests {
             !head.to_ascii_lowercase().contains("authorization"),
             "{head}"
         );
-        let ttl = std::time::Duration::from_secs(60);
+        let ttl = Duration::from_secs(60);
         assert_eq!(s.presigned_get_url("a.txt", ttl).await, None);
         let err = s.sas_url("a.txt", "r", ttl, None).await.unwrap_err();
         assert!(err.to_string().contains("SAS"), "{err}");
@@ -1710,7 +1717,7 @@ mod tests {
     /// A transport error never shows the URL, which carries the SAS.
     #[tokio::test]
     async fn a_sas_never_reaches_an_error() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let ep = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
         let err = sas_storage(&ep).load("a.txt").await.unwrap_err();
@@ -1725,7 +1732,7 @@ mod tests {
     /// A server that promises 100 bytes, sends 2 and hangs up, forever.
     async fn short_body_server() -> String {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let ep = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
             while let Ok((mut sock, _)) = listener.accept().await {
@@ -1900,7 +1907,7 @@ mod tests {
             };
             // Later, so the head and the first chunk are on the wire.
             let tail = futures_util::stream::once(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
                 tail
             });
             let body = ByteStream::new(futures_util::StreamExt::chain(
@@ -1917,7 +1924,7 @@ mod tests {
                 "bytes declared"
             };
             assert!(err.to_string().contains(want), "{err}");
-            let got = tokio::time::timeout(std::time::Duration::from_secs(5), req);
+            let got = tokio::time::timeout(Duration::from_secs(5), req);
             let got = got.await.expect("no request was sent").unwrap();
             assert!(
                 !got.head.is_empty() && got.body_len < got.declared,
@@ -1950,8 +1957,6 @@ mod tests {
     /// The body is pulled only as fast as the server takes it.
     #[tokio::test]
     async fn save_stream_never_buffers_the_object() {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        use std::sync::Arc;
         let received = Arc::new(AtomicU64::new(0));
         let ahead = Arc::new(AtomicU64::new(0));
         let (ep, req) = serve_counted(201, String::new(), Vec::new(), Some(received.clone())).await;
@@ -1971,7 +1976,7 @@ mod tests {
     /// (and `_ENDPOINT` for Azurite).
     #[tokio::test]
     async fn live_round_trip_skipped_without_env() {
-        let var = |k: &str| std::env::var(format!("RUSTANGO_AZURE_TEST_{k}")).ok();
+        let var = |k: &str| env::var(format!("RUSTANGO_AZURE_TEST_{k}")).ok();
         let (Some(account), Some(account_key), Some(container)) =
             (var("ACCOUNT"), var("KEY"), var("CONTAINER"))
         else {
@@ -2011,7 +2016,7 @@ mod tests {
             .content_length(3)
             .create_only();
         let url = s
-            .presigned_put_url(&direct, std::time::Duration::from_secs(60), &put)
+            .presigned_put_url(&direct, Duration::from_secs(60), &put)
             .await
             .unwrap();
         let send = || {
@@ -2027,7 +2032,7 @@ mod tests {
             "a create-only URL replaced the blob"
         );
         let get = s
-            .presigned_get_url(&direct, std::time::Duration::from_secs(60))
+            .presigned_get_url(&direct, Duration::from_secs(60))
             .await
             .unwrap();
         assert_eq!(
@@ -2169,7 +2174,7 @@ mod tests {
                 .split(['?', '&', ' '])
                 .find_map(|p| p.strip_prefix("blockid="))
                 .unwrap();
-            let id = crate::http::url_codec::percent_decode_path(id);
+            let id = url_codec::percent_decode_path(id);
             assert!(
                 testing::header(&b.head, "if-none-match").is_none(),
                 "{}",
@@ -2304,8 +2309,6 @@ mod tests {
     /// Blocks stream as they arrive: memory stays well under one block.
     #[tokio::test]
     async fn block_upload_never_buffers_a_block() {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        use std::sync::Arc;
         let received = Arc::new(AtomicU64::new(0));
         let ahead = Arc::new(AtomicU64::new(0));
         let (ep, log) = serve_many(container(created(), |_| None), Some(received.clone())).await;
@@ -2333,7 +2336,7 @@ mod tests {
     /// `RUSTANGO_AZURE_TEST_*` is set.
     #[tokio::test]
     async fn live_block_upload_skipped_without_env() {
-        let var = |k: &str| std::env::var(format!("RUSTANGO_AZURE_TEST_{k}")).ok();
+        let var = |k: &str| env::var(format!("RUSTANGO_AZURE_TEST_{k}")).ok();
         let (Some(account), Some(account_key), Some(container)) =
             (var("ACCOUNT"), var("KEY"), var("CONTAINER"))
         else {
@@ -2407,6 +2410,7 @@ mod tests {
 mod entra_tests {
     use super::super::transport::testing::{serve_many, Reply, Served};
     use super::*;
+    use crate::http::url_codec;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -2421,7 +2425,7 @@ mod entra_tests {
             service: "b".into(),
             version: "2021-08-06".into(),
             value: B64.decode(KEY_B64).unwrap(),
-            expires: chrono::DateTime::parse_from_rfc3339("2030-01-07T00:00:00Z")
+            expires: DateTime::parse_from_rfc3339("2030-01-07T00:00:00Z")
                 .unwrap()
                 .into(),
         }
@@ -2473,7 +2477,7 @@ mod entra_tests {
     }
 
     fn key_xml() -> String {
-        let now = chrono::Utc::now();
+        let now = Utc::now();
         let ts = |d: i64| {
             (now + chrono::Duration::seconds(d))
                 .format(TS_FMT)
@@ -2676,7 +2680,7 @@ mod entra_tests {
     async fn presigned_urls_are_user_delegation_sas_with_one_cached_key() {
         let (ep, log) = cloud(false).await;
         let s = storage(&ep, AzureIdentity::managed_identity());
-        let ttl = std::time::Duration::from_secs(3600);
+        let ttl = Duration::from_secs(3600);
         let url = s.presigned_get_url("dir/a.csv", ttl).await.unwrap();
         let put = s
             .presigned_put_url("dir/b.csv", ttl, &PutConditions::new())
@@ -2690,7 +2694,7 @@ mod entra_tests {
                 .1
                 .split('&')
                 .find_map(|p| p.strip_prefix(&format!("{n}=")))
-                .map(crate::http::url_codec::percent_decode_path)
+                .map(url_codec::percent_decode_path)
         };
         assert_eq!(q(&url, "skoid").as_deref(), Some("oid-1"));
         assert_eq!(q(&url, "sktid").as_deref(), Some("tid-1"));
@@ -2744,14 +2748,14 @@ mod entra_tests {
     #[tokio::test]
     async fn each_containers_sas_names_its_own_container() {
         let (ep, _log) = cloud(false).await;
-        let ttl = std::time::Duration::from_secs(3600);
+        let ttl = Duration::from_secs(3600);
         let q = |u: &str, n: &str| {
             u.split_once('?')
                 .unwrap()
                 .1
                 .split('&')
                 .find_map(|p| p.strip_prefix(&format!("{n}=")))
-                .map(crate::http::url_codec::percent_decode_path)
+                .map(url_codec::percent_decode_path)
                 .unwrap()
         };
         let signs = |url: &str, container: &str| {

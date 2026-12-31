@@ -88,15 +88,17 @@
 //! [`never_cache`]: crate::cache::page::never_cache
 //! [`vary_on`]: crate::cache::page::vary_on
 
+use crate::http::{urls, vary};
+use crate::middleware::csp_nonce::Nonce;
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Once, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode};
 use tower::Service;
 
 use crate::cache::keyspace::{Area, KeySpace};
@@ -207,7 +209,7 @@ impl CachePageLayer {
             vary_on: Vec::new(),
             cache_query: false,
             cache_authenticated: false,
-            credential_headers: crate::http::vary::CREDENTIAL_HEADERS.to_vec(),
+            credential_headers: vary::CREDENTIAL_HEADERS.to_vec(),
             tenant_agnostic: false,
             query_key: Arc::new(QueryKey::Raw),
         }
@@ -606,10 +608,7 @@ where
             ) else {
                 return inner.call(req).await;
             };
-            let nonce = req
-                .extensions()
-                .get::<crate::middleware::csp_nonce::Nonce>()
-                .cloned();
+            let nonce = req.extensions().get::<Nonce>().cloned();
             let nonce = nonce.as_ref();
 
             // Cache hit?
@@ -620,7 +619,7 @@ where
                 {
                     let mut resp = stored.into_response(&vary);
                     if is_query {
-                        crate::http::vary::mark_private(resp.headers_mut());
+                        vary::mark_private(resp.headers_mut());
                     }
                     return Ok(resp);
                 }
@@ -648,11 +647,10 @@ where
             //     handler said no. This is a shared cache, so
             //     `private` counts.
             let status = resp.status();
-            let sets_cookie =
-                session_cookie_due || resp.headers().contains_key(axum::http::header::SET_COOKIE);
+            let sets_cookie = session_cookie_due || resp.headers().contains_key(header::SET_COOKIE);
             let cache_control_opt_out = ["no-store", "private", "no-cache"]
                 .iter()
-                .any(|d| crate::http::vary::has_directive(resp.headers(), d));
+                .any(|d| vary::has_directive(resp.headers(), d));
 
             if status != StatusCode::OK || sets_cookie || cache_control_opt_out {
                 return Ok(resp);
@@ -695,7 +693,7 @@ where
                 body: bytes.clone(),
             }
             // Only a nonce already drawn can be in the page.
-            .without_nonce(nonce.and_then(crate::middleware::csp_nonce::Nonce::drawn));
+            .without_nonce(nonce.and_then(Nonce::drawn));
             let Some(stored) = stored else {
                 let mut resp = Response::from_parts(parts, Body::from(bytes));
                 resp.headers_mut()
@@ -723,7 +721,7 @@ where
             // QUERY partitions on the request body, which `Vary`
             // cannot express, so keep it out of shared caches.
             if is_query {
-                crate::http::vary::mark_private(headers);
+                vary::mark_private(headers);
             }
             Ok(rebuilt)
         })
@@ -742,7 +740,7 @@ const X_CACHE_STATUS: HeaderName = HeaderName::from_static("x-cache-status");
 /// process, so a page cannot carry it on purpose.
 fn cached_nonce() -> &'static str {
     use rand::RngCore as _;
-    static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static TOKEN: OnceLock<String> = OnceLock::new();
     TOKEN.get_or_init(|| {
         let mut raw = [0u8; 16];
         rand::rngs::OsRng.fill_bytes(&mut raw);
@@ -808,7 +806,7 @@ async fn request_tenant(req: Request<Body>) -> (Request<Body>, Option<KeySpace>)
 /// Log once per process: a misplaced layer would otherwise just stop caching.
 #[cfg(feature = "tenancy")]
 fn warn_no_tenant_context() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
+    static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         tracing::warn!(
             target: "rustango::cache_page",
@@ -825,9 +823,9 @@ fn tenant_keyed(tenant_agnostic: bool) -> bool {
 
 /// The request's host and full path, as its keys hold them.
 fn request_page(req: &Request<Body>) -> (&str, &axum::http::Uri) {
-    let host = crate::http::urls::request_authority(req.headers(), req.uri()).unwrap_or("");
+    let host = urls::request_authority(req.headers(), req.uri()).unwrap_or("");
     // A nested router strips its prefix from `uri`; key on the full path.
-    let uri = crate::http::urls::original_uri(req.uri(), req.extensions());
+    let uri = urls::original_uri(req.uri(), req.extensions());
     (host, uri)
 }
 
@@ -977,7 +975,7 @@ fn unkeyed_vary(
     credentials: &[HeaderName],
 ) -> Option<String> {
     headers
-        .get_all(axum::http::header::VARY)
+        .get_all(header::VARY)
         .iter()
         .flat_map(|v| v.to_str().unwrap_or("*").split(','))
         .map(str::trim)
@@ -994,7 +992,7 @@ fn unkeyed_vary(
 
 /// Log once per process: an unkeyed `Vary` otherwise just stops caching.
 fn warn_unkeyed_vary(token: &str) {
-    static ONCE: std::sync::Once = std::sync::Once::new();
+    static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         tracing::warn!(
             target: "rustango::cache_page",
@@ -1031,7 +1029,7 @@ fn apply_vary_header(headers: &mut HeaderMap, vary_on: &[HeaderName]) {
         // Append rather than replace: the handler may have set its
         // own Vary, and repeated Vary headers are equivalent to one
         // comma-separated header.
-        headers.append(axum::http::header::VARY, v);
+        headers.append(header::VARY, v);
     }
 }
 
@@ -1114,7 +1112,7 @@ impl CachedPage {
         if let Some(body) = replace_bytes(&self.body, from.as_bytes(), to.as_bytes()) {
             self.body = body.into();
             // The length changed; hyper sets it from the body.
-            self.headers.remove(axum::http::header::CONTENT_LENGTH);
+            self.headers.remove(header::CONTENT_LENGTH);
             changed = true;
         }
         for value in self.headers.values_mut() {
@@ -1161,7 +1159,7 @@ impl CachedPage {
 
     /// A stored page for this request: its nonce swapped back in.
     /// `None` (a miss) when the page needs a nonce the request lacks.
-    fn with_nonce(mut self, nonce: Option<&crate::middleware::csp_nonce::Nonce>) -> Option<Self> {
+    fn with_nonce(mut self, nonce: Option<&Nonce>) -> Option<Self> {
         if let Some(token) = self.headers.remove(NONCE_MARK) {
             // Drawn only here: a page without the mark needs no nonce.
             self.swap(token.to_str().ok()?, nonce?.value());
@@ -1351,7 +1349,7 @@ where
 pub fn patch_vary_headers(headers: &mut HeaderMap, new_names: &[&str]) {
     for name in new_names.iter().map(|n| n.trim()) {
         if !name.is_empty() {
-            crate::http::vary::add_vary_name(headers, name);
+            vary::add_vary_name(headers, name);
         }
     }
 }
@@ -1361,12 +1359,13 @@ pub fn patch_vary_headers(headers: &mut HeaderMap, new_names: &[&str]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cache::InMemoryCache;
 
     /// A tenant invalidation bumps only the tenant counter, not a bare one.
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn invalidate_bumps_only_the_tenant_counter() {
-        let cache: BoxedCache = Arc::new(crate::cache::InMemoryCache::new());
+        let cache: BoxedCache = Arc::new(InMemoryCache::new());
         let layer = CachePageLayer::new(cache.clone());
         let acme = crate::core::tenant::TenantSlug::new(1, "acme");
         let page = PageKey::new("/p", "h").tenant(&acme);
@@ -1380,10 +1379,9 @@ mod tests {
     /// `invalidate` deletes the key the layer wrote under a locale layer.
     #[test]
     fn a_page_key_names_one_language() {
-        let layer = CachePageLayer::new(Arc::new(crate::cache::InMemoryCache::new()));
+        let layer = CachePageLayer::new(Arc::new(InMemoryCache::new()));
         let mut req = Request::get("/p").body(Body::empty()).unwrap();
-        req.headers_mut()
-            .insert(axum::http::header::HOST, "h".parse().unwrap());
+        req.headers_mut().insert(header::HOST, "h".parse().unwrap());
         req.extensions_mut()
             .insert(crate::i18n::middleware::ActiveLocale("fr".into()));
         let written = compute_cache_key(
@@ -1536,15 +1534,15 @@ mod tests {
     fn patch_vary_adds_to_empty_headers() {
         let mut h = HeaderMap::new();
         patch_vary_headers(&mut h, &["Cookie"]);
-        assert_eq!(h.get(axum::http::header::VARY).unwrap(), "Cookie");
+        assert_eq!(h.get(header::VARY).unwrap(), "Cookie");
     }
 
     #[test]
     fn patch_vary_extends_existing() {
         let mut h = HeaderMap::new();
-        h.insert(axum::http::header::VARY, HeaderValue::from_static("Cookie"));
+        h.insert(header::VARY, HeaderValue::from_static("Cookie"));
         patch_vary_headers(&mut h, &["Accept-Language"]);
-        let v = h.get(axum::http::header::VARY).unwrap().to_str().unwrap();
+        let v = h.get(header::VARY).unwrap().to_str().unwrap();
         assert!(v.contains("Cookie"));
         assert!(v.contains("Accept-Language"));
     }
@@ -1552,10 +1550,10 @@ mod tests {
     #[test]
     fn patch_vary_dedupes_case_insensitively() {
         let mut h = HeaderMap::new();
-        h.insert(axum::http::header::VARY, HeaderValue::from_static("Cookie"));
+        h.insert(header::VARY, HeaderValue::from_static("Cookie"));
         // Second "cookie" (lowercase) should not duplicate.
         patch_vary_headers(&mut h, &["cookie", "Accept-Language"]);
-        let v = h.get(axum::http::header::VARY).unwrap().to_str().unwrap();
+        let v = h.get(header::VARY).unwrap().to_str().unwrap();
         // Cookie should appear once.
         let count = v.matches(|c: char| c == ',').count() + 1;
         assert_eq!(count, 2, "expected 2 names, got: `{v}`");
@@ -1565,9 +1563,9 @@ mod tests {
     fn patch_vary_star_short_circuits() {
         // `Vary: *` is the strongest possible — don't downgrade.
         let mut h = HeaderMap::new();
-        h.insert(axum::http::header::VARY, HeaderValue::from_static("*"));
+        h.insert(header::VARY, HeaderValue::from_static("*"));
         patch_vary_headers(&mut h, &["Cookie", "Accept-Language"]);
-        let v = h.get(axum::http::header::VARY).unwrap().to_str().unwrap();
+        let v = h.get(header::VARY).unwrap().to_str().unwrap();
         assert_eq!(v, "*");
     }
 
@@ -1575,13 +1573,13 @@ mod tests {
     fn patch_vary_empty_input_is_noop() {
         let mut h = HeaderMap::new();
         patch_vary_headers(&mut h, &[]);
-        assert!(h.get(axum::http::header::VARY).is_none());
+        assert!(h.get(header::VARY).is_none());
     }
 
     #[test]
     fn patch_vary_skips_empty_names() {
         let mut h = HeaderMap::new();
         patch_vary_headers(&mut h, &["", "  ", "Cookie"]);
-        assert_eq!(h.get(axum::http::header::VARY).unwrap(), "Cookie");
+        assert_eq!(h.get(header::VARY).unwrap(), "Cookie");
     }
 }

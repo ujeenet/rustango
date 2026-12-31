@@ -9,7 +9,7 @@
 use std::sync::OnceLock;
 
 use rustango::core::SqlValue;
-use rustango::sql::{sqlx, Auto};
+use rustango::sql::{sqlx, Auto, PgPool};
 use rustango::Model;
 use tokio::sync::Mutex;
 
@@ -33,16 +33,16 @@ pub struct Post {
     pub deleted_at: Option<i64>,
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
+async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        rustango::sql::PgPool::connect(&url)
+        PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn fresh(pool: &rustango::sql::PgPool) {
+async fn fresh(pool: &PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "fll_post" CASCADE"#)
         .execute(pool)
         .await
@@ -73,7 +73,7 @@ async fn fresh(pool: &rustango::sql::PgPool) {
     .unwrap();
 }
 
-async fn cleanup(pool: &rustango::sql::PgPool) {
+async fn cleanup(pool: &PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "fll_post" CASCADE"#)
         .execute(pool)
         .await

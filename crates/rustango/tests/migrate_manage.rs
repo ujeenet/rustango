@@ -8,16 +8,18 @@
 //!   * `make_empty` produces a file with the right shape (pure, no DB)
 //!   * a smoke test per live subcommand confirming side effects
 
+use rustango::testkit::sql;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::{env, fs, process};
 
 use rustango::manage::migrate as manage;
 use rustango::migrate::{
-    self, append_data_op, file, make_data_migration, MigrateError, Migration, Operation,
-    SchemaChange, SchemaSnapshot, TableSnapshot,
+    self, append_data_op, file, make_data_migration, MigrateError, Migration, MigrationScope,
+    Operation, SchemaChange, SchemaSnapshot, TableSnapshot,
 };
 use rustango::sql::sqlx::{self, Row};
-use rustango::sql::PgPool;
+use rustango::sql::{PgPool, Pool};
 
 #[cfg(feature = "tenancy")]
 #[path = "support/scratch_db.rs"]
@@ -40,8 +42,8 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::Pool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
+async fn pool() -> Option<Pool> {
+    let url = env::var("DATABASE_URL").ok()?;
     let pg = PgPool::connect(&url)
         .await
         .expect("connect to DATABASE_URL");
@@ -50,22 +52,22 @@ async fn pool() -> Option<rustango::sql::Pool> {
 
 fn fresh_dir(label: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
-    let mut p = std::env::temp_dir();
+    let pid = process::id();
+    let mut p = env::temp_dir();
     p.push(format!("rustango_manage_{label}_{pid}_{n}"));
-    let _ = std::fs::remove_dir_all(&p);
+    let _ = fs::remove_dir_all(&p);
     p
 }
 
 fn unique_table(prefix: &str) -> String {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
+    let pid = process::id();
     format!("mg_{prefix}_{pid}_{n}")
 }
 
 fn unique_migration(prefix: &str, idx: u32) -> String {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
+    let pid = process::id();
     format!("{idx:04}_{prefix}_{pid}_{n}")
 }
 
@@ -83,19 +85,16 @@ fn snapshot_with_table(table_name: &str) -> SchemaSnapshot {
 
 fn write_migration(dir: &std::path::Path, mig: &Migration) {
     if !dir.exists() {
-        std::fs::create_dir_all(dir).unwrap();
+        fs::create_dir_all(dir).unwrap();
     }
     let path = dir.join(format!("{}.json", mig.name));
     file::write(&path, mig).unwrap();
 }
 
-async fn drop_table(pool: &rustango::sql::Pool, table: &str) {
+async fn drop_table(pool: &Pool, table: &str) {
     let pg = pool.as_postgres().expect("test pool is postgres");
     let sql = format!(r#"DROP TABLE IF EXISTS "{table}" CASCADE"#);
-    rustango::testkit::sql::query(&sql)
-        .execute(pg)
-        .await
-        .unwrap();
+    sql::query(&sql).execute(pg).await.unwrap();
 }
 
 /// Remove a ledger row if it is there.
@@ -105,7 +104,7 @@ async fn drop_table(pool: &rustango::sql::Pool, table: &str) {
 /// Unwrapping here made the suite's result depend on test ordering and on
 /// residue in the target database — five tests failed on a fresh DB and
 /// passed on the second run.
-async fn delete_ledger_entry(pool: &rustango::sql::Pool, name: &str) {
+async fn delete_ledger_entry(pool: &Pool, name: &str) {
     let pg = pool.as_postgres().expect("test pool is postgres");
     let _ = sqlx::query("DELETE FROM __rustango_migrations__ WHERE name = $1")
         .bind(name)
@@ -131,13 +130,13 @@ fn make_empty_writes_scaffold_with_empty_forward() {
     // File exists and round-trips.
     let loaded = file::load(&dir.join("0001_backfill_slugs.json")).unwrap();
     assert_eq!(loaded, mig);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn make_empty_picks_next_index_after_existing_migrations() {
     let dir = fresh_dir("next_index");
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
     // Seed a 0003.
     write_migration(
         &dir,
@@ -146,7 +145,7 @@ fn make_empty_picks_next_index_after_existing_migrations() {
             created_at: "2026-04-28T00:00:00Z".into(),
             prev: None,
             atomic: true,
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: snapshot_with_table("t"),
@@ -160,7 +159,7 @@ fn make_empty_picks_next_index_after_existing_migrations() {
     // Snapshot inherits predecessor's so a follow-up `makemigrations`
     // doesn't see a phantom diff.
     assert_eq!(mig.snapshot, snapshot_with_table("t"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------------- pure: make_data_migration ----------------
@@ -192,7 +191,7 @@ fn make_data_migration_creates_file_with_data_op() {
 
     let loaded = file::load(&dir.join("0001_backfill_slugs.json")).unwrap();
     assert_eq!(loaded, mig);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -206,7 +205,7 @@ fn make_data_migration_irreversible_when_no_reverse_sql() {
         }
         _ => panic!("expected Data op"),
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -219,7 +218,7 @@ fn make_data_migration_indexes_after_existing_chain() {
             created_at: "2026-01-01T00:00:00Z".into(),
             prev: None,
             atomic: true,
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: snapshot_with_table("t"),
@@ -233,7 +232,7 @@ fn make_data_migration_indexes_after_existing_chain() {
             created_at: "2026-01-01T00:00:00Z".into(),
             prev: Some("0001_initial".into()),
             atomic: true,
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: snapshot_with_table("t"),
@@ -243,7 +242,7 @@ fn make_data_migration_indexes_after_existing_chain() {
     let mig = make_data_migration(&dir, "backfill", "UPDATE t SET x = 1", None).unwrap();
     assert_eq!(mig.name, "0003_backfill");
     assert_eq!(mig.prev.as_deref(), Some("0002_add_col"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------------- pure: append_data_op ----------------
@@ -259,7 +258,7 @@ fn append_data_op_adds_op_to_existing_migration() {
             created_at: "2026-01-01T00:00:00Z".into(),
             prev: None,
             atomic: true,
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: snapshot_with_table("t"),
@@ -284,16 +283,16 @@ fn append_data_op_adds_op_to_existing_migration() {
         }
         _ => panic!("expected Data op"),
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn append_data_op_error_on_missing_migration() {
     let dir = fresh_dir("append_missing");
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
     let err = append_data_op(&dir, "0001_nonexistent", "SELECT 1", None).unwrap_err();
     assert!(matches!(err, MigrateError::Validation(_)));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------------- argv: add-data-op subcommand ----------------
@@ -303,8 +302,8 @@ async fn add_data_op_cmd_creates_new_migration() {
     let dir = fresh_dir("cmd_create");
     let mut out = Vec::<u8>::new();
     // add-data-op is pure file I/O — no DB needed. Pass a lazy pool.
-    let pg = rustango::sql::PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
-    let pool: rustango::sql::Pool = pg.into();
+    let pg = PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
+    let pool: Pool = pg.into();
     manage::run_with_writer(
         &pool,
         &dir,
@@ -326,21 +325,18 @@ async fn add_data_op_cmd_creates_new_migration() {
     assert!(output.contains("backfill_x"), "output: {output}");
     assert!(output.contains("reversible"), "output: {output}");
 
-    let files: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .collect();
+    let files: Vec<_> = fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).collect();
     assert_eq!(files.len(), 1);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
 async fn add_data_op_cmd_missing_sql_is_error() {
     let dir = fresh_dir("cmd_no_sql");
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
     let mut out = Vec::<u8>::new();
-    let pg = rustango::sql::PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
-    let pool: rustango::sql::Pool = pg.into();
+    let pg = PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
+    let pool: Pool = pg.into();
     let err = manage::run_with_writer(
         &pool,
         &dir,
@@ -350,7 +346,7 @@ async fn add_data_op_cmd_missing_sql_is_error() {
     .await
     .unwrap_err();
     assert!(matches!(err, MigrateError::Validation(_)));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------------- argv routing ----------------
@@ -449,7 +445,7 @@ async fn migrate_subcommand_applies_pending() {
             created_at: "2026-04-28T00:00:00Z".into(),
             prev: None,
             atomic: true,
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: snapshot_with_table(&table),
@@ -475,7 +471,7 @@ async fn migrate_subcommand_applies_pending() {
 
     drop_table(&pool, &table).await;
     delete_ledger_entry(&pool, &mig_name).await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -485,7 +481,7 @@ async fn migrate_to_target_subcommand_routes_correctly() {
         return;
     };
     let suffix = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
+    let pid = process::id();
     let names = [
         format!("0001_mt_{pid}_{suffix}_a"),
         format!("0002_mt_{pid}_{suffix}_b"),
@@ -509,7 +505,7 @@ async fn migrate_to_target_subcommand_routes_correctly() {
                 created_at: "2026-04-28T00:00:00Z".into(),
                 prev,
                 atomic: true,
-                scope: rustango::migrate::MigrationScope::default(),
+                scope: MigrationScope::default(),
                 replaces: Vec::new(),
                 merges: Vec::new(),
                 snapshot: snapshot_with_table(&tables[i]),
@@ -541,7 +537,7 @@ async fn migrate_to_target_subcommand_routes_correctly() {
     for t in &tables {
         drop_table(&pool, t).await;
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -551,7 +547,7 @@ async fn downgrade_subcommand_steps_back_one_by_default() {
         return;
     };
     let suffix = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
+    let pid = process::id();
     let names = [
         format!("0001_dg_{pid}_{suffix}_a"),
         format!("0002_dg_{pid}_{suffix}_b"),
@@ -575,7 +571,7 @@ async fn downgrade_subcommand_steps_back_one_by_default() {
                 created_at: "2026-04-28T00:00:00Z".into(),
                 prev,
                 atomic: true,
-                scope: rustango::migrate::MigrationScope::default(),
+                scope: MigrationScope::default(),
                 replaces: Vec::new(),
                 merges: Vec::new(),
                 snapshot: snapshot_with_table(&tables[i]),
@@ -608,7 +604,7 @@ async fn downgrade_subcommand_steps_back_one_by_default() {
     for t in &tables {
         drop_table(&pool, t).await;
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -618,13 +614,13 @@ async fn showmigrations_subcommand_runs_on_empty_dir() {
         return;
     };
     let dir = fresh_dir("show_empty");
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
     manage::run(&pool, &dir, args(&["showmigrations"]))
         .await
         .unwrap();
     // `status` is the same subcommand.
     manage::run(&pool, &dir, args(&["status"])).await.unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------------- v0.3.1: capturable output via run_with_writer ----------------
@@ -665,7 +661,7 @@ async fn migrate_dry_run_subcommand_prints_sql_no_writes() {
             created_at: "2026-04-28T00:00:00Z".into(),
             prev: None,
             atomic: true,
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: snapshot_with_table(&table),
@@ -708,7 +704,7 @@ async fn migrate_dry_run_subcommand_prints_sql_no_writes() {
     .unwrap();
     assert!(!exists, "dry-run subcommand must not create the table");
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -718,13 +714,13 @@ async fn migrate_dry_run_subcommand_with_target_is_rejected() {
         return;
     };
     let dir = fresh_dir("dry_run_target");
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
 
     let err = manage::run(&pool, &dir, args(&["migrate", "0001_x", "--dry-run"]))
         .await
         .unwrap_err();
     assert!(format!("{err}").contains("dry-run"));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -744,7 +740,7 @@ async fn run_with_writer_captures_migrate_output() {
             created_at: "2026-04-28T00:00:00Z".into(),
             prev: None,
             atomic: true,
-            scope: rustango::migrate::MigrationScope::default(),
+            scope: MigrationScope::default(),
             replaces: Vec::new(),
             merges: Vec::new(),
             snapshot: snapshot_with_table(&table),
@@ -765,7 +761,7 @@ async fn run_with_writer_captures_migrate_output() {
 
     drop_table(&pool, &table).await;
     delete_ledger_entry(&pool, &mig_name).await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -788,7 +784,7 @@ async fn makemigrations_empty_via_run_writes_scaffold() {
     assert!(path.exists(), "expected file at {}", path.display());
     let mig = file::load(&path).unwrap();
     assert!(mig.forward.is_empty(), "scaffold has empty forward");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------------- about / check / docs / version ----------------
@@ -796,8 +792,8 @@ async fn makemigrations_empty_via_run_writes_scaffold() {
 #[tokio::test]
 async fn version_command_prints_framework_version() {
     let dir = fresh_dir("version");
-    let pg = rustango::sql::PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
-    let pool: rustango::sql::Pool = pg.into();
+    let pg = PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
+    let pool: Pool = pg.into();
     let mut out = Vec::<u8>::new();
     manage::run_with_writer(&pool, &dir, args(&["version"]), &mut out)
         .await
@@ -810,8 +806,8 @@ async fn version_command_prints_framework_version() {
 #[tokio::test]
 async fn version_dash_dash_alias_works() {
     let dir = fresh_dir("version_alias");
-    let pg = rustango::sql::PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
-    let pool: rustango::sql::Pool = pg.into();
+    let pg = PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
+    let pool: Pool = pg.into();
     let mut out = Vec::<u8>::new();
     manage::run_with_writer(&pool, &dir, args(&["--version"]), &mut out)
         .await
@@ -822,8 +818,8 @@ async fn version_dash_dash_alias_works() {
 #[tokio::test]
 async fn docs_command_prints_url() {
     let dir = fresh_dir("docs");
-    let pg = rustango::sql::PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
-    let pool: rustango::sql::Pool = pg.into();
+    let pg = PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
+    let pool: Pool = pg.into();
     let mut out = Vec::<u8>::new();
     manage::run_with_writer(&pool, &dir, args(&["docs"]), &mut out)
         .await
@@ -834,8 +830,8 @@ async fn docs_command_prints_url() {
 #[tokio::test]
 async fn help_lists_new_commands() {
     let dir = fresh_dir("help_new");
-    let pg = rustango::sql::PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
-    let pool: rustango::sql::Pool = pg.into();
+    let pg = PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
+    let pool: Pool = pg.into();
     let mut out = Vec::<u8>::new();
     manage::run_with_writer(&pool, &dir, args(&["--help"]), &mut out)
         .await
@@ -852,16 +848,16 @@ async fn help_lists_new_commands() {
 #[cfg(feature = "tenancy")]
 #[tokio::test]
 async fn migrate_from_a_dir_without_system_restores_the_schema() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Ok(url) = env::var("DATABASE_URL") else {
         return;
     };
     let _g = live_lock().lock().await;
     let db = ScratchDb::create(&url, "rustango_1988").await;
     let pg = PgPool::connect(db.url()).await.unwrap();
-    let pool: rustango::sql::Pool = pg.clone().into();
+    let pool: Pool = pg.clone().into();
 
     let first = fresh_dir("1988a").join("migrations");
-    std::fs::create_dir_all(&first).unwrap();
+    fs::create_dir_all(&first).unwrap();
     manage::run(&pool, &first, args(&["migrate"]))
         .await
         .unwrap();
@@ -877,7 +873,7 @@ async fn migrate_from_a_dir_without_system_restores_the_schema() {
     // Not audit's: its `ensure_table` recreates its own indexes.
     let index: String = {
         let sys = first.parent().unwrap().join("system/migrations");
-        let migs = rustango::migrate::file::list_dir(&sys).unwrap();
+        let migs = file::list_dir(&sys).unwrap();
         let live: Vec<String> = sqlx::query_scalar("SELECT indexname::text FROM pg_indexes")
             .fetch_all(&pg)
             .await
@@ -894,13 +890,13 @@ async fn migrate_from_a_dir_without_system_restores_the_schema() {
             .map(|i| i.name.clone())
             .expect("a live system index to drop")
     };
-    rustango::testkit::sql::query(&format!("DROP INDEX \"{index}\""))
+    sql::query(&format!("DROP INDEX \"{index}\""))
         .execute(&pg)
         .await
         .unwrap();
 
     let second = fresh_dir("1988b").join("migrations");
-    std::fs::create_dir_all(&second).unwrap();
+    fs::create_dir_all(&second).unwrap();
     let result = manage::run(&pool, &second, args(&["migrate"])).await;
     let present: (i64, i64) = sqlx::query_as(
         "SELECT (SELECT COUNT(*) FROM information_schema.tables \

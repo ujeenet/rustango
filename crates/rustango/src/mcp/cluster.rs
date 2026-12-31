@@ -5,6 +5,8 @@
 //! Off until [`McpEvents::install`] (`Cli::mcp_events`): then nothing here
 //! runs a query, and a change reaches the streams of its own process only.
 
+use super::notifications;
+use crate::boot_slot::BootSlot;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
@@ -52,7 +54,7 @@ struct Installed {
     keys: OnceLock<Keys>,
 }
 
-static INSTALLED: crate::boot_slot::BootSlot<Option<Installed>> = crate::boot_slot::BootSlot::new();
+static INSTALLED: BootSlot<Option<Installed>> = BootSlot::new();
 
 impl Installed {
     fn keys(&self) -> Result<&Keys, SessionSecretError> {
@@ -142,11 +144,11 @@ impl Kind {
     fn methods(self) -> &'static [&'static str] {
         match self {
             Self::Grants => &[
-                super::notifications::TOOLS_CHANGED,
-                super::notifications::PROMPTS_CHANGED,
-                super::notifications::RESOURCES_CHANGED,
+                notifications::TOOLS_CHANGED,
+                notifications::PROMPTS_CHANGED,
+                notifications::RESOURCES_CHANGED,
             ],
-            Self::Tools => &[super::notifications::TOOLS_CHANGED],
+            Self::Tools => &[notifications::TOOLS_CHANGED],
         }
     }
 }
@@ -215,7 +217,7 @@ pub(crate) async fn changed(
     let tenant = tenant.clone();
     crate::sql::after_commit_on(pool, move || {
         for method in kind.methods() {
-            super::notifications::notify(&tenant, agent, method);
+            notifications::notify(&tenant, agent, method);
         }
     });
     Ok(())

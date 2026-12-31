@@ -24,12 +24,20 @@
 //! reading path that can forget it. The same goes for event messages,
 //! which carry connection diagnoses.
 
+use crate::core::tenant::Org;
 use crate::core::TextEnum as _;
+use crate::core::UpdateQuery;
+use crate::sql;
+use chrono::{DateTime, Utc};
 use serde::Serialize;
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::atomic::AtomicU32;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::core::Column as _;
-use crate::sql::{Auto, ExecError, FetcherPool, Pool, UpdaterPool};
+use crate::sql::{Auto, ExecError, FetcherPool, Pool, PoolTx, UpdaterPool};
 
 use super::error::TenancyError;
 
@@ -252,11 +260,11 @@ pub struct ProvisioningRun {
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the run started.")]
     #[rustango(verbose_name = "Started at")]
-    pub started_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub started_at: Auto<DateTime<Utc>>,
 
     #[rustango(help_text = "When the run ended.")]
     #[rustango(verbose_name = "Finished at")]
-    pub finished_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
 }
 
 /// One thing that happened during a run.
@@ -312,7 +320,7 @@ pub struct ProvisioningEvent {
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the step was recorded.")]
     #[rustango(verbose_name = "At")]
-    pub at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub at: Auto<DateTime<Utc>>,
 }
 
 /// Open a run, before any work starts.
@@ -466,8 +474,8 @@ impl RunText {
     }
 }
 
-impl std::fmt::Display for RunText {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for RunText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
@@ -476,17 +484,17 @@ impl std::fmt::Display for RunText {
 /// logged once per tenant, under a reference the stored text repeats.
 pub(crate) struct RunLog {
     run_id: i64,
-    next_ref: std::sync::atomic::AtomicU32,
+    next_ref: AtomicU32,
     /// Tenant slug to the reference its first failure was logged under.
-    refs: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    refs: Mutex<HashMap<String, String>>,
 }
 
 impl RunLog {
     pub(crate) fn new(run_id: i64) -> Self {
         Self {
             run_id,
-            next_ref: std::sync::atomic::AtomicU32::new(1),
-            refs: std::sync::Mutex::new(std::collections::HashMap::new()),
+            next_ref: AtomicU32::new(1),
+            refs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -500,12 +508,12 @@ impl RunLog {
         &self,
         slug: &str,
         what: &'static str,
-        cause: &dyn std::fmt::Display,
+        cause: &dyn fmt::Display,
     ) -> RunText {
         self.withhold(slug, what.to_owned(), cause)
     }
 
-    fn withhold(&self, slug: &str, what: String, cause: &dyn std::fmt::Display) -> RunText {
+    fn withhold(&self, slug: &str, what: String, cause: &dyn fmt::Display) -> RunText {
         let mut refs = self
             .refs
             .lock()
@@ -769,7 +777,7 @@ pub(crate) async fn forget_media_lists(registry: &Pool, ids: Vec<i64>) -> Result
             .where_(ProvisioningEvent::id.is_in(ids.to_vec()))
             .compile_delete()
             .map_err(ExecError::from)?;
-        crate::sql::delete_pool(&gone, registry).await?;
+        sql::delete_pool(&gone, registry).await?;
     }
     Ok(())
 }
@@ -799,22 +807,22 @@ pub(crate) async fn append_note(
 /// # Errors
 /// A registry write failure.
 pub async fn attach_org(registry: &Pool, run_id: i64, org_id: i64) -> Result<(), TenancyError> {
-    crate::sql::update_pool(&attach_query(run_id, org_id)?, registry).await?;
+    sql::update_pool(&attach_query(run_id, org_id)?, registry).await?;
     Ok(())
 }
 
 /// [`attach_org`] in the transaction that inserts the tenant, so a process
 /// killed between the two leaves neither.
 pub(crate) async fn attach_org_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     run_id: i64,
     org_id: i64,
 ) -> Result<(), ExecError> {
-    crate::sql::update_tx(&attach_query(run_id, org_id)?, tx).await?;
+    sql::update_tx(&attach_query(run_id, org_id)?, tx).await?;
     Ok(())
 }
 
-fn attach_query(run_id: i64, org_id: i64) -> Result<crate::core::UpdateQuery, ExecError> {
+fn attach_query(run_id: i64, org_id: i64) -> Result<UpdateQuery, ExecError> {
     ProvisioningRun::objects()
         .where_(ProvisioningRun::id.eq(run_id))
         .update()
@@ -848,7 +856,7 @@ pub async fn finish_run_text(
         .update()
         .set("state", state.as_str())
         .set("error", error.map(RunText::as_str))
-        .set("finished_at", chrono::Utc::now())
+        .set("finished_at", Utc::now())
         .execute(registry)
         .await?;
     Ok(())
@@ -950,15 +958,15 @@ pub async fn open_migrate_run(
 pub async fn open_operation_run(
     registry: &Pool,
     kind: RunKind,
-    org: &crate::core::tenant::Org,
+    org: &Org,
     requested_by: Option<&str>,
 ) -> Result<ProvisioningRun, TenancyError> {
     use crate::sql::FetcherTx as _;
     // One open at a time per tenant: the Org row's lock (SQLite: the write
     // lock) makes a second open wait, then see the first one's run.
-    let mut tx = crate::sql::own_transaction(registry).await?;
-    crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::id.eq(org.id.require()?))
+    let mut tx = sql::own_transaction(registry).await?;
+    Org::objects()
+        .where_(Org::id.eq(org.id.require()?))
         .select_for_update()
         .fetch_tx(&mut tx)
         .await?;
@@ -997,9 +1005,9 @@ pub async fn open_operation_run(
 }
 
 async fn insert_operation_run(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     kind: RunKind,
-    org: &crate::core::tenant::Org,
+    org: &Org,
     requested_by: Option<&str>,
 ) -> Result<ProvisioningRun, TenancyError> {
     let mut run = ProvisioningRun {
@@ -1091,7 +1099,7 @@ async fn is_stale(
     let Some(last) = last_sign_of(registry, run).await? else {
         return Ok(false);
     };
-    Ok(chrono::Utc::now() - last > stale_after(after))
+    Ok(Utc::now() - last > stale_after(after))
 }
 
 fn stale_after(after: Duration) -> chrono::Duration {
@@ -1102,7 +1110,7 @@ fn stale_after(after: Duration) -> chrono::Duration {
 async fn last_sign_of(
     registry: &Pool,
     run: &ProvisioningRun,
-) -> Result<Option<chrono::DateTime<chrono::Utc>>, TenancyError> {
+) -> Result<Option<DateTime<Utc>>, TenancyError> {
     let last_event = ProvisioningEvent::objects()
         .where_(ProvisioningEvent::run_id.eq(run.id.require()?))
         .order_by(&[("seq", true)])
@@ -1122,7 +1130,7 @@ async fn retry_hint(registry: &Pool, run: &ProvisioningRun) -> Result<String, Te
         return Ok(String::new());
     };
     let retry = last + stale_after(STALE_RUN_AFTER);
-    let at = |t: chrono::DateTime<chrono::Utc>| t.format("%Y-%m-%d %H:%M:%S UTC");
+    let at = |t: DateTime<Utc>| t.format("%Y-%m-%d %H:%M:%S UTC");
     Ok(format!(
         ". Its last step was at {}. If its process has stopped, try again after {}",
         at(last),
@@ -1144,7 +1152,7 @@ async fn close_interrupted(registry: &Pool, id: i64) -> Result<bool, TenancyErro
             "error",
             Some("interrupted: the process running it stopped before it finished"),
         )
-        .set("finished_at", chrono::Utc::now())
+        .set("finished_at", Utc::now())
         .set("idempotency_key", None::<String>)
         .execute(registry)
         .await?;
@@ -1315,7 +1323,7 @@ pub(crate) fn left_inactive(run: &ProvisioningRun) -> String {
 /// does, since the write's transaction may still roll back.
 #[cfg(feature = "admin")]
 pub(crate) async fn activation_refused_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
+    tx: &mut PoolTx<'_>,
     org_id: i64,
 ) -> Result<Option<String>, ExecError> {
     use crate::sql::FetcherTx as _;
@@ -1335,7 +1343,7 @@ pub(crate) async fn activation_refused_tx(
 /// Unlink `org_id` from every provision run that did not succeed: a running
 /// one can still end failed. Called once the org is live, or was until now, so
 /// a retry never resumes it and an old failure never keeps it off.
-pub(crate) fn forget_unsucceeded_runs(org_id: i64) -> Result<crate::core::UpdateQuery, ExecError> {
+pub(crate) fn forget_unsucceeded_runs(org_id: i64) -> Result<UpdateQuery, ExecError> {
     ProvisioningRun::objects()
         .where_(ProvisioningRun::org_id.eq(Some(org_id)))
         .where_(ProvisioningRun::kind.eq(RunKind::Provision.as_str().to_owned()))
@@ -1348,7 +1356,7 @@ pub(crate) fn forget_unsucceeded_runs(org_id: i64) -> Result<crate::core::Update
 
 /// [`forget_unsucceeded_runs`], run on its own.
 pub(crate) async fn unlink_unsucceeded_runs(registry: &Pool, org_id: i64) -> Result<(), ExecError> {
-    crate::sql::update_pool(&forget_unsucceeded_runs(org_id)?, registry).await?;
+    sql::update_pool(&forget_unsucceeded_runs(org_id)?, registry).await?;
     Ok(())
 }
 
@@ -1366,10 +1374,7 @@ pub(crate) async fn unlink_unsucceeded_runs(registry: &Pool, org_id: i64) -> Res
 ///
 /// # Errors
 /// A registry write failure.
-pub async fn prune_runs(
-    registry: &Pool,
-    cutoff: chrono::DateTime<chrono::Utc>,
-) -> Result<usize, TenancyError> {
+pub async fn prune_runs(registry: &Pool, cutoff: DateTime<Utc>) -> Result<usize, TenancyError> {
     let stale: Vec<ProvisioningRun> = ProvisioningRun::objects()
         .where_(ProvisioningRun::finished_at.lt(Some(cutoff)))
         .fetch(registry)

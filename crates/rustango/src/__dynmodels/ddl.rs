@@ -12,6 +12,11 @@
 //! - [`Found`]: the live table and what uses it, from the engine's catalog reader.
 //! - `change_table` in the runner: the steps run as a migration's do.
 
+#[cfg(feature = "tenancy")]
+use crate::tenancy::{TenantDb, TenantPools};
+use crate::{migrate, sql};
+#[cfg(feature = "admin")]
+use axum::http::Extensions;
 use std::future::Future;
 #[cfg(feature = "tenancy")]
 use std::sync::Arc;
@@ -24,7 +29,7 @@ use crate::core::{AggregateQuery, Expr, FieldSchema, FieldType, ModelSchema, Sql
 use crate::migrate::v2::catalog::{self, read_table};
 use crate::migrate::v2::render::TableRef;
 use crate::migrate::v2::run::{binlog_refuses_routines, BINLOG_REFUSES};
-use crate::migrate::{LockScope, MigrateError, SchemaChange, SchemaSnapshot};
+use crate::migrate::{ddl, LockScope, MigrateError, SchemaChange, SchemaSnapshot};
 use crate::sql::{routines, DialectKind, Pool};
 #[cfg(feature = "tenancy")]
 use crate::sql::{PoolRole, TenantPlace};
@@ -153,8 +158,8 @@ impl DdlTarget {
     /// # Errors
     /// The tenant's pool does not open.
     #[cfg(feature = "tenancy")]
-    pub async fn tenant<DB: crate::tenancy::TenantDb>(
-        pools: &Arc<crate::tenancy::TenantPools<DB>>,
+    pub async fn tenant<DB: TenantDb>(
+        pools: &Arc<TenantPools<DB>>,
         org: &Org,
     ) -> Result<Self, String> {
         let rows = pools.scoped_pool(org).await.map_err(|e| e.to_string())?;
@@ -168,7 +173,7 @@ impl DdlTarget {
         rows: Pool,
     ) -> Result<Self, String> {
         if org.storage_mode == StorageMode::Schema
-            && crate::sql::tenant_schema_of(&rows).as_deref() != Some(org.effective_schema())
+            && sql::tenant_schema_of(&rows).as_deref() != Some(org.effective_schema())
         {
             return Err(format!(
                 "tenant `{}`'s pool does not name its schema",
@@ -184,9 +189,9 @@ impl DdlTarget {
     /// Put `org`'s target on an admin request, for [`Self::of_admin`]: the
     /// admin finds its tenant itself, so no tenant context names the pools.
     #[cfg(all(feature = "admin", feature = "tenancy"))]
-    pub(crate) fn offer<DB: crate::tenancy::TenantDb>(
-        request: &mut axum::http::Extensions,
-        pools: &Arc<crate::tenancy::TenantPools<DB>>,
+    pub(crate) fn offer<DB: TenantDb>(
+        request: &mut Extensions,
+        pools: &Arc<TenantPools<DB>>,
         org: &Org,
         rows: &Pool,
     ) {
@@ -205,7 +210,7 @@ impl DdlTarget {
     /// # Errors
     /// As [`Self::own`].
     #[cfg(feature = "admin")]
-    pub fn of_admin(request: &axum::http::Extensions, pool: &Pool) -> Result<Self, String> {
+    pub fn of_admin(request: &Extensions, pool: &Pool) -> Result<Self, String> {
         let offered = request.get::<Self>().cloned();
         offered.map_or_else(|| Self::own(pool), Ok)
     }
@@ -226,7 +231,7 @@ impl DdlTarget {
     /// # Errors
     /// A value or an operator that DDL cannot carry here.
     pub fn condition(&self, expr: &WhereExpr, columns: &[&str]) -> Result<String, String> {
-        crate::sql::inline_condition(self.rows.dialect(), expr, slots(0), columns)
+        sql::inline_condition(self.rows.dialect(), expr, slots(0), columns)
     }
 
     /// `expr` over [`column_slot`]s of `columns`, for a generated column.
@@ -234,7 +239,7 @@ impl DdlTarget {
     /// # Errors
     /// As [`Self::condition`].
     pub fn expr(&self, expr: &Expr, columns: &[&str]) -> Result<String, String> {
-        crate::sql::inline_expr(self.rows.dialect(), expr, slots(0), columns)
+        sql::inline_expr(self.rows.dialect(), expr, slots(0), columns)
     }
 
     /// `query` for a view, over the places of [`query_slot`] and [`table_slot`]:
@@ -257,7 +262,7 @@ impl DdlTarget {
                 names[i * SLOTS + place] = column;
             }
         }
-        let sql = crate::sql::inline_query(self.rows.dialect(), query, &names)?;
+        let sql = sql::inline_query(self.rows.dialect(), query, &names)?;
         Ok(StoredQuery { sql, columns })
     }
 
@@ -318,7 +323,7 @@ fn slots(table: usize) -> &'static ModelSchema {
             FieldSchema::new(name, name, ty)
         });
         let fields = fields.collect();
-        let name = format!("{}{}:", crate::sql::COLUMN_SLOT, TABLES * SLOTS + table);
+        let name = format!("{}{}:", sql::COLUMN_SLOT, TABLES * SLOTS + table);
         let name = leak.str(&name);
         let mut model = ModelSchema::new(name, name);
         model.fields = leak.slice(fields);
@@ -328,7 +333,7 @@ fn slots(table: usize) -> &'static ModelSchema {
 }
 
 fn slot_name(place: usize, ty: FieldType) -> String {
-    format!("{}{place}:{ty:?}", crate::sql::COLUMN_SLOT)
+    format!("{}{place}:{ty:?}", sql::COLUMN_SLOT)
 }
 
 /// How many places [`column_slot`] has: the most columns of one table.
@@ -397,7 +402,7 @@ pub async fn apply_change<C: Changer>(
     names: &[&str],
     by: &mut C,
 ) -> Result<Result<C::Out, C::Error>, ChangeError> {
-    crate::sql::refuse_ddl_in_block(&target.rows, crate::sql::Ddl::NonTransactional)
+    sql::refuse_ddl_in_block(&target.rows, crate::sql::Ddl::NonTransactional)
         .map_err(|e| ChangeError::Failed(e.to_string()))?;
     let (pool, schema) = target.open().await.map_err(failed)?;
     if schema.is_some() {
@@ -415,10 +420,10 @@ pub async fn apply_change<C: Changer>(
         Some(s) => LockScope::Schema(s.clone()),
         _ => LockScope::Session,
     };
-    let held = crate::migrate::with_migrate_lock_held_v2(&pool, &scope, || async {
+    let held = migrate::with_migrate_lock_held_v2(&pool, &scope, || async {
         Ok(locked(&pool, schema.as_deref(), names, by).await)
     });
-    match crate::migrate::with_lock_timeout(LOCK_WAIT, held).await {
+    match migrate::with_lock_timeout(LOCK_WAIT, held).await {
         Ok(done) => done,
         Err(e) => Err(failed(e)),
     }
@@ -447,7 +452,7 @@ async fn locked<C: Changer>(
         Err(why) => Err(ChangeError::NotBegun(why)),
         Ok((first, last)) if changes.is_empty() && first.is_empty() && last.is_empty() => Ok(()),
         Ok((first, last)) => {
-            crate::migrate::change_table(pool, names[0], first, changes, last, &before, after)
+            migrate::change_table(pool, names[0], first, changes, last, &before, after)
                 .await
                 .map_err(failed)
         }
@@ -468,7 +473,7 @@ async fn view_steps(
     let mut invoker = false;
     if postgres && !views.is_empty() {
         let sql = "SELECT current_setting('server_version_num')";
-        let version: Vec<(String,)> = crate::sql::raw_query_pool(sql, Vec::new(), pool)
+        let version: Vec<(String,)> = sql::raw_query_pool(sql, Vec::new(), pool)
             .await
             .map_err(|e| e.to_string())?;
         let version = version.first().and_then(|v| v.0.parse::<u32>().ok());
@@ -478,7 +483,7 @@ async fn view_steps(
     for v in views {
         let name = match v {
             ViewChange::Make { name, query } => {
-                last.extend(crate::sql::create_view(
+                last.extend(sql::create_view(
                     d,
                     name,
                     &query.columns,
@@ -490,9 +495,9 @@ async fn view_steps(
             ViewChange::Drop { name } => name,
         };
         if postgres {
-            first.push(crate::sql::drop_view(d, name));
+            first.push(sql::drop_view(d, name));
         } else if matches!(v, ViewChange::Drop { .. }) {
-            last.push(crate::sql::drop_view(d, name));
+            last.push(sql::drop_view(d, name));
         }
     }
     Ok((first, last))
@@ -582,7 +587,7 @@ async fn steps_around(
                 body,
             } => {
                 let columns: Vec<&str> = args.iter().map(|a| a.0.as_str()).collect();
-                let body = crate::sql::inline_expr(d, body, slots(0), &columns);
+                let body = sql::inline_expr(d, body, slots(0), &columns);
                 // One that is not ours is no longer replaced: that is an error.
                 let ours = there.iter().any(|(_, same)| *same);
                 let made =
@@ -620,7 +625,7 @@ pub async fn server_version(pool: &Pool) -> Result<String, crate::sql::ExecError
     let Some(sql) = pool.dialect().server_version_sql() else {
         return Ok(String::new());
     };
-    let rows: Vec<(String,)> = crate::sql::raw_query_pool(sql, Vec::new(), pool).await?;
+    let rows: Vec<(String,)> = sql::raw_query_pool(sql, Vec::new(), pool).await?;
     Ok(rows.into_iter().next().map(|r| r.0).unwrap_or_default())
 }
 
@@ -629,7 +634,7 @@ fn failed(e: MigrateError) -> ChangeError {
         MigrateError::LockTimeout(_) | MigrateError::TableLocked { .. } => ChangeError::Busy,
         // Its own text is about migration files.
         MigrateError::PartiallyApplied { source, .. } => {
-            ChangeError::Failed(crate::sql::driver_message(&source).to_string())
+            ChangeError::Failed(sql::driver_message(&source).to_string())
         }
         e => ChangeError::Failed(e.to_string()),
     }
@@ -638,11 +643,11 @@ fn failed(e: MigrateError) -> ChangeError {
 /// The name a migration gives the relation of `column`.
 #[must_use]
 pub fn fk_constraint_name(table: &str, column: &str) -> String {
-    crate::migrate::ddl::fk_constraint_name(table, column)
+    ddl::fk_constraint_name(table, column)
 }
 
 /// The name a migration gives the unique constraint of `column`.
 #[must_use]
 pub fn unique_constraint_name(table: &str, column: &str) -> String {
-    crate::migrate::ddl::unique_constraint_name(table, column)
+    ddl::unique_constraint_name(table, column)
 }

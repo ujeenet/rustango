@@ -50,7 +50,7 @@
 //!
 //! [`format_datetime`]: crate::text::dateformat::format_datetime
 
-use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Offset, TimeZone, Timelike};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Offset, TimeZone, Timelike, Weekday};
 
 /// Format a `DateTime` with the single-character codes;
 /// the module doc has the table. Fields and the zone codes
@@ -179,6 +179,7 @@ mod tera_filters {
     use super::{format_date, format_datetime, time_format};
     use crate::i18n::timezone::localtime;
     use crate::text::dateparse::{parse_date, parse_datetime, parse_time};
+    use crate::text::tera_adapter;
     use serde_json::{to_value, Value};
     use std::collections::HashMap;
     use tera::Tera;
@@ -211,14 +212,8 @@ mod tera_filters {
     /// The names avoid Tera's own `date` filter, which stays free for
     /// anyone using its strftime syntax.
     pub fn register_filters(tera: &mut Tera) {
-        tera.register_filter(
-            "dateformat",
-            crate::text::tera_adapter::adapt_filter(dateformat),
-        );
-        tera.register_filter(
-            "timeformat",
-            crate::text::tera_adapter::adapt_filter(timeformat),
-        );
+        tera.register_filter("dateformat", tera_adapter::adapt_filter(dateformat));
+        tera.register_filter("timeformat", tera_adapter::adapt_filter(timeformat));
     }
 
     fn fmt_arg(args: &HashMap<String, Value>) -> String {
@@ -229,10 +224,7 @@ mod tera_filters {
             .to_owned()
     }
 
-    fn dateformat(
-        value: &Value,
-        args: &HashMap<String, Value>,
-    ) -> crate::text::tera_adapter::Result<Value> {
+    fn dateformat(value: &Value, args: &HashMap<String, Value>) -> tera_adapter::Result<Value> {
         let fmt = fmt_arg(args);
         let s = match value {
             Value::String(s) => s.as_str(),
@@ -247,10 +239,7 @@ mod tera_filters {
         Ok(value.clone())
     }
 
-    fn timeformat(
-        value: &Value,
-        args: &HashMap<String, Value>,
-    ) -> crate::text::tera_adapter::Result<Value> {
+    fn timeformat(value: &Value, args: &HashMap<String, Value>) -> tera_adapter::Result<Value> {
         let fmt = fmt_arg(args);
         let s = match value {
             Value::String(s) => s.as_str(),
@@ -390,27 +379,27 @@ fn full_month(m: u32) -> &'static str {
     }
 }
 
-fn short_weekday(d: chrono::Weekday) -> &'static str {
+fn short_weekday(d: Weekday) -> &'static str {
     match d {
-        chrono::Weekday::Mon => "Mon",
-        chrono::Weekday::Tue => "Tue",
-        chrono::Weekday::Wed => "Wed",
-        chrono::Weekday::Thu => "Thu",
-        chrono::Weekday::Fri => "Fri",
-        chrono::Weekday::Sat => "Sat",
-        chrono::Weekday::Sun => "Sun",
+        Weekday::Mon => "Mon",
+        Weekday::Tue => "Tue",
+        Weekday::Wed => "Wed",
+        Weekday::Thu => "Thu",
+        Weekday::Fri => "Fri",
+        Weekday::Sat => "Sat",
+        Weekday::Sun => "Sun",
     }
 }
 
-fn full_weekday(d: chrono::Weekday) -> &'static str {
+fn full_weekday(d: Weekday) -> &'static str {
     match d {
-        chrono::Weekday::Mon => "Monday",
-        chrono::Weekday::Tue => "Tuesday",
-        chrono::Weekday::Wed => "Wednesday",
-        chrono::Weekday::Thu => "Thursday",
-        chrono::Weekday::Fri => "Friday",
-        chrono::Weekday::Sat => "Saturday",
-        chrono::Weekday::Sun => "Sunday",
+        Weekday::Mon => "Monday",
+        Weekday::Tue => "Tuesday",
+        Weekday::Wed => "Wednesday",
+        Weekday::Thu => "Thursday",
+        Weekday::Fri => "Friday",
+        Weekday::Sat => "Saturday",
+        Weekday::Sun => "Sunday",
     }
 }
 

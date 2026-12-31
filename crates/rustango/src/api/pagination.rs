@@ -80,6 +80,8 @@
 //! [`Cursor`]: crate::api::pagination::Cursor
 //! [`CursorPage`]: crate::api::pagination::CursorPage
 
+use crate::hex;
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// Page metadata for `LinkHeaderBuilder::with_page_info`.
@@ -252,7 +254,7 @@ impl PageLinks {
 
     /// Render the bundle as a JSON object to embed in a list response.
     #[must_use]
-    pub fn to_value(&self) -> serde_json::Value {
+    pub fn to_value(&self) -> Value {
         let mut m = serde_json::Map::new();
         for (k, v) in [
             ("current", &self.current),
@@ -262,10 +264,10 @@ impl PageLinks {
             ("last", &self.last),
         ] {
             if let Some(url) = v {
-                m.insert(k.into(), serde_json::Value::String(url.clone()));
+                m.insert(k.into(), Value::String(url.clone()));
             }
         }
-        serde_json::Value::Object(m)
+        Value::Object(m)
     }
 
     /// Render the RFC 5988 `Link:` header value:
@@ -1161,7 +1163,7 @@ where
             d: self.direction,
         };
         let json = serde_json::to_vec(&wire).expect("cursor position must serialize cleanly");
-        crate::hex::hex_encode(&json)
+        hex::hex_encode(&json)
     }
 }
 
@@ -1176,7 +1178,7 @@ where
     /// - [`CursorError::Json`] when the bytes do not match the
     ///   expected position shape.
     pub fn decode(s: &str) -> Result<Self, CursorError> {
-        let bytes = crate::hex::hex_decode(s).map_err(CursorError::Decode)?;
+        let bytes = hex::hex_decode(s).map_err(CursorError::Decode)?;
         let wire: CursorWire<T> =
             serde_json::from_slice(&bytes).map_err(|e| CursorError::Json(e.to_string()))?;
         Ok(Self {

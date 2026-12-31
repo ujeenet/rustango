@@ -33,6 +33,8 @@
 //! redirect would put it in the URL bar, the history, the referrer and
 //! every access log between here and the browser.
 
+use crate::auth::password_validators;
+use crate::core::Model;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, Response};
@@ -190,7 +192,7 @@ async fn page(
     ctx.insert("totp_reset", &cfg!(feature = "totp"));
     ctx.insert(
         "password_min_length",
-        &crate::auth::password_validators::BUILTIN_FORM_MIN_LENGTH,
+        &password_validators::BUILTIN_FORM_MIN_LENGTH,
     );
     paged.inject(&mut ctx, "/operators", "");
     ctx.insert("error", &error);
@@ -200,10 +202,7 @@ async fn page(
         ctx.insert("new_password", plain);
     }
 
-    super::insert_field_text(
-        &mut ctx,
-        <crate::tenancy::Operator as crate::core::Model>::SCHEMA,
-    );
+    super::insert_field_text(&mut ctx, <crate::tenancy::Operator as Model>::SCHEMA);
     let mut resp = render(state, "op_operators.html", &ctx);
     if secret.is_some() {
         // A page body holding a plaintext password must not sit in a
@@ -377,7 +376,7 @@ pub(super) async fn operator_reset_password(
     // of the old one.
     match crate::auth::passwords::store_password_change(
         &state.registry,
-        <auth::Operator as crate::core::Model>::SCHEMA,
+        <auth::Operator as Model>::SCHEMA,
         &target.id,
         &target.password_hash,
         &hash,
@@ -469,7 +468,7 @@ fn chosen_password(generate: bool, typed: &str, confirm: &str) -> Result<String,
     if typed != confirm {
         return Err("The password and its confirmation did not match.".into());
     }
-    crate::auth::password_validators::check_builtin_form_password(typed).map_err(|e| e.message)?;
+    password_validators::check_builtin_form_password(typed).map_err(|e| e.message)?;
     Ok(typed.to_owned())
 }
 
@@ -543,6 +542,7 @@ async fn audit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::secrets;
 
     #[test]
     fn a_generated_password_needs_no_typing_and_refuses_both() {
@@ -555,7 +555,7 @@ mod tests {
             "generated password should be at least 20 chars, got {}",
             p.chars().count()
         );
-        let typed = crate::testkit::secrets::password("typed");
+        let typed = secrets::password("typed");
         assert!(
             chosen_password(true, &typed, &typed).is_err(),
             "supplying both is ambiguous and should be refused"
@@ -564,10 +564,7 @@ mod tests {
 
     #[test]
     fn a_typed_password_must_be_confirmed_and_long_enough() {
-        let (good, other) = (
-            crate::testkit::secrets::password("typed"),
-            crate::testkit::secrets::password("other"),
-        );
+        let (good, other) = (secrets::password("typed"), secrets::password("other"));
         assert!(chosen_password(false, "", "").is_err(), "empty");
         assert!(
             chosen_password(false, &good, &other).is_err(),

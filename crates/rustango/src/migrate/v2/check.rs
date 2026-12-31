@@ -1,11 +1,18 @@
 //! `dbmigrate check` (11.2): load, replay and render for every configured
 //! backend, the defaults rules of 2.6, and models vs the chain.
 
+use super::ledger::Ledger;
+use super::load::{Loaded, Project};
+use super::make::MakeOptions;
+use super::norm::Tok;
+use crate::sql;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt;
 use std::path::Path;
 
 use super::format::Op;
 use super::state::{Backend, CheckBody, ColumnDef};
-use super::LoadError;
+use super::{catalog, format, load, make, render, replay, run, step, Code, LoadError};
 use crate::migrate::snapshot::SchemaSnapshot;
 use crate::sql::Pool;
 
@@ -23,8 +30,8 @@ pub(crate) struct Finding {
     pub(crate) msg: String,
 }
 
-impl std::fmt::Display for Finding {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Finding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let tag = match self.severity {
             Severity::Error => "error",
             Severity::Warning => "warning",
@@ -56,10 +63,10 @@ pub(crate) async fn check(
     models: Option<&Models>,
     pool: Option<&Pool>,
 ) -> Result<Vec<Finding>, LoadError> {
-    let project = super::load::load_project(dir)?;
-    super::load::replay(&project)?;
+    let project = load::load_project(dir)?;
+    load::replay(&project)?;
     for &b in backends {
-        super::render::render_project(&project, b, super::render::Place::Logical)?;
+        render::render_project(&project, b, super::render::Place::Logical)?;
     }
     let mut out: Vec<Finding> = crate::migrate::library::stale_warnings(&project.libraries)
         .into_iter()
@@ -75,20 +82,20 @@ pub(crate) async fn check(
     let mut checks: Vec<(String, String)> = Vec::new();
     // Each chain in canonical order, one state per configured database, so
     // an op sees the state it runs on.
-    super::load::walk_chains(&project, |_, i, state, ctx| {
+    load::walk_chains(&project, |_, i, state, ctx| {
         let f = &project.files[i];
         // A checkpoint brings its state in whole; its kept ops are data ops.
-        if f.file.kind == super::format::Kind::Checkpoint {
-            super::replay::apply_file(state, &f.file, &f.at, ctx)?;
+        if f.file.kind == format::Kind::Checkpoint {
+            replay::apply_file(state, &f.file, &f.at, ctx)?;
         }
         let mut created = super::replay::Created::default();
         for (i, env) in f.file.operations.iter().enumerate() {
-            if f.file.kind == super::format::Kind::Checkpoint {
+            if f.file.kind == format::Kind::Checkpoint {
                 break;
             }
             let op_at = format!("{}#/operations/{i}", f.at);
             let mut after = state.clone();
-            super::replay::apply(&mut after, &env.op, &op_at, ctx, &mut created)?;
+            replay::apply(&mut after, &env.op, &op_at, ctx, &mut created)?;
             let mut ops = vec![env.op.clone()];
             ops.extend(env.op.nested(&f.at)?);
             for op in &ops {
@@ -189,8 +196,8 @@ pub(crate) async fn check(
             }
         }
         if let Some(pool) = pool {
-            let b = super::run::backend_of(pool);
-            if let Err(e) = super::catalog::default_runs(pool, c, text).await {
+            let b = run::backend_of(pool);
+            if let Err(e) = catalog::default_runs(pool, c, text).await {
                 out.push(Finding {
                     severity: Severity::Error,
                     at: at.clone(),
@@ -211,13 +218,13 @@ pub(crate) async fn check(
     out.extend(batch_findings(&project, known.as_ref()).await?);
     out.extend(contract_findings(&project, known.as_ref()));
     for (folder, models) in folders {
-        let opts = super::make::MakeOptions {
+        let opts = MakeOptions {
             backends: backends.to_vec(),
             dry_run: true,
             tenancy,
-            ..super::make::MakeOptions::default()
+            ..MakeOptions::default()
         };
-        if let Some(made) = super::make::make(dir, folder, models, &opts)? {
+        if let Some(made) = make::make(dir, folder, models, &opts)? {
             let app = super::adopt::app_label(crate::migrate::file::project_root_of(dir), folder);
             let fix = match project.libraries.iter().find(|m| m.app == app) {
                 Some(m) => format!(
@@ -245,22 +252,22 @@ pub(crate) async fn check(
 /// step are errors; a step no op names is a warning, as is (online) a
 /// step whose code changed after it ran.
 fn step_findings(
-    project: &super::load::Project,
+    project: &Project,
     dir: &Path,
     known: Option<&Known<'_>>,
 ) -> Result<Vec<Finding>, LoadError> {
     let at = dir.display().to_string();
     let mut out = Vec::new();
-    if let Err(e) = super::step::refuse_duplicates() {
+    if let Err(e) = step::refuse_duplicates() {
         out.push(Finding {
             severity: Severity::Error,
             at: at.clone(),
             msg: e,
         });
     }
-    let b = known.map_or(Backend::Postgres, |k| super::run::backend_of(k.pool));
-    let mut named = std::collections::BTreeSet::new();
-    let mut apps = std::collections::BTreeSet::new();
+    let b = known.map_or(Backend::Postgres, |k| run::backend_of(k.pool));
+    let mut named = BTreeSet::new();
+    let mut apps = BTreeSet::new();
     for f in &project.files {
         apps.insert(f.file.app.clone());
         for env in &f.file.operations {
@@ -294,7 +301,7 @@ fn step_findings(
     if let Some(known) = known {
         use super::step::CodeMatch;
         for ((app, id), was) in &known.step_hashes {
-            if let Some(s) = super::step::registered(app, id).first() {
+            if let Some(s) = step::registered(app, id).first() {
                 let found = s.matches(was);
                 if matches!(found, CodeMatch::Unclear | CodeMatch::Changed) {
                     out.push(Finding {
@@ -316,7 +323,7 @@ fn step_findings(
 /// is an error unless `offline`; online, a pending contract file whose
 /// expand ancestor is pending too is `MV2-W012` (old replicas may still
 /// read the shape it drops).
-fn contract_findings(project: &super::load::Project, known: Option<&Known<'_>>) -> Vec<Finding> {
+fn contract_findings(project: &Project, known: Option<&Known<'_>>) -> Vec<Finding> {
     use super::format::Phase;
     let mut out = Vec::new();
     for f in &project.files {
@@ -330,7 +337,7 @@ fn contract_findings(project: &super::load::Project, known: Option<&Known<'_>>) 
             || f.file
                 .operations
                 .iter()
-                .any(|e| super::make::is_contract_op(&e.op));
+                .any(|e| make::is_contract_op(&e.op));
         if batched && contract && !f.file.offline {
             out.push(Finding {
                 severity: Severity::Error,
@@ -344,8 +351,8 @@ fn contract_findings(project: &super::load::Project, known: Option<&Known<'_>>) 
     let Some(known) = known else {
         return out;
     };
-    let pending = |l: &super::load::Loaded| !known.applied(l);
-    let by_id: std::collections::HashMap<(&str, &str), &super::load::Loaded> = project
+    let pending = |l: &Loaded| !known.applied(l);
+    let by_id: HashMap<(&str, &str), &Loaded> = project
         .files
         .iter()
         .map(|l| ((l.file.app.as_str(), l.file.id.as_str()), l))
@@ -390,33 +397,28 @@ fn contract_findings(project: &super::load::Project, known: Option<&Known<'_>>) 
 /// What an online `check` reads: `pool`'s ledger and each configured database's.
 struct Known<'a> {
     pool: &'a Pool,
-    done: std::collections::HashSet<(String, String)>,
+    done: HashSet<(String, String)>,
     step_hashes: Vec<((String, String), String)>,
 }
 
 impl<'a> Known<'a> {
-    async fn read(
-        pool: &'a Pool,
-        project: &super::load::Project,
-        tenancy: bool,
-    ) -> Result<Self, LoadError> {
+    async fn read(pool: &'a Pool, project: &Project, tenancy: bool) -> Result<Self, LoadError> {
         let mut pools = vec![pool.clone()];
-        let named = super::load::databases(project)?;
+        let named = load::databases(project)?;
         pools.extend(named.into_iter().filter_map(crate::orm::databases::get));
-        let mut done = std::collections::HashSet::new();
+        let mut done = HashSet::new();
         let mut step_hashes = Vec::new();
         for p in &pools {
             done.extend(applied_files(p).await?);
-            let hashes = super::ledger::Ledger::default_names().step_hashes(p).await;
-            step_hashes.extend(
-                hashes.map_err(|e| LoadError::new(super::Code::Io, "ledger", e.to_string()))?,
-            );
+            let hashes = Ledger::default_names().step_hashes(p).await;
+            step_hashes
+                .extend(hashes.map_err(|e| LoadError::new(Code::Io, "ledger", e.to_string()))?);
         }
         // The registry's ledger never has them; the tenants' are not read here.
         // A file newer than every tenant's cached head is on none of them.
         if tenancy {
             let head = fleet_head(pool).await?;
-            let there = |l: &&super::load::Loaded| {
+            let there = |l: &&Loaded| {
                 l.file.target == super::state::Target::Tenant
                     && head.as_ref().is_none_or(|h| l.file.id <= *h)
             };
@@ -430,7 +432,7 @@ impl<'a> Known<'a> {
         })
     }
 
-    fn applied(&self, l: &super::load::Loaded) -> bool {
+    fn applied(&self, l: &Loaded) -> bool {
         self.done.contains(&(l.file.app.clone(), l.file.id.clone()))
     }
 }
@@ -440,8 +442,7 @@ impl<'a> Known<'a> {
 #[cfg(feature = "tenancy")]
 async fn fleet_head(registry: &Pool) -> Result<Option<String>, LoadError> {
     let tenants = super::ledger::cache_all(registry).await;
-    let tenants =
-        tenants.map_err(|e| LoadError::new(super::Code::Io, "tenant cache", e.to_string()))?;
+    let tenants = tenants.map_err(|e| LoadError::new(Code::Io, "tenant cache", e.to_string()))?;
     Ok(tenants.into_iter().filter_map(|(_, _, head, _)| head).max())
 }
 
@@ -452,13 +453,11 @@ async fn fleet_head(_: &Pool) -> Result<Option<String>, LoadError> {
 
 /// The `(app, id)` of every file the connected database has applied, counting
 /// a row in a newer release's state (it may be applied; it is not pending here).
-async fn applied_files(
-    pool: &Pool,
-) -> Result<std::collections::HashSet<(String, String)>, LoadError> {
-    Ok(super::ledger::Ledger::default_names()
+async fn applied_files(pool: &Pool) -> Result<HashSet<(String, String)>, LoadError> {
+    Ok(Ledger::default_names()
         .rows(pool)
         .await
-        .map_err(|e| LoadError::new(super::Code::Io, "ledger", e.to_string()))?
+        .map_err(|e| LoadError::new(Code::Io, "ledger", e.to_string()))?
         .into_iter()
         .filter(|r| {
             r.state == super::ledger::RowState::Applied
@@ -472,18 +471,17 @@ async fn applied_files(
 /// allowed (online, not for applied files); online, `MV2-W011` above the
 /// long-move row threshold.
 async fn batch_findings(
-    project: &super::load::Project,
+    project: &Project,
     known: Option<&Known<'_>>,
 ) -> Result<Vec<Finding>, LoadError> {
     use super::run::LONG_MOVE_ROWS;
     let mut out = Vec::new();
     let pool = known.map(|k| k.pool);
     // Where each batched table is: its file's state, then this database's names.
-    let mut logical: std::collections::HashMap<(usize, String), Option<String>> =
-        std::collections::HashMap::new();
+    let mut logical: HashMap<(usize, String), Option<String>> = HashMap::new();
     let placement = match pool {
         Some(pool) => {
-            super::load::replay_with(project, |_, i, st| {
+            load::replay_with(project, |_, i, st| {
                 for env in &project.files[i].file.operations {
                     if let Op::DataSql { batch: Some(b), .. }
                     | Op::DataRust { batch: Some(b), .. } = &env.op
@@ -499,7 +497,7 @@ async fn batch_findings(
             Some(
                 crate::migrate::places::Placement::for_run(pool)
                     .await
-                    .map_err(|e| LoadError::new(super::Code::Io, "placement", e.to_string()))?,
+                    .map_err(|e| LoadError::new(Code::Io, "placement", e.to_string()))?,
             )
         }
         None => None,
@@ -534,9 +532,9 @@ async fn batch_findings(
                     table: b.table.clone(),
                     schema,
                 };
-                let est = super::catalog::estimate_rows(pool, &table)
+                let est = catalog::estimate_rows(pool, &table)
                     .await
-                    .map_err(|e| LoadError::new(super::Code::Io, &at, e.to_string()))?;
+                    .map_err(|e| LoadError::new(Code::Io, &at, e.to_string()))?;
                 if let Some(n) = est.filter(|n| u64::try_from(*n).unwrap_or(0) > LONG_MOVE_ROWS) {
                     out.push(Finding {
                         severity: Severity::Warning,
@@ -559,7 +557,7 @@ async fn sqlite_memory(c: &ColumnDef, text: &str) -> Result<(), String> {
     let pool = Pool::connect("sqlite::memory:")
         .await
         .map_err(|e| e.to_string())?;
-    let r = super::catalog::default_runs(&pool, c, text).await;
+    let r = catalog::default_runs(&pool, c, text).await;
     pool.close().await;
     r
 }
@@ -622,23 +620,20 @@ const EXPR_WORDS: &[&str] = &[
 fn reserved_names(sql: &str, backends: &[Backend], at: &str) -> Vec<Finding> {
     let mut out = Vec::new();
     for &b in backends {
-        let kind = super::render::dialect(b).kind();
+        let kind = render::dialect(b).kind();
         let Ok(toks) = super::norm::tokenize(kind, sql) else {
             continue;
         };
         for (i, t) in toks.iter().enumerate() {
-            let super::norm::Tok::Ident(w) = &t.tok else {
+            let Tok::Ident(w) = &t.tok else {
                 continue;
             };
             let bare = sql[t.start..]
                 .chars()
                 .next()
                 .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
-            let call = matches!(
-                toks.get(i + 1).map(|n| &n.tok),
-                Some(super::norm::Tok::LParen)
-            );
-            let cast = i > 0 && matches!(&toks[i - 1].tok, super::norm::Tok::Op(o) if o == "::");
+            let call = matches!(toks.get(i + 1).map(|n| &n.tok), Some(Tok::LParen));
+            let cast = i > 0 && matches!(&toks[i - 1].tok, Tok::Op(o) if o == "::");
             if !bare || call || cast || EXPR_WORDS.contains(&w.as_str()) || !kind.is_reserved(w) {
                 continue;
             }
@@ -697,8 +692,8 @@ fn known(b: Backend, t: &str) -> bool {
         }
         Backend::Mysql => matches!(n, "(UTC_TIMESTAMP(6))" | "(UUID())" | "('{}')" | "('[]')"),
         Backend::Sqlite => {
-            n == format!("(strftime('{}','now'))", crate::sql::SQLITE_DATETIME_FORMAT)
-                || n == crate::sql::SQLITE_UUID_V4
+            n == format!("(strftime('{}','now'))", sql::SQLITE_DATETIME_FORMAT)
+                || n == sql::SQLITE_UUID_V4
         }
     }
 }

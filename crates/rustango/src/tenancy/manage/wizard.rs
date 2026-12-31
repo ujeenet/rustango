@@ -42,6 +42,7 @@
 //! verb today; bundling into the wizard is straightforward when
 //! the user asks for it.
 
+use std::io;
 use std::io::Write;
 
 use crate::auth::password_validators::check_builtin_form_password;
@@ -53,7 +54,7 @@ use crate::tenancy::TenantPools;
 
 use super::tenants::create_tenant;
 use super::users::{create_operator_cmd, create_superuser_cmd};
-use super::InitTenancyFn;
+use super::{migrations, InitTenancyFn, TenancyError};
 
 /// Top-level entrypoint for `manage wizard`. Drives the prompt
 /// flow against `reader` (typically stdin) + `writer` (typically
@@ -71,7 +72,7 @@ pub(super) async fn wizard_cmd<R: LineSource + ?Sized, W: Write + Send, DB: Tena
     init_fn: InitTenancyFn,
     reader: &mut R,
     writer: &mut W,
-) -> Result<(), super::TenancyError> {
+) -> Result<(), TenancyError> {
     write_intro(writer)?;
 
     // Step 1 — scaffold an app
@@ -88,19 +89,19 @@ pub(super) async fn wizard_cmd<R: LineSource + ?Sized, W: Write + Send, DB: Tena
                 crate_root: None,
             };
             let report = crate::migrate::scaffold::startapp(Path::new("."), &opts)
-                .map_err(|e| super::TenancyError::Validation(format!("startapp `{name}`: {e}")))?;
+                .map_err(|e| TenancyError::Validation(format!("startapp `{name}`: {e}")))?;
             crate::manage::migrate::write_startapp_files(writer, &report)?;
         }
     }
 
     // Step 2 — initialize tenancy bootstrap migrations
     if prompt_yes_no(reader, writer, "Initialize tenancy?", true)? {
-        super::migrations::init_tenancy_cmd_with(dir, writer, init_fn)?;
+        migrations::init_tenancy_cmd_with(dir, writer, init_fn)?;
     }
 
     // Step 3 — apply registry migrations (creates rustango_orgs etc.)
     if prompt_yes_no(reader, writer, "Apply registry migrations now?", true)? {
-        super::migrations::migrate_registry_cmd(pools, dir, &[], writer).await?;
+        migrations::migrate_registry_cmd(pools, dir, &[], writer).await?;
     }
 
     // Step 4 — operator (logs into the operator console)
@@ -163,7 +164,7 @@ fn password_args<R: LineSource + ?Sized, W: Write>(
     reader: &mut R,
     writer: &mut W,
     label: &str,
-) -> std::io::Result<Option<Vec<String>>> {
+) -> io::Result<Option<Vec<String>>> {
     if on_terminal() {
         return Ok(Some(Vec::new()));
     }
@@ -187,8 +188,8 @@ fn password_args<R: LineSource + ?Sized, W: Write>(
 fn try_again<R: LineSource + ?Sized, W: Write>(
     reader: &mut R,
     writer: &mut W,
-    made: Result<(), super::TenancyError>,
-) -> Result<bool, super::TenancyError> {
+    made: Result<(), TenancyError>,
+) -> Result<bool, TenancyError> {
     let Err(e) = made else {
         return Ok(false);
     };
@@ -199,7 +200,7 @@ fn try_again<R: LineSource + ?Sized, W: Write>(
     Ok(prompt_yes_no(reader, writer, "  Try again?", true)?)
 }
 
-fn write_intro<W: Write>(w: &mut W) -> std::io::Result<()> {
+fn write_intro<W: Write>(w: &mut W) -> io::Result<()> {
     writeln!(
         w,
         "rustango wizard — interactive setup\n\
@@ -209,7 +210,7 @@ fn write_intro<W: Write>(w: &mut W) -> std::io::Result<()> {
     )
 }
 
-fn write_outro<W: Write>(w: &mut W) -> std::io::Result<()> {
+fn write_outro<W: Write>(w: &mut W) -> io::Result<()> {
     let login = crate::tenancy::RouteConfig::default().login_url;
     writeln!(
         w,
@@ -230,7 +231,7 @@ pub(super) fn prompt_yes_no<R: LineSource + ?Sized, W: Write>(
     writer: &mut W,
     question: &str,
     default_yes: bool,
-) -> std::io::Result<bool> {
+) -> io::Result<bool> {
     let hint = if default_yes { "[Y/n]" } else { "[y/N]" };
     write!(writer, "{question} {hint} ")?;
     writer.flush()?;
@@ -258,7 +259,7 @@ pub(super) fn prompt_value<R: LineSource + ?Sized, W: Write>(
     writer: &mut W,
     label: &str,
     default: Option<&str>,
-) -> std::io::Result<String> {
+) -> io::Result<String> {
     match default {
         Some(d) => write!(writer, "{label} (default: {d}): ")?,
         None => write!(writer, "{label}: ")?,
@@ -276,7 +277,13 @@ pub(super) fn prompt_value<R: LineSource + ?Sized, W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "sqlite")]
+    use crate::sql::sqlx::Sqlite;
+    #[cfg(feature = "sqlite")]
+    use crate::tenancy::password;
     use std::io::Cursor;
+    #[cfg(feature = "sqlite")]
+    use std::path::PathBuf;
 
     /// `prompt_yes_no` accepts every truthy spelling, defaults
     /// correctly on empty input.
@@ -372,18 +379,12 @@ mod tests {
 
     /// The registry of a fresh project on SQLite, migrated.
     #[cfg(feature = "sqlite")]
-    async fn registry(
-        tmp: &Path,
-    ) -> (
-        TenantPools<crate::sql::sqlx::Sqlite>,
-        String,
-        std::path::PathBuf,
-    ) {
+    async fn registry(tmp: &Path) -> (TenantPools<Sqlite>, String, PathBuf) {
         let url = format!("sqlite://{}?mode=rwc", tmp.join("reg.db").display());
         let pool = crate::sql::SqlitePool::connect(&url)
             .await
             .expect("connect");
-        let pools = TenantPools::<crate::sql::sqlx::Sqlite>::new(pool);
+        let pools = TenantPools::<Sqlite>::new(pool);
         let dir = tmp.join("migrations");
         std::fs::create_dir_all(&dir).unwrap();
         let args = vec!["migrate-registry".to_owned()];
@@ -397,13 +398,9 @@ mod tests {
     /// reads after the name.
     #[cfg(feature = "sqlite")]
     async fn operator_step(
-        (pools, url, dir): &(
-            TenantPools<crate::sql::sqlx::Sqlite>,
-            String,
-            std::path::PathBuf,
-        ),
+        (pools, url, dir): &(TenantPools<Sqlite>, String, PathBuf),
         rest: &str,
-    ) -> Result<(Option<String>, String), super::super::TenancyError> {
+    ) -> Result<(Option<String>, String), TenancyError> {
         use crate::sql::FetcherPool as _;
         let mut out = Vec::new();
         wizard_cmd(
@@ -436,7 +433,7 @@ mod tests {
             .await
             .expect("wizard");
         let hash = hash.unwrap_or_else(|| panic!("no operator: {out}"));
-        assert!(crate::tenancy::password::verify(TYPED, &hash).unwrap());
+        assert!(password::verify(TYPED, &hash).unwrap());
         assert!(out.contains("passwords didn't match"), "{out}");
         assert!(!out.contains("long secret"), "{out}");
         assert_eq!(script::asked().len(), 4, "{:?}", script::asked());
@@ -461,7 +458,7 @@ mod tests {
         let piped = format!("{PIPED}\r\n");
         let (hash, out) = operator_step(&reg, &piped).await.expect("wizard");
         let hash = hash.unwrap_or_else(|| panic!("no operator: {out}"));
-        assert!(crate::tenancy::password::verify(PIPED, &hash).unwrap());
+        assert!(password::verify(PIPED, &hash).unwrap());
         assert!(!out.contains("long secret"), "{out}");
         assert!(out.contains("Wizard complete"), "{out}");
         operator_step(&reg, &piped).await.expect_err("taken name");

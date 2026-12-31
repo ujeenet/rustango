@@ -1,6 +1,7 @@
 //! Rows from a CSV file: upload it, choose its columns, look, and let a job
 //! save them.
 
+use chrono::Duration;
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, Multipart};
@@ -26,7 +27,7 @@ const SHOWN: usize = 5;
 /// Problems on one page.
 const TOLD: usize = 20;
 /// An import that says nothing for so long has lost its worker.
-const SILENT: chrono::Duration = chrono::Duration::minutes(10);
+const SILENT: Duration = Duration::minutes(10);
 /// What a form has around its file.
 const AROUND: usize = 64 << 10;
 

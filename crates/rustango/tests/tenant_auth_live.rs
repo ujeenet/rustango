@@ -7,18 +7,23 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::Router;
+use rustango::auth::permissions::Grantor;
+use rustango::auth::User;
+use rustango::orm::audit;
+use std::env;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::core::tenant::{Org, StorageMode};
-use rustango::sql::{sqlx, Auto};
+use rustango::sql::{sqlx, Auto, PgPool, Pool};
 use rustango::tenancy::{
     admin::TenantAdminBuilder, routes::RouteConfig, tenant_console::SessionSecret, HeaderResolver,
     TenantPools,
 };
-use rustango::{migrate as rmig, Model};
+use rustango::{migrate as rmig, testkit, Model};
 use tower::ServiceExt;
 
 static UNIQ: AtomicU64 = AtomicU64::new(0);
@@ -42,9 +47,9 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<rustango::sql::PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
-    Some(rustango::sql::PgPool::connect(&url).await.unwrap())
+async fn pool() -> Option<PgPool> {
+    let url = env::var("DATABASE_URL").ok()?;
+    Some(PgPool::connect(&url).await.unwrap())
 }
 
 fn secret() -> SessionSecret {
@@ -70,8 +75,8 @@ async fn body_text(resp: axum::response::Response) -> String {
 
 /// Insert a tenant Org pointing at the registry DB (database mode is
 /// the simplest setup for tests — same Postgres backs both layers).
-async fn seed_db_mode_tenant(pool: &rustango::sql::PgPool, slug: &str, url: &str) -> Org {
-    let mut org = rustango::testkit::org_with(|o| {
+async fn seed_db_mode_tenant(pool: &PgPool, slug: &str, url: &str) -> Org {
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.to_owned();
         o.display_name = slug.to_owned();
         o.storage_mode = StorageMode::Database;
@@ -85,26 +90,19 @@ async fn seed_db_mode_tenant(pool: &rustango::sql::PgPool, slug: &str, url: &str
 /// Recreate the tenant `rustango_users` table directly in `public`
 /// (the test's Org points at the registry DB, so `public` is the
 /// "tenant schema"). Drops + creates so the test starts clean.
-async fn reset_users_table(pool: &rustango::sql::PgPool) {
+async fn reset_users_table(pool: &PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "rustango_users" CASCADE"#)
         .execute(pool)
         .await
         .unwrap();
     // Recreate from `User::SCHEMA` via the shared DDL emitter — no
     // hand-written CREATE TABLE to drift when the model gains a column.
-    rustango::testkit::create_tables_for::<rustango::auth::User>(&rustango::sql::Pool::Postgres(
-        pool.clone(),
-    ))
-    .await
-    .unwrap();
+    testkit::create_tables_for::<User>(&Pool::Postgres(pool.clone()))
+        .await
+        .unwrap();
 }
 
-async fn insert_user(
-    pool: &rustango::sql::PgPool,
-    username: &str,
-    password: &str,
-    is_superuser: bool,
-) {
+async fn insert_user(pool: &PgPool, username: &str, password: &str, is_superuser: bool) {
     let hash = rustango::auth::passwords::hash(password).unwrap();
     sqlx::query(
         r#"INSERT INTO "rustango_users" (username, password_hash, is_superuser, active, created_at) VALUES ($1, $2, $3, true, NOW())"#,
@@ -117,7 +115,7 @@ async fn insert_user(
     .unwrap();
 }
 
-fn build_app(pools: Arc<TenantPools<rustango::sql::sqlx::Postgres>>, url: String) -> axum::Router {
+fn build_app(pools: Arc<TenantPools<rustango::sql::sqlx::Postgres>>, url: String) -> Router {
     // Opt into the legacy `/__login` / `/__admin` URL preset — this
     // suite was written against the pre-v0.29 route shape and its
     // `Location: /__login?...` assertions assume the legacy paths. The
@@ -137,7 +135,7 @@ async fn anon_request_redirects_to_login() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
@@ -179,7 +177,7 @@ async fn login_form_renders_for_anon() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
@@ -210,7 +208,7 @@ async fn login_form_renders_for_anon() {
 ///
 /// Returns `None` when the build has no `csrf` feature, in which case
 /// there is no cookie to read and nothing to verify against.
-async fn login_csrf(app: &axum::Router, slug: &str) -> Option<String> {
+async fn login_csrf(app: &Router, slug: &str) -> Option<String> {
     let req = Request::builder()
         .method("GET")
         .uri("/__login")
@@ -247,7 +245,7 @@ async fn login_without_a_csrf_token_is_refused() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
@@ -366,7 +364,7 @@ async fn login_with_wrong_credentials_redirects_to_error() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
@@ -429,7 +427,7 @@ async fn superuser_login_grants_read_write_admin() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
@@ -499,7 +497,7 @@ async fn non_superuser_session_forces_read_only_admin() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
@@ -508,12 +506,11 @@ async fn non_superuser_session_forces_read_only_admin() {
     reset_users_table(&pool).await;
     insert_user(&pool, "bob", &secrets::password("hunter2"), false).await;
     let bob = {
-        use rustango::auth::User;
         use rustango::core::Column as _;
         use rustango::sql::FetcherPool as _;
         User::objects()
             .where_(User::username.eq("bob".to_owned()))
-            .fetch(&rustango::sql::Pool::Postgres(pool.clone()))
+            .fetch(&Pool::Postgres(pool.clone()))
             .await
             .unwrap()
             .remove(0)
@@ -524,7 +521,7 @@ async fn non_superuser_session_forces_read_only_admin() {
             .await
             .unwrap();
         grant_role_perm(
-            rustango::auth::permissions::Grantor::System,
+            Grantor::System,
             role,
             "tenauth_widget.view",
             &pool.clone().into(),
@@ -533,16 +530,11 @@ async fn non_superuser_session_forces_read_only_admin() {
         .unwrap();
         // The tenant admin lets a non-superuser in with this.
         let access = rustango::auth::permissions::ACCESS_ADMIN_CODENAME;
-        grant_role_perm(
-            rustango::auth::permissions::Grantor::System,
-            role,
-            access,
-            &pool.clone().into(),
-        )
-        .await
-        .unwrap();
+        grant_role_perm(Grantor::System, role, access, &pool.clone().into())
+            .await
+            .unwrap();
         assign_role(
-            rustango::auth::permissions::Grantor::System,
+            Grantor::System,
             bob.user_id().unwrap(),
             role,
             &pool.clone().into(),
@@ -617,7 +609,7 @@ async fn cookie_from_one_tenant_is_rejected_at_another() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
@@ -679,12 +671,10 @@ async fn admin_write_records_user_source_via_with_source_install() {
     let Some(pool) = pool().await else {
         return;
     };
-    let url = std::env::var("DATABASE_URL").unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
-    rustango::orm::audit::ensure_table(&pool.clone().into())
-        .await
-        .unwrap();
+    audit::ensure_table(&pool.clone().into()).await.unwrap();
 
     let slug = unique("aud");
     seed_db_mode_tenant(&pool, &slug, &url).await;
@@ -759,7 +749,7 @@ async fn admin_write_records_user_source_via_with_source_install() {
     let rows: Vec<Widget> = {
         use rustango::sql::FetcherPool as _;
         Widget::objects()
-            .fetch(&rustango::sql::Pool::from(pool.clone()))
+            .fetch(&Pool::from(pool.clone()))
             .await
             .unwrap()
     };
@@ -783,7 +773,7 @@ async fn admin_write_records_user_source_via_with_source_install() {
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
 
     // Audit entry must be attributed to alice.
-    let entries = rustango::orm::audit::fetch_for_entity(
+    let entries = audit::fetch_for_entity(
         &pool.clone().into(),
         "tenauth_widget",
         &widget_pk.to_string(),

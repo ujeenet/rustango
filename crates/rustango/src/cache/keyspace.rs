@@ -5,6 +5,8 @@
 //! Global keys keep their old bytes, and none of them can start with `tenant:`.
 
 use super::TENANT_PREFIX;
+#[cfg(feature = "tenancy")]
+use crate::core::tenant::TenantSlug;
 
 /// What a key is for. Each area is its own subtree under a tenant, so a tenant
 /// app `clear()` never frees its locks or idempotency markers.
@@ -51,7 +53,7 @@ impl Area {
 pub(crate) enum KeySpace {
     Global,
     #[cfg(feature = "tenancy")]
-    Tenant(crate::core::tenant::TenantSlug),
+    Tenant(TenantSlug),
 }
 
 /// Put in front of a global key that would start with `tenant:` (or with this).
@@ -121,7 +123,7 @@ impl KeySpace {
     }
 
     #[cfg(feature = "tenancy")]
-    pub(crate) fn tenant(&self) -> Option<&crate::core::tenant::TenantSlug> {
+    pub(crate) fn tenant(&self) -> Option<&TenantSlug> {
         match self {
             Self::Global => None,
             Self::Tenant(t) => Some(t),

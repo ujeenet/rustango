@@ -5,18 +5,21 @@
 use crate::core::tenant::{BackendKind, Org};
 use crate::core::Column as _;
 use crate::sql::server::{DbIdent, Login, LoginName, LoginScope};
-use crate::sql::{DatabaseName, FetcherPool as _, Pool, UpdaterPool as _};
+use crate::sql::{DatabaseName, DialectKind, FetcherPool as _, Pool, UpdaterPool as _};
+use crate::tenancy;
 use crate::tenancy::db_server::TenantDatabase;
 use crate::tenancy::operation::{OpReporter, OperationObserver, OperationStep as Step};
 use crate::tenancy::provision_store::{self as store, RunKind, RunText};
-use crate::tenancy::{TenancyError, TenantDb, TenantPools};
+use crate::tenancy::{resolver, TenancyError, TenantDb, TenantPools};
+use std::fmt;
 
 use super::admin::{
     DropData, Fleet, Grantor, LoginAdmin, LoginReport, OwnLogin, ProbeAt, SavedDefiner,
 };
 use super::auth::{AuthSource, LoginSupport};
 use super::{
-    GrantPlan, LoginError, LoginGeneration, Migrates, PoolLogin, TenantAuth, TenantLogin, TenantUrl,
+    GrantPlan, LoginError, LoginGeneration, Migrates, PoolLogin, TenantAuth, TenantLogin,
+    TenantUrl, UrlProblem,
 };
 
 /// What one tenant's login is, as `ensure-tenant-roles` prints it.
@@ -52,8 +55,8 @@ impl Status {
     }
 }
 
-impl std::fmt::Display for Status {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Status {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Isolated { login } => write!(f, "own login `{login}`: isolated"),
             Self::Drift { login, report } => {
@@ -138,8 +141,8 @@ async fn database_tenant<DB: TenantDb>(
             login: None,
         });
     };
-    let backend = BackendKind::of_url(url.expose())
-        .map_or(crate::sql::DialectKind::Postgres, |b| b.dialect().kind());
+    let backend =
+        BackendKind::of_url(url.expose()).map_or(DialectKind::Postgres, |b| b.dialect().kind());
     let record = TenantDatabase::of_org(&pools.registry_pool(), org).await?;
     let stored = record
         .and_then(|r| r.login_name)
@@ -310,11 +313,11 @@ pub(crate) type Deriver<'a> = dyn Fn() -> Result<super::LoginDeriver, LoginError
 pub(crate) fn new_tenant_login(
     admin_url: &str,
     db: &DatabaseName,
-    backend: crate::sql::DialectKind,
+    backend: DialectKind,
     deriver: &Deriver<'_>,
 ) -> Result<(TenantLogin, LoginScope, TenantUrl), LoginError> {
     let admin = TenantUrl::new(admin_url.to_owned())?;
-    let server = admin.server().ok_or(super::UrlProblem::NoHost)?;
+    let server = admin.server().ok_or(UrlProblem::NoHost)?;
     let scope = LoginScope::database(server, DbIdent::new(db.as_str(), backend)?);
     let login = deriver()?.login_for(&scope, LoginGeneration::ZERO);
     Ok((login, scope, admin.with_database(db.as_str())))
@@ -573,7 +576,7 @@ async fn strip_stored_password<DB: TenantDb>(
         .set("database_url", Some(bare.clone()))
         .execute(&pools.registry_pool())
         .await?;
-    crate::tenancy::invalidate_org_cache();
+    tenancy::invalidate_org_cache();
     pools.invalidate(&org.slug).await;
     let mut org = org.clone();
     org.database_url = Some(bare);
@@ -654,13 +657,13 @@ async fn bump_reported<DB: TenantDb>(
         };
         return rep.fail(Step::StoreGeneration, e).await;
     }
-    crate::tenancy::invalidate_org_cache();
+    tenancy::invalidate_org_cache();
     pools.invalidate(&org.slug).await;
     rep.ok(Step::StoreGeneration).await;
 
     rep.started(Step::DiscardOldPassword).await;
     // Pods on the old generation keep the kept password until they move.
-    tokio::time::sleep(crate::tenancy::resolver::org_change_settles_within()).await;
+    tokio::time::sleep(resolver::org_change_settles_within()).await;
     match admin.discard_old(new.login()).await {
         Ok(_) => rep.ok(Step::DiscardOldPassword).await,
         Err(e) => return rep.fail(Step::DiscardOldPassword, e.into()).await,
@@ -811,7 +814,7 @@ async fn adoption<DB: TenantDb>(
         .clone()
         .ok_or_else(|| LoginError::FromTemplate { slug: slug.clone() })?;
     let (Some(url), Some(scope)) = (t.url.clone(), t.scope.clone()) else {
-        return Err(LoginError::BadUrl(super::UrlProblem::NoHost).into());
+        return Err(LoginError::BadUrl(UrlProblem::NoHost).into());
     };
     if !(raw == url.expose() || raw.starts_with("enc:")) {
         return Err(LoginError::UrlIsReference { slug }.into());
@@ -1033,7 +1036,7 @@ async fn adopt_with<DB: TenantDb>(
 /// Wait until no server opens the tenant with the URL [`switch`] replaced.
 async fn settle_switch(rep: &OpReporter<'_>) {
     rep.started(Step::Settle).await;
-    tokio::time::sleep(crate::tenancy::resolver::org_edit_settles_within()).await;
+    tokio::time::sleep(resolver::org_edit_settles_within()).await;
     rep.ok(Step::Settle).await;
 }
 
@@ -1097,7 +1100,7 @@ async fn switch<DB: TenantDb>(
         }
         Err(Cancel::Db(e)) => return Err(e.into()),
     }
-    crate::tenancy::invalidate_org_cache();
+    tenancy::invalidate_org_cache();
     pools.invalidate(&org.slug).await;
     Ok(())
 }
@@ -1142,7 +1145,7 @@ mod tests {
             .store(false, std::sync::atomic::Ordering::Relaxed);
         let start = tokio::time::Instant::now();
         settle_switch(&OpReporter::new(None)).await;
-        assert!(start.elapsed() >= crate::tenancy::resolver::CACHE_TTL);
+        assert!(start.elapsed() >= resolver::CACHE_TTL);
     }
 
     fn login(previous: bool) -> TenantLogin {
@@ -1152,7 +1155,7 @@ mod tests {
         );
         let scope = LoginScope::database(
             ServerHost::new("h", 5432).unwrap(),
-            DbIdent::new("acme", crate::sql::DialectKind::Postgres).unwrap(),
+            DbIdent::new("acme", DialectKind::Postgres).unwrap(),
         );
         deriver.login_for(&scope, LoginGeneration::ZERO)
     }

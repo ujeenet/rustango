@@ -15,6 +15,8 @@
 //!
 //! [`set_admin_provisioner`]: super::provision::set_admin_provisioner
 
+use super::first_admin::Handover;
+use axum::http::request::Parts;
 use std::collections::HashMap;
 
 use axum::body::Body;
@@ -28,9 +30,9 @@ use crate::core::Column as _;
 use crate::http::api_errors::ApiError;
 use crate::sql::Pool;
 
-use super::form_once;
 use super::provision::{self, ProvisionRequest, TenantProvisioner};
 use super::provision_store as store;
+use super::{form_once, TenancyError};
 
 const TABLE: &str = "rustango_orgs";
 
@@ -135,11 +137,7 @@ fn org_id(path: &str) -> Option<i64> {
 /// The org `{id}` names, read as the admin's own pages read it: outside the
 /// row scope or hidden by a `view` hook it is a 404, refused by the
 /// `action` hook a 403.
-async fn scoped_org(
-    pool: &Pool,
-    parts: &axum::http::request::Parts,
-    action: &str,
-) -> Result<Org, Response> {
+async fn scoped_org(pool: &Pool, parts: &Parts, action: &str) -> Result<Org, Response> {
     let not_found = || StatusCode::NOT_FOUND.into_response();
     let id = org_id(parts.uri.path()).ok_or_else(not_found)?;
     let model = <Org as crate::core::Model>::SCHEMA;
@@ -166,7 +164,7 @@ async fn scoped_org(
 }
 
 /// The app's `add` hook refuses this user, as it does the admin's own add form.
-fn may_not_add(parts: &axum::http::request::Parts) -> Option<Response> {
+fn may_not_add(parts: &Parts) -> Option<Response> {
     (!is_allowed(TABLE, "add", parts, None)).then(|| StatusCode::FORBIDDEN.into_response())
 }
 
@@ -364,11 +362,7 @@ async fn new_submit(_pool: Pool, req: Request<Body>) -> Response {
         }
         if let Some(admin) = &outcome.first_admin {
             body = body.push(first_admin_note(admin, &handover.valid_for()));
-            shows_link = admin
-                .handover
-                .as_ref()
-                .and_then(super::first_admin::Handover::link)
-                .is_some();
+            shows_link = admin.handover.as_ref().and_then(Handover::link).is_some();
         }
     }
     body = body
@@ -397,7 +391,6 @@ fn already_sent(ctx: &AdminViewCtx, run_id: i64) -> Response {
 }
 
 fn first_admin_note(admin: &super::first_admin::CreatedAdmin, valid_for: &str) -> AdminHtml {
-    use super::first_admin::Handover;
     let user = text(&admin.username);
     match &admin.handover {
         Some(Handover::Mailed { to }) => html("<p>A set-password link for <code>")
@@ -596,7 +589,7 @@ async fn purge(pool: Pool, req: Request<Body>) -> Response {
     let result = super::decommission::spawn_purge(p, run_id, org.slug, purge_database, brand)
         .await
         .unwrap_or_else(|e| {
-            Err(super::TenancyError::Validation(format!(
+            Err(TenancyError::Validation(format!(
                 "the purge task stopped: {e}"
             )))
         })
@@ -608,7 +601,7 @@ async fn purge(pool: Pool, req: Request<Body>) -> Response {
 async fn done_page(
     ctx: &AdminViewCtx,
     title: &str,
-    result: Result<(), super::TenancyError>,
+    result: Result<(), TenancyError>,
     run: Option<(&Pool, i64)>,
 ) -> Response {
     let mut body = match &result {

@@ -3,7 +3,18 @@
 //! model cannot mount with nobody having said who may use it. Routers over no
 //! model take a [`RouteAccess`](crate::auth::access::RouteAccess) argument instead.
 
+#[cfg(feature = "tenancy")]
+use crate::auth::{object_permissions, AuthenticatedUser, Principal};
+#[cfg(feature = "tenancy")]
+use crate::core::tenant::{Org, TenantSlug};
+#[cfg(feature = "admin")]
+use axum::extract::{Request, State};
 use axum::http::request::Parts;
+use axum::response::Response;
+#[cfg(feature = "admin")]
+use axum::Router;
+#[cfg(feature = "admin")]
+use std::sync::Arc;
 
 use crate::sql::Pool;
 
@@ -102,11 +113,11 @@ impl RouteAccess {
     }
 
     /// `router` with this rule checked before each of its routes.
-    pub(crate) fn guard(self, router: axum::Router) -> axum::Router {
+    pub(crate) fn guard(self, router: Router) -> Router {
         if self.0 == Gate::Anonymous {
             return router;
         }
-        let gate = std::sync::Arc::new(self.0);
+        let gate = Arc::new(self.0);
         router.route_layer(axum::middleware::from_fn_with_state(gate, check_route))
     }
 }
@@ -114,10 +125,10 @@ impl RouteAccess {
 /// A process-wide route serves no tenant: the caller is checked as on a fixed pool.
 #[cfg(feature = "admin")]
 async fn check_route(
-    axum::extract::State(gate): axum::extract::State<std::sync::Arc<Gate>>,
-    req: axum::extract::Request,
+    State(gate): State<Arc<Gate>>,
+    req: Request,
     next: axum::middleware::Next,
-) -> axum::response::Response {
+) -> Response {
     let (parts, body) = req.into_parts();
     let outcome = match Caller::on_fixed(&parts) {
         Ok(caller) => gate.check_caller(caller.as_ref()),
@@ -125,10 +136,7 @@ async fn check_route(
     };
     match outcome.refusal() {
         Some(resp) => resp,
-        None => {
-            next.run(axum::extract::Request::from_parts(parts, body))
-                .await
-        }
+        None => next.run(Request::from_parts(parts, body)).await,
     }
 }
 
@@ -144,7 +152,7 @@ impl Caller {
     /// The user an auth layer (`require_auth`, a Bearer or custom backend) proved.
     fn authenticated(parts: &Parts) -> Option<Self> {
         #[cfg(feature = "tenancy")]
-        if let Some(u) = parts.extensions.get::<crate::auth::AuthenticatedUser>() {
+        if let Some(u) = parts.extensions.get::<AuthenticatedUser>() {
             return Some(Self {
                 id: u.id(),
                 is_superuser: u.is_superuser(),
@@ -166,11 +174,11 @@ impl Caller {
         let caller = Self::authenticated(parts);
         #[cfg(feature = "tenancy")]
         {
-            let principal = crate::auth::Principal::from_parts(parts);
+            let principal = Principal::from_parts(parts);
             let tenant_bound = principal
                 .as_ref()
                 .is_some_and(|p| p.tenant_slug().is_some())
-                || crate::auth::object_permissions::credential_tenant(parts).is_some()
+                || object_permissions::credential_tenant(parts).is_some()
                 || routed_to_tenant(&parts.extensions);
             if (caller.is_some() || principal.is_some()) && tenant_bound {
                 return Err(Outcome::Forbidden);
@@ -185,10 +193,7 @@ impl Caller {
     /// # Errors
     /// `Forbidden` for a foreign or untenanted principal.
     #[cfg(feature = "tenancy")]
-    pub(crate) fn on_tenant(
-        parts: &Parts,
-        org: &crate::core::tenant::Org,
-    ) -> Result<Option<Self>, Outcome> {
+    pub(crate) fn on_tenant(parts: &Parts, org: &Org) -> Result<Option<Self>, Outcome> {
         match Binding::of(parts, org) {
             Binding::Foreign | Binding::Untenanted => Err(Outcome::Forbidden),
             Binding::Fits => Ok(Self::authenticated(parts)),
@@ -215,7 +220,7 @@ impl Caller {
     /// the session read failed.
     pub(crate) async fn signed_in(
         parts: &mut Parts,
-        org: &crate::core::tenant::Org,
+        org: &Org,
     ) -> Result<Option<SignedIn>, Outcome> {
         if let Some(caller) = Self::on_tenant(parts, org)? {
             return Ok(Some(SignedIn { caller, row: None }));
@@ -229,14 +234,14 @@ impl Caller {
         let Some(row) = row else {
             return Ok(None);
         };
-        let Ok(authed) = crate::auth::AuthenticatedUser::of(&row) else {
+        let Ok(authed) = AuthenticatedUser::of(&row) else {
             return Ok(None);
         };
         let caller = Self {
             id: authed.id(),
             is_superuser: authed.is_superuser(),
         };
-        if let Some(tenant) = crate::core::tenant::TenantSlug::of(org) {
+        if let Some(tenant) = TenantSlug::of(org) {
             parts.extensions.insert(tenant);
             parts.extensions.insert(authed);
         }
@@ -277,7 +282,7 @@ pub(crate) enum Outcome {
 impl Outcome {
     /// The answer to a refused request, in the app's error format; `None`
     /// to proceed.
-    pub(crate) fn refusal(self) -> Option<axum::response::Response> {
+    pub(crate) fn refusal(self) -> Option<Response> {
         use crate::http::api_errors::ApiError;
         use axum::response::IntoResponse as _;
         let err = match self {
@@ -466,17 +471,17 @@ pub(crate) enum Binding {
 #[cfg(feature = "tenancy")]
 impl Binding {
     #[must_use]
-    pub(crate) fn of(parts: &Parts, org: &crate::core::tenant::Org) -> Self {
-        Self::to(parts, crate::core::tenant::TenantSlug::of(org).as_ref())
+    pub(crate) fn of(parts: &Parts, org: &Org) -> Self {
+        Self::to(parts, TenantSlug::of(org).as_ref())
     }
 
     /// [`Self::of`] for the routed tenant's slug.
     #[must_use]
-    pub(crate) fn to(parts: &Parts, routed: Option<&crate::core::tenant::TenantSlug>) -> Self {
+    pub(crate) fn to(parts: &Parts, routed: Option<&TenantSlug>) -> Self {
         // The org id too: a credential of a purged tenant is not the heir's.
-        let other_org = crate::auth::object_permissions::credential_tenant(parts)
-            .is_some_and(|c| Some(&c) != routed);
-        match crate::auth::Principal::from_parts(parts).map(|p| p.tenant_slug().cloned()) {
+        let other_org =
+            object_permissions::credential_tenant(parts).is_some_and(|c| Some(&c) != routed);
+        match Principal::from_parts(parts).map(|p| p.tenant_slug().cloned()) {
             Some(Some(t)) if Some(&t) != routed || other_org => Self::Foreign,
             Some(None) => Self::Untenanted,
             _ => Self::Fits,

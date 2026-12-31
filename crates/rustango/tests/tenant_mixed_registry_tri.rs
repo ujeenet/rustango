@@ -4,6 +4,7 @@
 
 #![cfg(all(feature = "tenancy", feature = "testkit", feature = "sqlite"))]
 
+use std::any::Any;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -15,7 +16,7 @@ use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::extractors::{Tenant, TenantContext};
 use rustango::tenancy::session::SessionSecret;
 use rustango::tenancy::{ChainResolver, SubdomainResolver, TenantPools};
-use rustango::tri_dialect_test;
+use rustango::{testkit, tri_dialect_test};
 use tower::ServiceExt as _;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -34,8 +35,8 @@ pub struct Note {
 async fn setup(_: &Pool) {}
 
 /// A registry of its own on `backend`'s server; the guard drops it.
-async fn registry(backend: &Pool, dir: &std::path::Path) -> (Pool, Option<Box<dyn std::any::Any>>) {
-    let (url, guard): (String, Option<Box<dyn std::any::Any>>) = match backend {
+async fn registry(backend: &Pool, dir: &std::path::Path) -> (Pool, Option<Box<dyn Any>>) {
+    let (url, guard): (String, Option<Box<dyn Any>>) = match backend {
         #[cfg(feature = "postgres")]
         Pool::Postgres(_) => {
             let db = scratch_db::ScratchDb::create(
@@ -60,7 +61,7 @@ async fn registry(backend: &Pool, dir: &std::path::Path) -> (Pool, Option<Box<dy
         ),
     };
     let pool = Pool::connect(&url).await.expect("registry");
-    rustango::testkit::migrate_framework(&pool)
+    testkit::migrate_framework(&pool)
         .await
         .expect("registry tables");
     (pool, guard)
@@ -82,7 +83,7 @@ async fn sqlite_tenants_on_any_registry(backend: &Pool) {
     let dir = tempfile::tempdir().unwrap();
     let (registry, _guard) = registry(backend, dir.path()).await;
     let tenant_url = format!("sqlite://{}?mode=rwc", dir.path().join("acme.db").display());
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "acme".into();
         o.storage_mode = StorageMode::Database;
         o.backend_kind = BackendKind::Sqlite;

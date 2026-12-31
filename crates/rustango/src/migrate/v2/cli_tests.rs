@@ -1,5 +1,10 @@
 use super::*;
+use crate::manage::migrate;
+use crate::migrate::v2::check::Finding;
+use crate::migrate::v2::run::Options;
+use crate::migrate::v2::{check, run};
 use serde_json::json;
+use std::fs;
 
 async fn sqlite(tmp: &Path) -> Pool {
     let url = format!("sqlite:{}?mode=rwc", tmp.join("cli.db").display());
@@ -12,12 +17,12 @@ async fn sqlite(tmp: &Path) -> Pool {
 async fn cli(pool: &Pool, dir: &Path, args: &[&str]) -> Result<String, MigrateError> {
     let mut out = Vec::new();
     let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-    crate::manage::migrate::run_with_writer(pool, dir, args, &mut out).await?;
+    migrate::run_with_writer(pool, dir, args, &mut out).await?;
     Ok(String::from_utf8(out).unwrap())
 }
 
 fn v2_project(dir: &Path) {
-    std::fs::create_dir_all(dir).unwrap();
+    fs::create_dir_all(dir).unwrap();
     let create = json!({"op": "create_table", "v": 1, "table": {"name": "cl_t", "scope": "tenant",
         "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}});
     let add = json!({"op": "add_column", "v": 1, "table": "cl_t",
@@ -28,7 +33,7 @@ fn v2_project(dir: &Path) {
     ] {
         let f = json!({"engine": 2, "format": 1, "id": id, "app": "project",
             "parents": parents, "target": "tenant", "operations": [op]});
-        std::fs::write(dir.join(format!("{id}.json")), f.to_string()).unwrap();
+        fs::write(dir.join(format!("{id}.json")), f.to_string()).unwrap();
     }
 }
 
@@ -36,8 +41,8 @@ fn v2_project(dir: &Path) {
 async fn every_dbmigrate_verb_refuses_a_v1_project() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
         dir.join("0001_initial.json"),
         r#"{"name": "0001_initial", "created_at": "", "snapshot": {"tables": []}, "forward": []}"#,
     )
@@ -119,15 +124,13 @@ async fn status_names_a_planned_stop() {
     let dir = tmp.path().join("migrations");
     v2_project(&dir);
     let pool = sqlite(tmp.path()).await;
-    let stopping = crate::migrate::v2::run::Options {
+    let stopping = Options {
         stop: Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
             true,
         ))),
-        ..crate::migrate::v2::run::Options::default()
+        ..Options::default()
     };
-    let rep = crate::migrate::v2::run::migrate(&pool, &dir, &stopping)
-        .await
-        .unwrap();
+    let rep = run::migrate(&pool, &dir, &stopping).await.unwrap();
     assert!(rep.stopped.is_some(), "{rep:?}");
     let out = cli(&pool, &dir, &["dbmigrate", "status"]).await.unwrap();
     assert_eq!(
@@ -207,7 +210,7 @@ async fn merge_and_rebase_join_two_leaves() {
         let dir = tmp.path().join("migrations");
         v2_project(&dir);
         for (id, c) in [("0003_a", "a"), ("0003_b", "b")] {
-            std::fs::write(dir.join(format!("{id}.json")), leaf(id, c).to_string()).unwrap();
+            fs::write(dir.join(format!("{id}.json")), leaf(id, c).to_string()).unwrap();
         }
         let pool = sqlite(tmp.path()).await;
         assert!(
@@ -241,7 +244,7 @@ async fn a_contract_file_shipped_with_its_expand_file_warns() {
     let pool = sqlite(tmp.path()).await;
     cli(&pool, &dir, &["dbmigrate", "apply"]).await.unwrap();
     let write = |id: &str, v: serde_json::Value| {
-        std::fs::write(dir.join(format!("{id}.json")), v.to_string()).unwrap();
+        fs::write(dir.join(format!("{id}.json")), v.to_string()).unwrap();
     };
     write(
         "0003_m",
@@ -256,21 +259,17 @@ async fn a_contract_file_shipped_with_its_expand_file_warns() {
             "operations": [{"op": "drop_column", "v": 1, "table": "cl_t", "column": "n",
             "was": {"column": "n", "ty": "i32", "nullable": true}}]}),
     );
-    let w012 = |found: &[crate::migrate::v2::check::Finding]| {
-        found.iter().any(|f| f.msg.contains("MV2-W012"))
-    };
-    let found = crate::migrate::v2::check::check(&dir, &[Backend::Sqlite], None, Some(&pool))
+    let w012 = |found: &[Finding]| found.iter().any(|f| f.msg.contains("MV2-W012"));
+    let found = check::check(&dir, &[Backend::Sqlite], None, Some(&pool))
         .await
         .unwrap();
     assert!(w012(&found), "{found:?}");
-    let up_to = crate::migrate::v2::run::Options {
+    let up_to = Options {
         up_to: Some("0003_m".into()),
-        ..crate::migrate::v2::run::Options::default()
+        ..Options::default()
     };
-    crate::migrate::v2::run::migrate(&pool, &dir, &up_to)
-        .await
-        .unwrap();
-    let found = crate::migrate::v2::check::check(&dir, &[Backend::Sqlite], None, Some(&pool))
+    run::migrate(&pool, &dir, &up_to).await.unwrap();
+    let found = check::check(&dir, &[Backend::Sqlite], None, Some(&pool))
         .await
         .unwrap();
     assert!(!w012(&found), "{found:?}");
@@ -286,7 +285,7 @@ async fn a_contract_file_shipped_with_its_expand_file_warns() {
             {"op": "drop_column", "v": 1, "table": "cl_t", "column": "m",
              "was": {"column": "m", "ty": "i32", "nullable": true}}]}),
     );
-    let found = crate::migrate::v2::check::check(&dir, &[Backend::Sqlite], None, Some(&pool))
+    let found = check::check(&dir, &[Backend::Sqlite], None, Some(&pool))
         .await
         .unwrap();
     assert!(
@@ -311,11 +310,9 @@ async fn the_inline_move_warning_skips_applied_files() {
          "up": {"any": "UPDATE {{t:cl_t}} SET {{c:n}} = 1 WHERE {{batch_range}}"},
          "batch": {"table": "cl_t", "key": "id", "size": 10},
          "down": {"noop": "x"}, "allow": [{"code": "MV2-E028", "reason": "x"}]}]});
-    std::fs::write(dir.join("0003_mark.json"), batched.to_string()).unwrap();
-    let w010 = |found: &[crate::migrate::v2::check::Finding]| {
-        found.iter().filter(|f| f.msg.contains("MV2-W010")).count()
-    };
-    let check = || crate::migrate::v2::check::check(&dir, &[Backend::Sqlite], None, Some(&pool));
+    fs::write(dir.join("0003_mark.json"), batched.to_string()).unwrap();
+    let w010 = |found: &[Finding]| found.iter().filter(|f| f.msg.contains("MV2-W010")).count();
+    let check = || check::check(&dir, &[Backend::Sqlite], None, Some(&pool));
     assert_eq!(w010(&check().await.unwrap()), 1);
     cli(&pool, &dir, &["dbmigrate", "apply"]).await.unwrap();
     assert_eq!(w010(&check().await.unwrap()), 0);
@@ -334,7 +331,7 @@ fn help_lists_the_dbmigrate_verbs() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let mut out = Vec::new();
-    crate::manage::migrate::run_pool_free(&["--help".to_owned()], tmp.path(), &mut out)
+    migrate::run_pool_free(&["--help".to_owned()], tmp.path(), &mut out)
         .unwrap()
         .unwrap();
     assert!(String::from_utf8(out).unwrap().contains("dbmigrate <verb>"));
@@ -377,7 +374,7 @@ async fn two_leaves_name_the_fixes_and_a_bad_rebase_keeps_the_file() {
             "column": {"column": "same", "ty": "i32", "nullable": true}}]})
     };
     for id in ["0003_a", "0003_b"] {
-        std::fs::write(dir.join(format!("{id}.json")), leaf(id).to_string()).unwrap();
+        fs::write(dir.join(format!("{id}.json")), leaf(id).to_string()).unwrap();
     }
     let pool = sqlite(tmp.path()).await;
     let e = cli(&pool, &dir, &["dbmigrate", "apply"]).await.unwrap_err();
@@ -435,12 +432,12 @@ async fn apply_an_applied_id_counts_only_its_descendants() {
     let dir = tmp.path().join("migrations");
     for (app, id, table) in [("blog", "0001_b", "ap_b"), ("shop", "0001_s", "ap_s")] {
         let folder = tmp.path().join(app).join("migrations");
-        std::fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(&folder).unwrap();
         let f = json!({"engine": 2, "format": 1, "id": id, "app": app, "parents": [],
             "target": "tenant", "operations": [{"op": "create_table", "v": 1,
             "table": {"name": table, "scope": "tenant", "fields": [
                 {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]});
-        std::fs::write(folder.join(format!("{id}.json")), f.to_string()).unwrap();
+        fs::write(folder.join(format!("{id}.json")), f.to_string()).unwrap();
     }
     let pool = sqlite(tmp.path()).await;
     cli(&pool, &dir, &["dbmigrate", "apply", "blog:0001_b"])
@@ -478,25 +475,25 @@ async fn apply_an_applied_id_counts_only_its_descendants() {
 async fn prune_stays_in_the_checkpoint_folder() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let mk = |app: &str, id: &str, parents: &[&str], table: &str| {
         json!({"engine": 2, "format": 1, "id": id, "app": app, "parents": parents,
             "target": "tenant", "operations": [{"op": "create_table", "v": 1,
             "table": {"name": table, "scope": "tenant", "fields": [
                 {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]})
     };
-    std::fs::write(
+    fs::write(
         dir.join("0001_initial.json"),
         mk("project", "0001_initial", &[], "pr_p").to_string(),
     )
     .unwrap();
     let blog = tmp.path().join("blog").join("migrations");
-    std::fs::create_dir_all(&blog).unwrap();
+    fs::create_dir_all(&blog).unwrap();
     for (id, parents, table) in [
         ("0001_initial", &[][..], "pr_b1"),
         ("0002_x", &["0001_initial"][..], "pr_b2"),
     ] {
-        std::fs::write(
+        fs::write(
             blog.join(format!("{id}.json")),
             mk("blog", id, parents, table).to_string(),
         )
@@ -548,16 +545,16 @@ async fn prune_stays_in_the_checkpoint_folder() {
 async fn an_id_two_apps_have_is_refused_by_the_cli() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     for app in ["aa", "bb"] {
         let folder = tmp.path().join(app).join("migrations");
-        std::fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(&folder).unwrap();
         let create = json!({"op": "create_table", "v": 1, "table": {"name": format!("{app}_t"),
             "scope": "tenant", "fields": [{"column": "id", "ty": "i64", "primary_key": true,
             "nullable": false}]}});
         let f = json!({"engine": 2, "format": 1, "id": "0001_x", "app": app, "parents": [],
             "target": "tenant", "operations": [create]});
-        std::fs::write(folder.join("0001_x.json"), f.to_string()).unwrap();
+        fs::write(folder.join("0001_x.json"), f.to_string()).unwrap();
     }
     let pool = sqlite(tmp.path()).await;
     cli(&pool, &dir, &["dbmigrate", "apply", "aa:0001_x"])
@@ -582,7 +579,7 @@ async fn an_id_two_apps_have_is_refused_by_the_cli() {
 async fn make_warns_on_an_app_with_no_models() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let pool = sqlite(tmp.path()).await;
     let out = cli(&pool, &dir, &["dbmigrate", "make", "--app", "mk_no_models"])
         .await
@@ -615,7 +612,7 @@ async fn a_pending_fill_contract_shows_in_status_drift_and_apply() {
         if let Some(p) = phase {
             f["phase"] = json!(p);
         }
-        std::fs::write(dir.join(format!("{id}.json")), f.to_string()).unwrap();
+        fs::write(dir.join(format!("{id}.json")), f.to_string()).unwrap();
     }
     let pool = sqlite(tmp.path()).await;
     cli(&pool, &dir, &["dbmigrate", "apply", "0003_q"])

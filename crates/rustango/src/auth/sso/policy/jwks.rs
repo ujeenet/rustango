@@ -3,6 +3,7 @@
 //! key set cache are the shared ones in `crate::auth::jwks`.
 
 use serde_json::{Map, Value};
+use std::fmt;
 
 use crate::auth::jwks::{self, JwsError, KeySet};
 use crate::auth::numeric_date;
@@ -35,8 +36,8 @@ pub enum IdTokenError {
     Nonce,
 }
 
-impl std::fmt::Display for IdTokenError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for IdTokenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoKeys => f.write_str("the provider has no JWKS"),
             Self::Malformed(what) => write!(f, "malformed id_token: {what}"),
@@ -150,6 +151,7 @@ pub(crate) mod testing {
     use base64::Engine as _;
     use ring::rand::SystemRandom;
     use ring::signature::{self as s, KeyPair as _};
+    use serde_json::json;
 
     pub(crate) fn enc(v: &[u8]) -> String {
         URL_SAFE_NO_PAD.encode(v)
@@ -180,14 +182,14 @@ pub(crate) mod testing {
 
         pub(crate) fn jwk(&self) -> Value {
             let p = self.pair.public_key().as_ref();
-            serde_json::json!({
+            json!({
                 "kty": "EC", "crv": "P-256", "use": "sig", "kid": self.kid,
                 "x": enc(&p[1..33]), "y": enc(&p[33..65]),
             })
         }
 
         pub(crate) fn sign(&self, claims: &Value) -> String {
-            let header = serde_json::json!({"alg": "ES256", "kid": self.kid, "typ": "JWT"});
+            let header = json!({"alg": "ES256", "kid": self.kid, "typ": "JWT"});
             let input = format!(
                 "{}.{}",
                 enc(header.to_string().as_bytes()),
@@ -208,14 +210,14 @@ pub(crate) mod testing {
 
     pub(crate) fn rs256_jwk(pair: &s::RsaKeyPair, kid: &str) -> Value {
         let public: s::RsaPublicKeyComponents<Vec<u8>> = pair.public().into();
-        serde_json::json!({
+        json!({
             "kty": "RSA", "alg": "RS256", "kid": kid,
             "n": enc(&public.n), "e": enc(&public.e),
         })
     }
 
     pub(crate) fn rs256_sign(pair: &s::RsaKeyPair, kid: &str, claims: &Value) -> String {
-        let header = serde_json::json!({"alg": "RS256", "kid": kid});
+        let header = json!({"alg": "RS256", "kid": kid});
         let input = format!(
             "{}.{}",
             enc(header.to_string().as_bytes()),
@@ -237,6 +239,9 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::*;
     use super::*;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     const CID: &str = "client-1";
 
@@ -245,14 +250,14 @@ mod tests {
     }
 
     fn claims(now: i64) -> Value {
-        serde_json::json!({
+        json!({
             "iss": "https://idp.test", "sub": "u1", "aud": CID,
             "exp": now + 300, "iat": now, "email": "ann@client.org",
         })
     }
 
     fn set(keys: Vec<Value>) -> KeySet {
-        KeySet::from_doc(&serde_json::json!({ "keys": keys }))
+        KeySet::from_doc(&json!({ "keys": keys }))
     }
 
     fn now() -> i64 {
@@ -300,16 +305,16 @@ mod tests {
             Err(IdTokenError::Audience)
         );
         assert_eq!(
-            with(&|c| c["aud"] = serde_json::json!(["x", CID])),
+            with(&|c| c["aud"] = json!(["x", CID])),
             Err(IdTokenError::Audience),
             "several audiences and no azp"
         );
         assert!(with(&|c| {
-            c["aud"] = serde_json::json!(["x", CID]);
+            c["aud"] = json!(["x", CID]);
             c["azp"] = CID.into();
         })
         .is_ok());
-        assert!(with(&|c| c["aud"] = serde_json::json!([CID])).is_ok());
+        assert!(with(&|c| c["aud"] = json!([CID])).is_ok());
         assert_eq!(
             with(&|c| c["azp"] = "other".into()),
             Err(IdTokenError::Audience)
@@ -344,7 +349,11 @@ mod tests {
         );
         let tok = ec.sign(&claims(t));
         let mut parts: Vec<&str> = tok.split('.').collect();
-        let forged = enc(serde_json::json!({"iss": "https://idp.test", "sub": "admin", "aud": CID, "exp": t + 300}).to_string().as_bytes());
+        let forged = enc(
+            json!({"iss": "https://idp.test", "sub": "admin", "aud": CID, "exp": t + 300})
+                .to_string()
+                .as_bytes(),
+        );
         parts[1] = &forged;
         assert_eq!(
             verify_with(&keys, &parts.join("."), CID, &issuer(), t),
@@ -379,12 +388,7 @@ mod tests {
     #[test]
     fn microsoft_issuer_carries_the_tid() {
         let rule = IssuerRule::MicrosoftTenant;
-        let c = |iss: &str, tid: &str| {
-            serde_json::json!({"iss": iss, "tid": tid})
-                .as_object()
-                .unwrap()
-                .clone()
-        };
+        let c = |iss: &str, tid: &str| json!({"iss": iss, "tid": tid}).as_object().unwrap().clone();
         assert!(rule.accepts(&c("https://login.microsoftonline.com/t1/v2.0", "t1")));
         assert!(!rule.accepts(&c("https://login.microsoftonline.com/t2/v2.0", "t1")));
         assert!(!rule.accepts(&c("https://login.microsoftonline.com//v2.0", "")));
@@ -400,20 +404,16 @@ mod tests {
         let s = set(vec![
             enc_key,
             wrong_alg,
-            serde_json::json!({"kty": "oct", "k": "AAAA"}),
-            serde_json::json!({"kty": "EC", "crv": "P-384", "x": "AA", "y": "AA"}),
+            json!({"kty": "oct", "k": "AAAA"}),
+            json!({"kty": "EC", "crv": "P-384", "x": "AA", "y": "AA"}),
         ]);
         assert!(s.is_empty());
     }
 
     /// A key set server; `rotate` swaps in a second key.
     /// `later: None` answers every refetch with a 502.
-    async fn server(
-        first: Value,
-        later: Option<Value>,
-    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    async fn server(first: Value, later: Option<Value>) -> (String, Arc<AtomicUsize>) {
+        let hits = Arc::new(AtomicUsize::new(0));
         let h = hits.clone();
         let app = axum::Router::new().route(
             "/jwks",
@@ -447,11 +447,10 @@ mod tests {
     /// The set is cached; an unknown kid refetches only after the gap.
     #[tokio::test]
     async fn key_sets_are_cached_and_refetched_on_rotation() {
-        use std::sync::atomic::Ordering;
         let (old, new) = (Es256::new("old"), Es256::new("new"));
         let (url, hits) = server(
-            serde_json::json!({"keys": [old.jwk()]}),
-            Some(serde_json::json!({"keys": [old.jwk(), new.jwk()]})),
+            json!({"keys": [old.jwk()]}),
+            Some(json!({"keys": [old.jwk(), new.jwk()]})),
         )
         .await;
         let p = provider(&url);
@@ -466,11 +465,7 @@ mod tests {
         );
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         // Age the set past the gap: one refetch finds the new key.
-        jwks::plant_aged(
-            &url,
-            p.egress_policy(),
-            &serde_json::json!({"keys": [old.jwk()]}),
-        );
+        jwks::plant_aged(&url, p.egress_policy(), &json!({"keys": [old.jwk()]}));
         verify(&p, &new.sign(&claims(t))).await.unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 2);
     }
@@ -479,17 +474,12 @@ mod tests {
     /// every request fetch, and the cached set keeps working.
     #[tokio::test]
     async fn a_failed_refetch_is_not_retried_per_request() {
-        use std::sync::atomic::Ordering;
         let (old, stranger) = (Es256::new("old"), Es256::new("stranger"));
-        let (url, hits) = server(serde_json::json!({"keys": [old.jwk()]}), None).await;
+        let (url, hits) = server(json!({"keys": [old.jwk()]}), None).await;
         let p = provider(&url);
         let t = now();
         verify(&p, &old.sign(&claims(t))).await.unwrap();
-        jwks::plant_aged(
-            &url,
-            p.egress_policy(),
-            &serde_json::json!({"keys": [old.jwk()]}),
-        );
+        jwks::plant_aged(&url, p.egress_policy(), &json!({"keys": [old.jwk()]}));
         let tok = stranger.sign(&claims(t));
         let runs = (0..5).map(|_| verify(&p, &tok));
         for r in futures_util::future::join_all(runs).await {
@@ -516,15 +506,9 @@ mod tests {
             c.insert(name.into(), v);
             check_claims(&c, CID, &issuer(), 1_000)
         };
-        assert_eq!(with("exp", serde_json::json!(1_300.75)), Ok(()));
-        assert_eq!(
-            with("exp", serde_json::json!(100.5)),
-            Err(IdTokenError::Expired)
-        );
-        assert_eq!(
-            with("nbf", serde_json::json!(9_000.5)),
-            Err(IdTokenError::NotYetValid)
-        );
+        assert_eq!(with("exp", json!(1_300.75)), Ok(()));
+        assert_eq!(with("exp", json!(100.5)), Err(IdTokenError::Expired));
+        assert_eq!(with("nbf", json!(9_000.5)), Err(IdTokenError::NotYetValid));
         assert!(matches!(
             with("nbf", "later".into()),
             Err(IdTokenError::Malformed(_))

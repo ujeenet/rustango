@@ -78,6 +78,14 @@ mod wizard;
 /// CLI surface.
 pub mod api;
 
+use crate::core::tenant::{Org, StorageMode};
+use crate::crypto::aead::{KeyStatus, PREVIOUS_KEY_VAR};
+use crate::manage::migrate;
+use crate::manage_interactive::SharedStdin;
+use crate::sql::Pool;
+use crate::{cli_verbs, tenancy};
+use rustango::manage::migrate::DeployAuditFindings;
+use std::env;
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -291,10 +299,10 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
     let cmd = args.first().map_or("", String::as_str);
     // An offline `dbmigrate` verb (help, make) needs no registry yet.
     if !(cmd == "dbmigrate" && crate::migrate::v2::cli::pool_free(&args[1..])) {
-        crate::tenancy::boot_checks(pools).await?;
+        tenancy::boot_checks(pools).await?;
     }
-    if crate::cli_verbs::TENANCY_ENGINE_V1_VERBS.contains(&cmd) {
-        crate::cli_verbs::require_v1_for(&args, dir)?;
+    if cli_verbs::TENANCY_ENGINE_V1_VERBS.contains(&cmd) {
+        cli_verbs::require_v1_for(&args, dir)?;
     }
     // `dbmigrate` works per database here: never the single-database runner.
     let fleet = dbmigrate::FleetCli {
@@ -436,7 +444,7 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
             // `SharedStdin`, not `stdin.lock()`: this calls verbs that
             // prompt for themselves, and holding the lock across that
             // deadlocks.
-            let mut reader = crate::manage_interactive::SharedStdin;
+            let mut reader = SharedStdin;
             boxed(|| wizard::wizard_cmd(pools, registry_url, dir, init_fn, &mut reader, writer))
                 .await
         }
@@ -452,7 +460,7 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
                         .into(),
                 ));
             }
-            let mut reader = crate::manage_interactive::SharedStdin;
+            let mut reader = SharedStdin;
             boxed(|| menu::menu_cmd(pools, registry_url, dir, init_fn, &mut reader, writer)).await
         }
         // Intercepted before fall-through: tenancy ships its own
@@ -551,15 +559,12 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
         // `registry_pool()` accessor that returns the backend-agnostic
         // enum form.
         _ => boxed(|| {
-            crate::manage::migrate::run_with_writer_for(
+            migrate::run_with_writer_for(
                 crate::migrate::v2::cli::Route::Fleet(&fleet),
                 dir,
                 args,
                 writer,
-                &[
-                    crate::cli_verbs::TENANCY_VERBS,
-                    crate::cli_verbs::SINGLE_DB_VERBS,
-                ],
+                &[cli_verbs::TENANCY_VERBS, cli_verbs::SINGLE_DB_VERBS],
             )
         })
         .await
@@ -910,7 +915,7 @@ pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), Tena
         w,
         "                       Tenant-scoped user; signs into <slug>.<apex>{} with their {}.",
         crate::tenancy::RouteConfig::default().login_url,
-        crate::tenancy::login_field().label().to_lowercase()
+        tenancy::login_field().label().to_lowercase()
     )?;
     writeln!(w, "  create-superuser <slug> <username> [--password <p>]")?;
     writeln!(
@@ -1208,9 +1213,9 @@ pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), Tena
         "  startapp <name> [--into <dir>] [--with-manage-bin] [--with-bootstrap-migration]"
     )?;
     writeln!(w, "                       Scaffold an app module.")?;
-    crate::manage::migrate::print_make_help(w)?;
+    migrate::print_make_help(w)?;
     writeln!(w, "REGISTRY AND PROJECT:")?;
-    crate::manage::migrate::print_shared_help(w)?;
+    migrate::print_shared_help(w)?;
     writeln!(w, "EXAMPLES:")?;
     writeln!(w, "  cargo run -- {apply}")?;
     writeln!(
@@ -1324,13 +1329,13 @@ fn write_v2_migration_help<W: Write>(w: &mut W) -> io::Result<()> {
 async fn tenancy_deploy_findings<DB: TenantDb>(
     pools: &TenantPools<DB>,
     facts: CliFacts,
-) -> rustango::manage::migrate::DeployAuditFindings {
+) -> DeployAuditFindings {
     #[cfg(feature = "sso")]
     let mut out = sso_check::findings(pools).await;
     #[cfg(not(feature = "sso"))]
     let mut out = {
         let _ = pools;
-        rustango::manage::migrate::DeployAuditFindings::default()
+        DeployAuditFindings::default()
     };
     tenant_scheme_audit(
         crate::tenancy::server::tenant_scheme_setting().as_deref(),
@@ -1353,11 +1358,10 @@ async fn tenancy_deploy_findings<DB: TenantDb>(
 /// A cap on cached tenant pools below the active tenants: nothing fails, but
 /// the server keeps closing and opening pools.
 async fn pool_cap_audit(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     config: &crate::tenancy::TenantPoolsConfig,
-    out: &mut rustango::manage::migrate::DeployAuditFindings,
+    out: &mut DeployAuditFindings,
 ) {
-    use crate::core::tenant::{Org, StorageMode};
     use crate::core::Column as _;
     use crate::sql::CounterPool as _;
     for (mode, kind, key, cap) in [
@@ -1395,9 +1399,8 @@ async fn pool_cap_audit(
 
 /// Tenant URLs, server passwords, TOTP and SSO secrets need the previous key
 /// too, and nothing here counts them: say so for as long as it is set.
-fn previous_key_audit(out: &mut rustango::manage::migrate::DeployAuditFindings) {
-    use crate::crypto::aead::PREVIOUS_KEY_VAR;
-    if std::env::var_os(PREVIOUS_KEY_VAR).is_some() {
+fn previous_key_audit(out: &mut DeployAuditFindings) {
+    if env::var_os(PREVIOUS_KEY_VAR).is_some() {
         out.info.push(format!(
             "{PREVIOUS_KEY_VAR} is set: run `reseal-tenant-secrets --apply` before unsetting it"
         ));
@@ -1409,10 +1412,9 @@ fn previous_key_audit(out: &mut rustango::manage::migrate::DeployAuditFindings) 
 #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
 async fn previous_key_job_audit<DB: TenantDb>(
     pools: &TenantPools<DB>,
-    out: &mut rustango::manage::migrate::DeployAuditFindings,
+    out: &mut DeployAuditFindings,
 ) {
-    use crate::crypto::aead::PREVIOUS_KEY_VAR;
-    if std::env::var_os(PREVIOUS_KEY_VAR).is_none() {
+    if env::var_os(PREVIOUS_KEY_VAR).is_none() {
         return;
     }
     let (found, bad) = match reseal::job_payloads(pools, false).await {
@@ -1447,16 +1449,13 @@ async fn previous_key_job_audit<DB: TenantDb>(
 /// grant tables still hold rows: a binary without the source would grant them.
 async fn builtin_grants_audit<DB: TenantDb>(
     pools: &TenantPools<DB>,
-    out: &mut rustango::manage::migrate::DeployAuditFindings,
+    out: &mut DeployAuditFindings,
 ) {
     use crate::sql::FetcherPool as _;
     if !crate::auth::grants::replaced(crate::auth::grants::HolderKind::TenantUser) {
         return;
     }
-    let orgs = match crate::core::tenant::Org::objects()
-        .fetch(&pools.registry_pool())
-        .await
-    {
+    let orgs = match Org::objects().fetch(&pools.registry_pool()).await {
         Ok(orgs) => orgs,
         Err(e) => {
             out.errors.push(format!("could not list tenants: {e}"));
@@ -1477,14 +1476,11 @@ async fn builtin_grants_audit<DB: TenantDb>(
 }
 
 /// Active tenants no resolver routes (a port alone, say): unreachable, and they get no links.
-async fn unroutable_audit(
-    registry: &crate::sql::Pool,
-    out: &mut rustango::manage::migrate::DeployAuditFindings,
-) {
+async fn unroutable_audit(registry: &Pool, out: &mut DeployAuditFindings) {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
-    let orgs: Vec<crate::core::tenant::Org> = match crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::active.eq(true))
+    let orgs: Vec<Org> = match Org::objects()
+        .where_(Org::active.eq(true))
         .fetch(registry)
         .await
     {
@@ -1517,19 +1513,17 @@ async fn unroutable_audit(
 /// A tenant schema named like a role leads that role's default
 /// `search_path`; the tenant's pools refuse to open, so name it here too.
 async fn role_schema_audit(
-    registry: &crate::sql::Pool,
+    registry: &Pool,
     timeout: std::time::Duration,
-    out: &mut rustango::manage::migrate::DeployAuditFindings,
+    out: &mut DeployAuditFindings,
 ) {
     #[cfg(feature = "postgres")]
     #[allow(irrefutable_let_patterns)]
-    if let crate::sql::Pool::Postgres(pg) = registry {
+    if let Pool::Postgres(pg) = registry {
         use crate::core::Column as _;
         use crate::sql::FetcherPool as _;
-        let orgs: Vec<crate::core::tenant::Org> = match crate::core::tenant::Org::objects()
-            .where_(
-                crate::core::tenant::Org::storage_mode.eq(crate::core::tenant::StorageMode::Schema),
-            )
+        let orgs: Vec<Org> = match Org::objects()
+            .where_(Org::storage_mode.eq(StorageMode::Schema))
             .fetch(registry)
             .await
         {
@@ -1566,11 +1560,7 @@ async fn role_schema_audit(
 }
 
 /// Provisioning seals server passwords and tenant URLs with this key.
-fn secret_key_audit(
-    status: crate::crypto::aead::KeyStatus,
-    out: &mut rustango::manage::migrate::DeployAuditFindings,
-) {
-    use crate::crypto::aead::KeyStatus;
+fn secret_key_audit(status: KeyStatus, out: &mut DeployAuditFindings) {
     match status {
         KeyStatus::Missing => out.warnings.push(
             "RUSTANGO_SECRET_KEY is unset — tenant provisioning is mounted but cannot save \
@@ -1594,10 +1584,7 @@ fn secret_key_audit(
 }
 
 /// The impersonation handoff carries a one-time superuser login.
-fn tenant_scheme_audit(
-    setting: Option<&str>,
-    out: &mut rustango::manage::migrate::DeployAuditFindings,
-) {
+fn tenant_scheme_audit(setting: Option<&str>, out: &mut DeployAuditFindings) {
     match setting {
         Some("https") => {}
         Some(other) => out.warnings.push(format!(
@@ -1644,14 +1631,13 @@ mod deploy_tests {
     /// A missing or short secret key is flagged when provisioning is mounted.
     #[test]
     fn a_missing_or_short_secret_key_is_flagged() {
-        use crate::crypto::aead::KeyStatus;
         for (status, flagged) in [
             (KeyStatus::Missing, true),
             (KeyStatus::Short, true),
             (KeyStatus::DevFile, true),
             (KeyStatus::Ok, false),
         ] {
-            let mut out = rustango::manage::migrate::DeployAuditFindings::default();
+            let mut out = DeployAuditFindings::default();
             secret_key_audit(status, &mut out);
             assert_eq!(
                 out.warnings
@@ -1667,7 +1653,7 @@ mod deploy_tests {
     #[test]
     fn a_tenant_scheme_that_is_not_https_is_flagged() {
         for (setting, flagged) in [(None, true), (Some("http"), true), (Some("https"), false)] {
-            let mut out = rustango::manage::migrate::DeployAuditFindings::default();
+            let mut out = DeployAuditFindings::default();
             tenant_scheme_audit(setting, &mut out);
             assert_eq!(
                 out.warnings

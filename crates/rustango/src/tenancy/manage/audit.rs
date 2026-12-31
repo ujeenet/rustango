@@ -20,6 +20,7 @@
 //!
 //! An `N` of 0 or less deletes every entry, so it needs `--yes`.
 
+use super::args;
 use std::io::Write;
 
 use crate::core::tenant::Org;
@@ -56,11 +57,11 @@ pub(super) async fn audit_cleanup_cmd<W: Write + Send, DB: TenantDb>(
     let registry_only = parsed.has("--registry");
     let yes = parsed.has("--yes");
 
-    let rule = crate::manage::migrate::audit_retention(days, keep_last, yes)
-        .map_err(super::args::usage_error)?;
+    let rule =
+        crate::manage::migrate::audit_retention(days, keep_last, yes).map_err(args::usage_error)?;
 
     if registry_only && tenant_slug.is_some() {
-        return Err(super::args::usage_error(
+        return Err(args::usage_error(
             "--registry and --tenant name different logs — pass one".into(),
         ));
     }

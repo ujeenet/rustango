@@ -26,8 +26,8 @@ pub const MIN_SECRET_BYTES: usize = 10;
 pub struct TotpSecret(Vec<u8>);
 
 /// Redacted: a logged secret is a second factor given away.
-impl std::fmt::Debug for TotpSecret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for TotpSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("TotpSecret(<redacted>)")
     }
 }
@@ -141,7 +141,7 @@ impl TotpConfig {
 /// Generate the TOTP code for `secret` at the current time.
 #[must_use]
 pub fn generate(secret: &TotpSecret, cfg: TotpConfig) -> String {
-    generate_at(secret, crate::core::clock::unix_now_or(0), cfg)
+    generate_at(secret, clock::unix_now_or(0), cfg)
 }
 
 /// Generate the TOTP code for `secret` at a specific unix timestamp.
@@ -170,7 +170,7 @@ pub fn verify_at(secret: &TotpSecret, code: &str, unix_secs: u64, cfg: TotpConfi
 #[must_use]
 pub fn matched_step(secret: &TotpSecret, code: &str, cfg: TotpConfig) -> Option<u64> {
     // A clock that cannot be read accepts no code.
-    let now = crate::core::clock::unix_now().ok()?;
+    let now = clock::unix_now().ok()?;
     matched_step_at(secret, code, now, cfg)
 }
 
@@ -289,7 +289,9 @@ fn base32_decode(input: &str) -> Option<Vec<u8>> {
 
 // The otpauth label and issuer use the RFC 3986 unreserved set, so
 // route through the shared `crate::http::url_codec::url_encode`.
+use crate::core::clock;
 use crate::http::url_codec::url_encode;
+use std::fmt;
 
 #[cfg(test)]
 mod tests {

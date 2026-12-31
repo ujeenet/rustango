@@ -7,7 +7,10 @@
 //! [`Builder::staff_tables`](crate::admin::Builder::staff_tables).
 
 use crate::core::Model as _;
-use crate::sql::{Auto, FetcherPool as _, Pool};
+use crate::core::SqlValue;
+#[cfg(feature = "jobs-postgres")]
+use crate::jobs::admin_ops::JobsPerm;
+use crate::sql::{Auto, ExecError, FetcherPool as _, Pool};
 use crate::Model;
 
 pub use crate::admin::access::{ConsoleAccess, ACCESS_ADMIN_CODENAME};
@@ -203,7 +206,7 @@ pub enum StaffError {
     #[error(transparent)]
     Refused(#[from] GrantRefusal),
     #[error(transparent)]
-    Exec(#[from] crate::sql::ExecError),
+    Exec(#[from] ExecError),
 }
 crate::sql::retry_error!(StaffError, [Exec]);
 
@@ -253,8 +256,8 @@ impl crate::auth::grants::NamedRole for AdminRole {
 ///
 /// # Errors
 /// A database error.
-pub async fn roles_of(user_id: i64, pool: &Pool) -> Result<Vec<AdminRole>, crate::sql::ExecError> {
-    let ids: Vec<crate::core::SqlValue> = AdminUserRole::objects()
+pub async fn roles_of(user_id: i64, pool: &Pool) -> Result<Vec<AdminRole>, ExecError> {
+    let ids: Vec<SqlValue> = AdminUserRole::objects()
         .filter("user_id", user_id)
         .fetch(pool)
         .await?
@@ -265,7 +268,7 @@ pub async fn roles_of(user_id: i64, pool: &Pool) -> Result<Vec<AdminRole>, crate
         return Ok(Vec::new());
     }
     AdminRole::objects()
-        .filter_op("id", crate::core::Op::In, crate::core::SqlValue::List(ids))
+        .filter_op("id", crate::core::Op::In, SqlValue::List(ids))
         .order_by(&[("name", false)])
         .fetch(pool)
         .await
@@ -275,10 +278,7 @@ pub async fn roles_of(user_id: i64, pool: &Pool) -> Result<Vec<AdminRole>, crate
 ///
 /// # Errors
 /// A database error.
-pub async fn role_codenames(
-    role_id: i64,
-    pool: &Pool,
-) -> Result<Vec<String>, crate::sql::ExecError> {
+pub async fn role_codenames(role_id: i64, pool: &Pool) -> Result<Vec<String>, ExecError> {
     let mut out: Vec<String> = AdminRolePermission::objects()
         .filter("role_id", role_id)
         .fetch(pool)
@@ -304,16 +304,16 @@ pub fn admin_codenames(serves: impl Fn(&str) -> bool) -> std::collections::BTree
     // The Jobs page, whatever the allow list; no delete or payloads for staff.
     #[cfg(feature = "jobs-postgres")]
     out.extend(
-        crate::jobs::admin_ops::JobsPerm::ALL
+        JobsPerm::ALL
             .into_iter()
             .filter(|p| p.staff_may())
-            .map(crate::jobs::admin_ops::JobsPerm::codename),
+            .map(JobsPerm::codename),
     );
     out
 }
 
 /// The four staff tables, created if missing, for the CLI on a fresh project.
-pub(crate) async fn ensure_tables(pool: &Pool) -> Result<(), crate::sql::ExecError> {
+pub(crate) async fn ensure_tables(pool: &Pool) -> Result<(), ExecError> {
     let snapshot = crate::migrate::SchemaSnapshot::from_models_forced(&[
         super::AdminUser::SCHEMA,
         AdminRole::SCHEMA,

@@ -9,12 +9,16 @@
 ))]
 
 use axum::body::Body;
+use axum::http::request::Parts;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
+use rustango::admin::Builder;
+use rustango::core::Filter;
 use rustango::orm::audit::{self, AuditLog, AuditOp, AuditSource, PendingEntry};
 use rustango::prelude::*;
-use rustango::sql::Pool;
+use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model};
+use serde_json::json;
 use tower::ServiceExt as _;
 
 /// Its `{table}.view` is `audit.view`, which was once the feed's codename.
@@ -23,7 +27,7 @@ use tower::ServiceExt as _;
 #[allow(dead_code)]
 pub struct Audit {
     #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
+    pub id: Auto<i64>,
 }
 
 const SEEN: &str = "audscope_seen";
@@ -32,8 +36,8 @@ const HIDDEN: &str = "audscope_hidden";
 const QS_HOOKED: &str = "audscope_qshooked";
 const VIEW_HOOKED: &str = "audscope_viewhooked";
 
-fn hide_all_rows(_: &axum::http::request::Parts) -> Vec<rustango::core::Filter> {
-    vec![rustango::core::Filter::new(
+fn hide_all_rows(_: &Parts) -> Vec<Filter> {
+    vec![Filter::new(
         "id",
         rustango::core::Op::Eq,
         rustango::core::SqlValue::I64(-1),
@@ -41,7 +45,7 @@ fn hide_all_rows(_: &axum::http::request::Parts) -> Vec<rustango::core::Filter> 
 }
 rustango::register_queryset_scope!(QS_HOOKED, hide_all_rows);
 
-fn deny_view(_: &axum::http::request::Parts, _: Option<&serde_json::Value>) -> bool {
+fn deny_view(_: &Parts, _: Option<&serde_json::Value>) -> bool {
     false
 }
 rustango::register_object_permission!(VIEW_HOOKED, "view", deny_view);
@@ -60,7 +64,7 @@ async fn setup(pool: &Pool) {
                 "1".into(),
                 AuditOp::Update,
                 AuditSource::System,
-                serde_json::json!({ "marker": format!("mark-{t}") }),
+                json!({ "marker": format!("mark-{t}") }),
             ),
         )
         .await
@@ -82,7 +86,7 @@ async fn send(
     req: axum::http::request::Builder,
     body: &'static str,
 ) -> axum::response::Response {
-    let app = rustango::admin::Builder::new(pool.clone())
+    let app = Builder::new(pool.clone())
         .admin_prefix(prefix)
         .with_user_perms(perms.iter().map(|p| (*p).to_owned()))
         .build();
@@ -107,14 +111,14 @@ async fn feed_shows_only_viewable_tables(pool: &Pool) {
 /// The feed and the row's own page say what changed, a line per field.
 async fn changes_read_as_lines(pool: &Pool) {
     let mut row = Audit {
-        id: rustango::sql::Auto::default(),
+        id: Auto::default(),
     };
     row.insert(pool).await.expect("row");
     let pk = row.id.get().expect("pk").to_string();
     AuditLog::delete_where("entity_table", "audit", pool)
         .await
         .expect("clear audit rows");
-    let changes = serde_json::json!({
+    let changes = json!({
         "price": { "before": 10, "after": 12 },
         "token": { "before": "[set]", "after": "[changed]" },
     });
@@ -174,9 +178,7 @@ async fn feed_hides_hook_scoped_tables(pool: &Pool) {
     let (_, body) = get(pool, &perms, "/__audit").await;
     assert!(body.contains("mark-audscope_seen"), "{body}");
 
-    let app = rustango::admin::Builder::new(pool.clone())
-        .admin_prefix("")
-        .build();
+    let app = Builder::new(pool.clone()).admin_prefix("").build();
     let res = app
         .oneshot(
             Request::builder()
@@ -271,7 +273,7 @@ async fn feed_perms_do_not_open_the_audit_model(pool: &Pool) {
 }
 
 async fn post(pool: &Pool, perms: &[&str], uri: &str, body: &str) -> StatusCode {
-    let app = rustango::admin::Builder::new(pool.clone())
+    let app = Builder::new(pool.clone())
         .admin_prefix("")
         .with_user_perms(perms.iter().map(|p| (*p).to_owned()))
         .build();
@@ -324,7 +326,7 @@ async fn seed_facet_tables(pool: &Pool, many: usize, hot: usize) {
                 i.to_string(),
                 AuditOp::Create,
                 AuditSource::System,
-                serde_json::json!({}),
+                json!({}),
             ));
         }
     };
@@ -338,9 +340,7 @@ async fn seed_facet_tables(pool: &Pool, many: usize, hot: usize) {
 }
 
 async fn superuser_get(pool: &Pool, uri: &str) -> (StatusCode, String) {
-    let app = rustango::admin::Builder::new(pool.clone())
-        .admin_prefix("")
-        .build();
+    let app = Builder::new(pool.clone()).admin_prefix("").build();
     let res = app
         .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
         .await

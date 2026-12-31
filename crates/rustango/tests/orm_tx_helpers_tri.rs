@@ -3,11 +3,12 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use chrono::{DateTime, Utc};
 use rustango::core::{BulkInsertQuery, CountQuery, Filter, Model as _, Op, SqlValue, WhereExpr};
 use rustango::orm::soft_delete::{soft_delete_tx, SoftDeleteError};
 use rustango::sql::{
     bulk_insert_tx, count_tx, get_or_create_tx, insert_tx, transaction_pool, Auto,
-    CounterPool as _, FetcherPool as _, Pool,
+    CounterPool as _, ExecError, FetcherPool as _, Pool,
 };
 use rustango::{tri_dialect_test, Model};
 
@@ -19,7 +20,7 @@ pub struct Note {
     #[rustango(max_length = 32, unique)]
     pub slug: String,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 /// Audited: its soft delete cannot be written inside a caller's tx.
@@ -34,7 +35,7 @@ pub struct Doc {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 fn rows(ids: std::ops::Range<i64>) -> BulkInsertQuery {
@@ -99,7 +100,7 @@ async fn soft_delete_tx_refuses_an_audited_model(pool: &Pool) {
     assert!(
         matches!(
             err,
-            SoftDeleteError::Exec(rustango::sql::ExecError::AuditUnsupported { .. })
+            SoftDeleteError::Exec(ExecError::AuditUnsupported { .. })
         ),
         "{err:?}"
     );
@@ -149,10 +150,7 @@ async fn get_or_create_tx_refuses_two_matches(pool: &Pool) {
     )
     .await;
     assert!(
-        matches!(
-            res,
-            Err(rustango::sql::ExecError::MultipleRowsReturned { count: 2, .. })
-        ),
+        matches!(res, Err(ExecError::MultipleRowsReturned { count: 2, .. })),
         "{res:?}"
     );
 }

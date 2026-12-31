@@ -1,6 +1,7 @@
 //! `dumpdata` / `loaddata` in a tenancy project: registry models on the
 //! registry, tenant models on the `--tenant` pool.
 
+use crate::manage::migrate;
 use std::io::Write;
 
 use crate::manage::migrate::DataScope;
@@ -42,8 +43,8 @@ pub(super) async fn data_cmd<W: Write + Send, DB: TenantDb>(
         None => (pools.registry_pool(), DataScope::Registry),
     };
     let run = match verb {
-        Verb::Dump => crate::manage::migrate::dumpdata_cmd(&pool, &rest, scope, w).await,
-        Verb::Load => crate::manage::migrate::loaddata_cmd(&pool, &rest, scope, w).await,
+        Verb::Dump => migrate::dumpdata_cmd(&pool, &rest, scope, w).await,
+        Verb::Load => migrate::loaddata_cmd(&pool, &rest, scope, w).await,
     };
     if rest.iter().any(|a| a == "--help" || a == "-h") {
         writeln!(

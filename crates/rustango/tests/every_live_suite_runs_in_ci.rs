@@ -62,6 +62,7 @@
 //! both families.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Repository root, derived from this crate rather than the working
@@ -341,7 +342,7 @@ fn suites_with_a_mysql_arm() -> BTreeSet<String> {
     .iter()
     .flat_map(|name| {
         let dir = crates.join(name).join("tests");
-        std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
+        fs::read_dir(&dir).unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
     })
     .map(|e| e.expect("directory entry").path())
     .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("rs"))
@@ -351,7 +352,7 @@ fn suites_with_a_mysql_arm() -> BTreeSet<String> {
         if stem == "every_live_suite_runs_in_ci" {
             return None;
         }
-        let src = std::fs::read_to_string(&p).unwrap_or_default();
+        let src = fs::read_to_string(&p).unwrap_or_default();
         (has_a_mysql_arm(&stem) || calls_the_mysql_backend(&src)).then_some(stem)
     })
     .collect()
@@ -359,8 +360,8 @@ fn suites_with_a_mysql_arm() -> BTreeSet<String> {
 
 fn mysql_live_job() -> String {
     let path = repo_root().join(".github/workflows/ci.yml");
-    let yaml = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    let yaml =
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
     job_block(&yaml, "mysql_live")
 }
 
@@ -469,7 +470,7 @@ fn lib_module_path(src: &Path, file: &Path) -> String {
         .flatten()
     {
         let p = sib.path();
-        let text = std::fs::read_to_string(&p).unwrap_or_default();
+        let text = fs::read_to_string(&p).unwrap_or_default();
         let mut lines = text.lines();
         while let Some(l) = lines.next() {
             if l.trim() == format!("#[path = \"{name}\"]") {
@@ -511,7 +512,7 @@ fn lib_modules_with_a_mysql_arm() -> BTreeSet<String> {
             {
                 continue;
             }
-            let text = std::fs::read_to_string(&p).unwrap_or_default();
+            let text = fs::read_to_string(&p).unwrap_or_default();
             // The two-tenant fixture reaches MySQL too.
             let reaches = code_lines(&text).any(|l| {
                 l.contains("Backend::MySql")
@@ -605,8 +606,8 @@ fn the_runtime_model_crate_runs_in_the_mysql_job() {
 #[test]
 fn the_live_jobs_set_the_url_their_suites_read() {
     let path = repo_root().join(".github/workflows/ci.yml");
-    let yaml = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    let yaml =
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
 
     for (job, var) in [
         ("mysql_live", "MYSQL_TEST_URL:"),
@@ -633,7 +634,7 @@ fn the_live_jobs_set_the_url_their_suites_read() {
 #[test]
 fn postgres_test_declares_only_postgis_missing() {
     let path = repo_root().join(".github/workflows/ci.yml");
-    let yaml = std::fs::read_to_string(&path).expect("read ci.yml");
+    let yaml = fs::read_to_string(&path).expect("read ci.yml");
     let declared: Vec<String> = yaml
         .lines()
         .filter_map(|l| {
@@ -659,8 +660,8 @@ fn postgres_test_declares_only_postgis_missing() {
 #[test]
 fn partitioned_jobs_run_the_archive_soundly() {
     let path = repo_root().join(".github/workflows/ci.yml");
-    let yaml = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    let yaml =
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
     let compile = job_block(&yaml, "tests_compile");
     // PostgreSQL runs everything; MySQL filters to the suites it names.
     for (job, filtered) in [("postgres_test", false), ("mysql_live", true)] {
@@ -679,7 +680,7 @@ fn partitioned_jobs_run_the_archive_soundly() {
 #[test]
 fn live_parallel_runs_more_than_one_slot_on_both_servers() {
     let path = repo_root().join(".github/workflows/ci.yml");
-    let yaml = std::fs::read_to_string(&path).expect("read ci.yml");
+    let yaml = fs::read_to_string(&path).expect("read ci.yml");
     let block = job_block(&yaml, "live_parallel");
     for var in ["DATABASE_URL:", "MYSQL_TEST_URL:"] {
         assert!(block.contains(var), "`live_parallel` sets no `{var}`");
@@ -1223,8 +1224,8 @@ jobs:
 #[test]
 fn the_s3_job_sets_every_variable_its_suites_read() {
     let path = repo_root().join(".github/workflows/ci.yml");
-    let yaml = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    let yaml =
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
     let block = job_block(&yaml, "s3_live");
     assert!(
         !block.is_empty(),
@@ -1294,8 +1295,8 @@ fn the_s3_job_sets_every_variable_its_suites_read() {
 fn every_env_gated_live_suite_is_named_in_its_job() {
     let root = repo_root();
     let path = root.join(".github/workflows/ci.yml");
-    let yaml = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    let yaml =
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
 
     // (job, how a suite declares it needs that job, human name)
     let families: [(&str, Detect, &str); 4] = [
@@ -1346,7 +1347,7 @@ fn every_env_gated_live_suite_is_named_in_its_job() {
             if stem == "every_live_suite_runs_in_ci" {
                 continue;
             }
-            let src = std::fs::read_to_string(&p).unwrap_or_default();
+            let src = fs::read_to_string(&p).unwrap_or_default();
             let needs = match detect {
                 // The `env::var("PREFIX` form, so a prefix like
                 // `RUSTANGO_S3_TEST_` matches each of its five
@@ -1403,8 +1404,8 @@ enum Detect {
 #[test]
 fn the_gate_opens_for_prs_into_develop() {
     let path = repo_root().join(".github/workflows/ci.yml");
-    let yaml = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    let yaml =
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
     let code: String = job_block(&yaml, "gate")
         .lines()
         .filter(|l| !l.trim_start().starts_with('#'))
@@ -1434,8 +1435,8 @@ fn the_gate_opens_for_prs_into_develop() {
 #[test]
 fn feature_combos_covers_the_media_axis() {
     let path = repo_root().join(".github/workflows/ci.yml");
-    let yaml = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    let yaml =
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
     let block = job_block(&yaml, "feature_combos");
     assert!(
         !block.is_empty(),
@@ -1457,7 +1458,7 @@ fn no_workflow_pipes_a_download_into_a_shell() {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(&dir).expect("read workflows") {
         let path = entry.expect("entry").path();
-        let text = std::fs::read_to_string(&path).expect("read workflow");
+        let text = fs::read_to_string(&path).expect("read workflow");
         // Join `\`-continued lines so a wrapped pipe is still one command.
         let flat = text.replace("\\\n", " ");
         for line in flat.lines().filter(|l| !l.trim_start().starts_with('#')) {
@@ -1482,7 +1483,7 @@ fn no_workflow_pipes_a_download_into_a_shell() {
 #[test]
 fn trivy_is_pinned_and_verified() {
     let yaml =
-        std::fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read ci.yml");
+        fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read ci.yml");
     let block = job_block(&yaml, "trivy");
     assert!(
         block.contains("TRIVY_VERSION:"),
@@ -1497,7 +1498,7 @@ fn trivy_is_pinned_and_verified() {
 /// Advisories land without a push, so `deny` also runs on a schedule.
 #[test]
 fn advisories_are_scanned_weekly() {
-    let text = std::fs::read_to_string(repo_root().join(".github/workflows/advisories.yml"))
+    let text = fs::read_to_string(repo_root().join(".github/workflows/advisories.yml"))
         .unwrap_or_default();
     assert!(
         text.contains("schedule:") && text.contains("cron:"),
@@ -1535,7 +1536,7 @@ fn a_mysql_or_postgis_suite_is_found_by_what_it_calls() {
 /// The `[features]` table of this crate's manifest: each feature and the
 /// entries it lists (`dep:` and `crate/feature` entries included).
 fn manifest_features() -> BTreeMap<String, Vec<String>> {
-    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+    let src = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
         .expect("read Cargo.toml");
     let body: String = src
         .lines()
@@ -1584,8 +1585,8 @@ fn enabled_features(table: &BTreeMap<String, Vec<String>>, roots: &[String]) -> 
 #[test]
 fn sqlite_live_globs_every_suite_on_every_non_backend_feature() {
     let path = repo_root().join(".github/workflows/ci.yml");
-    let yaml = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    let yaml =
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
     let block = job_block(&yaml, "sqlite_live");
     let tokens = |cmd: &str| -> Vec<String> {
         cmd.split_whitespace()

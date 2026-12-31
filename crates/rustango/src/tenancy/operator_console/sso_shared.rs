@@ -5,7 +5,12 @@
 //! providers (`SsoProvider`) from its own admin. Both lists merge at
 //! login; the tenant one wins on a slug clash.
 
+use crate::auth::sso::policy;
+use crate::crypto::aead;
+use crate::tenancy::sso_central;
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::mem;
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -19,7 +24,7 @@ use super::flash::{redirect, Flash};
 use super::{auth, emit_registry_audit, inject_op_brand, registry_fault, render, ConsoleState};
 use crate::admin::shown;
 use crate::core::tenant::Org;
-use crate::core::{Column as _, Model as _};
+use crate::core::{Column as _, Model as _, SqlValue};
 use crate::http::Form;
 use crate::sql::{ExecError, FetcherPool as _};
 use crate::tenancy::server::{tenant_link, LinkApex};
@@ -120,8 +125,8 @@ impl SharedSsoForm {
             allowed_idp_tenants: row.allowed_idp_tenants.clone().unwrap_or_default(),
             allowed_hosted_domains: row.allowed_hosted_domains.clone().unwrap_or_default(),
             required_claims: match &row.required_claims {
-                serde_json::Value::Object(o) if o.is_empty() => String::new(),
-                serde_json::Value::Null => String::new(),
+                Value::Object(o) if o.is_empty() => String::new(),
+                Value::Null => String::new(),
                 v => v.to_string(),
             },
             sso_only: on(row.sso_only),
@@ -168,8 +173,8 @@ impl SharedSsoForm {
                 changed.push(f.name);
             }
         }
-        let secret = std::mem::take(&mut self.client_secret);
-        let rest = std::mem::take(&mut self.rest);
+        let secret = mem::take(&mut self.client_secret);
+        let rest = mem::take(&mut self.rest);
         *self = serde_json::to_value(posted)
             .and_then(serde_json::from_value)
             .unwrap_or_default();
@@ -192,7 +197,7 @@ impl SharedSsoForm {
         if !can_seal {
             return Err(format!(
                 "{} is not set, so the client secret cannot be stored",
-                crate::crypto::aead::KEY_VAR
+                aead::KEY_VAR
             ));
         }
         let label = self.label.trim();
@@ -227,7 +232,7 @@ impl SharedSsoForm {
         }
         // The same parsers as the admin, so a saved row always parses.
         let list = |col: &str, raw: &str, max: usize| {
-            let v = crate::auth::sso::policy::normalise_list(col, raw)?;
+            let v = policy::normalise_list(col, raw)?;
             match &v {
                 Some(s) if s.len() > max => Err(format!(
                     "{} must be at most {max} characters",
@@ -243,7 +248,7 @@ impl SharedSsoForm {
         let pages = list("pages", &self.pages, 255)?;
         let central = self.central_callback == "on";
         // Without the host the begin would answer `config` on every tenant.
-        if central && !matches!(crate::tenancy::sso_central::sso_central_host(), Ok(Some(_))) {
+        if central && !matches!(sso_central::sso_central_host(), Ok(Some(_))) {
             return Err(
                 "central callback needs a central SSO host: set [tenancy] sso_central_host \
                  or RUSTANGO_SSO_CENTRAL_HOST"
@@ -251,12 +256,12 @@ impl SharedSsoForm {
             );
         }
         let claims = match self.required_claims.trim() {
-            "" => serde_json::json!({}),
+            "" => json!({}),
             s => crate::text::json::parse_max(s, 64 * 1024)
                 .map_err(|e| format!("required claims: {e}"))?,
         };
         crate::auth::sso::policy::RequiredClaims::parse(&claims).map_err(|e| e.to_string())?;
-        let max = crate::auth::sso::policy::MAX_DEACTIVATE_DAYS;
+        let max = policy::MAX_DEACTIVATE_DAYS;
         let days = positive("deactivate after days", &self.auto_deactivate_after_days)?
             .map(|d| {
                 i32::try_from(d)
@@ -327,7 +332,7 @@ impl Callbacks {
     }
 
     /// `{ pattern, example?, example_tenant? }` for `slug`.
-    fn view(&self, slug: &str) -> serde_json::Value {
+    fn view(&self, slug: &str) -> Value {
         let path = callback_path(&self.login_url, slug);
         let (tenant, example, why) = match &self.example {
             Some((org, host, apex)) => match tenant_link(org, &path, host.as_deref(), apex) {
@@ -337,7 +342,7 @@ impl Callbacks {
             },
             None => (None, None, None),
         };
-        serde_json::json!({
+        json!({
             "pattern": format!("https://<tenant host>{path}"),
             "example": example,
             "example_tenant": tenant,
@@ -389,25 +394,23 @@ const LIST_COLUMNS: &[&str] = &[
 
 /// One list row for the template; `unreadable` when the secret does not open
 /// under the current (or previous) key. The secret itself is never shown.
-fn list_row(row: Vec<crate::core::SqlValue>, callbacks: &Callbacks) -> serde_json::Value {
+fn list_row(row: Vec<SqlValue>, callbacks: &Callbacks) -> Value {
     use crate::orm::casts::CastValue as _;
-    let mut out = serde_json::Map::new();
+    let mut out = Map::new();
     for (col, v) in LIST_COLUMNS.iter().zip(row) {
         if *col == "client_secret" {
             let opens = match &v {
-                crate::core::SqlValue::String(s) => {
-                    crate::orm::casts::EncryptedString::from_db(s).is_ok()
-                }
+                SqlValue::String(s) => crate::orm::casts::EncryptedString::from_db(s).is_ok(),
                 _ => false,
             };
-            out.insert("unreadable".into(), serde_json::json!(!opens));
+            out.insert("unreadable".into(), json!(!opens));
         } else {
             out.insert((*col).into(), v.into_json().unwrap_or_default());
         }
     }
     let slug = out.get("slug").and_then(|s| s.as_str()).unwrap_or_default();
     out.insert("callback".into(), callbacks.view(slug));
-    serde_json::Value::Object(out)
+    Value::Object(out)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -430,20 +433,16 @@ async fn render_list(
         Ok(r) => r,
         Err(e) => return registry_fault("operator_console", &e),
     };
-    let central = crate::tenancy::sso_central::sso_central_host()
-        .ok()
-        .flatten();
+    let central = sso_central::sso_central_host().ok().flatten();
     let mut view = Vec::with_capacity(rows.len());
     for r in rows {
         let mut v = list_row(r, callbacks);
         // A central row has one redirect URI, on the central host.
         if let (Some(c), Some(id)) = (&central, v["id"].as_i64()) {
             let source = crate::auth::sso::link::LinkSource::Shared;
-            if crate::tenancy::sso_central::uses_central(&state.registry, source, id).await
-                == Ok(true)
-            {
+            if sso_central::uses_central(&state.registry, source, id).await == Ok(true) {
                 let slug = v["slug"].as_str().unwrap_or_default().to_owned();
-                v["callback"] = serde_json::json!({ "pattern": c.callback_uri(&slug) });
+                v["callback"] = json!({ "pattern": c.callback_uri(&slug) });
             }
         }
         view.push(v);
@@ -504,7 +503,7 @@ pub(super) async fn create(
         if row.slug.len() > 64 || crate::core::validators::validate_slug(&row.slug).is_err() {
             return Err("slug must be 1-64 letters, digits, `_` or `-`".to_owned());
         }
-        form.apply(&mut row, true, crate::crypto::aead::env_key().is_some())?;
+        form.apply(&mut row, true, aead::env_key().is_some())?;
         let taken = format!("a shared provider `{}` already exists", row.slug);
         use crate::sql::ExistsPool as _;
         let exists = SharedSsoProvider::objects()
@@ -552,18 +551,12 @@ pub(super) async fn create(
 }
 
 /// What an audit row records: never the secret, only whether it changed.
-fn detail(
-    row: &SharedSsoProvider,
-    secret_replaced: Option<bool>,
-) -> serde_json::Map<String, serde_json::Value> {
-    let mut d = serde_json::Map::new();
-    d.insert("slug".into(), serde_json::json!(row.slug));
-    d.insert("kind".into(), serde_json::json!(row.kind));
-    d.insert("enabled".into(), serde_json::json!(row.enabled));
-    d.insert(
-        "allow_email_link".into(),
-        serde_json::json!(row.allow_email_link),
-    );
+fn detail(row: &SharedSsoProvider, secret_replaced: Option<bool>) -> Map<String, Value> {
+    let mut d = Map::new();
+    d.insert("slug".into(), json!(row.slug));
+    d.insert("kind".into(), json!(row.kind));
+    d.insert("enabled".into(), json!(row.enabled));
+    d.insert("allow_email_link".into(), json!(row.allow_email_link));
     for (k, v) in [
         ("allowed_email_domains", &row.allowed_email_domains),
         ("blocked_email_domains", &row.blocked_email_domains),
@@ -571,17 +564,14 @@ fn detail(
         ("allowed_hosted_domains", &row.allowed_hosted_domains),
         ("pages", &row.pages),
     ] {
-        d.insert(k.into(), serde_json::json!(v));
+        d.insert(k.into(), json!(v));
     }
     d.insert("required_claims".into(), row.required_claims.clone());
-    d.insert(
-        "central_callback".into(),
-        serde_json::json!(row.central_callback),
-    );
+    d.insert("central_callback".into(), json!(row.central_callback));
     if let Some(replaced) = secret_replaced {
-        d.insert("issuer_url".into(), serde_json::json!(row.issuer_url));
-        d.insert("client_id".into(), serde_json::json!(row.client_id));
-        d.insert("secret_replaced".into(), serde_json::json!(replaced));
+        d.insert("issuer_url".into(), json!(row.issuer_url));
+        d.insert("client_id".into(), json!(row.client_id));
+        d.insert("secret_replaced".into(), json!(replaced));
     }
     d
 }
@@ -653,7 +643,7 @@ pub(super) async fn edit_submit(
     Path(id): Path<i64>,
     Form(mut form): Form<SharedSsoForm>,
 ) -> Response<Body> {
-    let can_seal = crate::crypto::aead::env_key().is_some();
+    let can_seal = aead::env_key().is_some();
     let registry = state.registry.clone();
     // Locked from the read to the write: `save` writes every column.
     let saved = crate::sql::atomic(&state.registry, move |_| {
@@ -681,7 +671,7 @@ pub(super) async fn edit_submit(
                 d.retain(|k, _| {
                     k == "slug" || k == "secret_replaced" || changed.contains(&k.as_str())
                 });
-                d.insert("fields".into(), serde_json::json!(changed));
+                d.insert("fields".into(), json!(changed));
             }
             Ok(Edit::Saved(row.slug, d))
         })
@@ -707,7 +697,7 @@ pub(super) async fn edit_submit(
 
 /// How [`edit_submit`]'s transaction ended.
 enum Edit {
-    Saved(String, serde_json::Map<String, serde_json::Value>),
+    Saved(String, Map<String, Value>),
     Nothing(String),
     Refused(Box<SharedSsoForm>, String),
     Gone,
@@ -719,7 +709,7 @@ async fn audit(
     op: &auth::Operator,
     id: i64,
     verb: &str,
-    detail: serde_json::Map<String, serde_json::Value>,
+    detail: Map<String, Value>,
 ) {
     emit_registry_audit(
         &state.registry,
@@ -765,8 +755,8 @@ pub(super) async fn set_email_link(
         .await
     {
         Ok(1) => {
-            let mut detail = serde_json::Map::new();
-            detail.insert("allow_email_link".into(), serde_json::json!(allow));
+            let mut detail = Map::new();
+            detail.insert("allow_email_link".into(), json!(allow));
             audit(&state, &op, id, "sso_shared_email_link", detail).await;
             redirect("/sso-shared", Flash::Notice("email linking updated"))
         }
@@ -788,7 +778,7 @@ pub(super) async fn delete(
         .await
     {
         Ok(rows) => match rows.into_iter().next().and_then(|r| r.into_iter().next()) {
-            Some(crate::core::SqlValue::String(s)) => s,
+            Some(SqlValue::String(s)) => s,
             _ => return (StatusCode::NOT_FOUND, "no such shared provider").into_response(),
         },
         Err(e) => return registry_fault("operator_console", &e),
@@ -800,8 +790,8 @@ pub(super) async fn delete(
     {
         return registry_fault("delete failed", &e);
     }
-    let mut detail = serde_json::Map::new();
-    detail.insert("slug".into(), serde_json::json!(slug));
+    let mut detail = Map::new();
+    detail.insert("slug".into(), json!(slug));
     audit(&state, &op, id, "sso_shared_delete", detail).await;
     redirect("/sso-shared", Flash::Notice(&format!("deleted `{slug}`")))
 }

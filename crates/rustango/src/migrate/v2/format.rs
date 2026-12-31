@@ -12,7 +12,7 @@ use super::state::{
     Backend, CheckBody, CheckDef, ColumnDef, ExternColumn, ExternOwner, FkDef, IndexDef, OnDelete,
     StateDoc, Target,
 };
-use super::{Code, LoadError};
+use super::{render, Code, LoadError};
 
 /// The highest file `format` this release reads. A new top-level key or op
 /// kind bumps it; older readers then say "upgrade". Writers stamp the lowest
@@ -936,7 +936,7 @@ impl File {
 pub(crate) fn extension_skips() -> Vec<Backend> {
     Backend::ALL
         .into_iter()
-        .filter(|b| super::render::dialect(*b).ci_text_extension().is_none())
+        .filter(|b| render::dialect(*b).ci_text_extension().is_none())
         .collect()
 }
 
@@ -1432,7 +1432,7 @@ fn tenant_sql_stays_home(file: &File, at: &str) -> Result<(), LoadError> {
         plain.push_str(rest);
         // Comments are not SQL: `-- see public.org` names nothing, and an
         // apostrophe in one must not hide the statement after it.
-        let (plain, _) = super::render::strip_comments(&plain, false);
+        let (plain, _) = render::strip_comments(&plain, false);
         let Ok(toks) = super::norm::tokenize(crate::sql::DialectKind::Postgres, &plain) else {
             continue;
         };

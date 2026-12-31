@@ -8,6 +8,10 @@
 
 use axum::routing::{get, post};
 use axum::{Json, Router};
+#[cfg(feature = "sqlite")]
+use rustango::sql;
+#[cfg(feature = "sqlite")]
+use rustango::sql::Pool;
 use rustango::testkit::client::TestClient;
 use serde_json::json;
 
@@ -81,10 +85,8 @@ async fn custom_headers_are_sent() {
 
 /// The `test_pool()` the page defines, as published.
 #[cfg(feature = "sqlite")]
-async fn test_pool() -> rustango::sql::Pool {
-    let pool = rustango::sql::Pool::connect("sqlite::memory:")
-        .await
-        .unwrap();
+async fn test_pool() -> Pool {
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
     rustango::migrate::apply_all(&pool).await.unwrap();
     pool
 }
@@ -95,14 +97,14 @@ async fn test_pool_opens_a_migrated_private_database() {
     let first = test_pool().await;
     let second = test_pool().await;
     // A second call is a second database: the first one's tables are not shared.
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "CREATE TABLE only_in_first (id INTEGER)",
         Vec::new(),
         &first,
     )
     .await
     .unwrap();
-    let again = rustango::sql::raw_execute_pool(
+    let again = sql::raw_execute_pool(
         "CREATE TABLE only_in_first (id INTEGER)",
         Vec::new(),
         &second,

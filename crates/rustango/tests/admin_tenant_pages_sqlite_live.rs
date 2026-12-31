@@ -8,7 +8,14 @@
     feature = "sqlite"
 ))]
 
-use std::sync::Arc;
+use axum::http::request::Parts;
+use rustango::admin::Builder;
+use rustango::testkit;
+use serde_json::Value;
+use std::sync::atomic::AtomicUsize;
+use std::sync::{atomic, Arc};
+use std::{env, fs};
+use tokio::sync::Mutex;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
@@ -21,7 +28,7 @@ use rustango::tenancy::{db_server, DbServerSpec, TenantPools};
 use tower::ServiceExt as _;
 
 /// Orgs named `hidden-*` are out of every admin user's scope.
-fn not_hidden(_: &axum::http::request::Parts) -> Vec<Filter> {
+fn not_hidden(_: &Parts) -> Vec<Filter> {
     vec![Filter::new(
         "slug",
         Op::NotLike,
@@ -31,20 +38,20 @@ fn not_hidden(_: &axum::http::request::Parts) -> Vec<Filter> {
 rustango::register_queryset_scope!("rustango_orgs", not_hidden);
 
 /// The `delete` hook refuses `locked-*` orgs.
-fn not_locked(_: &axum::http::request::Parts, row: Option<&serde_json::Value>) -> bool {
+fn not_locked(_: &Parts, row: Option<&Value>) -> bool {
     row.and_then(|r| r["slug"].as_str())
         .is_none_or(|s| !s.starts_with("locked-"))
 }
 rustango::register_object_permission!("rustango_orgs", "delete", not_locked);
 
 /// The `add` hook refuses a request with `?frozen`.
-fn not_frozen(parts: &axum::http::request::Parts, _: Option<&serde_json::Value>) -> bool {
+fn not_frozen(parts: &Parts, _: Option<&Value>) -> bool {
     parts.uri.query() != Some("frozen")
 }
 rustango::register_object_permission!("rustango_orgs", "add", not_frozen);
 
 /// The provisioner and the stop point of a purge belong to the process.
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
 
 struct Booted {
     _one: tokio::sync::MutexGuard<'static, ()>,
@@ -54,20 +61,18 @@ struct Booted {
 
 /// A SQLite registry, a saved server (a directory), and the admin's
 /// provisioner, with a setup hook that counts its runs.
-async fn boot(setups: Arc<std::sync::atomic::AtomicUsize>) -> Booted {
+async fn boot(setups: Arc<AtomicUsize>) -> Booted {
     let one = ONE_AT_A_TIME.lock().await;
-    rustango::testkit::skip_purge_settle();
+    testkit::skip_purge_settle();
     // A name-only tenant answers on `<slug>.localhost`. One process per test.
-    std::env::set_var("RUSTANGO_APEX_DOMAIN", "localhost");
+    env::set_var("RUSTANGO_APEX_DOMAIN", "localhost");
     let tmp = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
     let pool = rustango::sql::SqlitePool::connect(&url).await.unwrap();
     let registry = Pool::Sqlite(pool.clone());
-    rustango::testkit::migrate_framework(&registry)
-        .await
-        .unwrap();
+    testkit::migrate_framework(&registry).await.unwrap();
     let tenants = tmp.path().join("tenants");
-    std::fs::create_dir_all(&tenants).unwrap();
+    fs::create_dir_all(&tenants).unwrap();
     let spec = DbServerSpec::default()
         .with_name("files".into())
         .with_backend(BackendKind::Sqlite)
@@ -75,11 +80,11 @@ async fn boot(setups: Arc<std::sync::atomic::AtomicUsize>) -> Booted {
         .with_sqlite_dir(Some(tenants.display().to_string()));
     db_server::add(&registry, &spec, None).await.unwrap();
     let migrations = tmp.path().join("migrations");
-    std::fs::create_dir_all(&migrations).unwrap();
+    fs::create_dir_all(&migrations).unwrap();
     let pools = TenantPools::new(pool).on_tenant_provisioned(move |_ctx| {
         let setups = setups.clone();
         async move {
-            setups.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            setups.fetch_add(1, atomic::Ordering::SeqCst);
             Ok(())
         }
     });
@@ -92,7 +97,7 @@ async fn boot(setups: Arc<std::sync::atomic::AtomicUsize>) -> Booted {
 }
 
 async fn post(b: &Booted, perms: &[&str], uri: &str, form: &str) -> (StatusCode, String) {
-    let app = rustango::admin::Builder::new(b.registry.clone())
+    let app = Builder::new(b.registry.clone())
         .admin_prefix("")
         .registry_mode()
         .with_user_perms(perms.iter().map(|p| (*p).to_owned()))
@@ -131,7 +136,7 @@ const ALL: &[&str] = &[
 
 #[tokio::test]
 async fn the_admin_creates_reruns_and_purges_a_tenant() {
-    let setups = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let setups = Arc::new(AtomicUsize::new(0));
     let b = boot(setups.clone()).await;
 
     // `add` is needed to create.
@@ -149,7 +154,7 @@ async fn the_admin_creates_reruns_and_purges_a_tenant() {
     assert_eq!(status, StatusCode::OK, "{html}");
     let acme = org(&b, "acme-admin").await.expect("the tenant");
     assert!(acme.active);
-    assert_eq!(setups.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(setups.load(atomic::Ordering::SeqCst), 1);
     let id = acme.id.get().copied().unwrap();
 
     // `change` is needed to rerun.
@@ -158,7 +163,7 @@ async fn the_admin_creates_reruns_and_purges_a_tenant() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, html) = post(&b, ALL, &rerun, "").await;
     assert_eq!(status, StatusCode::OK, "{html}");
-    assert_eq!(setups.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(setups.load(atomic::Ordering::SeqCst), 2);
 
     // `delete` and the typed slug are needed to purge.
     let purge = format!("/rustango_orgs/{id}/purge");
@@ -211,9 +216,9 @@ async fn a_stopped_purge_shows_no_raw_media_list() {
     let id = org(&b, "acme-admin").await.unwrap().id.get().copied();
     let purge = format!("/rustango_orgs/{}/purge", id.unwrap());
     let form = "confirm=acme-admin&purge_database=on";
-    std::env::set_var("RUSTANGO_PURGE_FAIL_AT", "drop_database:0");
+    env::set_var("RUSTANGO_PURGE_FAIL_AT", "drop_database:0");
     let (_, html) = post(&b, ALL, &purge, form).await;
-    std::env::remove_var("RUSTANGO_PURGE_FAIL_AT");
+    env::remove_var("RUSTANGO_PURGE_FAIL_AT");
     assert!(html.contains("<code>list_media</code>"), "{html}");
     assert!(!html.contains("media_list"), "{html}");
     let kept = ProvisioningEvent::objects()
@@ -226,7 +231,7 @@ async fn a_stopped_purge_shows_no_raw_media_list() {
 
 #[tokio::test]
 async fn the_tenant_pages_keep_to_the_row_scope() {
-    let setups = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let setups = Arc::new(AtomicUsize::new(0));
     let b = boot(setups.clone()).await;
     for slug in ["hidden-one", "locked-one"] {
         let (status, html) = post(
@@ -252,7 +257,7 @@ async fn the_tenant_pages_keep_to_the_row_scope() {
         .get()
         .copied()
         .unwrap();
-    let ran = setups.load(std::sync::atomic::Ordering::SeqCst);
+    let ran = setups.load(atomic::Ordering::SeqCst);
 
     // Out of scope: absent on every tenant page.
     let (status, _) = post(&b, ALL, &format!("/rustango_orgs/{hidden}/setup"), "").await;
@@ -269,7 +274,7 @@ async fn the_tenant_pages_keep_to_the_row_scope() {
         org(&b, "hidden-one").await.is_some(),
         "an out-of-scope tenant was purged"
     );
-    assert_eq!(setups.load(std::sync::atomic::Ordering::SeqCst), ran);
+    assert_eq!(setups.load(atomic::Ordering::SeqCst), ran);
 
     // In scope, but the `delete` hook refuses it.
     let (status, _) = post(
@@ -291,7 +296,7 @@ async fn the_add_hook_refuses_a_new_tenant() {
     let (status, _) = post(&b, ALL, new, "name=Frozen+One").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(org(&b, "frozen-one").await.is_none(), "a tenant was made");
-    let app = rustango::admin::Builder::new(b.registry.clone())
+    let app = Builder::new(b.registry.clone())
         .admin_prefix("")
         .registry_mode()
         .with_user_perms(ALL.iter().map(|p| (*p).to_owned()))

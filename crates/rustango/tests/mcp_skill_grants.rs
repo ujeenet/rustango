@@ -9,6 +9,7 @@
 #![cfg(all(feature = "sqlite", feature = "mcp", feature = "testkit"))]
 #![allow(irrefutable_let_patterns)]
 
+use rustango::core::tenant::TenantSlug;
 use rustango::mcp::{list_tools, McpAgent};
 use rustango::sql::Pool;
 use rustango::tenancy::{
@@ -79,40 +80,25 @@ async fn grant_resolves_tools_revoke_removes_them() {
     assert!(skills.is_empty() && tools.is_empty());
 
     // Grant → skill codename + its tools resolve.
-    grant_skill(
-        &pool,
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
-        "bot",
-        "reader",
-    )
-    .await
-    .expect("grant");
+    grant_skill(&pool, &TenantSlug::new(1, "acme"), "bot", "reader")
+        .await
+        .expect("grant");
     let (skills, mut tools) = resolve_agent_grants(&pool, id).await.unwrap();
     tools.sort();
     assert_eq!(skills, vec!["reader"]);
     assert_eq!(tools, vec!["posts.get", "posts.list"]);
 
     // Granting again is idempotent (UNIQUE(agent_id, skill_id)).
-    grant_skill(
-        &pool,
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
-        "bot",
-        "reader",
-    )
-    .await
-    .expect("re-grant");
+    grant_skill(&pool, &TenantSlug::new(1, "acme"), "bot", "reader")
+        .await
+        .expect("re-grant");
     let (_, tools) = resolve_agent_grants(&pool, id).await.unwrap();
     assert_eq!(tools.len(), 2);
 
     // Revoke → back to empty.
-    revoke_skill(
-        &pool,
-        &rustango::core::tenant::TenantSlug::new(1, "acme"),
-        "bot",
-        "reader",
-    )
-    .await
-    .expect("revoke");
+    revoke_skill(&pool, &TenantSlug::new(1, "acme"), "bot", "reader")
+        .await
+        .expect("revoke");
     let (skills, tools) = resolve_agent_grants(&pool, id).await.unwrap();
     assert!(skills.is_empty() && tools.is_empty());
 }
@@ -139,7 +125,7 @@ async fn grant_fires_scoped_list_changed() {
     let bot_id = agent_id(&pool, "bot").await;
     let other_id = bot_id + 1; // a different agent in the same tenant
 
-    let tenant = rustango::core::tenant::TenantSlug::new(1, SLUG);
+    let tenant = TenantSlug::new(1, SLUG);
     let mut rx = bus().subscribe();
     rustango::tenancy::grant_skill(&pool, &tenant, "bot", "reader")
         .await

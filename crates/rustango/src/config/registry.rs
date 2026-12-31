@@ -312,6 +312,7 @@ mod tests {
     use crate::config::Settings;
     use serde::de::{self, Deserialize, IntoDeserializer, Visitor};
     use std::cell::RefCell;
+    use std::iter;
 
     /// A deserializer that walks [`Settings`]' own shape: it records each
     /// leaf path, and sets only `target` (every other `Option` is `None`).
@@ -375,16 +376,15 @@ mod tests {
 
         fn deserialize_seq<V: Visitor<'de>>(self, v: V) -> Result<V::Value, E> {
             self.leaf();
-            v.visit_seq(de::value::SeqDeserializer::<_, E>::new(
-                std::iter::empty::<()>(),
-            ))
+            v.visit_seq(de::value::SeqDeserializer::<_, E>::new(iter::empty::<()>()))
         }
 
         fn deserialize_map<V: Visitor<'de>>(self, v: V) -> Result<V::Value, E> {
             self.leaf();
-            v.visit_map(de::value::MapDeserializer::<_, E>::new(
-                std::iter::empty::<((), ())>(),
-            ))
+            v.visit_map(de::value::MapDeserializer::<_, E>::new(iter::empty::<(
+                (),
+                (),
+            )>()))
         }
 
         fn deserialize_enum<V: Visitor<'de>>(

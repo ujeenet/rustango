@@ -12,7 +12,7 @@
 use rustango::core::{Model as _, SqlValue};
 use rustango::query::QuerySet;
 use rustango::sql::Pool;
-use rustango::Model;
+use rustango::{sql, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "qsso_post")]
@@ -28,7 +28,7 @@ pub struct QssoPost {
 
 async fn build_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"CREATE TABLE IF NOT EXISTS "qsso_post" (
             "id"     INTEGER PRIMARY KEY AUTOINCREMENT,
             "title"  TEXT NOT NULL,
@@ -46,7 +46,7 @@ async fn build_pool() -> Pool {
         ("delta", "published"),
         ("alpha", "archived"),
     ] {
-        rustango::sql::raw_execute_pool(
+        sql::raw_execute_pool(
             r#"INSERT INTO "qsso_post" ("title", "status") VALUES (?, ?)"#,
             vec![
                 SqlValue::String(title.into()),
@@ -62,7 +62,7 @@ async fn build_pool() -> Pool {
 
 async fn count_via_select(pool: &Pool, q: rustango::core::SelectQuery) -> usize {
     let scalar: Vec<_> = QssoPost::SCHEMA.scalar_fields().collect();
-    rustango::sql::select_rows_as_json(&q, &scalar, pool)
+    sql::select_rows_as_json(&q, &scalar, pool)
         .await
         .expect("select")
         .len()

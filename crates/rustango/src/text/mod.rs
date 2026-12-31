@@ -4,6 +4,9 @@
 //! Small helpers for the common bits of text-handling boilerplate
 //! every web app needs.
 
+use std::future::Future;
+use std::{iter, mem};
+
 /// Number formatter — `numberformat::format(value,
 /// decimal_sep, decimal_pos, grouping, thousand_sep)`. Thousands
 /// grouping, per-locale separators, optional fixed decimal width.
@@ -237,7 +240,7 @@ fn slug_base(input: &str) -> String {
 pub async fn unique_slug_async<F, Fut>(input: &str, mut is_taken: F) -> String
 where
     F: FnMut(String) -> Fut,
-    Fut: std::future::Future<Output = bool>,
+    Fut: Future<Output = bool>,
 {
     let base = slug_base(input);
     let free = first_untaken(numbered_slugs(&base, u32::MAX), |c| {
@@ -268,7 +271,7 @@ pub(crate) async fn first_untaken<I, F, Fut, E>(
 where
     I: IntoIterator<Item = String>,
     F: FnMut(String) -> Fut,
-    Fut: std::future::Future<Output = Result<bool, E>>,
+    Fut: Future<Output = Result<bool, E>>,
 {
     for candidate in candidates {
         if !is_taken(candidate.clone()).await? {
@@ -997,7 +1000,7 @@ pub fn ljust(s: &str, n: usize) -> String {
     }
     let mut out = String::with_capacity(s.len() + (n - chars));
     out.push_str(s);
-    out.extend(std::iter::repeat(' ').take(n - chars));
+    out.extend(iter::repeat(' ').take(n - chars));
     out
 }
 
@@ -1014,7 +1017,7 @@ pub fn rjust(s: &str, n: usize) -> String {
         return s.to_owned();
     }
     let mut out = String::with_capacity(n);
-    out.extend(std::iter::repeat(' ').take(n - chars));
+    out.extend(iter::repeat(' ').take(n - chars));
     out.push_str(s);
     out
 }
@@ -1037,9 +1040,9 @@ pub fn center(s: &str, n: usize) -> String {
     let left = total_pad / 2;
     let right = total_pad - left;
     let mut out = String::with_capacity(n);
-    out.extend(std::iter::repeat(' ').take(left));
+    out.extend(iter::repeat(' ').take(left));
     out.push_str(s);
-    out.extend(std::iter::repeat(' ').take(right));
+    out.extend(iter::repeat(' ').take(right));
     out
 }
 
@@ -1556,7 +1559,7 @@ pub fn smart_split(text: &str) -> Vec<String> {
             current.push(c);
         } else if c.is_whitespace() && !in_quotes {
             if !current.is_empty() {
-                out.push(std::mem::take(&mut current));
+                out.push(mem::take(&mut current));
             }
         } else {
             current.push(c);
@@ -2470,7 +2473,7 @@ pub fn linebreaks(value: &str, autoescape: bool) -> String {
     for line in safe.split('\n') {
         if line.is_empty() {
             if !current.is_empty() {
-                paragraphs.push(std::mem::take(&mut current));
+                paragraphs.push(mem::take(&mut current));
             }
             blank_run = true;
         } else {
@@ -2824,6 +2827,7 @@ pub fn phone2numeric(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     #[test]
     fn slugify_basic() {
@@ -2956,7 +2960,7 @@ mod tests {
 
     #[test]
     fn unique_slug_never_builds_an_empty_slug() {
-        let mut taken = std::collections::HashSet::new();
+        let mut taken = HashSet::new();
         assert_eq!(unique_slug("!!!", |s| taken.contains(s)), "untitled");
         taken.insert("untitled".to_owned());
         assert_eq!(unique_slug("???", |s| taken.contains(s)), "untitled-2");
@@ -2970,7 +2974,7 @@ mod tests {
 
     #[test]
     fn unique_slug_appends_2_when_base_taken() {
-        let mut existing = std::collections::HashSet::new();
+        let mut existing = HashSet::new();
         existing.insert("hello-world".to_owned());
         let result = unique_slug("Hello World", |s| existing.contains(s));
         assert_eq!(result, "hello-world-2");
@@ -2978,7 +2982,7 @@ mod tests {
 
     #[test]
     fn unique_slug_keeps_incrementing_until_free() {
-        let mut existing = std::collections::HashSet::new();
+        let mut existing = HashSet::new();
         for i in 1..=5 {
             let s = if i == 1 {
                 "hello".to_owned()
@@ -2993,7 +2997,7 @@ mod tests {
 
     #[tokio::test]
     async fn unique_slug_async_works() {
-        let mut existing = std::collections::HashSet::new();
+        let mut existing = HashSet::new();
         existing.insert("foo".to_owned());
         existing.insert("foo-2".to_owned());
 

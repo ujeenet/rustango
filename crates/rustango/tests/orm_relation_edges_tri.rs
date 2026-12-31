@@ -7,7 +7,9 @@
 
 use rustango::core::subquery::{exists, in_subquery, not_exists, outer_ref};
 use rustango::core::{joins::aliased, Expr, Join, Model as _, Op, Relation, SqlValue, WhereExpr};
+use rustango::query::QuerySet;
 use rustango::sql::{Auto, DialectKind, FetcherPool as _, ForeignKey, Pool, UpdaterPool as _};
+use rustango::testkit::matrix;
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -210,8 +212,8 @@ async fn setup(pool: &Pool) {
 
 /// No `on`: the FK references the target's PK column, not `id`.
 async fn fk_targets_a_renamed_pk_column(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, Txn::SCHEMA.table).await;
-    rustango::testkit::matrix::fresh_table::<Acct>(pool).await;
+    matrix::drop_table(pool, Txn::SCHEMA.table).await;
+    matrix::fresh_table::<Acct>(pool).await;
     let created = rustango::testkit::create_tables(pool, &[Txn::SCHEMA]).await;
     let field = Txn::SCHEMA.field("acct").expect("acct");
     assert!(
@@ -425,7 +427,7 @@ async fn seed_writers(pool: &Pool) {
     Remark { id: 1, work }.insert(pool).await.expect("remark");
 }
 
-async fn names(qs: rustango::query::QuerySet<Writer>, pool: &Pool) -> Vec<String> {
+async fn names(qs: QuerySet<Writer>, pool: &Pool) -> Vec<String> {
     let rows = qs.order_by(&[("id", false)]).fetch(pool).await;
     let rows = rows.expect("writers");
     rows.into_iter().map(|w| w.name).collect()
@@ -441,7 +443,7 @@ fn correlated(column: &'static str, outer: &'static str) -> WhereExpr {
 }
 
 /// Works of the writer in the row outside.
-fn own_works() -> rustango::query::QuerySet<Work> {
+fn own_works() -> QuerySet<Work> {
     Work::objects().where_raw(correlated("author", "id"))
 }
 
@@ -539,10 +541,10 @@ async fn a_write_filtered_by_a_join_named_like_the_table(pool: &Pool) {
 async fn a_relation_filter_over_a_set_operation(pool: &Pool) {
     seed_writers(pool).await;
     let titled = |t: &str| Work::objects().filter("title", t.to_owned());
-    let has = |inner: rustango::query::QuerySet<Work>| {
+    let has = |inner: QuerySet<Work>| {
         Writer::objects().where_has_filter("works", inner.compile().unwrap())
     };
-    let has_not = |inner: rustango::query::QuerySet<Work>| {
+    let has_not = |inner: QuerySet<Work>| {
         Writer::objects().where_doesnt_have_filter("works", inner.compile().unwrap())
     };
     let either = || titled("moon").union(titled("sun"));

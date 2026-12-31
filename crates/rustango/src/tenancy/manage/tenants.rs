@@ -2,7 +2,11 @@
 //! `purge-tenant`, `list-tenants`. Plus their parsers + the
 //! database-mode admin-DROP helper.
 
+use super::super::{branding, decommission};
+use super::{api, args};
 use crate::core::TextEnum as _;
+#[cfg(feature = "postgres")]
+use crate::tenancy::logins::fleet::Status;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
@@ -11,12 +15,12 @@ use crate::core::Column as _;
 
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::tenancy::error::TenancyError;
-use crate::tenancy::logins::fleet;
+use crate::tenancy::logins::{fleet, Discarded, Rotated};
 use crate::tenancy::manage::args::{flag_error, number, parse, positional_or_ask, Spec};
-use crate::tenancy::manage_interactive;
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::provision::{self, DatabaseSource, TenantStorage};
 use crate::tenancy::TenantDb;
+use crate::tenancy::{manage_interactive, FirstAdminHandover, Handover};
 
 // ---------- create-tenant ----------
 
@@ -234,7 +238,7 @@ impl<W: Write + Send> provision::ProvisionObserver for CreateTenantProgress<'_, 
 }
 
 /// The CLI signs links with the server's tenant session key.
-fn cli_handover<W: Write>(w: &mut W) -> Result<crate::tenancy::FirstAdminHandover, TenancyError> {
+fn cli_handover<W: Write>(w: &mut W) -> Result<FirstAdminHandover, TenancyError> {
     use crate::tenancy::session::{existing_tenant_secret, DevKeyFile, KeySource};
     let (secret, source) = existing_tenant_secret(DevKeyFile::LoadOrCreate)?;
     if source == KeySource::DevFile {
@@ -243,17 +247,17 @@ fn cli_handover<W: Write>(w: &mut W) -> Result<crate::tenancy::FirstAdminHandove
             "  note: links are signed with the dev key file; they work only on a server using the same file"
         )?;
     }
-    Ok(crate::tenancy::FirstAdminHandover::new(&secret))
+    Ok(FirstAdminHandover::new(&secret))
 }
 
 /// Print the link once. It is never logged or stored.
 fn print_handover<W: Write>(
     w: &mut W,
     username: &str,
-    handed: &crate::tenancy::Handover,
+    handed: &Handover,
     valid_for: &str,
 ) -> Result<(), TenancyError> {
-    if let crate::tenancy::Handover::Mailed { to } = handed {
+    if let Handover::Mailed { to } = handed {
         writeln!(w, "  set-password link for `{username}` mailed to {to}")?;
     } else if let Some(link) = handed.link() {
         writeln!(
@@ -262,7 +266,7 @@ fn print_handover<W: Write>(
         )?;
         writeln!(w, "  {}", link.expose())?;
         writeln!(w, "  give it to the admin; it won't be shown again")?;
-    } else if matches!(handed, crate::tenancy::Handover::ByApp) {
+    } else if matches!(handed, Handover::ByApp) {
         writeln!(
             w,
             "  the app set up `{username}` and sends its own invitation"
@@ -281,9 +285,9 @@ pub(super) async fn set_password_link<W: Write + Send, DB: TenantDb>(
     w: &mut W,
 ) -> Result<(), TenancyError> {
     const USAGE: &str = "set-password-link <slug> <username>";
-    let parsed = super::args::parse(
+    let parsed = args::parse(
         args,
-        &super::args::Spec {
+        &Spec {
             verb: "set-password-link",
             usage: USAGE,
             switches: &[],
@@ -293,7 +297,7 @@ pub(super) async fn set_password_link<W: Write + Send, DB: TenantDb>(
     )?;
     let slug = parsed.required(0, USAGE)?;
     let username = parsed.required(1, USAGE)?;
-    let org = super::api::find_org(pools, &slug)
+    let org = api::find_org(pools, &slug)
         .await?
         .ok_or_else(|| TenancyError::Validation(format!("no tenant with slug `{slug}`")))?;
     let handover = cli_handover(w)?;
@@ -339,7 +343,7 @@ pub(super) async fn test_tenant_connection<W: Write + Send>(
         None => manage_interactive::ask_password("Database URL (not shown): ")
             .map_err(TenancyError::Io)?
             .ok_or_else(|| {
-                super::args::usage_error(
+                args::usage_error(
                     "test-tenant-connection requires a database URL positional argument".into(),
                 )
             })?,
@@ -462,11 +466,11 @@ fn parse_create_tenant_args(
             StorageMode::Schema
         },
     );
-    let bad = |m: &str| Err(super::args::usage_error(format!("create-tenant: {m}")));
+    let bad = |m: &str| Err(args::usage_error(format!("create-tenant: {m}")));
     out.first_admin = match (admin_email, admin_username) {
         (Some(email), username) => Some(
             crate::tenancy::FirstAdmin::new(&email, username.as_deref())
-                .map_err(|m| super::args::usage_error(format!("create-tenant: {m}")))?,
+                .map_err(|m| args::usage_error(format!("create-tenant: {m}")))?,
         ),
         (None, Some(_)) => return bad("--admin-username needs --admin-email"),
         (None, None) => None,
@@ -505,7 +509,7 @@ fn parse_create_tenant_args(
     if let Some(backend) = out.backend {
         backend
             .validate_storage_mode(mode)
-            .map_err(|msg| super::args::usage_error(msg.to_owned()))?;
+            .map_err(|msg| args::usage_error(msg.to_owned()))?;
     }
     if resume && out.slug.is_empty() {
         return bad("--resume needs the tenant's slug");
@@ -550,7 +554,7 @@ pub(super) async fn drop_tenant<W: Write + Send, DB: TenantDb>(
             manage_interactive::ask(&prompt)
                 .map_err(TenancyError::Io)?
                 .ok_or_else(|| {
-                    super::args::usage_error(format!(
+                    args::usage_error(format!(
                         "drop-tenant requires `--confirm {slug}` (repeat the slug verbatim)"
                     ))
                 })?
@@ -565,13 +569,10 @@ pub(super) async fn drop_tenant<W: Write + Send, DB: TenantDb>(
     // The steps live in `tenancy::decommission` so the console runs
     // exactly these; this verb keeps what is a CLI's job — argv, the
     // confirmation prompt, and rendering.
-    let report = super::super::decommission::decommission(
-        pools,
-        &slug,
-        super::super::decommission::Action::Deactivate,
-    )
-    .await
-    .map_err(|e| TenancyError::Validation(format!("drop-tenant: {e}")))?;
+    let report =
+        decommission::decommission(pools, &slug, super::super::decommission::Action::Deactivate)
+            .await
+            .map_err(|e| TenancyError::Validation(format!("drop-tenant: {e}")))?;
     if report.no_change {
         writeln!(w, "tenant `{slug}` already inactive — no change")?;
         return Ok(());
@@ -632,7 +633,7 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
             manage_interactive::ask(&prompt)
                 .map_err(TenancyError::Io)?
                 .ok_or_else(|| {
-                    super::args::usage_error(format!(
+                    args::usage_error(format!(
                         "purge-tenant requires `--confirm {slug}` (repeat the slug verbatim)"
                     ))
                 })?
@@ -651,7 +652,7 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
     // The flag check is here rather than there because `--purge-database`
     // is this CLI's vocabulary; the engine enforces the same rule in its
     // own words for every other caller.
-    let Some(org) = super::api::find_org(pools, &slug).await? else {
+    let Some(org) = api::find_org(pools, &slug).await? else {
         return Err(TenancyError::Validation(format!(
             "purge-tenant: no tenant with slug `{slug}`"
         )));
@@ -666,14 +667,9 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
     }
 
     let progress = OperationProgress::new(w);
-    let purged = super::super::decommission::purge_recorded(
-        pools,
-        &slug,
-        purge_database,
-        Some(&progress),
-        Some("cli"),
-    )
-    .await;
+    let purged =
+        decommission::purge_recorded(pools, &slug, purge_database, Some(&progress), Some("cli"))
+            .await;
     let w = progress.into_inner();
     let (_run, report) = purged.map_err(|e| match e {
         // Kept as they are, so a caller can tell "try again" from a refusal.
@@ -704,8 +700,8 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
     }
     // `Cli::brand_storage` when the app set one, else the local default.
     let custom = brand_storage.is_some();
-    let brand = brand_storage.unwrap_or_else(super::super::branding::default_brand_storage);
-    match super::super::branding::delete_brand_assets(&slug, &brand).await {
+    let brand = brand_storage.unwrap_or_else(branding::default_brand_storage);
+    match branding::delete_brand_assets(&slug, &brand).await {
         Ok(()) if custom => writeln!(
             w,
             "  removed brand files under `{slug}/` in the brand store"
@@ -713,7 +709,7 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
         Ok(()) => writeln!(
             w,
             "  removed brand files under `{}`",
-            super::super::branding::brand_storage_root().display()
+            branding::brand_storage_root().display()
         )?,
         Err(e) => writeln!(w, "  brand files left in place: {e}")?,
     }
@@ -828,9 +824,9 @@ fn parse_roles_args(args: &[String]) -> Result<(RolesAction, Option<String>), Te
         ("--rotate-generation", RolesAction::RotateGeneration),
         ("--discard-old", RolesAction::DiscardOld),
     ];
-    let parsed = super::args::parse(
+    let parsed = args::parse(
         args,
-        &super::args::Spec {
+        &Spec {
             verb: "ensure-tenant-roles",
             usage: ENSURE_ROLES_USAGE,
             switches: &[
@@ -853,14 +849,14 @@ fn parse_roles_args(args: &[String]) -> Result<(RolesAction, Option<String>), Te
         [] => RolesAction::Ensure,
         [one] => *one,
         _ => {
-            return Err(super::args::usage_error(format!(
+            return Err(args::usage_error(format!(
                 "pick one action: {ENSURE_ROLES_USAGE}"
             )))
         }
     };
     let tenant = parsed.value("--tenant")?.map(str::to_owned);
     if tenant.is_none() && matches!(action, RolesAction::Adopt | RolesAction::RotateGeneration) {
-        return Err(super::args::usage_error(
+        return Err(args::usage_error(
             "--adopt and --rotate-generation change one tenant: add --tenant <slug>".into(),
         ));
     }
@@ -1037,18 +1033,16 @@ async fn database_role<W: Write + Send, DB: TenantDb>(
     Ok(true)
 }
 
-fn rotated_text(r: crate::tenancy::logins::Rotated) -> &'static str {
+fn rotated_text(r: Rotated) -> &'static str {
     match r {
-        crate::tenancy::logins::Rotated::Retained => {
-            "new password set; the old one works until `--discard-old`"
-        }
+        Rotated::Retained => "new password set; the old one works until `--discard-old`",
         _ => "new password set; the old one stopped working",
     }
 }
 
-fn discarded_text(d: crate::tenancy::logins::Discarded) -> &'static str {
+fn discarded_text(d: Discarded) -> &'static str {
     match d {
-        crate::tenancy::logins::Discarded::Done => "old password discarded",
+        Discarded::Done => "old password discarded",
         _ => "keeps one password only",
     }
 }
@@ -1062,7 +1056,6 @@ async fn schema_roles<W: Write + Send, DB: TenantDb>(
     writer: &mut W,
     sweep: &mut RolesSweep,
 ) -> Result<(), TenancyError> {
-    use crate::tenancy::logins::fleet::Status;
     let Some(pg) = (pools as &dyn std::any::Any).downcast_ref::<TenantPools<sqlx::Postgres>>()
     else {
         return Ok(());
@@ -1097,7 +1090,10 @@ async fn schema_role<W: Write + Send>(
     schemas: &[String],
     writer: &mut W,
 ) -> Result<bool, TenancyError> {
-    use crate::tenancy::logins::{fleet::Status, LoginAdmin, LoginError, LoginGeneration, ProbeAt};
+    use crate::tenancy::logins::LoginAdmin;
+    use crate::tenancy::logins::LoginError;
+    use crate::tenancy::logins::LoginGeneration;
+    use crate::tenancy::logins::ProbeAt;
     let (slug, schema) = (&org.slug, org.effective_schema());
     let role_of = |generation| pg.tenant_role(generation, schema);
     match action {

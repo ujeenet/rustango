@@ -3,6 +3,9 @@
 
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "serializer"))]
 
+use axum::{Extension, Router};
+use chrono::{DateTime, Utc};
+use rustango::orm::audit;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -28,7 +31,7 @@ pub struct Method {
     pub name: String,
     pub active: bool,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -52,7 +55,7 @@ pub struct Service {
     #[rustango(max_length = 40)]
     pub name: String,
     #[rustango(auto_now)]
-    pub changed_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub changed_at: Auto<DateTime<Utc>>,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -69,7 +72,7 @@ pub struct ServiceMethod {
     #[rustango(fk = "vwl_method", on = "id", on_delete = "cascade")]
     pub method_id: i64,
     #[rustango(auto_now_add)]
-    pub linked_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub linked_at: Auto<DateTime<Utc>>,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -131,7 +134,7 @@ async fn seed(pool: &Pool) {
                 format!("m{id}")
             },
             active: id != 5,
-            deleted_at: (id == 6).then(chrono::Utc::now),
+            deleted_at: (id == 6).then(Utc::now),
         }
         .insert(pool)
         .await
@@ -159,7 +162,7 @@ fn services() -> ViewSet {
         .related_filter("methods", active)
 }
 
-async fn send(app: &axum::Router, line: &str, org: Option<&str>, body: Value) -> (u16, Value) {
+async fn send(app: &Router, line: &str, org: Option<&str>, body: Value) -> (u16, Value) {
     let (method, uri) = line.split_once(' ').unwrap();
     let mut req = Request::builder()
         .method(method)
@@ -393,7 +396,7 @@ async fn the_codename_and_strict_bodies_cover_the_key(pool: &Pool) {
     assert_eq!(status, 400, "the relation's own name is not the key");
 
     let root = AuthenticatedUser::new(UserId::new(1), "root").superuser(true);
-    let app = anon.layer(axum::Extension(root));
+    let app = anon.layer(Extension(root));
     let (status, v) = send(&app, "PATCH /services/1", None, json!({"tags": ["red"]})).await;
     assert_eq!((status, &v["tags"]), (200, &json!(["red"])), "{v}");
     let (status, v) = send(&app, "PATCH /services/1", None, json!({"tags": ["RED"]})).await;
@@ -462,7 +465,7 @@ async fn hooks_see_the_links_and_can_undo_them(pool: &Pool) {
 async fn the_audit_entry_holds_the_links(pool: &Pool) {
     let app = services().router("/services", pool.clone());
     // The log outlives the scenarios before this one.
-    let old = rustango::orm::audit::fetch_for_entity(pool, Service::SCHEMA.table, "1");
+    let old = audit::fetch_for_entity(pool, Service::SCHEMA.table, "1");
     let old = old.await.expect("audit").len();
     send(
         &app,
@@ -479,7 +482,7 @@ async fn the_audit_entry_holds_the_links(pool: &Pool) {
         json!({"name": "b", "methods": [2, 3]}),
     )
     .await;
-    let mut log = rustango::orm::audit::fetch_for_entity(pool, Service::SCHEMA.table, "1")
+    let mut log = audit::fetch_for_entity(pool, Service::SCHEMA.table, "1")
         .await
         .expect("audit");
     log.sort_by_key(|e| e.id);
@@ -544,7 +547,7 @@ async fn the_signal_waits_for_the_outer_commit(pool: &Pool) {
 }
 
 /// The queries one request ran; its counter sees the write's transaction.
-async fn queries(app: &axum::Router, line: &str, body: Value) -> usize {
+async fn queries(app: &Router, line: &str, body: Value) -> usize {
     let (app, line) = (app.clone(), line.to_owned());
     QueryCounter::scope(async move {
         let (status, v) = send(&app, &line, None, body).await;
@@ -644,9 +647,7 @@ async fn links_stay_inside_the_tenant<DB: rustango::tenancy::TenantDb>(tt: &TwoT
         SessionSecret::from_bytes(vec![3; 32]),
         SessionSecret::from_bytes(vec![4; 32]),
     ));
-    let app = services()
-        .tenant_router("/services")
-        .layer(axum::Extension(ctx));
+    let app = services().tenant_router("/services").layer(Extension(ctx));
     let (in_a, in_b) = (Some(tt.slug(Side::A)), Some(tt.slug(Side::B)));
     let body = json!({"name": "a", "methods": [1, 2]});
     let (status, v) = send(&app, "POST /services", in_a, body.clone()).await;
@@ -744,7 +745,7 @@ pub struct Trashed {
     #[rustango(fk = "vwl_method", on = "id", on_delete = "cascade")]
     pub method_id: i64,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 macro_rules! odd {

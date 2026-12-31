@@ -42,8 +42,15 @@
 //! [`StorageRegistry::from_settings`]; see
 //! [`StorageSettings`](crate::config::StorageSettings).
 
+#[cfg(all(feature = "config", feature = "storage-azure"))]
+use super::azure::AzureConfig;
+#[cfg(feature = "config")]
+use super::{ByteStream, PutConditions, StorageError};
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::Arc;
+#[cfg(feature = "config")]
+use std::time::Duration;
 
 use super::BoxedStorage;
 
@@ -175,17 +182,13 @@ impl StorageRegistry {
     /// not compiled in, a required key is missing, its name is not
     /// `[a-z0-9_]` (env overrides arrive lowercased), or `default` names
     /// no disk.
-    pub fn from_settings(
-        settings: &crate::config::StorageSettings,
-    ) -> Result<Self, super::StorageError> {
+    pub fn from_settings(settings: &crate::config::StorageSettings) -> Result<Self, StorageError> {
         let mut registry = Self::new();
         for (name, disk) in &settings.disks {
-            let err = |e: super::StorageError| {
-                super::StorageError::Io(format!("storage disk `{name}`: {e}"))
-            };
+            let err = |e: StorageError| StorageError::Io(format!("storage disk `{name}`: {e}"));
             let env_safe = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
             if name.is_empty() || !name.chars().all(env_safe) {
-                return Err(err(super::StorageError::Io(
+                return Err(err(StorageError::Io(
                     "a disk name must be lowercase [a-z0-9_], so env overrides can reach it".into(),
                 )));
             }
@@ -204,7 +207,7 @@ impl StorageRegistry {
         }
         if let Some(default) = &settings.default {
             if !registry.has(default) {
-                return Err(super::StorageError::Io(format!(
+                return Err(StorageError::Io(format!(
                     "[storage] default `{default}` is not a disk"
                 )));
             }
@@ -223,8 +226,7 @@ impl StorageRegistry {
 fn build_disk(
     disk: &crate::config::DiskSettings,
     endpoint: Option<&str>,
-) -> Result<BoxedStorage, super::StorageError> {
-    use super::StorageError;
+) -> Result<BoxedStorage, StorageError> {
     let need = |v: &Option<String>, key: &str| {
         v.clone()
             .filter(|s| !s.is_empty())
@@ -264,9 +266,9 @@ fn build_disk(
         "s3" => Err(missing("storage-s3")),
         #[cfg(feature = "storage-azure")]
         "azure" => Ok(Arc::new(super::azure::AzureBlobStorage::new(
-            super::azure::AzureConfig {
+            AzureConfig {
                 endpoint: endpoint.map(str::to_owned),
-                ..super::azure::AzureConfig::new(
+                ..AzureConfig::new(
                     need(&disk.account, "account")?,
                     need(&disk.account_key, "account_key")?,
                     need(&disk.container, "container")?,
@@ -293,7 +295,7 @@ struct PresignVia {
 #[cfg(feature = "config")]
 #[async_trait::async_trait]
 impl super::Storage for PresignVia {
-    async fn save(&self, key: &str, data: &[u8]) -> Result<(), super::StorageError> {
+    async fn save(&self, key: &str, data: &[u8]) -> Result<(), StorageError> {
         self.store.save(key, data).await
     }
 
@@ -302,21 +304,21 @@ impl super::Storage for PresignVia {
         key: &str,
         data: &[u8],
         content_type: Option<&str>,
-    ) -> Result<(), super::StorageError> {
+    ) -> Result<(), StorageError> {
         self.store
             .save_with_content_type(key, data, content_type)
             .await
     }
 
-    async fn load(&self, key: &str) -> Result<Vec<u8>, super::StorageError> {
+    async fn load(&self, key: &str) -> Result<Vec<u8>, StorageError> {
         self.store.load(key).await
     }
 
-    async fn delete(&self, key: &str) -> Result<(), super::StorageError> {
+    async fn delete(&self, key: &str) -> Result<(), StorageError> {
         self.store.delete(key).await
     }
 
-    async fn exists(&self, key: &str) -> Result<bool, super::StorageError> {
+    async fn exists(&self, key: &str) -> Result<bool, StorageError> {
         self.store.exists(key).await
     }
 
@@ -324,20 +326,20 @@ impl super::Storage for PresignVia {
         self.presign.url(key)
     }
 
-    async fn presigned_get_url(&self, key: &str, ttl: std::time::Duration) -> Option<String> {
+    async fn presigned_get_url(&self, key: &str, ttl: Duration) -> Option<String> {
         self.presign.presigned_get_url(key, ttl).await
     }
 
     async fn presigned_put_url(
         &self,
         key: &str,
-        ttl: std::time::Duration,
-        put: &super::PutConditions,
+        ttl: Duration,
+        put: &PutConditions,
     ) -> Option<String> {
         self.presign.presigned_put_url(key, ttl, put).await
     }
 
-    async fn presigned_delete_url(&self, key: &str, ttl: std::time::Duration) -> Option<String> {
+    async fn presigned_delete_url(&self, key: &str, ttl: Duration) -> Option<String> {
         self.presign.presigned_delete_url(key, ttl).await
     }
 
@@ -347,12 +349,12 @@ impl super::Storage for PresignVia {
 
     fn presigned_put_headers(
         &self,
-        put: &super::PutConditions,
+        put: &PutConditions,
     ) -> std::collections::BTreeMap<String, String> {
         self.presign.presigned_put_headers(put)
     }
 
-    async fn metadata(&self, key: &str) -> Result<Option<super::ObjectMeta>, super::StorageError> {
+    async fn metadata(&self, key: &str) -> Result<Option<super::ObjectMeta>, StorageError> {
         self.store.metadata(key).await
     }
 
@@ -360,13 +362,13 @@ impl super::Storage for PresignVia {
         &self,
         key: &str,
         len: u64,
-        body: super::ByteStream,
-        put: &super::PutConditions,
-    ) -> Result<(), super::StorageError> {
+        body: ByteStream,
+        put: &PutConditions,
+    ) -> Result<(), StorageError> {
         self.store.save_stream(key, len, body, put).await
     }
 
-    async fn load_stream(&self, key: &str) -> Result<super::ByteStream, super::StorageError> {
+    async fn load_stream(&self, key: &str) -> Result<ByteStream, StorageError> {
         self.store.load_stream(key).await
     }
 
@@ -375,7 +377,7 @@ impl super::Storage for PresignVia {
         prefix: &str,
         after: Option<&str>,
         limit: usize,
-    ) -> Result<super::ListPage, super::StorageError> {
+    ) -> Result<super::ListPage, StorageError> {
         self.store.list(prefix, after, limit).await
     }
 }
@@ -392,8 +394,8 @@ impl RegistryInner {
     }
 }
 
-impl std::fmt::Debug for StorageRegistry {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for StorageRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StorageRegistry")
             .field("disks", &self.names())
             .field("default", &self.default_name())
@@ -408,6 +410,8 @@ mod tests {
     use crate::storage::{InMemoryStorage, LocalStorage};
     use std::path::PathBuf;
     use std::sync::Arc as StdArc;
+    #[cfg(all(feature = "config", feature = "storage-s3"))]
+    use std::time::Duration;
 
     fn mem() -> BoxedStorage {
         StdArc::new(InMemoryStorage::new())
@@ -633,7 +637,7 @@ mod tests {
         );
         // Presigned links are signed for the public endpoint too.
         let up = r.disk("uploads").unwrap();
-        let ttl = std::time::Duration::from_secs(60);
+        let ttl = Duration::from_secs(60);
         let public = "https://files.example.com/up/a.csv?";
         let get = up.presigned_get_url("a.csv", ttl).await.unwrap();
         assert!(get.starts_with(public), "{get}");
@@ -660,7 +664,7 @@ mod tests {
         .remove("up")
         .unwrap();
         let via = PresignVia {
-            store: Arc::new(crate::storage::InMemoryStorage::new()),
+            store: Arc::new(InMemoryStorage::new()),
             presign: build_disk(&disk, Some("https://files.example.com")).unwrap(),
         };
         via.save("a.csv", b"abc").await.unwrap();
@@ -675,7 +679,7 @@ mod tests {
         assert_eq!(&chunk.unwrap()[..], b"xyz");
         let listed = via.list("", None, 10).await.unwrap();
         assert_eq!(listed.objects.len(), 2, "list reaches the store");
-        let ttl = std::time::Duration::from_secs(60);
+        let ttl = Duration::from_secs(60);
         let get = via.presigned_get_url("a.csv", ttl).await.unwrap();
         assert!(
             get.starts_with("https://files.example.com/up/a.csv?"),

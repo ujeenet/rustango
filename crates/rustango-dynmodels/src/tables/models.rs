@@ -1,8 +1,9 @@
 //! The stored models: an object's spec, what changed when, and how far a job is.
 
 use chrono::{DateTime, Utc};
+use rustango::__dynmodels::RegisterOfTables;
 use rustango::{Auto, Model, TextEnum};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{DynFormula, DynModelError, DynModelSpec, DynSource};
 
@@ -90,7 +91,7 @@ impl DynTable {
             label: String::new(),
             state: DynState::Dropped,
             version: 0,
-            spec: Value::Object(serde_json::Map::new()),
+            spec: Value::Object(Map::new()),
             formulas: None,
             pending: None,
             created_at: Auto::default(),
@@ -126,7 +127,7 @@ impl crate::DynSpecSource for DynTable {
     const GATE_FIELDS: &'static [&'static str] = &["state", "kind", "format"];
 
     /// Every table that was not dropped, and none of an unknown format.
-    fn servable(name: &str, row: &serde_json::Map<String, Value>) -> Result<bool, DynModelError> {
+    fn servable(name: &str, row: &Map<String, Value>) -> Result<bool, DynModelError> {
         use rustango::core::TextEnum as _;
         let text = |f: &str| row.get(f).and_then(Value::as_str).unwrap_or_default();
         if text("state") == DynState::Dropped.as_str() {
@@ -137,7 +138,7 @@ impl crate::DynSpecSource for DynTable {
         Ok(true)
     }
 
-    fn changing(row: &serde_json::Map<String, Value>) -> bool {
+    fn changing(row: &Map<String, Value>) -> bool {
         use rustango::core::TextEnum as _;
         row.get("state").and_then(Value::as_str) == Some(DynState::Pending.as_str())
     }
@@ -318,9 +319,9 @@ pub struct DynRefresh {
 }
 
 // Their rows stay when `flush` empties the app: the live tables do too.
-rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_table"));
-rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_change"));
-rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_function"));
-rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_import"));
-rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_upload"));
-rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_refresh"));
+rustango::inventory::submit!(RegisterOfTables::new("dyn_table"));
+rustango::inventory::submit!(RegisterOfTables::new("dyn_change"));
+rustango::inventory::submit!(RegisterOfTables::new("dyn_function"));
+rustango::inventory::submit!(RegisterOfTables::new("dyn_import"));
+rustango::inventory::submit!(RegisterOfTables::new("dyn_upload"));
+rustango::inventory::submit!(RegisterOfTables::new("dyn_refresh"));

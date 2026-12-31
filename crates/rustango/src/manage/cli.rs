@@ -1,14 +1,92 @@
 //! The `Cli` builder and its serve and dispatch paths.
 
+use super::app_services::{AppServices, RunningServices};
+#[cfg(feature = "admin")]
+use crate::auth::account_lockout;
+#[cfg(feature = "tenancy")]
+use crate::auth::permissions::GrantSource;
+#[cfg(all(
+    any(feature = "admin", feature = "tenancy", feature = "csrf"),
+    feature = "config"
+))]
+use crate::auth::signed_cookie;
+#[cfg(feature = "config")]
+use crate::config::{ConfigError, Settings};
+#[cfg(feature = "email")]
+use crate::email;
+#[cfg(feature = "email")]
+use crate::email::BoxedMailer;
+#[cfg(feature = "csrf")]
+use crate::forms::csrf;
+#[cfg(feature = "csrf")]
+use crate::forms::csrf::{CsrfConfig, CsrfLayer};
+use crate::http::error_format::ErrorFormat;
+#[cfg(feature = "template_views")]
+use crate::http::error_pages::ErrorPagesLayer;
+#[cfg(feature = "_http_layers")]
+use crate::http::static_files;
+#[cfg(feature = "_http_layers")]
+use crate::http::static_files::StaticFiles;
+#[cfg(feature = "jobs")]
+use crate::jobs::JobsInit;
+#[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
+use crate::jobs::TenantJobs;
+#[cfg(all(feature = "csrf", feature = "mcp"))]
+use crate::mcp;
+#[cfg(feature = "mcp")]
+use crate::mcp::McpEvents;
+use crate::middleware::access_log::AccessLogLayer;
+#[cfg(feature = "config")]
+use crate::middleware::body_limit::BodyLimitLayer;
+#[cfg(all(feature = "admin", feature = "config"))]
+use crate::middleware::csp_nonce::NonceLayer;
+use crate::middleware::real_ip::RealIpLayer;
+use crate::middleware::request_id::RequestIdLayer;
+#[cfg(feature = "config")]
+use crate::middleware::request_timeout::RequestTimeoutLayer;
+#[cfg(feature = "config")]
+use crate::middleware::security_headers::OwnHeaders;
+use crate::migrate::v2::run;
+use crate::migrate::v2::run::Options;
+use crate::panic_guard::CatchPanicsLayer;
+use crate::server::shutdown;
+#[cfg(feature = "tenancy")]
+use crate::server::{Builder, FleetBoot};
+#[cfg(feature = "tenancy")]
+use crate::sql::DbPool;
+use crate::sql::{connect_diagnosis, Pool};
+#[cfg(feature = "tenancy")]
+use crate::storage::BoxedStorage;
+#[cfg(feature = "tenancy")]
+use crate::tenancy;
+#[cfg(feature = "tenancy")]
+use crate::tenancy::migrate_v2::{FleetOptions, MigratorLogin, UnknownCanary};
+#[cfg(feature = "tenancy")]
+use crate::tenancy::provision_hooks::ProvisionHooks;
+#[cfg(feature = "tenancy")]
+use crate::tenancy::{
+    manage, HeaderResolver, MigratedHooks, RouteConfig, SecretsResolver, TenantDb, TenantPools,
+    TenantPoolsConfig, TenantPoolsHandle,
+};
+use crate::{env, logging, migrate, observe, server};
+use std::convert::Infallible;
 use std::future::Future;
-use std::path::PathBuf;
+#[cfg(feature = "_http_layers")]
+use std::panic;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+#[cfg(all(feature = "manage", feature = "sqlite", test))]
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+use std::{error, io, mem};
 
 use crate::env::Tier;
 #[cfg(feature = "config")]
 use crate::middleware::gate::GateLayer;
-use crate::migrate::MigrateError;
-use crate::server::shutdown::{App, BuiltRouter, ServeOptions};
+use crate::migrate::{DeclaredEngine, MigrateError, ProjectEngine, TableLockTimeout};
+use crate::server::shutdown::{AddrFrom, App, BuiltRouter, ServeOptions, StopOnSignal};
 #[cfg(any(feature = "config", feature = "tenancy"))]
 use axum::routing::Route;
 use axum::Router;
@@ -19,13 +97,13 @@ use tower::util::Either;
 
 use super::command::{CommandContext, CommandError};
 use super::workers::{Role, WorkersError};
-use super::{boot_gate, command, serve_args, ArgError};
+use super::{boot_gate, command, serve_args, workers, ArgError};
 
 /// Boxed seed-hook future. Keeps the public method signature simple
 /// while accepting any `async fn(&Pool) -> Result<…>` closure.
 type SeedFut<'a> =
-    Pin<Box<dyn Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send + 'a>>;
-type SeedFn = Box<dyn for<'a> FnOnce(&'a crate::sql::Pool) -> SeedFut<'a> + Send>;
+    Pin<Box<dyn Future<Output = Result<(), Box<dyn error::Error + Send + Sync>>> + Send + 'a>>;
+type SeedFn = Box<dyn for<'a> FnOnce(&'a Pool) -> SeedFut<'a> + Send>;
 
 /// Work to run after the server stops accepting connections and its
 /// in-flight requests have finished. See [`Cli::on_shutdown`].
@@ -33,9 +111,7 @@ type ShutdownFut = Pin<Box<dyn Future<Output = ()> + Send>>;
 type ShutdownFn = Box<dyn FnOnce() -> ShutdownFut + Send>;
 
 /// A router built from the serving pool. See [`Cli::try_nest_with`].
-type NestFn = Box<
-    dyn FnOnce(crate::sql::Pool) -> Result<Router, Box<dyn std::error::Error + Send + Sync>> + Send,
->;
+type NestFn = Box<dyn FnOnce(Pool) -> Result<Router, Box<dyn error::Error + Send + Sync>> + Send>;
 
 /// `help`, `--help`, `-h` or no verb at all.
 fn is_help_verb(args: &[String]) -> bool {
@@ -47,17 +123,17 @@ fn is_help_verb(args: &[String]) -> bool {
 
 /// `runserver`'s auto-migrate: the same chains and signals as `manage migrate`.
 /// The only boot route of the single-database `Cli`.
-async fn auto_migrate(pool: &crate::sql::Pool, dir: &std::path::Path) -> Result<(), MigrateError> {
+async fn auto_migrate(pool: &Pool, dir: &Path) -> Result<(), MigrateError> {
     let migrated = crate::manage::migrate::migrate_with_framework(
         pool,
         dir,
-        &mut std::io::stderr(),
+        &mut io::stderr(),
         crate::migrate::Signals::Fire { tenant: None },
-        |held| crate::migrate::migrate_pool_locked(held, pool, dir, None),
+        |held| migrate::migrate_pool_locked(held, pool, dir, None),
     )
     .await;
     match migrated {
-        Err(e) if crate::migrate::boot_skips_switched_db(&e) => Ok(()),
+        Err(e) if migrate::boot_skips_switched_db(&e) => Ok(()),
         other => other,
     }
 }
@@ -65,18 +141,18 @@ async fn auto_migrate(pool: &crate::sql::Pool, dir: &std::path::Path) -> Result<
 /// Boot migrate for an engine v2 project: `stop`, set by a shutdown signal,
 /// ends the run after the unit in flight (6.11).
 async fn boot_migrate_v2(
-    pool: &crate::sql::Pool,
-    dir: &std::path::Path,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    stale_after: std::time::Duration,
+    pool: &Pool,
+    dir: &Path,
+    stop: Arc<AtomicBool>,
+    stale_after: Duration,
 ) -> Result<(), MigrateError> {
-    let opts = crate::migrate::v2::run::Options {
+    let opts = Options {
         stop: Some(stop),
         stale_after: Some(stale_after),
-        ..crate::migrate::v2::run::Options::default()
+        ..Options::default()
     };
-    let report = crate::migrate::v2::run::migrate(pool, dir, &opts).await?;
-    crate::migrate::v2::run::log_applied(
+    let report = run::migrate(pool, dir, &opts).await?;
+    run::log_applied(
         crate::migrate::v2::run::AppliedOn::Database,
         &report.applied,
     );
@@ -93,12 +169,7 @@ async fn boot_migrate_v2(
 /// Boot wait mode: never migrate; return once `pool` and each configured
 /// database reached the head of the project around `dir`, which another
 /// process applies (6.11).
-async fn boot_wait_v2(
-    pool: &crate::sql::Pool,
-    dir: &std::path::Path,
-    stop: &std::sync::atomic::AtomicBool,
-) -> Result<(), MigrateError> {
-    use crate::migrate::v2::run;
+async fn boot_wait_v2(pool: &Pool, dir: &Path, stop: &AtomicBool) -> Result<(), MigrateError> {
     let project = crate::migrate::v2::load::load_project(dir)?;
     let opts = run::Options::default();
     run::wait_for_head(stop, run::BOOT_WAIT_EVERY, || {
@@ -110,13 +181,13 @@ async fn boot_wait_v2(
 /// Whether `dir` is an engine v2 project. A missing dir or a declared
 /// engine that disagrees is refused here, never booted as v1.
 async fn project_is_v2(
-    pool: &crate::sql::Pool,
-    dir: &std::path::Path,
-    declared: Option<crate::migrate::DeclaredEngine>,
+    pool: &Pool,
+    dir: &Path,
+    declared: Option<DeclaredEngine>,
 ) -> Result<bool, MigrateError> {
     Ok(matches!(
-        crate::migrate::ProjectEngine::for_boot(pool, dir, declared).await?,
-        crate::migrate::ProjectEngine::V2 { .. }
+        ProjectEngine::for_boot(pool, dir, declared).await?,
+        ProjectEngine::V2 { .. }
     ))
 }
 
@@ -139,10 +210,10 @@ const MIGRATOR_VERBS: &[&str] = &[
 
 /// A booting waiter gives up when the lock holder's heartbeat is this old
 /// (6.11), unless `[migrate] boot_stale_after_secs` says otherwise.
-const BOOT_STALE_AFTER: std::time::Duration = crate::migrate::v2::run::STALE_AFTER;
+const BOOT_STALE_AFTER: Duration = run::STALE_AFTER;
 
 /// How long a booting single-database server waits for another run's migrate lock.
-const BOOT_MIGRATE_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+const BOOT_MIGRATE_LOCK_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// What `runserver` does with migrations at boot ([`Cli::migrate_on_boot`],
 /// `[migrate] boot`).
@@ -189,7 +260,7 @@ impl std::str::FromStr for MigrateOnBoot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BootMigrate {
     Skip,
-    Run { lock_timeout: std::time::Duration },
+    Run { lock_timeout: Duration },
     Wait,
 }
 
@@ -205,7 +276,7 @@ impl BootMigrate {
             MigrateOnBoot::Wait => Self::Wait,
             MigrateOnBoot::Migrate => Self::Run {
                 lock_timeout: lock_timeout_secs
-                    .map_or(BOOT_MIGRATE_LOCK_TIMEOUT, std::time::Duration::from_secs),
+                    .map_or(BOOT_MIGRATE_LOCK_TIMEOUT, Duration::from_secs),
             },
         }
     }
@@ -220,9 +291,7 @@ impl BootMigrate {
                 tracing::info!(target: "rustango::migrate", "migrate on boot is off; not migrating");
                 Ok(())
             }
-            Self::Run { lock_timeout } => {
-                crate::migrate::with_lock_timeout(lock_timeout, migrate).await
-            }
+            Self::Run { lock_timeout } => migrate::with_lock_timeout(lock_timeout, migrate).await,
         }
     }
 }
@@ -231,8 +300,8 @@ impl BootMigrate {
 async fn run_boot_hooks(
     seed: Option<SeedFn>,
     before_serve: Option<SeedFn>,
-    pool: &crate::sql::Pool,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    pool: &Pool,
+) -> Result<(), Box<dyn error::Error + Send + Sync>> {
     for hook in [seed, before_serve].into_iter().flatten() {
         hook(pool).await?;
     }
@@ -254,7 +323,7 @@ async fn run_shutdown_hook(hook: Option<ShutdownFn>) {
 }
 
 /// Stop the app's queue after the drain, before [`Cli::on_shutdown`].
-async fn stop_services(running: Option<super::app_services::RunningServices>) {
+async fn stop_services(running: Option<RunningServices>) {
     if let Some(running) = running {
         running.stop().await;
     }
@@ -277,19 +346,18 @@ impl<L: tower::Layer<BuiltRouter, Service: App>> Assembled<L> {
 /// Start the app's queue and scheduler, then hand `app`'s handlers the queue and mailer.
 async fn start_services<L>(
     mut app: Assembled<L>,
-    pool: crate::sql::Pool,
-    services: Option<super::app_services::AppServices>,
-) -> Result<(Assembled<L>, Option<super::app_services::RunningServices>), Box<dyn std::error::Error>>
-{
+    pool: Pool,
+    services: Option<AppServices>,
+) -> Result<(Assembled<L>, Option<RunningServices>), Box<dyn error::Error>> {
     let Some(services) = services else {
-        crate::observe::announce();
+        observe::announce();
         return Ok((app, None));
     };
     let mut running = services
         .start(pool)
         .await
-        .map_err(|e| -> Box<dyn std::error::Error> { e })?;
-    crate::observe::announce();
+        .map_err(|e| -> Box<dyn error::Error> { e })?;
+    observe::announce();
     app.routes = running.layer(app.routes);
     Ok((app, Some(running)))
 }
@@ -297,10 +365,10 @@ async fn start_services<L>(
 /// After a server stopped: stop the app's services, then run `on_shutdown`
 /// unless the server failed.
 async fn finish_serve(
-    served: Result<(), Box<dyn std::error::Error>>,
-    running: Option<super::app_services::RunningServices>,
+    served: Result<(), Box<dyn error::Error>>,
+    running: Option<RunningServices>,
     on_shutdown: Option<ShutdownFn>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn error::Error>> {
     stop_services(running).await;
     served?;
     run_shutdown_hook(on_shutdown).await;
@@ -314,7 +382,7 @@ enum CsrfMount {
     /// [`Cli::with_csrf`]: the cookie's `Secure` follows the session policy.
     SessionPolicy,
     /// [`Cli::with_csrf_config`]: the config decides.
-    Explicit(crate::forms::csrf::CsrfConfig),
+    Explicit(CsrfConfig),
 }
 
 #[cfg(feature = "csrf")]
@@ -322,22 +390,17 @@ impl CsrfMount {
     /// `trusted` (`[security] csrf_trusted_origins`) adds to the config's own
     /// list; `exempt` exact paths to its exemptions; `token_apis` prefixes
     /// to its token-authenticated APIs.
-    fn layer(
-        self,
-        trusted: &[String],
-        exempt: &[String],
-        token_apis: &[String],
-    ) -> crate::forms::csrf::CsrfLayer {
+    fn layer(self, trusted: &[String], exempt: &[String], token_apis: &[String]) -> CsrfLayer {
         let mut cfg = match &self {
-            Self::SessionPolicy => crate::forms::csrf::CsrfConfig::default(),
+            Self::SessionPolicy => CsrfConfig::default(),
             Self::Explicit(cfg) => cfg.clone(),
         };
         add_missing(&mut cfg.trusted_origins, trusted);
         add_missing(&mut cfg.exempt_paths, exempt);
         add_missing(&mut cfg.token_api_prefixes, token_apis);
         match self {
-            Self::SessionPolicy => crate::forms::csrf::layer_with_session_policy(cfg),
-            Self::Explicit(_) => crate::forms::csrf::with_config(cfg),
+            Self::SessionPolicy => csrf::layer_with_session_policy(cfg),
+            Self::Explicit(_) => csrf::with_config(cfg),
         }
     }
 }
@@ -381,12 +444,12 @@ pub struct Cli {
     /// [`crate::server::Builder::routes`] when [`Cli::tenancy`] is on.
     /// `None` keeps the defaults.
     #[cfg(feature = "tenancy")]
-    routes: Option<crate::tenancy::RouteConfig>,
+    routes: Option<RouteConfig>,
     /// See [`Cli::request_id`]; `None` = the default layer.
-    request_id: Option<crate::middleware::request_id::RequestIdLayer>,
+    request_id: Option<RequestIdLayer>,
     /// See [`Cli::tenant_header`].
     #[cfg(feature = "tenancy")]
-    tenant_header: Option<crate::tenancy::HeaderResolver>,
+    tenant_header: Option<HeaderResolver>,
     /// See [`Cli::unresolved_tenant`].
     #[cfg(feature = "tenancy")]
     unresolved_tenant: Option<Router>,
@@ -402,10 +465,10 @@ pub struct Cli {
     /// router so a single `with_settings_from_env()` call drives
     /// the whole stack.
     #[cfg(feature = "config")]
-    settings_for_layers: Option<crate::config::Settings>,
+    settings_for_layers: Option<Settings>,
     /// A config that exists but does not load; `run` refuses to start.
     #[cfg(feature = "config")]
-    settings_error: Option<crate::config::ConfigError>,
+    settings_error: Option<ConfigError>,
     /// When `true`, mounts `/health` + `/ready` endpoints on the
     /// API router at runserver time. Set via [`Cli::with_health`].
     /// Default `false` because operators sometimes want their own
@@ -418,19 +481,19 @@ pub struct Cli {
     /// Per-tenant pool sizing. `None` = `TenantPoolsConfig::default()`.
     /// Set via [`Cli::with_tenant_pools`].
     #[cfg(feature = "tenancy")]
-    tenant_pools: Option<crate::tenancy::TenantPoolsConfig>,
+    tenant_pools: Option<TenantPoolsConfig>,
     /// See [`Cli::mcp_events`].
     #[cfg(feature = "mcp")]
-    mcp_events: Option<crate::mcp::McpEvents>,
+    mcp_events: Option<McpEvents>,
     /// See [`Cli::tenant_jobs`].
     #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
-    tenant_jobs: Option<crate::jobs::TenantJobs>,
+    tenant_jobs: Option<TenantJobs>,
     /// See [`Cli::on_tenant_migrated`].
     #[cfg(feature = "tenancy")]
-    migrated_hooks: crate::tenancy::MigratedHooks,
+    migrated_hooks: MigratedHooks,
     /// See [`Cli::on_tenant_provisioned`].
     #[cfg(feature = "tenancy")]
-    provision_hooks: crate::tenancy::provision_hooks::ProvisionHooks,
+    provision_hooks: ProvisionHooks,
     /// See [`Cli::tenant_tasks`].
     #[cfg(feature = "tenancy")]
     tenant_tasks: Option<crate::server::TenantTasksFn>,
@@ -442,25 +505,25 @@ pub struct Cli {
     scheduler: Option<super::app_services::BuildScheduler>,
     /// See [`Cli::mailer`].
     #[cfg(feature = "email")]
-    mailer: Option<crate::email::BoxedMailer>,
+    mailer: Option<BoxedMailer>,
     /// `None` = `ChainSecretsResolver::standard()`. Set via [`Cli::with_secrets`].
     #[cfg(feature = "tenancy")]
-    secrets: Option<std::sync::Arc<dyn crate::tenancy::SecretsResolver>>,
+    secrets: Option<Arc<dyn SecretsResolver>>,
     /// See [`Cli::brand_storage`].
     #[cfg(feature = "tenancy")]
-    brand_storage: Option<crate::storage::BoxedStorage>,
+    brand_storage: Option<BoxedStorage>,
     /// Set via [`Cli::require_sealed_secrets`].
     #[cfg(feature = "tenancy")]
     require_sealed_secrets: bool,
     /// Set via [`Cli::with_grant_source`]; installed before any verb runs.
     #[cfg(feature = "tenancy")]
-    grant_source: Option<crate::auth::permissions::GrantSource>,
+    grant_source: Option<GrantSource>,
     /// Mounts registered via [`Cli::with_static`] and [`Cli::with_uploads`],
     /// nested at `runserver` time as `Router::nest(prefix, static_router(files))`.
     /// Empty by default — projects that already mount their own
     /// `static_files::static_router` keep doing it.
     #[cfg(feature = "_http_layers")]
-    static_dirs: Vec<(String, crate::http::static_files::StaticFiles)>,
+    static_dirs: Vec<(String, StaticFiles)>,
     /// CSRF middleware config registered via [`Cli::with_csrf`]. `None`
     /// means no CSRF layer, the default for JSON APIs: ViewSets answer
     /// 415 to a form body unless `accept_forms` is set. Form-driven apps
@@ -469,12 +532,12 @@ pub struct Cli {
     csrf: Option<CsrfMount>,
     /// Set by [`Cli::with_trusted_proxies`]. Mounted outermost, so the
     /// access log and every per-IP limit see the client.
-    real_ip: Option<crate::middleware::real_ip::RealIpLayer>,
+    real_ip: Option<RealIpLayer>,
     /// Set by [`Cli::error_format`]; wins over `[errors] format`.
-    error_format: Option<crate::http::error_format::ErrorFormat>,
+    error_format: Option<ErrorFormat>,
     /// Set by [`Cli::error_pages`], `Some(None)` for off; wins over `[errors]`.
     #[cfg(feature = "template_views")]
-    error_pages: Option<Option<crate::http::error_pages::ErrorPagesLayer>>,
+    error_pages: Option<Option<ErrorPagesLayer>>,
     /// When `true`, mounts [`crate::server::welcome::welcome_router`] at `/`
     /// at runserver time. Default off — projects that already have a
     /// root handler (or want a 404 on `/`) shouldn't have their route
@@ -508,8 +571,8 @@ impl Cli {
             before_serve: None,
             on_shutdown: None,
             nested: Vec::new(),
-            bind: crate::env::bind_from_env()
-                .unwrap_or_else(|| crate::env::default_bind(&crate::env::tier_from_env()).into()),
+            bind: env::bind_from_env()
+                .unwrap_or_else(|| env::default_bind(&env::tier_from_env()).into()),
             probe_addr: None,
             #[cfg(feature = "tenancy")]
             apex: None,
@@ -524,7 +587,7 @@ impl Cli {
             #[cfg(feature = "tenancy")]
             unresolved_tenant: None,
             #[cfg(feature = "tenancy")]
-            init_tenancy_fn: crate::tenancy::init_tenancy,
+            init_tenancy_fn: tenancy::init_tenancy,
             #[cfg(feature = "config")]
             settings_for_layers: None,
             #[cfg(feature = "config")]
@@ -538,9 +601,9 @@ impl Cli {
             #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
             tenant_jobs: None,
             #[cfg(feature = "tenancy")]
-            migrated_hooks: crate::tenancy::MigratedHooks::default(),
+            migrated_hooks: MigratedHooks::default(),
             #[cfg(feature = "tenancy")]
-            provision_hooks: crate::tenancy::provision_hooks::ProvisionHooks::default(),
+            provision_hooks: ProvisionHooks::default(),
             #[cfg(feature = "tenancy")]
             tenant_tasks: None,
             #[cfg(feature = "jobs")]
@@ -601,7 +664,7 @@ impl Cli {
     }
 
     /// The context a command runs with on `pool`.
-    fn command_context(&self, pool: crate::sql::Pool) -> CommandContext {
+    fn command_context(&self, pool: Pool) -> CommandContext {
         let ctx = CommandContext::new(pool);
         #[cfg(feature = "config")]
         let ctx = ctx.with_settings(self.settings_for_layers.clone());
@@ -625,7 +688,7 @@ impl Cli {
     /// ```
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub fn routes(mut self, routes: crate::tenancy::RouteConfig) -> Self {
+    pub fn routes(mut self, routes: RouteConfig) -> Self {
         self.routes = Some(routes);
         self
     }
@@ -635,11 +698,11 @@ impl Cli {
     #[cfg(feature = "tenancy")]
     #[must_use]
     pub fn login_field(self, field: crate::auth::login_field::LoginField) -> Self {
-        if !crate::tenancy::configure_login_field(field) {
+        if !tenancy::configure_login_field(field) {
             tracing::warn!(
                 target: "rustango::tenancy::login",
                 ignored = %field,
-                kept = %crate::tenancy::login_field(),
+                kept = %tenancy::login_field(),
                 "login_field was already set; this call is ignored"
             );
         }
@@ -671,7 +734,7 @@ impl Cli {
     /// `RequestIdLayer::always_generate()` to ignore ids from upstream.
     /// Don't also add the layer on your router: the outer one wins.
     #[must_use]
-    pub fn request_id(mut self, layer: crate::middleware::request_id::RequestIdLayer) -> Self {
+    pub fn request_id(mut self, layer: RequestIdLayer) -> Self {
         self.request_id = Some(layer);
         self
     }
@@ -681,7 +744,7 @@ impl Cli {
     /// without `allow_only` or `allow_any_tenant` on the resolver.
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub fn tenant_header(mut self, resolver: crate::tenancy::HeaderResolver) -> Self {
+    pub fn tenant_header(mut self, resolver: HeaderResolver) -> Self {
         self.tenant_header = Some(resolver);
         self
     }
@@ -715,7 +778,7 @@ impl Cli {
     /// a panic). Wins over `[errors] format`; the default is
     /// [`ErrorFormat::Rustango`](crate::http::error_format::ErrorFormat::Rustango).
     #[must_use]
-    pub fn error_format(mut self, format: crate::http::error_format::ErrorFormat) -> Self {
+    pub fn error_format(mut self, format: ErrorFormat) -> Self {
         self.error_format = Some(format);
         self
     }
@@ -725,18 +788,14 @@ impl Cli {
     /// load in a browser gets the built-in page and nothing else changes.
     #[cfg(feature = "template_views")]
     #[must_use]
-    pub fn error_pages(
-        mut self,
-        layer: impl Into<Option<crate::http::error_pages::ErrorPagesLayer>>,
-    ) -> Self {
+    pub fn error_pages(mut self, layer: impl Into<Option<ErrorPagesLayer>>) -> Self {
         self.error_pages = Some(layer.into());
         self
     }
 
     /// [`Cli::error_pages`], else `[errors]`, else pages for browsers.
     #[cfg(feature = "template_views")]
-    fn resolved_error_pages(&self) -> Option<crate::http::error_pages::ErrorPagesLayer> {
-        use crate::http::error_pages::ErrorPagesLayer;
+    fn resolved_error_pages(&self) -> Option<ErrorPagesLayer> {
         if let Some(set) = &self.error_pages {
             return set.clone();
         }
@@ -753,14 +812,13 @@ impl Cli {
     /// An `[errors] format` that names no format.
     fn resolved_error_format(
         &self,
-    ) -> Result<crate::http::error_format::ErrorFormat, crate::http::error_format::UnknownErrorFormat>
-    {
+    ) -> Result<ErrorFormat, crate::http::error_format::UnknownErrorFormat> {
         #[cfg(feature = "config")]
         let setting = self
             .settings_for_layers
             .as_ref()
             .and_then(|s| s.errors.format.as_deref())
-            .map(str::parse::<crate::http::error_format::ErrorFormat>)
+            .map(str::parse::<ErrorFormat>)
             .transpose()?;
         #[cfg(not(feature = "config"))]
         let setting = None;
@@ -785,11 +843,9 @@ impl Cli {
     #[must_use]
     pub fn nest_with<F>(self, path: impl Into<String>, router: F) -> Self
     where
-        F: FnOnce(crate::sql::Pool) -> Router + Send + 'static,
+        F: FnOnce(Pool) -> Router + Send + 'static,
     {
-        self.try_nest_with(path, move |pool| {
-            Ok::<_, std::convert::Infallible>(router(pool))
-        })
+        self.try_nest_with(path, move |pool| Ok::<_, Infallible>(router(pool)))
     }
 
     /// [`Cli::nest_with`] for a builder that can fail, such as one that
@@ -797,8 +853,8 @@ impl Cli {
     #[must_use]
     pub fn try_nest_with<F, E>(mut self, path: impl Into<String>, router: F) -> Self
     where
-        F: FnOnce(crate::sql::Pool) -> Result<Router, E> + Send + 'static,
-        E: Into<Box<dyn std::error::Error + Send + Sync>>,
+        F: FnOnce(Pool) -> Result<Router, E> + Send + 'static,
+        E: Into<Box<dyn error::Error + Send + Sync>>,
     {
         self.nested.push((
             path.into(),
@@ -815,8 +871,8 @@ impl Cli {
     #[must_use]
     pub fn seed<F, Fut>(mut self, hook: F) -> Self
     where
-        F: for<'a> FnOnce(&'a crate::sql::Pool) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send + 'static,
+        F: for<'a> FnOnce(&'a Pool) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), Box<dyn error::Error + Send + Sync>>> + Send + 'static,
     {
         self.seed = Some(Box::new(move |pool| Box::pin(hook(pool))));
         self
@@ -843,8 +899,8 @@ impl Cli {
     #[must_use]
     pub fn before_serve<F, Fut>(mut self, hook: F) -> Self
     where
-        F: for<'a> FnOnce(&'a crate::sql::Pool) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send + 'static,
+        F: for<'a> FnOnce(&'a Pool) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), Box<dyn error::Error + Send + Sync>>> + Send + 'static,
     {
         self.before_serve = Some(Box::new(move |pool| Box::pin(hook(pool))));
         self
@@ -959,14 +1015,14 @@ impl Cli {
     /// takes the setting.
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub fn with_tenant_pools(mut self, config: crate::tenancy::TenantPoolsConfig) -> Self {
+    pub fn with_tenant_pools(mut self, config: TenantPoolsConfig) -> Self {
         self.tenant_pools = Some(config);
         self
     }
 
     /// [`Self::with_tenant_pools`]'s config with the `[tenancy]` caps in it.
     #[cfg(feature = "tenancy")]
-    fn tenant_pools_config(&self) -> Option<crate::tenancy::TenantPoolsConfig> {
+    fn tenant_pools_config(&self) -> Option<TenantPoolsConfig> {
         #[cfg(feature = "config")]
         if let Some(s) = &self.settings_for_layers {
             let config = self.tenant_pools.clone().unwrap_or_default();
@@ -988,7 +1044,7 @@ impl Cli {
     /// ```
     #[cfg(feature = "mcp")]
     #[must_use]
-    pub fn mcp_events(mut self, events: crate::mcp::McpEvents) -> Self {
+    pub fn mcp_events(mut self, events: McpEvents) -> Self {
         self.mcp_events = Some(events);
         self
     }
@@ -999,7 +1055,7 @@ impl Cli {
     /// Needs [`Cli::tenancy`]: `runserver` refuses it without.
     #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
     #[must_use]
-    pub fn tenant_jobs(mut self, jobs: crate::jobs::TenantJobs) -> Self {
+    pub fn tenant_jobs(mut self, jobs: TenantJobs) -> Self {
         self.tenant_jobs = Some(jobs);
         self
     }
@@ -1118,9 +1174,9 @@ impl Cli {
         F: Fn(&crate::tenancy::provision::ProvisionRequest) -> String + Send + Sync + 'static,
     {
         self.provision_hooks
-            .set_database_name(crate::tenancy::provision_hooks::NameRule::Code(
-                std::sync::Arc::new(name),
-            ));
+            .set_database_name(crate::tenancy::provision_hooks::NameRule::Code(Arc::new(
+                name,
+            )));
         self
     }
 
@@ -1157,7 +1213,7 @@ impl Cli {
     #[must_use]
     pub fn tenant_tasks<F, Fut>(mut self, start: F) -> Self
     where
-        F: FnOnce(crate::tenancy::TenantPoolsHandle) -> Fut + Send + 'static,
+        F: FnOnce(TenantPoolsHandle) -> Fut + Send + 'static,
         Fut: Future<Output = Result<(), CommandError>> + Send + 'static,
     {
         self.tenant_tasks = Some(Box::new(move |pools| Box::pin(start(pools))));
@@ -1194,7 +1250,7 @@ impl Cli {
     pub fn jobs<Q, F, Fut>(mut self, build: F) -> Self
     where
         Q: crate::jobs::JobQueue + 'static,
-        F: FnOnce(crate::jobs::JobsInit) -> Fut + Send + 'static,
+        F: FnOnce(JobsInit) -> Fut + Send + 'static,
         Fut: Future<Output = Result<Q, crate::jobs::JobsInitError>> + Send + 'static,
     {
         self.jobs = Some(super::app_services::erase_queue(build));
@@ -1222,7 +1278,7 @@ impl Cli {
     #[must_use]
     pub fn scheduler<F>(mut self, build: F) -> Self
     where
-        F: FnOnce(&crate::jobs::JobsInit) -> crate::scheduler::Scheduler + Send + 'static,
+        F: FnOnce(&JobsInit) -> crate::scheduler::Scheduler + Send + 'static,
     {
         self.scheduler = Some(Box::new(build));
         self
@@ -1236,7 +1292,7 @@ impl Cli {
     /// allow_recipients` limits this mailer too.
     #[cfg(feature = "email")]
     #[must_use]
-    pub fn mailer(mut self, mailer: crate::email::BoxedMailer) -> Self {
+    pub fn mailer(mut self, mailer: BoxedMailer) -> Self {
         self.mailer = Some(mailer);
         self
     }
@@ -1247,11 +1303,11 @@ impl Cli {
     fn resolve_mailer(
         &mut self,
         tier: &Tier,
-    ) -> Result<Option<crate::email::BoxedMailer>, Box<dyn std::error::Error>> {
+    ) -> Result<Option<BoxedMailer>, Box<dyn error::Error>> {
         let mailer = match self.mailer.take() {
             #[cfg(feature = "config")]
             Some(m) => Some(match self.settings_for_layers.as_ref() {
-                Some(s) => crate::email::limit_recipients(&s.mail, m)?,
+                Some(s) => email::limit_recipients(&s.mail, m)?,
                 None => m,
             }),
             #[cfg(not(feature = "config"))]
@@ -1262,14 +1318,14 @@ impl Cli {
                 .as_ref()
                 .filter(|s| s.mail.backend.is_some())
             {
-                Some(s) => Some(crate::email::from_settings(&s.mail)?),
+                Some(s) => Some(email::from_settings(&s.mail)?),
                 None => None,
             },
             #[cfg(not(feature = "config"))]
             None => None,
         };
         // Outside `[mail] allow_recipients`, so a mail it refuses shows too.
-        let mailer = mailer.map(crate::email::observed);
+        let mailer = mailer.map(email::observed);
         if let Some(m) = &mailer {
             crate::weak_store::require_shared(
                 crate::weak_store::SecurityStore::Mailer,
@@ -1282,10 +1338,7 @@ impl Cli {
 
     /// The queue and mailer to start after boot; `None` when neither is set.
     #[allow(clippy::unnecessary_wraps, unused_mut)]
-    fn app_services(
-        &mut self,
-        tier: &Tier,
-    ) -> Result<Option<super::app_services::AppServices>, Box<dyn std::error::Error>> {
+    fn app_services(&mut self, tier: &Tier) -> Result<Option<AppServices>, Box<dyn error::Error>> {
         let mut any = false;
         #[cfg(feature = "jobs")]
         let queue = self.jobs.take();
@@ -1305,7 +1358,7 @@ impl Cli {
         {
             any |= mailer.is_some();
         }
-        Ok(any.then(|| super::app_services::AppServices {
+        Ok(any.then(|| AppServices {
             #[cfg(feature = "jobs")]
             queue,
             #[cfg(all(feature = "jobs", feature = "scheduler"))]
@@ -1322,7 +1375,7 @@ impl Cli {
     /// local dir; see [`crate::server::Builder::brand_storage`].
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub fn brand_storage(mut self, storage: crate::storage::BoxedStorage) -> Self {
+    pub fn brand_storage(mut self, storage: BoxedStorage) -> Self {
         self.brand_storage = Some(storage);
         self
     }
@@ -1332,8 +1385,8 @@ impl Cli {
     /// [`ChainSecretsResolver::standard`](crate::tenancy::ChainSecretsResolver::standard).
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub fn with_secrets(mut self, resolver: impl crate::tenancy::SecretsResolver) -> Self {
-        self.secrets = Some(std::sync::Arc::new(resolver));
+    pub fn with_secrets(mut self, resolver: impl SecretsResolver) -> Self {
+        self.secrets = Some(Arc::new(resolver));
         self
     }
 
@@ -1341,7 +1394,7 @@ impl Cli {
     /// verb. Installed before the verb runs; boot fails if a source is already set.
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub fn with_grant_source(mut self, source: crate::auth::permissions::GrantSource) -> Self {
+    pub fn with_grant_source(mut self, source: GrantSource) -> Self {
         self.grant_source = Some(source);
         self
     }
@@ -1407,8 +1460,8 @@ impl Cli {
     #[must_use]
     pub fn with_static(mut self, prefix: impl Into<String>, root_dir: impl Into<PathBuf>) -> Self {
         let prefix = prefix.into();
-        crate::http::static_files::warn_if_uploads_prefix(&prefix);
-        let files = crate::http::static_files::StaticFiles::new(root_dir);
+        static_files::warn_if_uploads_prefix(&prefix);
+        let files = StaticFiles::new(root_dir);
         self.static_dirs.push((prefix, files));
         self
     }
@@ -1419,7 +1472,7 @@ impl Cli {
     #[cfg(feature = "_http_layers")]
     #[must_use]
     pub fn with_uploads(mut self, prefix: impl Into<String>, root_dir: impl Into<PathBuf>) -> Self {
-        let files = crate::http::static_files::StaticFiles::new(root_dir).user_content();
+        let files = StaticFiles::new(root_dir).user_content();
         self.static_dirs.push((prefix.into(), files));
         self
     }
@@ -1465,7 +1518,7 @@ impl Cli {
     /// ```
     #[cfg(feature = "csrf")]
     #[must_use]
-    pub fn with_csrf_config(mut self, cfg: crate::forms::csrf::CsrfConfig) -> Self {
+    pub fn with_csrf_config(mut self, cfg: CsrfConfig) -> Self {
         self.csrf = Some(CsrfMount::Explicit(cfg));
         self
     }
@@ -1490,8 +1543,7 @@ impl Cli {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        self.real_ip =
-            Some(crate::middleware::real_ip::RealIpLayer::default().trust_proxies(nets)?);
+        self.real_ip = Some(RealIpLayer::default().trust_proxies(nets)?);
         Ok(self)
     }
 
@@ -1580,7 +1632,7 @@ impl Cli {
     /// ```
     #[cfg(feature = "config")]
     #[must_use]
-    pub fn with_settings(mut self, s: &crate::config::Settings) -> Self {
+    pub fn with_settings(mut self, s: &Settings) -> Self {
         // Resolution priority for bind (most-specific wins):
         //   1. an explicit `.bind(...)` call AFTER this one
         //   2. `RUSTANGO_BIND` env var
@@ -1589,14 +1641,14 @@ impl Cli {
         //
         // Env wins over TOML so deploy-time emergency overrides
         // don't require a config push + restart.
-        if crate::env::bind_from_env().is_none() {
+        if env::bind_from_env().is_none() {
             if let Some(bind) = s.server.bind.as_deref() {
                 self.bind = bind.to_owned();
             }
         }
 
         // Below every env var in the one URL resolver; first call wins.
-        crate::env::set_settings_database(&s.database);
+        env::set_settings_database(&s.database);
 
         // `[tenancy] apex_domain` was parsed and dropped.
         // Process-wide like the cookie policy below; env still wins.
@@ -1615,16 +1667,16 @@ impl Cli {
         if let Some(aliases) = &s.tenancy.schema_aliases {
             let installed = aliases
                 .rule()
-                .and_then(|rule| crate::tenancy::install_schema_aliases(rule));
+                .and_then(|rule| tenancy::install_schema_aliases(rule));
             if let Err(e) = installed {
-                self.settings_error = Some(crate::config::ConfigError::Shape(
+                self.settings_error = Some(ConfigError::Shape(
                     <toml::de::Error as serde::de::Error>::custom(e.to_string()),
                 ));
             }
         }
         #[cfg(not(feature = "tenancy"))]
         if s.tenancy.schema_aliases.is_some() {
-            self.settings_error = Some(crate::config::ConfigError::Shape(
+            self.settings_error = Some(ConfigError::Shape(
                 <toml::de::Error as serde::de::Error>::custom(
                     "[tenancy.schema_aliases] needs rustango's `tenancy` feature",
                 ),
@@ -1637,14 +1689,14 @@ impl Cli {
                 p.database_name.as_deref(),
                 p.default_server.as_deref(),
             ) {
-                self.settings_error = Some(crate::config::ConfigError::Shape(
+                self.settings_error = Some(ConfigError::Shape(
                     <toml::de::Error as serde::de::Error>::custom(e),
                 ));
             }
         }
         #[cfg(not(feature = "tenancy"))]
         if s.tenancy.provision.is_some() {
-            self.settings_error = Some(crate::config::ConfigError::Shape(
+            self.settings_error = Some(ConfigError::Shape(
                 <toml::de::Error as serde::de::Error>::custom(
                     "[tenancy.provision] needs rustango's `tenancy` feature",
                 ),
@@ -1691,9 +1743,7 @@ impl Cli {
         // per-Builder wiring; first call wins, like the other boot globals.
         // Same gate as `crate::auth::signed_cookie`: without it there is no cookie to mark.
         #[cfg(any(feature = "admin", feature = "tenancy", feature = "csrf"))]
-        let _ = crate::auth::signed_cookie::set_secure_cookies(
-            s.security.secure_cookies.unwrap_or(true),
-        );
+        let _ = signed_cookie::set_secure_cookies(s.security.secure_cookies.unwrap_or(true));
 
         // Login limits and the hash-slot wait; code-side config wins.
         apply_login_settings(&s.auth);
@@ -1709,12 +1759,10 @@ impl Cli {
 
         // `[server] trusted_proxies`; an earlier `with_trusted_proxies` wins.
         if self.real_ip.is_none() && !s.server.trusted_proxies.is_empty() {
-            match crate::middleware::real_ip::RealIpLayer::default()
-                .trust_proxies(&s.server.trusted_proxies)
-            {
+            match RealIpLayer::default().trust_proxies(&s.server.trusted_proxies) {
                 Ok(layer) => self.real_ip = Some(layer),
                 Err(e) => {
-                    self.settings_error = Some(crate::config::ConfigError::Shape(
+                    self.settings_error = Some(ConfigError::Shape(
                         <toml::de::Error as serde::de::Error>::custom(format!(
                             "[server] trusted_proxies: {e}"
                         )),
@@ -1747,31 +1795,28 @@ impl Cli {
     #[cfg(feature = "config")]
     #[must_use]
     pub fn with_settings_from_env(self) -> Self {
-        self.with_loaded_settings(crate::config::Settings::load_from_env())
+        self.with_loaded_settings(Settings::load_from_env())
     }
 
     /// [`Cli::with_settings_from_env`] for a result you already loaded,
     /// so one load can also feed the admin. Same missing-file policy.
     #[cfg(feature = "config")]
     #[must_use]
-    pub fn with_loaded_settings(
-        self,
-        loaded: Result<crate::config::Settings, crate::config::ConfigError>,
-    ) -> Self {
-        self.with_loaded_settings_on_tier(loaded, &crate::env::tier_from_env())
+    pub fn with_loaded_settings(self, loaded: Result<Settings, ConfigError>) -> Self {
+        self.with_loaded_settings_on_tier(loaded, &env::tier_from_env())
     }
 
     /// A missing config only warns, prod included: env-only containers must boot.
     #[cfg(feature = "config")]
     fn with_loaded_settings_on_tier(
         mut self,
-        loaded: Result<crate::config::Settings, crate::config::ConfigError>,
+        loaded: Result<Settings, ConfigError>,
         tier: &str,
     ) -> Self {
         match loaded {
             Ok(cfg) => self.with_settings(&cfg),
             Err(e) if e.is_missing_config() => {
-                if crate::env::is_prod_tier(tier) {
+                if env::is_prod_tier(tier) {
                     tracing::warn!(target: "rustango::manage", error = %e, "Cli::with_settings_from_env: no config file on the prod tier; no [security] layers are applied");
                 } else {
                     tracing::warn!(target: "rustango::manage", error = %e, "Cli::with_settings_from_env: no config file; running on Cli defaults");
@@ -1787,7 +1832,7 @@ impl Cli {
 
     /// The config error `run` refuses to start on, if any.
     #[cfg(feature = "config")]
-    fn boot_settings_error(&self) -> Option<&crate::config::ConfigError> {
+    fn boot_settings_error(&self) -> Option<&ConfigError> {
         self.settings_error.as_ref()
     }
 
@@ -1824,7 +1869,7 @@ impl Cli {
     #[cfg(feature = "tenancy")]
     #[must_use]
     pub fn user_model<U: crate::tenancy::TenantUserModel>(self) -> Self {
-        if let Err(e) = crate::tenancy::validate_tenant_user_schema(U::SCHEMA) {
+        if let Err(e) = tenancy::validate_tenant_user_schema(U::SCHEMA) {
             panic!("Cli::user_model: {e}");
         }
         self
@@ -1834,7 +1879,7 @@ impl Cli {
     ///
     /// # Errors
     /// Surfaces whatever the underlying dispatcher / server returns.
-    pub async fn run(self) -> Result<(), Box<dyn std::error::Error>> {
+    pub async fn run(self) -> Result<(), Box<dyn error::Error>> {
         self.run_with_args(std::env::args().skip(1).collect()).await
     }
 
@@ -1845,7 +1890,7 @@ impl Cli {
     pub async fn run_with_args(
         mut self,
         mut args: Vec<String>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), Box<dyn error::Error>> {
         // Before any verb can read a permission, which would fix the framework tables.
         #[cfg(feature = "tenancy")]
         if let Some(source) = self.grant_source.take() {
@@ -1872,8 +1917,8 @@ impl Cli {
         if let Some(t) = self.table_lock_setting()? {
             t.install();
         }
-        let table_lock = crate::migrate::take_table_lock_flag(&mut args)?
-            .unwrap_or_else(crate::migrate::TableLockTimeout::current);
+        let table_lock =
+            migrate::take_table_lock_flag(&mut args)?.unwrap_or_else(TableLockTimeout::current);
         let verb = args.first().map_or("", String::as_str);
         #[cfg(feature = "mcp")]
         if let Some(events) = self.mcp_events.take() {
@@ -1883,7 +1928,7 @@ impl Cli {
                 );
             }
             // Any other verb loads the secret when it first changes a grant.
-            let set = if crate::logging::is_long_running_verb(verb) {
+            let set = if logging::is_long_running_verb(verb) {
                 events.install()
             } else {
                 events.install_lazily()
@@ -1892,8 +1937,8 @@ impl Cli {
         }
         // A management verb's stdout is its output (`dumpdata > fx.json`),
         // so its logs go to stderr, also through `#[rustango::main]`'s subscriber.
-        if !crate::logging::is_long_running_verb(verb) {
-            crate::logging::console_to_stderr();
+        if !logging::is_long_running_verb(verb) {
+            logging::console_to_stderr();
         }
         #[cfg(feature = "config")]
         if let Some(e) = self.boot_settings_error() {
@@ -1905,10 +1950,9 @@ impl Cli {
         }
         // `[theme] css` restyles every built-in page; a bad path refuses boot.
         #[cfg(feature = "config")]
-        if crate::logging::is_server_verb(verb) {
+        if logging::is_server_verb(verb) {
             if let Some(s) = self.settings_for_layers.as_ref() {
-                crate::styles::apply_settings(s)
-                    .map_err(|e| -> Box<dyn std::error::Error> { e })?;
+                crate::styles::apply_settings(s).map_err(|e| -> Box<dyn error::Error> { e })?;
             }
         }
         // Install logging here (the outermost dispatch
@@ -1933,7 +1977,7 @@ impl Cli {
             feature = "config",
             any(feature = "admin", feature = "tenancy", feature = "csrf")
         ))]
-        if crate::logging::is_server_verb(verb) {
+        if logging::is_server_verb(verb) {
             let off = self
                 .settings_for_layers
                 .as_ref()
@@ -1941,7 +1985,7 @@ impl Cli {
             let env = std::env::var("RUSTANGO_ENV").ok();
             // An earlier `set_secure_cookies(true)` beats the setting.
             match plain_cookies_warning(off, env.as_deref()) {
-                Some(warning) if !crate::auth::signed_cookie::secure_cookies() => {
+                Some(warning) if !signed_cookie::secure_cookies() => {
                     tracing::warn!(target: "rustango::manage", "{warning}");
                 }
                 _ => {}
@@ -1955,7 +1999,7 @@ impl Cli {
                 // unhyphenated `runserver` reached `runserver()` — the
                 // hyphenated form would otherwise fall through to `dispatch()` →
                 // `tenancy::manage::run_with_init`, which **silently
-                v if crate::logging::is_long_running_verb(v) => {
+                v if logging::is_long_running_verb(v) => {
                     // One `serve` await for both verbs: two would double the future's size.
                     let (role, rest) = (
                         if v == "run-workers" {
@@ -1981,19 +2025,19 @@ impl Cli {
             }
         };
         // Boxed: the server future is large, and a test thread's stack is small.
-        crate::migrate::with_table_lock_timeout(table_lock, Box::pin(run)).await
+        migrate::with_table_lock_timeout(table_lock, Box::pin(run)).await
     }
 
     /// `[migrate] table_lock_timeout_secs`, checked.
     #[allow(clippy::unused_self)]
-    fn table_lock_setting(&self) -> Result<Option<crate::migrate::TableLockTimeout>, MigrateError> {
+    fn table_lock_setting(&self) -> Result<Option<TableLockTimeout>, MigrateError> {
         #[cfg(feature = "config")]
         if let Some(n) = self
             .settings_for_layers
             .as_ref()
             .and_then(|s| s.migrate.table_lock_timeout_secs)
         {
-            return crate::migrate::TableLockTimeout::from_secs(n).map(Some);
+            return TableLockTimeout::from_secs(n).map(Some);
         }
         Ok(None)
     }
@@ -2014,13 +2058,13 @@ impl Cli {
 
     /// The boot migration's own pool on `[migrate] database_url`; `None`
     /// migrates on the app's pool.
-    async fn migrator_pool(&self) -> Result<Option<crate::sql::Pool>, Box<dyn std::error::Error>> {
+    async fn migrator_pool(&self) -> Result<Option<Pool>, Box<dyn error::Error>> {
         let Some(url) = self.migrator_url() else {
             return Ok(None);
         };
-        let shown = crate::sql::connect_diagnosis::redact(&url);
+        let shown = connect_diagnosis::redact(&url);
         tracing::info!(target: "rustango::migrate", url = %shown, "migrating through [migrate] database_url");
-        crate::sql::Pool::connect(&url)
+        Pool::connect(&url)
             .await
             .map(Some)
             .map_err(|e| format!("[migrate] database_url ({shown}): {e}").into())
@@ -2029,7 +2073,7 @@ impl Cli {
     /// Apply `run-workers`' flags, over the `[workers]` settings.
     fn take_worker_args(&mut self, args: &[String]) -> Result<Option<String>, ArgError> {
         use super::workers::WorkerArgs;
-        match super::workers::parse_args(args)? {
+        match workers::parse_args(args)? {
             WorkerArgs::Help(text) => Ok(Some(text)),
             WorkerArgs::Run { probe_addr } => {
                 #[cfg(feature = "config")]
@@ -2039,7 +2083,7 @@ impl Cli {
                     .and_then(|s| s.workers.probe_addr.as_deref());
                 #[cfg(not(feature = "config"))]
                 let setting = None;
-                self.probe_addr = super::workers::probe_addr(probe_addr, setting);
+                self.probe_addr = workers::probe_addr(probe_addr, setting);
                 Ok(None)
             }
         }
@@ -2077,20 +2121,20 @@ impl Cli {
     /// A tenancy verb on the registry at `url`, its backend picked from the
     /// scheme on every build; `lazy` opens it without dialling.
     #[cfg(feature = "tenancy")]
-    async fn run_tenancy_url<W: std::io::Write + Send>(
+    async fn run_tenancy_url<W: io::Write + Send>(
         &self,
         url: &str,
         lazy: bool,
         args: Vec<String>,
         out: &mut W,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), Box<dyn error::Error>> {
         match open_registry(url, lazy).await? {
             #[cfg(feature = "postgres")]
-            crate::sql::Pool::Postgres(p) => self.run_tenancy_verb_to(p, url, args, out).await,
+            Pool::Postgres(p) => self.run_tenancy_verb_to(p, url, args, out).await,
             #[cfg(feature = "mysql")]
-            crate::sql::Pool::Mysql(p) => self.run_tenancy_verb_to(p, url, args, out).await,
+            Pool::Mysql(p) => self.run_tenancy_verb_to(p, url, args, out).await,
             #[cfg(feature = "sqlite")]
-            crate::sql::Pool::Sqlite(p) => self.run_tenancy_verb_to(p, url, args, out).await,
+            Pool::Sqlite(p) => self.run_tenancy_verb_to(p, url, args, out).await,
         }
     }
 
@@ -2098,16 +2142,16 @@ impl Cli {
     /// the SQLite / MySQL arms each built their own and dropped
     /// `with_tenant_pools` and `user_model`.
     #[cfg(feature = "tenancy")]
-    async fn run_tenancy_verb_to<DB: crate::tenancy::TenantDb, W: std::io::Write + Send>(
+    async fn run_tenancy_verb_to<DB: TenantDb, W: io::Write + Send>(
         &self,
-        registry: crate::sql::DbPool<DB>,
+        registry: DbPool<DB>,
         url: &str,
         args: Vec<String>,
         out: &mut W,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), Box<dyn error::Error>> {
         let mut pools = match self.secrets.clone() {
-            Some(r) => crate::tenancy::TenantPools::with_secrets(registry, r),
-            None => crate::tenancy::TenantPools::new(registry),
+            Some(r) => TenantPools::with_secrets(registry, r),
+            None => TenantPools::new(registry),
         };
         if self.require_sealed_secrets {
             pools = pools.require_sealed_secrets();
@@ -2119,14 +2163,14 @@ impl Cli {
             .with_migrated_hooks(&self.migrated_hooks)
             .with_provision_hooks(&self.provision_hooks);
         if let Some(cmd) = args.first().and_then(|v| self.command_set.get(v)).cloned() {
-            crate::tenancy::boot_checks(&pools).await?;
+            tenancy::boot_checks(&pools).await?;
             let ctx = self.command_context(pools.registry_pool());
-            let pools = crate::tenancy::TenantPoolsHandle::new(std::sync::Arc::new(pools));
+            let pools = TenantPoolsHandle::new(Arc::new(pools));
             return command::run_tenancy(&cmd, ctx, pools, args[1..].to_vec())
                 .await
-                .map_err(|e| -> Box<dyn std::error::Error> { e });
+                .map_err(|e| -> Box<dyn error::Error> { e });
         }
-        crate::tenancy::manage::run_from_cli(
+        manage::run_from_cli(
             &pools,
             url,
             &self.migrations_dir,
@@ -2146,11 +2190,11 @@ impl Cli {
     /// constructed: `connect_lazy` validates the URL scheme against
     /// the enabled backends, so a stale `postgres://` in a SQLite-only build
     /// could not print `--help`. `None` when `args` names another verb.
-    fn run_pool_free<W: std::io::Write>(
+    fn run_pool_free<W: io::Write>(
         &self,
         args: &[String],
         out: &mut W,
-    ) -> Option<Result<(), Box<dyn std::error::Error>>> {
+    ) -> Option<Result<(), Box<dyn error::Error>>> {
         // A tenancy project has its own help — it lists `create-tenant`,
         // `create-operator`, `create-user` and the rest of the tenancy
         // verbs, which the plain migration runner knows nothing about.
@@ -2163,7 +2207,7 @@ impl Cli {
             )
         {
             return Some(
-                crate::tenancy::manage::write_help(out, &self.migrations_dir)
+                manage::write_help(out, &self.migrations_dir)
                     .map_err(Into::into)
                     .and_then(|()| self.command_set.write_help(out).map_err(Into::into)),
             );
@@ -2173,8 +2217,7 @@ impl Cli {
         #[cfg(feature = "tenancy")]
         if self.tenancy && args.first().map(String::as_str) == Some("startapp") {
             return Some(
-                crate::tenancy::manage::startapp(&args[1..], &self.migrations_dir, out)
-                    .map_err(Into::into),
+                manage::startapp(&args[1..], &self.migrations_dir, out).map_err(Into::into),
             );
         }
 
@@ -2186,7 +2229,7 @@ impl Cli {
         Some(res)
     }
 
-    async fn dispatch(mut self, args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+    async fn dispatch(mut self, args: Vec<String>) -> Result<(), Box<dyn error::Error>> {
         // `dbshell` needs DATABASE_URL but NOT a sqlx pool — it execs
         // the native client (psql / mysql / sqlite3). Handle it before
         // the pool dance so it works even when sqlx can't connect
@@ -2199,13 +2242,13 @@ impl Cli {
                 }
                 checked => checked?,
             }
-            let url = crate::env::database_url_or_advice()?;
+            let url = env::database_url_or_advice()?;
             // `dbshell::run` swaps the process or exits with the client's
             // status; it only comes back with an error.
             match crate::dbshell::run(&url)? {}
         }
 
-        if let Some(res) = self.run_pool_free(&args, &mut std::io::stdout()) {
+        if let Some(res) = self.run_pool_free(&args, &mut io::stdout()) {
             return res;
         }
 
@@ -2239,7 +2282,7 @@ impl Cli {
             .is_some_and(|v| MIGRATOR_VERBS.contains(&v.as_str()));
         let url = match self.migrator_url().filter(|_| migrator) {
             Some(url) => url,
-            None => match crate::env::database_url_or_advice() {
+            None => match env::database_url_or_advice() {
                 Ok(url) => url,
                 // Never dialled; the scheme only has to be a compiled-in backend.
                 Err(_) if no_db_verb => {
@@ -2258,7 +2301,7 @@ impl Cli {
         #[cfg(feature = "tenancy")]
         if self.tenancy {
             return self
-                .run_tenancy_url(&url, no_db_verb, args, &mut std::io::stdout())
+                .run_tenancy_url(&url, no_db_verb, args, &mut io::stdout())
                 .await;
         }
         #[cfg(not(feature = "tenancy"))]
@@ -2277,22 +2320,21 @@ impl Cli {
         // password in it. The error itself already names the endpoint
         // it tried (see `sql::connect_diagnosis`), so nothing useful is
         // lost.
-        let shown = crate::sql::connect_diagnosis::redact(&url);
+        let shown = connect_diagnosis::redact(&url);
         let pool = if no_db_verb {
-            crate::sql::Pool::connect_lazy(&url)
-                .map_err(|e| format!("connect_lazy({shown}): {e}").into())
-                as Result<_, Box<dyn std::error::Error>>
+            Pool::connect_lazy(&url).map_err(|e| format!("connect_lazy({shown}): {e}").into())
+                as Result<_, Box<dyn error::Error>>
         } else {
-            crate::sql::Pool::connect(&url)
+            Pool::connect(&url)
                 .await
                 .map_err(|e| format!("connect({shown}): {e}").into())
-                as Result<_, Box<dyn std::error::Error>>
+                as Result<_, Box<dyn error::Error>>
         }?;
         if let Some(cmd) = args.first().and_then(|v| self.command_set.get(v)).cloned() {
             return cmd
                 .call(self.command_context(pool), args[1..].to_vec())
                 .await
-                .map_err(|e| -> Box<dyn std::error::Error> { e });
+                .map_err(|e| -> Box<dyn error::Error> { e });
         }
         if args.first().map(String::as_str) == Some("check") {
             self.build_nested(&pool)?;
@@ -2303,22 +2345,22 @@ impl Cli {
 
     /// Build, and drop, every [`Cli::nest_with`] router, so `check --deploy`
     /// audits the admins `runserver` would mount.
-    fn build_nested(&mut self, pool: &crate::sql::Pool) -> Result<(), Box<dyn std::error::Error>> {
+    fn build_nested(&mut self, pool: &Pool) -> Result<(), Box<dyn error::Error>> {
         for (_, build) in std::mem::take(&mut self.nested) {
-            drop(build(pool.clone()).map_err(|e| -> Box<dyn std::error::Error> { e })?);
+            drop(build(pool.clone()).map_err(|e| -> Box<dyn error::Error> { e })?);
         }
         Ok(())
     }
 
     /// `[migrate] boot_stale_after_secs`, else [`BOOT_STALE_AFTER`].
-    fn boot_stale_after(&self) -> std::time::Duration {
+    fn boot_stale_after(&self) -> Duration {
         #[cfg(feature = "config")]
         if let Some(n) = self
             .settings_for_layers
             .as_ref()
             .and_then(|s| s.migrate.boot_stale_after_secs)
         {
-            return std::time::Duration::from_secs(n);
+            return Duration::from_secs(n);
         }
         BOOT_STALE_AFTER
     }
@@ -2326,24 +2368,24 @@ impl Cli {
     /// `[migrate] fleet_*`: how the boot fleet run goes (8.3).
     #[cfg(feature = "tenancy")]
     #[allow(clippy::unused_self)]
-    fn boot_fleet_options(&self) -> crate::tenancy::migrate_v2::FleetOptions {
+    fn boot_fleet_options(&self) -> FleetOptions {
         #[cfg(feature = "config")]
         if let Some(s) = &self.settings_for_layers {
             let m = &s.migrate;
-            return crate::tenancy::migrate_v2::FleetOptions {
+            return FleetOptions {
                 parallel: m.fleet_parallel.unwrap_or(1),
                 canaries: m.fleet_canaries.clone(),
-                unknown_canary: crate::tenancy::migrate_v2::UnknownCanary::Skip,
+                unknown_canary: UnknownCanary::Skip,
                 max_failures: m.fleet_max_failures,
                 active_only: m.fleet_active_only,
-                migrator: crate::tenancy::migrate_v2::MigratorLogin::from_env(),
+                migrator: MigratorLogin::from_env(),
                 stale_after: Some(self.boot_stale_after()),
                 ..Default::default()
             };
         }
-        crate::tenancy::migrate_v2::FleetOptions {
-            unknown_canary: crate::tenancy::migrate_v2::UnknownCanary::Skip,
-            migrator: crate::tenancy::migrate_v2::MigratorLogin::from_env(),
+        FleetOptions {
+            unknown_canary: UnknownCanary::Skip,
+            migrator: MigratorLogin::from_env(),
             stale_after: Some(self.boot_stale_after()),
             ..Default::default()
         }
@@ -2382,20 +2424,20 @@ impl Cli {
     /// # Errors
     /// A value other than `"v1"` or `"v2"`.
     #[allow(clippy::unnecessary_wraps)]
-    fn declared_engine(&self) -> Result<Option<crate::migrate::DeclaredEngine>, MigrateError> {
+    fn declared_engine(&self) -> Result<Option<DeclaredEngine>, MigrateError> {
         #[cfg(feature = "config")]
         if let Some(e) = self
             .settings_for_layers
             .as_ref()
             .and_then(|s| s.migrate.engine.as_deref())
         {
-            return crate::migrate::DeclaredEngine::parse(e).map(Some);
+            return DeclaredEngine::parse(e).map(Some);
         }
         Ok(None)
     }
 
     /// The environment over `[server]`, over the defaults.
-    fn serve_options(&self) -> std::io::Result<ServeOptions> {
+    fn serve_options(&self) -> io::Result<ServeOptions> {
         #[cfg(feature = "config")]
         if let Some(s) = &self.settings_for_layers {
             return ServeOptions::from_settings(&s.server);
@@ -2404,17 +2446,17 @@ impl Cli {
     }
 
     /// `server.shutdown_timeout_secs`, or the default.
-    fn drain_timeout(&self) -> std::time::Duration {
+    fn drain_timeout(&self) -> Duration {
         #[cfg(feature = "config")]
         if let Some(s) = &self.settings_for_layers {
             return s.server.drain_timeout();
         }
-        crate::server::shutdown::DEFAULT_DRAIN_TIMEOUT
+        shutdown::DEFAULT_DRAIN_TIMEOUT
     }
 
     /// The CSRF layer every serving path mounts, with the settings' trusted origins.
     #[cfg(feature = "csrf")]
-    fn csrf_layer(&self) -> Option<crate::forms::csrf::CsrfLayer> {
+    fn csrf_layer(&self) -> Option<CsrfLayer> {
         #[cfg(feature = "config")]
         let trusted = self
             .settings_for_layers
@@ -2428,14 +2470,14 @@ impl Cli {
         let prefix = self
             .settings_for_layers
             .as_ref()
-            .map_or(crate::mcp::DEFAULT_PREFIX, |s| s.mcp.prefix())
+            .map_or(mcp::DEFAULT_PREFIX, |s| s.mcp.prefix())
             .to_owned();
         #[cfg(all(feature = "mcp", not(feature = "config")))]
-        let prefix = crate::mcp::DEFAULT_PREFIX.to_owned();
+        let prefix = mcp::DEFAULT_PREFIX.to_owned();
         // Cli cannot see whether an MCP router is mounted, so the paths are
         // exempt either way: say so, a cookie route there has no CSRF check.
         #[cfg(feature = "mcp")]
-        let exempt = crate::mcp::post_endpoints(&prefix).map_or_else(
+        let exempt = mcp::post_endpoints(&prefix).map_or_else(
             || {
                 tracing::warn!(
                     target: "rustango::manage", prefix = %prefix,
@@ -2480,19 +2522,19 @@ impl Cli {
     /// one type on every backend.
     fn assemble(
         &mut self,
-        pool: crate::sql::Pool,
-    ) -> Result<Assembled<impl tower::Layer<BuiltRouter, Service: App>>, Box<dyn std::error::Error>>
+        pool: Pool,
+    ) -> Result<Assembled<impl tower::Layer<BuiltRouter, Service: App>>, Box<dyn error::Error>>
     {
         // The app's routes, before every layer and page of ours.
-        let mut api = crate::observe::routes(std::mem::take(&mut self.api));
+        let mut api = observe::routes(mem::take(&mut self.api));
         let admin = self.admin_prefix();
         for (path, build) in std::mem::take(&mut self.nested) {
-            let router = build(pool.clone()).map_err(|e| -> Box<dyn std::error::Error> { e })?;
+            let router = build(pool.clone()).map_err(|e| -> Box<dyn error::Error> { e })?;
             // The admin is known by its prefix: its routes would name tables.
             let router = if path.trim_end_matches('/') == admin {
                 router
             } else {
-                crate::observe::routes(router)
+                observe::routes(router)
             };
             api = api.nest(&path, router);
             api = with_trailing_slash_redirect(api, &path);
@@ -2523,7 +2565,7 @@ impl Cli {
         // panic's 500 carries them. No layer outside reads the pool.
         let inner = tower::ServiceBuilder::new()
             .layer(axum::Extension(pool))
-            .layer(crate::panic_guard::CatchPanicsLayer)
+            .layer(CatchPanicsLayer)
             .option_layer(csrf)
             .option_layer(unmatched)
             .into_inner();
@@ -2547,7 +2589,7 @@ impl Cli {
         // The error format renders outside every layer that answers an
         // error, so a page wins; inside the request id.
         #[cfg(not(feature = "config"))]
-        let api = (api.layer(inner), None::<std::convert::Infallible>);
+        let api = (api.layer(inner), None::<Infallible>);
         #[cfg(feature = "config")]
         let api = exempt_probes_if(hp, apply_settings_layers_or_warn(api, settings, inner));
         self.mount_observability(api)
@@ -2559,7 +2601,7 @@ impl Cli {
         if let Some(prefix) = self
             .settings_for_layers
             .as_ref()
-            .and_then(crate::config::Settings::admin_prefix)
+            .and_then(Settings::admin_prefix)
         {
             return prefix.to_owned();
         }
@@ -2571,10 +2613,7 @@ impl Cli {
     /// is not a way to serve; `testkit` only.
     #[cfg(feature = "testkit")]
     #[doc(hidden)]
-    pub fn __served_router(
-        mut self,
-        pool: crate::sql::Pool,
-    ) -> Result<Router, Box<dyn std::error::Error>> {
+    pub fn __served_router(mut self, pool: Pool) -> Result<Router, Box<dyn error::Error>> {
         self.assemble_app(pool)
     }
 
@@ -2585,24 +2624,21 @@ impl Cli {
     #[allow(clippy::type_complexity)]
     pub fn __served_app(
         mut self,
-        pool: crate::sql::Pool,
+        pool: Pool,
     ) -> Result<
         impl tower::Service<
                 axum::extract::Request,
                 Response = axum::response::Response,
-                Error = std::convert::Infallible,
+                Error = Infallible,
             > + Clone,
-        Box<dyn std::error::Error>,
+        Box<dyn error::Error>,
     > {
         Ok(self.assemble(pool)?.into_app())
     }
 
     /// What `runserver` serves, as a router.
     #[cfg(any(test, feature = "testkit"))]
-    fn assemble_app(
-        &mut self,
-        pool: crate::sql::Pool,
-    ) -> Result<Router, Box<dyn std::error::Error>> {
+    fn assemble_app(&mut self, pool: Pool) -> Result<Router, Box<dyn error::Error>> {
         let app = self.assemble(pool)?.into_app();
         Ok(Router::new().fallback_service(app))
     }
@@ -2617,7 +2653,7 @@ impl Cli {
         #[cfg(not(feature = "csrf"))]
         let csrf = None::<tower::layer::util::Identity>;
         tower::ServiceBuilder::new()
-            .layer(crate::panic_guard::CatchPanicsLayer)
+            .layer(CatchPanicsLayer)
             .option_layer(csrf)
             .into_inner()
     }
@@ -2638,11 +2674,11 @@ impl Cli {
     /// the api router never reach. Both tenancy
     /// serving paths go through here.
     #[cfg(feature = "tenancy")]
-    fn tenancy_builder<DB: crate::tenancy::TenantDb>(
+    fn tenancy_builder<DB: TenantDb>(
         &self,
-        builder: crate::server::Builder<DB>,
+        builder: Builder<DB>,
         outer: Option<OuterLayers>,
-    ) -> crate::server::Builder<DB> {
+    ) -> Builder<DB> {
         let mut builder = builder
             .observability(self.access_log_layer())
             .span_redact(self.span_redact_params())
@@ -2655,8 +2691,7 @@ impl Cli {
             builder = builder.header_resolver(h.clone());
         }
         if let Some(r) = &self.unresolved_tenant {
-            builder = builder
-                .observed_unresolved(self.with_api_layers(crate::observe::routes(r.clone())));
+            builder = builder.observed_unresolved(self.with_api_layers(observe::routes(r.clone())));
         }
         if let Some(s) = &self.brand_storage {
             builder = builder.brand_storage(s.clone());
@@ -2675,14 +2710,16 @@ impl Cli {
         if let Some(layer) = self
             .settings_for_layers
             .as_ref()
-            .and_then(|s| crate::middleware::body_limit::BodyLimitLayer::from_settings(&s.server))
+            .and_then(|s| BodyLimitLayer::from_settings(&s.server))
         {
             builder = builder.body_limit(layer);
         }
         #[cfg(feature = "config")]
-        if let Some(layer) = self.settings_for_layers.as_ref().and_then(|s| {
-            crate::middleware::request_timeout::RequestTimeoutLayer::from_settings(&s.server)
-        }) {
+        if let Some(layer) = self
+            .settings_for_layers
+            .as_ref()
+            .and_then(|s| RequestTimeoutLayer::from_settings(&s.server))
+        {
             builder = builder.request_timeout(layer);
         }
         #[cfg(feature = "template_views")]
@@ -2706,7 +2743,7 @@ impl Cli {
     /// added after `layer` is called will not have the middleware
     /// added"). The builder takes this layer and applies it to the
     /// outermost router instead, where every branch inherits it.
-    fn access_log_layer(&self) -> Option<crate::middleware::access_log::AccessLogLayer> {
+    fn access_log_layer(&self) -> Option<AccessLogLayer> {
         self.access_log_enabled()
             .then(|| self.configured_access_log())
     }
@@ -2717,10 +2754,9 @@ impl Cli {
     /// Separate from [`Self::access_log_layer`] because the span needs
     /// the same redact list even when the log is off, and building it
     /// a second way is how the two drifted apart.
-    fn configured_access_log(&self) -> crate::middleware::access_log::AccessLogLayer {
+    fn configured_access_log(&self) -> AccessLogLayer {
         // Only a `TrustedRealIp` is logged, never a raw header.
-        let log_layer = crate::middleware::access_log::AccessLogLayer::default()
-            .use_real_ip(self.real_ip.is_some());
+        let log_layer = AccessLogLayer::default().use_real_ip(self.real_ip.is_some());
         #[cfg(feature = "config")]
         let log_layer = match self.settings_for_layers.as_ref() {
             Some(s) => log_layer.with_audit_settings(&s.audit),
@@ -2775,7 +2811,7 @@ impl Cli {
     fn mount_observability(
         &self,
         (routes, outer): (Router, Outer),
-    ) -> Result<Assembled<impl tower::Layer<BuiltRouter, Service: App>>, Box<dyn std::error::Error>>
+    ) -> Result<Assembled<impl tower::Layer<BuiltRouter, Service: App>>, Box<dyn error::Error>>
     {
         #[cfg(feature = "config")]
         let outer = OuterLayers::stack(outer);
@@ -2831,7 +2867,7 @@ impl Cli {
 
     /// `runserver`, or `run-workers`: the same boot, but the workers verb
     /// waits for migrations, never migrates, and binds only its probes.
-    async fn serve(mut self, role: Role) -> Result<(), Box<dyn std::error::Error>> {
+    async fn serve(mut self, role: Role) -> Result<(), Box<dyn error::Error>> {
         // Logging install lives in `run()` (the outermost dispatch
         // point) so the WorkerGuard outlives every runserver +
         // management-verb path uniformly.
@@ -2907,7 +2943,7 @@ impl Cli {
             let tenant = tenant || self.tenant_tasks.is_some();
             if !tenant && !services.as_ref().is_some_and(|s| s.has_workers()) {
                 return Err(WorkersError::NothingToRun {
-                    register: super::workers::registrable(),
+                    register: workers::registrable(),
                 }
                 .into());
             }
@@ -2926,13 +2962,13 @@ impl Cli {
         // migrations through migrate (tri-dialect).
         #[cfg(not(feature = "postgres"))]
         {
-            let url = crate::env::database_url_or_advice()?;
-            let pool = crate::sql::Pool::connect(&url).await?;
+            let url = env::database_url_or_advice()?;
+            let pool = Pool::connect(&url).await?;
             return self.serve_after_boot(pool, services, role, options).await;
         }
         #[cfg(feature = "postgres")]
         {
-            let url = crate::env::database_url_or_advice()?;
+            let url = env::database_url_or_advice()?;
             // On a multi-backend build (e.g. `--features
             // postgres,sqlite`) this `cfg(postgres)` arm fires even
             // when `DATABASE_URL` is a `sqlite://` / `mysql://` URL.
@@ -2948,10 +2984,10 @@ impl Cli {
                 // single-backend mirror of this; we duplicate the
                 // necessary setup here rather than restructure the
                 // `#[cfg]` blocks at the top of the fn.
-                let pool = crate::sql::Pool::connect(&url).await?;
+                let pool = Pool::connect(&url).await?;
                 return self.serve_after_boot(pool, services, role, options).await;
             }
-            let pool = crate::sql::Pool::from(crate::sql::Pool::connect_postgres(&url).await?);
+            let pool = Pool::from(Pool::connect_postgres(&url).await?);
             self.serve_after_boot(pool, services, role, options).await
         } // end of #[cfg(feature = "postgres")] block for non-tenancy runserver
     }
@@ -2960,21 +2996,21 @@ impl Cli {
     /// project binds first and gates routes until migrated (6.11).
     async fn serve_after_boot(
         mut self,
-        pool: crate::sql::Pool,
-        services: Option<super::app_services::AppServices>,
+        pool: Pool,
+        services: Option<AppServices>,
         role: Role,
         options: ServeOptions,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), Box<dyn error::Error>> {
         if role == Role::Workers {
             return self.workers_after_boot(pool, services).await;
         }
-        crate::server::refuse_unsealed_key()?;
+        server::refuse_unsealed_key()?;
         crate::server::pool_fit::warn_small_pool(options, &pool);
         let drain = self.drain_timeout();
         // Before migrating: a login route that counts per process stops the boot early.
         let app = self.assemble(pool.clone())?;
         #[cfg(feature = "admin")]
-        crate::auth::account_lockout::require_shared_if_mounted(&Tier::current())?;
+        account_lockout::require_shared_if_mounted(&Tier::current())?;
         let boot = self.boot_migrate()?;
         // Migrations, and wait mode's head check, on `[migrate] database_url`.
         let own = if boot == BootMigrate::Skip {
@@ -2999,39 +3035,21 @@ impl Cli {
             // this fn's `Box<dyn Error>` at the boundary.
             run_boot_hooks(self.seed.take(), self.before_serve.take(), &pool)
                 .await
-                .map_err(|e| -> Box<dyn std::error::Error> { e })?;
+                .map_err(|e| -> Box<dyn error::Error> { e })?;
             let (app, running) = start_services(app, pool, services).await?;
-            let served: Result<(), Box<dyn std::error::Error>> =
-                match crate::server::bind_announced(
-                    &self.bind,
-                    None,
-                    crate::server::shutdown::AddrFrom::RunServer,
-                )
-                .await
-                {
-                    Ok(listener) => {
-                        crate::server::shutdown::serve_app(options, listener, app.into_app(), drain)
-                            .await
-                            .map_err(Into::into)
-                    }
+            let served: Result<(), Box<dyn error::Error>> =
+                match server::bind_announced(&self.bind, None, AddrFrom::RunServer).await {
+                    Ok(listener) => shutdown::serve_app(options, listener, app.into_app(), drain)
+                        .await
+                        .map_err(Into::into),
                     Err(e) => Err(e.into()),
                 };
             return finish_serve(served, running, self.on_shutdown.take()).await;
         }
         let gate = boot_gate::BootGate::default();
-        let listener = crate::server::bind_announced(
-            &self.bind,
-            None,
-            crate::server::shutdown::AddrFrom::RunServer,
-        )
-        .await?;
-        let serving = tokio::spawn(crate::server::shutdown::serve_app(
-            options,
-            listener,
-            gate.clone(),
-            drain,
-        ));
-        let on_signal = crate::server::shutdown::StopOnSignal::listen();
+        let listener = server::bind_announced(&self.bind, None, AddrFrom::RunServer).await?;
+        let serving = tokio::spawn(shutdown::serve_app(options, listener, gate.clone(), drain));
+        let on_signal = StopOnSignal::listen();
         let dir = self.migrations_dir.clone();
         let stale_after = self.boot_stale_after();
         let booted = async {
@@ -3051,7 +3069,7 @@ impl Cli {
             }
             run_boot_hooks(self.seed.take(), self.before_serve.take(), &pool)
                 .await
-                .map_err(|e| -> Box<dyn std::error::Error> { e })?;
+                .map_err(|e| -> Box<dyn error::Error> { e })?;
             start_services(app, pool.clone(), services).await
         }
         .await;
@@ -3069,7 +3087,7 @@ impl Cli {
         };
         let served = serving
             .await
-            .map_err(|e| -> Box<dyn std::error::Error> { e.into() })
+            .map_err(|e| -> Box<dyn error::Error> { e.into() })
             .and_then(|r| r.map_err(Into::into));
         finish_serve(served, running, self.on_shutdown.take()).await
     }
@@ -3079,19 +3097,19 @@ impl Cli {
     /// signal, then stop them. The seed and `before_serve` hooks do not run.
     fn workers_after_boot(
         self,
-        pool: crate::sql::Pool,
-        services: Option<super::app_services::AppServices>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), Box<dyn std::error::Error>>>>> {
+        pool: Pool,
+        services: Option<AppServices>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Box<dyn error::Error>>>>> {
         Box::pin(self.workers_after_boot_inner(pool, services))
     }
 
     async fn workers_after_boot_inner(
         mut self,
-        pool: crate::sql::Pool,
-        services: Option<super::app_services::AppServices>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        crate::server::refuse_unsealed_key()?;
-        let on_signal = crate::server::shutdown::StopOnSignal::listen();
+        pool: Pool,
+        services: Option<AppServices>,
+    ) -> Result<(), Box<dyn error::Error>> {
+        server::refuse_unsealed_key()?;
+        let on_signal = StopOnSignal::listen();
         let probes = super::workers::Probes::bind(self.probe_addr.as_deref()).await?;
         if self.boot_migrate()? != BootMigrate::Skip {
             let own = self.migrator_pool().await?;
@@ -3108,13 +3126,13 @@ impl Cli {
             Some(s) => Some(
                 s.start(pool.clone())
                     .await
-                    .map_err(|e| -> Box<dyn std::error::Error> { e })?,
+                    .map_err(|e| -> Box<dyn error::Error> { e })?,
             ),
             None => None,
         };
-        crate::observe::announce();
+        observe::announce();
         let stop = stop_services(running);
-        super::workers::run_until_stopped(&on_signal.flag(), probes, pool, Vec::new(), stop).await;
+        workers::run_until_stopped(&on_signal.flag(), probes, pool, Vec::new(), stop).await;
         run_shutdown_hook(self.on_shutdown.take()).await;
         Ok(())
     }
@@ -3125,34 +3143,33 @@ impl Cli {
     #[cfg(feature = "tenancy")]
     async fn runserver_tenancy(
         self,
-        services: Option<super::app_services::AppServices>,
+        services: Option<AppServices>,
         role: Role,
         options: ServeOptions,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let url =
-            crate::env::database_url_from_env().map_err(|e| -> Box<dyn std::error::Error> {
-                format!(
-                    "{e} — tenancy needs the registry's URL (e.g. `postgres://…`, \
+    ) -> Result<(), Box<dyn error::Error>> {
+        let url = env::database_url_from_env().map_err(|e| -> Box<dyn error::Error> {
+            format!(
+                "{e} — tenancy needs the registry's URL (e.g. `postgres://…`, \
                  `mysql://…` or `sqlite:./var/registry.db`), or build the server \
                  yourself with `Builder::from_pool`."
-                )
-                .into()
-            })?;
+            )
+            .into()
+        })?;
         // Lazy: only the scheme is read here, and a URL for a backend this
         // build lacks names the feature instead of timing out.
         match open_registry(&url, true).await? {
             #[cfg(feature = "postgres")]
-            crate::sql::Pool::Postgres(_) => {
+            Pool::Postgres(_) => {
                 self.runserver_tenancy_on::<sqlx::Postgres>(url, services, role, options)
                     .await
             }
             #[cfg(feature = "mysql")]
-            crate::sql::Pool::Mysql(_) => {
+            Pool::Mysql(_) => {
                 self.runserver_tenancy_on::<sqlx::MySql>(url, services, role, options)
                     .await
             }
             #[cfg(feature = "sqlite")]
-            crate::sql::Pool::Sqlite(_) => {
+            Pool::Sqlite(_) => {
                 self.runserver_tenancy_on::<sqlx::Sqlite>(url, services, role, options)
                     .await
             }
@@ -3163,17 +3180,17 @@ impl Cli {
     /// Schema-mode tenants need Postgres; on the others they are refused
     /// at request time.
     #[cfg(feature = "tenancy")]
-    async fn runserver_tenancy_on<DB: crate::tenancy::TenantDb>(
+    async fn runserver_tenancy_on<DB: TenantDb>(
         mut self,
         registry_url: String,
-        services: Option<super::app_services::AppServices>,
+        services: Option<AppServices>,
         role: Role,
         options: ServeOptions,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), Box<dyn error::Error>> {
         // Tenant logins are always mounted; refuse before the fleet migrates.
         #[cfg(feature = "admin")]
         if role == Role::Server {
-            crate::auth::account_lockout::require_shared_on(&Tier::current())?;
+            account_lockout::require_shared_on(&Tier::current())?;
         }
         // Taken before `self` is picked apart below, so the hook still
         // runs on this path too: the tenancy server drains via
@@ -3191,7 +3208,7 @@ impl Cli {
         // The registry and schema-mode tenants migrate on `[migrate] database_url`.
         let migrator = match self.migrator_url().filter(|_| boot != BootMigrate::Skip) {
             Some(url) => {
-                let shown = crate::sql::connect_diagnosis::redact(&url);
+                let shown = connect_diagnosis::redact(&url);
                 tracing::info!(target: "rustango::migrate", url = %shown, "migrating through [migrate] database_url");
                 let pool = DB::connect_registry(&url)
                     .await
@@ -3202,7 +3219,7 @@ impl Cli {
         };
         // `take` rather than a move: `mount_observability` below needs
         // `&self`, and moving the field out would partially move `self`.
-        let api = crate::observe::routes(std::mem::take(&mut self.api));
+        let api = observe::routes(mem::take(&mut self.api));
         #[cfg(feature = "_http_layers")]
         let api = if self.welcome_page {
             try_mount_welcome(api)
@@ -3231,8 +3248,7 @@ impl Cli {
         let engine_pool = migrator
             .as_ref()
             .map_or_else(|| registry_pool.clone(), |(p, _)| DB::into_pool(p.clone()));
-        let mut builder =
-            crate::server::Builder::<DB>::from_pool(registry, registry_url, apex).observed_api(api);
+        let mut builder = Builder::<DB>::from_pool(registry, registry_url, apex).observed_api(api);
         builder = self.tenancy_builder(builder, outer);
         builder = builder.error_format(error_format);
         if self.health_endpoints {
@@ -3298,14 +3314,8 @@ impl Cli {
                 }
                 (BootMigrate::Wait, false) => return Err(wait_needs_v2().into()),
                 (_, false) => None,
-                (BootMigrate::Wait, true) => {
-                    Some((migrations_dir, fleet_opts, crate::server::FleetBoot::Wait))
-                }
-                (_, true) => Some((
-                    migrations_dir,
-                    fleet_opts,
-                    crate::server::FleetBoot::Migrate,
-                )),
+                (BootMigrate::Wait, true) => Some((migrations_dir, fleet_opts, FleetBoot::Wait)),
+                (_, true) => Some((migrations_dir, fleet_opts, FleetBoot::Migrate)),
             }
         };
         if role == Role::Workers {
@@ -3325,20 +3335,16 @@ impl Cli {
 /// on the registry before it serves; with a boot fleet, after it migrated
 /// the registry and tenants (8.3), never on the old schema.
 #[cfg(feature = "tenancy")]
-async fn serve_tenancy<DB: crate::tenancy::TenantDb>(
-    mut builder: crate::server::Builder<DB>,
+async fn serve_tenancy<DB: TenantDb>(
+    mut builder: Builder<DB>,
     bind: &str,
-    fleet_boot: Option<(
-        PathBuf,
-        crate::tenancy::migrate_v2::FleetOptions,
-        crate::server::FleetBoot,
-    )>,
+    fleet_boot: Option<(PathBuf, FleetOptions, FleetBoot)>,
     options: ServeOptions,
     (seed, before_serve): (Option<SeedFn>, Option<SeedFn>),
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn error::Error>> {
     let any = seed.is_some() || before_serve.is_some();
     // The builder's hook gets the registry pool; ours take it as `Pool`.
-    let hooks = move |registry: crate::sql::DbPool<DB>| async move {
+    let hooks = move |registry: DbPool<DB>| async move {
         let registry = DB::into_pool(registry);
         // The hooks may read tenants.
         crate::tenancy::upgrade::refuse_old_registry(&registry).await?;
@@ -3357,9 +3363,7 @@ async fn serve_tenancy<DB: crate::tenancy::TenantDb>(
                     .seed_with(move |_pools, registry, _url| hooks(registry))
                     .await?;
             }
-            builder
-                .serve_from(bind, crate::server::shutdown::AddrFrom::RunServer, options)
-                .await
+            builder.serve_from(bind, AddrFrom::RunServer, options).await
         }
     }
 }
@@ -3394,12 +3398,12 @@ fn try_mount_welcome(api: Router) -> Router {
     // to stderr though, which is confusing for users — looks like a
     // crash. Install a noop hook for the merge probe so the stderr
     // stays clean; restore the previous hook immediately after.
-    let prev_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {})); // suppress
-    let merged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let prev_hook = panic::take_hook();
+    panic::set_hook(Box::new(|_| {})); // suppress
+    let merged = panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         api_for_probe.merge(crate::server::welcome::welcome_router())
     }));
-    std::panic::set_hook(prev_hook);
+    panic::set_hook(prev_hook);
     match merged {
         Ok(r) => r,
         Err(_) => {
@@ -3415,16 +3419,10 @@ fn try_mount_welcome(api: Router) -> Router {
 }
 
 #[cfg(feature = "_http_layers")]
-fn mount_static_dirs(
-    api: Router,
-    dirs: &[(String, crate::http::static_files::StaticFiles)],
-) -> Router {
+fn mount_static_dirs(api: Router, dirs: &[(String, StaticFiles)]) -> Router {
     let mut r = api;
     for (prefix, files) in dirs {
-        r = r.nest(
-            prefix,
-            crate::http::static_files::static_router(files.clone()),
-        );
+        r = r.nest(prefix, static_files::static_router(files.clone()));
     }
     r
 }
@@ -3458,7 +3456,7 @@ fn mount_static_dirs(
 #[cfg(feature = "config")]
 fn apply_settings_layers_or_warn<L>(
     api: Router,
-    settings: Option<&crate::config::Settings>,
+    settings: Option<&Settings>,
     inner: L,
 ) -> (Router, Option<OuterLayers>)
 where
@@ -3482,7 +3480,7 @@ where
 /// `database.url` is not evidence that anyone expected CORS. Pure, so the
 /// warning's precision is unit-testable.
 #[cfg(feature = "config")]
-fn inert_layer_settings(s: &crate::config::Settings) -> Vec<&'static str> {
+fn inert_layer_settings(s: &Settings) -> Vec<&'static str> {
     let mut inert: Vec<&'static str> = Vec::new();
     if s.server.request_timeout_secs.is_some() {
         inert.push("server.request_timeout_secs");
@@ -3541,7 +3539,7 @@ fn inert_layer_settings(s: &crate::config::Settings) -> Vec<&'static str> {
 /// configured (the common case for projects that never used `Settings`).
 #[cfg(feature = "config")]
 fn warn_if_settings_inert() {
-    let s = match crate::config::Settings::load_from_env() {
+    let s = match Settings::load_from_env() {
         Ok(s) => s,
         Err(e) if e.is_missing_config() => return,
         Err(e) => {
@@ -3570,17 +3568,12 @@ fn warn_if_settings_inert() {
 /// per request. They stay inside the router because a route's own limits need
 /// its matched pattern.
 #[cfg(feature = "config")]
-fn apply_settings_layers<L>(
-    api: Router,
-    s: &crate::config::Settings,
-    inner: L,
-) -> (Router, OuterLayers)
+fn apply_settings_layers<L>(api: Router, s: &Settings, inner: L) -> (Router, OuterLayers)
 where
     L: tower::Layer<Route, Service: App> + Clone + Send + Sync + 'static,
 {
-    use crate::middleware::body_limit::BodyLimitLayer;
     use crate::middleware::cors::{AnswerCors, CorsLayer};
-    use crate::middleware::request_timeout::{BoundLayer, RequestTimeoutLayer};
+    use crate::middleware::request_timeout::BoundLayer;
 
     #[cfg(feature = "compression")]
     let compress = crate::middleware::compression::CompressionLayer::from_settings(&s.server)
@@ -3605,12 +3598,12 @@ where
 #[cfg(feature = "config")]
 type Outer = Option<OuterLayers>;
 #[cfg(not(feature = "config"))]
-type Outer = Option<std::convert::Infallible>;
+type Outer = Option<Infallible>;
 
 /// [`OuterLayers::stack`]: each step mounted or not.
 #[cfg(feature = "config")]
 type OuterStack = Stack<
-    Either<crate::middleware::security_headers::OwnHeaders, Identity>,
+    Either<OwnHeaders, Identity>,
     Stack<
         Either<NonceStep, Identity>,
         Stack<
@@ -3624,7 +3617,7 @@ type OuterStack = Stack<
 >;
 
 #[cfg(all(feature = "config", feature = "admin"))]
-type NonceStep = crate::middleware::csp_nonce::NonceLayer;
+type NonceStep = NonceLayer;
 #[cfg(all(feature = "config", not(feature = "admin")))]
 type NonceStep = Identity;
 
@@ -3651,18 +3644,16 @@ impl OuterLayers {
         };
         // Fills the CSP nonce placeholder; the bundled admin nonces its tags.
         #[cfg(feature = "admin")]
-        let nonce = headers.as_ref().map(|_| {
-            crate::middleware::csp_nonce::NonceLayer::from(
-                crate::middleware::csp_nonce::CspNonceLayer::default(),
-            )
-        });
+        let nonce = headers
+            .as_ref()
+            .map(|_| NonceLayer::from(crate::middleware::csp_nonce::CspNonceLayer::default()));
         #[cfg(not(feature = "admin"))]
         let nonce = None::<tower::layer::util::Identity>;
         tower::ServiceBuilder::new()
             .option_layer(hosts.map(GateLayer::new))
             .option_layer(ssl.map(GateLayer::new))
             .option_layer(nonce)
-            .option_layer(headers.map(crate::middleware::security_headers::OwnHeaders::from))
+            .option_layer(headers.map(OwnHeaders::from))
             .into_inner()
     }
 
@@ -3678,10 +3669,7 @@ impl OuterLayers {
     }
 
     #[cfg(feature = "tenancy")]
-    fn apply_to<DB: crate::tenancy::TenantDb>(
-        self,
-        mut b: crate::server::Builder<DB>,
-    ) -> crate::server::Builder<DB> {
+    fn apply_to<DB: TenantDb>(self, mut b: Builder<DB>) -> Builder<DB> {
         b = b.security_headers(self.headers);
         if let Some(l) = self.ssl_redirect {
             b = b.ssl_redirect(l);
@@ -3751,7 +3739,7 @@ fn apply_login_settings(a: &crate::config::AuthSettings) {
     };
     #[cfg(feature = "passwords")]
     if let Some(ms) = a.hash_wait_ms {
-        let wait = std::time::Duration::from_millis(ms);
+        let wait = Duration::from_millis(ms);
         if !crate::auth::passwords::configure_hash_wait_from_settings(wait) {
             ignored("hash_wait_ms");
         }
@@ -3798,7 +3786,7 @@ fn apply_login_settings(a: &crate::config::AuthSettings) {
         };
         let lockout = Lockout::on_shared_cache()
             .max_attempts(a.lockout_threshold.unwrap_or(DEFAULT_MAX_ATTEMPTS))
-            .lockout_duration(std::time::Duration::from_secs(
+            .lockout_duration(Duration::from_secs(
                 a.lockout_duration_secs
                     .unwrap_or(DEFAULT_LOCKOUT_DURATION_SECS),
             ));
@@ -3837,9 +3825,8 @@ fn apply_login_settings(a: &crate::config::AuthSettings) {
 #[cfg(all(feature = "config", feature = "tenancy"))]
 pub(crate) fn routes_from_settings(
     s: &crate::config::RoutesSettings,
-    existing: Option<crate::tenancy::RouteConfig>,
-) -> crate::tenancy::RouteConfig {
-    use crate::tenancy::RouteConfig;
+    existing: Option<RouteConfig>,
+) -> RouteConfig {
     let mut rc = if let Some(rc) = existing {
         // Explicit `.routes(...)` call already happened; honor it
         // as the base + just layer per-field TOML overrides.
@@ -3882,11 +3869,8 @@ pub(crate) fn routes_from_settings(
 /// The tenancy registry at `url`, its backend picked from the scheme alone,
 /// whatever other backends the build has; `lazy` opens it without dialling.
 #[cfg(feature = "tenancy")]
-async fn open_registry(
-    url: &str,
-    lazy: bool,
-) -> Result<crate::sql::Pool, Box<dyn std::error::Error>> {
-    use crate::sql::{Pool, PoolError};
+async fn open_registry(url: &str, lazy: bool) -> Result<Pool, Box<dyn error::Error>> {
+    use crate::sql::PoolError;
     let opened = if lazy {
         Pool::connect_lazy(url)
     } else {
@@ -3906,10 +3890,7 @@ async fn open_registry(
 /// The `[admin]` keys the tenant admin honours: title, subtitle, the
 /// visible tables, the read-only ones and `require_access_admin`.
 #[cfg(all(feature = "config", feature = "tenancy"))]
-fn tenant_admin_settings<DB: crate::tenancy::TenantDb>(
-    mut builder: crate::server::Builder<DB>,
-    s: &crate::config::Settings,
-) -> crate::server::Builder<DB> {
+fn tenant_admin_settings<DB: TenantDb>(mut builder: Builder<DB>, s: &Settings) -> Builder<DB> {
     let set = |t: &&String| !t.is_empty();
     if let Some(title) = admin_title_setting(s) {
         builder = builder.admin_title(title);
@@ -3938,7 +3919,7 @@ fn tenant_admin_settings<DB: crate::tenancy::TenantDb>(
 
 /// `[admin] title`, else `[brand] name`: the admin title the settings name.
 #[cfg(all(feature = "config", feature = "tenancy"))]
-fn admin_title_setting(s: &crate::config::Settings) -> Option<String> {
+fn admin_title_setting(s: &Settings) -> Option<String> {
     let set = |t: &&String| !t.is_empty();
     s.admin
         .title
@@ -3986,6 +3967,42 @@ fn plain_cookies_warning(turned_off: bool, env: Option<&str>) -> Option<&'static
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "csrf")]
+    use crate::auth::signed_cookie;
+    #[cfg(feature = "config")]
+    use crate::config::Settings;
+    #[cfg(feature = "csrf")]
+    use crate::forms::csrf::CsrfConfig;
+    #[cfg(feature = "sqlite")]
+    use crate::migrate::v2::ledger::Ledger;
+    #[cfg(all(feature = "sqlite", feature = "tenancy"))]
+    use crate::server::resolver_tests::{hosted_registry, setup_router};
+    #[cfg(all(feature = "sqlite", feature = "tenancy"))]
+    use crate::server::Builder;
+    #[cfg(all(feature = "config", feature = "sqlite", feature = "tenancy"))]
+    use crate::server::DocsLink;
+    #[cfg(feature = "sqlite")]
+    use crate::sql;
+    #[cfg(all(feature = "sqlite", feature = "tenancy"))]
+    use crate::sql::SqlitePool;
+    #[cfg(all(feature = "sqlite", feature = "tenancy"))]
+    use crate::tenancy;
+    #[cfg(all(feature = "sqlite", feature = "tenancy"))]
+    use crate::tenancy::TenantPoolsConfig;
+    #[cfg(all(feature = "config", feature = "sqlite", feature = "tenancy"))]
+    use axum::http::StatusCode;
+    #[cfg(feature = "sqlite")]
+    use serde_json::json;
+    #[cfg(feature = "sqlite")]
+    use std::process;
+    #[cfg(feature = "sqlite")]
+    use std::process::{Child, Command, Stdio};
+    use std::sync::atomic;
+    #[cfg(feature = "sqlite")]
+    use std::sync::Mutex;
+    #[cfg(feature = "sqlite")]
+    use std::time::Instant;
+    use std::{env, fs};
 
     /// The tenancy runserver opens the registry by its URL scheme, so a
     /// SQLite registry serves on a build with `postgres` on too.
@@ -4031,7 +4048,6 @@ mod tests {
     /// Code beats the setting; on by default, with a bounded lock wait.
     #[test]
     fn boot_migrate_can_be_turned_off_and_waits_bounded() {
-        use std::time::Duration;
         let run = |secs| BootMigrate::Run {
             lock_timeout: Duration::from_secs(secs),
         };
@@ -4057,7 +4073,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn migrate_boot_is_one_setting() {
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         s.migrate.boot = Some("wait".into());
         assert_eq!(
             Cli::new().with_settings(&s).boot_migrate().unwrap(),
@@ -4085,38 +4101,36 @@ mod tests {
     async fn v2_boot_wait_opens_after_another_process_applies() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = serde_json::json!({"engine": 2, "format": 1, "id": "0001_t", "app": "project",
+        fs::create_dir_all(&dir).unwrap();
+        let file = json!({"engine": 2, "format": 1, "id": "0001_t", "app": "project",
             "parents": [], "target": "tenant", "operations": [{"op": "create_table", "v": 1,
             "table": {"name": "bw_t", "scope": "tenant", "fields": [
                 {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]});
-        std::fs::write(dir.join("0001_t.json"), file.to_string()).unwrap();
+        fs::write(dir.join("0001_t.json"), file.to_string()).unwrap();
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("app.db").display());
-        let pool = crate::sql::Pool::connect(&url).await.expect("connect");
+        let pool = Pool::connect(&url).await.expect("connect");
         let port = free_port();
         let _w = Replica::start_with(&dir, &url, port, &[(BOOT_WAIT, "1")]);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while http_status(port, "/health").await != Some(200) {
-            assert!(std::time::Instant::now() < deadline, "never bound");
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            assert!(Instant::now() < deadline, "never bound");
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
         for _ in 0..10 {
             assert_eq!(http_status(port, "/ready").await, Some(503));
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert!(
-            !crate::migrate::try_table_exists_here(&pool, "bw_t")
-                .await
-                .unwrap(),
+            !migrate::try_table_exists_here(&pool, "bw_t").await.unwrap(),
             "the waiting replica migrated"
         );
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
         boot_migrate_v2(&pool, &dir, stop, BOOT_STALE_AFTER)
             .await
             .expect("another process applies");
         while http_status(port, "/ready").await != Some(200) {
-            assert!(std::time::Instant::now() < deadline, "never opened");
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            assert!(Instant::now() < deadline, "never opened");
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 
@@ -4125,11 +4139,11 @@ mod tests {
     #[test]
     fn boot_stale_after_comes_from_the_migrate_section() {
         assert_eq!(Cli::new().boot_stale_after(), BOOT_STALE_AFTER);
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         s.migrate.boot_stale_after_secs = Some(7);
         assert_eq!(
             Cli::new().with_settings(&s).boot_stale_after(),
-            std::time::Duration::from_secs(7)
+            Duration::from_secs(7)
         );
     }
 
@@ -4137,9 +4151,8 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn table_lock_setting_comes_from_the_migrate_section() {
-        use crate::migrate::TableLockTimeout;
         assert_eq!(Cli::new().table_lock_setting().unwrap(), None);
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         s.migrate.table_lock_timeout_secs = Some(9);
         assert_eq!(
             Cli::new().with_settings(&s).table_lock_setting().unwrap(),
@@ -4152,7 +4165,7 @@ mod tests {
     /// `--table-lock-timeout` is taken out of the arguments; 0 is refused.
     #[test]
     fn table_lock_flag_is_taken_out_of_the_args() {
-        use crate::migrate::{take_table_lock_flag, TableLockTimeout};
+        use crate::migrate::take_table_lock_flag;
         let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         let mut flagged = args(&["dbmigrate", "apply", "--table-lock-timeout", "2"]);
         assert_eq!(
@@ -4170,13 +4183,13 @@ mod tests {
     /// Skip never runs the migrate.
     #[tokio::test]
     async fn boot_migrate_skip_does_not_migrate() {
-        let ran = std::sync::atomic::AtomicBool::new(false);
+        let ran = AtomicBool::new(false);
         let migrate = async {
-            ran.store(true, std::sync::atomic::Ordering::SeqCst);
+            ran.store(true, atomic::Ordering::SeqCst);
             Ok(())
         };
         BootMigrate::Skip.run(migrate).await.expect("skip");
-        assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!ran.load(atomic::Ordering::SeqCst));
     }
 
     /// `runserver`'s auto-migrate sends `pre_migrate` and `post_migrate`.
@@ -4186,13 +4199,13 @@ mod tests {
         use crate::orm::signals::migrate as sig;
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         let db = tmp.path().join("app.db");
         let url = format!("sqlite://{}?mode=rwc", db.display());
-        let pool = crate::sql::Pool::connect(&url).await.expect("connect");
+        let pool = Pool::connect(&url).await.expect("connect");
         // Receivers are global: record only runs on this test's database.
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let ours = move |pool: &crate::sql::Pool| {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let ours = move |pool: &Pool| {
             pool.as_sqlite()
                 .is_some_and(|p| p.connect_options().get_filename() == db.as_path())
         };
@@ -4223,9 +4236,9 @@ mod tests {
     async fn auto_migrate_applies_the_system_chain() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("app.db").display());
-        let pool = crate::sql::Pool::connect(&url).await.expect("connect");
+        let pool = Pool::connect(&url).await.expect("connect");
         auto_migrate(&pool, &dir).await.expect("auto-migrate");
         let applied: i64 =
             crate::sql::sqlx::query_scalar("SELECT COUNT(*) FROM __rustango_system_migrations__")
@@ -4251,18 +4264,15 @@ mod tests {
     async fn v1_refuses_v2_boot_auto_migrate() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("0001_a.json"), r#"{"engine": 2, "format": 1}"#).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("0001_a.json"), r#"{"engine": 2, "format": 1}"#).unwrap();
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("app.db").display());
-        let pool = crate::sql::Pool::connect(&url).await.expect("connect");
+        let pool = Pool::connect(&url).await.expect("connect");
         let err = auto_migrate(&pool, &dir).await.expect_err("v2 project");
-        assert!(
-            matches!(err, crate::migrate::MigrateError::EngineV2 { .. }),
-            "{err}"
-        );
+        assert!(matches!(err, MigrateError::EngineV2 { .. }), "{err}");
         assert!(!tmp.path().join("system").exists(), "system chain written");
         assert!(
-            !crate::migrate::try_table_exists_here(&pool, "__rustango_system_migrations__")
+            !migrate::try_table_exists_here(&pool, "__rustango_system_migrations__")
                 .await
                 .unwrap()
         );
@@ -4275,22 +4285,22 @@ mod tests {
     async fn v2_boot_migrate_failure_is_an_error() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = serde_json::json!({"engine": 2, "format": 1, "id": "0001_t", "app": "project",
+        fs::create_dir_all(&dir).unwrap();
+        let file = json!({"engine": 2, "format": 1, "id": "0001_t", "app": "project",
             "parents": [], "target": "tenant", "operations": [{"op": "create_table", "v": 1,
             "table": {"name": "bt_t", "scope": "tenant", "fields": [
                 {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]});
-        std::fs::write(dir.join("0001_t.json"), file.to_string()).unwrap();
+        fs::write(dir.join("0001_t.json"), file.to_string()).unwrap();
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("app.db").display());
-        let pool = crate::sql::Pool::connect(&url).await.expect("connect");
-        crate::sql::raw_execute_pool("CREATE TABLE bt_t (id INTEGER)", Vec::new(), &pool)
+        let pool = Pool::connect(&url).await.expect("connect");
+        sql::raw_execute_pool("CREATE TABLE bt_t (id INTEGER)", Vec::new(), &pool)
             .await
             .unwrap();
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
         boot_migrate_v2(&pool, &dir, stop.clone(), BOOT_STALE_AFTER)
             .await
             .expect_err("the unit fails");
-        crate::sql::raw_execute_pool("DROP TABLE bt_t", Vec::new(), &pool)
+        sql::raw_execute_pool("DROP TABLE bt_t", Vec::new(), &pool)
             .await
             .unwrap();
         boot_migrate_v2(&pool, &dir, stop, BOOT_STALE_AFTER)
@@ -4312,16 +4322,16 @@ mod tests {
     async fn v2_boot_with_a_missing_step_exits_non_zero() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = serde_json::json!({"engine": 2, "format": 1, "id": "0001_t", "app": "project",
+        fs::create_dir_all(&dir).unwrap();
+        let file = json!({"engine": 2, "format": 1, "id": "0001_t", "app": "project",
             "parents": [], "target": "tenant", "operations": [
             {"op": "create_table", "v": 1, "table": {"name": "bx_t", "scope": "tenant", "fields": [
                 {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}},
             {"op": "data_rust", "v": 1, "id": "no_such_step_v1", "tables": {"write": ["bx_t"]},
              "down": {"noop": "dropped"}}]});
-        std::fs::write(dir.join("0001_t.json"), file.to_string()).unwrap();
+        fs::write(dir.join("0001_t.json"), file.to_string()).unwrap();
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("app.db").display());
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        let mut child = Command::new(env::current_exe().unwrap());
         child
             .args([
                 "--ignored",
@@ -4332,35 +4342,33 @@ mod tests {
             .env(BOOT_CHILD, &dir)
             .env("DATABASE_URL", &url)
             .env("RUSTANGO_BIND", "127.0.0.1:0")
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let mut proc = child.spawn().unwrap();
         // A server that started would never exit: give up after 60 s.
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let status = loop {
             if let Some(s) = proc.try_wait().unwrap() {
                 break s;
             }
-            if started.elapsed() > std::time::Duration::from_secs(60) {
+            if started.elapsed() > Duration::from_secs(60) {
                 let _ = proc.kill();
                 panic!("the booting process did not exit");
             }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
         };
         let mut err = String::new();
-        std::io::Read::read_to_string(proc.stderr.as_mut().unwrap(), &mut err).unwrap();
+        io::Read::read_to_string(proc.stderr.as_mut().unwrap(), &mut err).unwrap();
         assert_eq!(status.code(), Some(3), "{err}");
         assert!(err.contains("MV2-E029"), "{err}");
-        let pool = crate::sql::Pool::connect(&url).await.expect("connect");
+        let pool = Pool::connect(&url).await.expect("connect");
         for t in [
             "bx_t",
             "__rustango_migrations_v2",
-            crate::migrate::SYSTEM_LEDGER_TABLE,
+            migrate::SYSTEM_LEDGER_TABLE,
         ] {
             assert!(
-                !crate::migrate::try_table_exists_here(&pool, t)
-                    .await
-                    .unwrap(),
+                !migrate::try_table_exists_here(&pool, t).await.unwrap(),
                 "{t}"
             );
         }
@@ -4372,19 +4380,17 @@ mod tests {
     #[tokio::test]
     #[ignore = "run by v2_boot_with_a_missing_step_exits_non_zero"]
     async fn v2_boot_child() {
-        let Some(dir) = std::env::var_os(BOOT_CHILD) else {
+        let Some(dir) = env::var_os(BOOT_CHILD) else {
             return;
         };
-        let mut cli = Cli::new()
-            .migrations_dir(std::path::PathBuf::from(dir))
-            .with_health();
-        if std::env::var_os(BOOT_WAIT).is_some() {
+        let mut cli = Cli::new().migrations_dir(PathBuf::from(dir)).with_health();
+        if env::var_os(BOOT_WAIT).is_some() {
             cli = cli.migrate_on_boot(MigrateOnBoot::Wait);
         }
         let res = cli.run_with_args(vec!["runserver".into()]).await;
         if let Err(e) = res {
             eprintln!("{e}");
-            std::process::exit(3);
+            process::exit(3);
         }
     }
 
@@ -4400,14 +4406,14 @@ mod tests {
     /// goes to `err` (a pipe could fill and stall it).
     #[cfg(all(feature = "postgres", feature = "sqlite", feature = "config"))]
     fn migrator_child(
-        dir: &std::path::Path,
+        dir: &Path,
         app: &str,
         migrator: Option<&str>,
         verb: &str,
         port: u16,
-        err: &std::path::Path,
-    ) -> std::process::Child {
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        err: &Path,
+    ) -> Child {
+        let mut child = Command::new(env::current_exe().unwrap());
         child
             .args([
                 "--ignored",
@@ -4420,7 +4426,7 @@ mod tests {
             .env("DATABASE_URL", app)
             .env("RUSTANGO_BIND", format!("127.0.0.1:{port}"))
             .env_remove(MIGRATOR_URL)
-            .stdout(std::process::Stdio::null())
+            .stdout(Stdio::null())
             .stderr(std::fs::File::create(err).unwrap());
         if let Some(m) = migrator {
             child.env(MIGRATOR_URL, m);
@@ -4430,20 +4436,17 @@ mod tests {
 
     /// The child's exit code and stderr; `None` once it ran 60 s.
     #[cfg(all(feature = "postgres", feature = "sqlite", feature = "config"))]
-    async fn exited(
-        child: &mut std::process::Child,
-        err: &std::path::Path,
-    ) -> Option<(Option<i32>, String)> {
-        let started = std::time::Instant::now();
+    async fn exited(child: &mut Child, err: &Path) -> Option<(Option<i32>, String)> {
+        let started = Instant::now();
         loop {
             if let Some(s) = child.try_wait().unwrap() {
-                return Some((s.code(), std::fs::read_to_string(err).unwrap()));
+                return Some((s.code(), fs::read_to_string(err).unwrap()));
             }
-            if started.elapsed() > std::time::Duration::from_secs(60) {
+            if started.elapsed() > Duration::from_secs(60) {
                 let _ = child.kill();
                 return None;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
 
@@ -4460,35 +4463,35 @@ mod tests {
         ) else {
             return;
         };
-        let name = format!("rgo_migrator_{}", std::process::id());
-        let admin = crate::sql::Pool::connect(&direct).await.unwrap();
+        let name = format!("rgo_migrator_{}", process::id());
+        let admin = Pool::connect(&direct).await.unwrap();
         let drop_db = format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)");
-        crate::sql::raw_execute_pool(&drop_db, Vec::new(), &admin)
+        sql::raw_execute_pool(&drop_db, Vec::new(), &admin)
             .await
             .unwrap();
-        crate::sql::raw_execute_pool(&format!("CREATE DATABASE \"{name}\""), Vec::new(), &admin)
+        sql::raw_execute_pool(&format!("CREATE DATABASE \"{name}\""), Vec::new(), &admin)
             .await
             .unwrap();
         let on = |url: &str| format!("{}/{name}", url.rsplit_once('/').unwrap().0);
         let (direct_db, pooled_db) = (on(&direct), on(&pooled));
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         let file = |id: &str, parents: Vec<&str>, table: &str| {
-            serde_json::json!({"engine": 2, "format": 1, "id": id, "app": "project",
+            json!({"engine": 2, "format": 1, "id": id, "app": "project",
                 "parents": parents, "target": "tenant", "operations": [{"op": "create_table",
                 "v": 1, "table": {"name": table, "scope": "tenant", "fields": [
                     {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]})
         };
-        std::fs::write(
+        fs::write(
             dir.join("0001_a.json"),
             file("0001_a", vec![], "mu_a").to_string(),
         )
         .unwrap();
-        let db = crate::sql::Pool::connect(&direct_db).await.unwrap();
+        let db = Pool::connect(&direct_db).await.unwrap();
         let exists = |t: &'static str| {
             let db = db.clone();
-            async move { crate::migrate::try_table_exists_here(&db, t).await.unwrap() }
+            async move { migrate::try_table_exists_here(&db, t).await.unwrap() }
         };
         // No migrator URL: the boot is refused, nothing applied.
         let log = |n: &str| tmp.path().join(format!("{n}.err"));
@@ -4516,20 +4519,20 @@ mod tests {
             port,
             &log("boot"),
         );
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while http_status(port, "/ready").await != Some(200) {
             if let Some(s) = boot.try_wait().unwrap() {
-                let err = std::fs::read_to_string(log("boot")).unwrap();
+                let err = fs::read_to_string(log("boot")).unwrap();
                 panic!("the boot exited ({s}): {err}");
             }
-            assert!(std::time::Instant::now() < deadline, "never ready");
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            assert!(Instant::now() < deadline, "never ready");
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let _ = boot.kill();
         let _ = boot.wait();
         assert!(exists("mu_a").await);
         // `dbmigrate apply` connects through it too.
-        std::fs::write(
+        fs::write(
             dir.join("0002_b.json"),
             file("0002_b", vec!["0001_a"], "mu_b").to_string(),
         )
@@ -4548,7 +4551,7 @@ mod tests {
         assert_eq!(code, Some(0), "{err}");
         assert!(exists("mu_b").await);
         db.close().await;
-        crate::sql::raw_execute_pool(&drop_db, Vec::new(), &admin)
+        sql::raw_execute_pool(&drop_db, Vec::new(), &admin)
             .await
             .unwrap();
     }
@@ -4558,21 +4561,21 @@ mod tests {
     #[tokio::test]
     #[ignore = "run by a_migrator_url_migrates_past_a_transaction_pooler"]
     async fn migrator_url_child() {
-        let Some(dir) = std::env::var_os(MIGRATOR_CHILD) else {
+        let Some(dir) = env::var_os(MIGRATOR_CHILD) else {
             return;
         };
-        let mut s = crate::config::Settings::default();
-        s.migrate.database_url = std::env::var(MIGRATOR_URL).ok();
-        let verb = std::env::var(MIGRATOR_VERB).unwrap_or_default();
+        let mut s = Settings::default();
+        s.migrate.database_url = env::var(MIGRATOR_URL).ok();
+        let verb = env::var(MIGRATOR_VERB).unwrap_or_default();
         let res = Cli::new()
             .with_settings(&s)
-            .migrations_dir(std::path::PathBuf::from(dir))
+            .migrations_dir(PathBuf::from(dir))
             .with_health()
             .run_with_args(verb.split(' ').map(str::to_owned).collect())
             .await;
         if let Err(e) = res {
             eprintln!("{e}");
-            std::process::exit(3);
+            process::exit(3);
         }
     }
 
@@ -4582,32 +4585,26 @@ mod tests {
     async fn v2_boot_stop_says_it_resumes() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         for (id, parents, name) in [
             ("0001_a", vec![], "bs_a"),
             ("0002_b", vec!["0001_a"], "bs_b"),
         ] {
-            let file = serde_json::json!({"engine": 2, "format": 1, "id": id, "app": "project",
+            let file = json!({"engine": 2, "format": 1, "id": id, "app": "project",
                 "parents": parents, "target": "tenant", "operations": [{"op": "create_table",
                 "v": 1, "table": {"name": name, "scope": "tenant", "fields": [
                     {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]});
-            std::fs::write(dir.join(format!("{id}.json")), file.to_string()).unwrap();
+            fs::write(dir.join(format!("{id}.json")), file.to_string()).unwrap();
         }
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("app.db").display());
-        let pool = crate::sql::Pool::connect(&url).await.expect("connect");
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let pool = Pool::connect(&url).await.expect("connect");
+        let stop = Arc::new(AtomicBool::new(true));
         let e = boot_migrate_v2(&pool, &dir, stop, BOOT_STALE_AFTER)
             .await
             .expect_err("a stopped boot never serves");
-        assert!(
-            e.to_string().starts_with(crate::migrate::v2::run::STOPPED),
-            "{e}"
-        );
-        assert!(
-            matches!(e, crate::migrate::MigrateError::Stopped(_)),
-            "{e:?}"
-        );
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        assert!(e.to_string().starts_with(run::STOPPED), "{e}");
+        assert!(matches!(e, MigrateError::Stopped(_)), "{e:?}");
+        let stop = Arc::new(AtomicBool::new(false));
         boot_migrate_v2(&pool, &dir, stop, BOOT_STALE_AFTER)
             .await
             .expect("the next start resumes");
@@ -4620,28 +4617,28 @@ mod tests {
     async fn v2_boot_refuses_a_rolling_back_row() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         for (id, parents, name) in [
             ("0001_a", vec![], "br_a"),
             ("0002_b", vec!["0001_a"], "br_b"),
         ] {
-            let file = serde_json::json!({"engine": 2, "format": 1, "id": id, "app": "project",
+            let file = json!({"engine": 2, "format": 1, "id": id, "app": "project",
                 "parents": parents, "target": "tenant", "operations": [{"op": "create_table",
                 "v": 1, "table": {"name": name, "scope": "tenant", "fields": [
                     {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]});
-            std::fs::write(dir.join(format!("{id}.json")), file.to_string()).unwrap();
+            fs::write(dir.join(format!("{id}.json")), file.to_string()).unwrap();
         }
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("app.db").display());
-        let pool = crate::sql::Pool::connect(&url).await.expect("connect");
-        let stop = || std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let pool = Pool::connect(&url).await.expect("connect");
+        let stop = || Arc::new(AtomicBool::new(false));
         boot_migrate_v2(&pool, &dir, stop(), BOOT_STALE_AFTER)
             .await
             .unwrap();
-        let killed = crate::migrate::v2::run::Options {
+        let killed = Options {
             crash: Some(crate::migrate::v2::run::Crash::BeforeUnit(0)),
-            ..crate::migrate::v2::run::Options::default()
+            ..Options::default()
         };
-        crate::migrate::v2::run::downgrade(&pool, &dir, 1, &killed)
+        run::downgrade(&pool, &dir, 1, &killed)
             .await
             .expect_err("killed mid rollback");
         let e = boot_migrate_v2(&pool, &dir, stop(), BOOT_STALE_AFTER)
@@ -4665,7 +4662,7 @@ mod tests {
             .await
             .ok()?;
         let mut buf = Vec::new();
-        tokio::time::timeout(std::time::Duration::from_secs(5), s.read_to_end(&mut buf))
+        tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut buf))
             .await
             .ok()?
             .ok()?;
@@ -4678,23 +4675,23 @@ mod tests {
 
     /// A booting `runserver` child on `port`, killed when dropped.
     #[cfg(feature = "sqlite")]
-    struct Replica(std::process::Child);
+    struct Replica(Child);
 
     #[cfg(feature = "sqlite")]
     impl Replica {
-        fn start(dir: &std::path::Path, url: &str, port: u16) -> Self {
+        fn start(dir: &Path, url: &str, port: u16) -> Self {
             Self::start_with(dir, url, port, &[])
         }
 
-        fn start_with(dir: &std::path::Path, url: &str, port: u16, env: &[(&str, &str)]) -> Self {
-            let child = std::process::Command::new(std::env::current_exe().unwrap())
+        fn start_with(dir: &Path, url: &str, port: u16, env: &[(&str, &str)]) -> Self {
+            let child = Command::new(env::current_exe().unwrap())
                 .args(["--ignored", "--exact", "manage::cli::tests::v2_boot_child"])
                 .env(BOOT_CHILD, dir)
                 .env("DATABASE_URL", url)
                 .env("RUSTANGO_BIND", format!("127.0.0.1:{port}"))
                 .envs(env.iter().copied())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .spawn()
                 .unwrap();
             Self(child)
@@ -4727,29 +4724,29 @@ mod tests {
         const ROWS: i64 = 30;
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
-        let create = serde_json::json!({"engine": 2, "format": 1, "id": "0001_t",
+        fs::create_dir_all(&dir).unwrap();
+        let create = json!({"engine": 2, "format": 1, "id": "0001_t",
             "app": "project", "parents": [], "target": "tenant", "operations": [
             {"op": "create_table", "v": 1, "table": {"name": "bg_t", "scope": "tenant",
              "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
                         {"column": "street", "ty": "string", "max_length": 40,
                          "nullable": true}]}}]});
-        std::fs::write(dir.join("0001_t.json"), create.to_string()).unwrap();
+        fs::write(dir.join("0001_t.json"), create.to_string()).unwrap();
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("app.db").display());
-        let pool = crate::sql::Pool::connect(&url).await.expect("connect");
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let pool = Pool::connect(&url).await.expect("connect");
+        let stop = Arc::new(AtomicBool::new(false));
         boot_migrate_v2(&pool, &dir, stop, BOOT_STALE_AFTER)
             .await
             .expect("0001");
         let values: Vec<String> = (1..=ROWS).map(|i| format!("({i}, 's')")).collect();
-        crate::sql::raw_execute_pool(
+        sql::raw_execute_pool(
             &format!("INSERT INTO bg_t (id, street) VALUES {}", values.join(", ")),
             Vec::new(),
             &pool,
         )
         .await
         .unwrap();
-        let mov = serde_json::json!({"engine": 2, "format": 1, "id": "0002_move",
+        let mov = json!({"engine": 2, "format": 1, "id": "0002_move",
             "app": "project", "parents": ["0001_t"], "target": "tenant", "operations": [
             {"op": "data_sql", "v": 1, "id": "move_v1",
              "tables": {"read": ["bg_t"], "write": ["bg_t.street"]},
@@ -4758,10 +4755,10 @@ mod tests {
              "batch": {"table": "bg_t", "key": "id", "size": 1, "sleep_ms": 150},
              "down": {"noop": "test"}, "allow": [{"code": "MV2-E028", "reason": "test"},
                                                 {"code": "MV2-W010", "reason": "test"}]}]});
-        std::fs::write(dir.join("0002_move.json"), mov.to_string()).unwrap();
-        let ledger = crate::migrate::v2::ledger::Ledger::default_names();
+        fs::write(dir.join("0002_move.json"), mov.to_string()).unwrap();
+        let ledger = Ledger::default_names();
         let batches = || async {
-            crate::migrate::v2::ledger::Ledger::default_names()
+            Ledger::default_names()
                 .event_kinds(&pool, ("project", "0002_move"))
                 .await
                 .unwrap()
@@ -4770,7 +4767,7 @@ mod tests {
                 .count()
         };
         let moved = || async {
-            let n: Vec<(i64,)> = crate::sql::raw_query_pool(
+            let n: Vec<(i64,)> = sql::raw_query_pool(
                 "SELECT COUNT(*) FROM bg_t WHERE street = 'moved'",
                 Vec::new(),
                 &pool,
@@ -4779,24 +4776,21 @@ mod tests {
             .unwrap();
             n[0].0
         };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let (pa, pb) = (free_port(), free_port());
         let a = Replica::start(&dir, &url, pa);
         // A binds at once and keeps the gate shut while it moves rows.
         while batches().await < 3 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "A never moved 3 batches"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            assert!(Instant::now() < deadline, "A never moved 3 batches");
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(http_status(pa, "/health").await, Some(200));
         assert_eq!(http_status(pa, "/ready").await, Some(503));
         assert_eq!(http_status(pa, "/anything").await, Some(503));
         let b = Replica::start(&dir, &url, pb);
         while http_status(pb, "/health").await != Some(200) {
-            assert!(std::time::Instant::now() < deadline, "B never bound");
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            assert!(Instant::now() < deadline, "B never bound");
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(http_status(pb, "/ready").await, Some(503));
         // Kill -9 the migrating replica mid-move.
@@ -4804,10 +4798,7 @@ mod tests {
         let at_kill = moved().await;
         assert!(at_kill < ROWS, "the move ended before the kill");
         loop {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "B never opened its gate"
-            );
+            assert!(Instant::now() < deadline, "B never opened its gate");
             match http_status(pb, "/ready").await {
                 Some(200) => break,
                 Some(503) => match http_status(pb, "/anything").await {
@@ -4818,7 +4809,7 @@ mod tests {
                 },
                 other => panic!("/ready on B: {other:?}"),
             }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert_eq!(moved().await, ROWS);
         // One committed batch per row: none ran twice.
@@ -4836,26 +4827,24 @@ mod tests {
     async fn v2_boot_refuses_a_missing_data_step_first() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = serde_json::json!({"engine": 2, "format": 1, "id": "0001_t", "app": "project",
+        fs::create_dir_all(&dir).unwrap();
+        let file = json!({"engine": 2, "format": 1, "id": "0001_t", "app": "project",
             "parents": [], "target": "tenant", "operations": [
             {"op": "create_table", "v": 1, "table": {"name": "bm_t", "scope": "tenant", "fields": [
                 {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}},
             {"op": "data_sql", "v": 1, "id": "pg_only_v1", "tables": {"write": ["bm_t"]},
              "up": {"postgres": "DELETE FROM {{t:bm_t}}"}, "down": {"noop": "dropped"}}]});
-        std::fs::write(dir.join("0001_t.json"), file.to_string()).unwrap();
+        fs::write(dir.join("0001_t.json"), file.to_string()).unwrap();
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("app.db").display());
-        let pool = crate::sql::Pool::connect(&url).await.expect("connect");
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let pool = Pool::connect(&url).await.expect("connect");
+        let stop = Arc::new(AtomicBool::new(false));
         let e = boot_migrate_v2(&pool, &dir, stop, BOOT_STALE_AFTER)
             .await
             .expect_err("refused");
         assert!(e.to_string().contains("MV2-E029"), "{e}");
-        assert!(!crate::migrate::try_table_exists_here(&pool, "bm_t")
-            .await
-            .unwrap());
+        assert!(!migrate::try_table_exists_here(&pool, "bm_t").await.unwrap());
         assert!(
-            !crate::migrate::try_table_exists_here(&pool, crate::migrate::SYSTEM_LEDGER_TABLE)
+            !migrate::try_table_exists_here(&pool, migrate::SYSTEM_LEDGER_TABLE)
                 .await
                 .unwrap()
         );
@@ -4868,10 +4857,10 @@ mod tests {
     async fn v1_boot_serves_on_switched_db() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("app.db").display());
-        let pool = crate::sql::Pool::connect(&url).await.expect("connect");
-        crate::sql::raw_execute_pool(
+        let pool = Pool::connect(&url).await.expect("connect");
+        sql::raw_execute_pool(
             "CREATE TABLE __rustango_migrations_v2 (id TEXT)",
             Vec::new(),
             &pool,
@@ -4884,14 +4873,9 @@ mod tests {
             crate::manage::migrate::run_with_writer(&pool, &dir, ["migrate".into()], &mut out)
                 .await
                 .expect_err("CLI refuses");
-        assert!(
-            matches!(err, crate::migrate::MigrateError::SwitchedToV2 { .. }),
-            "{err}"
-        );
-        let v1 = crate::migrate::LEDGER_TABLE;
-        assert!(!crate::migrate::try_table_exists_here(&pool, v1)
-            .await
-            .unwrap());
+        assert!(matches!(err, MigrateError::SwitchedToV2 { .. }), "{err}");
+        let v1 = migrate::LEDGER_TABLE;
+        assert!(!migrate::try_table_exists_here(&pool, v1).await.unwrap());
     }
 
     /// The registry's backend comes from the URL's scheme alone, whatever
@@ -4899,7 +4883,6 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn the_registry_backend_follows_the_url_scheme() {
-        use crate::sql::Pool;
         #[cfg(feature = "mysql")]
         assert!(matches!(
             open_registry("mysql://u:pw@db.example/app", true).await,
@@ -4935,13 +4918,11 @@ mod tests {
         let cli = Cli::new()
             .tenancy()
             .migrations_dir(tmp.path().join("migrations"))
-            .with_tenant_pools(crate::tenancy::TenantPoolsConfig {
+            .with_tenant_pools(TenantPoolsConfig {
                 max_cached_database_pools: 0,
                 ..Default::default()
             });
-        let registry = crate::sql::Pool::connect_sqlite(&url)
-            .await
-            .expect("connect");
+        let registry = Pool::connect_sqlite(&url).await.expect("connect");
         let run = |args: &[&str]| args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         let mut out: Vec<u8> = Vec::new();
         for args in [
@@ -4975,12 +4956,9 @@ mod tests {
     #[tokio::test]
     async fn check_deploy_warns_about_a_pool_cap_below_the_tenants() {
         use crate::core::tenant::StorageMode;
-        use crate::tenancy::TenantPoolsConfig;
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let registry = crate::sql::Pool::connect_sqlite(&url)
-            .await
-            .expect("connect");
+        let registry = Pool::connect_sqlite(&url).await.expect("connect");
         let new = || {
             Cli::new()
                 .tenancy()
@@ -5005,12 +4983,12 @@ mod tests {
                 o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
                 o.active = active;
             });
-            org.insert(&crate::sql::Pool::from(registry.clone()))
+            org.insert(&Pool::from(registry.clone()))
                 .await
                 .expect("org");
         }
         let settings = |cap| {
-            let mut s = crate::config::Settings::default();
+            let mut s = Settings::default();
             s.tenancy.max_cached_database_pools = std::num::NonZeroUsize::new(cap);
             s
         };
@@ -5065,9 +5043,7 @@ mod tests {
     async fn check_deploy_reports_the_secret_key_with_provisioning() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let registry = crate::sql::Pool::connect_sqlite(&url)
-            .await
-            .expect("connect");
+        let registry = Pool::connect_sqlite(&url).await.expect("connect");
         let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         for provisioning in [false, true] {
             let mut cli = Cli::new()
@@ -5104,7 +5080,7 @@ mod tests {
     fn defaults_are_sensible() {
         let cli = Cli::new().bind("0.0.0.0:8080"); // pin past any inherited RUSTANGO_BIND
         assert_eq!(cli.bind, "0.0.0.0:8080");
-        assert_eq!(cli.migrations_dir, std::path::PathBuf::from("./migrations"));
+        assert_eq!(cli.migrations_dir, PathBuf::from("./migrations"));
         assert!(!cli.tenancy);
         #[cfg(feature = "postgres")]
         assert!(cli.seed.is_none());
@@ -5117,10 +5093,7 @@ mod tests {
             .migrations_dir("custom/migrations")
             .tenancy();
         assert_eq!(cli.bind, "127.0.0.1:7777");
-        assert_eq!(
-            cli.migrations_dir,
-            std::path::PathBuf::from("custom/migrations")
-        );
+        assert_eq!(cli.migrations_dir, PathBuf::from("custom/migrations"));
         assert!(cli.tenancy);
     }
 
@@ -5134,8 +5107,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn before_serve_runs_after_seed_and_its_error_stops_the_boot() {
-        use std::sync::{Arc, Mutex};
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
         let order = Arc::new(Mutex::new(Vec::new()));
         let (o1, o2) = (Arc::clone(&order), Arc::clone(&order));
         let mut cli = Cli::new()
@@ -5168,7 +5140,7 @@ mod tests {
             }
             #[cfg(feature = "config")]
             {
-                let mut s = crate::config::Settings::default();
+                let mut s = Settings::default();
                 s.server.bind = Some("127.0.0.1:9091".into());
                 cli = cli.with_settings(&s);
             }
@@ -5221,7 +5193,7 @@ mod tests {
     /// loopback in dev.
     #[test]
     fn unconfigured_dev_binds_loopback() {
-        if std::env::var("RUSTANGO_BIND").is_ok() || std::env::var("RUSTANGO_ENV").is_ok() {
+        if env::var("RUSTANGO_BIND").is_ok() || env::var("RUSTANGO_ENV").is_ok() {
             return;
         }
         assert_eq!(Cli::new().bind, "127.0.0.1:8080");
@@ -5236,10 +5208,10 @@ mod tests {
         // unsafe std::env::set_var). Skip the assertion when the
         // test runner has it set — the priority guard is exercised
         // separately via the `_env_wins_over_settings` test.
-        if std::env::var("RUSTANGO_BIND").is_ok() {
+        if env::var("RUSTANGO_BIND").is_ok() {
             return;
         }
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         s.server.bind = Some("127.0.0.1:9090".into());
         let cli = Cli::new().with_settings(&s);
         assert_eq!(cli.bind, "127.0.0.1:9090");
@@ -5253,7 +5225,7 @@ mod tests {
         use crate::sql::schema_alias::{schema_alias_rule, test_rule, uninstall_for_tests};
         let _rule = test_rule::LOCK.blocking_lock();
         uninstall_for_tests();
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         let rule = |pattern: &str| {
             crate::config::SchemaAliasSettings::new(pattern)
                 .with_map([("warehouse".to_owned(), "{p}_dw".to_owned())].into())
@@ -5275,7 +5247,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn with_settings_trusts_the_configured_proxies() {
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         s.server.trusted_proxies = vec!["10.0.0.0/8".into()];
         let cli = Cli::new().with_settings(&s);
         assert!(cli.real_ip.is_some());
@@ -5298,7 +5270,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn with_settings_hands_the_database_url_to_the_resolver() {
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         s.database.url = Some("sqlite::memory:".into());
         let _cli = Cli::new().with_settings(&s);
         assert_eq!(crate::env::settings_database_url(), Some("sqlite::memory:"));
@@ -5313,7 +5285,7 @@ mod tests {
         let mut env = crate::error::test_env::lock();
         env.remove("RUSTANGO_APEX_DOMAIN");
         srv::reset_apex_domain_setting();
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         s.tenancy.apex_domain = Some("apex.example.com".into());
         let _cli = Cli::new().with_settings(&s);
         // Checked on the recorded value, so a set RUSTANGO_APEX_DOMAIN cannot hide it.
@@ -5334,7 +5306,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn with_settings_unset_bind_preserves_existing() {
-        let s = crate::config::Settings::default(); // .server.bind == None
+        let s = Settings::default(); // .server.bind == None
         let cli = Cli::new().bind("127.0.0.1:5555").with_settings(&s);
         assert_eq!(cli.bind, "127.0.0.1:5555");
     }
@@ -5344,7 +5316,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn explicit_bind_after_with_settings_wins() {
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         s.server.bind = Some("127.0.0.1:9090".into());
         let cli = Cli::new().with_settings(&s).bind("127.0.0.1:1111");
         assert_eq!(cli.bind, "127.0.0.1:1111");
@@ -5356,7 +5328,7 @@ mod tests {
     #[cfg(all(feature = "config", feature = "tenancy"))]
     #[test]
     fn with_settings_routes_legacy_preset() {
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         s.routes.legacy_preset = Some(true);
         let cli = Cli::new().tenancy().with_settings(&s);
         let rc = cli.routes.expect("routes set by with_settings");
@@ -5368,7 +5340,7 @@ mod tests {
     #[cfg(all(feature = "config", feature = "tenancy"))]
     #[test]
     fn with_settings_routes_per_field_override() {
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         s.routes.admin_url = Some("/manage".into());
         s.routes.login_url = Some("/sign-in".into());
         let cli = Cli::new().tenancy().with_settings(&s);
@@ -5387,8 +5359,8 @@ mod tests {
     fn explicit_routes_then_with_settings_layers_overrides() {
         use crate::tenancy::RouteConfig;
         let mut base = RouteConfig::legacy();
-        base.tenant_session_ttl = std::time::Duration::from_secs(60);
-        let mut s = crate::config::Settings::default();
+        base.tenant_session_ttl = Duration::from_secs(60);
+        let mut s = Settings::default();
         s.routes.admin_url = Some("/console".into());
         let cli = Cli::new().tenancy().routes(base).with_settings(&s);
         let rc = cli.routes.expect("routes set");
@@ -5424,12 +5396,12 @@ mod tests {
     #[tokio::test]
     async fn a_bad_settings_value_fails_boot_but_a_missing_file_does_not() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
+        fs::write(
             dir.path().join("default.toml"),
             "[security]\nsecure_ssl_redirect = 1\n",
         )
         .unwrap();
-        let bad = crate::config::Settings::load_from(dir.path(), "dev");
+        let bad = Settings::load_from(dir.path(), "dev");
         assert!(matches!(bad, Err(crate::config::ConfigError::Shape(_))));
         let cli = Cli::new().with_loaded_settings(bad);
         assert!(cli.settings_for_layers.is_none());
@@ -5439,7 +5411,7 @@ mod tests {
         assert!(err.to_string().contains("secure_ssl_redirect"), "{err}");
 
         let empty = tempfile::tempdir().unwrap();
-        let missing = crate::config::Settings::load_from(empty.path(), "dev");
+        let missing = Settings::load_from(empty.path(), "dev");
         assert!(Cli::new()
             .with_loaded_settings(missing)
             .boot_settings_error()
@@ -5451,7 +5423,7 @@ mod tests {
     #[test]
     fn a_missing_config_does_not_fail_boot_even_on_prod() {
         let empty = tempfile::tempdir().unwrap();
-        let missing = || crate::config::Settings::load_from(empty.path(), "prod");
+        let missing = || Settings::load_from(empty.path(), "prod");
         let prod = Cli::new().with_loaded_settings_on_tier(missing(), "production");
         assert!(prod.boot_settings_error().is_none());
         let dev = Cli::new().with_loaded_settings_on_tier(missing(), "dev");
@@ -5461,7 +5433,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn with_settings_stashes_handle_for_runtime_layering() {
-        let s = crate::config::Settings::default();
+        let s = Settings::default();
         let cli = Cli::new().with_settings(&s);
         assert!(
             cli.settings_for_layers.is_some(),
@@ -5499,8 +5471,6 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn inert_settings_detector_names_only_configured_layers() {
-        use crate::config::Settings;
-
         // Nothing configured → nothing to warn about.
         assert!(inert_layer_settings(&Settings::default()).is_empty());
 
@@ -5559,10 +5529,10 @@ mod tests {
     #[tokio::test]
     async fn tenant_header_reaches_the_builder() {
         use crate::server::resolver_tests::{registry, x_org_pick};
-        let _iso = crate::tenancy::isolated_resolver().await;
+        let _iso = tenancy::isolated_resolver().await;
         let (_tmp, sq, url) = registry().await;
         let builder = |cli: Cli| {
-            let b = crate::server::Builder::from_pool(sq.clone(), url.clone(), "localhost");
+            let b = Builder::from_pool(sq.clone(), url.clone(), "localhost");
             cli.tenancy_builder(b, None)
         };
         assert_eq!(x_org_pick(&builder(Cli::new()), &sq).await, None);
@@ -5577,10 +5547,10 @@ mod tests {
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[tokio::test]
     async fn unresolved_tenant_reaches_the_builder() {
-        use crate::server::resolver_tests::{get, hosted_registry, setup_router};
-        let _iso = crate::tenancy::isolated_resolver().await;
+        use crate::server::resolver_tests::get;
+        let _iso = tenancy::isolated_resolver().await;
         let (_tmp, sq, url) = hosted_registry(true).await;
-        let b = crate::server::Builder::from_pool(sq, url, "localhost");
+        let b = Builder::from_pool(sq, url, "localhost");
         let app = Cli::new()
             .unresolved_tenant(setup_router())
             .tenancy_builder(b, None)
@@ -5597,13 +5567,12 @@ mod tests {
     #[cfg(all(feature = "tenancy", feature = "config", feature = "sqlite"))]
     #[tokio::test]
     async fn unresolved_tenant_gets_the_api_layers() {
-        use crate::server::resolver_tests::{hosted_registry, setup_router};
         use tower::ServiceExt as _;
-        let _iso = crate::tenancy::isolated_resolver().await;
+        let _iso = tenancy::isolated_resolver().await;
         let (_tmp, sq, url) = hosted_registry(true).await;
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         s.security.cors_allowed_origins = vec!["https://app.example".into()];
-        let b = crate::server::Builder::from_pool(sq, url, "localhost");
+        let b = Builder::from_pool(sq, url, "localhost");
         let app = Cli::new()
             .with_settings(&s)
             .unresolved_tenant(setup_router())
@@ -5628,7 +5597,7 @@ mod tests {
     #[cfg(all(feature = "tenancy", feature = "config"))]
     #[test]
     fn the_admin_title_setting_falls_back_to_the_brand_name() {
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         assert_eq!(admin_title_setting(&s), None);
         s.brand.name = Some("Acme".into());
         assert_eq!(admin_title_setting(&s).as_deref(), Some("Acme"));
@@ -5645,13 +5614,13 @@ mod tests {
     #[tokio::test]
     async fn tenancy_builder_hands_over_every_outer_layer() {
         use axum::body::Body;
-        use axum::http::{Request, StatusCode};
+        use axum::http::Request;
         use tower::ServiceExt as _;
 
         // Its registry has no `rustango_orgs`, so it opens the global breaker.
-        let _iso = crate::tenancy::isolated_resolver().await;
+        let _iso = tenancy::isolated_resolver().await;
 
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         s.security.allowed_hosts = vec![".localhost".into()];
         s.security.secure_ssl_redirect = Some(true);
         s.security.secure_proxy_ssl_header = vec!["x-forwarded-proto".into(), "https".into()];
@@ -5660,11 +5629,9 @@ mod tests {
 
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = crate::sql::SqlitePool::connect(&url)
-            .await
-            .expect("connect");
+        let pool = SqlitePool::connect(&url).await.expect("connect");
         let (_, outer) = apply_settings_layers(Router::new(), &s, Identity::new());
-        let builder = crate::server::Builder::from_pool(pool, url, "localhost");
+        let builder = Builder::from_pool(pool, url, "localhost");
         let app = cli
             .tenancy_builder(builder, Some(outer))
             .into_router()
@@ -5695,14 +5662,14 @@ mod tests {
     #[cfg(all(feature = "tenancy", feature = "config", feature = "sqlite"))]
     #[tokio::test]
     async fn tenancy_builder_hands_over_the_drain_timeout() {
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         s.server.shutdown_timeout_secs = Some(7);
-        let pool = crate::sql::SqlitePool::connect("sqlite::memory:")
+        let pool = SqlitePool::connect("sqlite::memory:")
             .await
             .expect("connect");
-        let builder = crate::server::Builder::from_pool(pool, "sqlite::memory:", "localhost");
+        let builder = Builder::from_pool(pool, "sqlite::memory:", "localhost");
         let builder = Cli::new().with_settings(&s).tenancy_builder(builder, None);
-        assert_eq!(builder.drain_timeout, std::time::Duration::from_secs(7));
+        assert_eq!(builder.drain_timeout, Duration::from_secs(7));
     }
 
     /// `[admin]` and `[server] request_timeout_secs` reach the tenancy server,
@@ -5710,22 +5677,22 @@ mod tests {
     #[cfg(all(feature = "tenancy", feature = "config", feature = "sqlite"))]
     #[tokio::test]
     async fn tenancy_builder_hands_over_the_admin_settings() {
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         s.admin.subtitle = Some("Back office".into());
         s.admin.allowed_tables = vec!["orders".into(), "items".into()];
         s.admin.read_only_tables = vec!["orders".into()];
         s.admin.url_prefix = Some("/backoffice/".into());
-        s.admin.docs_link = Some(crate::server::DocsLink::hidden());
+        s.admin.docs_link = Some(DocsLink::hidden());
         s.admin.session_timeout_minutes = Some(15);
         s.routes.admin_url = Some("/control".into());
         s.server.request_timeout_secs = Some(9);
-        let pool = crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy");
-        let builder = crate::server::Builder::from_pool(pool, "sqlite::memory:", "localhost");
+        let pool = SqlitePool::connect_lazy("sqlite::memory:").expect("lazy");
+        let builder = Builder::from_pool(pool, "sqlite::memory:", "localhost");
         let cli = Cli::new().tenancy().with_settings(&s);
         let routes = cli.routes.as_ref().unwrap();
         assert_eq!(routes.admin_url, "/backoffice");
-        assert_eq!(routes.docs_link, crate::server::DocsLink::hidden());
-        let quarter = std::time::Duration::from_secs(15 * 60);
+        assert_eq!(routes.docs_link, DocsLink::hidden());
+        let quarter = Duration::from_secs(15 * 60);
         assert_eq!(routes.tenant_idle_timeout, Some(quarter));
         let b = cli.tenancy_builder(builder, None);
         assert_eq!(b.admin_subtitle.as_deref(), Some("Back office"));
@@ -5739,17 +5706,15 @@ mod tests {
     #[tokio::test]
     async fn tenancy_builder_hands_over_the_body_limit() {
         use axum::body::Body;
-        use axum::http::{Request, StatusCode};
+        use axum::http::Request;
         use tower::ServiceExt as _;
-        let _iso = crate::tenancy::isolated_resolver().await;
-        let mut s = crate::config::Settings::default();
+        let _iso = tenancy::isolated_resolver().await;
+        let mut s = Settings::default();
         s.server.max_body_bytes = Some(64);
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = crate::sql::SqlitePool::connect(&url)
-            .await
-            .expect("connect");
-        let builder = crate::server::Builder::from_pool(pool, url, "localhost");
+        let pool = SqlitePool::connect(&url).await.expect("connect");
+        let builder = Builder::from_pool(pool, url, "localhost");
         let app = Cli::new()
             .with_settings(&s)
             .tenancy_builder(builder, None)
@@ -5785,12 +5750,10 @@ mod tests {
             .expect("runtime");
         let tmp = tempfile::tempdir().expect("tempdir");
         let (_iso, app) = rt.block_on(async {
-            let iso = crate::tenancy::isolated_resolver().await;
+            let iso = tenancy::isolated_resolver().await;
             let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-            let pool = crate::sql::SqlitePool::connect(&url)
-                .await
-                .expect("connect");
-            let builder = crate::server::Builder::from_pool(pool, url, "localhost");
+            let pool = SqlitePool::connect(&url).await.expect("connect");
+            let builder = Builder::from_pool(pool, url, "localhost");
             let app = Cli::new()
                 .with_trusted_proxies(["10.0.0.0/8"])
                 .expect("valid CIDR")
@@ -5832,7 +5795,7 @@ mod tests {
     #[cfg(feature = "config")]
     #[test]
     fn apply_settings_layers_smoke() {
-        let s = crate::config::Settings::default();
+        let s = Settings::default();
         let router: Router = Router::new();
         let _ = apply_settings_layers(router, &s, Identity::new());
     }
@@ -5844,7 +5807,7 @@ mod tests {
     #[cfg(all(feature = "config", feature = "admin"))]
     #[test]
     fn apply_settings_layers_with_security_middlewares_composes() {
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         s.security.allowed_hosts = vec!["example.com".into(), ".example.com".into()];
         s.security.secure_ssl_redirect = Some(true);
         s.security.secure_proxy_ssl_header = vec!["X-Forwarded-Proto".into(), "https".into()];
@@ -5864,7 +5827,7 @@ mod tests {
         // tower-layer stack directly, but we can assert that
         // building it with defaults succeeds (host_validation +
         // ssl_redirect branches are skipped without panicking).
-        let s = crate::config::Settings::default();
+        let s = Settings::default();
         assert!(s.security.allowed_hosts.is_empty());
         assert!(s.security.secure_ssl_redirect.is_none());
         let _ = apply_settings_layers(Router::new(), &s, Identity::new());
@@ -5890,15 +5853,9 @@ mod tests {
             .with_static("/uploads", "./var/uploads");
         assert_eq!(cli.static_dirs.len(), 2);
         assert_eq!(cli.static_dirs[0].0, "/static");
-        assert_eq!(
-            cli.static_dirs[0].1.root(),
-            std::path::Path::new("./assets")
-        );
+        assert_eq!(cli.static_dirs[0].1.root(), Path::new("./assets"));
         assert_eq!(cli.static_dirs[1].0, "/uploads");
-        assert_eq!(
-            cli.static_dirs[1].1.root(),
-            std::path::PathBuf::from("./var/uploads")
-        );
+        assert_eq!(cli.static_dirs[1].1.root(), PathBuf::from("./var/uploads"));
     }
 
     /// `with_uploads` serves uploaded HTML as a download, `with_static` inline.
@@ -5907,7 +5864,7 @@ mod tests {
     async fn with_uploads_downloads_html() {
         use tower::ServiceExt as _;
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("x.html"), "<script></script>").unwrap();
+        fs::write(dir.path().join("x.html"), "<script></script>").unwrap();
         let cli = Cli::new()
             .with_static("/static", dir.path())
             .with_uploads("/uploads", dir.path());
@@ -5980,14 +5937,14 @@ mod tests {
     async fn with_csrf_cookie_follows_the_session_policy() {
         assert!(Cli::new().csrf.is_none(), "default off");
         // The policy is a write-once global; assert against whatever it holds.
-        let _ = crate::auth::signed_cookie::set_secure_cookies(false);
+        let _ = signed_cookie::set_secure_cookies(false);
         let mount = Cli::new().with_csrf().csrf.expect("set");
         assert!(matches!(mount, CsrfMount::SessionPolicy));
         assert!(mount.layer(&[], &[], &[]).follows_session_policy());
         let cookie = csrf_cookie(CsrfMount::SessionPolicy).await;
         assert_eq!(
             cookie.contains("Secure"),
-            crate::auth::signed_cookie::secure_cookies(),
+            signed_cookie::secure_cookies(),
             "{cookie}"
         );
     }
@@ -5997,7 +5954,7 @@ mod tests {
     #[tokio::test]
     async fn with_csrf_config_cookie_keeps_its_secure_flag() {
         for secure in [true, false] {
-            let cfg = crate::forms::csrf::CsrfConfig {
+            let cfg = CsrfConfig {
                 secure,
                 ..Default::default()
             };
@@ -6012,7 +5969,7 @@ mod tests {
     #[cfg(feature = "csrf")]
     async fn csrf_cookie(mount: CsrfMount) -> String {
         use tower::ServiceExt as _;
-        let app = axum::Router::new()
+        let app = Router::new()
             .route("/", axum::routing::get(|| async { "ok" }))
             .layer(mount.layer(&[], &[], &[]));
         let req = axum::http::Request::get("/")
@@ -6028,7 +5985,6 @@ mod tests {
     #[cfg(feature = "csrf")]
     #[test]
     fn allow_insecure_for_dev_clears_secure_flag() {
-        use crate::forms::csrf::CsrfConfig;
         let cfg = CsrfConfig::default().allow_insecure_for_dev();
         assert!(!cfg.secure, "dev opt-out should clear Secure");
     }
@@ -6038,7 +5994,7 @@ mod tests {
     #[cfg(feature = "csrf")]
     #[test]
     fn with_csrf_config_threads_overrides() {
-        let cli = Cli::new().with_csrf_config(crate::forms::csrf::CsrfConfig {
+        let cli = Cli::new().with_csrf_config(CsrfConfig {
             cookie_name: "custom_csrf".into(),
             header_name: "X-Custom-CSRF".into(),
             secure: true,
@@ -6139,7 +6095,7 @@ mod tests {
     fn help_follows_the_project_engine() {
         let project = tempfile::tempdir().expect("tempdir");
         let dir = project.path().join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         let help = || {
             let mut out = Vec::new();
             Cli::new()
@@ -6157,7 +6113,7 @@ mod tests {
             "{v1}"
         );
 
-        std::fs::write(
+        fs::write(
             dir.join("0001_initial.json"),
             r#"{"app": "project", "engine": 2, "format": 1, "id": "0001_initial", "operations": []}"#,
         )
@@ -6195,8 +6151,15 @@ mod tests {
 ))]
 mod assemble_app_tests {
     use super::*;
+    #[cfg(feature = "config")]
+    use crate::config::Settings;
+    #[cfg(all(feature = "admin", feature = "config"))]
+    use crate::middleware::csp_nonce;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
+    use axum::routing;
+    #[cfg(feature = "postgres")]
+    use axum::Extension;
     use tower::ServiceExt as _;
 
     /// Serializes this module's tests.
@@ -6259,13 +6222,13 @@ mod assemble_app_tests {
             .expect("runtime");
 
         let pool = rt
-            .block_on(crate::sql::Pool::connect("sqlite::memory:"))
+            .block_on(Pool::connect("sqlite::memory:"))
             .expect("sqlite");
         // A handler that logs and says nothing about request ids.
         let app = Cli::new()
             .api(Router::new().route(
                 "/thing",
-                axum::routing::get(|| async {
+                routing::get(|| async {
                     tracing::info!(target: "rustango::manage::assemble_app_tests", "handler ran");
                     "ok"
                 }),
@@ -6332,9 +6295,7 @@ mod assemble_app_tests {
     #[tokio::test]
     async fn with_health_mounts_both_endpoints() {
         let _serial = serialized();
-        let pool = crate::sql::Pool::connect("sqlite::memory:")
-            .await
-            .expect("sqlite");
+        let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
         let app = Cli::new().with_health().assemble_app(pool).expect("app");
 
         assert_eq!(
@@ -6352,16 +6313,13 @@ mod assemble_app_tests {
     #[tokio::test]
     async fn api_handlers_get_the_pool_not_the_pg_pool() {
         let _serial = serialized();
-        let pool = crate::sql::Pool::connect_lazy("postgres://u@127.0.0.1:1/none").expect("lazy");
+        let pool = Pool::connect_lazy("postgres://u@127.0.0.1:1/none").expect("lazy");
         let api = Router::new()
             .route(
                 "/pg",
-                axum::routing::get(|_: axum::Extension<crate::sql::PgPool>| async { "ok" }),
+                routing::get(|_: Extension<crate::sql::PgPool>| async { "ok" }),
             )
-            .route(
-                "/any",
-                axum::routing::get(|_: axum::Extension<crate::sql::Pool>| async { "ok" }),
-            );
+            .route("/any", routing::get(|_: Extension<Pool>| async { "ok" }));
         let app = Cli::new().api(api).assemble_app(pool).expect("app");
         assert_eq!(status(&app, "/pg").await, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(status(&app, "/any").await, StatusCode::OK);
@@ -6373,9 +6331,7 @@ mod assemble_app_tests {
     #[tokio::test]
     async fn without_with_health_they_are_absent() {
         let _serial = serialized();
-        let pool = crate::sql::Pool::connect("sqlite::memory:")
-            .await
-            .expect("sqlite");
+        let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
         let app = Cli::new().assemble_app(pool).expect("app");
 
         assert_eq!(
@@ -6392,13 +6348,11 @@ mod assemble_app_tests {
     #[tokio::test]
     async fn assemble_app_applies_the_outer_layers() {
         let _serial = serialized();
-        let pool = crate::sql::Pool::connect("sqlite::memory:")
-            .await
-            .expect("sqlite");
-        let mut s = crate::config::Settings::default();
+        let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
+        let mut s = Settings::default();
         s.security.allowed_hosts = vec!["example.com".into()];
         let app = Cli::new()
-            .api(Router::new().route("/page", axum::routing::get(|| async { "page" })))
+            .api(Router::new().route("/page", routing::get(|| async { "page" })))
             .with_settings(&s)
             .assemble_app(pool)
             .expect("app");
@@ -6419,14 +6373,12 @@ mod assemble_app_tests {
     #[tokio::test]
     async fn health_probes_skip_the_host_check_and_https_redirect() {
         let _serial = serialized();
-        let pool = crate::sql::Pool::connect("sqlite::memory:")
-            .await
-            .expect("sqlite");
-        let mut s = crate::config::Settings::default();
+        let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
+        let mut s = Settings::default();
         s.security.allowed_hosts = vec!["example.com".into()];
         s.security.secure_ssl_redirect = Some(true);
         let app = Cli::new()
-            .api(Router::new().route("/page", axum::routing::get(|| async { "page" })))
+            .api(Router::new().route("/page", routing::get(|| async { "page" })))
             .with_settings(&s)
             .with_health()
             .assemble_app(pool)
@@ -6450,15 +6402,12 @@ mod assemble_app_tests {
     #[tokio::test]
     async fn csrf_mount_trusts_the_settings_origins() {
         let _serial = serialized();
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         s.security.csrf_trusted_origins = vec!["https://spa.example.com".into()];
         let explicit = Cli::new().with_csrf_config(crate::forms::csrf::CsrfConfig::default());
         for cli in [Cli::new().with_csrf(), explicit] {
-            let pool = crate::sql::Pool::connect("sqlite::memory:")
-                .await
-                .expect("sqlite");
-            let mut cli =
-                cli.api(Router::new().route("/p", axum::routing::post(|| async { "ok" })));
+            let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
+            let mut cli = cli.api(Router::new().route("/p", routing::post(|| async { "ok" })));
             cli.settings_for_layers = Some(s.clone());
             let app = cli.assemble_app(pool).expect("app");
             let post = |origin: &str| {
@@ -6480,10 +6429,8 @@ mod assemble_app_tests {
     /// cookie-auth page beside them, with `[mcp] prefix` set to `prefix`.
     #[cfg(all(feature = "config", feature = "csrf", feature = "mcp"))]
     async fn mcp_csrf_app(prefix: Option<&str>) -> Router {
-        let pool = crate::sql::Pool::connect("sqlite::memory:")
-            .await
-            .expect("sqlite");
-        let ok = || axum::routing::post(|| async { "ok" });
+        let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
+        let ok = || routing::post(|| async { "ok" });
         let mut api = Router::new().route("/p", ok()).route("/", ok());
         for path in ["/mcp", "/agents"] {
             for tail in ["", "/token", "/oauth/token", "/settings"] {
@@ -6493,7 +6440,7 @@ mod assemble_app_tests {
         api = api.route("/token", ok()).route("/oauth/token", ok());
         let mut cli = Cli::new().with_csrf().api(api);
         cli.settings_for_layers = prefix.map(|p| {
-            let mut s = crate::config::Settings::default();
+            let mut s = Settings::default();
             s.mcp.prefix = Some(p.into());
             s
         });
@@ -6539,10 +6486,8 @@ mod assemble_app_tests {
     #[tokio::test]
     async fn csrf_mount_takes_cookieless_token_calls_to_jwt_auth() {
         let _serial = serialized();
-        let pool = crate::sql::Pool::connect("sqlite::memory:")
-            .await
-            .expect("sqlite");
-        let ok = || axum::routing::post(|| async { "ok" });
+        let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
+        let ok = || routing::post(|| async { "ok" });
         let api = Router::new()
             .route("/api/auth/login", ok())
             .route("/api/auth/logout", ok())
@@ -6632,16 +6577,14 @@ mod assemble_app_tests {
     #[tokio::test]
     async fn a_panic_500_carries_cors_and_security_headers() {
         let _serial = serialized();
-        let pool = crate::sql::Pool::connect("sqlite::memory:")
-            .await
-            .expect("sqlite");
-        let mut s = crate::config::Settings::default();
+        let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
+        let mut s = Settings::default();
         s.security.cors_allowed_origins = vec!["https://app.example".into()];
         let app = Cli::new()
             .with_settings(&s)
             .api(Router::new().route(
                 "/boom",
-                axum::routing::get(|| async {
+                routing::get(|| async {
                     if std::hint::black_box(true) {
                         panic!("boom");
                     }
@@ -6671,20 +6614,15 @@ mod assemble_app_tests {
     #[tokio::test]
     async fn security_csp_fills_the_nonce_a_page_renders() {
         let _serial = serialized();
-        let pool = crate::sql::Pool::connect("sqlite::memory:")
-            .await
-            .expect("sqlite");
-        let mut s = crate::config::Settings::default();
-        s.security.csp = Some(format!(
-            "script-src {}",
-            crate::middleware::csp_nonce::CSP_NONCE_PLACEHOLDER
-        ));
+        let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
+        let mut s = Settings::default();
+        s.security.csp = Some(format!("script-src {}", csp_nonce::CSP_NONCE_PLACEHOLDER));
         let app = Cli::new()
             .with_settings(&s)
             .api(Router::new().route(
                 "/page",
-                axum::routing::get(|| async {
-                    let n = crate::middleware::csp_nonce::current().unwrap_or_default();
+                routing::get(|| async {
+                    let n = csp_nonce::current().unwrap_or_default();
                     axum::response::Html(format!(r#"<script nonce="{n}"></script>"#))
                 }),
             ))
@@ -6699,9 +6637,9 @@ mod assemble_app_tests {
 /// Shared by every test module here that installs a subscriber or sends
 /// a request: `tracing`'s per-callsite interest cache is process-global.
 #[cfg(all(test, feature = "sqlite", feature = "manage"))]
-fn tracing_test_lock() -> &'static std::sync::Mutex<()> {
-    static M: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-    M.get_or_init(|| std::sync::Mutex::new(()))
+fn tracing_test_lock() -> &'static Mutex<()> {
+    static M: OnceLock<Mutex<()>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(()))
 }
 
 /// The request id, span and access log reach a build without
@@ -6709,8 +6647,17 @@ fn tracing_test_lock() -> &'static std::sync::Mutex<()> {
 #[cfg(all(test, feature = "sqlite", feature = "manage"))]
 mod observability_without_admin_tests {
     use super::*;
+    #[cfg(feature = "admin")]
+    use crate::admin;
+    use crate::testkit::CaptureWriter;
     use axum::body::Body;
-    use axum::http::Request;
+    use axum::http::{Request, StatusCode};
+    use axum::{body, routing};
+    #[cfg(all(feature = "sqlite", feature = "tenancy"))]
+    use std::fs;
+    #[cfg(all(feature = "sqlite", feature = "tenancy"))]
+    use std::sync::atomic;
+    use tokio::runtime::Builder;
     use tower::ServiceExt as _;
 
     fn serialized() -> std::sync::MutexGuard<'static, ()> {
@@ -6725,22 +6672,22 @@ mod observability_without_admin_tests {
     fn assembled_app_logs_the_request_with_its_id() {
         use tracing_subscriber::layer::SubscriberExt as _;
         let _serial = serialized();
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("runtime");
         let pool = rt
-            .block_on(crate::sql::Pool::connect("sqlite::memory:"))
+            .block_on(Pool::connect("sqlite::memory:"))
             .expect("sqlite");
         let api = Router::new().route(
             "/x",
-            axum::routing::get(|| async {
+            routing::get(|| async {
                 tracing::info!(target: "rustango::manage::observability_without_admin_tests", "handler ran");
                 "ok"
             }),
         );
         let app = Cli::new().api(api).assemble_app(pool).expect("app");
-        let buf = crate::testkit::CaptureWriter::default();
+        let buf = CaptureWriter::default();
         let subscriber = tracing_subscriber::registry().with(
             tracing_subscriber::fmt::layer()
                 .with_ansi(false)
@@ -6785,26 +6732,23 @@ mod observability_without_admin_tests {
         use crate::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt as _};
         use tracing_subscriber::layer::SubscriberExt as _;
         let _serial = serialized();
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("runtime");
         let pool = rt
-            .block_on(crate::sql::Pool::connect("sqlite::memory:"))
+            .block_on(Pool::connect("sqlite::memory:"))
             .expect("sqlite");
         let api = Router::new()
-            .route("/x", axum::routing::get(|| async { "ok" }))
-            .rate_limit(RateLimitLayer::per_ip(
-                1,
-                std::time::Duration::from_secs(60),
-            ));
+            .route("/x", routing::get(|| async { "ok" }))
+            .rate_limit(RateLimitLayer::per_ip(1, Duration::from_secs(60)));
         let app = Cli::new()
             .with_trusted_proxies(["10.0.0.0/8"])
             .expect("valid CIDR")
             .api(api)
             .assemble_app(pool)
             .expect("app");
-        let buf = crate::testkit::CaptureWriter::default();
+        let buf = CaptureWriter::default();
         let subscriber = tracing_subscriber::registry().with(
             tracing_subscriber::fmt::layer()
                 .with_ansi(false)
@@ -6848,9 +6792,7 @@ mod observability_without_admin_tests {
     /// A failing `try_nest_with` builder is an error the caller reports, not a panic.
     #[tokio::test]
     async fn a_failing_nested_router_is_an_error() {
-        let pool = crate::sql::Pool::connect("sqlite::memory:")
-            .await
-            .expect("sqlite");
+        let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
         let err = Cli::new()
             .try_nest_with("/admin", |_| Err::<Router, _>("no session key"))
             .assemble_app(pool.clone())
@@ -6865,17 +6807,15 @@ mod observability_without_admin_tests {
     #[tokio::test]
     async fn check_builds_the_nested_admin() {
         let _serial = serialized();
-        let _g = crate::admin::ungated_flag_lock().lock().await;
-        crate::admin::reset_ungated_admin_built();
-        let pool = crate::sql::Pool::connect("sqlite::memory:")
-            .await
-            .expect("sqlite");
+        let _g = admin::ungated_flag_lock().lock().await;
+        admin::reset_ungated_admin_built();
+        let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
         Cli::new()
-            .nest_with("/admin", |p| crate::admin::router(p))
+            .nest_with("/admin", |p| admin::router(p))
             .build_nested(&pool)
             .expect("build");
-        let flagged = crate::admin::ungated_admin_built();
-        crate::admin::reset_ungated_admin_built();
+        let flagged = admin::ungated_admin_built();
+        admin::reset_ungated_admin_built();
         assert!(flagged, "the nested admin was never built for the audit");
     }
 
@@ -6883,9 +6823,7 @@ mod observability_without_admin_tests {
     #[tokio::test]
     async fn welcome_and_health_mount_without_admin() {
         let _serial = serialized();
-        let pool = crate::sql::Pool::connect("sqlite::memory:")
-            .await
-            .expect("sqlite");
+        let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
         let app = Cli::new()
             .with_welcome()
             .with_health()
@@ -6897,11 +6835,7 @@ mod observability_without_admin_tests {
                 .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
                 .await
                 .expect("request");
-            assert_eq!(
-                res.status(),
-                axum::http::StatusCode::OK,
-                "{path} not mounted"
-            );
+            assert_eq!(res.status(), StatusCode::OK, "{path} not mounted");
         }
     }
 
@@ -6970,13 +6904,11 @@ mod observability_without_admin_tests {
     #[tokio::test]
     async fn nest_with_builds_from_the_serving_pool() {
         let _serial = serialized();
-        let pool = crate::sql::Pool::connect("sqlite::memory:")
-            .await
-            .expect("sqlite");
+        let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
         let app = Cli::new()
-            .nest_with("/n", |p: crate::sql::Pool| {
+            .nest_with("/n", |p: Pool| {
                 let name = p.dialect().name();
-                Router::new().route("/x", axum::routing::get(move || async move { name }))
+                Router::new().route("/x", routing::get(move || async move { name }))
             })
             .assemble_app(pool)
             .expect("app");
@@ -6984,7 +6916,7 @@ mod observability_without_admin_tests {
             .oneshot(Request::builder().uri("/n/x").body(Body::empty()).unwrap())
             .await
             .expect("request");
-        let body = axum::body::to_bytes(res.into_body(), 64).await.unwrap();
+        let body = body::to_bytes(res.into_body(), 64).await.unwrap();
         assert_eq!(&body[..], b"sqlite");
     }
 
@@ -6992,12 +6924,10 @@ mod observability_without_admin_tests {
     #[tokio::test]
     async fn a_nested_mount_redirects_its_trailing_slash() {
         let _serial = serialized();
-        let pool = crate::sql::Pool::connect("sqlite::memory:")
-            .await
-            .expect("sqlite");
+        let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
         let app = Cli::new()
             .nest_with("/admin", |_| {
-                Router::new().route("/", axum::routing::get(|| async { "home" }))
+                Router::new().route("/", routing::get(|| async { "home" }))
             })
             .assemble_app(pool)
             .expect("app");
@@ -7011,7 +6941,7 @@ mod observability_without_admin_tests {
             )
             .await
             .expect("request");
-        assert_eq!(res.status(), axum::http::StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(res.status(), StatusCode::PERMANENT_REDIRECT);
         assert_eq!(res.headers()[axum::http::header::LOCATION], "/admin?q=1");
         let res = app
             .oneshot(
@@ -7022,7 +6952,7 @@ mod observability_without_admin_tests {
             )
             .await
             .expect("request");
-        let body = axum::body::to_bytes(res.into_body(), 64).await.unwrap();
+        let body = body::to_bytes(res.into_body(), 64).await.unwrap();
         assert_eq!(&body[..], b"home");
     }
 
@@ -7031,8 +6961,8 @@ mod observability_without_admin_tests {
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[tokio::test]
     async fn tenancy_boot_hooks_run_after_the_fleet() {
-        static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        fn marks(pool: &crate::sql::Pool) -> SeedFut<'_> {
+        static SEEN: AtomicBool = AtomicBool::new(false);
+        fn marks(pool: &Pool) -> SeedFut<'_> {
             Box::pin(async move {
                 crate::sql::raw_query_pool::<(i64,)>(
                     "SELECT COUNT(*) FROM reg_marks",
@@ -7040,7 +6970,7 @@ mod observability_without_admin_tests {
                     pool,
                 )
                 .await?;
-                SEEN.store(true, std::sync::atomic::Ordering::SeqCst);
+                SEEN.store(true, atomic::Ordering::SeqCst);
                 Ok(())
             })
         }
@@ -7052,12 +6982,12 @@ mod observability_without_admin_tests {
         let registry = crate::sql::SqlitePool::connect(&url).await.unwrap();
         let root = tmp.path().join("project");
         let dir = root.join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         let reg = serde_json::json!({"engine": 2, "format": 1, "id": "0001_marks",
             "app": "project", "parents": [], "target": "registry", "operations": [
             {"op": "create_table", "v": 1, "table": {"name": "reg_marks", "scope": "registry",
              "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]});
-        std::fs::write(dir.join("0001_marks.json"), reg.to_string()).unwrap();
+        fs::write(dir.join("0001_marks.json"), reg.to_string()).unwrap();
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -7085,7 +7015,7 @@ mod observability_without_admin_tests {
                         }
                     }
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
             panic!("/ready never opened");
         };
@@ -7093,7 +7023,7 @@ mod observability_without_admin_tests {
             r = server => panic!("the server ended: {:?}", r.err().map(|e| e.to_string())),
             () = ready => {}
         }
-        assert!(SEEN.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(SEEN.load(atomic::Ordering::SeqCst));
     }
 }
 
@@ -7105,8 +7035,14 @@ mod observability_without_admin_tests {
 ))]
 mod app_services_tests {
     // Unused when only the `admin` test is compiled in.
-    #[allow(unused_imports)]
     use super::*;
+    #[cfg(feature = "admin")]
+    use crate::auth::account_lockout;
+    #[allow(unused_imports)]
+    #[cfg(all(feature = "config", feature = "email"))]
+    use crate::config::Settings;
+    #[cfg(all(feature = "email", feature = "jobs"))]
+    use std::time::Instant;
 
     /// The prod tier refuses a mailer that keeps mail in the process,
     /// given in code or by `[mail] backend`; a sending one boots.
@@ -7114,18 +7050,18 @@ mod app_services_tests {
     #[test]
     fn prod_refuses_a_mailer_that_keeps_mail_in_the_process() {
         use crate::email::{ConsoleMailer, FileMailer};
-        let prod = crate::env::Tier::new("prod");
+        let prod = Tier::new("prod");
         let err = Cli::new()
-            .mailer(std::sync::Arc::new(ConsoleMailer))
+            .mailer(Arc::new(ConsoleMailer))
             .app_services(&prod)
             .err()
             .expect("a console mailer must not boot on prod");
         assert!(err.to_string().contains("mailer keeps mail"), "{err}");
-        let mut s = crate::config::Settings::default();
+        let mut s = Settings::default();
         s.mail.backend = Some("memory".into());
         assert!(Cli::new().with_settings(&s).app_services(&prod).is_err());
         let sends = Cli::new()
-            .mailer(std::sync::Arc::new(FileMailer::new("unused")))
+            .mailer(Arc::new(FileMailer::new("unused")))
             .app_services(&prod)
             .expect("a file mailer boots");
         assert!(sends.is_some());
@@ -7139,10 +7075,10 @@ mod app_services_tests {
     #[tokio::test]
     async fn the_recipient_allow_list_limits_every_mailer() {
         use crate::email::{Email, InMemoryMailer, MailError};
-        let tier = crate::env::Tier::new("dev");
-        let mut s = crate::config::Settings::default();
+        let tier = Tier::new("dev");
+        let mut s = Settings::default();
         s.mail.allow_recipients = Some(vec!["*@example.com".into()]);
-        let memory = std::sync::Arc::new(InMemoryMailer::new());
+        let memory = Arc::new(InMemoryMailer::new());
         let given = Cli::new().with_settings(&s).mailer(memory.clone());
         s.mail.backend = Some("null".into());
         for mut cli in [given, Cli::new().with_settings(&s)] {
@@ -7166,15 +7102,15 @@ mod app_services_tests {
     async fn prod_refuses_a_per_process_lockout_when_a_login_is_mounted() {
         let mut env = crate::error::test_env::lock();
         env.set("RUSTANGO_ENV", "prod");
-        let prod = crate::env::Tier::current();
-        assert!(crate::auth::account_lockout::require_shared_if_mounted(&prod).is_ok());
-        crate::auth::account_lockout::mark_login_mounted();
-        let err = crate::auth::account_lockout::require_shared_if_mounted(&prod)
+        let prod = Tier::current();
+        assert!(account_lockout::require_shared_if_mounted(&prod).is_ok());
+        account_lockout::mark_login_mounted();
+        let err = account_lockout::require_shared_if_mounted(&prod)
             .expect_err("a per-process lockout must not boot on prod");
         assert!(err.to_string().contains("account lockout"), "{err}");
         env.set("RUSTANGO_ENV", "dev");
-        let dev = crate::env::Tier::current();
-        assert!(crate::auth::account_lockout::require_shared_if_mounted(&dev).is_ok());
+        let dev = Tier::current();
+        assert!(account_lockout::require_shared_if_mounted(&dev).is_ok());
     }
 
     /// `Cli::jobs` under `Cli::tenancy` is refused, with a typed error.
@@ -7205,7 +7141,7 @@ mod app_services_tests {
         #[allow(unused_imports)]
         use crate::jobs::{InMemoryJobQueue, Job, JobError, JobQueue, JobRegistry, JobSink};
         use axum::{body::Body, http::Request, Extension};
-        use std::sync::{Arc, Mutex};
+        use std::sync::Mutex;
         use tower::ServiceExt as _;
 
         #[derive(serde::Serialize, serde::Deserialize)]
@@ -7242,10 +7178,10 @@ mod app_services_tests {
                 .await;
                 Ok(q)
             })
-            .app_services(&crate::env::Tier::new("dev"))
+            .app_services(&Tier::new("dev"))
             .unwrap()
             .expect("a queue and a mailer");
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
         let mut running = services.start(pool).await.unwrap();
         let app = running.layer(Router::new().route(
             "/send",
@@ -7264,9 +7200,9 @@ mod app_services_tests {
         assert_eq!(res.status(), 200);
         let given = seen.lock().unwrap().clone().unwrap();
         assert!(Arc::ptr_eq(&given, &mailer), "one mailer per process");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while memory.sent().is_empty() && std::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while memory.sent().is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(memory.sent().len(), 1, "the dispatch ran with the mailer");
         running.stop().await;
@@ -7278,10 +7214,16 @@ mod app_services_tests {
 #[cfg(all(test, feature = "sqlite", feature = "manage", feature = "config"))]
 mod error_format_tests {
     use super::*;
+    use crate::config::Settings;
     use crate::http::error_format::ErrorFormat;
+    #[cfg(any(feature = "admin", feature = "template_views"))]
+    use crate::http::Json;
     use axum::body::Body;
+    use axum::http::request::Builder;
     use axum::http::{header, Request, StatusCode};
     use axum::response::Response;
+    use axum::{body, routing};
+    use serde_json::Value;
     use tower::ServiceExt as _;
 
     fn serialized() -> std::sync::MutexGuard<'static, ()> {
@@ -7293,24 +7235,18 @@ mod error_format_tests {
     fn routes() -> Router {
         use crate::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt as _};
         let limited = Router::new()
-            .route("/limited", axum::routing::get(|| async { "ok" }))
-            .rate_limit(RateLimitLayer::global(
-                1,
-                std::time::Duration::from_secs(60),
-            ));
+            .route("/limited", routing::get(|| async { "ok" }))
+            .rate_limit(RateLimitLayer::global(1, Duration::from_secs(60)));
         Router::new()
-            .route("/posts/{id}", axum::routing::get(|| async { "post" }))
-            .route(
-                "/own",
-                axum::routing::get(|| async { StatusCode::NOT_FOUND }),
-            )
+            .route("/posts/{id}", routing::get(|| async { "post" }))
+            .route("/own", routing::get(|| async { StatusCode::NOT_FOUND }))
             .route(
                 "/own400",
-                axum::routing::get(|| async { (StatusCode::BAD_REQUEST, "mine") }),
+                routing::get(|| async { (StatusCode::BAD_REQUEST, "mine") }),
             )
             .route(
                 "/boom",
-                axum::routing::get(|| async {
+                routing::get(|| async {
                     panic!("secret cause");
                     #[allow(unreachable_code)]
                     "never"
@@ -7318,15 +7254,15 @@ mod error_format_tests {
             )
             .route(
                 "/slow",
-                axum::routing::get(|| async {
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                routing::get(|| async {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
                     "late"
                 }),
             )
-            .route("/upload", axum::routing::post(|| async { "ok" }))
+            .route("/upload", routing::post(|| async { "ok" }))
             .route(
                 "/invalid",
-                axum::routing::get(|| async {
+                routing::get(|| async {
                     crate::http::api_errors::ApiError::validation("title is empty")
                         .with_field("title")
                 }),
@@ -7339,11 +7275,7 @@ mod error_format_tests {
     fn typed() -> Router {
         Router::new().route(
             "/typed",
-            axum::routing::post(
-                |crate::http::Json(v): crate::http::Json<serde_json::Value>| async move {
-                    v.to_string()
-                },
-            ),
+            routing::post(|Json(v): Json<Value>| async move { v.to_string() }),
         )
     }
 
@@ -7352,8 +7284,8 @@ mod error_format_tests {
         Router::new()
     }
 
-    fn settings(format: Option<&str>) -> crate::config::Settings {
-        let mut s = crate::config::Settings::default();
+    fn settings(format: Option<&str>) -> Settings {
+        let mut s = Settings::default();
         s.server.request_timeout_secs = Some(1);
         s.server.max_body_bytes = Some(16);
         s.errors.format = format.map(str::to_owned);
@@ -7361,9 +7293,7 @@ mod error_format_tests {
     }
 
     async fn app(cli: Cli, format: Option<&str>) -> Router {
-        let pool = crate::sql::Pool::connect("sqlite::memory:")
-            .await
-            .expect("sqlite");
+        let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
         let mut cli = cli.api(routes());
         cli.settings_for_layers = Some(settings(format));
         cli.assemble_app(pool).expect("app")
@@ -7375,7 +7305,7 @@ mod error_format_tests {
     async fn the_compression_level_setting_compresses_answers() {
         let sizes =
             futures_util::future::join_all([None, Some(1), Some(9)].map(|level| async move {
-                let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+                let pool = Pool::connect("sqlite::memory:").await.unwrap();
                 let long = (0..300)
                     .map(|n| {
                         format!(
@@ -7384,32 +7314,30 @@ mod error_format_tests {
                         )
                     })
                     .collect::<String>();
-                let mut cli = Cli::new()
-                    .api(Router::new().route("/long", axum::routing::get(|| async { long })));
-                let mut s = crate::config::Settings::default();
+                let mut cli =
+                    Cli::new().api(Router::new().route("/long", routing::get(|| async { long })));
+                let mut s = Settings::default();
                 s.server.compression_level = level;
                 cli.settings_for_layers = Some(s);
                 let app = cli.assemble_app(pool).unwrap();
-                let req = axum::http::Request::get("/long").header("accept-encoding", "gzip");
+                let req = Request::get("/long").header("accept-encoding", "gzip");
                 let res = send(&app, req, Body::empty()).await;
                 let gzip = res.headers().contains_key("content-encoding");
                 assert_eq!(gzip, level.is_some());
-                let body = axum::body::to_bytes(res.into_body(), 1 << 20)
-                    .await
-                    .unwrap();
+                let body = body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
                 body.len()
             }))
             .await;
         assert!(sizes[0] > sizes[1] && sizes[1] > sizes[2], "{sizes:?}");
     }
 
-    async fn send(app: &Router, req: axum::http::request::Builder, body: Body) -> Response {
+    async fn send(app: &Router, req: Builder, body: Body) -> Response {
         app.clone().oneshot(req.body(body).unwrap()).await.unwrap()
     }
 
     async fn body_of(res: Response) -> (StatusCode, axum::http::HeaderMap, String) {
         let (parts, body) = res.into_parts();
-        let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+        let bytes = body::to_bytes(body, 1 << 20).await.unwrap();
         (
             parts.status,
             parts.headers,
@@ -7418,7 +7346,7 @@ mod error_format_tests {
     }
 
     /// `(status, path, request)` for each framework error path.
-    fn cases() -> Vec<(u16, &'static str, axum::http::request::Builder, Body)> {
+    fn cases() -> Vec<(u16, &'static str, Builder, Body)> {
         #[allow(unused_mut)]
         let mut cases = vec![
             (
@@ -7463,7 +7391,7 @@ mod error_format_tests {
                 "application/json",
                 "{status}"
             );
-            let v: serde_json::Value = serde_json::from_str(&text).expect("json");
+            let v: Value = serde_json::from_str(&text).expect("json");
             assert_eq!(v["status"], status, "{text}");
             assert!(v["error"].is_string(), "{text}");
         }
@@ -7481,7 +7409,7 @@ mod error_format_tests {
                 "application/problem+json",
                 "{status}"
             );
-            let v: serde_json::Value = serde_json::from_str(&text).expect("json");
+            let v: Value = serde_json::from_str(&text).expect("json");
             assert_eq!(v["type"], "about:blank", "{text}");
             assert_eq!(v["status"], status, "{text}");
             assert_eq!(v["instance"], path, "{text}");
@@ -7523,7 +7451,7 @@ mod error_format_tests {
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
         assert!(headers.contains_key(header::RETRY_AFTER));
         assert_eq!(headers[header::CONTENT_TYPE], "application/json");
-        let v: serde_json::Value = serde_json::from_str(&text).expect("json");
+        let v: Value = serde_json::from_str(&text).expect("json");
         assert_eq!(
             (v["error"].as_str(), v["status"].as_u64()),
             (Some("rate_limited"), Some(429))
@@ -7556,9 +7484,7 @@ mod error_format_tests {
         let res = send(&app, Request::get("/nope"), Body::empty()).await;
         assert_eq!(res.headers()[header::CONTENT_TYPE], "application/json");
 
-        let pool = crate::sql::Pool::connect("sqlite::memory:")
-            .await
-            .expect("sqlite");
+        let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
         let mut cli = Cli::new();
         cli.settings_for_layers = Some(settings(Some("xml")));
         let err = cli.assemble_app(pool).err().expect("refused");
@@ -7610,9 +7536,7 @@ mod error_format_tests {
             ),
         ];
         for (name, cli, settings, page) in cases {
-            let pool = crate::sql::Pool::connect("sqlite::memory:")
-                .await
-                .expect("sqlite");
+            let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
             let mut cli = cli.api(routes());
             cli.settings_for_layers = settings;
             let app = cli.assemble_app(pool).expect("app");
@@ -7631,9 +7555,7 @@ mod error_format_tests {
     #[tokio::test]
     async fn browsers_keep_the_page_and_vary_is_kept() {
         let _serial = serialized();
-        let pool = crate::sql::Pool::connect("sqlite::memory:")
-            .await
-            .expect("sqlite");
+        let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
         let mut s = settings(Some("problem"));
         s.errors.enabled = Some(true);
         let mut cli = Cli::new().api(routes());

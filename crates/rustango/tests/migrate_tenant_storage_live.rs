@@ -5,12 +5,21 @@
 
 #![cfg(all(feature = "tenancy", feature = "postgres"))]
 
+use rustango::sql::sqlx::Postgres;
+use rustango::testkit;
+use rustango::testkit::sql;
+#[cfg(unix)]
+use std::fs;
+use std::path::Path;
+use std::process::Command;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+use std::{env, io, process};
 
-use rustango::core::tenant::{Org, StorageMode};
+use rustango::core::tenant::{BackendKind, Org, StorageMode};
 use rustango::core::Column as _;
-use rustango::sql::Auto;
 use rustango::sql::PgPool;
+use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::{manage::run_with_writer, ChainSecretsResolver, TenantPools};
 
 use tokio::sync::Mutex;
@@ -31,7 +40,7 @@ fn live_lock() -> &'static Mutex<()> {
 }
 
 async fn pool() -> Option<PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
+    let url = env::var("DATABASE_URL").ok()?;
     Some(
         PgPool::connect(&url)
             .await
@@ -41,7 +50,7 @@ async fn pool() -> Option<PgPool> {
 
 /// A migrated registry of the test's own, so overlapping runs never share tables.
 async fn fresh_registry(prefix: &str) -> Option<(ScratchDb, PgPool)> {
-    std::env::var("DATABASE_URL").ok()?;
+    env::var("DATABASE_URL").ok()?;
     Some(private_registry(prefix).await)
 }
 
@@ -60,7 +69,7 @@ async fn migrate_tenant_storage_dry_run_prints_plan() {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
-    let admin = std::env::var("DATABASE_URL").unwrap();
+    let admin = env::var("DATABASE_URL").unwrap();
     let target = ScratchDb::create(&admin, "rustango_mts_dry_to").await;
     // The same database, with a password to look for in the plan.
     let (scheme, rest) = target.url().split_once("://").unwrap();
@@ -73,12 +82,12 @@ async fn migrate_tenant_storage_dry_run_prints_plan() {
     sqlx_exec(&pool, "CREATE SCHEMA acme_dryrun").await;
 
     // Seed a schema-mode tenant.
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = "acme_dryrun".into();
         o.display_name = "ACME Dry Run".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some("acme_dryrun".into());
         o.host_pattern = None;
@@ -89,7 +98,7 @@ async fn migrate_tenant_storage_dry_run_prints_plan() {
 
     let pools = TenantPools::new(pool.clone());
     let registry_url = db.url().to_owned();
-    let dir = std::env::temp_dir(); // not used by this verb
+    let dir = env::temp_dir(); // not used by this verb
 
     let mut buf = Vec::<u8>::new();
     let res = run_with_writer(
@@ -135,12 +144,12 @@ async fn migrate_tenant_storage_rejects_same_mode_no_op() {
         return;
     };
 
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = "noop_tenant".into();
         o.display_name = "No-op".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some("noop_tenant".into());
         o.host_pattern = None;
@@ -156,7 +165,7 @@ async fn migrate_tenant_storage_rejects_same_mode_no_op() {
     let err = run_with_writer(
         &pools,
         &registry_url,
-        &std::env::temp_dir(),
+        &env::temp_dir(),
         args(&[
             "migrate-tenant-storage",
             "noop_tenant",
@@ -183,12 +192,12 @@ async fn migrate_tenant_storage_rejects_database_target_without_url() {
         return;
     };
 
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = "needs_url".into();
         o.display_name = "Needs URL".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some("needs_url".into());
         o.host_pattern = None;
@@ -204,7 +213,7 @@ async fn migrate_tenant_storage_rejects_database_target_without_url() {
     let err = run_with_writer(
         &pools,
         &registry_url,
-        &std::env::temp_dir(),
+        &env::temp_dir(),
         args(&[
             "migrate-tenant-storage",
             "needs_url",
@@ -238,7 +247,7 @@ async fn migrate_tenant_storage_rejects_unknown_slug() {
     let err = run_with_writer(
         &pools,
         &registry_url,
-        &std::env::temp_dir(),
+        &env::temp_dir(),
         args(&[
             "migrate-tenant-storage",
             "ghost_tenant",
@@ -268,32 +277,24 @@ async fn migrate_tenant_storage_restores_rows_into_a_schema() {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
-    if std::process::Command::new("pg_dump")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        assert!(std::env::var("CI").is_err(), "CI needs pg_dump and psql");
+    if Command::new("pg_dump").arg("--version").output().is_err() {
+        assert!(env::var("CI").is_err(), "CI needs pg_dump and psql");
         eprintln!("skipping: pg_dump not on PATH");
         return;
     }
     let shared_before = extensions(&shared).await;
     let (registry, pool) = private_registry("rustango_t1864_reg").await;
     let registry_url = registry.url().to_owned();
-    let src_db = ScratchDb::create(
-        &std::env::var("DATABASE_URL").unwrap(),
-        "rustango_t1864_src",
-    )
-    .await;
+    let src_db = ScratchDb::create(&env::var("DATABASE_URL").unwrap(), "rustango_t1864_src").await;
     let src_url = src_db.url().to_owned();
     // Stored as a secret reference: the move resolves it.
-    std::env::set_var("RUSTANGO_T2384_SRC", &src_url);
-    let mut org = rustango::testkit::org_with(|o| {
+    env::set_var("RUSTANGO_T2384_SRC", &src_url);
+    let mut org = testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = "t1864".into();
         o.display_name = "Moved".into();
         o.storage_mode = StorageMode::Database;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = Some("env://RUSTANGO_T2384_SRC".into());
         o.schema_name = None;
         o.host_pattern = None;
@@ -310,7 +311,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_schema() {
             run_with_writer(
                 pools,
                 registry_url,
-                std::path::Path::new("."),
+                Path::new("."),
                 args(&[
                     "migrate-tenant-storage",
                     "t1864",
@@ -330,13 +331,11 @@ async fn migrate_tenant_storage_restores_rows_into_a_schema() {
     let extension = |name: &'static str| {
         let pool = pool.clone();
         async move {
-            rustango::sql::sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM pg_extension WHERE extname = $1",
-            )
-            .bind(name)
-            .fetch_one(&pool)
-            .await
-            .unwrap()
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_extension WHERE extname = $1")
+                .bind(name)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
                 == 1
         }
     };
@@ -365,12 +364,11 @@ async fn migrate_tenant_storage_restores_rows_into_a_schema() {
     // No `rustango_users`: the smoke check fails and drops what it restored.
     let err = migrate("0").await.unwrap_err();
     assert!(err.to_string().contains("dropped"), "{err}");
-    let left: i64 = rustango::sql::sqlx::query_scalar(
-        "SELECT count(*) FROM pg_namespace WHERE nspname = 't1864_moved'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pg_namespace WHERE nspname = 't1864_moved'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(left, 0, "the failed restore left its schema");
     // Offline for the move, active again after a failed one.
     assert!(org_row(&pool, "t1864").await.active, "left inactive");
@@ -415,7 +413,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_schema() {
         "an unused extension was installed"
     );
 
-    let names: Vec<(String,)> = rustango::sql::sqlx::query_as(
+    let names: Vec<(String,)> = sqlx::query_as(
         "SELECT username::text FROM t1864_moved.rustango_users WHERE username = 'ANN' \
          OR username = 'Bob' ORDER BY id",
     )
@@ -423,7 +421,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_schema() {
     .await
     .unwrap();
     assert_eq!(names, [("ann".to_owned(),), ("bob".to_owned(),)]);
-    let staging: i64 = rustango::sql::sqlx::query_scalar(
+    let staging: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_database WHERE datname LIKE 'rustango_stage_%'",
     )
     .fetch_one(&pool)
@@ -453,23 +451,15 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
-    if std::process::Command::new("pg_dump")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        assert!(std::env::var("CI").is_err(), "CI needs pg_dump and psql");
+    if Command::new("pg_dump").arg("--version").output().is_err() {
+        assert!(env::var("CI").is_err(), "CI needs pg_dump and psql");
         eprintln!("skipping: pg_dump not on PATH");
         return;
     }
     let shared_before = extensions(&shared).await;
     let (registry, pool) = private_registry("rustango_t2189_reg").await;
     let registry_url = registry.url().to_owned();
-    let dst_db = ScratchDb::create(
-        &std::env::var("DATABASE_URL").unwrap(),
-        "rustango_t2189_dst",
-    )
-    .await;
+    let dst_db = ScratchDb::create(&env::var("DATABASE_URL").unwrap(), "rustango_t2189_dst").await;
     // Extension types and opclasses move too.
     for stmt in [
         "CREATE EXTENSION IF NOT EXISTS citext",
@@ -490,13 +480,13 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
     }
     let dst_url = dst_db.url().to_owned();
     // Resolved to connect, stored as given.
-    std::env::set_var("RUSTANGO_T2384_DST", &dst_url);
-    let mut org = rustango::testkit::org_with(|o| {
+    env::set_var("RUSTANGO_T2384_DST", &dst_url);
+    let mut org = testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = "t2189".into();
         o.display_name = "Moved".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some("t2189_src".into());
         o.host_pattern = None;
@@ -513,7 +503,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
             run_with_writer(
                 pools,
                 registry_url,
-                std::path::Path::new("."),
+                Path::new("."),
                 args(&[
                     "migrate-tenant-storage",
                     "t2189",
@@ -538,12 +528,11 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
         err.contains("must be empty") && err.contains("junk"),
         "{err}"
     );
-    let left: i64 = rustango::sql::sqlx::query_scalar(
-        "SELECT count(*) FROM pg_namespace WHERE nspname = 't2189_src'",
-    )
-    .fetch_one(&dst)
-    .await
-    .unwrap();
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pg_namespace WHERE nspname = 't2189_src'")
+            .fetch_one(&dst)
+            .await
+            .unwrap();
     assert_eq!(left, 0, "a refused move restored something");
     sqlx_exec(&dst, "DROP TABLE public.junk").await;
     // An untrusted extension is refused only while the target lacks it.
@@ -559,7 +548,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
     ] {
         sqlx_exec(&dst, stmt).await;
     }
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let err = migrate("30").await.unwrap_err().to_string();
     assert!(
         err.contains("t2189_wrong") && err.contains("t2189_ext"),
@@ -580,23 +569,19 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
     // Interrupted while offline: back to active, nothing restored.
     let interrupt = async {
         wait_inactive(&pool, "t2189", 3).await;
-        let pid = std::process::id().to_string();
-        let sent = std::process::Command::new("kill")
-            .args(["-INT", &pid])
-            .status()
-            .unwrap();
+        let pid = process::id().to_string();
+        let sent = Command::new("kill").args(["-INT", &pid]).status().unwrap();
         assert!(sent.success());
     };
     let (res, ()) = tokio::join!(migrate("5"), interrupt);
     let err = res.unwrap_err().to_string();
     assert!(err.contains("interrupted"), "{err}");
     assert!(org_row(&pool, "t2189").await.active, "left inactive");
-    let left: i64 = rustango::sql::sqlx::query_scalar(
-        "SELECT count(*) FROM pg_namespace WHERE nspname = 't2189_src'",
-    )
-    .fetch_one(&dst)
-    .await
-    .unwrap();
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pg_namespace WHERE nspname = 't2189_src'")
+            .fetch_one(&dst)
+            .await
+            .unwrap();
     assert_eq!(left, 0, "an interrupted move restored something");
     dst.close().await;
 
@@ -604,7 +589,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
     run_with_writer(
         &pools,
         &registry_url,
-        std::path::Path::new("."),
+        Path::new("."),
         args(&["ensure-tenant-roles"]),
         &mut Vec::new(),
     )
@@ -612,7 +597,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
     .expect("source role");
     let source_roles = "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'rgo\\_t\\_%' \
                         AND has_schema_privilege(rolname, 't2189_src', 'USAGE')";
-    let held: i64 = rustango::sql::sqlx::query_scalar(source_roles)
+    let held: i64 = sqlx::query_scalar(source_roles)
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -635,7 +620,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
             .await
             .unwrap();
     };
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let (out, ()) = tokio::join!(migrate("3"), edit);
     let out = out.unwrap_or_else(|e| panic!("{e}"));
     assert!(started.elapsed().as_secs() >= 3, "no drain wait");
@@ -654,21 +639,20 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
     assert!(out.contains("Not with `purge-tenant`"), "{out}");
 
     let dst = PgPool::connect(&dst_url).await.unwrap();
-    let granted: bool = rustango::sql::sqlx::query_scalar(
-        "SELECT has_schema_privilege('public', 'public', 'USAGE')",
-    )
-    .fetch_one(&dst)
-    .await
-    .unwrap();
+    let granted: bool =
+        sqlx::query_scalar("SELECT has_schema_privilege('public', 'public', 'USAGE')")
+            .fetch_one(&dst)
+            .await
+            .unwrap();
     assert!(granted, "other roles lost USAGE on public");
-    let hstore_at: String = rustango::sql::sqlx::query_scalar(
+    let hstore_at: String = sqlx::query_scalar(
         "SELECT extnamespace::regnamespace::text FROM pg_extension WHERE extname = 'hstore'",
     )
     .fetch_one(&dst)
     .await
     .unwrap();
     assert_eq!(hstore_at, "public");
-    let names: Vec<(String,)> = rustango::sql::sqlx::query_as(
+    let names: Vec<(String,)> = sqlx::query_as(
         "SELECT username::text FROM rustango_users WHERE username = 'ANN' \
              OR username = 'Bob' OR username = 'carol' ORDER BY id",
     )
@@ -683,12 +667,11 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
             ("carol".to_owned(),)
         ]
     );
-    let schemas: i64 = rustango::sql::sqlx::query_scalar(
-        "SELECT count(*) FROM pg_namespace WHERE nspname = 't2189_src'",
-    )
-    .fetch_one(&dst)
-    .await
-    .unwrap();
+    let schemas: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pg_namespace WHERE nspname = 't2189_src'")
+            .fetch_one(&dst)
+            .await
+            .unwrap();
     assert_eq!(
         schemas, 0,
         "the old schema name is left in the new database"
@@ -702,7 +685,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
     assert_eq!(moved[0].storage_mode, StorageMode::Database);
     assert!(moved[0].active, "left inactive");
     assert_eq!(moved[0].display_name, "Renamed", "the edit was overwritten");
-    let held: i64 = rustango::sql::sqlx::query_scalar(source_roles)
+    let held: i64 = sqlx::query_scalar(source_roles)
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -729,16 +712,12 @@ async fn a_move_drops_the_old_schemas_role() {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
-    if std::process::Command::new("pg_dump")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        assert!(std::env::var("CI").is_err(), "CI needs pg_dump and psql");
+    if Command::new("pg_dump").arg("--version").output().is_err() {
+        assert!(env::var("CI").is_err(), "CI needs pg_dump and psql");
         eprintln!("skipping: pg_dump not on PATH");
         return;
     }
-    let base_url = std::env::var("DATABASE_URL").unwrap();
+    let base_url = env::var("DATABASE_URL").unwrap();
     let (registry, pool) = private_registry("rustango_trole_reg").await;
     let registry_url = registry.url().to_owned();
     for stmt in [
@@ -748,7 +727,7 @@ async fn a_move_drops_the_old_schemas_role() {
         sqlx_exec(&pool, stmt).await;
     }
     for slug in ["trole-a", "trole-b"] {
-        let mut org = rustango::testkit::org_with(|o| {
+        let mut org = testkit::org_with(|o| {
             o.id = Auto::default();
             o.slug = slug.into();
             o.display_name = slug.into();
@@ -762,27 +741,21 @@ async fn a_move_drops_the_old_schemas_role() {
         let (pools, registry_url) = (&pools, &registry_url);
         async move {
             let mut out = Vec::<u8>::new();
-            run_with_writer(
-                pools,
-                registry_url,
-                std::path::Path::new("."),
-                list,
-                &mut out,
-            )
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
+            run_with_writer(pools, registry_url, Path::new("."), list, &mut out)
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
             String::from_utf8(out).unwrap()
         }
     };
     run(args(&["ensure-tenant-roles"])).await;
-    let role: String = rustango::sql::sqlx::query_scalar(
+    let role: String = sqlx::query_scalar(
         "SELECT rolname::text FROM pg_roles WHERE rolname LIKE 'rgo\\_t\\_%' \
          AND has_schema_privilege(rolname, 'trole_src', 'USAGE')",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
-    let other = format!("rustango_trole_{}", std::process::id());
+    let other = format!("rustango_trole_{}", process::id());
     let mut conn = pool.acquire().await.unwrap();
     for stmt in [
         // Under the registry login's default privileges for the role.
@@ -796,20 +769,18 @@ async fn a_move_drops_the_old_schemas_role() {
         "CREATE TABLE trole_src.theirs (id INT)".to_owned(),
         "RESET ROLE".to_owned(),
     ] {
-        rustango::testkit::sql::query(&stmt)
+        sql::query(&stmt)
             .execute(&mut *conn)
             .await
             .unwrap_or_else(|e| panic!("{stmt}: {e}"));
     }
     drop(conn);
     let role_exists = || async {
-        let n: i64 = rustango::sql::sqlx::query_scalar(
-            "SELECT count(*) FROM pg_roles WHERE rolname::text = $1",
-        )
-        .bind(&role)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_roles WHERE rolname::text = $1")
+            .bind(&role)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         n == 1
     };
     let mut targets = Vec::new();
@@ -831,7 +802,7 @@ async fn a_move_drops_the_old_schemas_role() {
         assert_eq!(role_exists().await, kept, "{slug}: {out}");
         targets.push(dst);
     }
-    let rows: i64 = rustango::sql::sqlx::query_scalar("SELECT count(*) FROM trole_src.theirs")
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM trole_src.theirs")
         .fetch_one(&pool)
         .await
         .expect("the old copy is untouched");
@@ -853,13 +824,13 @@ async fn set_active(pool: &PgPool, slug: &str, active: bool) {
 
 /// Poll until the move has taken `slug` offline.
 async fn wait_inactive(pool: &PgPool, slug: &str, secs: u64) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let deadline = Instant::now() + Duration::from_secs(secs);
     while org_row(pool, slug).await.active {
         assert!(
-            std::time::Instant::now() < deadline,
+            Instant::now() < deadline,
             "the tenant stayed active for the move"
         );
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -873,16 +844,13 @@ async fn org_row(pool: &PgPool, slug: &str) -> Org {
 }
 
 async fn sqlx_exec(pool: &PgPool, sql: &str) {
-    rustango::testkit::sql::query(sql)
-        .execute(pool)
-        .await
-        .unwrap();
+    sql::query(sql).execute(pool).await.unwrap();
 }
 
 /// A migrated registry of the test's own: other suites' extensions on the
 /// shared DB stay out of reach.
 async fn private_registry(prefix: &str) -> (ScratchDb, PgPool) {
-    let db = ScratchDb::create(&std::env::var("DATABASE_URL").unwrap(), prefix).await;
+    let db = ScratchDb::create(&env::var("DATABASE_URL").unwrap(), prefix).await;
     let pool = PgPool::connect(db.url()).await.unwrap();
     rustango::migrate::apply_all(&pool.clone().into())
         .await
@@ -891,7 +859,7 @@ async fn private_registry(prefix: &str) -> (ScratchDb, PgPool) {
 }
 
 async fn extensions(pool: &PgPool) -> Vec<String> {
-    rustango::sql::sqlx::query_scalar("SELECT extname::text FROM pg_extension ORDER BY 1")
+    sqlx::query_scalar("SELECT extname::text FROM pg_extension ORDER BY 1")
         .fetch_all(pool)
         .await
         .unwrap()
@@ -901,7 +869,7 @@ async fn extensions(pool: &PgPool) -> Vec<String> {
 // is the test runner.
 #[allow(dead_code)]
 fn _force_use_arc() {
-    let _: Option<Arc<TenantPools<rustango::sql::sqlx::Postgres>>> = None;
+    let _: Option<Arc<TenantPools<Postgres>>> = None;
 }
 
 /// An extension the target has but another role owns cannot be moved by
@@ -913,7 +881,7 @@ async fn a_foreign_owned_extension_on_the_target_is_refused_up_front() {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
-    let base_url = std::env::var("DATABASE_URL").unwrap();
+    let base_url = env::var("DATABASE_URL").unwrap();
     let (registry, pool) = private_registry("rustango_tforeign_reg").await;
     let registry_url = registry.url().to_owned();
     for stmt in [
@@ -926,7 +894,7 @@ async fn a_foreign_owned_extension_on_the_target_is_refused_up_front() {
     }
     let dst_db = ScratchDb::create(&base_url, "rustango_tforeign_dst").await;
     // The target's owner, not a superuser; the extension is the superuser's.
-    let role = format!("rustango_tforeign_{}", std::process::id());
+    let role = format!("rustango_tforeign_{}", process::id());
     sqlx_exec(&shared, &format!("CREATE ROLE {role} LOGIN PASSWORD 'pw'")).await;
     sqlx_exec(
         &shared,
@@ -944,17 +912,17 @@ async fn a_foreign_owned_extension_on_the_target_is_refused_up_front() {
     dst.close().await;
     let (scheme, rest) = dst_db.url().split_once("://").unwrap();
     let host = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
-    std::env::set_var(
+    env::set_var(
         "RUSTANGO_TFOREIGN_DST",
         format!("{scheme}://{role}:pw@{host}"),
     );
 
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = "tforeign".into();
         o.display_name = "Moved".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some("tforeign_src".into());
         o.host_pattern = None;
@@ -963,12 +931,12 @@ async fn a_foreign_owned_extension_on_the_target_is_refused_up_front() {
     });
     org.insert(&pool.clone().into()).await.unwrap();
     let pools = TenantPools::with_secrets(pool.clone(), ChainSecretsResolver::standard());
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let mut out = Vec::<u8>::new();
     let res = run_with_writer(
         &pools,
         &registry_url,
-        std::path::Path::new("."),
+        Path::new("."),
         args(&[
             "migrate-tenant-storage",
             "tforeign",
@@ -1006,14 +974,14 @@ async fn migrate_tenant_storage_refuses_a_schema_another_tenant_uses() {
     };
 
     // `NULL` schema_name: the slug is the schema.
-    let mut owner = rustango::testkit::org_with(|o| {
+    let mut owner = testkit::org_with(|o| {
         o.slug = "taken_schema".into();
         o.display_name = "Owner".into();
         o.storage_mode = StorageMode::Schema;
         o.schema_name = None;
     });
     owner.insert(&pool.clone().into()).await.unwrap();
-    let mut mover = rustango::testkit::org_with(|o| {
+    let mut mover = testkit::org_with(|o| {
         o.slug = "mover".into();
         o.display_name = "Mover".into();
         o.database_url = Some("postgres://example@db.example.com/mover".into());
@@ -1026,7 +994,7 @@ async fn migrate_tenant_storage_refuses_a_schema_another_tenant_uses() {
     let res = run_with_writer(
         &pools,
         &registry_url,
-        &std::env::temp_dir(),
+        &env::temp_dir(),
         args(&[
             "migrate-tenant-storage",
             "mover",
@@ -1053,7 +1021,7 @@ async fn migrate_tenant_storage_refuses_a_tenant_with_siblings() {
         return;
     };
     movable_tenant(&pool, "sib_db", "postgres://example@db.example.com/sib_db").await;
-    let mut in_schema = rustango::testkit::org_with(|o| {
+    let mut in_schema = testkit::org_with(|o| {
         o.slug = "sib_schema".into();
         o.display_name = "Schema".into();
         o.storage_mode = StorageMode::Schema;
@@ -1066,7 +1034,7 @@ async fn migrate_tenant_storage_refuses_a_tenant_with_siblings() {
         let (pools, url) = (&pools, db.url());
         async move {
             let mut out = Vec::<u8>::new();
-            let dir = std::env::temp_dir();
+            let dir = env::temp_dir();
             let done = run_with_writer(pools, url, &dir, args(&a), &mut out).await;
             let out = String::from_utf8_lossy(&out).into_owned();
             (done.map_err(|e| e.to_string()), out)
@@ -1087,7 +1055,7 @@ async fn migrate_tenant_storage_refuses_a_tenant_with_siblings() {
         ("sib_db", Some("warehouse"), "sib_db_warehouse"),
         ("sib_schema", Some("warehouse"), "sib_schema_warehouse"),
     ] {
-        rustango::sql::sqlx::query(
+        sqlx::query(
             "INSERT INTO rustango_tenant_siblings (org_slug, place, logical, physical) \
              VALUES ($1, 'db.example.com:5432/x', $2, $3)",
         )
@@ -1129,14 +1097,14 @@ async fn a_dry_run_refuses_what_the_move_refuses() {
         return;
     }
     let (registry, pool) = private_registry("rustango_drychk_reg").await;
-    let admin = std::env::var("DATABASE_URL").unwrap();
+    let admin = env::var("DATABASE_URL").unwrap();
     let src = ScratchDb::create(&admin, "rustango_drychk_src").await;
     let full = ScratchDb::create(&admin, "rustango_drychk_full").await;
     let full_pool = PgPool::connect(full.url()).await.unwrap();
     sqlx_exec(&full_pool, "CREATE TABLE notes (id INT)").await;
     full_pool.close().await;
     movable_tenant(&pool, "drychk", src.url()).await;
-    let mut in_schema = rustango::testkit::org_with(|o| {
+    let mut in_schema = testkit::org_with(|o| {
         o.slug = "drychk_s".into();
         o.display_name = "Schema".into();
         o.storage_mode = StorageMode::Schema;
@@ -1152,7 +1120,7 @@ async fn a_dry_run_refuses_what_the_move_refuses() {
         async move {
             let mut out = Vec::<u8>::new();
             let argv = [&["migrate-tenant-storage".to_owned()][..], &a].concat();
-            run_with_writer(pools, url, std::path::Path::new("."), argv, &mut out)
+            run_with_writer(pools, url, Path::new("."), argv, &mut out)
                 .await
                 .map_err(|e| e.to_string())
         }
@@ -1182,10 +1150,10 @@ async fn a_dry_run_refuses_what_the_move_refuses() {
     assert!(e.contains(SCHEMA_EXISTS), "{e}");
     let e = dry(into_database(full.url())).await.expect_err("not empty");
     assert!(e.contains("must be empty"), "{e}");
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::set_var("PATH", "/no/such/dir");
+    let path = env::var_os("PATH").unwrap_or_default();
+    env::set_var("PATH", "/no/such/dir");
     let e = dry(into_schema("drychk_new")).await;
-    std::env::set_var("PATH", path);
+    env::set_var("PATH", path);
     let e = e.expect_err("no pg_dump");
     assert!(e.contains("pg_dump"), "{e}");
     assert!(!schema_exists(&pool, "drychk_new").await, "made something");
@@ -1199,15 +1167,15 @@ async fn a_dry_run_refuses_what_the_move_refuses() {
 fn failing_pg_dump(cut: &str) -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().unwrap();
-    let path = std::env::var("PATH").unwrap();
+    let path = env::var("PATH").unwrap();
     let script = format!(
         "#!/bin/sh\nPATH='{path}'\npg_dump \"$@\" || exit $?\n\
          case \"$*\" in *{cut}*) echo 'pg_dump: error: connection lost' >&2; exit 1;; esac\n"
     );
     let file = dir.path().join("pg_dump");
-    std::fs::write(&file, script).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::env::set_var("PATH", format!("{}:{path}", dir.path().display()));
+    fs::write(&file, script).unwrap();
+    fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    env::set_var("PATH", format!("{}:{path}", dir.path().display()));
     dir
 }
 
@@ -1223,7 +1191,7 @@ async fn a_move_failing_after_the_restore_leaves_no_copy() {
         return;
     }
     let (registry, pool) = private_registry("rustango_late_reg").await;
-    let admin = std::env::var("DATABASE_URL").unwrap();
+    let admin = env::var("DATABASE_URL").unwrap();
     let src = ScratchDb::create(&admin, "rustango_late_src").await;
     let src_pool = PgPool::connect(src.url()).await.unwrap();
     sqlx_exec(
@@ -1249,10 +1217,10 @@ async fn a_move_failing_after_the_restore_leaves_no_copy() {
     };
 
     // The dump into the schema dies at its end.
-    let path = std::env::var_os("PATH").unwrap();
+    let path = env::var_os("PATH").unwrap();
     let cut = failing_pg_dump("--schema=");
     let e = go().await;
-    std::env::set_var("PATH", &path);
+    env::set_var("PATH", &path);
     drop(cut);
     let e = e.expect_err("a cut dump");
     assert!(
@@ -1296,7 +1264,7 @@ async fn a_move_failing_after_the_restore_leaves_no_copy() {
     let e = run_with_writer(
         &pools,
         registry.url(),
-        std::path::Path::new("."),
+        Path::new("."),
         args(&[
             "migrate-tenant-storage",
             "late",
@@ -1310,7 +1278,7 @@ async fn a_move_failing_after_the_restore_leaves_no_copy() {
         &mut out,
     )
     .await;
-    std::env::set_var("PATH", &path);
+    env::set_var("PATH", &path);
     drop(cut);
     let e = e.expect_err("a cut dump").to_string();
     assert!(
@@ -1335,7 +1303,7 @@ async fn migrate_tenant_storage_dry_run_checks_the_source_login() {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
-    let mut lost = rustango::testkit::org_with(|o| {
+    let mut lost = testkit::org_with(|o| {
         o.slug = "lost".into();
         o.display_name = "Lost".into();
         o.database_url = Some("env://RUSTANGO_MTS_DRY_LOGIN_UNSET".into());
@@ -1347,7 +1315,7 @@ async fn migrate_tenant_storage_dry_run_checks_the_source_login() {
     let res = run_with_writer(
         &pools,
         db.url(),
-        &std::env::temp_dir(),
+        &env::temp_dir(),
         args(&[
             "migrate-tenant-storage",
             "lost",
@@ -1370,12 +1338,9 @@ async fn migrate_tenant_storage_dry_run_checks_the_source_login() {
 const SCHEMA_EXISTS: &str = "already exists — choose another schema name";
 
 fn has_pg_dump() -> bool {
-    let found = std::process::Command::new("pg_dump")
-        .arg("--version")
-        .output()
-        .is_ok();
+    let found = Command::new("pg_dump").arg("--version").output().is_ok();
     assert!(
-        found || std::env::var("CI").is_err(),
+        found || env::var("CI").is_err(),
         "CI needs pg_dump and psql"
     );
     found
@@ -1383,12 +1348,12 @@ fn has_pg_dump() -> bool {
 
 /// A database-mode tenant whose database holds `rustango_users`.
 async fn movable_tenant(pool: &PgPool, slug: &str, src_url: &str) {
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = slug.into();
         o.display_name = slug.into();
         o.storage_mode = StorageMode::Database;
-        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
+        o.backend_kind = BackendKind::Postgres;
         o.database_url = Some(src_url.into());
         o.schema_name = None;
         o.host_pattern = None;
@@ -1399,7 +1364,7 @@ async fn movable_tenant(pool: &PgPool, slug: &str, src_url: &str) {
 }
 
 async fn move_into_schema(
-    pools: &TenantPools<rustango::sql::sqlx::Postgres>,
+    pools: &TenantPools<Postgres>,
     registry_url: &str,
     slug: &str,
     schema: &str,
@@ -1408,7 +1373,7 @@ async fn move_into_schema(
     run_with_writer(
         pools,
         registry_url,
-        std::path::Path::new("."),
+        Path::new("."),
         args(&[
             "migrate-tenant-storage",
             slug,
@@ -1426,13 +1391,11 @@ async fn move_into_schema(
 }
 
 async fn schema_exists(pool: &PgPool, schema: &str) -> bool {
-    rustango::sql::sqlx::query_scalar::<_, i64>(
-        "SELECT count(*) FROM pg_namespace WHERE nspname = $1",
-    )
-    .bind(schema)
-    .fetch_one(pool)
-    .await
-    .unwrap()
+    sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_namespace WHERE nspname = $1")
+        .bind(schema)
+        .fetch_one(pool)
+        .await
+        .unwrap()
         == 1
 }
 
@@ -1458,7 +1421,7 @@ async fn a_move_sees_a_tenant_switched_off_meanwhile() {
         return;
     }
     let (registry, pool) = private_registry("rustango_flip_reg").await;
-    let admin = std::env::var("DATABASE_URL").unwrap();
+    let admin = env::var("DATABASE_URL").unwrap();
     let src = ScratchDb::create(&admin, "rustango_flip_src").await;
     let src_pool = PgPool::connect(src.url()).await.unwrap();
     sqlx_exec(
@@ -1504,11 +1467,7 @@ async fn migrate_into_an_existing_schema_is_refused_up_front() {
         return;
     }
     let (registry, pool) = private_registry("rustango_t1487_reg").await;
-    let src = ScratchDb::create(
-        &std::env::var("DATABASE_URL").unwrap(),
-        "rustango_t1487_src",
-    )
-    .await;
+    let src = ScratchDb::create(&env::var("DATABASE_URL").unwrap(), "rustango_t1487_src").await;
     let src_pool = PgPool::connect(src.url()).await.unwrap();
     sqlx_exec(
         &src_pool,
@@ -1528,7 +1487,7 @@ async fn migrate_into_an_existing_schema_is_refused_up_front() {
     let org = org_row(&pool, "t1487").await;
     assert!(org.active, "left inactive");
     assert_eq!(org.storage_mode, StorageMode::Database);
-    let kept: i64 = rustango::sql::sqlx::query_scalar("SELECT count(*) FROM t1487_other.keep")
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM t1487_other.keep")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -1547,11 +1506,7 @@ async fn a_move_into_a_schema_refuses_data_beside_public() {
         return;
     }
     let (registry, pool) = private_registry("rustango_beside_reg").await;
-    let src = ScratchDb::create(
-        &std::env::var("DATABASE_URL").unwrap(),
-        "rustango_beside_src",
-    )
-    .await;
+    let src = ScratchDb::create(&env::var("DATABASE_URL").unwrap(), "rustango_beside_src").await;
     let src_pool = PgPool::connect(src.url()).await.unwrap();
     for sql in [
         "CREATE TABLE rustango_users (id BIGSERIAL PRIMARY KEY)",
@@ -1584,11 +1539,7 @@ async fn a_move_without_pg_dump_is_refused_while_online() {
         return;
     }
     let (registry, pool) = private_registry("rustango_nodump_reg").await;
-    let src = ScratchDb::create(
-        &std::env::var("DATABASE_URL").unwrap(),
-        "rustango_nodump_src",
-    )
-    .await;
+    let src = ScratchDb::create(&env::var("DATABASE_URL").unwrap(), "rustango_nodump_src").await;
     let src_pool = PgPool::connect(src.url()).await.unwrap();
     sqlx_exec(
         &src_pool,
@@ -1599,8 +1550,8 @@ async fn a_move_without_pg_dump_is_refused_while_online() {
     movable_tenant(&pool, "nodump", src.url()).await;
 
     let pools = TenantPools::new(pool.clone());
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::set_var("PATH", "/no/such/dir");
+    let path = env::var_os("PATH").unwrap_or_default();
+    env::set_var("PATH", "/no/such/dir");
     let mut out = Vec::<u8>::new();
     let argv = [
         "migrate-tenant-storage",
@@ -1615,12 +1566,12 @@ async fn a_move_without_pg_dump_is_refused_while_online() {
     let moved = run_with_writer(
         &pools,
         registry.url(),
-        std::path::Path::new("."),
+        Path::new("."),
         args(&argv),
         &mut out,
     )
     .await;
-    std::env::set_var("PATH", path);
+    env::set_var("PATH", path);
     let err = moved.expect_err("no pg_dump").to_string();
     assert!(err.contains("pg_dump"), "{err}");
     let out = String::from_utf8(out).unwrap();
@@ -1642,7 +1593,7 @@ async fn a_move_and_a_create_racing_for_one_schema_never_share_it() {
     }
     let (registry, pool) = private_registry("rustango_t1487_race").await;
     let registry_url = registry.url().to_owned();
-    let src = ScratchDb::create(&std::env::var("DATABASE_URL").unwrap(), "rustango_t1487_rs").await;
+    let src = ScratchDb::create(&env::var("DATABASE_URL").unwrap(), "rustango_t1487_rs").await;
     let src_pool = PgPool::connect(src.url()).await.unwrap();
     sqlx_exec(
         &src_pool,
@@ -1667,14 +1618,14 @@ async fn a_move_and_a_create_racing_for_one_schema_never_share_it() {
             tokio::spawn(async move {
                 barrier.wait().await;
                 // Spread the create over the move's whole run.
-                tokio::time::sleep(std::time::Duration::from_millis(round * 400)).await;
+                tokio::time::sleep(Duration::from_millis(round * 400)).await;
                 let opts = CreateTenantOpts::default()
                     .with_mode(StorageMode::Schema)
                     .with_schema_name(Some(schema))
                     .with_no_migrate(true);
-                let dir = std::path::Path::new("no-migrations");
+                let dir = Path::new("no-migrations");
                 let slug = format!("t1487-c{round}");
-                let opts = rustango::testkit::routed_opts(&slug, opts);
+                let opts = testkit::routed_opts(&slug, opts);
                 create_tenant(&pools, &url, dir, &slug, opts)
                     .await
                     .map(|_| ())
@@ -1712,15 +1663,15 @@ async fn a_move_and_a_create_racing_for_one_schema_never_share_it() {
 /// Fails every write once the move starts going offline.
 struct FailsOffline(Vec<u8>);
 
-impl std::io::Write for FailsOffline {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+impl io::Write for FailsOffline {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.0.extend_from_slice(buf);
         if String::from_utf8_lossy(&self.0).contains("deactivating") {
-            return Err(std::io::Error::other("closed"));
+            return Err(io::Error::other("closed"));
         }
         Ok(buf.len())
     }
-    fn flush(&mut self) -> std::io::Result<()> {
+    fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
 }
@@ -1734,18 +1685,14 @@ async fn a_move_failing_before_the_copy_drops_its_schema() {
         return;
     }
     let (registry, pool) = private_registry("rustango_t1487_rel").await;
-    let src = ScratchDb::create(
-        &std::env::var("DATABASE_URL").unwrap(),
-        "rustango_t1487_rsrc",
-    )
-    .await;
+    let src = ScratchDb::create(&env::var("DATABASE_URL").unwrap(), "rustango_t1487_rsrc").await;
     movable_tenant(&pool, "t1487-rel", src.url()).await;
     let pools = TenantPools::new(pool.clone());
     let mut out = FailsOffline(Vec::new());
     let res = run_with_writer(
         &pools,
         registry.url(),
-        std::path::Path::new("."),
+        Path::new("."),
         args(&[
             "migrate-tenant-storage",
             "t1487-rel",

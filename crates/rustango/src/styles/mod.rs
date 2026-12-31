@@ -10,7 +10,10 @@
 #[cfg(feature = "admin")]
 pub(crate) mod assets;
 
-use std::sync::{Arc, RwLock};
+#[cfg(feature = "admin")]
+use serde_json::Value;
+use std::sync::{Arc, PoisonError, RwLock};
+use std::{error, fmt};
 
 /// The served stylesheet: tokens, the self-hosted fonts, then the theme.
 #[cfg(feature = "admin")]
@@ -67,14 +70,14 @@ static OVERRIDE: RwLock<Option<Arc<ThemeOverride>>> = RwLock::new(None);
 #[non_exhaustive]
 pub struct BadThemeCss;
 
-impl std::fmt::Display for BadThemeCss {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for BadThemeCss {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // It is inlined into `<style>` on the standalone pages.
         f.write_str("theme CSS must not contain `</style`")
     }
 }
 
-impl std::error::Error for BadThemeCss {}
+impl error::Error for BadThemeCss {}
 
 /// Install `css` as the project's theme: every built-in page (admin, tenant
 /// sign-in, operator console, error pages) loads it after the built-in
@@ -94,9 +97,7 @@ pub fn set_override_css(css: &str) -> Result<(), BadThemeCss> {
             css: Arc::from(css),
         })
     });
-    *OVERRIDE
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
+    *OVERRIDE.write().unwrap_or_else(PoisonError::into_inner) = next;
     Ok(())
 }
 
@@ -104,7 +105,7 @@ pub fn set_override_css(css: &str) -> Result<(), BadThemeCss> {
 pub(crate) fn override_css() -> Option<Arc<ThemeOverride>> {
     OVERRIDE
         .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .clone()
 }
 
@@ -115,7 +116,7 @@ pub(crate) fn override_css() -> Option<Arc<ThemeOverride>> {
 #[cfg(all(feature = "config", feature = "manage"))]
 pub(crate) fn apply_settings(
     settings: &crate::config::Settings,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<(), Box<dyn error::Error + Send + Sync>> {
     let Some(path) = settings.theme.css.as_deref() else {
         return Ok(());
     };
@@ -150,10 +151,10 @@ pub(crate) fn inline_vars() -> Vec<(&'static str, String)> {
 
 /// Merge theme variables into a JSON template context.
 #[cfg(feature = "admin")]
-pub(crate) fn insert_vars(ctx: &mut serde_json::Value, vars: Vec<(&'static str, String)>) {
+pub(crate) fn insert_vars(ctx: &mut Value, vars: Vec<(&'static str, String)>) {
     if let Some(map) = ctx.as_object_mut() {
         for (k, v) in vars {
-            map.insert(k.to_owned(), serde_json::Value::String(v));
+            map.insert(k.to_owned(), Value::String(v));
         }
     }
 }

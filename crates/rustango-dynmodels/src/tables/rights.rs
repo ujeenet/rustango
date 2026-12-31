@@ -1,6 +1,10 @@
 //! The `{table}.…` codenames people hold: they go with the table and move
 //! with its name, in the transaction that records the change. Every row is audited.
 
+#[cfg(feature = "admin-staff")]
+use rustango::admin::staff::{AdminRolePermission, AdminUserPermission};
+#[cfg(feature = "tenancy")]
+use rustango::auth::permissions::{Permission, RolePermission, UserPermission};
 use rustango::sql::Pool;
 
 use crate::DynModelError;
@@ -49,17 +53,9 @@ impl Held {
         use rustango::core::Model as _;
         Ok(Self {
             #[cfg(feature = "tenancy")]
-            tenant: is_there(
-                rustango::auth::permissions::UserPermission::SCHEMA.table,
-                pool,
-            )
-            .await?,
+            tenant: is_there(UserPermission::SCHEMA.table, pool).await?,
             #[cfg(feature = "admin-staff")]
-            staff: is_there(
-                rustango::admin::staff::AdminUserPermission::SCHEMA.table,
-                pool,
-            )
-            .await?,
+            staff: is_there(AdminUserPermission::SCHEMA.table, pool).await?,
         })
     }
 
@@ -71,7 +67,6 @@ impl Held {
     pub(super) async fn forget(&self, table: &str, pool: &Pool) -> Result<(), DynModelError> {
         #[cfg(feature = "tenancy")]
         if self.tenant {
-            use rustango::auth::permissions::{Permission, RolePermission, UserPermission};
             each!(UserPermission, table, pool, |r, _a| {
                 r.delete(pool).await?;
             });
@@ -84,7 +79,6 @@ impl Held {
         }
         #[cfg(feature = "admin-staff")]
         if self.staff {
-            use rustango::admin::staff::{AdminRolePermission, AdminUserPermission};
             each!(AdminUserPermission, table, pool, |r, _a| {
                 r.delete(pool).await?;
             });
@@ -109,7 +103,6 @@ impl Held {
         self.forget(to, pool).await?;
         #[cfg(feature = "tenancy")]
         if self.tenant {
-            use rustango::auth::permissions::{Permission, RolePermission, UserPermission};
             each!(UserPermission, from, pool, |r, action| {
                 r.codename = format!("{to}.{action}");
                 r.save(pool).await?;
@@ -127,7 +120,6 @@ impl Held {
         }
         #[cfg(feature = "admin-staff")]
         if self.staff {
-            use rustango::admin::staff::{AdminRolePermission, AdminUserPermission};
             each!(AdminUserPermission, from, pool, |r, action| {
                 r.codename = format!("{to}.{action}");
                 r.save(pool).await?;

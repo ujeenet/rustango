@@ -9,9 +9,13 @@
     feature = "testkit"
 ))]
 
+use rustango::admin::Builder;
+use rustango::testkit::matrix::drop_table;
+use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
@@ -25,8 +29,8 @@ use rustango::jobs::{
 };
 use rustango::orm::audit::AuditLog;
 use rustango::prelude::*;
-use rustango::sql::Pool;
-use rustango::tri_dialect_test;
+use rustango::sql::{DialectKind, ExecError, Pool};
+use rustango::{sql, tri_dialect_test};
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt as _;
 
@@ -78,7 +82,6 @@ static MAIL_RUNS: AtomicU32 = AtomicU32::new(0);
 const PAGE: &str = "/__jobs";
 
 async fn setup(pool: &Pool) {
-    use rustango::testkit::matrix::drop_table;
     drop_table(pool, "rustango_jobs").await;
     drop_table(pool, "rustango_jobs_failed").await;
     drop_table(pool, "rustango_job_runs").await;
@@ -94,13 +97,11 @@ async fn setup(pool: &Pool) {
 }
 
 fn app(pool: &Pool) -> Router {
-    rustango::admin::Builder::new(pool.clone())
-        .admin_prefix("")
-        .build()
+    Builder::new(pool.clone()).admin_prefix("").build()
 }
 
 fn app_with(pool: &Pool, perms: &[&str]) -> Router {
-    rustango::admin::Builder::new(pool.clone())
+    Builder::new(pool.clone())
         .admin_prefix("")
         .with_user_perms(perms.iter().map(|p| (*p).to_owned()))
         .build()
@@ -145,7 +146,7 @@ async fn post(app: &Router, uri: &str) -> Reply {
 }
 
 async fn exec(pool: &Pool, sql: &str, binds: Vec<SqlValue>) {
-    rustango::sql::raw_execute_pool(sql, binds, pool)
+    sql::raw_execute_pool(sql, binds, pool)
         .await
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
@@ -172,7 +173,7 @@ struct DeadRow<'a> {
     attempts: i32,
     max: Option<i32>,
     unique: Option<&'a str>,
-    payload: serde_json::Value,
+    payload: Value,
 }
 
 impl Default for DeadRow<'_> {
@@ -186,7 +187,7 @@ impl Default for DeadRow<'_> {
             attempts: 1,
             max: Some(5),
             unique: None,
-            payload: serde_json::json!({ "to": "ann@example.com" }),
+            payload: json!({ "to": "ann@example.com" }),
         }
     }
 }
@@ -262,13 +263,11 @@ async fn hold(pool: &Pool, job: &str) {
 
 async fn count(pool: &Pool, table: &str, filter: &str) -> i64 {
     let sql = format!("SELECT COUNT(*) FROM {table}{filter}");
-    let rows: Vec<(i64,)> = rustango::sql::raw_query_pool(&sql, vec![], pool)
-        .await
-        .unwrap();
+    let rows: Vec<(i64,)> = sql::raw_query_pool(&sql, vec![], pool).await.unwrap();
     rows[0].0
 }
 
-async fn audit_rows(pool: &Pool) -> Vec<(String, serde_json::Value)> {
+async fn audit_rows(pool: &Pool) -> Vec<(String, Value)> {
     AuditLog::objects()
         .filter("entity_table", "rustango_jobs")
         .fetch(pool)
@@ -391,7 +390,7 @@ async fn codenames_decide_what_a_user_sees(pool: &Pool) {
         "link without the codename"
     );
 
-    let shown_only = rustango::admin::Builder::new(pool.clone())
+    let shown_only = Builder::new(pool.clone())
         .admin_prefix("")
         .show_only(["some_model"])
         .build();
@@ -596,7 +595,7 @@ async fn every_action_checks_its_codename_and_read_only(pool: &Pool) {
     let d = dead(pool, DeadRow::default()).await;
     let w = waiting(pool, "x@example.com").await;
     let viewer = app_with(pool, &["rustango_jobs.view"]);
-    let read_only = rustango::admin::Builder::new(pool.clone())
+    let read_only = Builder::new(pool.clone())
         .admin_prefix("")
         .read_only(["rustango_jobs"])
         .build();
@@ -678,7 +677,7 @@ async fn delete_hits_the_right_row(pool: &Pool) {
     let r = post(&app, &format!("{PAGE}/{first}/delete")).await;
     assert!(r.location.contains("_notice=deleted"), "{}", r.location);
     let left: Vec<(i64,)> =
-        rustango::sql::raw_query_pool("SELECT job_id FROM rustango_jobs_failed", vec![], pool)
+        sql::raw_query_pool("SELECT job_id FROM rustango_jobs_failed", vec![], pool)
             .await
             .unwrap();
     assert_eq!(left, [(1,)], "deleted the wrong dead row");
@@ -758,7 +757,7 @@ async fn a_clashing_id_is_not_called_a_unique_key(pool: &Pool) {
     exec(
         pool,
         &sql,
-        vec![SqlValue::Json(serde_json::json!({})), now.clone(), now],
+        vec![SqlValue::Json(json!({})), now.clone(), now],
     )
     .await;
     let r = post(&app(pool), &format!("{PAGE}/{d}/retry")).await;
@@ -809,7 +808,7 @@ async fn each_retry_gives_the_original_runs(pool: &Pool) {
             assert!(start.elapsed() < Duration::from_secs(20), "round {round}");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let dead: Vec<(i32, Option<i32>)> = rustango::sql::raw_query_pool(
+        let dead: Vec<(i32, Option<i32>)> = sql::raw_query_pool(
             "SELECT attempts, budget FROM rustango_jobs_failed",
             vec![],
             pool,
@@ -860,7 +859,7 @@ async fn a_retried_job_still_obeys_its_limit(pool: &Pool) {
     let r = post(&app, &format!("{PAGE}/{id}/retry")).await;
     assert!(r.location.contains("_notice=job_retried"), "{}", r.location);
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    let live: Vec<(Option<String>, Option<i32>)> = rustango::sql::raw_query_pool(
+    let live: Vec<(Option<String>, Option<i32>)> = sql::raw_query_pool(
         "SELECT limit_key, limit_max FROM rustango_jobs WHERE locked_at IS NULL",
         vec![],
         pool,
@@ -935,7 +934,7 @@ async fn retry_keeps_the_job_id_and_the_budget(pool: &Pool) {
     {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    let max: Vec<(Option<i32>, i32)> = rustango::sql::raw_query_pool(
+    let max: Vec<(Option<i32>, i32)> = sql::raw_query_pool(
         "SELECT max_attempts, attempts FROM rustango_jobs_failed",
         vec![],
         pool,
@@ -995,7 +994,7 @@ async fn retry_refusals_keep_the_dead_row(pool: &Pool) {
     )
     .await;
     let r = post(&app, &format!("{PAGE}/{old}/retry")).await;
-    if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() == DialectKind::Postgres {
         // The id is above what the sequence handed out.
         assert!(
             r.location.contains("_notice=job_id_ahead"),
@@ -1009,7 +1008,7 @@ async fn retry_refusals_keep_the_dead_row(pool: &Pool) {
     } else {
         assert!(r.location.contains("_notice=job_retried"), "{}", r.location);
     }
-    let live: Vec<(i64, i32, i32)> = rustango::sql::raw_query_pool(
+    let live: Vec<(i64, i32, i32)> = sql::raw_query_pool(
         "SELECT id, attempt, max_attempts FROM rustango_jobs",
         vec![],
         pool,
@@ -1067,7 +1066,7 @@ async fn retry_refusals_keep_the_dead_row(pool: &Pool) {
 /// MySQL and SQLite raise their counter past an explicit id, so a new
 /// dispatch never takes a retried job's id.
 async fn a_retried_id_is_not_handed_out_again(pool: &Pool) {
-    if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() == DialectKind::Postgres {
         return;
     }
     let d = dead(
@@ -1090,7 +1089,7 @@ async fn a_sealed_payload_stays_sealed(pool: &Pool) {
     let d = dead(
         pool,
         DeadRow {
-            payload: serde_json::json!({ "$rustango_sealed": 1, "kid": "kid-7", "ct": ct }),
+            payload: json!({ "$rustango_sealed": 1, "kid": "kid-7", "ct": ct }),
             ..Default::default()
         },
     )
@@ -1212,7 +1211,6 @@ async fn a_filter_searches_a_window(pool: &Pool) {
 
 /// Without job tables the page says so.
 async fn no_job_tables_is_a_notice(pool: &Pool) {
-    use rustango::testkit::matrix::drop_table;
     drop_table(pool, "rustango_jobs").await;
     drop_table(pool, "rustango_jobs_failed").await;
     let page = get(&app(pool), PAGE).await;
@@ -1228,7 +1226,7 @@ async fn no_job_tables_is_a_notice(pool: &Pool) {
 /// On PostgreSQL, let the live table's sequence pass `id`, so a retry of
 /// an id at or below it is allowed.
 async fn issued_up_to(pool: &Pool, id: i64) {
-    if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() == DialectKind::Postgres {
         let sql = format!("SELECT setval(pg_get_serial_sequence('rustango_jobs', 'id'), {id})");
         exec(pool, &sql, vec![]).await;
     }
@@ -1263,25 +1261,24 @@ async fn a_row_needing_a_missing_column_waits_for_migrate(pool: &Pool) {
 
 /// Purged while the retry waits for its lock: the job is gone, not stranded.
 async fn a_purge_under_a_stranded_retry_says_gone(pool: &Pool) {
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         return; // No row locks to wait on.
     }
     let d = drop_live_context(pool).await;
     let holder = pool.clone();
     let purge = tokio::spawn(async move {
-        rustango::sql::atomic(&holder, |tx| {
+        sql::atomic(&holder, |tx| {
             Box::pin(async move {
                 let mut tx = tx.lock().await?;
-                let _: Vec<(i64,)> = rustango::sql::raw_query_tx(
+                let _: Vec<(i64,)> = sql::raw_query_tx(
                     "SELECT id FROM rustango_jobs_failed FOR UPDATE",
                     vec![],
                     &mut tx,
                 )
                 .await?;
                 tokio::time::sleep(Duration::from_millis(600)).await;
-                rustango::sql::raw_execute_tx("DELETE FROM rustango_jobs_failed", vec![], &mut tx)
-                    .await?;
-                Ok::<_, rustango::sql::ExecError>(())
+                sql::raw_execute_tx("DELETE FROM rustango_jobs_failed", vec![], &mut tx).await?;
+                Ok::<_, ExecError>(())
             })
         })
         .await
@@ -1294,7 +1291,7 @@ async fn a_purge_under_a_stranded_retry_says_gone(pool: &Pool) {
 
 /// A purge that meets a retry's row lock waits; neither side is rolled back.
 async fn a_purge_behind_a_retry_does_not_deadlock(pool: &Pool) {
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         return; // One writer at a time.
     }
     for n in 0..200 {
@@ -1317,30 +1314,27 @@ async fn a_purge_behind_a_retry_does_not_deadlock(pool: &Pool) {
         },
     )
     .await;
-    let (locked, holding) = tokio::sync::oneshot::channel::<()>();
+    let (locked, holding) = oneshot::channel::<()>();
     let holder = pool.clone();
     // The retry's lock order: the row by its key, then its index entries.
     let retry = tokio::spawn(async move {
-        rustango::sql::atomic(&holder, move |tx| {
+        sql::atomic(&holder, move |tx| {
             Box::pin(async move {
                 let mut tx = tx.lock().await?;
-                let row: Vec<(i64,)> = rustango::sql::raw_query_tx(
+                let row: Vec<(i64,)> = sql::raw_query_tx(
                     "SELECT id FROM rustango_jobs_failed WHERE job_id = 40",
                     vec![],
                     &mut tx,
                 )
                 .await?;
                 let by_key = format!(" FROM rustango_jobs_failed WHERE id = {}", row[0].0);
-                let _: Vec<(i64,)> = rustango::sql::raw_query_tx(
-                    &format!("SELECT id{by_key} FOR UPDATE"),
-                    vec![],
-                    &mut tx,
-                )
-                .await?;
+                let _: Vec<(i64,)> =
+                    sql::raw_query_tx(&format!("SELECT id{by_key} FOR UPDATE"), vec![], &mut tx)
+                        .await?;
                 let _ = locked.send(());
                 tokio::time::sleep(Duration::from_millis(600)).await;
-                rustango::sql::raw_execute_tx(&format!("DELETE{by_key}"), vec![], &mut tx).await?;
-                Ok::<_, rustango::sql::ExecError>(())
+                sql::raw_execute_tx(&format!("DELETE{by_key}"), vec![], &mut tx).await?;
+                Ok::<_, ExecError>(())
             })
         })
         .await
@@ -1477,16 +1471,16 @@ async fn a_cancel_behind_a_claim_loses(pool: &Pool) {
         ph(pool, 2)
     );
     let binds = vec![SqlValue::DateTime(Utc::now()), SqlValue::I64(row_id(&id))];
-    let (claimed, claiming) = tokio::sync::oneshot::channel::<()>();
+    let (claimed, claiming) = oneshot::channel::<()>();
     let claimer = pool.clone();
     let claim = tokio::spawn(async move {
-        rustango::sql::atomic(&claimer, move |tx| {
+        sql::atomic(&claimer, move |tx| {
             Box::pin(async move {
                 let mut tx = tx.lock().await?;
-                rustango::sql::raw_execute_tx(&sql, binds, &mut tx).await?;
+                sql::raw_execute_tx(&sql, binds, &mut tx).await?;
                 let _ = claimed.send(());
                 tokio::time::sleep(Duration::from_millis(700)).await;
-                Ok::<_, rustango::sql::ExecError>(())
+                Ok::<_, ExecError>(())
             })
         })
         .await
@@ -1506,7 +1500,7 @@ async fn a_cancel_behind_a_claim_loses(pool: &Pool) {
 /// A retry holding its dead row does not hold up another job's burial: the
 /// retry waits inside its transaction while a worker buries a job.
 async fn a_retry_does_not_block_a_bury(pool: &Pool) {
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         return; // One writer: everything waits on everything.
     }
     let d = dead(
@@ -1523,8 +1517,8 @@ async fn a_retry_does_not_block_a_bury(pool: &Pool) {
         .await;
     q.enqueue(&Flaky { n: 2 }, Dispatch::now()).await.unwrap();
     // An open insert of id 900 makes the retry wait after its row lock.
-    let (release, held) = tokio::sync::oneshot::channel::<()>();
-    let (blocked, holding) = tokio::sync::oneshot::channel::<()>();
+    let (release, held) = oneshot::channel::<()>();
+    let (blocked, holding) = oneshot::channel::<()>();
     let sql = format!(
         "INSERT INTO rustango_jobs (id, name, payload, attempt, max_attempts, run_at, created_at) \
          VALUES (900, 'ajp:holder', {}, 0, 1, {}, {})",
@@ -1534,15 +1528,15 @@ async fn a_retry_does_not_block_a_bury(pool: &Pool) {
     );
     let holder = pool.clone();
     let hold = tokio::spawn(async move {
-        rustango::sql::atomic(&holder, move |tx| {
+        sql::atomic(&holder, move |tx| {
             Box::pin(async move {
                 let mut tx = tx.lock().await?;
                 let now = SqlValue::DateTime(Utc::now());
-                let binds = vec![SqlValue::Json(serde_json::json!({})), now.clone(), now];
-                rustango::sql::raw_execute_tx(&sql, binds, &mut tx).await?;
+                let binds = vec![SqlValue::Json(json!({})), now.clone(), now];
+                sql::raw_execute_tx(&sql, binds, &mut tx).await?;
                 let _ = blocked.send(());
                 let _ = tokio::time::timeout(Duration::from_secs(8), held).await;
-                Err::<(), _>(rustango::sql::ExecError::AtomicAborted)
+                Err::<(), _>(ExecError::AtomicAborted)
             })
         })
         .await
@@ -1575,7 +1569,7 @@ async fn a_retry_does_not_block_a_bury(pool: &Pool) {
 /// PostgreSQL: an index a crashed concurrent build left invalid is built
 /// again, on an empty table and on one with rows.
 async fn an_invalid_index_is_built_again(pool: &Pool) {
-    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() != DialectKind::Postgres {
         return;
     }
     for rows in [0, 3] {
@@ -1608,7 +1602,7 @@ async fn an_invalid_index_is_built_again(pool: &Pool) {
 /// PostgreSQL: a boot starting while another builds an index returns only
 /// once the index is there and valid.
 async fn two_boots_build_an_index_once(pool: &Pool) {
-    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() != DialectKind::Postgres {
         return;
     }
     exec(
@@ -1632,7 +1626,7 @@ async fn two_boots_build_an_index_once(pool: &Pool) {
         a && b,
         "a boot returned before the index was valid: {a} {b}"
     );
-    let n: Vec<(i64,)> = rustango::sql::raw_query_pool(
+    let n: Vec<(i64,)> = sql::raw_query_pool(
         "SELECT COUNT(*) FROM pg_indexes WHERE indexname = 'rustango_jobs_failed_job_idx'",
         vec![],
         pool,
@@ -1645,9 +1639,7 @@ async fn two_boots_build_an_index_once(pool: &Pool) {
 /// The index exists and PostgreSQL may use it.
 async fn index_valid(pool: &Pool, name: &str) -> bool {
     let sql = format!("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('{name}')");
-    let rows: Vec<(bool,)> = rustango::sql::raw_query_pool(&sql, vec![], pool)
-        .await
-        .unwrap();
+    let rows: Vec<(bool,)> = sql::raw_query_pool(&sql, vec![], pool).await.unwrap();
     rows.first().is_some_and(|r| r.0)
 }
 
@@ -1695,6 +1687,7 @@ tri_dialect_test! {
 mod tenants {
     use super::*;
     use rustango::tenancy::{admin::TenantAdminBuilder, HeaderResolver, TenantDb};
+    use rustango::testkit::matrix;
     use rustango::testkit::two_tenants::{Side, TwoTenants};
     use std::sync::Arc;
 
@@ -1834,8 +1827,8 @@ mod tenants {
             StatusCode::NOT_FOUND
         );
         assert_eq!(count(&a, "rustango_jobs_failed", "").await, 1);
-        rustango::testkit::matrix::drop_table(&registry, "rustango_jobs_failed").await;
-        rustango::testkit::matrix::drop_table(&registry, "rustango_jobs").await;
+        matrix::drop_table(&registry, "rustango_jobs_failed").await;
+        matrix::drop_table(&registry, "rustango_jobs").await;
     }
 
     /// A tenant retry moves the job inside that tenant only.

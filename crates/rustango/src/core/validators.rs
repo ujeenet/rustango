@@ -102,6 +102,8 @@
 //!   IDN forms).
 
 use crate::http::content_negotiation::media_type;
+use std::fmt;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 /// One validation failure.
 ///
@@ -129,8 +131,8 @@ impl ValidationError {
     }
 }
 
-impl std::fmt::Display for ValidationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for ValidationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.message)
     }
 }
@@ -1642,7 +1644,7 @@ pub fn validate_decimal(
 /// `ValidationError { code: "invalid_ipv4_address", ... }`.
 pub fn validate_ipv4_address(s: &str) -> Result<(), ValidationError> {
     use std::str::FromStr as _;
-    std::net::Ipv4Addr::from_str(s)
+    Ipv4Addr::from_str(s)
         .map(|_| ())
         .map_err(|_| ValidationError::new("invalid_ipv4_address", "Enter a valid IPv4 address."))
 }
@@ -1654,7 +1656,7 @@ pub fn validate_ipv4_address(s: &str) -> Result<(), ValidationError> {
 /// `ValidationError { code: "invalid_ipv6_address", ... }`.
 pub fn validate_ipv6_address(s: &str) -> Result<(), ValidationError> {
     use std::str::FromStr as _;
-    std::net::Ipv6Addr::from_str(s)
+    Ipv6Addr::from_str(s)
         .map(|_| ())
         .map_err(|_| ValidationError::new("invalid_ipv6_address", "Enter a valid IPv6 address."))
 }
@@ -1705,7 +1707,7 @@ pub fn validate_ipv46_address(s: &str) -> Result<(), ValidationError> {
 /// ```
 #[must_use]
 pub fn clean_ipv6_address(ip: &str, unpack_ipv4: bool) -> Option<String> {
-    let parsed: std::net::Ipv6Addr = ip.parse().ok()?;
+    let parsed: Ipv6Addr = ip.parse().ok()?;
     if unpack_ipv4 {
         if let Some(v4) = parsed.to_ipv4_mapped() {
             return Some(v4.to_string());
@@ -1722,7 +1724,7 @@ pub fn clean_ipv6_address(ip: &str, unpack_ipv4: bool) -> Option<String> {
 /// value doesn't parse as either family.
 pub fn validate_ip_address(s: &str) -> Result<(), ValidationError> {
     use std::str::FromStr as _;
-    if std::net::Ipv4Addr::from_str(s).is_ok() || std::net::Ipv6Addr::from_str(s).is_ok() {
+    if Ipv4Addr::from_str(s).is_ok() || Ipv6Addr::from_str(s).is_ok() {
         return Ok(());
     }
     Err(err::invalid_ip_address())

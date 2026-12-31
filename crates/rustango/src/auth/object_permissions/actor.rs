@@ -1,6 +1,11 @@
 //! Who a request acts as, for an object-permission hook: an admin session
 //! or an API principal, resolved from extensions a verifying middleware set.
 
+use crate::admin::access::{AdminGrant, AdminRequest};
+#[cfg(feature = "tenancy")]
+use crate::core::tenant::{RequestTenant, TenantSlug};
+#[cfg(feature = "mcp")]
+use crate::mcp::auth::McpAgent;
 use axum::http::request::Parts;
 
 /// The identity behind a request, as a hook sees it.
@@ -53,7 +58,7 @@ pub enum Actor {
 }
 
 #[cfg(feature = "tenancy")]
-type Routed = crate::core::tenant::TenantSlug;
+type Routed = TenantSlug;
 
 /// Stands in for the routed tenant when there is no tenancy: never present.
 #[cfg(not(feature = "tenancy"))]
@@ -79,16 +84,13 @@ fn bound_to(parts: &Parts, slug: Option<&str>, routed: Option<&Routed>) -> bool 
 
 /// The tenant, with its org id, an auth layer bound the credential to.
 #[cfg(feature = "tenancy")]
-pub(crate) fn credential_tenant(parts: &Parts) -> Option<crate::core::tenant::TenantSlug> {
-    if let Some(t) = parts.extensions.get::<crate::core::tenant::TenantSlug>() {
+pub(crate) fn credential_tenant(parts: &Parts) -> Option<TenantSlug> {
+    if let Some(t) = parts.extensions.get::<TenantSlug>() {
         return Some(t.clone());
     }
     #[cfg(feature = "mcp")]
-    if let Some(a) = parts.extensions.get::<crate::mcp::auth::McpAgent>() {
-        return Some(crate::core::tenant::TenantSlug::new(
-            a.org_id,
-            a.tenant.clone(),
-        ));
+    if let Some(a) = parts.extensions.get::<McpAgent>() {
+        return Some(TenantSlug::new(a.org_id, a.tenant.clone()));
     }
     None
 }
@@ -102,13 +104,12 @@ impl Actor {
     pub fn of(parts: &Parts) -> Self {
         // The tenant the request was routed to: a credential pinned to another counts for nothing.
         #[cfg(feature = "tenancy")]
-        let routed = crate::core::tenant::RequestTenant::get(&parts.extensions)
-            .and_then(crate::core::tenant::RequestTenant::tenant);
+        let routed = RequestTenant::get(&parts.extensions).and_then(RequestTenant::tenant);
         #[cfg(not(feature = "tenancy"))]
         let routed: Option<&Routed> = None;
         // The admin router marks its requests: only its session counts there.
-        if let Some(&users) = parts.extensions.get::<crate::admin::access::AdminRequest>() {
-            let grant = parts.extensions.get::<crate::admin::access::AdminGrant>();
+        if let Some(&users) = parts.extensions.get::<AdminRequest>() {
+            let grant = parts.extensions.get::<AdminGrant>();
             return Self::admin(parts, users, grant, routed.map(|t| t.slug.as_str()));
         }
         let actor = Self::api(parts);
@@ -123,11 +124,10 @@ impl Actor {
     /// is nobody; only the ungated router's own marker opens the admin.
     fn admin(
         parts: &Parts,
-        users: crate::admin::access::AdminRequest,
-        grant: Option<&crate::admin::access::AdminGrant>,
+        users: AdminRequest,
+        grant: Option<&AdminGrant>,
         routed: Option<&str>,
     ) -> Self {
-        use crate::admin::access::{AdminGrant, AdminRequest};
         let Some(grant) = grant else {
             return Self::Anonymous;
         };
@@ -176,7 +176,7 @@ impl Actor {
         }
         // An agent with no owner has no principal, but is still an agent.
         #[cfg(feature = "mcp")]
-        if let Some(a) = parts.extensions.get::<crate::mcp::auth::McpAgent>() {
+        if let Some(a) = parts.extensions.get::<McpAgent>() {
             return Self::Agent {
                 owner: a.user_id.map(crate::core::UserId::get),
                 agent_id: a.agent_id.get(),
@@ -238,6 +238,9 @@ mod tests {
     use super::*;
     use crate::admin::access::{AdminGrant, AdminRequest};
     use crate::admin::session::AdminSession;
+    #[cfg(feature = "tenancy")]
+    use crate::auth::AuthenticatedUser;
+    use axum::http::Extensions;
 
     fn parts() -> Parts {
         axum::http::Request::builder()
@@ -247,14 +250,14 @@ mod tests {
             .0
     }
 
-    fn with(f: impl FnOnce(&mut axum::http::Extensions)) -> Parts {
+    fn with(f: impl FnOnce(&mut Extensions)) -> Parts {
         let mut p = parts();
         f(&mut p.extensions);
         p
     }
 
     /// An admin request carrying `grant`, as the router and gate leave it.
-    fn admin(e: &mut axum::http::Extensions, grant: Option<AdminGrant>) {
+    fn admin(e: &mut Extensions, grant: Option<AdminGrant>) {
         e.insert(AdminRequest::TenantUsers);
         if let Some(g) = grant {
             e.insert(g);
@@ -387,7 +390,7 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[test]
     fn an_api_user_is_bound_to_its_tenant() {
-        use crate::{auth::AuthenticatedUser, core::tenant::TenantSlug};
+        use crate::core::tenant::TenantSlug;
         let user = |slug: &str, routed: &str| {
             with(|e| {
                 e.insert(
@@ -423,7 +426,7 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[test]
     fn a_tenant_credential_off_a_tenant_route_is_anonymous() {
-        use crate::{auth::AuthenticatedUser, core::tenant::TenantSlug};
+        use crate::core::tenant::TenantSlug;
         let p = with(|e| {
             e.insert(AuthenticatedUser::new(crate::core::UserId::new(7), "ada").superuser(true));
             e.insert(TenantSlug::new(1, "acme"));

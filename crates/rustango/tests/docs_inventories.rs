@@ -18,6 +18,7 @@
 // reported `ok. 0 passed` while proving nothing.
 
 use std::collections::BTreeSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Pages carrying the inventory — the English one and its translations.
@@ -47,7 +48,7 @@ fn repo_root() -> PathBuf {
 /// Every helper `rustango::testkit::assertions` exports.
 fn exported_helpers(root: &Path) -> BTreeSet<String> {
     let src = root.join("crates/rustango/src/testkit/assertions.rs");
-    let text = std::fs::read_to_string(src).expect("read testkit/assertions.rs");
+    let text = fs::read_to_string(src).expect("read testkit/assertions.rs");
 
     let mut names: BTreeSet<String> = text
         .lines()
@@ -115,7 +116,7 @@ fn the_documented_assertion_helpers_are_the_ones_that_exist() {
     let exported = exported_helpers(&root);
 
     for page in TESTING_PAGES {
-        let text = std::fs::read_to_string(root.join(page)).expect("read page");
+        let text = fs::read_to_string(root.join(page)).expect("read page");
         let mentioned = mentioned_helpers(&text);
 
         let missing: Vec<&String> = exported.difference(&mentioned).collect();
@@ -207,7 +208,7 @@ fn explicit_targets(root: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut named = BTreeSet::new();
     let mut stack = vec![src.clone()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -215,7 +216,7 @@ fn explicit_targets(root: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
             if path.is_dir() {
                 stack.push(path);
             } else if path.extension().is_some_and(|e| e == "rs") {
-                let Ok(text) = std::fs::read_to_string(&path) else {
+                let Ok(text) = fs::read_to_string(&path) else {
                     continue;
                 };
                 let module = module_path_of(&src, &path);
@@ -315,7 +316,7 @@ fn the_documented_tracing_targets_are_the_ones_that_exist() {
         if !path.exists() {
             continue; // translation not landed yet
         }
-        let text = std::fs::read_to_string(&path).expect("read page");
+        let text = fs::read_to_string(&path).expect("read page");
         let documented = documented_targets(&text);
 
         let missing: Vec<&String> = named.difference(&documented).collect();
@@ -338,7 +339,7 @@ fn the_documented_tracing_targets_are_the_ones_that_exist() {
 
 /// `pub` field names of `pub struct <name>` in `config/sections.rs`.
 fn settings_fields(root: &Path, name: &str) -> BTreeSet<String> {
-    let text = std::fs::read_to_string(root.join("crates/rustango/src/config/sections.rs"))
+    let text = fs::read_to_string(root.join("crates/rustango/src/config/sections.rs"))
         .expect("read config/sections.rs");
     let open = format!("pub struct {name} {{");
     let fields: BTreeSet<String> = text
@@ -391,7 +392,7 @@ fn assert_same(page: &str, what: &str, code: &BTreeSet<String>, doc: &BTreeSet<S
 fn the_documented_admin_and_brand_keys_are_the_settings_fields() {
     let root = repo_root();
 
-    let admin = std::fs::read_to_string(root.join("docs/admin.md")).expect("read admin.md");
+    let admin = fs::read_to_string(root.join("docs/admin.md")).expect("read admin.md");
     let documented = table_keys(&admin, "### Config: `[admin]` and `[brand]`");
     assert_same(
         "docs/admin.md",
@@ -400,7 +401,7 @@ fn the_documented_admin_and_brand_keys_are_the_settings_fields() {
         &documented,
     );
 
-    let console = std::fs::read_to_string(root.join("docs/operator-console.md"))
+    let console = fs::read_to_string(root.join("docs/operator-console.md"))
         .expect("read operator-console.md");
     let (env, keys): (BTreeSet<String>, BTreeSet<String>) = table_keys(&console, "## Branding")
         .into_iter()
@@ -412,9 +413,8 @@ fn the_documented_admin_and_brand_keys_are_the_settings_fields() {
         &keys,
     );
 
-    let src =
-        std::fs::read_to_string(root.join("crates/rustango/src/tenancy/operator_console/mod.rs"))
-            .expect("read operator_console/mod.rs");
+    let src = fs::read_to_string(root.join("crates/rustango/src/tenancy/operator_console/mod.rs"))
+        .expect("read operator_console/mod.rs");
     let read: BTreeSet<String> = src
         .split("\"RUSTANGO_OPERATOR_")
         .skip(1)
@@ -436,7 +436,7 @@ fn the_documented_admin_and_brand_keys_are_the_settings_fields() {
 
 /// Keys of `pub(crate) const <name>: &[&str]` in a derive source file.
 fn derive_keys(root: &Path, file: &str, name: &str) -> BTreeSet<String> {
-    let text = std::fs::read_to_string(root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+    let text = fs::read_to_string(root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
     let open = format!("pub(crate) const {name}: &[&str] = &[");
     let keys: BTreeSet<String> = text
         .lines()
@@ -477,7 +477,7 @@ fn first_cell_keys(text: &str, heading: &str) -> BTreeSet<String> {
 #[test]
 fn the_documented_model_attributes_are_the_ones_the_derive_accepts() {
     let root = repo_root();
-    let page = std::fs::read_to_string(root.join("docs/models.md")).expect("read models.md");
+    let page = fs::read_to_string(root.join("docs/models.md")).expect("read models.md");
 
     let mut container = derive_keys(
         &root,

@@ -9,12 +9,15 @@
 //! can already do the damage — it is a pause between intent and an
 //! unrecoverable act.
 
+use crate::core::tenant::Org;
+use crate::http::{Form, Path};
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{Response, StatusCode};
 use axum::response::{IntoResponse, Redirect};
 use axum::Extension;
 use serde::Deserialize;
+use serde_json::Map;
 
 use super::super::auth;
 use super::super::decommission::Action;
@@ -38,7 +41,7 @@ pub(super) struct PurgeForm {
 pub(super) async fn deactivate(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Path(slug): crate::http::Path<String>,
+    Path(slug): Path<String>,
 ) -> Response<Body> {
     let Some(pools) = state.pools.clone() else {
         return not_available();
@@ -71,8 +74,8 @@ pub(super) async fn deactivate(
 pub(super) async fn purge(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::http::Path(slug): crate::http::Path<String>,
-    crate::http::Form(form): crate::http::Form<PurgeForm>,
+    Path(slug): Path<String>,
+    Form(form): Form<PurgeForm>,
 ) -> Response<Body> {
     use std::fmt::Write as _;
 
@@ -197,8 +200,8 @@ pub(super) async fn open_run(
     verb: &str,
 ) -> Result<i64, Response<Body>> {
     use crate::core::Column as _;
-    let org = match crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::slug.eq(slug.to_owned()))
+    let org = match Org::objects()
+        .where_(Org::slug.eq(slug.to_owned()))
         .first(&state.registry)
         .await
     {
@@ -214,7 +217,7 @@ pub(super) async fn open_run(
         Err(e) => return Err(super::registry_fault("could not open a run", &e)),
     };
     let run_id = run.id.require().map_err(super::unsaved_response)?;
-    let mut extra = serde_json::Map::new();
+    let mut extra = Map::new();
     extra.insert("run_id".into(), serde_json::json!(run_id));
     super::emit_op_audit(&state.registry, slug, op, verb, extra).await;
     Ok(run_id)
@@ -244,5 +247,5 @@ fn back_to_tenant(slug: &str, error: &str) -> Response<Body> {
 }
 
 async fn audit(state: &ConsoleState, op: &auth::Operator, slug: &str, verb: &str) {
-    super::emit_op_audit(&state.registry, slug, op, verb, serde_json::Map::new()).await;
+    super::emit_op_audit(&state.registry, slug, op, verb, Map::new()).await;
 }

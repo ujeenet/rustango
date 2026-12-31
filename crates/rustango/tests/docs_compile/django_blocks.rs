@@ -300,7 +300,8 @@ mod b_93160fbf {
 
 // use axum::extract::Request;
 mod b_977ee22f {
-    use crate::prelude::*;
+    use axum::Router;
+use crate::prelude::*;
     use axum::extract::Request;
     use axum::http::HeaderValue;
     use axum::middleware::{from_fn, Next};
@@ -314,7 +315,7 @@ mod b_977ee22f {
         res
     }
 
-    pub fn with_version(app: axum::Router) -> axum::Router {
+    pub fn with_version(app: Router) -> Router {
         app.layer(from_fn(add_version))
     }
 }

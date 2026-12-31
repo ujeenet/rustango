@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use super::RowRef;
-use crate::core::{FieldType, SqlValue};
+use crate::core::{DecimalSpec, FieldType, SqlValue};
 
 /// A leading result column: its output name and what its model declares.
 pub(super) type TypedCol = (Cow<'static, str>, Option<Declared>);
@@ -36,7 +36,7 @@ pub(super) enum Cell {
     /// A whole decimal MySQL calls an integer (`FLOOR(price)`).
     IntDecimal,
     /// A sized `Decimal` field: read as `Decimal`, then at its scale.
-    ScaledDecimal(crate::core::DecimalSpec),
+    ScaledDecimal(DecimalSpec),
     Uuid,
     /// A UUID kept as text (MySQL `CHAR(36)`).
     UuidText,
@@ -268,7 +268,7 @@ fn unreadable<R: sqlx::Row>(row: &R, i: usize) -> sqlx::Error {
 
 /// `cell` at a sized decimal's scale. Planned once per result set, so a
 /// column without one costs nothing per row.
-fn scaled(cell: Cell, scale: Option<crate::core::DecimalSpec>) -> Cell {
+fn scaled(cell: Cell, scale: Option<DecimalSpec>) -> Cell {
     match (cell, scale) {
         (Cell::Decimal, Some(spec)) => Cell::ScaledDecimal(spec),
         _ => cell,
@@ -276,7 +276,7 @@ fn scaled(cell: Cell, scale: Option<crate::core::DecimalSpec>) -> Cell {
 }
 
 /// A decoded decimal at `spec`'s scale; NULL or unparsed text stays as is.
-fn rescaled(v: SqlValue, spec: crate::core::DecimalSpec) -> SqlValue {
+fn rescaled(v: SqlValue, spec: DecimalSpec) -> SqlValue {
     match v {
         SqlValue::Decimal(d) => SqlValue::Decimal(spec.rescale(d)),
         other => other,
@@ -646,7 +646,7 @@ mod tests {
     /// A sized field's cell prints at its scale, as PG and MySQL send it.
     #[test]
     fn sqlite_scaled_decimal_cells_print_at_scale() {
-        let cell = Cell::ScaledDecimal(crate::core::DecimalSpec::new(10, 2));
+        let cell = Cell::ScaledDecimal(DecimalSpec::new(10, 2));
         let text = |v: SqlValue| match v {
             SqlValue::Decimal(d) => d.to_string(),
             other => panic!("{other:?}"),

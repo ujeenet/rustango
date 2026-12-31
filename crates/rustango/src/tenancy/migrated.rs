@@ -1,8 +1,10 @@
 //! App hooks that run on a tenant once its migrations are in.
 
+use crate::panic_guard;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::{error, fmt};
 
 use super::error::TenancyError;
 use crate::core::tenant::Org;
@@ -40,8 +42,8 @@ impl TenantMigrated {
     }
 }
 
-impl std::fmt::Debug for TenantMigrated {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for TenantMigrated {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TenantMigrated")
             .field("slug", &self.org.slug)
             .field("applied", &self.applied)
@@ -50,7 +52,7 @@ impl std::fmt::Debug for TenantMigrated {
 }
 
 type HookFuture =
-    Pin<Box<dyn Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send>>;
+    Pin<Box<dyn Future<Output = Result<(), Box<dyn error::Error + Send + Sync>>> + Send>>;
 
 /// The hooks of one [`TenantPools`](super::TenantPools), in the order added.
 #[derive(Clone, Default)]
@@ -60,7 +62,7 @@ impl MigratedHooks {
     pub(crate) fn push<F, Fut>(&mut self, hook: F)
     where
         F: Fn(TenantMigrated) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send + 'static,
+        Fut: Future<Output = Result<(), Box<dyn error::Error + Send + Sync>>> + Send + 'static,
     {
         self.0.push(Arc::new(move |m| Box::pin(hook(m))));
     }
@@ -97,11 +99,11 @@ impl MigratedHooks {
             for hook in &self.0 {
                 let migrated = migrated.clone();
                 // The call too: a hook may panic before its first await.
-                match crate::panic_guard::catch_unwind(async move { hook(migrated).await }).await {
+                match panic_guard::catch_unwind(async move { hook(migrated).await }).await {
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => return Err(crate::error::display_chain(&*e).to_string()),
                     Err(p) => {
-                        let why = crate::panic_guard::panic_message(&*p);
+                        let why = panic_guard::panic_message(&*p);
                         return Err(format!("it panicked: {why}"));
                     }
                 }

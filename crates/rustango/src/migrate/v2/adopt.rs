@@ -7,15 +7,18 @@
 //! Names a backend never stores (an unnamed SQLite constraint) get v1's
 //! PG spelling; the drift check matches those by shape.
 
+use crate::core::ModelScope;
+use crate::migrate::library::Marker;
+use crate::migrate::make;
 use std::path::{Path, PathBuf};
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::state::{Backend, HashMemo, IndexDef, State, StateDoc};
 use super::{Code, LoadError};
 use crate::migrate::engine::ProjectEngine;
 use crate::migrate::file::{self, Migration, MigrationScope, Operation};
-use crate::migrate::snapshot::SchemaSnapshot;
+use crate::migrate::snapshot::{SchemaSnapshot, TableSnapshot};
 
 /// What `adopt` did.
 #[derive(Debug, Default)]
@@ -47,14 +50,14 @@ pub(crate) fn adopt(dir: &Path, b: Backend) -> Result<AdoptReport, LoadError> {
             "only an engine v1 project can be adopted",
         ));
     }
-    let mut planned: Vec<(PathBuf, Vec<PathBuf>, serde_json::Value)> = Vec::new();
+    let mut planned: Vec<(PathBuf, Vec<PathBuf>, Value)> = Vec::new();
     let mut report = AdoptReport::default();
     // A library's tables stay out of every checkpoint: its own chain adopts them.
     let mut libraries = Vec::new();
     let mut folders = Vec::new();
     for folder in crate::migrate::file::project_migration_dirs(dir) {
         let fat = folder.join(crate::migrate::library::MARKER_FILE);
-        match crate::migrate::library::Marker::read(&folder)
+        match Marker::read(&folder)
             .map_err(|e| err(Code::File, fat.display().to_string(), e.to_string()))?
         {
             Some(m) => libraries.push(m),
@@ -67,7 +70,7 @@ pub(crate) fn adopt(dir: &Path, b: Backend) -> Result<AdoptReport, LoadError> {
         if migs.is_empty() {
             continue;
         }
-        let app = app_label(crate::migrate::file::project_root_of(dir), &folder);
+        let app = app_label(file::project_root_of(dir), &folder);
         let next = migs
             .iter()
             .filter_map(|m| file::extract_index(&m.name))
@@ -98,13 +101,9 @@ pub(crate) fn adopt(dir: &Path, b: Backend) -> Result<AdoptReport, LoadError> {
         if registry.is_empty() {
             // One chain: as engine v1 planned it, tenant-scoped models only.
             let prior: Vec<&Migration> = migs.iter().collect();
-            crate::migrate::make::refuse_branched(&prior)
-                .map_err(|e| err(Code::Graph, &fat, e.to_string()))?;
-            let snapshot = crate::migrate::make::legacy_baseline(
-                &prior,
-                &SchemaSnapshot::default(),
-                crate::core::ModelScope::Tenant,
-            );
+            make::refuse_branched(&prior).map_err(|e| err(Code::Graph, &fat, e.to_string()))?;
+            let snapshot =
+                make::legacy_baseline(&prior, &SchemaSnapshot::default(), ModelScope::Tenant);
             let id = format!("{next:04}_adopt");
             bodies.push((
                 id.clone(),
@@ -112,11 +111,9 @@ pub(crate) fn adopt(dir: &Path, b: Backend) -> Result<AdoptReport, LoadError> {
             ));
         } else {
             // A tenancy folder: one checkpoint per target, each from its own chain.
-            let reg_snap =
-                crate::migrate::make::legacy_chain_snapshot(&registry, &SchemaSnapshot::default());
+            let reg_snap = make::legacy_chain_snapshot(&registry, &SchemaSnapshot::default());
             let tenant = chain(MigrationScope::Tenant);
-            let ten_snap =
-                crate::migrate::make::legacy_chain_snapshot(&tenant, &SchemaSnapshot::default());
+            let ten_snap = make::legacy_chain_snapshot(&tenant, &SchemaSnapshot::default());
             refuse_tenant_fks(&ten_snap, &reg_snap, &fat)?;
             for (target, prior, snap) in [
                 ("registry", &registry, &reg_snap),
@@ -125,8 +122,7 @@ pub(crate) fn adopt(dir: &Path, b: Backend) -> Result<AdoptReport, LoadError> {
                 if prior.is_empty() {
                     continue;
                 }
-                crate::migrate::make::refuse_branched(prior)
-                    .map_err(|e| err(Code::Graph, &fat, e.to_string()))?;
+                make::refuse_branched(prior).map_err(|e| err(Code::Graph, &fat, e.to_string()))?;
                 let id = format!("{next:04}_adopt_{target}");
                 bodies.push((
                     id.clone(),
@@ -176,12 +172,12 @@ pub(crate) fn adopt(dir: &Path, b: Backend) -> Result<AdoptReport, LoadError> {
 /// and the libraries' first files that own the tables its FKs point at: a
 /// fresh install creates those first.
 fn link_checkpoints(
-    planned: &mut [(PathBuf, Vec<PathBuf>, serde_json::Value)],
-    libraries: &[crate::migrate::library::Marker],
+    planned: &mut [(PathBuf, Vec<PathBuf>, Value)],
+    libraries: &[Marker],
     at: &str,
 ) -> Result<(), LoadError> {
-    let doc = |body: &serde_json::Value| {
-        serde_json::from_value::<super::state::StateDoc>(body["state"].clone())
+    let doc = |body: &Value| {
+        serde_json::from_value::<StateDoc>(body["state"].clone())
             .map_err(|e| err(Code::File, at, e.to_string()))
     };
     // `(app, id, target, tables)`; `None` target: the library file that first
@@ -244,13 +240,13 @@ fn checkpoint(
     app: &str,
     target: &str,
     b: Backend,
-    libraries: &[crate::migrate::library::Marker],
+    libraries: &[Marker],
     at: &str,
-) -> Result<serde_json::Value, LoadError> {
+) -> Result<Value, LoadError> {
     use crate::migrate::library::TableOwner;
     // The v1 baseline folds framework tables to today's models; the ones
     // this chain touched come from its own last snapshot.
-    let touched: Vec<crate::migrate::snapshot::TableSnapshot> = prior
+    let touched: Vec<TableSnapshot> = prior
         .last()
         .map(|m| {
             m.snapshot
@@ -291,7 +287,7 @@ fn refuse_tenant_fks(
     let is_registry = |t: &str| {
         registry.tables.iter().any(|r| r.name == t)
             || crate::core::ModelEntry::for_table(t)
-                .is_some_and(|e| e.schema.scope == crate::core::ModelScope::Registry)
+                .is_some_and(|e| e.schema.scope == ModelScope::Registry)
     };
     let found: Vec<String> = tenant
         .tables
@@ -336,7 +332,7 @@ pub(crate) fn app_label(root: &Path, folder: &Path) -> String {
 /// MySQL added for an FK nothing covers, named after the FK.
 fn state_of(
     snap: &SchemaSnapshot,
-    touched: &[crate::migrate::snapshot::TableSnapshot],
+    touched: &[TableSnapshot],
     b: Backend,
     at: &str,
 ) -> Result<StateDoc, LoadError> {

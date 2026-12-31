@@ -22,6 +22,8 @@
 
 #![cfg(feature = "cache-redis")]
 
+use chrono::Utc;
+use rustango::auth::jti_store::CacheJtiStore;
 use std::sync::Arc;
 
 use rustango::cache::redis_backend::RedisCache;
@@ -234,14 +236,14 @@ async fn delete_prefixes_deletes_exactly_each_prefix() {
 /// (`SET NX`), out of reach of app keys, and looked up with one `MGET`.
 #[tokio::test]
 async fn the_cache_jti_store_is_single_use_and_apart_from_app_keys() {
-    use rustango::auth::jti_store::{CacheJtiStore, JtiStore as _};
+    use rustango::auth::jti_store::JtiStore as _;
     let _g = live_lock().lock().await;
     let Some(redis) = cache().await else {
         return;
     };
     redis.clear().await.expect("start from an empty db");
     let root: BoxedCache = Arc::new(redis);
-    let exp = chrono::Utc::now().timestamp() + 60;
+    let exp = Utc::now().timestamp() + 60;
     let (a, b) = (
         CacheJtiStore::new(root.clone()).unwrap(),
         CacheJtiStore::new(root.clone()).unwrap(),
@@ -267,7 +269,7 @@ async fn the_cache_jti_store_is_single_use_and_apart_from_app_keys() {
 #[cfg(feature = "tenancy")]
 #[tokio::test]
 async fn the_cache_jti_store_is_per_tenant() {
-    use rustango::auth::jti_store::{CacheJtiStore, JtiStore as _};
+    use rustango::auth::jti_store::JtiStore as _;
     use rustango::cache::CacheScope;
     use rustango::core::tenant::TenantSlug;
     let _g = live_lock().lock().await;
@@ -276,7 +278,7 @@ async fn the_cache_jti_store_is_per_tenant() {
     };
     redis.clear().await.expect("start from an empty db");
     let root: BoxedCache = Arc::new(redis);
-    let exp = chrono::Utc::now().timestamp() + 60;
+    let exp = Utc::now().timestamp() + 60;
     let global = CacheJtiStore::new(root.clone()).unwrap();
     assert!(global.mark_used("r1", exp).await.unwrap());
     let acme = CacheScope::for_tenant(root.clone(), &TenantSlug::new(1, "acme"));

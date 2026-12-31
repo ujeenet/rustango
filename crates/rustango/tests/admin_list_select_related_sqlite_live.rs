@@ -9,7 +9,7 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::core::{ListSelectRelated, Model as _};
 use rustango::sql::{ForeignKey, Pool};
-use rustango::Model;
+use rustango::{sql, Auto, Model};
 use tower::ServiceExt;
 
 // Plain target table the parent FK points at.
@@ -18,7 +18,7 @@ use tower::ServiceExt;
 #[allow(dead_code)]
 pub struct LsrAuthor {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     name: String,
 }
@@ -29,7 +29,7 @@ pub struct LsrAuthor {
 #[allow(dead_code)]
 pub struct LsrDefaultPost {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     title: String,
     author_id: ForeignKey<LsrAuthor, i64>,
@@ -44,7 +44,7 @@ pub struct LsrDefaultPost {
 #[allow(dead_code)]
 pub struct LsrOffPost {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     title: String,
     author_id: ForeignKey<LsrAuthor, i64>,
@@ -59,7 +59,7 @@ pub struct LsrOffPost {
 #[allow(dead_code)]
 pub struct LsrOnlyPost {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     title: String,
     author_id: ForeignKey<LsrAuthor, i64>,
@@ -104,13 +104,13 @@ async fn build_pool() -> Pool {
             "author_id" INTEGER NOT NULL REFERENCES "lsr_author"("id")
         )"#,
     ] {
-        rustango::sql::raw_execute_pool(ddl, Vec::new(), &pool)
+        sql::raw_execute_pool(ddl, Vec::new(), &pool)
             .await
             .expect("create");
     }
     // Seed one author + one post in each table; author's name should
     // appear in the JOIN-on cells but NOT when joins are off.
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         r#"INSERT INTO "lsr_author" ("name") VALUES ('Asimov')"#,
         Vec::new(),
         &pool,
@@ -119,7 +119,7 @@ async fn build_pool() -> Pool {
     .expect("seed author");
     for table in ["lsr_default_post", "lsr_off_post"] {
         let sql = format!(r#"INSERT INTO "{table}" ("title", "author_id") VALUES ('Hello', 1)"#);
-        rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
+        sql::raw_execute_pool(&sql, Vec::new(), &pool)
             .await
             .expect("seed");
     }

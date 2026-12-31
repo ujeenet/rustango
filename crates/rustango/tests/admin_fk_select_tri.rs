@@ -8,13 +8,17 @@
 ))]
 
 use axum::body::Body;
+use axum::http::request::Parts;
 use axum::http::{header, Request, StatusCode};
+use chrono::Utc;
 use http_body_util::BodyExt;
+use rustango::admin::Builder;
 use rustango::core::{Filter, Op, SqlValue};
 use rustango::prelude::*;
 use rustango::sql::{Auto, Pool};
 use rustango::testkit::assertions::QueryCounter;
 use rustango::{tri_dialect_test, Model};
+use serde_json::Value;
 use tower::ServiceExt as _;
 
 /// The queryset hook shows owner 1's live teams only.
@@ -28,10 +32,10 @@ pub struct Team {
     pub name: String,
     pub owner_id: i64,
     #[rustango(soft_delete)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<chrono::DateTime<Utc>>,
 }
 
-fn owner_one(_: &axum::http::request::Parts) -> Vec<Filter> {
+fn owner_one(_: &Parts) -> Vec<Filter> {
     vec![Filter::new("owner_id", Op::Eq, SqlValue::I64(1))]
 }
 rustango::register_queryset_scope!("fks_team", owner_one);
@@ -47,7 +51,7 @@ pub struct Label {
     pub name: String,
 }
 
-fn not_hush(_: &axum::http::request::Parts, row: Option<&serde_json::Value>) -> bool {
+fn not_hush(_: &Parts, row: Option<&Value>) -> bool {
     row.and_then(|r| r["name"].as_str())
         .is_none_or(|n| !n.starts_with("hush"))
 }
@@ -221,18 +225,18 @@ async fn setup(pool: &Pool) {
     fresh_table::<Loan>(pool).await;
 }
 
-fn admin(pool: &Pool) -> rustango::admin::Builder {
-    rustango::admin::Builder::new(pool.clone()).admin_prefix("")
+fn admin(pool: &Pool) -> Builder {
+    Builder::new(pool.clone()).admin_prefix("")
 }
 
-async fn send(admin: rustango::admin::Builder, req: Request<Body>) -> (StatusCode, String) {
+async fn send(admin: Builder, req: Request<Body>) -> (StatusCode, String) {
     let res = admin.build().oneshot(req).await.unwrap();
     let status = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-async fn page_as(admin: rustango::admin::Builder, uri: &str) -> String {
+async fn page_as(admin: Builder, uri: &str) -> String {
     let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
     let (status, body) = send(admin, req).await;
     assert_eq!(status, StatusCode::OK, "{uri}: {body}");
@@ -305,7 +309,7 @@ async fn team(pool: &Pool, name: &str, owner_id: i64, deleted: bool) -> i64 {
         id: Auto::default(),
         name: name.into(),
         owner_id,
-        deleted_at: deleted.then(chrono::Utc::now),
+        deleted_at: deleted.then(Utc::now),
     };
     t.insert(pool).await.expect("insert team");
     *t.id.get().expect("pk")
@@ -809,7 +813,7 @@ async fn a_number_names_a_row(pool: &Pool) {
     let detail = page(pool, &format!("/fks_flight/{}", flight.id.get().unwrap())).await;
     assert!(detail.contains("4711"), "{detail}");
     let found = page(pool, "/fks_gate/__autocomplete").await;
-    let found: serde_json::Value = serde_json::from_str(&found).unwrap();
+    let found: Value = serde_json::from_str(&found).unwrap();
     assert_eq!(found["results"][0]["text"], "4711", "{found}");
 }
 

@@ -4,6 +4,7 @@
 //! or for an op with no state inverse.
 
 use std::collections::{BTreeSet, HashMap};
+use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use super::format::{Kind, Op};
@@ -23,8 +24,8 @@ pub(crate) struct TipPlanner {
     planned: Mutex<HashMap<BTreeSet<usize>, Arc<State>>>,
 }
 
-impl std::fmt::Debug for TipPlanner {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for TipPlanner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TipPlanner")
             .field("target", &self.target)
             .field("files", &self.order.len())

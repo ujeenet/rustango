@@ -9,14 +9,14 @@
 
 use rustango::core::Model as _;
 use rustango::migrate::SchemaSnapshot;
-use rustango::Model;
+use rustango::{Auto, Model};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "m2mthrough_person")]
 #[allow(dead_code)]
 pub struct M2mthroughPerson {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     name: String,
 }
@@ -27,7 +27,7 @@ pub struct M2mthroughPerson {
 #[allow(dead_code)]
 pub struct M2mthroughMembership {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     person_id: i64,
     group_id: i64,
     date_joined: chrono::NaiveDate,
@@ -50,7 +50,7 @@ pub struct M2mthroughMembership {
 #[allow(dead_code)]
 pub struct M2mthroughGroup {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     name: String,
 }
@@ -63,7 +63,7 @@ pub struct M2mthroughGroup {
 #[allow(dead_code)]
 pub struct M2mthroughTag {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     label: String,
 }
@@ -82,7 +82,7 @@ pub struct M2mthroughTag {
 #[allow(dead_code)]
 pub struct M2mthroughPost {
     #[rustango(primary_key)]
-    id: rustango::Auto<i64>,
+    id: Auto<i64>,
     #[rustango(max_length = 200)]
     title: String,
 }

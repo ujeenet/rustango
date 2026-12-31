@@ -43,6 +43,7 @@
 //!
 //! [`CSP_NONCE_PLACEHOLDER`]: crate::middleware::csp_nonce::CSP_NONCE_PLACEHOLDER
 
+use crate::middleware::after::After;
 use std::sync::{Arc, OnceLock};
 
 use axum::body::Body;
@@ -229,11 +230,8 @@ where
 {
     type Response = Response<Body>;
     type Error = S::Error;
-    type Future = crate::middleware::after::After<
-        tokio::task::futures::TaskLocalFuture<Nonce, S::Future>,
-        Nonce,
-        Response<Body>,
-    >;
+    type Future =
+        After<tokio::task::futures::TaskLocalFuture<Nonce, S::Future>, Nonce, Response<Body>>;
 
     fn poll_ready(
         &mut self,
@@ -255,7 +253,7 @@ where
         // In scope for the inner `call` and every poll of its future.
         let inner = CURRENT_NONCE.sync_scope(nonce.clone(), || self.inner.call(req));
         let scoped = CURRENT_NONCE.scope(nonce.clone(), inner);
-        crate::middleware::after::After::new(scoped, nonce, substitute_nonce)
+        After::new(scoped, nonce, substitute_nonce)
     }
 }
 
@@ -295,7 +293,7 @@ mod tests {
     use axum::http::header::{HeaderName, HeaderValue};
     use axum::http::Request;
     use axum::routing::get;
-    use axum::Extension;
+    use axum::{body, Extension};
     use tower::ServiceExt;
 
     #[test]
@@ -340,9 +338,7 @@ mod tests {
             .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         let body = std::str::from_utf8(&bytes).unwrap();
         // Each call generates a fresh 22-char token.
         assert_eq!(body.len(), 22);
@@ -456,9 +452,7 @@ mod tests {
             .to_str()
             .unwrap()
             .to_owned();
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         let body = std::str::from_utf8(&bytes).unwrap();
         let body_nonce = body.strip_prefix("nonce=").unwrap();
         assert!(
@@ -485,9 +479,7 @@ mod tests {
             .to_str()
             .unwrap()
             .to_owned();
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         let body = std::str::from_utf8(&bytes).unwrap();
         assert_eq!(body.len(), 22);
         assert_eq!(csp, format!("'nonce-{body}'"));
@@ -534,9 +526,7 @@ mod tests {
             .to_str()
             .unwrap()
             .to_owned();
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let bytes = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         let body = std::str::from_utf8(&bytes).unwrap();
         assert_eq!(csp, format!("'nonce-{body}'"));
     }
@@ -554,9 +544,7 @@ mod tests {
                 .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
                 .await
                 .unwrap();
-            let body = axum::body::to_bytes(resp.into_body(), 1 << 16)
-                .await
-                .unwrap();
+            let body = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
             // 8 bytes -> 11 base64url chars.
             assert_eq!(body.len(), 11, "bytes = {bytes}");
         }
@@ -589,9 +577,7 @@ mod tests {
             .iter()
             .map(|v| v.to_str().unwrap().to_owned())
             .collect();
-        let body = axum::body::to_bytes(resp.into_body(), 1 << 16)
-            .await
-            .unwrap();
+        let body = body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
         let nonce = std::str::from_utf8(&body).unwrap();
         assert_eq!(
             lines,

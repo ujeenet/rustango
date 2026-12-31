@@ -4,15 +4,19 @@
 //! The cookie is bound to the tenant and signed in its own domain, so it never
 //! passes as an admin or tenant console cookie, nor they as it.
 
+use super::routes;
+use crate::sql::{ExecError, Pool, UnsavedRow};
 use std::convert::Infallible;
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::signed_cookie::{secure_cookies, PasswordFingerprint, SessionSecret};
-use crate::auth::User;
-use crate::core::tenant::TenantSlug;
+use crate::auth::signed_cookie::{
+    secure_cookies, PasswordFingerprint, SealError, SealedToken, SessionSecret,
+};
+use crate::auth::{signed_cookie, User};
+use crate::core::tenant::{Org, TenantSlug};
 
 /// Member session cookie name. Distinct from `rustango_tenant_session`
 /// and `rustango_op_session` so a host serving both member and admin
@@ -112,11 +116,11 @@ impl crate::auth::signed_cookie::Expiring for MemberSessionPayload {
     }
 }
 
-impl From<crate::auth::signed_cookie::SealError> for MemberSessionError {
-    fn from(e: crate::auth::signed_cookie::SealError) -> Self {
+impl From<SealError> for MemberSessionError {
+    fn from(e: SealError) -> Self {
         match e {
-            crate::auth::signed_cookie::SealError::BadSignature => Self::BadSignature,
-            crate::auth::signed_cookie::SealError::Expired => Self::Expired,
+            SealError::BadSignature => Self::BadSignature,
+            SealError::Expired => Self::Expired,
             _ => Self::Malformed,
         }
     }
@@ -125,7 +129,7 @@ impl From<crate::auth::signed_cookie::SealError> for MemberSessionError {
 /// Serialize and sign a member payload over the domain-tagged message.
 #[must_use]
 pub fn encode(secret: &SessionSecret, payload: &MemberSessionPayload) -> String {
-    crate::auth::signed_cookie::SealedToken::seal(secret.key(), MEMBER_DOMAIN_TAG, payload)
+    SealedToken::seal(secret.key(), MEMBER_DOMAIN_TAG, payload)
 }
 
 /// Verify, deserialize, and tenant/audience-bind-check a member cookie
@@ -144,8 +148,7 @@ pub fn decode(
     tenant: &TenantSlug,
     value: &str,
 ) -> Result<MemberSessionPayload, MemberSessionError> {
-    let payload: MemberSessionPayload =
-        crate::auth::signed_cookie::SealedToken::open(secret.key(), MEMBER_DOMAIN_TAG, value)?;
+    let payload: MemberSessionPayload = SealedToken::open(secret.key(), MEMBER_DOMAIN_TAG, value)?;
     if payload.aud != "member" {
         return Err(MemberSessionError::WrongAudience);
     }
@@ -178,7 +181,7 @@ pub fn mint_cookie(
     user: &User,
     tenant: &TenantSlug,
     ttl: i64,
-) -> Result<String, crate::sql::UnsavedRow> {
+) -> Result<String, UnsavedRow> {
     mint_cookie_at(secret, user, tenant, ttl, "/")
 }
 
@@ -192,12 +195,12 @@ pub fn mint_cookie(
 pub fn mint_cookie_for(
     secret: &SessionSecret,
     user: &User,
-    org: &crate::core::tenant::Org,
+    org: &Org,
     request_path: &str,
     ttl: i64,
-) -> Result<String, crate::sql::UnsavedRow> {
+) -> Result<String, UnsavedRow> {
     let tenant = TenantSlug::new(org.id.require()?, org.slug.as_str());
-    let path = super::routes::cookie_path(org, request_path);
+    let path = routes::cookie_path(org, request_path);
     mint_cookie_at(secret, user, &tenant, ttl, path)
 }
 
@@ -208,11 +211,11 @@ pub(super) fn mint_cookie_at(
     tenant: &TenantSlug,
     ttl: i64,
     path: &str,
-) -> Result<String, crate::sql::UnsavedRow> {
+) -> Result<String, UnsavedRow> {
     let uid = user.id.require()?;
     let pwf = PasswordFingerprint::of(secret, &user.password_hash);
     let mut payload = MemberSessionPayload::new(uid, tenant, ttl, pwf);
-    payload.iat = crate::auth::signed_cookie::issued_at(user.sessions_revoked_at);
+    payload.iat = signed_cookie::issued_at(user.sessions_revoked_at);
     let value = encode(secret, &payload);
     Ok(format!(
         "{MEMBER_COOKIE}={value}; HttpOnly; SameSite=Lax; Path={path}; Max-Age={ttl}{s}",
@@ -239,7 +242,7 @@ pub(super) fn clear_cookie_at(path: &str) -> String {
 ///
 /// # Errors
 /// [`crate::sql::ExecError`] when the cut-off cannot be stored.
-pub async fn logout(pool: &crate::sql::Pool, user: &User) -> Result<String, crate::sql::ExecError> {
+pub async fn logout(pool: &Pool, user: &User) -> Result<String, ExecError> {
     revoke_member_sessions(pool, user).await?;
     Ok(clear_cookie())
 }
@@ -251,24 +254,20 @@ pub async fn logout(pool: &crate::sql::Pool, user: &User) -> Result<String, crat
 /// # Errors
 /// [`crate::sql::ExecError`] when the cut-off cannot be stored.
 pub async fn logout_at(
-    pool: &crate::sql::Pool,
+    pool: &Pool,
     user: &User,
-    org: &crate::core::tenant::Org,
+    org: &Org,
     request_path: &str,
-) -> Result<String, crate::sql::ExecError> {
+) -> Result<String, ExecError> {
     revoke_member_sessions(pool, user).await?;
-    let path = super::routes::cookie_path(org, request_path);
+    let path = routes::cookie_path(org, request_path);
     Ok(clear_cookie_at(path))
 }
 
-async fn revoke_member_sessions(
-    pool: &crate::sql::Pool,
-    user: &User,
-) -> Result<(), crate::sql::ExecError> {
+async fn revoke_member_sessions(pool: &Pool, user: &User) -> Result<(), ExecError> {
     if let Some(&id) = user.id.get() {
         // No cookie here, so no skew cover: the cut-off is this node's clock.
-        crate::auth::signed_cookie::revoke_sessions::<User>(pool, id, user.sessions_revoked_at, 0)
-            .await?;
+        signed_cookie::revoke_sessions::<User>(pool, id, user.sessions_revoked_at, 0).await?;
     }
     Ok(())
 }
@@ -350,6 +349,7 @@ pub(super) fn extract_cookie(parts: &Parts, name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use base64::Engine as _;
+    use chrono::Utc;
 
     use super::*;
     use crate::tenancy::session::SessionError;
@@ -368,7 +368,7 @@ mod tests {
     #[test]
     fn mint_cookie_refuses_an_unsaved_user() {
         let user = crate::testkit::user();
-        let tenant = crate::core::tenant::TenantSlug::new(1, "acme");
+        let tenant = TenantSlug::new(1, "acme");
         assert!(mint_cookie(&secret(), &user, &tenant, 60).is_err());
     }
 
@@ -389,12 +389,8 @@ mod tests {
         // never matches.
         let s = secret();
         let member_value = encode(&s, &MemberSessionPayload::new(7, &acme(), 3600, fp()));
-        let err = tenant_console::decode(
-            &s,
-            &crate::core::tenant::TenantSlug::new(1, "acme"),
-            &member_value,
-        )
-        .unwrap_err();
+        let err =
+            tenant_console::decode(&s, &TenantSlug::new(1, "acme"), &member_value).unwrap_err();
         assert!(
             matches!(err, SessionError::BadSignature),
             "member cookie must not validate as a tenant cookie, got {err:?}"
@@ -408,7 +404,7 @@ mod tests {
             &s,
             &tenant_console::TenantSessionPayload::new(
                 crate::core::UserId::new(7),
-                &crate::core::tenant::TenantSlug::new(1, "acme"),
+                &TenantSlug::new(1, "acme"),
                 3600,
                 fp(),
             ),
@@ -425,12 +421,7 @@ mod tests {
         let s = secret();
         let value = encode(&s, &MemberSessionPayload::new(7, &acme(), 3600, fp()));
         assert_eq!(
-            decode(
-                &s,
-                &crate::core::tenant::TenantSlug::new(2, "globex"),
-                &value
-            )
-            .unwrap_err(),
+            decode(&s, &TenantSlug::new(2, "globex"), &value).unwrap_err(),
             MemberSessionError::WrongTenant
         );
     }
@@ -459,8 +450,8 @@ mod tests {
         );
     }
 
-    fn acme() -> crate::core::tenant::TenantSlug {
-        crate::core::tenant::TenantSlug::new(1, "acme")
+    fn acme() -> TenantSlug {
+        TenantSlug::new(1, "acme")
     }
 
     /// A tenant that reuses a purged tenant's slug refuses its member cookies,
@@ -469,7 +460,7 @@ mod tests {
     fn member_decode_rejects_a_purged_tenants_cookie() {
         let s = secret();
         let value = encode(&s, &MemberSessionPayload::new(7, &acme(), 3600, fp()));
-        let heir = crate::core::tenant::TenantSlug::new(2, "acme");
+        let heir = TenantSlug::new(2, "acme");
         assert_eq!(
             decode(&s, &heir, &value).unwrap_err(),
             MemberSessionError::WrongTenant
@@ -479,9 +470,9 @@ mod tests {
         json.as_object_mut().unwrap().remove("org");
         let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(serde_json::to_vec(&json).unwrap());
-        let sig = crate::auth::signed_cookie::sign_tagged(&s, MEMBER_DOMAIN_TAG, b64.as_bytes());
+        let sig = signed_cookie::sign_tagged(&s, MEMBER_DOMAIN_TAG, b64.as_bytes());
         let sig_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig);
-        let zero = crate::core::tenant::TenantSlug::new(0, "acme");
+        let zero = TenantSlug::new(0, "acme");
         assert_eq!(
             decode(&s, &zero, &format!("{b64}.{sig_b64}")).unwrap_err(),
             MemberSessionError::Malformed
@@ -497,8 +488,8 @@ mod tests {
             uid: 7,
             slug: "acme".to_owned(),
             org: 1,
-            exp: chrono::Utc::now().timestamp() + 3600,
-            iat: chrono::Utc::now().timestamp(),
+            exp: Utc::now().timestamp() + 3600,
+            iat: Utc::now().timestamp(),
             aud: "admin".to_owned(),
             pwf: fp(),
         };

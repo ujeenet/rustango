@@ -52,6 +52,8 @@
 //!
 //! [`apply_to_tera`]: crate::templates::extensions::apply_to_tera
 
+#[cfg(feature = "template_views")]
+use crate::http::urls;
 use tera::Tera;
 
 pub use crate::text::tera_adapter::{
@@ -147,8 +149,8 @@ fn register_framework(tera: &mut Tera) {
         );
         crate::text::lorem::register_functions(tera);
         crate::forms::csrf::register_csrf_filter(tera);
-        crate::http::urls::register_url_tag(tera);
-        crate::http::urls::register_querystring_filter(tera);
+        urls::register_url_tag(tera);
+        urls::register_querystring_filter(tera);
     }
 }
 
@@ -330,7 +332,9 @@ macro_rules! register_template_function {
 
 #[cfg(test)]
 mod tests {
+    use crate::templates::extensions;
     use std::collections::HashMap;
+    use std::fs;
 
     use serde_json::Value;
 
@@ -342,7 +346,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut bytes = vec![0xEF, 0xBB, 0xBF];
         bytes.extend(b"<p>{{ x }}</p>");
-        std::fs::write(dir.path().join("page.html"), bytes).unwrap();
+        fs::write(dir.path().join("page.html"), bytes).unwrap();
         let tera = html_tera_from_glob(&format!("{}/*.html", dir.path().display())).unwrap();
         let mut ctx = tera::Context::new();
         ctx.insert("x", "hi");
@@ -500,7 +504,7 @@ mod tests {
     #[test]
     fn html_tera_from_glob_escapes_tera_files() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::fs::write(dir.path().join("p.tera"), "{{ x }}").unwrap();
+        fs::write(dir.path().join("p.tera"), "{{ x }}").unwrap();
         let tera = html_tera_from_glob(&format!("{}/**/*", dir.path().display())).unwrap();
         let mut ctx = tera::Context::new();
         ctx.insert("x", "<script>");
@@ -519,18 +523,12 @@ mod tests {
     /// in a function body, so the real wiring is tested elsewhere.
     #[test]
     fn fn_pointer_coercion_smoke_test() {
-        fn upper(
-            v: &Value,
-            _args: &HashMap<String, Value>,
-        ) -> crate::templates::extensions::Result<Value> {
+        fn upper(v: &Value, _args: &HashMap<String, Value>) -> extensions::Result<Value> {
             Ok(Value::String(v.as_str().unwrap_or("").to_uppercase()))
         }
         let f: TeraFilterFn = upper;
         let mut tera = Tera::default();
-        tera.register_filter(
-            "upper_custom",
-            crate::templates::extensions::adapt_filter(f),
-        );
+        tera.register_filter("upper_custom", extensions::adapt_filter(f));
         tera.add_raw_template("t.html", r#"{{ "hi" | upper_custom }}"#)
             .unwrap();
         let r = tera.render("t.html", &tera::Context::new()).unwrap();

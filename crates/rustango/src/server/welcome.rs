@@ -15,6 +15,7 @@
 //! It names models and commands, so off the `dev` and `test` tiers it says
 //! only that the app is running.
 
+use crate::env;
 use axum::http::header;
 use axum::response::{Html, Response};
 use axum::routing::get;
@@ -62,7 +63,7 @@ impl Welcome {
     /// The page. Off the `dev` and `test` tiers it has no models, commands or
     /// version.
     pub fn render(&self) -> Html<String> {
-        if !crate::env::is_dev_tier(&crate::env::tier_from_env()) {
+        if !env::is_dev_tier(&env::tier_from_env()) {
             return Html(self.plain());
         }
         let model = inventory::iter::<ModelEntry>

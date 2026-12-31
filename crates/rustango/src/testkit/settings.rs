@@ -104,6 +104,7 @@ pub fn has_overlay() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[tokio::test]
     async fn current_outside_overlay_returns_default() {
@@ -144,11 +145,11 @@ mod tests {
         b.database.url = Some("beta".into());
 
         let ta = tokio::spawn(with_overridden(a, async move {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
             current().database.url
         }));
         let tb = tokio::spawn(with_overridden(b, async move {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
             current().database.url
         }));
         let (got_a, got_b) = (ta.await.unwrap(), tb.await.unwrap());

@@ -5,6 +5,7 @@
 //! (see `CONFIG_SUFFIXES`): adding a field must not break a struct literal.
 //! A struct that stays literal-constructible goes in `OPEN_STRUCTS`.
 
+use std::fs;
 use std::path::Path;
 
 #[path = "support/rust_files.rs"]
@@ -110,7 +111,7 @@ fn exhaustive_public_enums() -> Vec<String> {
     rust_files(&src, &mut files);
     let mut found = Vec::new();
     for file in files {
-        let text = std::fs::read_to_string(&file).expect("read source");
+        let text = fs::read_to_string(&file).expect("read source");
         let lines: Vec<&str> = text.lines().collect();
         for (i, line) in lines.iter().enumerate() {
             let Some(rest) = line.trim_start().strip_prefix("pub enum ") else {
@@ -153,7 +154,7 @@ fn every_closed_entry_names_an_unmarked_enum() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for (key, _why) in CLOSED {
         let (rel, name) = key.split_once(':').unwrap();
-        let text = std::fs::read_to_string(root.join(rel))
+        let text = fs::read_to_string(root.join(rel))
             .unwrap_or_else(|_| panic!("CLOSED names a missing file `{rel}`"));
         let line = text
             .lines()
@@ -223,7 +224,7 @@ fn exhaustive_config_structs() -> Vec<String> {
     rust_files(&src, &mut files);
     let mut found = Vec::new();
     for file in files {
-        let text = std::fs::read_to_string(&file).expect("read source");
+        let text = fs::read_to_string(&file).expect("read source");
         let lines: Vec<&str> = text.lines().collect();
         for (i, line) in lines.iter().enumerate() {
             let Some(rest) = line.trim_start().strip_prefix("pub struct ") else {
@@ -301,7 +302,7 @@ fn every_open_struct_entry_names_an_unmarked_struct() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for (key, _why) in OPEN_STRUCTS {
         let (rel, name) = key.split_once(':').unwrap();
-        let text = std::fs::read_to_string(root.join(rel))
+        let text = fs::read_to_string(root.join(rel))
             .unwrap_or_else(|_| panic!("OPEN_STRUCTS names a missing file `{rel}`"));
         let lines: Vec<&str> = text.lines().collect();
         let at = lines

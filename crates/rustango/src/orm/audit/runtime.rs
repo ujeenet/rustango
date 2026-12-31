@@ -1,6 +1,7 @@
 //! Audit entries for the rows of a runtime model, which no derive made: they
 //! are read as JSON, and `audit_track` names their columns.
 
+use crate::sql;
 use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
@@ -14,7 +15,7 @@ use crate::core::{
     BulkInsertQuery, BulkUpdateQuery, ConflictClause, DeleteQuery, Expr, FieldSchema, InsertQuery,
     LockMode, ModelEntry, ModelSchema, OrderItem, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
 };
-use crate::sql::{DialectKind, ExecError, PoolTx};
+use crate::sql::{executor, DialectKind, ExecError, PoolTx};
 
 /// Whether each write of `model` leaves an entry: a runtime model with
 /// `audit_track`. A derived one has recorders of its own.
@@ -74,7 +75,7 @@ async fn read(
         silent_on_sqlite: true,
         ..LockMode::default()
     });
-    let found = crate::sql::select_rows_as_json_strict_tx(tx, &select, &cells).await?;
+    let found = sql::select_rows_as_json_strict_tx(tx, &select, &cells).await?;
     let row = |json: Value| {
         let value = |f: &&'static FieldSchema| {
             let v = &json[f.name];
@@ -175,7 +176,7 @@ pub(crate) async fn update(
         let these = pk_in(model, part.to_vec())?;
         let before = read(tx, model, these.clone()).await?;
         let part = UpdateQuery::new(model, query.set.clone(), these.clone());
-        affected += crate::sql::update_tx(&part, tx).await?;
+        affected += sql::update_tx(&part, tx).await?;
         let now = match &moved {
             Some(to) => pk_in(model, vec![to.clone()])?,
             None => these,
@@ -206,7 +207,7 @@ pub(crate) async fn update_many(
         let these = pk_in(model, keys)?;
         let before = read(tx, model, these.clone()).await?;
         let part = BulkUpdateQuery::new(model, query.update_columns.clone(), part.to_vec());
-        affected += crate::sql::bulk_update_on(&part, &mut *tx).await?;
+        affected += sql::bulk_update_on(&part, &mut *tx).await?;
         let after = read(tx, model, these).await?;
         let both = after.iter().zip(&before);
         let entries: Vec<_> = both.filter_map(|(a, b)| a.updated(model, b)).collect();
@@ -236,15 +237,15 @@ pub(crate) async fn insert_many(
 ) -> Result<(), ExecError> {
     let model = query.model;
     let pks = if tx.dialect().supports_returning() {
-        crate::sql::bulk_insert_pks_tx(tx, query).await?
+        sql::bulk_insert_pks_tx(tx, query).await?
     } else {
         let pk = key_of(model)?;
         let mut pks = Vec::with_capacity(query.rows.len());
         for row in &query.rows {
             let one = InsertQuery::new(model, query.columns.clone(), row.clone())
                 .returning(vec![pk.column]);
-            let returned = crate::sql::insert_returning_tx(&one, tx).await?;
-            pks.push(crate::sql::inserted_pk(&one, &returned, pk)?);
+            let returned = sql::insert_returning_tx(&one, tx).await?;
+            pks.push(sql::inserted_pk(&one, &returned, pk)?);
         }
         pks
     };
@@ -277,13 +278,13 @@ pub(crate) async fn upsert(
     let locks_new_keys = tx.dialect().kind() != DialectKind::Postgres;
     let mut before = read_all(tx, model, same).await?;
     if locks_new_keys || before.len() >= query.rows.len() {
-        crate::sql::executor::bulk_insert_owned_on(query, &mut *tx).await?;
+        executor::bulk_insert_owned_on(query, &mut *tx).await?;
     } else {
         // PostgreSQL locks no key that is not there yet, so another writer may
         // add it after the look above. First add what is new, then look again.
         let mut fresh = query.clone();
         fresh.on_conflict = Some(ConflictClause::DoNothing);
-        let added = crate::sql::bulk_insert_pks_tx(tx, &fresh).await?;
+        let added = sql::bulk_insert_pks_tx(tx, &fresh).await?;
         if added.len() < query.rows.len() {
             before = read_all(tx, model, same).await?;
             for part in added.chunks(BULK_AUDIT_CHUNK) {
@@ -291,7 +292,7 @@ pub(crate) async fn upsert(
                     before.remove(&row.key);
                 }
             }
-            crate::sql::executor::bulk_insert_owned_on(query, &mut *tx).await?;
+            executor::bulk_insert_owned_on(query, &mut *tx).await?;
         }
     }
     let mut told = HashSet::new();

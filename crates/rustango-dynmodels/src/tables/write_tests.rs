@@ -4,9 +4,11 @@
 use axum::body::{to_bytes, Body};
 use axum::http::Request;
 use axum::response::IntoResponse as _;
+use axum::Router;
 use rustango::auth::{AuthenticatedUser, UserId};
 use rustango::core::SqlValue;
 use rustango::http::api_errors::ApiError;
+use rustango::sql;
 use rustango::testkit::matrix::live_lock;
 use serde_json::{json, Map, Value};
 
@@ -109,11 +111,11 @@ async fn the_wrong_row_of_many_has_its_number() {
     }
 }
 
-async fn post(app: &axum::Router, body: &Map<String, Value>) -> (u16, Value) {
+async fn post(app: &Router, body: &Map<String, Value>) -> (u16, Value) {
     post_to(app, "/api/ud_goods", body).await
 }
 
-async fn post_to(app: &axum::Router, to: &str, body: &Map<String, Value>) -> (u16, Value) {
+async fn post_to(app: &Router, to: &str, body: &Map<String, Value>) -> (u16, Value) {
     let req = Request::post(to).header("content-type", "application/json");
     let mut req = req.body(Body::from(json!(body).to_string())).unwrap();
     let root = AuthenticatedUser::new(UserId::new(1), "root").superuser(true);
@@ -630,7 +632,7 @@ async fn many_rows_in_the_callers_transaction() {
         let (at, pool) = (p.label, p.editor.pool());
         let m = codes(&p).await;
         for commit in [false, true] {
-            let mut tx = rustango::sql::transaction_pool(pool).await.unwrap();
+            let mut tx = sql::transaction_pool(pool).await.unwrap();
             let t = &mut tx;
             m.insert_many_on(&[code("a", 1), code("b", 1)], t)
                 .await
@@ -682,7 +684,7 @@ async fn an_upsert_in_the_callers_transaction() {
         p.editor.create(&spec, "").await.unwrap();
         let m = model(&p.editor, "ud_codes").await;
         m.insert(&code("a", 1), pool).await.unwrap();
-        let mut tx = rustango::sql::transaction_pool(pool).await.unwrap();
+        let mut tx = sql::transaction_pool(pool).await.unwrap();
         m.upsert_many_on(&[code("a", 2), code("b", 2)], &["code"], &mut tx)
             .await
             .unwrap();

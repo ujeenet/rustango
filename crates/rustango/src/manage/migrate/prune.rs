@@ -1,6 +1,11 @@
 //! `prune` and `audit-cleanup`.
 
 use super::*;
+use crate::orm::audit::Retention;
+use crate::orm::prunable;
+use crate::orm::prunable::PruneOptions;
+use std::sync::atomic::AtomicBool;
+use std::sync::{atomic, Arc};
 
 // =====================================================================
 // `manage prune` — bulk removal of stale rows from `Prunable` models.
@@ -58,7 +63,7 @@ pub(crate) fn parse_prune_args(args: &[String]) -> Result<PruneArgs, MigrateErro
 /// Refuse a `--model` or `--except` that names no registered table: ignored,
 /// a mistyped `--except` would delete the rows it was to keep.
 pub(crate) fn check_prune_names(args: &PruneArgs) -> Result<(), MigrateError> {
-    let known = crate::orm::prunable::registered_names();
+    let known = prunable::registered_names();
     let named = args.only.iter().chain(&args.except);
     if let Some(name) = named.into_iter().find(|n| !known.contains(&n.as_str())) {
         return Err(MigrateError::Validation(format!(
@@ -117,13 +122,13 @@ pub(crate) fn audit_retention(
     days: Option<i64>,
     keep_last: Option<i64>,
     yes: bool,
-) -> Result<crate::orm::audit::Retention, String> {
+) -> Result<Retention, String> {
     let configured = if days.is_none() && keep_last.is_none() {
         configured_retention_days()?
     } else {
         None
     };
-    crate::orm::audit::Retention::from_flags(days, keep_last, yes, configured)
+    Retention::from_flags(days, keep_last, yes, configured)
 }
 
 fn configured_retention_days() -> Result<Option<i64>, String> {
@@ -187,7 +192,7 @@ pub(super) async fn prune_cmd<W: Write>(
             w,
             "  --pretend        Count matching rows; skip the DELETE."
         )?;
-        let names = crate::orm::prunable::registered_names();
+        let names = prunable::registered_names();
         if names.is_empty() {
             writeln!(w)?;
             writeln!(w, "  (no prunable models currently registered)")?;
@@ -198,7 +203,7 @@ pub(super) async fn prune_cmd<W: Write>(
         return Ok(());
     }
     check_prune_names(&parsed)?;
-    let opts = crate::orm::prunable::PruneOptions {
+    let opts = PruneOptions {
         only: parsed.only,
         except: parsed.except,
         batch: parsed.batch,
@@ -210,27 +215,27 @@ pub(super) async fn prune_cmd<W: Write>(
 /// Set once the process is asked to stop, so a batched prune ends after its
 /// running batch. One for a whole command: later tenants must see it too.
 pub(crate) struct PruneStop {
-    asked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    asked: Arc<AtomicBool>,
     listener: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl PruneStop {
     /// Without batches the signals keep their default: they end the process.
-    pub(crate) fn listen(opts: &crate::orm::prunable::PruneOptions, pretend: bool) -> Self {
-        let asked = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+    pub(crate) fn listen(opts: &PruneOptions, pretend: bool) -> Self {
+        let asked = Arc::<AtomicBool>::default();
         let listener = (opts.batch.is_some() && !pretend).then(|| {
-            let asked = std::sync::Arc::clone(&asked);
+            let asked = Arc::clone(&asked);
             let signal = crate::server::shutdown::stop_requested();
             tokio::spawn(async move {
                 signal.await;
-                asked.store(true, std::sync::atomic::Ordering::Relaxed);
+                asked.store(true, atomic::Ordering::Relaxed);
             })
         });
         Self { asked, listener }
     }
 
     fn asked(&self) -> bool {
-        self.asked.load(std::sync::atomic::Ordering::Relaxed)
+        self.asked.load(atomic::Ordering::Relaxed)
     }
 }
 
@@ -245,14 +250,14 @@ impl Drop for PruneStop {
 /// Prune (or with `pretend` count) what `opts` selects on `pool`, and report it.
 pub(crate) async fn run_prune<W: Write>(
     pool: &Pool,
-    opts: &crate::orm::prunable::PruneOptions,
+    opts: &PruneOptions,
     pretend: bool,
     stop: &PruneStop,
     w: &mut W,
 ) -> Result<(), MigrateError> {
     use std::ops::ControlFlow;
     if pretend {
-        let reports = crate::orm::prunable::prune_pretend(pool, opts)
+        let reports = prunable::prune_pretend(pool, opts)
             .await
             .map_err(|e| MigrateError::during("prune --pretend", e))?;
         if reports.is_empty() {
@@ -271,7 +276,7 @@ pub(crate) async fn run_prune<W: Write>(
         }
         // Rows deleted per table so far, for a run that fails half-way.
         let mut done = std::collections::BTreeMap::new();
-        let result = crate::orm::prunable::prune_each_batch(pool, opts, |r| {
+        let result = prunable::prune_each_batch(pool, opts, |r| {
             done.insert(r.table.clone(), r.rows);
             if stop.asked() {
                 ControlFlow::Break(())

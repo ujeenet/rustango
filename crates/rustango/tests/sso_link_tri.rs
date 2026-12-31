@@ -2,17 +2,26 @@
 
 #![cfg(all(feature = "sso", feature = "tenancy"))]
 
+use chrono::{DateTime, TimeDelta, Utc};
 use rustango::auth::oauth2::NormalizedUser;
 use rustango::auth::sso::link::{
     create_link, linked_user, sign_in, Account, AccountLookup, EmailLookup, LinkRefusal, SsoLink,
 };
-use rustango::auth::sso::{list_enabled, resolve_by_slug, LinkSource, ProviderKey, SsoProvider};
+use rustango::auth::sso::{
+    link, list_enabled, resolve_by_slug, LinkSource, ProviderKey, SsoProvider,
+};
+use rustango::auth::User;
 use rustango::orm::casts::{Cast, EncryptedString};
-use rustango::sql::{Auto, Pool};
+use rustango::sql::{Auto, DialectKind, Pool};
+use rustango::testkit::matrix;
+use serde_json::{json, Value};
+use std::sync::OnceLock;
+use std::time::SystemTime;
+use tokio::sync::Mutex;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
-use rustango::{tri_dialect_test, Model};
+use rustango::{sql, testkit, tri_dialect_test, Model};
 
 #[path = "support/member_sign_in.rs"]
 mod member_sign_in;
@@ -42,22 +51,20 @@ pub struct LegacyProvider {
     #[rustango(max_length = 255)]
     pub scopes: Option<String>,
     #[rustango(auto_now_add)]
-    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Auto<DateTime<Utc>>,
     #[rustango(auto_now)]
-    pub updated_at: Auto<chrono::DateTime<chrono::Utc>>,
+    pub updated_at: Auto<DateTime<Utc>>,
 }
 
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::drop_table;
     std::env::set_var("RUSTANGO_SECRET_KEY", "sso-link-tri-key");
     drop_table(pool, "rustango_sso_links").await;
-    rustango::testkit::matrix::fresh_table::<SsoProvider>(pool).await;
-    rustango::auth::sso::link::ensure_table(pool)
-        .await
-        .expect("links table");
+    matrix::fresh_table::<SsoProvider>(pool).await;
+    link::ensure_table(pool).await.expect("links table");
     // `rustango_users` and the permission tables are shared with other
     // suites (and FK targets): create what is missing, never drop them.
-    rustango::testkit::migrate_framework(pool)
+    testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
 }
@@ -67,7 +74,7 @@ fn profile(sub: &str, email: &str) -> NormalizedUser {
         let mut v = NormalizedUser::new("oidc", sub);
         v.email = Some(email.into());
         v.email_verified = true;
-        v.raw = serde_json::json!({});
+        v.raw = json!({});
         v
     }
 }
@@ -130,7 +137,7 @@ async fn provider(pool: &Pool, slug: &str, allow_email_link: bool) {
 }
 
 async fn user(pool: &Pool, name: &str, email: &str) -> i64 {
-    let mut u = rustango::testkit::user();
+    let mut u = testkit::user();
     u.username = name.into();
     u.email = Some(email.into());
     u.insert(pool).await.expect("insert user");
@@ -197,7 +204,7 @@ async fn subject_match_is_exact(pool: &Pool) {
 async fn email_match_is_exact(pool: &Pool) {
     let key = app_key();
     // Unique per run: the shared user table keeps earlier runs' rows.
-    let n = std::time::SystemTime::now()
+    let n = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
@@ -212,7 +219,7 @@ async fn email_match_is_exact(pool: &Pool) {
     // database would call the same.
     let p = profile("g-accent", &format!("josé{n}@example.com"));
     let got = find_or_provision_app_member(pool, &key, true, &p, true).await;
-    if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
+    if pool.dialect().kind() == DialectKind::Mysql {
         assert_eq!(got, Ok(MemberSignIn::NotLinked), "ai_ci collides");
     } else {
         assert!(
@@ -277,7 +284,7 @@ async fn a_hand_made_link_gets_its_key(pool: &Pool) {
     let stored = SsoLink::objects().fetch(pool).await.unwrap();
     assert_eq!(
         stored[0].key_sha256,
-        rustango::auth::sso::link::key_sha256(key.issuer(), "sub-hand")
+        link::key_sha256(key.issuer(), "sub-hand")
     );
 }
 
@@ -360,41 +367,36 @@ async fn a_link_to_a_deleted_user_is_dropped(pool: &Pool) {
 
 /// Backdate a link, as one made for an earlier user with the same id.
 async fn age_link(pool: &Pool, subject: &str) {
-    age_link_by(pool, subject, chrono::TimeDelta::days(365)).await;
+    age_link_by(pool, subject, TimeDelta::days(365)).await;
 }
 
-async fn age_link_by(pool: &Pool, subject: &str, by: chrono::TimeDelta) {
+async fn age_link_by(pool: &Pool, subject: &str, by: TimeDelta) {
     use rustango::sql::UpdaterPool as _;
     SsoLink::objects()
         .filter("subject", subject.to_owned())
         .update()
-        .set("created_at", chrono::Utc::now() - by)
+        .set("created_at", Utc::now() - by)
         .execute(pool)
         .await
         .unwrap();
 }
 
 /// The stale-link policy is process-wide; the SQLite arm takes no live lock.
-fn policy_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+fn policy_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
 }
 
 /// A link older than its account: by default it is deleted and sign-in goes
 /// on as if unlinked; with `StaleLinks::Warn` it warns and still signs in
 /// (an imported `created_at` looks the same).
 async fn a_link_older_than_its_account(pool: &Pool) {
-    use chrono::{TimeDelta, Utc};
     use rustango::auth::sso::link::{set_stale_links, StaleLinks};
     let _g = policy_lock().lock().await;
     let key = app_key();
     let p = profile("sub-old", "new@example.com");
     let reused = Account::new(42, false, true).with_created_at(Utc::now());
-    assert_eq!(
-        rustango::auth::sso::link::stale_links(),
-        StaleLinks::Drop,
-        "the default"
-    );
+    assert_eq!(link::stale_links(), StaleLinks::Drop, "the default");
 
     set_stale_links(StaleLinks::Warn);
     create_link(pool, &key, "sub-old", 42).await.unwrap();
@@ -470,7 +472,7 @@ async fn a_link_older_than_its_account(pool: &Pool) {
 
 /// A tenant user and a link to it, with fresh names; `(id, subject, email)`.
 async fn user_with_link(pool: &Pool, tag: &str) -> (i64, String, String) {
-    let name = format!("{tag}-{}", chrono::Utc::now().timestamp_micros());
+    let name = format!("{tag}-{}", Utc::now().timestamp_micros());
     let email = format!("{name}@example.com");
     let uid = user(pool, &name, &email).await;
     let sub = format!("sub-{name}");
@@ -492,17 +494,13 @@ async fn signs_in(pool: &Pool, sub: &str, email: &str, uid: i64) -> bool {
 /// Editing `created_at` (a backfill, an import fix-up) keeps the user's
 /// links: the stale check reads the framework's `joined_at`.
 async fn editing_created_at_keeps_the_link(pool: &Pool) {
-    use rustango::auth::User;
     use rustango::sql::UpdaterPool as _;
     let _g = policy_lock().lock().await;
     let (uid, sub, email) = user_with_link(pool, "edited").await;
     User::objects()
         .filter("id", uid)
         .update()
-        .set(
-            "created_at",
-            chrono::Utc::now() + chrono::TimeDelta::days(2),
-        )
+        .set("created_at", Utc::now() + TimeDelta::days(2))
         .execute(pool)
         .await
         .unwrap();
@@ -516,21 +514,17 @@ async fn editing_created_at_keeps_the_link(pool: &Pool) {
 /// A new user under a deleted user's id gets a newer `joined_at`, so the
 /// old user's link is dropped, not inherited.
 async fn a_reused_id_drops_the_link(pool: &Pool) {
-    use rustango::auth::User;
     use rustango::sql::FetcherPool as _;
     let _g = policy_lock().lock().await;
     let (uid, sub, email) = user_with_link(pool, "reused").await;
-    age_link_by(pool, &sub, chrono::TimeDelta::days(1)).await;
-    joined_back(pool, uid, chrono::TimeDelta::days(2)).await;
+    age_link_by(pool, &sub, TimeDelta::days(1)).await;
+    joined_back(pool, uid, TimeDelta::days(2)).await;
     {
         use rustango::sql::UpdaterPool as _;
         User::objects()
             .filter("id", uid)
             .update()
-            .set(
-                "created_at",
-                chrono::Utc::now() - chrono::TimeDelta::days(2),
-            )
+            .set("created_at", Utc::now() - TimeDelta::days(2))
             .execute(pool)
             .await
             .unwrap();
@@ -548,7 +542,7 @@ async fn a_reused_id_drops_the_link(pool: &Pool) {
     assert!(old.joined().is_some(), "joined_at is read back");
     old.delete(pool).await.unwrap();
     // Same id and the same (copied) created_at: only joined_at tells them apart.
-    let mut again = rustango::testkit::user();
+    let mut again = testkit::user();
     again.id = Auto::Set(uid);
     again.username = old.username.clone();
     again.email = old.email.clone();
@@ -577,8 +571,7 @@ async fn manage(pool: &Pool, args: &[&str]) -> Result<String, String> {
 
 /// `uid`'s user row and `sub`'s link from a full dump, then deleted, so a
 /// load puts them back.
-async fn dump_and_delete(pool: &Pool, uid: i64, sub: &str) -> Vec<serde_json::Value> {
-    use rustango::auth::User;
+async fn dump_and_delete(pool: &Pool, uid: i64, sub: &str) -> Vec<Value> {
     use rustango::sql::FetcherPool as _;
     let out = manage(
         pool,
@@ -592,8 +585,8 @@ async fn dump_and_delete(pool: &Pool, uid: i64, sub: &str) -> Vec<serde_json::Va
     )
     .await
     .expect("dumpdata");
-    let all: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
-    let mine: Vec<serde_json::Value> = all
+    let all: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let mine: Vec<Value> = all
         .into_iter()
         .filter(|e| match e["model"].as_str() {
             Some("tenancy.User") => e["pk"] == uid,
@@ -616,7 +609,7 @@ async fn dump_and_delete(pool: &Pool, uid: i64, sub: &str) -> Vec<serde_json::Va
     mine
 }
 
-async fn load(pool: &Pool, fixture: &[serde_json::Value]) {
+async fn load(pool: &Pool, fixture: &[Value]) {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("fixture.json");
     std::fs::write(&path, serde_json::to_string(fixture).unwrap()).unwrap();
@@ -630,8 +623,8 @@ async fn load(pool: &Pool, fixture: &[serde_json::Value]) {
 async fn loaddata_keeps_a_user_and_its_link(pool: &Pool) {
     let _g = policy_lock().lock().await;
     let (uid, sub, email) = user_with_link(pool, "dumped").await;
-    age_link_by(pool, &sub, chrono::TimeDelta::days(3)).await;
-    joined_back(pool, uid, chrono::TimeDelta::days(4)).await;
+    age_link_by(pool, &sub, TimeDelta::days(3)).await;
+    joined_back(pool, uid, TimeDelta::days(4)).await;
     let fixture = dump_and_delete(pool, uid, &sub).await;
     assert!(
         fixture
@@ -651,13 +644,13 @@ async fn loaddata_keeps_a_user_and_its_link(pool: &Pool) {
 async fn loaddata_of_an_older_dump_keeps_the_link(pool: &Pool) {
     let _g = policy_lock().lock().await;
     let (uid, sub, email) = user_with_link(pool, "olddump").await;
-    age_link_by(pool, &sub, chrono::TimeDelta::days(3)).await;
+    age_link_by(pool, &sub, TimeDelta::days(3)).await;
     let mut fixture = dump_and_delete(pool, uid, &sub).await;
     for e in &mut fixture {
         let f = e["fields"].as_object_mut().unwrap();
         if f.remove("joined_at").is_some() {
-            let at = chrono::Utc::now() - chrono::TimeDelta::days(4);
-            f.insert("created_at".into(), serde_json::json!(at.to_rfc3339()));
+            let at = Utc::now() - TimeDelta::days(4);
+            f.insert("created_at".into(), json!(at.to_rfc3339()));
         }
     }
     load(pool, &fixture).await;
@@ -668,13 +661,12 @@ async fn loaddata_of_an_older_dump_keeps_the_link(pool: &Pool) {
 }
 
 /// Move `uid`'s `joined_at` back by `by`, as an import of an older account would.
-async fn joined_back(pool: &Pool, uid: i64, by: chrono::TimeDelta) {
-    use rustango::auth::User;
+async fn joined_back(pool: &Pool, uid: i64, by: TimeDelta) {
     use rustango::sql::UpdaterPool as _;
     User::objects()
         .filter("id", uid)
         .update()
-        .set("joined_at", chrono::Utc::now() - by)
+        .set("joined_at", Utc::now() - by)
         .execute(pool)
         .await
         .unwrap();
@@ -684,10 +676,9 @@ async fn joined_back(pool: &Pool, uid: i64, by: chrono::TimeDelta) {
 /// database clock, in UTC: MySQL's `CURRENT_TIMESTAMP` follows the session
 /// time zone, which the framework's connections pin to UTC.
 async fn the_db_default_joined_at_is_utc(pool: &Pool) {
-    use rustango::auth::User;
     use rustango::sql::FetcherPool as _;
-    let name = format!("rawjoin-{}", chrono::Utc::now().timestamp_micros());
-    rustango::sql::raw_execute_pool(
+    let name = format!("rawjoin-{}", Utc::now().timestamp_micros());
+    sql::raw_execute_pool(
         &format!(
             "INSERT INTO rustango_users (username, password_hash, is_superuser, active, \
              created_at, data) VALUES ('{name}', '', false, true, '2020-01-01 00:00:00', '{{}}')"
@@ -704,7 +695,7 @@ async fn the_db_default_joined_at_is_utc(pool: &Pool) {
         .unwrap()
         .remove(0);
     let joined = u.joined().expect("joined_at is read back");
-    let off = (chrono::Utc::now() - joined).num_minutes().abs();
+    let off = (Utc::now() - joined).num_minutes().abs();
     assert!(off < 60, "joined_at {joined} is {off} min off UTC now");
 }
 
@@ -719,7 +710,7 @@ async fn check_counts_links_older_than_their_user(pool: &Pool) {
         before,
         "a fresh link counted"
     );
-    age_link_by(pool, &sub, chrono::TimeDelta::days(2)).await;
+    age_link_by(pool, &sub, TimeDelta::days(2)).await;
     assert_eq!(tenant_stale_links(pool).await.unwrap(), before + 1);
 }
 
@@ -779,7 +770,7 @@ async fn resolve_reads_row_secret_and_flag(pool: &Pool) {
 }
 
 async fn a_table_without_the_flag_still_serves_logins(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<LegacyProvider>(pool).await;
+    matrix::fresh_table::<LegacyProvider>(pool).await;
     let mut p = LegacyProvider {
         id: Auto::default(),
         slug: "old".into(),
@@ -803,7 +794,7 @@ async fn a_table_without_the_flag_still_serves_logins(pool: &Pool) {
     assert!(!p.allow_email_link, "an unreadable flag is off");
     assert_eq!(p.sso.client_secret, "s3cret");
     // `check --deploy` reads the missing flag as off too, and names the provider.
-    let n = std::time::SystemTime::now()
+    let n = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
@@ -819,25 +810,25 @@ async fn a_table_without_the_flag_still_serves_logins(pool: &Pool) {
         9
     );
     // The legacy shape must not outlive the test in the shared database.
-    rustango::testkit::matrix::fresh_table::<SsoProvider>(pool).await;
+    matrix::fresh_table::<SsoProvider>(pool).await;
 }
 
 /// A database without the provider table holds no providers, at sign-in and in
 /// `check --deploy` alike, so a tenant falls through to the shared set.
 async fn a_missing_provider_table_holds_no_providers(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, "rustango_sso_providers").await;
+    matrix::drop_table(pool, "rustango_sso_providers").await;
     let found = resolve_by_slug(pool, "corp", "https://x/cb".into()).await;
     assert!(matches!(found, Ok(None)), "{found:?}");
     assert!(list_enabled(pool, "/login").await.is_empty());
     assert!(tenant_stranded(pool).await.is_empty());
-    rustango::testkit::matrix::fresh_table::<SsoProvider>(pool).await;
+    matrix::fresh_table::<SsoProvider>(pool).await;
 }
 
 /// The `check --deploy` scan: linking off, no link rows, existing users.
 async fn check_finds_providers_that_refuse_every_user(pool: &Pool) {
     use rustango::sql::FetcherPool as _;
     // Unique per run: the shared user tables keep earlier runs' rows.
-    let n = std::time::SystemTime::now()
+    let n = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
@@ -891,7 +882,7 @@ async fn check_finds_providers_that_refuse_every_user(pool: &Pool) {
         assert_eq!(check::admin_providers(pool).await.unwrap(), ["corp"]);
 
         use check::SharedSsoProvider;
-        rustango::testkit::matrix::fresh_table::<SharedSsoProvider>(pool).await;
+        matrix::fresh_table::<SharedSsoProvider>(pool).await;
         for (slug, allow) in [
             ("team", false),
             ("corp", false),
@@ -919,7 +910,7 @@ async fn check_finds_providers_that_refuse_every_user(pool: &Pool) {
             provider_id: team.id.get().copied().unwrap(),
             issuer: issuer.into(),
             subject: "sub-1".into(),
-            key_sha256: rustango::auth::sso::link::key_sha256(issuer, "sub-1"),
+            key_sha256: link::key_sha256(issuer, "sub-1"),
             user_id: 1,
             created_at: Auto::default(),
             provisioned: false,
@@ -937,7 +928,7 @@ async fn check_finds_providers_that_refuse_every_user(pool: &Pool) {
             .unwrap();
         assert_eq!(shared_stranded(pool, pool).await, ["off"]);
         // Other suites on this database recreate it through the migrations.
-        rustango::testkit::matrix::drop_table(pool, "rustango_shared_sso_providers").await;
+        matrix::drop_table(pool, "rustango_shared_sso_providers").await;
     }
 }
 
@@ -973,19 +964,19 @@ async fn check_warns_about_risky_settings(pool: &Pool) {
     edit("loose", |p| {
         p.kind = "microsoft".into();
         p.issuer_url = None;
-        p.role_map = serde_json::json!({"Admin": "Editor"});
+        p.role_map = json!({"Admin": "Editor"});
     })
     .await;
     edit("lax", |p| {
         p.kind = "microsoft".into();
         p.issuer_url = None;
-        p.role_map = serde_json::json!({"Admin": "Editor"});
+        p.role_map = json!({"Admin": "Editor"});
         p.allowed_idp_tenants = Some("t1".into());
     })
     .await;
     edit("safe", |p| {
         p.issuer_url = Some("https://login.microsoftonline.com/organizations/v2.0".into());
-        p.required_claims = serde_json::json!({"roles": ["Member"]});
+        p.required_claims = json!({"roles": ["Member"]});
     })
     .await;
     edit("preset", |p| {
@@ -1026,7 +1017,7 @@ async fn check_warns_about_risky_settings(pool: &Pool) {
                 ("safe", Risk::UnpinnedDirectoryClaims),
             ])
         );
-        rustango::testkit::matrix::fresh_table::<SharedSsoProvider>(pool).await;
+        matrix::fresh_table::<SharedSsoProvider>(pool).await;
         for (slug, signup) in [
             ("open", Some("open")),
             ("listed", Some("allowlist")),
@@ -1049,7 +1040,7 @@ async fn check_warns_about_risky_settings(pool: &Pool) {
             ])
         );
         // Other suites on this database recreate it through the migrations.
-        rustango::testkit::matrix::drop_table(pool, "rustango_shared_sso_providers").await;
+        matrix::drop_table(pool, "rustango_shared_sso_providers").await;
     }
 }
 
@@ -1059,21 +1050,17 @@ async fn subject_lookup_has_an_index(pool: &Pool) {
     use rustango::core::SqlValue;
     const NAME: &str = "rustango_sso_links_provider_source_provider_id_subject_idx";
     let sql = match pool.dialect().kind() {
-        rustango::sql::DialectKind::Postgres => {
-            "SELECT indexdef FROM pg_indexes WHERE indexname = $1"
-        }
-        rustango::sql::DialectKind::Mysql => {
+        DialectKind::Postgres => "SELECT indexdef FROM pg_indexes WHERE indexname = $1",
+        DialectKind::Mysql => {
             "SELECT CAST(GROUP_CONCAT(column_name ORDER BY seq_in_index) AS CHAR) \
              FROM information_schema.statistics \
              WHERE table_schema = DATABASE() AND index_name = ?"
         }
-        rustango::sql::DialectKind::Sqlite => {
-            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?"
-        }
+        DialectKind::Sqlite => "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
         _ => unreachable!("unhandled variant"),
     };
     let rows: Vec<(Option<String>,)> =
-        rustango::sql::raw_query_pool(sql, vec![SqlValue::String(NAME.into())], pool)
+        sql::raw_query_pool(sql, vec![SqlValue::String(NAME.into())], pool)
             .await
             .expect("read the index");
     let def = rows
@@ -1089,14 +1076,14 @@ async fn subject_lookup_has_an_index(pool: &Pool) {
         at.iter().all(Option::is_some) && at.windows(2).all(|w| w[0] < w[1]),
         "no (provider_source, provider_id, subject) index: {def:?}"
     );
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         let query = SsoLink::objects()
             .filter("provider_source", "admin")
             .filter("provider_id", 1_i64)
             .filter("subject", "sub-1".to_owned())
             .compile()
             .expect("compile");
-        let plan = rustango::sql::explain_pool(&query, Default::default(), pool)
+        let plan = sql::explain_pool(&query, Default::default(), pool)
             .await
             .expect("explain");
         assert!(plan.contains("subject=?"), "{plan}");

@@ -5,12 +5,19 @@
 
 #![cfg(all(feature = "tenancy", feature = "sso", feature = "testkit"))]
 
-use std::sync::Arc;
+use axum::extract::ConnectInfo;
+use rustango::orm::signals::auth;
+use rustango::tenancy;
+use rustango::testkit::CaptureWriter;
+use serde_json::{json, Value};
+use std::net::SocketAddr;
+use std::sync::atomic::AtomicU8;
+use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{header, Request, Response, StatusCode};
 use axum::response::IntoResponse as _;
-use axum::Router;
+use axum::{body, Router};
 use rustango::auth::sso::policy::LoginPage;
 use rustango::auth::sso::SsoProvider;
 use rustango::sql::Pool;
@@ -233,7 +240,7 @@ async fn a_hand_back_needs_its_browser<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let app = app(tt);
     central_provider(tt, &idp).await;
     let a = tt.host(Side::A);
-    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-ann", "ann@client.example", &json!({}));
     let (at, handoff) = to_handoff(&app, &idp, a).await;
 
     assert!(
@@ -257,7 +264,7 @@ async fn a_hand_back_is_for_its_origin<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let app = app(tt);
     central_provider(tt, &idp).await;
     let (a, b) = (tt.host(Side::A), tt.host(Side::B));
-    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-ann", "ann@client.example", &json!({}));
     let (at, handoff) = to_handoff(&app, &idp, a).await;
 
     let same_org = format!("{a}:8080");
@@ -282,10 +289,10 @@ async fn a_hand_back_keeps_the_path_prefix<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let prefix = format!("/{}", org.slug);
     org.path_prefix = Some(prefix.clone());
     org.save(&tt.registry()).await.unwrap();
-    rustango::tenancy::invalidate_org_cache();
+    tenancy::invalidate_org_cache();
     let app = app(tt);
     central_provider(tt, &idp).await;
-    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-ann", "ann@client.example", &json!({}));
     let at = to_idp(
         &app,
         &idp,
@@ -314,7 +321,7 @@ async fn a_hand_back_is_for_its_page<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let app = app(tt);
     central_provider(tt, &idp).await;
     let a = tt.host(Side::A);
-    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-ann", "ann@client.example", &json!({}));
     let (at, handoff) = to_handoff(&app, &idp, a).await;
 
     let portal = handoff.replacen("/api/auth/", "/portal/", 1);
@@ -329,7 +336,7 @@ async fn a_hand_back_signs_in_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let app = app(tt);
     central_provider(tt, &idp).await;
     let a = tt.host(Side::A);
-    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-ann", "ann@client.example", &json!({}));
     let (at, handoff) = to_handoff(&app, &idp, a).await;
 
     let r = get(&app, a, &handoff, &at.bind).await;
@@ -350,15 +357,13 @@ async fn a_hand_back_signs_in_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
             .header(header::HOST, a)
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::COOKIE, browser)
-            .body(Body::from(serde_json::json!({ "code": code }).to_string()))
+            .body(Body::from(json!({ "code": code }).to_string()))
             .unwrap()
     };
     let r = send(&app, redeem(code.clone(), browser.clone())).await;
     assert_eq!(r.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(r.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    let pair: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let body = body::to_bytes(r.into_body(), 64 * 1024).await.unwrap();
+    let pair: Value = serde_json::from_slice(&body).unwrap();
     assert!(
         pair["access"].as_str().is_some_and(|s| !s.is_empty()),
         "{pair}"
@@ -372,14 +377,14 @@ async fn a_hand_back_signs_in_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
 /// The failed logins one tenant reports, as `source:username:reason`.
 struct FailedLogins {
     id: Option<rustango::orm::signals::auth::ReceiverId>,
-    seen: Arc<std::sync::Mutex<Vec<String>>>,
+    seen: Arc<Mutex<Vec<String>>>,
 }
 
 impl FailedLogins {
     fn watch(tenant: &str) -> Self {
-        let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let (to, tenant) = (seen.clone(), tenant.to_owned());
-        let id = rustango::orm::signals::auth::connect_user_login_failed(move |c| {
+        let id = auth::connect_user_login_failed(move |c| {
             if c.tenant.as_ref().is_some_and(|t| t.as_str() == tenant) {
                 let name = c.attempted_username.unwrap_or_default();
                 let line = format!("{}:{name}:{:?}", c.source, c.reason);
@@ -398,7 +403,7 @@ impl FailedLogins {
 impl Drop for FailedLogins {
     fn drop(&mut self) {
         if let Some(id) = self.id.take() {
-            rustango::orm::signals::auth::disconnect_user_login_failed(id);
+            auth::disconnect_user_login_failed(id);
         }
     }
 }
@@ -413,7 +418,7 @@ async fn a_redeem_needs_the_totp_code<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let app = app(tt);
     central_provider(tt, &idp).await;
     let a = tt.host(Side::A);
-    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-ann", "ann@client.example", &json!({}));
     let (at, handoff) = to_handoff(&app, &idp, a).await;
     let r = get(&app, a, &handoff, &at.bind).await;
     assert!(signed_in(&r), "{}", location(&r));
@@ -431,7 +436,7 @@ async fn a_redeem_needs_the_totp_code<DB: TenantDb>(tt: &TwoTenants<DB>) {
             .await;
 
     let redeem = |totp: Option<String>| {
-        let mut body = serde_json::json!({ "code": code });
+        let mut body = json!({ "code": code });
         if let Some(t) = totp {
             body["totp_code"] = t.into();
         }
@@ -446,9 +451,7 @@ async fn a_redeem_needs_the_totp_code<DB: TenantDb>(tt: &TwoTenants<DB>) {
     };
     let answer = |r: Response<Body>| async move {
         let status = r.status();
-        let body = axum::body::to_bytes(r.into_body(), 64 * 1024)
-            .await
-            .unwrap();
+        let body = body::to_bytes(r.into_body(), 64 * 1024).await.unwrap();
         (status, String::from_utf8_lossy(&body).into_owned())
     };
     let failed = FailedLogins::watch(tt.slug(Side::A));
@@ -521,7 +524,7 @@ async fn a_state_is_claimed_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let app = app(tt);
     central_provider(tt, &idp).await;
     let a = tt.host(Side::A);
-    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-ann", "ann@client.example", &json!({}));
     let at = to_idp(&app, &idp, a, "/api/auth/sso/corp").await;
     let first = central_callback(&app, &at).await;
     assert!(first.contains("/handoff?t="), "{first}");
@@ -531,26 +534,21 @@ async fn a_state_is_claimed_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
 
 /// A client address of its own for each call: the per-IP limit is shared by
 /// every test in the process.
-fn fresh_ip() -> std::net::SocketAddr {
-    static NEXT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+fn fresh_ip() -> SocketAddr {
+    static NEXT: AtomicU8 = AtomicU8::new(1);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     ([10, 77, 0, n], 4000).into()
 }
 
 /// The central callback of `at` with `query`, from `ip`.
-async fn callback_from(
-    app: &App,
-    at: &AtIdp,
-    query: &str,
-    ip: std::net::SocketAddr,
-) -> Response<Body> {
+async fn callback_from(app: &App, at: &AtIdp, query: &str, ip: SocketAddr) -> Response<Body> {
     let mut req = Request::builder()
         .uri(format!("/sso/corp/callback?{query}&state={}", at.state))
         .header(header::HOST, CENTRAL)
         .header(header::COOKIE, &at.flow)
         .body(Body::empty())
         .unwrap();
-    req.extensions_mut().insert(axum::extract::ConnectInfo(ip));
+    req.extensions_mut().insert(ConnectInfo(ip));
     send(app, req).await
 }
 
@@ -560,11 +558,11 @@ async fn a_throttled_callback_can_be_retried<DB: TenantDb>(tt: &TwoTenants<DB>) 
     let idp = Idp::start().await;
     let app = app(tt);
     central_provider(tt, &idp).await;
-    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-ann", "ann@client.example", &json!({}));
     let at = to_idp(&app, &idp, tt.host(Side::A), "/api/auth/sso/corp").await;
     let ip = fresh_ip();
     let mut ext = axum::http::Extensions::new();
-    ext.insert(axum::extract::ConnectInfo(ip));
+    ext.insert(ConnectInfo(ip));
     let client = ClientIp::from_parts(&ext, &axum::http::HeaderMap::new());
     for _ in 0..shared().limits().ip_limit {
         // Another scope: every SSO sign-in from one address shares its limit.
@@ -593,7 +591,7 @@ async fn a_provider_outage_counts_no_failure<DB: TenantDb>(tt: &TwoTenants<DB>) 
     let idp = Idp::start().await;
     let app = app(tt);
     central_provider(tt, &idp).await;
-    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-ann", "ann@client.example", &json!({}));
     let (a, ip) = (tt.host(Side::A), fresh_ip());
     idp.away(true);
     for _ in 0..=rustango::auth::login_throttle::shared().limits().ip_limit {
@@ -623,7 +621,7 @@ async fn a_provider_error_is_logged<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let app = app(tt);
     central_provider(tt, &idp).await;
     let at = to_idp(&app, &idp, tt.host(Side::A), "/api/auth/sso/corp").await;
-    let buf = rustango::testkit::CaptureWriter::default();
+    let buf = CaptureWriter::default();
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
         .with_writer(buf.clone())
@@ -646,7 +644,7 @@ async fn a_database_error_is_no_refusal<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let idp = Idp::start().await;
     let app = app(tt);
     central_provider(tt, &idp).await;
-    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-ann", "ann@client.example", &json!({}));
     let at = to_idp(&app, &idp, tt.host(Side::A), "/api/auth/sso/corp").await;
     let ddl = tt.pools().ddl_pool(tt.org(Side::A)).await.unwrap();
     rustango::sql::raw_execute_pool(
@@ -667,7 +665,7 @@ async fn a_tenant_row_added_mid_flow_refuses<DB: TenantDb>(tt: &TwoTenants<DB>) 
     let app = app(tt);
     central_provider(tt, &idp).await;
     let a = tt.host(Side::A);
-    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-ann", "ann@client.example", &json!({}));
     let at = to_idp(&app, &idp, a, "/api/auth/sso/corp").await;
     // Enabled and at the same IdP, so only the row check can refuse it.
     let mut own = SsoProvider::new("corp", "oidc", "cid", "s3cret");
@@ -684,7 +682,7 @@ async fn a_deactivated_tenant_is_refused<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let app = app(tt);
     central_provider(tt, &idp).await;
     let a = tt.host(Side::A);
-    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-ann", "ann@client.example", &json!({}));
     let at = to_idp(&app, &idp, a, "/api/auth/sso/corp").await;
     set_active(&tt.registry(), tt.slug(Side::A), false).await;
     let r = get(
@@ -708,7 +706,7 @@ async fn set_active(registry: &Pool, slug: &str, active: bool) {
         .await
         .unwrap();
     // As the console's own toggle does: every replica re-reads the org.
-    rustango::tenancy::invalidate_org_cache();
+    tenancy::invalidate_org_cache();
 }
 
 /// No tenant may claim the central host.
@@ -741,10 +739,8 @@ async fn the_providers_route_lists_its_page<DB: TenantDb>(tt: &TwoTenants<DB>) {
     };
     assert_eq!(h(header::CACHE_CONTROL), "private, no-store");
     assert!(h(header::VARY).contains("Host"), "{}", h(header::VARY));
-    let body = axum::body::to_bytes(r.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    let list: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let body = body::to_bytes(r.into_body(), 64 * 1024).await.unwrap();
+    let list: Value = serde_json::from_slice(&body).unwrap();
     let slugs: Vec<&str> = list
         .as_array()
         .unwrap()
@@ -774,7 +770,7 @@ async fn the_hand_off_value_stays_out_of_the_logs<DB: TenantDb>(tt: &TwoTenants<
         central: logged(central),
     };
 
-    let buf = rustango::testkit::CaptureWriter::default();
+    let buf = CaptureWriter::default();
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
         .with_writer(buf.clone())
@@ -784,7 +780,7 @@ async fn the_hand_off_value_stays_out_of_the_logs<DB: TenantDb>(tt: &TwoTenants<
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let host = tt.host(Side::A);
-    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    idp.sign_in_as("sub-ann", "ann@client.example", &json!({}));
     let begun = get(&app, host, "/api/auth/sso/corp?next=/dash", "").await;
     let (_, start) = split_url(&location(&begun));
     get(&app, CENTRAL, &start, "").await;

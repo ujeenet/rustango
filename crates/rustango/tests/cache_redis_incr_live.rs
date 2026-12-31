@@ -24,6 +24,7 @@
 
 #![cfg(feature = "cache-redis")]
 
+use std::env;
 use std::time::Duration;
 
 use rustango::cache::redis_backend::RedisCache;
@@ -53,7 +54,7 @@ async fn incr_rules_match_every_backend() {
 }
 
 async fn cache() -> Option<RedisCache> {
-    let url = std::env::var("REDIS_TEST_URL").ok()?;
+    let url = env::var("REDIS_TEST_URL").ok()?;
     Some(RedisCache::new(&url).await.expect("connect REDIS_TEST_URL"))
 }
 
@@ -150,7 +151,7 @@ async fn decr_goes_negative_through_the_same_script() {
 #[tokio::test]
 async fn set_forever_ignores_the_default_ttl() {
     let _g = live_lock().lock().await;
-    let Ok(url) = std::env::var("REDIS_TEST_URL") else {
+    let Ok(url) = env::var("REDIS_TEST_URL") else {
         return;
     };
     let redis = RedisCache::with_default_ttl(&url, Some(Duration::from_secs(1)))

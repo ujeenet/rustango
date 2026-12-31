@@ -2,6 +2,9 @@
 //! login. The `Dialect` emitters take these types, so a system database
 //! or an unquotable name never reaches `CREATE DATABASE` / `CREATE USER`.
 
+use super::{CompiledStatement, Dialect, DialectKind, SchemaAliasError};
+#[cfg(feature = "tenancy")]
+use std::borrow::Cow;
 use std::fmt;
 
 /// Postgres databases no tenant operation may create, drop or own.
@@ -35,10 +38,10 @@ fn is_reserved_schema(name: &str) -> bool {
 /// # Errors
 /// [`SchemaAliasError::Reserved`](super::SchemaAliasError::Reserved).
 #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-pub(crate) fn refuse_reserved(name: &str) -> Result<(), super::SchemaAliasError> {
+pub(crate) fn refuse_reserved(name: &str) -> Result<(), SchemaAliasError> {
     let lower = name.to_ascii_lowercase();
     if is_system_database(&lower) || is_reserved_schema(&lower) {
-        return Err(super::SchemaAliasError::Reserved {
+        return Err(SchemaAliasError::Reserved {
             name: name.to_owned(),
         });
     }
@@ -70,7 +73,7 @@ pub(crate) struct BroughtDatabase(String);
 impl BroughtDatabase {
     /// Refuses only `backend`'s own system databases: `sys` is a fine
     /// Postgres database name.
-    pub(crate) fn new(name: &str, backend: super::DialectKind) -> Result<Self, InvalidName> {
+    pub(crate) fn new(name: &str, backend: DialectKind) -> Result<Self, InvalidName> {
         let lower = name.to_ascii_lowercase();
         if name.is_empty() {
             return Err(InvalidName(
@@ -78,8 +81,8 @@ impl BroughtDatabase {
             ));
         }
         let system = match backend {
-            super::DialectKind::Postgres => PG_SYSTEM_DATABASES,
-            super::DialectKind::Mysql => MYSQL_SYSTEM_DATABASES,
+            DialectKind::Postgres => PG_SYSTEM_DATABASES,
+            DialectKind::Mysql => MYSQL_SYSTEM_DATABASES,
             _ => &[],
         };
         if system.contains(&lower.as_str()) {
@@ -89,7 +92,7 @@ impl BroughtDatabase {
     }
 
     /// `DROP DATABASE IF EXISTS`, the name quoted by `dialect`.
-    pub(crate) fn drop_sql(&self, dialect: &dyn super::Dialect) -> String {
+    pub(crate) fn drop_sql(&self, dialect: &dyn Dialect) -> String {
         format!("DROP DATABASE IF EXISTS {}", dialect.quote_ident(&self.0))
     }
 
@@ -121,7 +124,7 @@ impl DbIdent {
     ///
     /// # Errors
     /// [`InvalidName`] naming the refusal.
-    pub fn new(name: &str, backend: super::DialectKind) -> Result<Self, InvalidName> {
+    pub fn new(name: &str, backend: DialectKind) -> Result<Self, InvalidName> {
         BroughtDatabase::new(name, backend)?;
         if name.contains(['%', '\\', '\'', '`', '\0']) {
             return Err(InvalidName(format!(
@@ -391,14 +394,14 @@ impl SiblingName {
     /// [`SchemaAliasError::BadSiblingName`](super::SchemaAliasError::BadSiblingName)
     /// or [`SchemaAliasError::Reserved`](super::SchemaAliasError::Reserved).
     #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-    pub(crate) fn new(name: &str) -> Result<Self, super::SchemaAliasError> {
+    pub(crate) fn new(name: &str) -> Result<Self, SchemaAliasError> {
         let legal = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
         let first = name.as_bytes().first().copied();
         if name.len() > 63
             || !first.is_some_and(|b| b.is_ascii_lowercase())
             || !name.bytes().all(legal)
         {
-            return Err(super::SchemaAliasError::BadSiblingName {
+            return Err(SchemaAliasError::BadSiblingName {
                 name: name.to_owned(),
             });
         }
@@ -416,48 +419,48 @@ impl SiblingName {
     #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     pub(crate) fn create_sql(
         &self,
-        d: &dyn super::Dialect,
+        d: &dyn Dialect,
         collation: Option<&Collation>,
     ) -> Option<String> {
         let q = d.quote_ident(&self.0);
         match d.kind() {
-            super::DialectKind::Mysql => {
+            DialectKind::Mysql => {
                 let collate =
                     collation.map_or_else(String::new, |c| format!(" COLLATE {}", c.as_str()));
                 Some(format!(
                     "CREATE DATABASE IF NOT EXISTS {q} CHARACTER SET utf8mb4{collate}"
                 ))
             }
-            super::DialectKind::Postgres => Some(format!("CREATE SCHEMA IF NOT EXISTS {q}")),
-            super::DialectKind::Sqlite => None,
+            DialectKind::Postgres => Some(format!("CREATE SCHEMA IF NOT EXISTS {q}")),
+            DialectKind::Sqlite => None,
         }
     }
 
     /// `DROP DATABASE IF EXISTS` (MySQL) or `DROP SCHEMA IF EXISTS … CASCADE`
     /// (Postgres); `None` on SQLite.
     #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-    pub(crate) fn drop_sql(&self, d: &dyn super::Dialect) -> Option<String> {
+    pub(crate) fn drop_sql(&self, d: &dyn Dialect) -> Option<String> {
         let q = d.quote_ident(&self.0);
         match d.kind() {
-            super::DialectKind::Mysql => Some(format!("DROP DATABASE IF EXISTS {q}")),
-            super::DialectKind::Postgres => Some(format!("DROP SCHEMA IF EXISTS {q} CASCADE")),
-            super::DialectKind::Sqlite => None,
+            DialectKind::Mysql => Some(format!("DROP DATABASE IF EXISTS {q}")),
+            DialectKind::Postgres => Some(format!("DROP SCHEMA IF EXISTS {q} CASCADE")),
+            DialectKind::Sqlite => None,
         }
     }
 
     /// One row, one count: whether the database (Postgres: schema) exists.
     #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-    pub(crate) fn exists_sql(&self, d: &dyn super::Dialect) -> Option<super::CompiledStatement> {
+    pub(crate) fn exists_sql(&self, d: &dyn Dialect) -> Option<CompiledStatement> {
         let sql = match d.kind() {
-            super::DialectKind::Mysql => {
+            DialectKind::Mysql => {
                 "SELECT count(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?"
             }
-            super::DialectKind::Postgres => {
+            DialectKind::Postgres => {
                 "SELECT count(*) FROM pg_catalog.pg_namespace WHERE nspname = $1"
             }
-            super::DialectKind::Sqlite => return None,
+            DialectKind::Sqlite => return None,
         };
-        Some(super::CompiledStatement::with_text(
+        Some(CompiledStatement::with_text(
             sql.to_owned(),
             [self.0.clone()],
         ))
@@ -643,13 +646,13 @@ impl LoginPassword {
     /// printable ASCII (SASLprep leaves it unchanged, so clients agree),
     /// else the text. Only the login emitters send one.
     #[cfg(feature = "tenancy")]
-    pub(crate) fn pg_secret(&self) -> std::borrow::Cow<'_, str> {
+    pub(crate) fn pg_secret(&self) -> Cow<'_, str> {
         if self.0.bytes().all(|b| (0x20..0x7f).contains(&b)) {
             use rand::Rng as _;
             let salt: [u8; 16] = rand::rngs::OsRng.gen();
             return scram_sha256_verifier(&self.0, &salt, 4096).into();
         }
-        std::borrow::Cow::Borrowed(&self.0)
+        Cow::Borrowed(&self.0)
     }
 }
 
@@ -963,7 +966,7 @@ mod tests {
             assert!(
                 matches!(
                     SiblingName::new(bad),
-                    Err(crate::sql::SchemaAliasError::BadSiblingName { .. })
+                    Err(SchemaAliasError::BadSiblingName { .. })
                 ),
                 "{bad:?} accepted"
             );
@@ -979,7 +982,7 @@ mod tests {
             assert!(
                 matches!(
                     SiblingName::new(reserved),
-                    Err(crate::sql::SchemaAliasError::Reserved { .. })
+                    Err(SchemaAliasError::Reserved { .. })
                 ),
                 "{reserved:?} accepted"
             );

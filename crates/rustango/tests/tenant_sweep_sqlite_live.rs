@@ -15,14 +15,15 @@
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
+use rustango::{sql, testkit};
 use std::sync::{Arc, Mutex};
 
 use rustango::core::tenant::Org;
-use rustango::sql::{sqlx, Auto};
+use rustango::sql::{sqlx, Auto, ExecError, SqlitePool};
 use rustango::tenancy::{for_each_tenant, SweepError, TenantPools};
 
 fn db_org(slug: &str, url: &str, active: bool) -> Org {
-    rustango::testkit::org_with(|o| {
+    testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = slug.to_owned();
         o.display_name = slug.to_owned();
@@ -38,12 +39,12 @@ fn shared_mem(name: &str) -> String {
 }
 
 /// Registry with `rustango_orgs` materialized and the given orgs seeded.
-async fn registry_with(orgs: &[Org]) -> rustango::sql::SqlitePool {
-    let pool: rustango::sql::SqlitePool = rustango::sql::SqlitePool::connect("sqlite::memory:")
+async fn registry_with(orgs: &[Org]) -> SqlitePool {
+    let pool: SqlitePool = SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry pool");
     let erased = rustango::sql::Pool::Sqlite(pool.clone());
-    rustango::testkit::migrate_framework(&erased)
+    testkit::migrate_framework(&erased)
         .await
         .expect("framework tables");
     for org in orgs {
@@ -65,21 +66,16 @@ async fn for_each_tenant_visits_every_active_tenant_with_its_own_pool() {
     // back what that database holds. If the fan-out leaked one pool
     // across tenants, a tenant would see more than its own row.
     let sweep = for_each_tenant(&pools, |org, pool| async move {
-        rustango::sql::raw_execute_pool(
-            "CREATE TABLE IF NOT EXISTS seen (slug TEXT)",
-            vec![],
-            &pool,
-        )
-        .await?;
-        rustango::sql::raw_execute_pool(
+        sql::raw_execute_pool("CREATE TABLE IF NOT EXISTS seen (slug TEXT)", vec![], &pool).await?;
+        sql::raw_execute_pool(
             "INSERT INTO seen (slug) VALUES (?1)",
             vec![rustango::core::SqlValue::String(org.slug.clone())],
             &pool,
         )
         .await?;
         let rows: Vec<(String,)> =
-            rustango::sql::raw_query_pool("SELECT slug FROM seen", vec![], &pool).await?;
-        Ok::<_, rustango::sql::ExecError>(rows.into_iter().map(|(s,)| s).collect::<Vec<_>>())
+            sql::raw_query_pool("SELECT slug FROM seen", vec![], &pool).await?;
+        Ok::<_, ExecError>(rows.into_iter().map(|(s,)| s).collect::<Vec<_>>())
     })
     .await
     .expect("sweep runs");
@@ -120,9 +116,9 @@ async fn one_broken_tenant_does_not_stop_the_sweep() {
     let sweep = for_each_tenant(&pools, move |org, pool| {
         let ran = Arc::clone(&ran_c);
         async move {
-            rustango::sql::raw_query_pool::<(i64,)>("SELECT 1", vec![], &pool).await?;
+            sql::raw_query_pool::<(i64,)>("SELECT 1", vec![], &pool).await?;
             ran.lock().unwrap().push(org.slug.clone());
-            Ok::<_, rustango::sql::ExecError>(())
+            Ok::<_, ExecError>(())
         }
     })
     .await
@@ -159,8 +155,10 @@ mod job_source {
     };
     use rustango::orm::audit::{self, with_tenant_source, AuditSource};
     use rustango::tenancy::with_tenant;
+    use rustango::testkit::matrix;
     use rustango::Model;
     use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
 
     #[derive(Model, Debug, Clone)]
     #[rustango(table = "sweep1229_note", app = "sweep1229", audit(track = "title"))]
@@ -207,7 +205,7 @@ mod job_source {
         let pools = POOLS.get_or_init(|| TenantPools::new(registry));
         for org in [&a, &b] {
             let pool = pools.scoped_pool(org).await.expect("tenant pool");
-            rustango::testkit::matrix::fresh_table::<Note>(&pool).await;
+            matrix::fresh_table::<Note>(&pool).await;
             audit::ensure_table(&pool).await.expect("audit table");
         }
 
@@ -222,9 +220,9 @@ mod job_source {
             },
         )
         .await;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !*DONE.lock().unwrap() && std::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !*DONE.lock().unwrap() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
         q.shutdown().await;
         assert!(*DONE.lock().unwrap(), "the job did not finish");
@@ -289,7 +287,7 @@ mod job_source {
             POOLS_2123.get_or_init(|| (TenantPools::new(registry), a.clone(), b.clone()));
         for org in [a, b] {
             let pool = pools.scoped_pool(org).await.expect("tenant pool");
-            rustango::testkit::matrix::fresh_table::<Note>(&pool).await;
+            matrix::fresh_table::<Note>(&pool).await;
             audit::ensure_table(&pool).await.expect("audit table");
         }
 
@@ -301,9 +299,9 @@ mod job_source {
             q.dispatch(&WriteOwnTenant).await.unwrap();
         })
         .await;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !*DONE_2123.lock().unwrap() && std::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !*DONE_2123.lock().unwrap() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
         q.shutdown().await;
         assert!(*DONE_2123.lock().unwrap(), "the job did not finish");

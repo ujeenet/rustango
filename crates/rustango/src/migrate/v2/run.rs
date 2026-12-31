@@ -4,25 +4,49 @@
 //! Runs a single database, a tenancy registry or one tenant ([`RunAs`]);
 //! batched ops move in batches, capped per run on the CLI.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use super::catalog::CatalogError;
+use super::preflight::Need;
+use super::session::DdlConn;
+use super::step::{Batch, Progress, Scope, StepCtx, StepError, UnitError};
+use crate::core::{FieldType, ModelScope, SqlValue};
+#[cfg(feature = "sqlite")]
+use crate::migrate::rebuild;
+use crate::migrate::runner::Unfinished;
+use crate::orm::databases;
+use crate::{migrate, sql};
+use serde_json::{json, Value};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::convert::Infallible;
 use std::future::Future;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::{atomic, Arc};
+use std::time::{Duration, Instant};
+use std::{fs, future, slice};
 
-use super::format::{File, Kind, Op, OpEnvelope, Phase};
+use super::format::{DataDown, File, Kind, OnFresh, Op, OpEnvelope, Phase};
 use super::history::History;
 use super::invert::{invert, Allow};
-use super::ledger::{Ledger, ReadState, Row, RowState};
+use super::ledger::{Brief, Ledger, ReadState, Row, RowState, Walk};
 use super::load::{load_project, Loaded, Project};
-use super::probe::{drift, probe, Verdict};
-use super::render::{render_plan, Expect, Place, TableRef, Unit, UnitKind};
+use super::probe::{drift, probe, Mismatch, Renamed, Repair, Verdict};
+use super::render::{render_plan, BatchPlan, Expect, Place, TableRef, Unit, UnitKind};
 use super::replay::{apply, apply_file, Created, Ctx};
-use super::state::{Backend, ColumnDef, HashMemo, State, Target};
-use super::{Code, LoadError};
+use super::state::{Backend, ColumnDef, HashMemo, State, TableState, Target};
+use super::{
+    catalog, checksum, data, format, history, ledger, load, preflight, render, session, state,
+    step, system, Code, LoadError,
+};
 use crate::migrate::places::Placement;
-use crate::migrate::MigrateError;
-use crate::sql::{raw_execute_pool, raw_execute_tx, raw_query_pool, DialectKind, Pool, PoolTx};
+use crate::migrate::{
+    ensure, library, runner, LockScope, LockWaitScope, MigrateError, TableLockTimeout,
+};
+use crate::sql::{
+    raw_execute_pool, raw_execute_tx, raw_query_pool, DialectKind, ExecError, Pool, PoolConn,
+    PoolTx,
+};
 
 /// Run options.
 #[derive(Debug, Default, Clone)]
@@ -44,9 +68,9 @@ pub(crate) struct Options {
     /// One of many runs: `accept_step_change` may have nothing to accept here.
     pub(crate) accept_step_unused: bool,
     /// A data unit's statement runs at most this long; `None` = 5 min.
-    pub(crate) data_statement_timeout: Option<std::time::Duration>,
+    pub(crate) data_statement_timeout: Option<Duration>,
     /// CLI `--max-duration`: stop cleanly between batches once it passes.
-    pub(crate) max_duration: Option<std::time::Duration>,
+    pub(crate) max_duration: Option<Duration>,
     /// A CLI run honours `max_batches_per_run`; boot and embedded runs move
     /// every batch, so `/ready` never opens on a half-done move.
     pub(crate) per_run_limits: bool,
@@ -54,14 +78,14 @@ pub(crate) struct Options {
     pub(crate) long_move_rows: Option<u64>,
     /// A boot waiter gives up when the lock holder's heartbeat is this old
     /// while it still holds the lock (6.11); `None` waits on.
-    pub(crate) stale_after: Option<std::time::Duration>,
+    pub(crate) stale_after: Option<Duration>,
     /// `--accept-archive-size`: archive a drop above [`ARCHIVE_LIMIT`].
     pub(crate) accept_archive_size: bool,
     /// A single database, or under tenancy the registry chain or one
     /// tenant's chain (8.1).
     pub(crate) run_as: RunAs,
     /// The lock this run takes; a schema-mode tenant names its schema (6.6).
-    pub(crate) lock_scope: crate::migrate::LockScope,
+    pub(crate) lock_scope: LockScope,
     /// A tenant run: the registry ids applied, which `requires:
     /// "registry:<id>"` checks; `None` refuses such a file (8.4).
     pub(crate) registry_applied: Option<BTreeSet<String>>,
@@ -96,7 +120,7 @@ pub(crate) struct Options {
     /// tables (8.5); otherwise every file runs.
     pub(crate) fast_fresh: bool,
     /// How often a run holding the lock refreshes its heartbeat; `None` = 30 s.
-    pub(crate) heartbeat_every: Option<std::time::Duration>,
+    pub(crate) heartbeat_every: Option<Duration>,
     /// Run only the chain of this configured database (target `database`);
     /// `pool` is that database.
     pub(crate) database: Option<String>,
@@ -202,14 +226,14 @@ pub(crate) fn log_applied(on: AppliedOn<'_>, ids: &[String]) {
     }
 }
 
-impl From<crate::sql::ExecError> for RunError {
-    fn from(e: crate::sql::ExecError) -> Self {
+impl From<ExecError> for RunError {
+    fn from(e: ExecError) -> Self {
         Self::Db(e.into())
     }
 }
 
-impl From<super::catalog::CatalogError> for RunError {
-    fn from(e: super::catalog::CatalogError) -> Self {
+impl From<CatalogError> for RunError {
+    fn from(e: CatalogError) -> Self {
         Self::Db(MigrateError::Validation(e.to_string()))
     }
 }
@@ -246,11 +270,11 @@ fn refused(code: Code, at: &str, msg: impl Into<String>) -> RunError {
 /// `-- places: …` for a plan: each logical schema the run's chains hold,
 /// with this database's physical name.
 /// Where a rollback probe reads each table.
-type ProbeAt = std::collections::BTreeMap<String, TableRef>;
+type ProbeAt = BTreeMap<String, TableRef>;
 
 /// A rollback probe that runs after earlier reverse units: its forward op,
 /// what it checks, and where its tables are by then.
-type Late = (usize, super::preflight::Need, ProbeAt);
+type Late = (usize, Need, ProbeAt);
 
 fn plan_places(
     project: &Project,
@@ -261,18 +285,18 @@ fn plan_places(
     if !project.files.iter().any(|f| f.file.places()) {
         return Ok(None);
     }
-    let states = super::load::replay_with(project, |_, _, _| {})?;
+    let states = load::replay_with(project, |_, _, _| {})?;
     let logical: Vec<String> = opts
         .chains()
         .iter()
         .filter_map(|c| states.get(c))
-        .flat_map(super::state::logical_schemas)
+        .flat_map(state::logical_schemas)
         .collect();
     Ok(Place::Run(placement).describe(logical.iter().map(String::as_str)))
 }
 
 /// The names `t` takes in its schema on `b`, its own with `with_table`.
-fn clash_names(b: Backend, t: &super::state::TableState, with_table: bool) -> Vec<String> {
+fn clash_names(b: Backend, t: &TableState, with_table: bool) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     if with_table {
         out.push(t.name.to_string());
@@ -310,13 +334,13 @@ pub(crate) fn backend_of(pool: &Pool) -> Backend {
 /// A fencing token unique to this run: time, process and a counter, hashed.
 pub(crate) fn new_run_id() -> String {
     use sha2::Digest as _;
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let n = COUNTER.fetch_add(1, atomic::Ordering::Relaxed);
     let seed = format!("{nanos}:{}:{n}", std::process::id());
-    super::checksum::hex(&sha2::Sha256::digest(seed.as_bytes()))[..32].to_owned()
+    checksum::hex(&sha2::Sha256::digest(seed.as_bytes()))[..32].to_owned()
 }
 
 /// `body` under the fleet lock on the registry (8.3): a second
@@ -330,8 +354,7 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<R, MigrateError>>,
 {
-    crate::migrate::with_migrate_lock_held_v2(registry, &crate::migrate::LockScope::Fleet, body)
-        .await
+    migrate::with_migrate_lock_held_v2(registry, &LockScope::Fleet, body).await
 }
 
 /// The ids applied on `pool`'s ledger, as `id` and `app:id`: what a
@@ -345,7 +368,7 @@ pub(crate) async fn applied_ids(pool: &Pool, opts: &Options) -> Result<BTreeSet<
 }
 
 #[cfg(feature = "tenancy")]
-fn ids_of(rows: &[super::ledger::Brief]) -> BTreeSet<String> {
+fn ids_of(rows: &[Brief]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for r in rows.iter().filter(|r| r.state == RowState::Applied) {
         out.insert(format!("{}:{}", r.app, r.id));
@@ -460,17 +483,17 @@ pub(crate) fn fresh_refusal(project: &Project, opts: &Options, b: Backend) -> Re
     let files: Vec<&Loaded> = opts
         .chains()
         .iter()
-        .flat_map(|&c| super::load::chain(project, c, None))
+        .flat_map(|&c| load::chain(project, c, None))
         .map(|i| &project.files[i])
         .collect();
     for f in &files {
-        super::render::refuse_placed(&f.file, &f.at, b)?;
+        render::refuse_placed(&f.file, &f.at, b)?;
     }
     let misses: Vec<String> = files
         .iter()
-        .flat_map(|f| super::data::misses(&f.file, b, false))
+        .flat_map(|f| data::misses(&f.file, b, false))
         .collect();
-    super::data::refuse_misses(&misses, "plan")?;
+    data::refuse_misses(&misses, "plan")?;
     files.into_iter().try_for_each(|f| requires_met(f, opts))
 }
 
@@ -497,7 +520,7 @@ pub(crate) async fn survey(
     let rows = Ledger::of(opts).applied(pool).await?;
     let mut current = up_to_date(project, opts.chains(), &rows);
     if current {
-        let sys = super::load::system_project()?;
+        let sys = load::system_project()?;
         current = up_to_date(&sys, opts.chains(), &Ledger::system().applied(pool).await?);
     }
     Ok(Survey {
@@ -509,7 +532,7 @@ pub(crate) async fn survey(
 /// Every row applied and known, and every file of `chains` applied with its
 /// checksum.
 #[cfg(feature = "tenancy")]
-fn up_to_date(project: &Project, chains: &[Target], rows: &[super::ledger::Brief]) -> bool {
+fn up_to_date(project: &Project, chains: &[Target], rows: &[Brief]) -> bool {
     let files = chain_files(project, chains, None);
     rows.iter()
         .filter(|r| !left_alone(project, &r.app))
@@ -530,7 +553,7 @@ fn left_alone(project: &Project, app: &str) -> bool {
     let has_files = project.files.iter().any(|f| f.file.app == app)
         || project.kept.keys().any(|(a, _)| a == app)
         || project.replaced.keys().any(|(a, _)| a == app);
-    !has_files && (super::system::is_system_app(app) || crate::migrate::library::is_registered(app))
+    !has_files && (system::is_system_app(app) || library::is_registered(app))
 }
 
 /// A ledger row's or file's name in messages: `<app>:<id>`.
@@ -547,7 +570,7 @@ fn chain_files<'p>(
 ) -> HashMap<(&'p str, &'p str), &'p str> {
     chains
         .iter()
-        .flat_map(|&c| super::load::chain(project, c, db))
+        .flat_map(|&c| load::chain(project, c, db))
         .map(|i| {
             let f = &project.files[i];
             (
@@ -560,7 +583,7 @@ fn chain_files<'p>(
 
 /// Every one of `files` applied with its checksum; rows past them (a
 /// newer release's) do not count.
-fn holds_files(files: &HashMap<(&str, &str), &str>, rows: &[super::ledger::Brief]) -> bool {
+fn holds_files(files: &HashMap<(&str, &str), &str>, rows: &[Brief]) -> bool {
     let have: HashMap<(&str, &str), &str> = rows
         .iter()
         .filter(|r| r.state == RowState::Applied)
@@ -592,7 +615,7 @@ pub(crate) async fn behind_head(
         &rows,
     );
     if reached && own {
-        let sys = super::load::system_project()?;
+        let sys = load::system_project()?;
         let sys_rows = Ledger::system().applied(pool).await?;
         reached = holds_files(&chain_files(&sys, opts.chains(), None), &sys_rows);
     }
@@ -602,7 +625,7 @@ pub(crate) async fn behind_head(
     // A pod on the default database alone would serve ahead of its aliases.
     if own && opts.run_as.runs_databases() {
         for db in super::load::databases(project)? {
-            let other = crate::orm::databases::get(db).ok_or_else(|| {
+            let other = databases::get(db).ok_or_else(|| {
                 refused(
                     Code::State,
                     db,
@@ -632,7 +655,7 @@ pub(crate) fn plan_hash(project: &Project) -> String {
         .map(|f| format!("{}:{}:{}", f.file.app, f.file.id, f.checksum))
         .collect();
     parts.sort();
-    super::checksum::hex(&sha2::Sha256::digest(parts.join("\n").as_bytes()))
+    checksum::hex(&sha2::Sha256::digest(parts.join("\n").as_bytes()))
 }
 
 /// A fast fresh install's event reason: its tip `app:id`, a space, and a
@@ -650,7 +673,7 @@ fn fast_cover(project: &Project, order: &[usize]) -> String {
         let f = &project.files[i].file;
         format!("{}:{}", f.app, f.id)
     });
-    let hash = super::checksum::hex(&sha2::Sha256::digest(parts.join("\n").as_bytes()));
+    let hash = checksum::hex(&sha2::Sha256::digest(parts.join("\n").as_bytes()));
     format!("{tip} {hash}")
 }
 
@@ -660,7 +683,7 @@ fn fast_cover(project: &Project, order: &[usize]) -> String {
 pub(crate) fn declared_extensions(
     project: &Project,
     targets: &[Target],
-) -> std::collections::BTreeMap<String, Option<String>> {
+) -> BTreeMap<String, Option<String>> {
     project
         .files
         .iter()
@@ -723,8 +746,7 @@ impl RunAs {
     }
 
     /// The model scopes of its framework system chain and bootstrap tables.
-    fn scopes(self) -> &'static [crate::core::ModelScope] {
-        use crate::core::ModelScope;
+    fn scopes(self) -> &'static [ModelScope] {
         match self {
             Self::Single => &[ModelScope::Registry, ModelScope::Tenant],
             Self::Registry => &[ModelScope::Registry],
@@ -738,7 +760,7 @@ impl RunAs {
 async fn locked<F, Fut, R>(
     pool: &Pool,
     write: bool,
-    scope: &crate::migrate::LockScope,
+    scope: &LockScope,
     run_as: RunAs,
     body: F,
 ) -> Result<R, RunError>
@@ -746,16 +768,15 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<R, RunError>>,
 {
-    use crate::core::ModelScope;
     let scopes = run_as.scopes();
-    crate::migrate::with_migrate_lock_held_v2(pool, scope, || async move {
+    migrate::with_migrate_lock_held_v2(pool, scope, || async move {
         let result = body().await;
         if write && result.is_ok() {
             if scopes.contains(&ModelScope::Registry) {
-                crate::migrate::ensure::ensure_bootstrap_tables(pool).await?;
+                ensure::ensure_bootstrap_tables(pool).await?;
             }
             if scopes.contains(&ModelScope::Tenant) {
-                crate::migrate::ensure::ensure_tenant_bootstrap_tables(pool).await?;
+                ensure::ensure_tenant_bootstrap_tables(pool).await?;
             }
         }
         Ok(result)
@@ -771,7 +792,7 @@ async fn run_system(
     run_id: &str,
     opts: &Options,
 ) -> Result<Vec<String>, RunError> {
-    let project = super::load::system_project()?;
+    let project = load::system_project()?;
     if project.files.is_empty() {
         return Ok(Vec::new());
     }
@@ -814,13 +835,13 @@ async fn run_system(
             units_run: 0,
             batches_run: 0,
             warnings: Vec::new(),
-            started: std::time::Instant::now(),
+            started: Instant::now(),
             planned: Vec::new(),
             sweep: None,
             adopted_later: Vec::new(),
             op_tables: Vec::new(),
         };
-        crate::migrate::boxed(|| runner.apply_project(&project)).await?;
+        migrate::boxed(|| runner.apply_project(&project)).await?;
     }
     Ok(done(ledger.rows(pool).await?)
         .into_iter()
@@ -853,7 +874,7 @@ pub(crate) async fn migrate_loaded(
     opts: &Options,
 ) -> Result<Report, RunError> {
     // Boxed: a fleet nests it deep, past a debug test thread's 2 MiB stack.
-    crate::migrate::boxed(|| migrate_project(pool, placement, project, opts)).await
+    migrate::boxed(|| migrate_project(pool, placement, project, opts)).await
 }
 
 /// [`migrate`] for `embed_migrations!` folders, one per app.
@@ -865,9 +886,9 @@ pub(crate) async fn migrate_embedded(
     folders: &[&[(&str, &str)]],
     opts: &Options,
 ) -> Result<Report, RunError> {
-    let project = super::load::load_embedded(folders)?;
+    let project = load::load_embedded(folders)?;
     let placement = Placement::for_run(pool).await?;
-    crate::migrate::boxed(|| migrate_project(pool, &placement, &project, opts)).await
+    migrate::boxed(|| migrate_project(pool, &placement, &project, opts)).await
 }
 
 async fn migrate_project(
@@ -876,7 +897,7 @@ async fn migrate_project(
     project: &Project,
     opts: &Options,
 ) -> Result<Report, RunError> {
-    super::step::refuse_duplicates().map_err(|e| refused(Code::Unresolved, "data steps", e))?;
+    step::refuse_duplicates().map_err(|e| refused(Code::Unresolved, "data steps", e))?;
     refuse_unknown_target(project, opts)?;
     // Registry files belong to a tenancy run, never a single database's.
     if opts.run_as == RunAs::Single {
@@ -911,20 +932,20 @@ async fn migrate_project(
             .filter(|f| !done.contains(&(f.file.app.clone(), f.file.id.clone())))
     };
     for f in pending() {
-        super::render::refuse_placed(&f.file, &f.at, b)?;
+        render::refuse_placed(&f.file, &f.at, b)?;
     }
     let misses: Vec<String> = pending()
-        .flat_map(|f| super::data::misses(&f.file, b, false))
+        .flat_map(|f| data::misses(&f.file, b, false))
         .collect();
-    super::data::refuse_misses(&misses, "plan")?;
+    data::refuse_misses(&misses, "plan")?;
     refuse_binlog_routines(pool, pending()).await?;
     let (mut warnings, old_hashes) =
-        crate::migrate::boxed(|| step_changes(pool, &ledger, project, &rows, opts)).await?;
-    warnings.extend(crate::migrate::library::stale_warnings(&project.libraries));
+        migrate::boxed(|| step_changes(pool, &ledger, project, &rows, opts)).await?;
+    warnings.extend(library::stale_warnings(&project.libraries));
     // Before the system chain and the ledger: a refused switch leaves the
     // database as engine v1 can still migrate it.
-    crate::migrate::boxed(|| refuse_behind(pool, placement, project, &done, &rows, opts)).await?;
-    let leaked_before = super::step::leaked_bytes();
+    migrate::boxed(|| refuse_behind(pool, placement, project, &done, &rows, opts)).await?;
+    let leaked_before = step::leaked_bytes();
     let sweep = sweep_targets(project)?;
     let run_id = new_run_id();
     let lock = LockWait::new(opts.stop.as_deref());
@@ -932,7 +953,7 @@ async fn migrate_project(
     // A configured database's run holds none of the framework's tables.
     let own = opts.database.is_none();
     // Boxed, as the steps inside are: the fleet nests this per tenant.
-    let run = crate::migrate::boxed(|| {
+    let run = migrate::boxed(|| {
         locked(
             pool,
             !opts.dry_run && own,
@@ -954,7 +975,7 @@ async fn migrate_project(
                     // The framework's system apps first, on their own ledger (design
                     // item 23): the project's ledger never holds them.
                     let system = if own {
-                        crate::migrate::boxed(|| run_system(pool, placement, &run_id, opts)).await?
+                        migrate::boxed(|| run_system(pool, placement, &run_id, opts)).await?
                     } else {
                         Vec::new()
                     };
@@ -981,13 +1002,13 @@ async fn migrate_project(
                             units_run: 0,
                             batches_run: 0,
                             warnings: Vec::new(),
-                            started: std::time::Instant::now(),
+                            started: Instant::now(),
                             planned: Vec::new(),
                             sweep: sweep.take(),
                             adopted_later: Vec::new(),
                             op_tables: Vec::new(),
                         };
-                        let result = crate::migrate::boxed(|| runner.apply_project(project)).await;
+                        let result = migrate::boxed(|| runner.apply_project(project)).await;
                         planned.append(&mut runner.planned);
                         warnings.append(&mut runner.warnings);
                         sweep = runner.sweep.take();
@@ -1000,7 +1021,7 @@ async fn migrate_project(
                         }
                         // `apply <id>` stops at its file, in whichever chain it is.
                         let up_to_here = opts.up_to.as_deref().is_some_and(|t| {
-                            super::load::chain(project, chain, opts.database.as_deref()).any(|i| {
+                            load::chain(project, chain, opts.database.as_deref()).any(|i| {
                                 let f = &project.files[i].file;
                                 names(t, &f.app, &f.id)
                             })
@@ -1036,7 +1057,7 @@ async fn migrate_project(
         match opts.stale_after {
             None => run.await,
             Some(stale) => tokio::select! {
-                r = crate::migrate::with_lock_timeout(std::time::Duration::MAX, run) => r,
+                r = migrate::with_lock_timeout(Duration::MAX, run) => r,
                 e = stale_holder(pool, &ledger, stale, lock.held()) => Err(e),
             },
         }
@@ -1059,7 +1080,7 @@ async fn migrate_project(
     }
     let reached = opts.up_to.as_deref().is_some_and(|t| {
         opts.chains().iter().any(|&c| {
-            super::load::chain(project, c, None).any(|i| {
+            load::chain(project, c, None).any(|i| {
                 let f = &project.files[i].file;
                 names(t, &f.app, &f.id)
             })
@@ -1069,14 +1090,13 @@ async fn migrate_project(
     if own && opts.run_as.runs_databases() && stopped.is_none() && !reached {
         for db in super::load::databases(project)? {
             // `apply <id>` leaves a database holding neither it nor an ancestor alone.
-            let order: Vec<usize> =
-                super::load::chain(project, Target::Database, Some(db)).collect();
+            let order: Vec<usize> = load::chain(project, Target::Database, Some(db)).collect();
             if up_to_files(project, &order, Target::Database, opts.up_to.as_deref())
                 .is_some_and(|w| w.is_empty())
             {
                 continue;
             }
-            let Some(other) = crate::orm::databases::get(db) else {
+            let Some(other) = databases::get(db) else {
                 return Err(refused(
                     Code::State,
                     db,
@@ -1088,7 +1108,7 @@ async fn migrate_project(
             };
             let one = Options {
                 database: Some(db.to_owned()),
-                lock_scope: crate::migrate::LockScope::Session,
+                lock_scope: LockScope::Session,
                 revoke_from: None,
                 plan: None,
                 accept_step_unused: opts.accept_step_unused
@@ -1115,12 +1135,12 @@ async fn migrate_project(
             }
         }
     }
-    let leaked = super::step::leaked_bytes() - leaked_before;
+    let leaked = step::leaked_bytes() - leaked_before;
     if leaked > 0 {
         tracing::info!(
             target: "rustango::migrate",
             leaked_bytes = leaked,
-            total_bytes = super::step::leaked_bytes(),
+            total_bytes = step::leaked_bytes(),
             "historical tables interned this run"
         );
     }
@@ -1143,7 +1163,7 @@ fn ran_ids<'r>(
     let mut done = HashSet::new();
     for r in rows.filter(|r| r.app == app && r.state == RowState::Applied) {
         done.insert(r.id.clone());
-        done.extend(super::history::body(r)?.replaces);
+        done.extend(history::body(r)?.replaces);
     }
     Ok(done)
 }
@@ -1277,12 +1297,9 @@ fn refuse_unknown_target(project: &Project, opts: &Options) -> Result<(), RunErr
 /// The v1 ledger an adopt checkpoint reads (9.2): the run's custom one, else
 /// the default; empty when absent.
 async fn legacy_applied(pool: &Pool, opts: &Options) -> Result<HashSet<String>, RunError> {
-    let v1 = opts
-        .ledger
-        .as_deref()
-        .unwrap_or(crate::migrate::LEDGER_TABLE);
-    if crate::migrate::try_table_exists_here(pool, v1).await? {
-        Ok(crate::migrate::applied_set_with_ledger(pool, v1).await?)
+    let v1 = opts.ledger.as_deref().unwrap_or(migrate::LEDGER_TABLE);
+    if migrate::try_table_exists_here(pool, v1).await? {
+        Ok(migrate::applied_set_with_ledger(pool, v1).await?)
     } else {
         Ok(Default::default())
     }
@@ -1291,7 +1308,7 @@ async fn legacy_applied(pool: &Pool, opts: &Options) -> Result<HashSet<String>, 
 /// How to settle an `adopt_table` that differs: a framework table reaches
 /// the engine v1 head; a project's own table, or its model, is fixed.
 fn adopt_fix(app: &str) -> &'static str {
-    if super::system::is_system_app(app) {
+    if system::is_system_app(app) {
         "Bring the framework tables to the engine v1 head first: run `manage migrate` from \
          the commit before `dbmigrate adopt` (it also repairs old FK `on_delete` actions), \
          then `manage dbmigrate apply` again"
@@ -1323,7 +1340,7 @@ async fn refuse_binlog_routines<'a>(
 ) -> Result<(), RunError> {
     let found: Vec<String> = pending
         .flat_map(|f| {
-            super::render::mysql_trigger_or_function_ops(&f.file)
+            render::mysql_trigger_or_function_ops(&f.file)
                 .into_iter()
                 .map(move |(op, kind)| format!("{} (`{op}`, a {kind})", f.at))
         })
@@ -1380,7 +1397,7 @@ async fn refuse_behind(
     let pending: Vec<&Loaded> = opts
         .chains()
         .iter()
-        .flat_map(|&c| super::load::chain(project, c, opts.database.as_deref()))
+        .flat_map(|&c| load::chain(project, c, opts.database.as_deref()))
         .map(|i| &project.files[i])
         .filter(|f| f.file.kind == Kind::Checkpoint)
         .filter(|f| !done.contains(&(f.file.app.clone(), f.file.id.clone())))
@@ -1421,7 +1438,7 @@ async fn refuse_behind(
 enum AdoptCase {
     /// The database is at the checkpoint's v1 head: verified, its
     /// differences accepted with `--accept-drift` (empty otherwise).
-    Switch(Vec<super::probe::Mismatch>),
+    Switch(Vec<Mismatch>),
     /// No v1 ledger and none of its tables: installed from its state.
     Fresh,
 }
@@ -1465,12 +1482,9 @@ async fn adopt_case(
 /// An engine v1 migration or rollback that stopped part way leaves the
 /// database between two v1 states: no checkpoint matches it. Reads only.
 async fn refuse_unfinished_v1(pool: &Pool, f: &Loaded, opts: &Options) -> Result<(), RunError> {
-    let project = opts
-        .ledger
-        .as_deref()
-        .unwrap_or(crate::migrate::LEDGER_TABLE);
-    for ledger in [project, crate::migrate::SYSTEM_LEDGER_TABLE] {
-        let stopped = crate::migrate::runner::Unfinished::find(pool, ledger, None).await?;
+    let project = opts.ledger.as_deref().unwrap_or(migrate::LEDGER_TABLE);
+    for ledger in [project, migrate::SYSTEM_LEDGER_TABLE] {
+        let stopped = Unfinished::find(pool, ledger, None).await?;
         if let Some((name, applied, total)) = stopped.first() {
             return Err(refused(
                 Code::Behind,
@@ -1480,7 +1494,7 @@ async fn refuse_unfinished_v1(pool: &Pool, f: &Loaded, opts: &Options) -> Result
                      (`{}`): settle it on engine v1 first (finish it by hand, then `manage \
                      migrate --fake {name}` from the commit before `dbmigrate adopt`), then \
                      `manage dbmigrate apply`",
-                    crate::migrate::runner::Unfinished::table(ledger)
+                    Unfinished::table(ledger)
                 ),
             ));
         }
@@ -1502,7 +1516,7 @@ async fn refuse_unowned(
         "; a database not yet on engine v2 switches with a release from before the squash"
     };
     for t in checkpoint.tables.keys() {
-        if super::catalog::table_exists(pool, &place_of(place, checkpoint, t, &f.at)?).await? {
+        if catalog::table_exists(pool, &place_of(place, checkpoint, t, &f.at)?).await? {
             return Err(refused(
                 Code::Unowned,
                 &f.at,
@@ -1595,7 +1609,7 @@ pub(crate) async fn refuse_pending_alias_deps(
         return Ok(());
     };
     let project = load_project(dir)?;
-    let order: Vec<usize> = super::load::chain(&project, Target::Database, Some(here)).collect();
+    let order: Vec<usize> = load::chain(&project, Target::Database, Some(here)).collect();
     let wanted = up_to_files(&project, &order, Target::Database, opts.up_to.as_deref());
     let ledger = Ledger::of(opts);
     let rows = ledger.rows(pool).await?;
@@ -1618,7 +1632,7 @@ pub(crate) async fn refuse_pending_alias_deps(
                 continue;
             };
             if !theirs.contains_key(there) {
-                let other = crate::orm::databases::get(there).ok_or_else(|| {
+                let other = databases::get(there).ok_or_else(|| {
                     refused(
                         Code::State,
                         there,
@@ -1692,7 +1706,7 @@ fn restored(earlier: &[OpEnvelope], drop: &Op) -> bool {
     earlier.iter().any(|env| match &env.op {
         Op::DataSql {
             restores,
-            down: super::format::DataDown::Sql(_),
+            down: DataDown::Sql(_),
             ..
         }
         | Op::DataRust {
@@ -1737,7 +1751,7 @@ async fn rollback(
         if !opts.dry_run && !rows.is_empty() {
             ledger.ensure(pool).await?;
         }
-        let work = crate::migrate::boxed(|| async {
+        let work = migrate::boxed(|| async {
             let mut runner = Runner {
                 pool,
                 placement: &placement,
@@ -1749,14 +1763,14 @@ async fn rollback(
                 units_run: 0,
                 batches_run: 0,
                 warnings: Vec::new(),
-                started: std::time::Instant::now(),
+                started: Instant::now(),
                 planned: Vec::new(),
                 sweep: None,
                 adopted_later: Vec::new(),
                 op_tables: Vec::new(),
             };
             let (done, stopped) =
-                crate::migrate::boxed(|| runner.downgrade(back, &project, &rows)).await?;
+                migrate::boxed(|| runner.downgrade(back, &project, &rows)).await?;
             Ok((done, runner.planned, stopped, runner.warnings))
         });
         if opts.dry_run {
@@ -1833,7 +1847,7 @@ async fn step_changes(
             let key = (f.file.app.clone(), id.clone());
             let (Some(was), Some(step)) = (
                 recorded.get(&key),
-                super::step::registered(&f.file.app, id).into_iter().next(),
+                step::registered(&f.file.app, id).into_iter().next(),
             ) else {
                 continue;
             };
@@ -1921,7 +1935,7 @@ async fn step_changes(
 }
 
 /// Hashes recorded in the form of 0.98 and older, by `(app, step id)`.
-type OldHashes = std::collections::BTreeMap<(String, String), OldHash>;
+type OldHashes = BTreeMap<(String, String), OldHash>;
 
 struct OldHash {
     mig: String,
@@ -1961,23 +1975,20 @@ pub(crate) const STEP_HASH: &str = "step_hash";
 /// A `data_sql` unit as a step: its one statement.
 fn sql_step<'t>(
     sql: String,
-    binds: Vec<crate::core::SqlValue>,
+    binds: Vec<SqlValue>,
 ) -> impl for<'a> FnOnce(
-    &'a mut super::step::StepCtx<'t>,
-) -> futures_util::future::BoxFuture<'a, Result<u64, super::step::StepError>> {
+    &'a mut StepCtx<'t>,
+) -> futures_util::future::BoxFuture<'a, Result<u64, StepError>> {
     move |ctx| Box::pin(async move { Ok(ctx.execute(&sql, binds).await?) })
 }
 
 /// A `data_rust` unit or batch: the registered `up` or `down`.
 fn rust_step<'t>(
     f: super::step::StepFn,
-    batch: super::step::Batch,
+    batch: Batch,
 ) -> impl for<'a> FnOnce(
-    &'a mut super::step::StepCtx<'t>,
-) -> futures_util::future::BoxFuture<
-    'a,
-    Result<super::step::Progress, super::step::StepError>,
-> {
+    &'a mut StepCtx<'t>,
+) -> futures_util::future::BoxFuture<'a, Result<Progress, StepError>> {
     move |ctx| Box::pin(async move { f(ctx, batch).await })
 }
 
@@ -2000,10 +2011,10 @@ fn skip_on_fresh(env: &OpEnvelope) -> bool {
     matches!(
         env.op,
         Op::DataSql {
-            on_fresh: super::format::OnFresh::Skip,
+            on_fresh: OnFresh::Skip,
             ..
         } | Op::DataRust {
-            on_fresh: super::format::OnFresh::Skip,
+            on_fresh: OnFresh::Skip,
             ..
         }
     )
@@ -2012,11 +2023,11 @@ fn skip_on_fresh(env: &OpEnvelope) -> bool {
 /// `f` as a fresh install runs it: each `on_fresh: "skip"` step a no-op
 /// in place, so op positions hold and its `down` never runs. The checksum
 /// stays the file's.
-fn fresh_body(f: &Loaded) -> Result<std::borrow::Cow<'_, Loaded>, RunError> {
+fn fresh_body(f: &Loaded) -> Result<Cow<'_, Loaded>, RunError> {
     if !f.file.operations.iter().any(skip_on_fresh) {
-        return Ok(std::borrow::Cow::Borrowed(f));
+        return Ok(Cow::Borrowed(f));
     }
-    let mut body: serde_json::Value = serde_json::from_str(&f.body).map_err(MigrateError::from)?;
+    let mut body: Value = serde_json::from_str(&f.body).map_err(MigrateError::from)?;
     for (i, _) in f
         .file
         .operations
@@ -2024,11 +2035,11 @@ fn fresh_body(f: &Loaded) -> Result<std::borrow::Cow<'_, Loaded>, RunError> {
         .enumerate()
         .filter(|(_, env)| skip_on_fresh(env))
     {
-        body["operations"][i] = serde_json::json!({"op": "state_only", "v": 1,
+        body["operations"][i] = json!({"op": "state_only", "v": 1,
             "reason": "data step skipped on a fresh install", "ops": []});
     }
-    Ok(std::borrow::Cow::Owned(Loaded {
-        file: super::format::decode(&body, &f.at)?,
+    Ok(Cow::Owned(Loaded {
+        file: format::decode(&body, &f.at)?,
         body: body.to_string(),
         ..f.clone()
     }))
@@ -2041,8 +2052,7 @@ const ARCHIVE_LIMIT: u64 = 256 << 20;
 const UNDO_BATCH: u32 = 500;
 
 /// Jittered backoff: about 200 ms, doubled per try, at most 5 s.
-fn backoff(tries: u32) -> std::time::Duration {
-    use std::time::Duration;
+fn backoff(tries: u32) -> Duration {
     crate::backoff::jittered(Duration::from_millis(200), Duration::from_secs(5), tries)
 }
 
@@ -2050,17 +2060,14 @@ fn backoff(tries: u32) -> std::time::Duration {
 /// the connection's cached schema, never re-read: a schema read reloads it.
 /// The write lock comes first: a deferred tx that read cannot upgrade past
 /// another writer's commit, and busy_timeout does not retry that.
-async fn schema_tx(conn: &mut crate::sql::PoolConn) -> Result<PoolTx<'_>, MigrateError> {
-    let mut tx = crate::migrate::TableLockTimeout::current()
-        .begin(conn)
-        .await?;
+async fn schema_tx(conn: &mut PoolConn) -> Result<PoolTx<'_>, MigrateError> {
+    let mut tx = TableLockTimeout::current().begin(conn).await?;
     let kind = tx.dialect().kind();
     if kind == DialectKind::Sqlite {
-        raw_execute_tx(crate::sql::SQLITE_SCHEMA_RELOAD, Vec::new(), &mut tx).await?;
+        raw_execute_tx(sql::SQLITE_SCHEMA_RELOAD, Vec::new(), &mut tx).await?;
     }
     // MySQL's is the session's: `begin` set its connection to close after.
-    if let Some(sql) = super::session::no_statement_timeout(kind, crate::migrate::LockWaitScope::Tx)
-    {
+    if let Some(sql) = session::no_statement_timeout(kind, LockWaitScope::Tx) {
         tx.execute_unprepared(sql).await?;
     }
     Ok(tx)
@@ -2074,8 +2081,8 @@ enum Attempt {
 
 fn retry_or_fatal(e: RunError) -> Attempt {
     let retry = match &e {
-        RunError::Db(MigrateError::Driver(d)) => super::step::retryable_driver(d),
-        RunError::Db(MigrateError::Exec(x)) => super::step::retryable(x),
+        RunError::Db(MigrateError::Driver(d)) => step::retryable_driver(d),
+        RunError::Db(MigrateError::Exec(x)) => step::retryable(x),
         _ => false,
     };
     if retry {
@@ -2090,9 +2097,9 @@ fn retry_or_fatal(e: RunError) -> Attempt {
 /// beyond it. No row there: this is the last batch.
 async fn keyset(
     tx: &mut PoolTx<'_>,
-    bp: &super::render::BatchPlan,
-    lo: Option<&crate::core::SqlValue>,
-) -> Result<(Option<crate::core::SqlValue>, bool), RunError> {
+    bp: &BatchPlan,
+    lo: Option<&SqlValue>,
+) -> Result<(Option<SqlValue>, bool), RunError> {
     let keys = batch_keys(
         tx,
         bp,
@@ -2112,9 +2119,9 @@ async fn keyset(
 /// so a down walk starts above every row it covered.
 async fn top_key(
     tx: &mut PoolTx<'_>,
-    bp: &super::render::BatchPlan,
-    lo: Option<&crate::core::SqlValue>,
-) -> Result<Option<crate::core::SqlValue>, RunError> {
+    bp: &BatchPlan,
+    lo: Option<&SqlValue>,
+) -> Result<Option<SqlValue>, RunError> {
     let keys = batch_keys(tx, bp, lo.map(|v| (">", v)), true, 1, 0).await?;
     Ok(keys.into_iter().next().or_else(|| lo.cloned()))
 }
@@ -2123,9 +2130,9 @@ async fn top_key(
 /// reaches the bottom (the last one).
 async fn keyset_down(
     tx: &mut PoolTx<'_>,
-    bp: &super::render::BatchPlan,
-    hi: &crate::core::SqlValue,
-) -> Result<Option<crate::core::SqlValue>, RunError> {
+    bp: &BatchPlan,
+    hi: &SqlValue,
+) -> Result<Option<SqlValue>, RunError> {
     let keys = batch_keys(tx, bp, Some(("<=", hi)), true, 1, bp.size).await?;
     Ok(keys.into_iter().next())
 }
@@ -2133,13 +2140,12 @@ async fn keyset_down(
 /// Keys of the batch table, ordered, filtered by `key <op> value`.
 async fn batch_keys(
     tx: &mut PoolTx<'_>,
-    bp: &super::render::BatchPlan,
-    filter: Option<(&str, &crate::core::SqlValue)>,
+    bp: &BatchPlan,
+    filter: Option<(&str, &SqlValue)>,
     desc: bool,
     limit: u32,
     offset: u64,
-) -> Result<Vec<crate::core::SqlValue>, RunError> {
-    use crate::core::SqlValue;
+) -> Result<Vec<SqlValue>, RunError> {
     let d = tx.dialect();
     let k = d.quote_ident(&bp.key);
     let t = bp.table.quoted(d);
@@ -2148,7 +2154,7 @@ async fn batch_keys(
         (DialectKind::Postgres, "i16" | "i32") => format!("CAST({k} AS BIGINT)"),
         (DialectKind::Mysql, "uuid") => format!("CAST({k} AS CHAR)"),
         // PG's uuid type and SQLite's 16-byte blob, as text.
-        (_, "uuid") => d.like_operand(&k, Some(crate::core::FieldType::Uuid)),
+        (_, "uuid") => d.like_operand(&k, Some(FieldType::Uuid)),
         (DialectKind::Mysql, "i16" | "i32") => format!("CAST({k} AS SIGNED)"),
         _ => k.clone(),
     };
@@ -2161,37 +2167,37 @@ async fn batch_keys(
     }
     let dir = if desc { " DESC" } else { "" };
     sql.push_str(&format!(" ORDER BY {k}{dir} LIMIT {limit} OFFSET {offset}"));
-    if super::data::BATCH_KEY_TYPES[..3].contains(&bp.key_ty.as_str()) {
-        let rows: Vec<(i64,)> = crate::sql::raw_query_tx(&sql, binds, tx).await?;
+    if data::BATCH_KEY_TYPES[..3].contains(&bp.key_ty.as_str()) {
+        let rows: Vec<(i64,)> = sql::raw_query_tx(&sql, binds, tx).await?;
         Ok(rows.into_iter().map(|r| SqlValue::I64(r.0)).collect())
     } else {
-        let rows: Vec<(String,)> = crate::sql::raw_query_tx(&sql, binds, tx).await?;
+        let rows: Vec<(String,)> = sql::raw_query_tx(&sql, binds, tx).await?;
         rows.into_iter()
-            .map(|r| cursor_value(&serde_json::Value::String(r.0).to_string(), &bp.key_ty))
+            .map(|r| cursor_value(&Value::String(r.0).to_string(), &bp.key_ty))
             .collect::<Result<_, _>>()
             .map_err(|e| MigrateError::Validation(e).into())
     }
 }
 
 /// A cursor as stored in the progress row: JSON typed by the key.
-fn cursor_json(v: &crate::core::SqlValue) -> Result<String, String> {
+fn cursor_json(v: &SqlValue) -> Result<String, String> {
     use crate::core::SqlValue as V;
     let j = match v {
-        V::I16(n) => serde_json::json!(n),
-        V::I32(n) => serde_json::json!(n),
-        V::I64(n) => serde_json::json!(n),
-        V::String(s) => serde_json::json!(s),
-        V::Uuid(u) => serde_json::json!(u.to_string()),
+        V::I16(n) => json!(n),
+        V::I32(n) => json!(n),
+        V::I64(n) => json!(n),
+        V::String(s) => json!(s),
+        V::Uuid(u) => json!(u.to_string()),
         other => return Err(format!("{other:?} cannot be a batch cursor")),
     };
     Ok(j.to_string())
 }
 
 /// A stored cursor back as the key's type.
-fn cursor_value(json: &str, ty: &str) -> Result<crate::core::SqlValue, String> {
-    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+fn cursor_value(json: &str, ty: &str) -> Result<SqlValue, String> {
+    let v: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let ty = match ty {
-        "i16" | "i32" | "i64" => crate::core::FieldType::I64,
+        "i16" | "i32" | "i64" => FieldType::I64,
         other => crate::migrate::snapshot::field_type_from_name(other)
             .ok_or_else(|| format!("unknown key type `{other}`"))?,
     };
@@ -2204,9 +2210,9 @@ fn cursor_value(json: &str, ty: &str) -> Result<crate::core::SqlValue, String> {
 /// themselves are compared.
 async fn advances(
     tx: &mut PoolTx<'_>,
-    bp: &super::render::BatchPlan,
-    prev: &crate::core::SqlValue,
-    next: &crate::core::SqlValue,
+    bp: &BatchPlan,
+    prev: &SqlValue,
+    next: &SqlValue,
 ) -> Result<bool, RunError> {
     let d = tx.dialect();
     let k = d.quote_ident(&bp.key);
@@ -2224,17 +2230,17 @@ async fn advances(
     d.push_placeholder(&mut sql, 4);
     sql.push(')');
     let binds = vec![next.clone(), prev.clone(), prev.clone(), next.clone()];
-    let rows: Vec<(i64,)> = crate::sql::raw_query_tx(&sql, binds, tx).await?;
+    let rows: Vec<(i64,)> = sql::raw_query_tx(&sql, binds, tx).await?;
     Ok(rows.first().is_some_and(|r| r.0 > 0))
 }
 
 /// Session timeouts of the runner's data connection (5.4); PG sets its own
 /// per transaction.
 async fn session_timeouts(
-    c: &mut crate::sql::PoolConn,
+    c: &mut PoolConn,
     b: Backend,
-    lock: crate::migrate::TableLockTimeout,
-    stmt: std::time::Duration,
+    lock: TableLockTimeout,
+    stmt: Duration,
 ) -> Result<(), RunError> {
     let sql = match b {
         Backend::Postgres => return Ok(()),
@@ -2259,19 +2265,15 @@ pub(crate) const LONG_MOVE_ROWS: u64 = 1_000_000;
 /// A holder whose heartbeat is this old counts as hung or dead (6.11):
 /// `[migrate] boot_stale_after_secs` by default, and the CLI fleet's.
 #[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]
-pub(crate) const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(120);
+pub(crate) const STALE_AFTER: Duration = Duration::from_secs(120);
 
 /// How often a run holding the lock refreshes its heartbeat.
-pub(crate) const HEARTBEAT_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
 
 /// Refresh the running rows' heartbeat now, then every `every`; never
 /// returns. Called by the lock holder only.
-async fn heartbeats(
-    pool: &Pool,
-    ledger: &Ledger,
-    every: std::time::Duration,
-) -> std::convert::Infallible {
-    let Some(file) = crate::migrate::runner::sqlite_beat_file(pool).await else {
+async fn heartbeats(pool: &Pool, ledger: &Ledger, every: Duration) -> Infallible {
+    let Some(file) = runner::sqlite_beat_file(pool).await else {
         // Display and boot waiters only (6.2).
         if let Err(e) = ledger.touch(pool).await {
             tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
@@ -2282,16 +2284,15 @@ async fn heartbeats(
     struct Gone(std::path::PathBuf);
     impl Drop for Gone {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
+            let _ = fs::remove_file(&self.0);
             let mut tmp = self.0.as_os_str().to_owned();
             tmp.push(".tmp");
-            let _ = std::fs::remove_file(tmp);
+            let _ = fs::remove_file(tmp);
         }
     }
     let file = Gone(file);
     let path = &file.0;
-    let beat =
-        move || async move { crate::migrate::runner::sqlite_beat(path).map_err(MigrateError::Io) };
+    let beat = move || async move { runner::sqlite_beat(path).map_err(MigrateError::Io) };
     // The file first: the ledger beat can wait behind this run's own unit,
     // and a waiter must not take a holder with no beat yet for a hung one.
     if let Err(e) = beat().await {
@@ -2313,7 +2314,7 @@ async fn heartbeats(
 
 /// How often boot wait mode reads whether the databases reached its head.
 #[cfg_attr(not(feature = "manage"), allow(dead_code))]
-pub(crate) const BOOT_WAIT_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+pub(crate) const BOOT_WAIT_EVERY: Duration = Duration::from_secs(2);
 
 /// Boot wait mode (6.11): read `behind`, what has not reached this binary's
 /// head, every `every` until it is empty. A read error is logged and waited
@@ -2324,7 +2325,7 @@ pub(crate) const BOOT_WAIT_EVERY: std::time::Duration = std::time::Duration::fro
 #[cfg_attr(not(feature = "manage"), allow(dead_code))]
 pub(crate) async fn wait_for_head<F, Fut, E>(
     stop: &AtomicBool,
-    every: std::time::Duration,
+    every: Duration,
     behind: F,
 ) -> Result<(), MigrateError>
 where
@@ -2332,8 +2333,6 @@ where
     Fut: Future<Output = Result<Vec<String>, E>>,
     E: std::fmt::Display,
 {
-    use std::sync::atomic::Ordering::SeqCst;
-    use std::time::{Duration, Instant};
     let mut logged: Option<Instant> = None;
     loop {
         let due = logged.is_none_or(|t| t.elapsed() >= Duration::from_secs(30));
@@ -2381,7 +2380,7 @@ pub(crate) const STOPPED_WAITING: &str = "a shutdown signal came while it waited
 fn stopping(opts: &Options) -> bool {
     opts.stop
         .as_ref()
-        .is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst))
+        .is_some_and(|s| s.load(atomic::Ordering::SeqCst))
 }
 
 /// A run's wait for its lock (6.11): a shutdown signal that comes while it
@@ -2396,7 +2395,6 @@ pub(crate) struct LockWait<'a> {
 
 impl<'a> LockWait<'a> {
     pub(crate) fn new(stop: Option<&'a AtomicBool>) -> Self {
-        use std::sync::atomic::Ordering::SeqCst;
         Self {
             got_lock: AtomicBool::new(false),
             stop: stop.filter(|s| !s.load(SeqCst)),
@@ -2406,7 +2404,6 @@ impl<'a> LockWait<'a> {
     /// Called first under the lock: whether a shutdown came while it
     /// waited, so the run must stop before it does anything.
     pub(crate) fn took_lock(&self) -> bool {
-        use std::sync::atomic::Ordering::SeqCst;
         self.got_lock.store(true, SeqCst);
         self.stop.is_some_and(|s| s.load(SeqCst))
     }
@@ -2420,7 +2417,6 @@ impl<'a> LockWait<'a> {
     /// comes while the lock is not held yet. Dropping the wait closes its
     /// connection, so nothing is held.
     pub(crate) async fn unless_stopped<F: Future>(&self, wait: F) -> Option<F::Output> {
-        use std::sync::atomic::Ordering::SeqCst;
         // Boxed: a run or fleet future is large in debug builds.
         let wait = Box::pin(wait);
         let Some(stop) = self.stop else {
@@ -2429,12 +2425,12 @@ impl<'a> LockWait<'a> {
         let watch = async {
             loop {
                 if self.got_lock.load(SeqCst) {
-                    return std::future::pending::<()>().await;
+                    return future::pending::<()>().await;
                 }
                 if stop.load(SeqCst) {
                     return;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
         };
         tokio::select! {
@@ -2446,10 +2442,7 @@ impl<'a> LockWait<'a> {
 
 /// Run `beat` every `every`, best effort; never returns. The single
 /// database and the fleet record both refresh their heartbeat with it.
-pub(crate) async fn beat_every<F, Fut>(
-    every: std::time::Duration,
-    beat: F,
-) -> std::convert::Infallible
+pub(crate) async fn beat_every<F, Fut>(every: Duration, beat: F) -> Infallible
 where
     F: Fn() -> Fut,
     Fut: Future<Output = Result<(), MigrateError>>,
@@ -2467,7 +2460,7 @@ where
 async fn stale_holder(
     pool: &Pool,
     ledger: &Ledger,
-    stale: std::time::Duration,
+    stale: Duration,
     got_lock: &AtomicBool,
 ) -> RunError {
     let probe = || async {
@@ -2477,8 +2470,8 @@ async fn stale_holder(
         // file says whether it is alive. A hung holder stops beating.
         // A file that is there but cannot be read (being rewritten, or
         // locked on Windows) is no sign of a hung holder.
-        if let Some(f) = crate::migrate::runner::sqlite_beat_file(pool).await {
-            match crate::migrate::runner::sqlite_beat_age(&f) {
+        if let Some(f) = runner::sqlite_beat_file(pool).await {
+            match runner::sqlite_beat_age(&f) {
                 Some(a) if a < stale => return None,
                 None if f.exists() => return None,
                 _ => {}
@@ -2496,10 +2489,7 @@ async fn stale_holder(
 
 /// How often a watch on a holder with staleness `stale` probes it, and how
 /// long its heartbeat must stay stale before the holder counts as dead.
-pub(crate) fn stale_watch(
-    stale: std::time::Duration,
-) -> (std::time::Duration, std::time::Duration) {
-    use std::time::Duration;
+pub(crate) fn stale_watch(stale: Duration) -> (Duration, Duration) {
     let every = (stale / 4).clamp(Duration::from_millis(100), Duration::from_secs(5));
     (every, (stale / 2).min(Duration::from_secs(10)).max(every))
 }
@@ -2510,7 +2500,7 @@ pub(crate) fn stale_watch(
 /// run's row), as long as this run still waits; pends once it holds the
 /// lock. The single database and the fleet both wait with it.
 pub(crate) async fn stale_lock_holder<F, Fut>(
-    stale: std::time::Duration,
+    stale: Duration,
     got_lock: &AtomicBool,
     probe: F,
 ) -> (String, i64)
@@ -2518,19 +2508,17 @@ where
     F: Fn() -> Fut,
     Fut: Future<Output = Option<(String, i64)>>,
 {
-    use std::sync::atomic::Ordering::SeqCst;
-    use std::time::{Duration, Instant};
     let (every, confirm) = stale_watch(stale);
     let mut seen: Option<(String, Instant)> = None;
     let mut logged = Instant::now();
     loop {
         tokio::time::sleep(every).await;
         if got_lock.load(SeqCst) {
-            return std::future::pending().await;
+            return future::pending().await;
         }
         let found = probe().await;
         if got_lock.load(SeqCst) {
-            return std::future::pending().await;
+            return future::pending().await;
         }
         match (found, &seen) {
             (Some((holder, age)), Some((was, since)))
@@ -2560,7 +2548,7 @@ enum ResumeAt {
 }
 
 /// A cut-off unit whose probe is neither done nor repairable.
-fn half_way(at: &str, unit: usize, diff: &[super::probe::Mismatch]) -> RunError {
+fn half_way(at: &str, unit: usize, diff: &[Mismatch]) -> RunError {
     let list: Vec<String> = diff.iter().map(ToString::to_string).collect();
     refused(
         Code::State,
@@ -2575,11 +2563,11 @@ fn half_way(at: &str, unit: usize, diff: &[super::probe::Mismatch]) -> RunError 
 /// The SQLite datetime sweep's columns for a v2 run: every datetime column
 /// in the replayed state, and the ledgers (5.5, 5.7).
 fn sweep_targets(project: &Project) -> Result<Vec<(String, String)>, RunError> {
-    let mut out: Vec<(String, String)> = crate::migrate::runner::LEDGER_TABLES
+    let mut out: Vec<(String, String)> = runner::LEDGER_TABLES
         .iter()
         .filter_map(|t| t.legacy_datetime.map(|c| (t.name.to_owned(), c.to_owned())))
         .collect();
-    if let Some(state) = super::load::replay(project)?.states.get(&Target::Tenant) {
+    if let Some(state) = load::replay(project)?.states.get(&Target::Tenant) {
         for t in state.tables.values() {
             for c in t.columns.iter().filter(|c| c.ty == "datetime") {
                 out.push((t.name.clone(), c.column.clone()));
@@ -2605,7 +2593,7 @@ struct Runner<'a> {
     batches_run: usize,
     /// Long moves found while applying.
     warnings: Vec<String>,
-    started: std::time::Instant,
+    started: Instant,
     /// What a dry run would execute.
     planned: Vec<String>,
     /// SQLite datetime columns to sweep before the first data unit; taken then.
@@ -2617,11 +2605,11 @@ struct Runner<'a> {
     op_tables: Vec<Option<String>>,
 }
 
-fn renamed_name(r: &super::probe::Renamed) -> &str {
+fn renamed_name(r: &Renamed) -> &str {
     match r {
-        super::probe::Renamed::Index(i) => &i.name,
-        super::probe::Renamed::Check(c) => &c.name,
-        super::probe::Renamed::Fk(f) => &f.name,
+        Renamed::Index(i) => &i.name,
+        Renamed::Check(c) => &c.name,
+        Renamed::Fk(f) => &f.name,
     }
 }
 
@@ -2751,7 +2739,7 @@ impl Runner<'_> {
             .map(|r| ((r.app.clone(), r.id.clone()), r))
             .collect();
         let order: Vec<usize> =
-            super::load::chain(project, self.chain, self.opts.database.as_deref()).collect();
+            load::chain(project, self.chain, self.opts.database.as_deref()).collect();
         self.refuse_unknown_rows(project, &order, &rows)?;
         self.adopted_later = project
             .files
@@ -2773,9 +2761,7 @@ impl Runner<'_> {
             !rows.contains_key(&(f.app.clone(), f.id.clone()))
         }) && !rows.keys().any(|k| project.replaced.contains_key(k));
         if self.opts.fast_fresh && fresh && self.opts.up_to.is_none() {
-            if let Some(applied) =
-                crate::migrate::boxed(|| self.fast_fresh(project, &order)).await?
-            {
+            if let Some(applied) = migrate::boxed(|| self.fast_fresh(project, &order)).await? {
                 return Ok(applied);
             }
         }
@@ -2797,7 +2783,7 @@ impl Runner<'_> {
             }
             steps.push((Some(i), f));
         }
-        let fresh_files = crate::migrate::boxed(|| self.fresh_skips(&steps, &rows, fresh)).await?;
+        let fresh_files = migrate::boxed(|| self.fresh_skips(&steps, &rows, fresh)).await?;
         let mut state = State::default();
         let mut memo = HashMemo::default();
         let mut applied = Vec::new();
@@ -2839,8 +2825,7 @@ impl Runner<'_> {
             });
             if rows.contains_key(&k0) && open {
                 fast_upto =
-                    crate::migrate::boxed(|| self.fast_cut_off(project, &order, (&k0.0, &k0.1)))
-                        .await?;
+                    migrate::boxed(|| self.fast_cut_off(project, &order, (&k0.0, &k0.1))).await?;
             }
         }
         // The state before a partial squash's kept files: its marker's base.
@@ -2871,7 +2856,7 @@ impl Runner<'_> {
                         // A newer state: nothing here runs past it (checked above).
                         ReadState::Known(RowState::Applied) | ReadState::Newer(_) => {}
                         ReadState::Known(RowState::RollingBack) if self.opts.resume_forward => {
-                            crate::migrate::boxed(|| self.resume_forward(f, row, &state)).await?;
+                            migrate::boxed(|| self.resume_forward(f, row, &state)).await?;
                             applied.push(f.file.id.clone());
                         }
                         ReadState::Known(RowState::RollingBack) => {
@@ -2890,7 +2875,7 @@ impl Runner<'_> {
                             self.plan(&f.file.id, &units[from.min(units.len())..]);
                         }
                         ReadState::Known(RowState::Running | RowState::Failed) => {
-                            crate::migrate::boxed(|| self.resume(f, row)).await?;
+                            migrate::boxed(|| self.resume(f, row)).await?;
                             applied.push(f.file.id.clone());
                         }
                     }
@@ -2905,16 +2890,16 @@ impl Runner<'_> {
                         self.plan(&f.file.id, &[]);
                     } else {
                         // Recorded over them as a marker; the state is theirs.
-                        crate::migrate::boxed(|| self.adopt(f, base, &mut memo)).await?;
+                        migrate::boxed(|| self.adopt(f, base, &mut memo)).await?;
                     }
                     applied.push(f.file.id.clone());
                 }
                 None if f.file.kind == Kind::Checkpoint => {
-                    state = crate::migrate::boxed(|| self.adopt(f, state, &mut memo)).await?;
+                    state = migrate::boxed(|| self.adopt(f, state, &mut memo)).await?;
                     applied.push(f.file.id.clone());
                 }
                 None if fast_upto.is_some() => {
-                    state = crate::migrate::boxed(|| self.installed(f, state, &mut memo)).await?;
+                    state = migrate::boxed(|| self.installed(f, state, &mut memo)).await?;
                     applied.push(f.file.id.clone());
                 }
                 None => {
@@ -2922,9 +2907,9 @@ impl Runner<'_> {
                     let f = if fresh_files.contains(&k) {
                         fresh_body(f)?
                     } else {
-                        std::borrow::Cow::Borrowed(f)
+                        Cow::Borrowed(f)
                     };
-                    state = crate::migrate::boxed(|| self.forward(&f, state, &mut memo)).await?;
+                    state = migrate::boxed(|| self.forward(&f, state, &mut memo)).await?;
                     applied.push(f.file.id.clone());
                 }
             }
@@ -3009,7 +2994,7 @@ impl Runner<'_> {
         for f in &selected {
             for env in &f.file.operations {
                 if let Op::AdoptTable { table, .. } = &env.op {
-                    if crate::migrate::try_table_exists_here(self.pool, &table.name).await? {
+                    if migrate::try_table_exists_here(self.pool, &table.name).await? {
                         return Ok(skipped);
                     }
                 }
@@ -3061,7 +3046,7 @@ impl Runner<'_> {
                     // Raw SQL and extensions do more than state says.
                     Op::RawSql { .. } | Op::CreateExtension { .. } => return Ok(None),
                     Op::DataSql { on_fresh, .. } | Op::DataRust { on_fresh, .. }
-                        if *on_fresh == super::format::OnFresh::Run =>
+                        if *on_fresh == OnFresh::Run =>
                     {
                         fresh_ops.push((i, n));
                     }
@@ -3075,17 +3060,13 @@ impl Runner<'_> {
         if !super::squash::fresh_ops_follow_schema(project, &order, &fresh_ops)? {
             return Ok(None);
         }
-        let v1 = self
-            .opts
-            .ledger
-            .as_deref()
-            .unwrap_or(crate::migrate::LEDGER_TABLE);
-        if crate::migrate::try_table_exists_here(self.pool, v1).await? {
+        let v1 = self.opts.ledger.as_deref().unwrap_or(migrate::LEDGER_TABLE);
+        if migrate::try_table_exists_here(self.pool, v1).await? {
             return Ok(None);
         }
         for t in tip.tables.keys() {
             let at = place_of(self.place(), &tip, t, &project.files[order[0]].at)?;
-            if super::catalog::table_exists(self.pool, &at).await? {
+            if catalog::table_exists(self.pool, &at).await? {
                 return Ok(None);
             }
         }
@@ -3093,8 +3074,7 @@ impl Runner<'_> {
         let mut externs = State::default();
         externs.externs.clone_from(&tip.externs);
         let tables = fk_order(&tip, &externs, &first.at)?;
-        let mut units =
-            super::render::render_install(&externs, &tables, &first.at, self.b, self.place())?;
+        let mut units = render::render_install(&externs, &tables, &first.at, self.b, self.place())?;
         for &(i, n) in &fresh_ops {
             let f = &project.files[i];
             let one = File {
@@ -3265,7 +3245,7 @@ impl Runner<'_> {
                 if f.file.kind == Kind::Migration
                     && !self.opts.dry_run
                     && !state.tables.contains_key(table.name.as_str())
-                    && super::catalog::table_exists(
+                    && catalog::table_exists(
                         self.pool,
                         &place_of(self.place(), &after, &table.name, &at)?,
                     )
@@ -3291,12 +3271,12 @@ impl Runner<'_> {
             } = &env.op
             {
                 let placed = place_of(self.place(), &after, &table.name, &at)?;
-                if super::catalog::table_exists(self.pool, &placed).await? {
+                if catalog::table_exists(self.pool, &placed).await? {
                     let mut one = after.clone();
                     one.tables.retain(|k, _| **k == *table.name);
                     // A live column a later `adopt_column` takes over is checked
                     // there, by its own definition, not taken for a difference.
-                    let live = super::catalog::read_table(self.pool, &placed).await?;
+                    let live = catalog::read_table(self.pool, &placed).await?;
                     let mut checked_later: Vec<String> = Vec::new();
                     let live_has = |c: &str| {
                         live.as_ref()
@@ -3361,7 +3341,7 @@ impl Runner<'_> {
             {
                 let name = &column.column.column;
                 let placed = place_of(self.place(), &after, table, &at)?;
-                let live = super::catalog::read_table(self.pool, &placed).await?;
+                let live = catalog::read_table(self.pool, &placed).await?;
                 let has_col = live
                     .as_ref()
                     .is_some_and(|l| l.columns.iter().any(|c| c.name == *name));
@@ -3384,7 +3364,7 @@ impl Runner<'_> {
                 }
                 let obj = format!("{table}.{name}");
                 let mine: Vec<&str> = indexes.iter().map(|i| i.name.as_str()).collect();
-                let differs = |found: Vec<super::probe::Mismatch>| -> Vec<String> {
+                let differs = |found: Vec<Mismatch>| -> Vec<String> {
                     found
                         .iter()
                         .filter(|m| {
@@ -3542,7 +3522,7 @@ impl Runner<'_> {
                 false,
             )
             .await?;
-        crate::migrate::boxed(|| self.finish(f, &units, 0)).await?;
+        migrate::boxed(|| self.finish(f, &units, 0)).await?;
         Ok(after)
     }
 
@@ -3583,7 +3563,7 @@ impl Runner<'_> {
                 let from = place_of(self.place(), &st, table, &at)?;
                 let moves = from != place_of(self.place(), &after, table, &at)?;
                 let triggers = if moves {
-                    super::catalog::triggers_on(self.pool, &from).await?
+                    catalog::triggers_on(self.pool, &from).await?
                 } else {
                     Vec::new()
                 };
@@ -3602,7 +3582,7 @@ impl Runner<'_> {
             if let Some((schema, table, with_table)) = target {
                 if let Some(ts) = after.tables.get(table) {
                     let names = clash_names(self.b, ts, with_table);
-                    let held = super::catalog::taken_in(self.pool, &schema, &names).await?;
+                    let held = catalog::taken_in(self.pool, &schema, &names).await?;
                     if !held.is_empty() {
                         return Err(refused(
                             Code::NameClash,
@@ -3645,7 +3625,7 @@ impl Runner<'_> {
                 continue;
             }
             let placed = place_of(self.place(), before, table, at)?;
-            let rows = super::catalog::estimate_rows(self.pool, &placed)
+            let rows = catalog::estimate_rows(self.pool, &placed)
                 .await?
                 .unwrap_or(0);
             let width = u64::from(was.column.max_length.unwrap_or(16)) + 8;
@@ -3664,7 +3644,7 @@ impl Runner<'_> {
             }
             out.push(format!(
                 "-- archive of `{table}.{column}` into `{}`: ~{rows} rows, ~{} KiB",
-                super::format::archive_name((&file.app, &file.id), table, column),
+                format::archive_name((&file.app, &file.id), table, column),
                 bytes >> 10
             ));
         }
@@ -3689,7 +3669,7 @@ impl Runner<'_> {
             .iter()
             .map(|o| o.op.locks().map(str::to_owned))
             .collect();
-        let ran = crate::migrate::boxed(|| self.run_units(k, units, from)).await;
+        let ran = migrate::boxed(|| self.run_units(k, units, from)).await;
         self.op_tables.clear();
         if let Err(e) = ran {
             if let RunError::Stopped(why) = &e {
@@ -3757,7 +3737,7 @@ impl Runner<'_> {
         let back = &row.units()?;
         let done = usize::try_from(row.pos + 1).unwrap_or(0).min(back.len());
         // What ran is the stored body: a fresh install's skips stay out.
-        let ran = super::history::body(row)?;
+        let ran = history::body(row)?;
         let back = &if back[..done].iter().all(|u| u.span().is_some()) {
             back.clone()
         } else {
@@ -3848,7 +3828,7 @@ impl Runner<'_> {
         for u in &mut units {
             u.renumber(|op| of[op]);
         }
-        super::render::with_spans(back, &units).ok_or_else(|| {
+        render::with_spans(back, &units).ok_or_else(|| {
             refused(
                 Code::State,
                 at,
@@ -3878,7 +3858,7 @@ impl Runner<'_> {
             return Ok(None);
         };
         let at = format!("ledger:{}:{}", row.app, row.id);
-        let ran = super::history::body(row)?;
+        let ran = history::body(row)?;
         let (fwd, _) = render_plan(before, &ran, &at, &self.ctx(), self.b, self.place())?;
         Ok(fwd
             .iter()
@@ -3936,7 +3916,7 @@ impl Runner<'_> {
         let unit = usize::try_from(started).unwrap_or(0);
         // A dead client's DDL keeps running: end it before probing (6.5).
         if let Some(s) = &row.ddl_session()? {
-            let reaped = super::session::reap(
+            let reaped = session::reap(
                 self.pool,
                 s,
                 self.lock_timeout().duration(),
@@ -3970,8 +3950,8 @@ impl Runner<'_> {
             Verdict::Present => ResumeAt::Done(unit),
             Verdict::Absent => ResumeAt::Unit(unit),
             Verdict::Partial(diff) => match super::probe::repair(&diff) {
-                Some(super::probe::Repair::Rerun) => ResumeAt::Unit(unit),
-                Some(super::probe::Repair::DropInvalid(names)) => {
+                Some(Repair::Rerun) => ResumeAt::Unit(unit),
+                Some(Repair::DropInvalid(names)) => {
                     let at = |n: String| {
                         expects
                             .iter()
@@ -3997,12 +3977,11 @@ impl Runner<'_> {
             ResumeAt::Done(n) => {
                 let to = i64::try_from(n).expect("unit index fits");
                 let (sql, binds) = self.ledger.advance(self.pool, k, self.run_id, to - 1, to);
-                super::ledger::fenced(raw_execute_pool(&sql, binds, self.pool).await?)?;
+                ledger::fenced(raw_execute_pool(&sql, binds, self.pool).await?)?;
                 Ok(n + 1)
             }
             ResumeAt::Rebuild(n, names) => {
-                let mut ddl =
-                    super::session::DdlConn::open(self.pool, &[], self.lock_timeout()).await?;
+                let mut ddl = DdlConn::open(self.pool, &[], self.lock_timeout()).await?;
                 for name in names {
                     let sql = format!(
                         "DROP INDEX CONCURRENTLY {}",
@@ -4018,7 +3997,7 @@ impl Runner<'_> {
     /// The runner's own connection for a data unit, closed after the
     /// attempt: its session settings never reach the app's pool, and an
     /// in-memory SQLite pool of one is free again for the next unit.
-    async fn unit_conn(&self) -> Result<crate::sql::PoolConn, Attempt> {
+    async fn unit_conn(&self) -> Result<PoolConn, Attempt> {
         let mut conn = self
             .pool
             .acquire()
@@ -4037,7 +4016,7 @@ impl Runner<'_> {
     }
 
     /// A data unit's write transaction, with PG's local timeouts.
-    async fn unit_tx<'c>(&self, conn: &'c mut crate::sql::PoolConn) -> Result<PoolTx<'c>, Attempt> {
+    async fn unit_tx<'c>(&self, conn: &'c mut PoolConn) -> Result<PoolTx<'c>, Attempt> {
         let mut tx = conn
             .begin_write()
             .await
@@ -4045,7 +4024,7 @@ impl Runner<'_> {
         if self.b == Backend::Postgres {
             tx.execute_unprepared(&format!(
                 "{}; SET LOCAL statement_timeout = {}",
-                self.lock_timeout().pg(crate::migrate::LockWaitScope::Tx),
+                self.lock_timeout().pg(LockWaitScope::Tx),
                 self.statement_timeout().as_millis()
             ))
             .await
@@ -4054,10 +4033,10 @@ impl Runner<'_> {
         Ok(tx)
     }
 
-    fn statement_timeout(&self) -> std::time::Duration {
+    fn statement_timeout(&self) -> Duration {
         self.opts
             .data_statement_timeout
-            .unwrap_or(std::time::Duration::from_secs(300))
+            .unwrap_or(Duration::from_secs(300))
     }
 
     /// Replay context of this run's target.
@@ -4082,8 +4061,8 @@ impl Runner<'_> {
     }
 
     /// The lock timeout of every unit; also how long a reaped session may take to go.
-    fn lock_timeout(&self) -> crate::migrate::TableLockTimeout {
-        crate::migrate::TableLockTimeout::current()
+    fn lock_timeout(&self) -> TableLockTimeout {
+        TableLockTimeout::current()
     }
 
     /// `e` as [`MigrateError::TableLocked`] when `u`'s lock wait ran out.
@@ -4121,23 +4100,22 @@ impl Runner<'_> {
             }
             let n = i64::try_from(n).expect("unit index fits");
             match u.kind {
-                UnitKind::Tx => crate::migrate::boxed(|| self.tx_unit(k, u, n)).await?,
-                UnitKind::Rebuild => crate::migrate::boxed(|| self.rebuild_unit(k, u, n)).await?,
-                UnitKind::Data => crate::migrate::boxed(|| self.data_unit(k, u, n)).await?,
+                UnitKind::Tx => migrate::boxed(|| self.tx_unit(k, u, n)).await?,
+                UnitKind::Rebuild => migrate::boxed(|| self.rebuild_unit(k, u, n)).await?,
+                UnitKind::Data => migrate::boxed(|| self.data_unit(k, u, n)).await?,
                 UnitKind::Autocommit
                     if u.indexes_an_archive()
                         && probe(self.pool, u.probe.as_deref().unwrap_or_default()).await?
                             == Verdict::Present =>
                 {
                     let (sql, binds) = self.ledger.advance(self.pool, k, self.run_id, n - 1, n);
-                    super::ledger::fenced(raw_execute_pool(&sql, binds, self.pool).await?)?;
+                    ledger::fenced(raw_execute_pool(&sql, binds, self.pool).await?)?;
                 }
                 UnitKind::Autocommit => {
                     // MySQL units are one statement (6.1 rule 3): the session names it.
-                    let mut ddl = crate::migrate::boxed(|| {
-                        super::session::DdlConn::open(self.pool, &u.sql, self.lock_timeout())
-                    })
-                    .await?;
+                    let mut ddl =
+                        migrate::boxed(|| DdlConn::open(self.pool, &u.sql, self.lock_timeout()))
+                            .await?;
                     self.ledger
                         .start_unit(self.pool, k, self.run_id, n, ddl.session.as_ref())
                         .await?;
@@ -4166,7 +4144,7 @@ impl Runner<'_> {
                         return Err(MigrateError::Validation("test crash".into()).into());
                     }
                     let (sql, binds) = self.ledger.advance(self.pool, k, self.run_id, n - 1, n);
-                    super::ledger::fenced(raw_execute_pool(&sql, binds, self.pool).await?)?;
+                    ledger::fenced(raw_execute_pool(&sql, binds, self.pool).await?)?;
                 }
             }
             self.units_run += 1;
@@ -4249,7 +4227,7 @@ impl Runner<'_> {
             batches_here += 1;
             self.batches_run += 1;
             if let Some(ms) = u.batch.as_ref().and_then(|b| b.sleep_ms) {
-                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                tokio::time::sleep(Duration::from_millis(ms)).await;
             }
         }
     }
@@ -4260,7 +4238,7 @@ impl Runner<'_> {
         let limit = self.opts.long_move_rows.unwrap_or(LONG_MOVE_ROWS);
         let mut out = Vec::new();
         for bp in units.iter().filter_map(|u| u.batch.as_ref()) {
-            let est = super::catalog::estimate_rows(self.pool, &bp.table).await?;
+            let est = catalog::estimate_rows(self.pool, &bp.table).await?;
             let rows = est.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
             let long = est.is_some_and(|n| u64::try_from(n).unwrap_or(0) > limit);
             out.push(format!(
@@ -4296,7 +4274,7 @@ impl Runner<'_> {
     ) -> Result<bool, Attempt> {
         let fatal = |e: RunError| Attempt::Fatal(e);
         let mut conn = self.unit_conn().await?;
-        let binds = super::data::bind_values(&u.binds)
+        let binds = data::bind_values(&u.binds)
             .map_err(|e| fatal(refused(Code::File, &format!("{}:{}", k.0, k.1), e)))?;
         let mut tx = self.unit_tx(&mut conn).await?;
         // A batched unit continues from its cursor, read in this transaction;
@@ -4331,7 +4309,7 @@ impl Runner<'_> {
                 let last = next.is_none();
                 let (tx, r) = match &u.step {
                     None => {
-                        let (sql, params) = super::data::expand(
+                        let (sql, params) = data::expand(
                             &u.sql.join("\n"),
                             tx.dialect(),
                             binds,
@@ -4339,15 +4317,10 @@ impl Runner<'_> {
                             next.as_ref(),
                             Some(&hi),
                         );
-                        super::step::run_step(
-                            tx,
-                            super::step::Scope::default(),
-                            sql_step(sql, params),
-                        )
-                        .await
+                        step::run_step(tx, Scope::default(), sql_step(sql, params)).await
                     }
                     Some(sr) => {
-                        let f = super::step::registered(k.0, &sr.id)
+                        let f = step::registered(k.0, &sr.id)
                             .first()
                             .and_then(|s| s.down)
                             .ok_or_else(|| {
@@ -4357,14 +4330,14 @@ impl Runner<'_> {
                                     format!("data step `{}:{}` has no down here", k.0, sr.id),
                                 ))
                             })?;
-                        let scope = super::step::Scope {
+                        let scope = Scope {
                             app: k.0.to_owned(),
                             footprint: sr.footprint.clone(),
                             tables: sr.tables.clone(),
                             undo: None,
                         };
-                        let batch = super::step::Batch::down(next.clone(), hi.clone(), bp.size);
-                        let (tx, r) = super::step::run_step(tx, scope, rust_step(f, batch)).await;
+                        let batch = Batch::down(next.clone(), hi.clone(), bp.size);
+                        let (tx, r) = step::run_step(tx, scope, rust_step(f, batch)).await;
                         (tx, r.map(|_| 0))
                     }
                 };
@@ -4372,9 +4345,7 @@ impl Runner<'_> {
             }
             (None, None) => {
                 let sql = u.sql.join("\n");
-                let (tx, r) =
-                    super::step::run_step(tx, super::step::Scope::default(), sql_step(sql, binds))
-                        .await;
+                let (tx, r) = step::run_step(tx, Scope::default(), sql_step(sql, binds)).await;
                 (tx, r.map(|rows| (rows, None, true)))
             }
             (None, Some(bp)) => {
@@ -4382,7 +4353,7 @@ impl Runner<'_> {
                     .await
                     .map_err(retry_or_fatal)?;
                 let upper = if last { None } else { hi.clone() };
-                let (sql, params) = super::data::expand(
+                let (sql, params) = data::expand(
                     &u.sql.join("\n"),
                     tx.dialect(),
                     binds,
@@ -4390,9 +4361,7 @@ impl Runner<'_> {
                     lo.as_ref(),
                     upper.as_ref(),
                 );
-                let (tx, r) =
-                    super::step::run_step(tx, super::step::Scope::default(), sql_step(sql, params))
-                        .await;
+                let (tx, r) = step::run_step(tx, Scope::default(), sql_step(sql, params)).await;
                 let (mut tx, r) = (tx, r);
                 // The last batch is open-ended: its cursor is the top key it covered.
                 let cursor = if last && r.is_ok() {
@@ -4405,7 +4374,7 @@ impl Runner<'_> {
                 (tx, r.map(|rows| (rows, cursor, last)))
             }
             (Some(sr), _) => {
-                let found = super::step::registered(k.0, &sr.id);
+                let found = step::registered(k.0, &sr.id);
                 let f = found
                     .first()
                     .and_then(|s| if sr.reverse { s.down } else { Some(s.up) })
@@ -4417,7 +4386,7 @@ impl Runner<'_> {
                         ))
                     })?;
                 hash = found.first().map(|s| (sr.id.clone(), s.code_hash()));
-                let scope = super::step::Scope {
+                let scope = Scope {
                     app: k.0.to_owned(),
                     footprint: sr.footprint.clone(),
                     tables: sr.tables.clone(),
@@ -4429,27 +4398,27 @@ impl Runner<'_> {
                     }),
                 };
                 let batch = match &u.batch {
-                    Some(bp) => super::step::Batch::range(lo.clone(), bp.size),
-                    None => super::step::Batch::whole(),
+                    Some(bp) => Batch::range(lo.clone(), bp.size),
+                    None => Batch::whole(),
                 };
-                let (mut tx, r) = super::step::run_step(tx, scope, rust_step(f, batch)).await;
+                let (mut tx, r) = step::run_step(tx, scope, rust_step(f, batch)).await;
                 // Strict progress, judged by the database's own key order.
                 let moved = match (&r, &u.batch, &lo) {
-                    (Ok(super::step::Progress::Next(v)), Some(bp), Some(prev)) => {
+                    (Ok(Progress::Next(v)), Some(bp), Some(prev)) => {
                         advances(&mut tx, bp, prev, v).await.map_err(fatal)?
                     }
                     _ => true,
                 };
                 let r = match (r, &u.batch) {
-                    (Ok(super::step::Progress::Next(v)), Some(_)) => {
+                    (Ok(Progress::Next(v)), Some(_)) => {
                         // Strict progress: the cursor moves up, or the step is wrong.
                         match &lo {
-                            Some(prev) if !moved => Err(super::step::UnitError::Step(
-                                super::step::StepError::Message(format!(
+                            Some(prev) if !moved => {
+                                Err(UnitError::Step(StepError::Message(format!(
                                     "the batch ended at {v:?}, not above the last cursor \
                                          {prev:?}: a batch must advance"
-                                )),
-                            )),
+                                ))))
+                            }
                             _ => Ok((0, Some(v), false)),
                         }
                     }
@@ -4457,11 +4426,7 @@ impl Runner<'_> {
                     (Ok(_), Some(bp)) => top_key(&mut tx, bp, lo.as_ref())
                         .await
                         .map(|top| (0, top, true))
-                        .map_err(|e| {
-                            super::step::UnitError::Step(super::step::StepError::Message(
-                                e.to_string(),
-                            ))
-                        }),
+                        .map_err(|e| UnitError::Step(StepError::Message(e.to_string()))),
                     (Ok(_), None) => Ok((0, None, true)),
                     (Err(e), _) => Err(e),
                 };
@@ -4480,9 +4445,7 @@ impl Runner<'_> {
                         && self.opts.crash == Some(Crash::MidBatch(self.batches_run))) =>
             {
                 let _ = v;
-                Err(super::step::UnitError::Step(
-                    super::step::StepError::Message("test crash".into()),
-                ))
+                Err(UnitError::Step(StepError::Message("test crash".into())))
             }
             other => other,
         };
@@ -4515,9 +4478,9 @@ impl Runner<'_> {
                     rows_done,
                     batches,
                     if u.batch.as_ref().is_some_and(|b| b.down_of.is_some()) {
-                        super::ledger::Walk::Down
+                        Walk::Down
                     } else {
-                        super::ledger::Walk::Up
+                        Walk::Up
                     },
                 )
                 .await
@@ -4547,9 +4510,7 @@ impl Runner<'_> {
         if moved != 1 {
             let _ = tx.rollback().await;
             return Err(fatal(
-                super::ledger::fenced(moved)
-                    .expect_err("not one row")
-                    .into(),
+                ledger::fenced(moved).expect_err("not one row").into(),
             ));
         }
         let committed = self.lose_ack(u.batch.is_some(), tx.commit().await);
@@ -4580,11 +4541,7 @@ impl Runner<'_> {
     }
 
     /// Test failpoint: report a commit that went through as lost.
-    fn lose_ack(
-        &self,
-        batched: bool,
-        r: Result<(), crate::sql::ExecError>,
-    ) -> Result<(), crate::sql::ExecError> {
+    fn lose_ack(&self, batched: bool, r: Result<(), ExecError>) -> Result<(), ExecError> {
         #[cfg(test)]
         if r.is_ok()
             && self.opts.crash
@@ -4627,18 +4584,18 @@ impl Runner<'_> {
             .map_err(|e| retry_or_fatal(e.into()))?;
         let done = recs.is_empty();
         if !done {
-            let scope = super::step::Scope {
+            let scope = Scope {
                 app: k.0.to_owned(),
                 footprint: sr.footprint.clone(),
                 tables: sr.tables.clone(),
                 undo: None,
             };
             let batch = recs.clone();
-            let (back, r) = super::step::run_step(tx, scope, move |ctx| {
+            let (back, r) = step::run_step(tx, scope, move |ctx| {
                 Box::pin(async move {
                     let mut skipped = 0_u64;
                     for rec in &batch {
-                        if !super::step::restore(ctx, rec).await? {
+                        if !step::restore(ctx, rec).await? {
                             skipped += 1;
                         }
                     }
@@ -4685,9 +4642,7 @@ impl Runner<'_> {
         if moved != 1 {
             let _ = tx.rollback().await;
             return Err(fatal(
-                super::ledger::fenced(moved)
-                    .expect_err("not one row")
-                    .into(),
+                ledger::fenced(moved).expect_err("not one row").into(),
             ));
         }
         // Restored rows are deleted with the batch, so a redo after a lost
@@ -4775,9 +4730,7 @@ impl Runner<'_> {
         let moved = raw_execute_tx(&sql, binds, &mut tx).await?;
         if moved != 1 {
             let _ = tx.rollback().await;
-            return Err(super::ledger::fenced(moved)
-                .expect_err("not one row")
-                .into());
+            return Err(ledger::fenced(moved).expect_err("not one row").into());
         }
         let r = tx.commit().await.map_err(MigrateError::from);
         self.commit_outcome(k, n, r).await
@@ -4795,25 +4748,25 @@ impl Runner<'_> {
         let result: Result<(), RunError> = async {
             let mut tx = conn.begin().await?;
             // As engine v1: triggers come back, views keep compiling.
-            let saved = crate::migrate::rebuild::triggers(&mut tx).await?;
+            let saved = rebuild::triggers(&mut tx).await?;
             let what = format!("a table in `{}:{}`", k.0, k.1);
             // An older stored plan names no table: check every one.
             let table = u.rebuilds.as_deref();
-            let before = crate::migrate::rebuild::orphans(&mut tx, table).await?;
-            crate::migrate::rebuild::swap(&mut tx, &what, &u.sql, &saved).await?;
-            let after = crate::migrate::rebuild::orphans(&mut tx, table).await?;
-            crate::migrate::rebuild::refuse_new_orphans(&what, &before, after)?;
+            let before = rebuild::orphans(&mut tx, table).await?;
+            rebuild::swap(&mut tx, &what, &u.sql, &saved).await?;
+            let after = rebuild::orphans(&mut tx, table).await?;
+            rebuild::refuse_new_orphans(&what, &before, after)?;
             let (sql, binds) = self.ledger.advance(self.pool, k, self.run_id, n - 1, n);
             let mut q = crate::sql::audited::query(sql);
             for b in binds {
                 q = match b {
-                    crate::core::SqlValue::I64(v) => q.bind(v),
-                    crate::core::SqlValue::String(v) => q.bind(v),
+                    SqlValue::I64(v) => q.bind(v),
+                    SqlValue::String(v) => q.bind(v),
                     other => unreachable!("the ledger binds text and integers: {other:?}"),
                 };
             }
             let moved = q.execute(&mut *tx).await?.rows_affected();
-            super::ledger::fenced(moved)?;
+            ledger::fenced(moved)?;
             let r = tx.commit().await;
             self.commit_outcome(k, n, r).await
         }
@@ -4854,7 +4807,7 @@ impl Runner<'_> {
             let renames = super::probe::renames(self.pool, &checkpoint, self.place()).await?;
             let units: Vec<Unit> = renames
                 .iter()
-                .filter_map(|r| super::render::rename_unit(self.b, r))
+                .filter_map(|r| render::rename_unit(self.b, r))
                 .collect();
             if self.opts.dry_run {
                 self.plan(&f.file.id, &units);
@@ -4909,14 +4862,14 @@ impl Runner<'_> {
                     None,
                 )
                 .await?;
-            crate::migrate::boxed(|| self.finish(f, &units, 0)).await?;
+            migrate::boxed(|| self.finish(f, &units, 0)).await?;
             return Ok(after);
         }
         // Fresh: create the checkpoint's tables as it holds them, FK targets first.
         let mut externs = state.clone();
         externs.externs.extend(checkpoint.externs.clone());
         let order = fk_order(&checkpoint, &externs, &f.at)?;
-        let units = super::render::render_install(&externs, &order, &f.at, self.b, self.place())?;
+        let units = render::render_install(&externs, &order, &f.at, self.b, self.place())?;
         if self.opts.dry_run {
             self.plan(&f.file.id, &units);
             return Ok(after);
@@ -4934,7 +4887,7 @@ impl Runner<'_> {
                 true,
             )
             .await?;
-        crate::migrate::boxed(|| self.finish(f, &units, 0)).await?;
+        migrate::boxed(|| self.finish(f, &units, 0)).await?;
         Ok(after)
     }
 
@@ -4995,8 +4948,7 @@ impl Runner<'_> {
             let exts = as_file(f.file.extension_ops());
             let (mut units, _) =
                 render_plan(&after, &exts, &f.at, &self.ctx(), self.b, self.place())?;
-            let install =
-                super::render::render_install(&externs, &order, &f.at, self.b, self.place())?;
+            let install = render::render_install(&externs, &order, &f.at, self.b, self.place())?;
             // The other kept ops run on the installed state, as a fresh file would.
             let rest: Vec<_> = f
                 .file
@@ -5048,7 +5000,7 @@ impl Runner<'_> {
         self.ledger
             .event(self.pool, kind, k, Some(&f.checksum), self.run_id, None)
             .await?;
-        crate::migrate::boxed(|| self.finish(f, &units, 0)).await?;
+        migrate::boxed(|| self.finish(f, &units, 0)).await?;
         Ok(after)
     }
 
@@ -5112,10 +5064,10 @@ impl Runner<'_> {
         let mut misses = Vec::new();
         for &idx in &chosen {
             if hist.bodies[idx].kind != Kind::Checkpoint {
-                misses.extend(super::data::misses(&hist.bodies[idx], self.b, true));
+                misses.extend(data::misses(&hist.bodies[idx], self.b, true));
             }
         }
-        if let Err(e) = super::data::refuse_misses(&misses, "rollback plan") {
+        if let Err(e) = data::refuse_misses(&misses, "rollback plan") {
             blockers.push(e.into());
         }
         let allow = Allow {
@@ -5197,10 +5149,10 @@ impl Runner<'_> {
                     of.iter().enumerate().map(move |(k, &o)| (*p, o, d, k))
                 })
                 .collect();
-            let planned = super::preflight::checkable(&ops, &now);
-            let probe_at = super::preflight::places(&planned.now, self.place(), &now)
+            let planned = preflight::checkable(&ops, &now);
+            let probe_at = preflight::places(&planned.now, self.place(), &now)
                 .map_err(|e| refused(Code::AliasRule, "rollback plan", e.to_string()))?;
-            hits = super::preflight::probe(self.pool, &planned.now, &probe_at).await?;
+            hits = preflight::probe(self.pool, &planned.now, &probe_at).await?;
             blockers.extend(
                 planned
                     .stuck
@@ -5218,9 +5170,8 @@ impl Runner<'_> {
                     let op_at = format!("rollback plan#/operations/{j}");
                     apply(&mut st, &env.op, &op_at, &self.ctx(), &mut created)?;
                 }
-                let places =
-                    super::preflight::places(std::slice::from_ref(&need), self.place(), &st)
-                        .map_err(|e| refused(Code::AliasRule, "rollback plan", e.to_string()))?;
+                let places = preflight::places(slice::from_ref(&need), self.place(), &st)
+                    .map_err(|e| refused(Code::AliasRule, "rollback plan", e.to_string()))?;
                 late[p].push((fwd, need, places));
             }
         }
@@ -5300,9 +5251,7 @@ impl Runner<'_> {
                 started_unit: None,
                 ..row.clone()
             };
-            match crate::migrate::boxed(|| self.finish_rollback(&mine, &units, Some(0), &late))
-                .await
-            {
+            match migrate::boxed(|| self.finish_rollback(&mine, &units, Some(0), &late)).await {
                 Err(RunError::Stopped(why)) => return Ok((done, Some(why))),
                 r => r?,
             }
@@ -5360,7 +5309,7 @@ impl Runner<'_> {
                 .await?;
         }
         let mut from = self.take_resume(k, at).await?;
-        let mut probes: Vec<(usize, &super::preflight::Need, &ProbeAt)> = late
+        let mut probes: Vec<(usize, &Need, &ProbeAt)> = late
             .iter()
             // Reverse units run newest op first: an op's units start at the
             // first unit of it or of an older op (none: after the last).
@@ -5380,7 +5329,7 @@ impl Runner<'_> {
         for (p, need, at) in probes {
             self.run_units(k, &units[..p], from).await?;
             from = p;
-            let hits = super::preflight::probe(self.pool, std::slice::from_ref(need), at).await?;
+            let hits = preflight::probe(self.pool, slice::from_ref(need), at).await?;
             if let Some(h) = hits.first() {
                 return Err(refused(
                     Code::Blocked,
@@ -5392,7 +5341,7 @@ impl Runner<'_> {
                 ));
             }
         }
-        crate::migrate::boxed(|| self.run_units(k, units, from)).await?;
+        migrate::boxed(|| self.run_units(k, units, from)).await?;
         self.forget(k, &row.checksum).await
     }
 
@@ -5408,7 +5357,7 @@ impl Runner<'_> {
         for (sql, binds, fenced) in stmts {
             let n = raw_execute_tx(&sql, binds, &mut tx).await?;
             if fenced {
-                super::ledger::fenced(n)?;
+                ledger::fenced(n)?;
                 #[cfg(test)]
                 if self.opts.crash == Some(Crash::MidForget) {
                     return Err(RunError::Db(MigrateError::Validation("crash".into())));
@@ -5499,7 +5448,7 @@ impl Runner<'_> {
         }
         render_plan(before, file, at, &self.ctx(), self.b, self.place())
             .ok()
-            .and_then(|(now, _)| super::render::with_spans(units, &now)?.get(n)?.span())
+            .and_then(|(now, _)| render::with_spans(units, &now)?.get(n)?.span())
             .ok_or_else(|| {
                 refused(
                     Code::State,
@@ -5556,7 +5505,7 @@ impl Runner<'_> {
                 // An unranged down would undo rows the forward never reached.
                 if let Some(Op::DataSql {
                     id,
-                    down: super::format::DataDown::Sql(d),
+                    down: DataDown::Sql(d),
                     ..
                 }) = file.operations.get(next.op).map(|e| &e.op)
                 {
@@ -5651,8 +5600,8 @@ pub(crate) fn fk_order<'s>(
     state: &'s State,
     present: &State,
     at: &str,
-) -> Result<Vec<&'s super::state::TableState>, RunError> {
-    let sorted = super::state::fk_sorted(state.tables.values().map(|t| &**t).collect(), |t| {
+) -> Result<Vec<&'s TableState>, RunError> {
+    let sorted = state::fk_sorted(state.tables.values().map(|t| &**t).collect(), |t| {
         state.externs.contains_key(t)
             || present.tables.contains_key(t)
             || present.externs.contains_key(t)

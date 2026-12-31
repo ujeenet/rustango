@@ -9,6 +9,7 @@
 
 #![cfg(all(feature = "sqlite", feature = "cache"))]
 
+use rustango::manage::migrate;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -121,10 +122,10 @@ async fn the_shop_runs_on_the_orm_without_axum() {
     // Step 6: pool-free verbs answer without a database; `dbmigrate` needs `run`.
     let dir = Path::new("migrations");
     let mut out = Vec::new();
-    let version = rustango::manage::migrate::run_pool_free(&["version".to_owned()], dir, &mut out);
+    let version = migrate::run_pool_free(&["version".to_owned()], dir, &mut out);
     assert!(matches!(version, Some(Ok(()))));
     let status = ["dbmigrate".to_owned(), "status".to_owned()];
-    assert!(rustango::manage::migrate::run_pool_free(&status, dir, &mut out).is_none());
+    assert!(migrate::run_pool_free(&status, dir, &mut out).is_none());
 }
 
 fn repo_file(rel: &str) -> String {

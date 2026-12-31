@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::core::tenant::Org;
-use rustango::sql::sqlx;
+use rustango::sql::{sqlx, SqlitePool};
 use rustango::tenancy::TenantPools;
 use tower::ServiceExt as _;
 
@@ -15,7 +15,7 @@ static UNIQ: AtomicU64 = AtomicU64::new(0);
 
 struct Registry {
     url: String,
-    pool: rustango::sql::SqlitePool,
+    pool: SqlitePool,
     pools: TenantPools<sqlx::Sqlite>,
     tmp: tempfile::TempDir,
 }
@@ -23,9 +23,7 @@ struct Registry {
 async fn registry() -> Registry {
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pool = rustango::sql::SqlitePool::connect(&url)
-        .await
-        .expect("connect");
+    let pool = SqlitePool::connect(&url).await.expect("connect");
     let pools = TenantPools::<sqlx::Sqlite>::new(pool.clone());
     let migrations = tmp.path().join("migrations");
     std::fs::create_dir_all(&migrations).unwrap();

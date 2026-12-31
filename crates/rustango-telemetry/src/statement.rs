@@ -2,6 +2,7 @@
 //! list and tables the app registered. A value cannot get through.
 
 use std::collections::HashSet;
+use std::mem;
 
 use rustango::core::{inventory, ModelEntry};
 
@@ -79,7 +80,7 @@ impl Statement {
             let word = match token {
                 Token::Word(word) => word,
                 Token::Quoted(name) => {
-                    if std::mem::take(&mut table_next) {
+                    if mem::take(&mut table_next) {
                         out.table(words.last_part(name), tables);
                     }
                     before.clear();
@@ -98,7 +99,7 @@ impl Statement {
                 }
             };
             let upper = word.to_ascii_uppercase();
-            if std::mem::take(&mut first) {
+            if mem::take(&mut first) {
                 match upper.as_str() {
                     "SET" | "PRAGMA" => out.kind = Kind::SetUp,
                     "BEGIN" | "START" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "RELEASE" => {
@@ -127,7 +128,7 @@ impl Statement {
                 "WHERE" | "ON" | "SET" | "VALUES" | "GROUP" | "ORDER" => {
                     (table_next, in_from) = (false, false);
                 }
-                _ if std::mem::take(&mut table_next) => {
+                _ if mem::take(&mut table_next) => {
                     out.table(words.last_part(word), tables);
                 }
                 _ => {}

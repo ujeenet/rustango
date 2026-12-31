@@ -1,6 +1,7 @@
 //! `prune` in a tenancy project: registry models on the registry, tenant
 //! models on each tenant (or the one `--tenant` names), never crossed.
 
+use crate::manage::migrate;
 use std::io::Write;
 
 use crate::core::ModelScope;
@@ -23,7 +24,7 @@ pub(super) async fn prune_cmd<W: Write + Send, DB: TenantDb>(
     let given = rest.len();
     rest.retain(|a| a != "--registry");
     let registry_only = rest.len() < given;
-    let parsed = crate::manage::migrate::parse_prune_args(&rest)?;
+    let parsed = migrate::parse_prune_args(&rest)?;
     if parsed.help {
         writeln!(w, "{USAGE}")?;
         writeln!(w)?;
@@ -48,7 +49,7 @@ pub(super) async fn prune_cmd<W: Write + Send, DB: TenantDb>(
         ),
         None => None,
     };
-    crate::manage::migrate::check_prune_names(&parsed)?;
+    migrate::check_prune_names(&parsed)?;
     // The tables `scope` owns that the flags select; `None` when none are left.
     let opts_for = |scope: ModelScope| -> Option<PruneOptions> {
         let only: Vec<String> = crate::orm::prunable::names_in_scope(scope)
@@ -73,8 +74,7 @@ pub(super) async fn prune_cmd<W: Write + Send, DB: TenantDb>(
         writeln!(w, "registry:")?;
         match opts_for(ModelScope::Registry) {
             Some(opts) => {
-                crate::manage::migrate::run_prune(&pools.registry_pool(), &opts, pretend, &stop, w)
-                    .await?;
+                migrate::run_prune(&pools.registry_pool(), &opts, pretend, &stop, w).await?;
             }
             None => writeln!(w, "  no matching registry prunable models")?,
         }
@@ -89,7 +89,7 @@ pub(super) async fn prune_cmd<W: Write + Send, DB: TenantDb>(
     if let Some(org) = org {
         let (pool, own) = pools.operator_pool_dyn(&org).await?;
         writeln!(w, "tenant {}:", org.slug)?;
-        let r = crate::manage::migrate::run_prune(&pool, &opts, pretend, &stop, w).await;
+        let r = migrate::run_prune(&pool, &opts, pretend, &stop, w).await;
         if own {
             pool.close().await;
         }
@@ -100,7 +100,7 @@ pub(super) async fn prune_cmd<W: Write + Send, DB: TenantDb>(
         let (opts, stop) = (opts.clone(), &stop);
         async move {
             let mut out = Vec::new();
-            crate::manage::migrate::run_prune(&pool, &opts, pretend, stop, &mut out)
+            migrate::run_prune(&pool, &opts, pretend, stop, &mut out)
                 .await
                 .map(|()| out)
         }

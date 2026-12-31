@@ -29,7 +29,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
 use rustango::sql::{Auto, Pool};
-use rustango::Model;
+use rustango::{sql, Model};
 use tower::ServiceExt;
 
 #[derive(Model, Debug, Clone)]
@@ -66,10 +66,10 @@ const DDL_MYSQL: &str = r#"CREATE TABLE atomic_widget (
 )"#;
 
 async fn prepare(pool: &Pool, ddl: &str) {
-    rustango::sql::raw_execute_pool("DROP TABLE IF EXISTS atomic_widget", Vec::new(), pool)
+    sql::raw_execute_pool("DROP TABLE IF EXISTS atomic_widget", Vec::new(), pool)
         .await
         .expect("drop");
-    rustango::sql::raw_execute_pool(ddl, Vec::new(), pool)
+    sql::raw_execute_pool(ddl, Vec::new(), pool)
         .await
         .expect("create");
 }
@@ -95,9 +95,7 @@ async fn row_count(pool: &Pool) -> i64 {
     // Empty `And` is vacuously true — no WHERE emitted.
     let q =
         rustango::core::CountQuery::new(Widget::SCHEMA, rustango::core::WhereExpr::And(Vec::new()));
-    rustango::sql::count_rows_pool(&q, pool)
-        .await
-        .expect("count")
+    sql::count_rows_pool(&q, pool).await.expect("count")
 }
 
 /// The whole issue, on one pool.

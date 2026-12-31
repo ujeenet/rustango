@@ -54,10 +54,12 @@
 
 use crate::core::{Model, SqlValue, TypedFieldList};
 use crate::query::QuerySet;
+use crate::sql;
 use crate::sql::{
     CounterPool as _, DecodeModel, ExecError, ExistsPool as _, FetcherPool as _, FlatScalar,
     HasPkValue, Pool, SqlExecutor,
 };
+use std::collections::HashSet;
 use std::future::Future;
 
 /// The row-not-found error the throwing shortcuts return.
@@ -532,7 +534,7 @@ pub trait PkShortcuts: ModelShortcuts + HasPkValue {
                 return Ok(Vec::new());
             };
             let key = format!("{}__in", pk.name);
-            let batches = crate::sql::__rustango_in_batches::<Self>(values, pool)?;
+            let batches = sql::__rustango_in_batches::<Self>(values, pool)?;
             let split = batches.len() > 1;
             let mut rows = Vec::new();
             for keys in batches {
@@ -544,7 +546,7 @@ pub trait PkShortcuts: ModelShortcuts + HasPkValue {
                 );
             }
             if split {
-                rows = crate::sql::__rustango_dedupe_by_pk(rows);
+                rows = sql::__rustango_dedupe_by_pk(rows);
             }
             Ok(rows)
         }
@@ -568,14 +570,14 @@ pub trait PkShortcuts: ModelShortcuts + HasPkValue {
             if values.is_empty() {
                 return Ok(Vec::new());
             }
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = HashSet::new();
             let keys: Vec<SqlValue> = values
                 .iter()
                 .filter(|v| seen.insert(v.to_display_string()))
                 .cloned()
                 .collect();
             let rows = <Self as PkShortcuts>::find_many(values, pool).await?;
-            let found: std::collections::HashSet<String> = rows
+            let found: HashSet<String> = rows
                 .iter()
                 .map(|r| r.__rustango_pk_value_impl().to_display_string())
                 .collect();

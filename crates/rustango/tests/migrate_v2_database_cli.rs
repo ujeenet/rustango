@@ -2,22 +2,25 @@
 
 #![cfg(all(feature = "sqlite", feature = "manage"))]
 
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use tokio::sync::Mutex;
 
 use rustango::migrate::MigrateError;
 use rustango::orm::databases;
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::{sqlx, Pool, SqlitePool};
 use serde_json::{json, Value};
 
 /// The alias registry is process-global.
-fn aliases() -> &'static tokio::sync::Mutex<()> {
-    static M: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    M.get_or_init(|| tokio::sync::Mutex::new(()))
+fn aliases() -> &'static Mutex<()> {
+    static M: OnceLock<Mutex<()>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(()))
 }
 
-async fn sqlite(root: &Path, name: &str) -> rustango::sql::SqlitePool {
+async fn sqlite(root: &Path, name: &str) -> SqlitePool {
     let url = format!("sqlite:{}?mode=rwc", root.join(name).display());
-    rustango::sql::SqlitePool::connect(&url).await.unwrap()
+    SqlitePool::connect(&url).await.unwrap()
 }
 
 async fn cli(pool: &Pool, dir: &Path, args: &[&str]) -> Result<String, MigrateError> {
@@ -31,8 +34,8 @@ async fn cli(pool: &Pool, dir: &Path, args: &[&str]) -> Result<String, MigrateEr
 
 fn write_migration(dir: &Path, migration: Value) {
     let id = migration["id"].as_str().unwrap();
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join(format!("{id}.json")), migration.to_string()).unwrap();
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join(format!("{id}.json")), migration.to_string()).unwrap();
 }
 
 fn initial(app: &str, id: &str, table: &str, database: Option<&str>) -> Value {
@@ -56,28 +59,28 @@ fn initial(app: &str, id: &str, table: &str, database: Option<&str>) -> Value {
     migration
 }
 
-async fn catalog(db: &rustango::sql::SqlitePool) -> Vec<(String, String, Option<String>)> {
+async fn catalog(db: &SqlitePool) -> Vec<(String, String, Option<String>)> {
     sqlx::query_as("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name")
         .fetch_all(db)
         .await
         .unwrap()
 }
 
-async fn applied(db: &rustango::sql::SqlitePool) -> Vec<String> {
+async fn applied(db: &SqlitePool) -> Vec<String> {
     sqlx::query_scalar("SELECT app || ':' || id FROM __rustango_migrations_v2 WHERE state = 'applied' ORDER BY seq")
         .fetch_all(db)
         .await
         .unwrap()
 }
 
-async fn entries(db: &rustango::sql::SqlitePool) -> Vec<(i64, String)> {
+async fn entries(db: &SqlitePool) -> Vec<(i64, String)> {
     sqlx::query_as("SELECT id, label FROM entries ORDER BY id")
         .fetch_all(db)
         .await
         .unwrap()
 }
 
-async fn entry_columns(db: &rustango::sql::SqlitePool) -> Vec<String> {
+async fn entry_columns(db: &SqlitePool) -> Vec<String> {
     sqlx::query_scalar("SELECT name FROM pragma_table_info('entries') ORDER BY cid")
         .fetch_all(db)
         .await
@@ -464,13 +467,13 @@ async fn a_qualified_target_leaves_other_databases_pending() {
 /// `entries` file, and a default database with one.
 struct Lab {
     _tmp: tempfile::TempDir,
-    dir: std::path::PathBuf,
-    reports_dir: std::path::PathBuf,
-    archive_dir: std::path::PathBuf,
+    dir: PathBuf,
+    reports_dir: PathBuf,
+    archive_dir: PathBuf,
     pool: Pool,
-    primary: rustango::sql::SqlitePool,
-    reports: rustango::sql::SqlitePool,
-    archive: rustango::sql::SqlitePool,
+    primary: SqlitePool,
+    reports: SqlitePool,
+    archive: SqlitePool,
 }
 
 const R: &str = "dep_reports";

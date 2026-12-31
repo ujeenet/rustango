@@ -9,14 +9,22 @@ mod field_text;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::body::Body;
+use axum::http::Request;
+use axum::response::Response;
+use rustango::tenancy::provision::Provisioner;
+use std::any::Any;
+use std::env;
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use tokio::sync::Mutex;
 
 use rustango::core::tenant::BackendKind;
 use rustango::sql::{LoginPassword, Pool};
 use rustango::tenancy::db_server::{self, PasswordChange};
 use rustango::tenancy::{DbServerError, DbServerSpec, TenancyError, TenantPools, TlsMode};
-use rustango::tri_dialect_test;
+use rustango::{sql, testkit, tri_dialect_test};
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 #[path = "support/scratch_db.rs"]
@@ -25,14 +33,14 @@ mod scratch_db;
 const KEY: &str = "db-servers-tri-key-0123456789abcdef0123";
 
 /// The scenarios set and unset `RUSTANGO_SECRET_KEY`; the SQLite arm takes no lock.
-fn env_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+fn env_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
 }
 
 fn with_key() {
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
-    std::env::remove_var("RUSTANGO_SECRET_KEY_PREVIOUS");
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::remove_var("RUSTANGO_SECRET_KEY_PREVIOUS");
 }
 
 macro_rules! typed {
@@ -90,14 +98,14 @@ struct Env {
     template: Option<String>,
     tmp: tempfile::TempDir,
     #[allow(dead_code)]
-    guards: Vec<Box<dyn std::any::Any>>,
+    guards: Vec<Box<dyn Any>>,
 }
 
 impl Env {
     async fn new(backend: &Pool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         #[cfg_attr(not(any(feature = "postgres", feature = "mysql")), allow(unused_mut))]
-        let mut guards: Vec<Box<dyn std::any::Any>> = Vec::new();
+        let mut guards: Vec<Box<dyn Any>> = Vec::new();
         let url = match backend {
             #[cfg(feature = "postgres")]
             Pool::Postgres(_) => scratch(&mut guards, "DATABASE_URL").await,
@@ -107,7 +115,7 @@ impl Env {
             _ => unreachable!("unhandled variant"),
         };
         let registry = Pool::connect(&url).await.expect("registry");
-        rustango::testkit::migrate_framework(&registry)
+        testkit::migrate_framework(&registry)
             .await
             .expect("framework tables");
         Self {
@@ -170,17 +178,16 @@ impl Env {
     /// The stored column, read past the model on purpose.
     async fn stored_password(&self, name: &str) -> Option<String> {
         let sql = format!("SELECT admin_password FROM rustango_db_servers WHERE name = '{name}'");
-        let rows: Vec<(Option<String>,)> =
-            rustango::sql::raw_query_pool(&sql, Vec::new(), &self.registry)
-                .await
-                .unwrap();
+        let rows: Vec<(Option<String>,)> = sql::raw_query_pool(&sql, Vec::new(), &self.registry)
+            .await
+            .unwrap();
         rows.into_iter().next().expect("row").0
     }
 }
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-async fn scratch(guards: &mut Vec<Box<dyn std::any::Any>>, var: &str) -> String {
-    let db = scratch_db::ScratchDb::create(&std::env::var(var).unwrap(), "rustango_dbs").await;
+async fn scratch(guards: &mut Vec<Box<dyn Any>>, var: &str) -> String {
+    let db = scratch_db::ScratchDb::create(&env::var(var).unwrap(), "rustango_dbs").await;
     let url = db.url().to_owned();
     guards.push(Box::new(db));
     url
@@ -205,7 +212,7 @@ async fn the_password_is_sealed_and_never_shown(pool: &Pool) {
     with_key();
     let env = Env::new(pool).await;
     let var = format!("RUSTANGO_DBS_PW_{}", std::process::id());
-    std::env::set_var(&var, &secrets::password("leak"));
+    env::set_var(&var, &secrets::password("leak"));
     if env.backend() == BackendKind::Sqlite {
         let dir = env.dir().display().to_string();
         let err = env
@@ -314,8 +321,8 @@ async fn without_a_key_a_password_is_refused(pool: &Pool) {
         return;
     }
     // Off dev/test, so the saved dev key does not stand in.
-    std::env::set_var("RUSTANGO_ENV", "staging");
-    std::env::remove_var("RUSTANGO_SECRET_KEY");
+    env::set_var("RUSTANGO_ENV", "staging");
+    env::remove_var("RUSTANGO_SECRET_KEY");
     let err = db_server::add(
         &env.registry,
         &env.spec("nokey"),
@@ -335,7 +342,7 @@ async fn without_a_key_a_password_is_refused(pool: &Pool) {
         .expect_err("not stored");
     assert!(matches!(gone, DbServerError::NotFound(_)), "{gone:?}");
     // A blank key would seal under SHA-256 of nothing.
-    std::env::set_var("RUSTANGO_SECRET_KEY", "");
+    env::set_var("RUSTANGO_SECRET_KEY", "");
     let err = db_server::add(
         &env.registry,
         &env.spec("blankkey"),
@@ -344,7 +351,7 @@ async fn without_a_key_a_password_is_refused(pool: &Pool) {
     .await
     .expect_err("blank key");
     with_key();
-    std::env::remove_var("RUSTANGO_ENV");
+    env::remove_var("RUSTANGO_ENV");
     assert!(matches!(err, DbServerError::Seal(_)), "{err:?}");
 }
 
@@ -491,7 +498,7 @@ async fn a_server_in_use_is_not_removed(pool: &Pool) {
         BackendKind::Sqlite => format!("sqlite://{}?mode=rwc", env.dir().join("acme.db").display()),
         _ => env.url.clone(),
     };
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "acme".into();
         o.display_name = "acme".into();
         o.backend_kind = env.backend();
@@ -539,7 +546,7 @@ async fn an_old_unlinked_record_of_a_live_tenant_blocks_removal(pool: &Pool) {
         BackendKind::MySql => "mysql://u@db.invalid/acme".to_owned(),
         _ => "postgres://u@db.invalid/acme".to_owned(),
     };
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "acme".into();
         o.display_name = "acme".into();
         o.backend_kind = env.backend();
@@ -576,7 +583,7 @@ async fn an_unknown_tenant_url_blocks_removal(pool: &Pool) {
         ("lost", Some("env://RUSTANGO_DBS_UNSET_VAR_q7".to_owned())),
         ("blank", None),
     ] {
-        let mut org = rustango::testkit::org_with(|o| {
+        let mut org = testkit::org_with(|o| {
             o.slug = slug.into();
             o.display_name = slug.into();
             o.backend_kind = env.backend();
@@ -617,7 +624,7 @@ async fn a_template_tenant_blocks_only_its_own_server(pool: &Pool) {
     for spec in [env.spec("used"), elsewhere("free"), elsewhere("free2")] {
         db_server::add(&env.registry, &spec, None).await.unwrap();
     }
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = "acme".into();
         o.display_name = "acme".into();
         o.backend_kind = env.backend();
@@ -734,7 +741,7 @@ async fn the_backend_column_stays_plain_text(pool: &Pool) {
     db_server::add(&env.registry, &env.spec("plain"), None)
         .await
         .unwrap();
-    let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
+    let rows: Vec<(String,)> = sql::raw_query_pool(
         "SELECT backend FROM rustango_db_servers WHERE name = 'plain'",
         Vec::new(),
         &env.registry,
@@ -759,7 +766,7 @@ async fn reseal_covers_server_passwords(pool: &Pool) {
     if env.backend() == BackendKind::Sqlite {
         return;
     }
-    std::env::set_var(
+    env::set_var(
         "RUSTANGO_SECRET_KEY",
         "old-dbs-key-0123456789abcdef0123456789",
     );
@@ -771,11 +778,11 @@ async fn reseal_covers_server_passwords(pool: &Pool) {
     .await
     .unwrap();
     let old = env.stored_password("rot").await.unwrap();
-    std::env::set_var(
+    env::set_var(
         "RUSTANGO_SECRET_KEY_PREVIOUS",
         "old-dbs-key-0123456789abcdef0123456789",
     );
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let dry = env.run(&["reseal-tenant-secrets"]).await.expect("dry run");
     assert!(dry.contains("server rot: would re-seal"), "{dry}");
     assert_eq!(
@@ -793,7 +800,7 @@ async fn reseal_covers_server_passwords(pool: &Pool) {
         "{out}"
     );
     // Opens without the old key now.
-    std::env::remove_var("RUSTANGO_SECRET_KEY_PREVIOUS");
+    env::remove_var("RUSTANGO_SECRET_KEY_PREVIOUS");
     let row = db_server::get(&env.registry, "rot").await.unwrap();
     assert!(row.admin_url().await.is_ok());
     with_key();
@@ -816,8 +823,8 @@ async fn reseal_covers_operator_totp(pool: &Pool) {
         use rustango::tenancy::OperatorTotp;
         let _g = env_lock().lock().await;
         let old = "old-totp-key-0123456789abcdef0123456789";
-        std::env::set_var("RUSTANGO_SECRET_KEY", old);
-        std::env::remove_var("RUSTANGO_SECRET_KEY_PREVIOUS");
+        env::set_var("RUSTANGO_SECRET_KEY", old);
+        env::remove_var("RUSTANGO_SECRET_KEY_PREVIOUS");
         let env = Env::new(pool).await;
         seed_operator(&env).await;
         let c = Console::boot(&env, false).await;
@@ -850,15 +857,15 @@ async fn reseal_covers_operator_totp(pool: &Pool) {
             .await
             .expect("stage a re-enrollment");
 
-        std::env::set_var("RUSTANGO_SECRET_KEY_PREVIOUS", old);
-        std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+        env::set_var("RUSTANGO_SECRET_KEY_PREVIOUS", old);
+        env::set_var("RUSTANGO_SECRET_KEY", KEY);
         let out = env
             .run(&["reseal-tenant-secrets", "--apply"])
             .await
             .expect("apply");
         assert!(out.contains("/secret: re-sealed"), "{out}");
         assert!(out.contains("/pending_secret: re-sealed"), "{out}");
-        std::env::remove_var("RUSTANGO_SECRET_KEY_PREVIOUS");
+        env::remove_var("RUSTANGO_SECRET_KEY_PREVIOUS");
         // Both now open under the new key alone, and a second run is clean.
         let again = env
             .run(&["reseal-tenant-secrets", "--apply"])
@@ -920,14 +927,12 @@ async fn a_console_post_needs_csrf(pool: &Pool) {
     let env = Env::new(pool).await;
     seed_operator(&env).await;
     let c = Console::boot(&env, true).await;
-    let req = axum::http::Request::builder()
+    let req = Request::builder()
         .method("POST")
         .uri("/db-servers")
         .header("cookie", &c.cookie)
         .header("content-type", "application/x-www-form-urlencoded")
-        .body(axum::body::Body::from(
-            "name=nocsrf&sqlite_dir=/tmp&active=on",
-        ))
+        .body(Body::from("name=nocsrf&sqlite_dir=/tmp&active=on"))
         .unwrap();
     let resp = c.app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status().as_u16(), 403);
@@ -1019,17 +1024,17 @@ impl Console {
         let dir = env.dir();
         let app = match mode {
             Mode::Full => typed!(env.registry, p => {
-                let pools = std::sync::Arc::new(match &env.template {
+                let pools = Arc::new(match &env.template {
                     Some(t) => p.url_template(t),
                     None => p,
                 });
-                let provisioner = rustango::tenancy::provision::Provisioner::new(
+                let provisioner = Provisioner::new(
                     pools.clone(), env.url.clone(), dir).erased();
                 OperatorConsole::new(pools, SessionSecret::from_env_or_random()).provisioner(provisioner).router()
             }),
             Mode::NoPools => typed!(env.registry, p => {
-                let pools = std::sync::Arc::new(p);
-                let provisioner = rustango::tenancy::provision::Provisioner::new(
+                let pools = Arc::new(p);
+                let provisioner = Provisioner::new(
                     pools.clone(), env.url.clone(), dir).erased();
                 OperatorConsole::new(pools, SessionSecret::from_env_or_random())
                     .read_only()
@@ -1037,7 +1042,7 @@ impl Console {
                     .router()
             }),
             Mode::ReadOnly => typed!(env.registry, p => {
-                OperatorConsole::new(std::sync::Arc::new(p), SessionSecret::from_env_or_random())
+                OperatorConsole::new(Arc::new(p), SessionSecret::from_env_or_random())
                     .read_only()
                     .router()
             }),
@@ -1070,32 +1075,32 @@ impl Console {
 
     async fn get(&self, uri: &str) -> (u16, String) {
         use tower::ServiceExt as _;
-        let req = axum::http::Request::builder()
+        let req = Request::builder()
             .uri(uri)
             .header("cookie", &self.cookie)
-            .body(axum::body::Body::empty())
+            .body(Body::empty())
             .unwrap();
         let resp = self.app.clone().oneshot(req).await.unwrap();
         let status = resp.status().as_u16();
         (status, body(resp).await)
     }
 
-    async fn post(&self, uri: &str, form: &str) -> axum::response::Response {
+    async fn post(&self, uri: &str, form: &str) -> Response {
         use tower::ServiceExt as _;
-        let req = axum::http::Request::builder()
+        let req = Request::builder()
             .method("POST")
             .uri(uri)
             .header("cookie", "rustango_csrf=t")
             .header("x-csrf-token", "t")
             .header("cookie", &self.cookie)
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(axum::body::Body::from(form.to_owned()))
+            .body(Body::from(form.to_owned()))
             .unwrap();
         self.app.clone().oneshot(req).await.unwrap()
     }
 }
 
-async fn body(resp: axum::response::Response) -> String {
+async fn body(resp: Response) -> String {
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .unwrap();
@@ -1276,25 +1281,25 @@ async fn reseal_covers_sso_client_secrets() {
     let pool = rustango::testkit::matrix::sqlite_file_pool().await;
     let env = Env::new(&pool).await;
     let old = "old-sso-key-0123456789abcdef0123456789";
-    std::env::set_var("RUSTANGO_SECRET_KEY", old);
+    env::set_var("RUSTANGO_SECRET_KEY", old);
     let sealed = EncryptedString::to_db(&"client-secret".to_owned());
     let insert = format!(
         "INSERT INTO rustango_shared_sso_providers (slug, label, kind, client_id, client_secret, \
          enabled, sort_order, allow_email_link, created_at, updated_at) VALUES ('g', 'G', \
          'google', 'cid', '{sealed}', 1, 0, 0, '2026-01-01 00:00:00', '2026-01-01 00:00:00')"
     );
-    rustango::sql::raw_execute_pool(&insert, Vec::new(), &env.registry)
+    sql::raw_execute_pool(&insert, Vec::new(), &env.registry)
         .await
         .unwrap();
-    std::env::set_var("RUSTANGO_SECRET_KEY_PREVIOUS", old);
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY_PREVIOUS", old);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let out = env
         .run(&["reseal-tenant-secrets", "--apply"])
         .await
         .expect("apply");
     assert!(out.contains("sso shared/g: re-sealed"), "{out}");
-    std::env::remove_var("RUSTANGO_SECRET_KEY_PREVIOUS");
-    let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
+    env::remove_var("RUSTANGO_SECRET_KEY_PREVIOUS");
+    let rows: Vec<(String,)> = sql::raw_query_pool(
         "SELECT client_secret FROM rustango_shared_sso_providers",
         Vec::new(),
         &env.registry,
@@ -1318,7 +1323,7 @@ async fn the_console_warns_without_a_good_key(pool: &Pool) {
         .unwrap();
     let c = Console::boot(&env, true).await;
     // Off dev/test, so the saved dev key does not stand in for a missing one.
-    std::env::set_var("RUSTANGO_ENV", "staging");
+    env::set_var("RUSTANGO_ENV", "staging");
     const SHORT: &str = "short-key-q7Zx";
     for (key, warned) in [
         (None, true),
@@ -1327,8 +1332,8 @@ async fn the_console_warns_without_a_good_key(pool: &Pool) {
         (Some(KEY), false),
     ] {
         match key {
-            Some(k) => std::env::set_var("RUSTANGO_SECRET_KEY", k),
-            None => std::env::remove_var("RUSTANGO_SECRET_KEY"),
+            Some(k) => env::set_var("RUSTANGO_SECRET_KEY", k),
+            None => env::remove_var("RUSTANGO_SECRET_KEY"),
         }
         for uri in ["/db-servers", "/db-servers/warned/edit", "/orgs/new"] {
             let (status, page) = c.get(uri).await;
@@ -1345,7 +1350,7 @@ async fn the_console_warns_without_a_good_key(pool: &Pool) {
         }
     }
     with_key();
-    std::env::remove_var("RUSTANGO_ENV");
+    env::remove_var("RUSTANGO_ENV");
 }
 
 tri_dialect_test! {

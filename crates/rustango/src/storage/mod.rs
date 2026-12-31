@@ -54,11 +54,18 @@ pub mod registry;
 pub use observed::observed;
 pub use registry::StorageRegistry;
 
+#[cfg(feature = "_axum")]
+use axum::body::Body;
+use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::Duration;
+use std::{fmt, io};
+use tokio::fs;
+use tokio::io::AsyncWriteExt;
 
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
@@ -190,8 +197,8 @@ impl Stream for ByteStream {
     }
 }
 
-impl std::fmt::Debug for ByteStream {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for ByteStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("ByteStream { .. }")
     }
 }
@@ -210,8 +217,8 @@ impl From<Vec<u8>> for ByteStream {
 
 /// A request body, such as an upload an axum handler proxies on.
 #[cfg(feature = "_axum")]
-impl From<axum::body::Body> for ByteStream {
-    fn from(body: axum::body::Body) -> Self {
+impl From<Body> for ByteStream {
+    fn from(body: Body) -> Self {
         Self::new(
             body.into_data_stream()
                 .map(|r| r.map_err(|e| StorageError::Io(format!("request body: {e}")))),
@@ -319,7 +326,7 @@ pub trait Storage: Send + Sync + 'static {
     ///
     /// `None` on a backend that cannot sign, such as `LocalStorage`.
     /// `S3Storage` signs with SigV4.
-    async fn presigned_get_url(&self, _key: &str, _ttl: std::time::Duration) -> Option<String> {
+    async fn presigned_get_url(&self, _key: &str, _ttl: Duration) -> Option<String> {
         None
     }
 
@@ -333,7 +340,7 @@ pub trait Storage: Send + Sync + 'static {
     async fn presigned_put_url(
         &self,
         _key: &str,
-        _ttl: std::time::Duration,
+        _ttl: Duration,
         _put: &PutConditions,
     ) -> Option<String> {
         None
@@ -342,7 +349,7 @@ pub trait Storage: Send + Sync + 'static {
     /// A DELETE URL for `key` that expires, so a client can remove one
     /// file without your keys. `None` on a backend that cannot sign;
     /// `S3Storage` signs with SigV4.
-    async fn presigned_delete_url(&self, _key: &str, _ttl: std::time::Duration) -> Option<String> {
+    async fn presigned_delete_url(&self, _key: &str, _ttl: Duration) -> Option<String> {
         None
     }
 
@@ -437,7 +444,7 @@ pub struct ObjectMeta {
     pub content_type: Option<String>,
     /// Changes whenever the object does; `None` on local and memory disks.
     pub etag: Option<String>,
-    pub last_modified: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_modified: Option<DateTime<Utc>>,
     /// The object's own metadata (`x-amz-meta-*`, `x-ms-meta-*`), names
     /// lowercased. A listing on S3 leaves it empty.
     pub metadata: BTreeMap<String, String>,
@@ -462,7 +469,7 @@ impl ObjectMeta {
     }
 
     #[must_use]
-    pub fn last_modified(mut self, at: chrono::DateTime<chrono::Utc>) -> Self {
+    pub fn last_modified(mut self, at: DateTime<Utc>) -> Self {
         self.last_modified = Some(at);
         self
     }
@@ -697,14 +704,14 @@ impl LocalStorage {
         validate_key(key)?;
         let path = self.full_path(key);
         if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent)
+            fs::create_dir_all(parent)
                 .await
                 .map_err(|e| StorageError::Io(e.to_string()))?;
         }
         // Temp file + rename: a reader never sees a torn file, a crash
         // leaves the old one.
         let tmp = path.with_file_name(temp_name());
-        let io = |e: std::io::Error| StorageError::Io(e.to_string());
+        let io = |e: io::Error| StorageError::Io(e.to_string());
         // Armed before the open, so a cancel at any await removes it.
         let guard = TmpFile(Some(tmp.clone()));
         let mut file = match tokio::fs::OpenOptions::new()
@@ -714,7 +721,7 @@ impl LocalStorage {
             .await
         {
             Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 guard.keep();
                 return Err(io(e));
             }
@@ -722,21 +729,19 @@ impl LocalStorage {
         };
         let streamed = matches!(body, LocalBody::Stream(..));
         match body {
-            LocalBody::Slice(data) => tokio::io::AsyncWriteExt::write_all(&mut file, data)
+            LocalBody::Slice(data) => AsyncWriteExt::write_all(&mut file, data)
                 .await
                 .map_err(io)?,
             LocalBody::Stream(body, len) => {
                 let mut body = body.exact(len);
                 while let Some(chunk) = body.next().await {
-                    tokio::io::AsyncWriteExt::write_all(&mut file, &chunk?)
+                    AsyncWriteExt::write_all(&mut file, &chunk?)
                         .await
                         .map_err(io)?;
                 }
             }
         }
-        tokio::io::AsyncWriteExt::flush(&mut file)
-            .await
-            .map_err(io)?;
+        AsyncWriteExt::flush(&mut file).await.map_err(io)?;
         if streamed {
             file.sync_all().await.map_err(io)?;
         }
@@ -744,13 +749,13 @@ impl LocalStorage {
         if create_only {
             // A link, unlike a rename, refuses an existing name; the guard
             // then drops the temp name.
-            return match tokio::fs::hard_link(&tmp, &path).await {
+            return match fs::hard_link(&tmp, &path).await {
                 Ok(()) => Ok(()),
                 Err(_) if is_dir(&path).await => Err(names_a_directory(key)),
                 Err(e) => Err(link_error(key, &e)),
             };
         }
-        if let Err(e) = tokio::fs::rename(&tmp, &path).await {
+        if let Err(e) = fs::rename(&tmp, &path).await {
             return Err(if is_dir(&path).await {
                 names_a_directory(key)
             } else {
@@ -785,7 +790,7 @@ fn local_meta(m: &std::fs::Metadata) -> ObjectMeta {
 
 /// `true` when `path` is a directory: a key prefix, not an object.
 async fn is_dir(path: &std::path::Path) -> bool {
-    tokio::fs::metadata(path).await.is_ok_and(|m| m.is_dir())
+    fs::metadata(path).await.is_ok_and(|m| m.is_dir())
 }
 
 fn names_a_directory(key: &str) -> StorageError {
@@ -794,7 +799,7 @@ fn names_a_directory(key: &str) -> StorageError {
 
 /// A failed create-only link. FAT, SMB and some FUSE mounts have no
 /// hard links; say so rather than give a bare I/O error.
-fn link_error(key: &str, e: &std::io::Error) -> StorageError {
+fn link_error(key: &str, e: &io::Error) -> StorageError {
     use std::io::ErrorKind;
     match e.kind() {
         ErrorKind::AlreadyExists => already_exists(key),
@@ -847,7 +852,7 @@ impl Storage for LocalStorage {
             // either way it holds no object.
             Ok(_) if is_dir(&path).await => return Err(StorageError::NotFound(key.to_owned())),
             Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound || is_dir(&path).await => {
+            Err(e) if e.kind() == io::ErrorKind::NotFound || is_dir(&path).await => {
                 return Err(StorageError::NotFound(key.to_owned()))
             }
             Err(e) => return Err(StorageError::Io(e.to_string())),
@@ -867,9 +872,9 @@ impl Storage for LocalStorage {
     async fn load(&self, key: &str) -> Result<Vec<u8>, StorageError> {
         validate_key(key)?;
         let path = self.full_path(key);
-        match tokio::fs::read(&path).await {
+        match fs::read(&path).await {
             Ok(bytes) => Ok(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound || is_dir(&path).await => {
+            Err(e) if e.kind() == io::ErrorKind::NotFound || is_dir(&path).await => {
                 Err(StorageError::NotFound(key.to_owned()))
             }
             Err(e) => Err(StorageError::Io(e.to_string())),
@@ -879,10 +884,10 @@ impl Storage for LocalStorage {
     async fn delete(&self, key: &str) -> Result<(), StorageError> {
         validate_key(key)?;
         let path = self.full_path(key);
-        match tokio::fs::remove_file(&path).await {
+        match fs::remove_file(&path).await {
             Ok(()) => Ok(()),
             // A directory holds no object: nothing to delete.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound || is_dir(&path).await => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound || is_dir(&path).await => Ok(()),
             Err(e) => Err(StorageError::Io(e.to_string())),
         }
     }
@@ -894,10 +899,10 @@ impl Storage for LocalStorage {
 
     async fn metadata(&self, key: &str) -> Result<Option<ObjectMeta>, StorageError> {
         validate_key(key)?;
-        match tokio::fs::metadata(self.full_path(key)).await {
+        match fs::metadata(self.full_path(key)).await {
             Ok(m) if m.is_file() => Ok(Some(local_meta(&m))),
             Ok(_) => Ok(None),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(StorageError::Io(e.to_string())),
         }
     }
@@ -910,14 +915,14 @@ impl Storage for LocalStorage {
         limit: usize,
     ) -> Result<ListPage, StorageError> {
         validate_prefix(prefix)?;
-        let io = |e: std::io::Error| StorageError::Io(e.to_string());
+        let io = |e: io::Error| StorageError::Io(e.to_string());
         let start = prefix.rsplit_once('/').map_or("", |(dir, _)| dir);
         let mut found = Vec::new();
         let mut dirs = vec![(self.full_path(start), start.to_owned())];
         while let Some((dir, key_dir)) = dirs.pop() {
-            let mut entries = match tokio::fs::read_dir(&dir).await {
+            let mut entries = match fs::read_dir(&dir).await {
                 Ok(e) => e,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(io(e)),
             };
             while let Some(entry) = entries.next_entry().await.map_err(io)? {
@@ -942,10 +947,10 @@ impl Storage for LocalStorage {
                     continue;
                 }
                 // Follows a link, as `metadata` does.
-                match tokio::fs::metadata(entry.path()).await {
+                match fs::metadata(entry.path()).await {
                     Ok(m) if m.is_file() => found.push((key, local_meta(&m))),
                     Ok(_) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                     Err(e) => return Err(io(e)),
                 }
             }
@@ -1112,6 +1117,8 @@ pub mod uploads;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::path::Path;
 
     #[test]
     fn validate_rejects_empty() {
@@ -1252,7 +1259,7 @@ mod tests {
         s.save("hello.txt", b"world").await.unwrap();
         let bytes = s.load("hello.txt").await.unwrap();
         assert_eq!(bytes, b"world");
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1261,7 +1268,7 @@ mod tests {
         let s = LocalStorage::new(dir.clone());
         s.save("a/b/c/file.txt", b"deep").await.unwrap();
         assert_eq!(s.load("a/b/c/file.txt").await.unwrap(), b"deep");
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A directory is not an object: local disk answers like memory.
@@ -1293,7 +1300,7 @@ mod tests {
         assert!(err.to_string().contains("directory"), "{err}");
         let err = s.save("avatars", b"x").await.unwrap_err();
         assert!(err.to_string().contains("directory"), "{err}");
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1308,15 +1315,15 @@ mod tests {
     #[test]
     fn tmp_file_guard_removes_unless_kept() {
         let dir = tempdir();
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         let (a, b) = (dir.join("a.tmp"), dir.join("b.tmp"));
-        std::fs::write(&a, b"x").unwrap();
-        std::fs::write(&b, b"x").unwrap();
+        fs::write(&a, b"x").unwrap();
+        fs::write(&b, b"x").unwrap();
         drop(TmpFile(Some(a.clone())));
         TmpFile(Some(b.clone())).keep();
         assert!(!a.exists(), "a dropped guard left its file");
         assert!(b.exists(), "a kept guard removed its file");
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A save dropped mid-write leaves no temp file.
@@ -1327,7 +1334,7 @@ mod tests {
         let s = LocalStorage::new(dir.clone());
         let data = vec![0u8; 64 << 20];
         let tmp_seen = || {
-            std::fs::read_dir(&dir)
+            fs::read_dir(&dir)
                 .into_iter()
                 .flatten()
                 .any(|e| e.unwrap().file_name().to_string_lossy().ends_with(".tmp"))
@@ -1335,20 +1342,19 @@ mod tests {
         {
             let mut fut = std::pin::pin!(s.save("big.bin", &data));
             loop {
-                let polled =
-                    std::future::poll_fn(|cx| std::task::Poll::Ready(fut.as_mut().poll(cx))).await;
+                let polled = std::future::poll_fn(|cx| Poll::Ready(fut.as_mut().poll(cx))).await;
                 assert!(polled.is_pending(), "save finished before it was cancelled");
                 if tmp_seen() {
                     break;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                tokio::time::sleep(Duration::from_millis(1)).await;
             }
         }
         // Let a write already in flight on the blocking pool finish.
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!tmp_seen(), "a cancelled save left its temp file");
         assert!(!dir.join("big.bin").exists());
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A load racing a save sees the old file or the new one,
@@ -1372,7 +1378,7 @@ mod tests {
             assert_eq!(got.len(), N, "torn read");
         }
         writer.await.unwrap();
-        let names: Vec<_> = std::fs::read_dir(&dir)
+        let names: Vec<_> = fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
@@ -1380,7 +1386,7 @@ mod tests {
         let meta = s.metadata("f.bin").await.unwrap().unwrap();
         assert_eq!((meta.size, meta.content_type), (N as u64, None));
         assert_eq!(s.metadata("nope").await.unwrap(), None);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     // -------- streaming --------
@@ -1407,14 +1413,14 @@ mod tests {
         out
     }
 
-    fn tmp_files(dir: &std::path::Path) -> Vec<String> {
+    fn tmp_files(dir: &Path) -> Vec<String> {
         walk(dir)
             .into_iter()
             .filter(|n| n.ends_with(".tmp"))
             .collect()
     }
 
-    fn walk(dir: &std::path::Path) -> Vec<String> {
+    fn walk(dir: &Path) -> Vec<String> {
         let mut out = Vec::new();
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             if e.path().is_dir() {
@@ -1534,7 +1540,7 @@ mod tests {
             s.load_stream("nope").await.unwrap_err(),
             StorageError::NotFound(_)
         ));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A body of another size, or one that fails, writes nothing.
@@ -1558,7 +1564,7 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("does not match"), "{err}");
         assert_eq!(walk(&dir), vec!["k".to_owned()]);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A save whose body stalls, then is dropped, leaves no temp file.
@@ -1572,11 +1578,11 @@ mod tests {
         );
         let put = PutConditions::new();
         let save = s.save_stream("k", 10, body, &put);
-        let r = tokio::time::timeout(std::time::Duration::from_millis(300), save).await;
+        let r = tokio::time::timeout(Duration::from_millis(300), save).await;
         assert!(r.is_err(), "the save finished on a stalled body");
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(walk(&dir).is_empty(), "{:?}", walk(&dir));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1594,7 +1600,7 @@ mod tests {
         assert!(err.to_string().contains("already exists"), "{err}");
         assert_eq!(s.load("k").await.unwrap(), b"old");
         assert_eq!(walk(&dir), vec!["k".to_owned()]);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// No hard links (FAT, SMB, some FUSE) gives an error that says so.
@@ -1636,7 +1642,7 @@ mod tests {
         let got = s.load("k").await.unwrap();
         assert!(got.iter().all(|b| *b == got[0]), "a torn create-only write");
         assert_eq!(walk(&dir), vec!["k".to_owned()]);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// 512 MiB streams through while the writer never runs more than a
@@ -1650,13 +1656,13 @@ mod tests {
         let on_disk = {
             let dir = dir.clone();
             move || -> u64 {
-                std::fs::read_dir(&dir)
+                fs::read_dir(&dir)
                     .into_iter()
                     .flatten()
                     .flatten()
                     // Not `DirEntry::metadata`: on Windows that is the
                     // directory's copy, stale while the file is open.
-                    .filter_map(|e| std::fs::metadata(e.path()).ok())
+                    .filter_map(|e| fs::metadata(e.path()).ok())
                     .map(|m| m.len())
                     .sum()
             }
@@ -1675,7 +1681,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(s.metadata("big.bin").await.unwrap().unwrap().size, len);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Every key of `storage` under `prefix`, `limit` at a time.
@@ -1723,11 +1729,11 @@ mod tests {
             ));
         }
         // A write in progress is not an object yet.
-        std::fs::write(dir.join("a").join(temp_name()), b"half").unwrap();
+        fs::write(dir.join("a").join(temp_name()), b"half").unwrap();
         assert_eq!(list_all(&local, "a/", 10).await.concat().len(), 4);
         let meta = local.metadata("a/1").await.unwrap().unwrap();
         assert!(meta.last_modified.is_some());
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1747,7 +1753,7 @@ mod tests {
             s.url("avatars/alice.png").as_deref(),
             Some("https://cdn.example.com/uploads/avatars/alice.png"),
         );
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn tempdir() -> PathBuf {
@@ -1757,7 +1763,7 @@ mod tests {
         let pid = std::process::id();
         let mut p = std::env::temp_dir();
         p.push(format!("rustango_storage_test_{pid}_{n}"));
-        let _ = std::fs::remove_dir_all(&p);
+        let _ = fs::remove_dir_all(&p);
         p
     }
 }

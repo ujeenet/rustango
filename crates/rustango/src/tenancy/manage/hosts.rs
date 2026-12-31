@@ -11,6 +11,7 @@
 //! would not move it and other pods would keep routing the old name until
 //! the TTL expired. Remove and add instead.
 
+use super::args;
 use std::io::Write;
 
 use crate::tenancy::error::TenancyError;
@@ -39,7 +40,7 @@ pub(super) fn set_direction(
     pair: (&str, &str),
 ) -> Result<(), TenancyError> {
     match slot {
-        Some(prev) if *prev != value => Err(super::args::usage_error(format!(
+        Some(prev) if *prev != value => Err(args::usage_error(format!(
             "{} and {} contradict each other — pass one",
             pair.0, pair.1
         ))),
@@ -54,7 +55,7 @@ pub(super) fn set_direction(
 /// read as `false`, which would park a host on `--enabled TRUE`.
 fn parse_bool(raw: &str) -> Result<bool, TenancyError> {
     crate::env::parse_flag(raw).ok_or_else(|| {
-        super::args::usage_error(format!(
+        args::usage_error(format!(
             "`{}` is not a yes/no value — use --on or --off",
             raw.trim().to_ascii_lowercase()
         ))
@@ -201,9 +202,8 @@ pub(super) async fn set_host_enabled<W: Write + Send, DB: TenantDb>(
     }
     // No default: "which way?" has no safe guess, and silently picking one
     // would park a live host or serve a parked one.
-    let enabled = enabled.ok_or_else(|| {
-        super::args::usage_error("set-host-enabled requires --on or --off".into())
-    })?;
+    let enabled = enabled
+        .ok_or_else(|| args::usage_error("set-host-enabled requires --on or --off".into()))?;
 
     org_host::set_host_enabled(&pools.registry_pool(), &slug, &host, enabled)
         .await

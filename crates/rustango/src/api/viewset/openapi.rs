@@ -21,6 +21,7 @@
 //! ```
 
 use crate::api::openapi::{Operation, Parameter, PathItem, RequestBody, Response, Schema};
+use std::mem;
 
 use super::{Bodies, PaginationStyle, ViewSet, WriteAction};
 use crate::core::{FieldType, WriteKind};
@@ -128,7 +129,7 @@ impl ViewSet {
         paths.extend(self.action_path_items(&collection_path, &item_path, &tag));
         if let Some(parent) = self.parent_param(&prefix) {
             for (_, item) in &mut paths {
-                *item = std::mem::take(item).parameter(parent.clone());
+                *item = mem::take(item).parameter(parent.clone());
                 self.document_parent_check(item);
             }
         }
@@ -191,7 +192,7 @@ impl ViewSet {
                     out.len() - 1
                 }
             };
-            let p = std::mem::take(&mut out[at].1);
+            let p = mem::take(&mut out[at].1);
             out[at].1 = match r.method.as_str() {
                 "GET" => p.get(op),
                 "POST" => p.post(op),
@@ -846,7 +847,12 @@ fn snake(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "admin")]
+    use crate::api::openapi::OpenApiSpec;
+    use crate::api::viewset::ViewSetPerms;
+    use serde_json::{json, Value};
     use std::collections::HashMap;
+    use std::sync::OnceLock;
 
     use super::*;
     use crate::core::{FieldSchema, FieldType, ModelSchema};
@@ -1149,7 +1155,7 @@ mod tests {
         assert!(resp["properties"]["count"].is_null());
         assert_eq!(
             resp["properties"]["next"]["type"],
-            serde_json::json!(["string", "null"])
+            json!(["string", "null"])
         );
     }
 
@@ -1230,7 +1236,7 @@ mod tests {
         }
     }
 
-    fn statuses(op: Option<&crate::api::openapi::Operation>) -> Vec<String> {
+    fn statuses(op: Option<&Operation>) -> Vec<String> {
         op.unwrap().responses.keys().cloned().collect()
     }
 
@@ -1243,7 +1249,7 @@ mod tests {
             assert!(!has(paths[0].1.get.as_ref(), code), "ungated list: {code}");
         }
 
-        let perms = crate::api::viewset::ViewSetPerms {
+        let perms = ViewSetPerms {
             list: vec!["post.view".into()],
             ..Default::default()
         };
@@ -1317,7 +1323,7 @@ mod tests {
     }
 
     /// The one-row body; a create's JSON body also takes an array of them.
-    fn body_schema(op: Option<&crate::api::openapi::Operation>) -> serde_json::Value {
+    fn body_schema(op: Option<&Operation>) -> Value {
         let v = serde_json::to_value(op.unwrap()).unwrap();
         let s = &v["requestBody"]["content"]["application/json"]["schema"];
         match s["anyOf"].get(0) {
@@ -1337,12 +1343,12 @@ mod tests {
             .find(|(p, _)| p == "/api/posts/{pk}")
             .unwrap()
             .1;
-        let fields = serde_json::json!({"type": "object", "properties": {
+        let fields = json!({"type": "object", "properties": {
             "title": {"type": "string"},
             "author_id": {"type": "integer", "format": "int64"},
         }});
         let mut full = fields.clone();
-        full["required"] = serde_json::json!(["title", "author_id"]);
+        full["required"] = json!(["title", "author_id"]);
         assert_eq!(body_schema(coll.post.as_ref()), full, "POST");
         assert_eq!(body_schema(item.put.as_ref()), full, "PUT");
         assert_eq!(body_schema(item.patch.as_ref()), fields, "PATCH");
@@ -1352,7 +1358,7 @@ mod tests {
     #[test]
     fn write_bodies_leave_out_the_soft_delete_column() {
         static FIELDS: [FieldSchema; 2] = [title_const(), deleted_at_const()];
-        static MS: std::sync::OnceLock<ModelSchema> = std::sync::OnceLock::new();
+        static MS: OnceLock<ModelSchema> = OnceLock::new();
         let ms = MS.get_or_init(|| ModelSchema {
             fields: &FIELDS,
             soft_delete_column: Some("deleted_at"),
@@ -1393,11 +1399,7 @@ mod tests {
         let body = body_schema(coll.post.as_ref());
         let want: Vec<_> = Stage::VARIANTS.iter().map(|(_, s, _)| *s).collect();
         assert_eq!(want, ["draft", "on_air"]);
-        assert_eq!(
-            body["properties"]["stage"]["enum"],
-            serde_json::json!(want),
-            "{body}"
-        );
+        assert_eq!(body["properties"]["stage"]["enum"], json!(want), "{body}");
     }
 
     /// Choices, max_length and min/max reach the body and filter schemas.
@@ -1422,7 +1424,7 @@ mod tests {
             },
             title_const(),
         ];
-        static MS: std::sync::OnceLock<ModelSchema> = std::sync::OnceLock::new();
+        static MS: OnceLock<ModelSchema> = OnceLock::new();
         let ms = MS.get_or_init(|| ModelSchema {
             fields: &FIELDS,
             ..schema().clone()
@@ -1433,24 +1435,16 @@ mod tests {
         let coll = &paths.iter().find(|(p, _)| p == "/p").unwrap().1;
         let body = body_schema(coll.post.as_ref());
         let status = &body["properties"]["status"];
-        assert_eq!(
-            status["enum"],
-            serde_json::json!(["draft", "live", null]),
-            "{body}"
-        );
+        assert_eq!(status["enum"], json!(["draft", "live", null]), "{body}");
         assert_eq!(status["maxLength"], 16, "{body}");
         assert_eq!(body["properties"]["rank"]["minimum"], 1.0, "{body}");
         assert_eq!(body["properties"]["rank"]["maximum"], 5.0, "{body}");
         let list = list_op_of(coll);
         let p = param(&list, "status").expect("status param");
-        assert_eq!(
-            p["schema"]["enum"],
-            serde_json::json!(["draft", "live"]),
-            "{p}"
-        );
+        assert_eq!(p["schema"]["enum"], json!(["draft", "live"]), "{p}");
     }
 
-    fn list_op_of(item: &crate::api::openapi::PathItem) -> serde_json::Value {
+    fn list_op_of(item: &PathItem) -> Value {
         serde_json::to_value(item.get.as_ref().unwrap()).unwrap()
     }
 
@@ -1550,7 +1544,7 @@ mod tests {
              openapi test caught exactly that",
         );
 
-        let mut spec = crate::api::openapi::OpenApiSpec::new("t", "1");
+        let mut spec = OpenApiSpec::new("t", "1");
         for (path, item) in vs().openapi_paths("/api/posts", "Post") {
             spec = spec.add_path(path, item);
         }
@@ -1603,13 +1597,13 @@ mod tests {
         assert!(!props.is_empty(), "criteria schema must not be empty");
     }
 
-    fn list_op(vs: &ViewSet) -> serde_json::Value {
+    fn list_op(vs: &ViewSet) -> Value {
         let paths = vs.openapi_paths("/api/posts", "Post");
         let coll = &paths.iter().find(|(p, _)| p == "/api/posts").unwrap().1;
         serde_json::to_value(coll.get.as_ref().unwrap()).unwrap()
     }
 
-    fn param<'a>(op: &'a serde_json::Value, name: &str) -> Option<&'a serde_json::Value> {
+    fn param<'a>(op: &'a Value, name: &str) -> Option<&'a Value> {
         op["parameters"]
             .as_array()
             .unwrap()
@@ -1665,7 +1659,7 @@ mod tests {
                 .map(|(p, item)| (p, serde_json::to_value(item).unwrap()))
                 .collect::<HashMap<_, _>>()
         };
-        let body = |spec: &HashMap<String, serde_json::Value>, path: &str, op: &str, code: &str| {
+        let body = |spec: &HashMap<String, Value>, path: &str, op: &str, code: &str| {
             spec[path][op]["responses"][code]["content"]["application/json"]["schema"].clone()
         };
         let (bare, wrapped) = (spec(&vs()), spec(&vs().envelope(envelope)));
@@ -1683,11 +1677,11 @@ mod tests {
             assert_eq!(got["properties"]["data"], inner, "{op} {path}");
             assert_eq!(
                 got["properties"]["status"],
-                serde_json::json!({"type": "string", "enum": ["success"]})
+                json!({"type": "string", "enum": ["success"]})
             );
             assert_eq!(
                 got["properties"]["v"],
-                serde_json::json!({"type": "integer", "enum": [2]})
+                json!({"type": "integer", "enum": [2]})
             );
             assert_eq!(got["required"].as_array().unwrap().len(), 3);
             for (c, r) in wrapped[path][op]["responses"].as_object().unwrap() {
@@ -1777,14 +1771,14 @@ mod tests {
     #[test]
     fn a_spec_carrying_the_query_operation_declares_3_2_0() {
         let paths = vs().openapi_query(true).openapi_paths("/api/posts", "Post");
-        let mut spec = crate::api::openapi::OpenApiSpec::new("t", "1");
+        let mut spec = OpenApiSpec::new("t", "1");
         for (path, item) in paths {
             spec = spec.add_path(path, item);
         }
         assert_eq!(spec.openapi, "3.2.0");
     }
 
-    fn op_json(op: &Option<crate::api::openapi::Operation>) -> serde_json::Value {
+    fn op_json(op: &Option<Operation>) -> Value {
         serde_json::to_value(op.as_ref().unwrap()).unwrap()
     }
 
@@ -1834,7 +1828,7 @@ mod tests {
     /// A caller who may write but not retrieve gets only the key back.
     #[test]
     fn writes_document_the_key_only_body() {
-        let perms = crate::api::viewset::ViewSetPerms {
+        let perms = ViewSetPerms {
             retrieve: vec!["post.view".into()],
             ..Default::default()
         };

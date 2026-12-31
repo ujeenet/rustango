@@ -8,7 +8,7 @@ use super::db_server::{self, DbServer, DbServerError, TenantDatabase};
 use super::error::TenancyError;
 use super::server_admin::ServerAdmin;
 use crate::core::tenant::Org;
-use crate::sql::{DatabaseName, LoginName};
+use crate::sql::{DatabaseName, LoginName, Pool};
 
 /// How long a saved server's admin login gets to connect.
 const ADMIN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -28,7 +28,7 @@ impl ServerTenant {
     /// longer names (after `edit-tenant` or `migrate-tenant-storage`) is
     /// refused: dropping it, or keeping it, could hit the wrong database.
     pub(crate) async fn of(
-        registry: &crate::sql::Pool,
+        registry: &Pool,
         org: &Org,
         url: &str,
     ) -> Result<Option<Self>, TenancyError> {
@@ -52,7 +52,7 @@ impl ServerTenant {
     /// dropped: inactive, no URL, and only the login left. `Ok(None)` for
     /// any other tenant.
     pub(crate) async fn forgotten(
-        registry: &crate::sql::Pool,
+        registry: &Pool,
         org: &Org,
     ) -> Result<Option<Self>, TenancyError> {
         if org.active || org.database_url.is_some() {
@@ -65,7 +65,7 @@ impl ServerTenant {
     }
 
     async fn recorded(
-        registry: &crate::sql::Pool,
+        registry: &Pool,
         org: &Org,
         record: TenantDatabase,
     ) -> Result<Self, TenancyError> {

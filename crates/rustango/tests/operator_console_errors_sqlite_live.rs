@@ -5,14 +5,17 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::response::Response;
+use rustango::auth::passwords;
+use rustango::http::url_codec;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request};
-use rustango::sql::sqlx;
+use rustango::sql::{sqlx, SqlitePool};
 use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
-use rustango::tenancy::TenantPools;
+use rustango::tenancy::{Operator, TenantPools};
 use tower::ServiceExt;
 
 static UNIQ: AtomicU64 = AtomicU64::new(0);
@@ -23,16 +26,14 @@ const DRIVER_TEXT: &str = "no such table";
 struct Booted {
     app: axum::Router,
     cookie: String,
-    raw: rustango::sql::SqlitePool,
+    raw: SqlitePool,
     _tmp: tempfile::TempDir,
 }
 
 async fn boot() -> Booted {
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pool = rustango::sql::SqlitePool::connect(&url)
-        .await
-        .expect("connect");
+    let pool = SqlitePool::connect(&url).await.expect("connect");
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(pool.clone()));
     let migrations = tempfile::tempdir().expect("migrations dir");
     let mut buf: Vec<u8> = Vec::new();
@@ -53,10 +54,7 @@ async fn boot() -> Booted {
         UNIQ.fetch_add(1, Ordering::SeqCst)
     );
     let password = &secrets::password("letmein");
-    let mut op = rustango::tenancy::Operator::new(
-        username.clone(),
-        rustango::auth::passwords::hash(password).unwrap(),
-    );
+    let mut op = Operator::new(username.clone(), passwords::hash(password).unwrap());
     op.insert(&registry).await.expect("seed operator");
 
     let storage: rustango::storage::BoxedStorage = Arc::new(rustango::storage::LocalStorage::new(
@@ -101,7 +99,7 @@ async fn boot() -> Booted {
 
 /// Make every `rustango_orgs` query fail inside the driver. Operators
 /// live in their own table, so the session still authenticates.
-async fn break_org_table(raw: &rustango::sql::SqlitePool) {
+async fn break_org_table(raw: &SqlitePool) {
     sqlx::query("DROP TABLE rustango_orgs")
         .execute(raw)
         .await
@@ -167,13 +165,13 @@ async fn a_failed_branding_save_withholds_the_driver_text() {
         .to_str()
         .unwrap()
         .to_owned();
-    let shown = rustango::http::url_codec::url_decode(&location);
+    let shown = url_codec::url_decode(&location);
     assert!(!shown.contains(DRIVER_TEXT), "driver text leaked: {shown}");
     assert!(shown.contains("Could not save the branding"), "{shown}");
 }
 
 /// A form POST as the signed-in operator.
-async fn post_form(b: &Booted, uri: &str, form: &str) -> axum::response::Response {
+async fn post_form(b: &Booted, uri: &str, form: &str) -> Response {
     b.app
         .clone()
         .oneshot(
@@ -191,14 +189,14 @@ async fn post_form(b: &Booted, uri: &str, form: &str) -> axum::response::Respons
 }
 
 /// The decoded `Location` of a redirect.
-fn shown_location(resp: &axum::response::Response) -> String {
+fn shown_location(resp: &Response) -> String {
     let location = resp
         .headers()
         .get(header::LOCATION)
         .expect("a redirect")
         .to_str()
         .unwrap();
-    rustango::http::url_codec::url_decode(location)
+    url_codec::url_decode(location)
 }
 
 /// Every console redirect withholds the driver text.
@@ -257,9 +255,9 @@ async fn a_failed_operator_create_withholds_the_driver_text() {
 #[tokio::test]
 async fn failed_operator_saves_withhold_the_driver_text() {
     let b = boot().await;
-    let mut other = rustango::tenancy::Operator::new(
+    let mut other = Operator::new(
         format!("other-{}", UNIQ.fetch_add(1, Ordering::SeqCst)),
-        rustango::auth::passwords::hash(&secrets::password("x")).unwrap(),
+        passwords::hash(&secrets::password("x")).unwrap(),
     );
     other
         .insert(&rustango::sql::Pool::from(b.raw.clone()))
@@ -321,7 +319,7 @@ async fn a_cut_off_upload_is_a_client_error() {
         .to_str()
         .unwrap()
         .to_owned();
-    let shown = rustango::http::url_codec::url_decode(&location);
+    let shown = url_codec::url_decode(&location);
     assert!(shown.contains("upload too large or incomplete"), "{shown}");
     assert!(!shown.contains("internal server error"), "{shown}");
 }
@@ -344,7 +342,7 @@ async fn upload_logo(len: usize) -> String {
         .unwrap();
     let resp = b.app.clone().oneshot(req).await.unwrap();
     let location = resp.headers()[header::LOCATION].to_str().unwrap();
-    rustango::http::url_codec::url_decode(location)
+    url_codec::url_decode(location)
 }
 
 /// Past axum's default body limit the brand cap still decides, and a form

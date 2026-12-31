@@ -1,6 +1,7 @@
 //! The browser cookie a sealed [`OAuth2Flow`] waits in, and the record of
 //! flows already used. Shared by the plain router and every SSO surface.
 
+use std::collections::{HashSet, VecDeque};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -66,14 +67,14 @@ impl<'a> FlowCookie<'a> {
 /// Flows already completed in this process, oldest first, kept as long as
 /// a flow can live.
 struct UsedFlows {
-    order: std::collections::VecDeque<(Instant, String)>,
-    seen: std::collections::HashSet<String>,
+    order: VecDeque<(Instant, String)>,
+    seen: HashSet<String>,
 }
 
 static USED_FLOWS: LazyLock<Mutex<UsedFlows>> = LazyLock::new(|| {
     Mutex::new(UsedFlows {
-        order: std::collections::VecDeque::new(),
-        seen: std::collections::HashSet::new(),
+        order: VecDeque::new(),
+        seen: HashSet::new(),
     })
 });
 
@@ -101,7 +102,9 @@ pub(crate) fn claim_flow(flow: &OAuth2Flow) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::OAuth2Provider;
     use super::*;
+    use axum::http::header;
 
     /// `__Host-` only for a host-only HTTPS cookie at `/`; the old name still reads.
     #[test]
@@ -115,26 +118,23 @@ mod tests {
         assert_eq!(FlowCookie::new("f", "/", false).name(), "f");
         // A plain-name cookie (tossed from a sibling subdomain) is ignored.
         let mut h = axum::http::HeaderMap::new();
-        h.insert(axum::http::header::COOKIE, "f=planted".parse().unwrap());
+        h.insert(header::COOKIE, "f=planted".parse().unwrap());
         assert_eq!(root.read(&h), None);
         assert_eq!(
             FlowCookie::new("f", "/acme", true).read(&h),
             Some("planted")
         );
-        h.insert(
-            axum::http::header::COOKIE,
-            "f=old; __Host-f=new".parse().unwrap(),
-        );
+        h.insert(header::COOKIE, "f=old; __Host-f=new".parse().unwrap());
         assert_eq!(root.read(&h), Some("new"));
     }
 
     /// A flow completes once.
     #[test]
     fn a_flow_is_claimed_once() {
-        let (_, flow) = super::super::OAuth2Provider::new("t", "c", "s", "r", "a", "t").begin();
+        let (_, flow) = OAuth2Provider::new("t", "c", "s", "r", "a", "t").begin();
         assert!(claim_flow(&flow));
         assert!(!claim_flow(&flow));
-        let (_, other) = super::super::OAuth2Provider::new("t", "c", "s", "r", "a", "t").begin();
+        let (_, other) = OAuth2Provider::new("t", "c", "s", "r", "a", "t").begin();
         assert!(claim_flow(&other));
     }
 }

@@ -7,13 +7,15 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
+use rustango::mcp;
+use rustango::mcp::codes;
 use serde_json::{json, Value};
 use tower::ServiceExt; // for `oneshot`
 
 /// POST one JSON-RPC message at the (tenant) MCP router and return
 /// `(status, parsed-body-or-Null)`.
 async fn post(message: Value) -> (StatusCode, Value) {
-    let app = rustango::mcp::tenant_router().allow_unauthenticated("test");
+    let app = mcp::tenant_router().allow_unauthenticated("test");
     let req = Request::builder()
         .method("POST")
         .uri("/")
@@ -41,10 +43,7 @@ async fn initialize_handshake_returns_protocol_and_server_info() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["jsonrpc"], "2.0");
     assert_eq!(body["id"], 1);
-    assert_eq!(
-        body["result"]["protocolVersion"],
-        rustango::mcp::PROTOCOL_VERSION
-    );
+    assert_eq!(body["result"]["protocolVersion"], mcp::PROTOCOL_VERSION);
     assert_eq!(body["result"]["serverInfo"]["name"], "rustango");
     // Tools, prompts and resources are advertised (asserted
     // individually so new capabilities don't break this).
@@ -67,10 +66,7 @@ async fn unknown_method_is_method_not_found() {
     let (status, body) =
         post(json!({"jsonrpc": "2.0", "id": 7, "method": "totally/unknown"})).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        body["error"]["code"],
-        rustango::mcp::codes::METHOD_NOT_FOUND
-    );
+    assert_eq!(body["error"]["code"], codes::METHOD_NOT_FOUND);
     assert!(body.get("result").is_none());
 }
 
@@ -82,11 +78,8 @@ async fn resources_templates_list_is_routed_not_method_not_found() {
     let (status, body) =
         post(json!({"jsonrpc": "2.0", "id": 9, "method": "resources/templates/list"})).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["error"]["code"], rustango::mcp::codes::INVALID_REQUEST);
-    assert_ne!(
-        body["error"]["code"],
-        rustango::mcp::codes::METHOD_NOT_FOUND
-    );
+    assert_eq!(body["error"]["code"], codes::INVALID_REQUEST);
+    assert_ne!(body["error"]["code"], codes::METHOD_NOT_FOUND);
 }
 
 #[tokio::test]
@@ -108,17 +101,13 @@ async fn null_id_and_wrong_version_are_invalid_requests() {
     ] {
         let (status, body) = post(msg.clone()).await;
         assert_eq!(status, StatusCode::OK, "{msg}");
-        assert_eq!(
-            body["error"]["code"],
-            rustango::mcp::codes::INVALID_REQUEST,
-            "{msg}"
-        );
+        assert_eq!(body["error"]["code"], codes::INVALID_REQUEST, "{msg}");
     }
 }
 
 #[tokio::test]
 async fn malformed_json_is_parse_error() {
-    let app = rustango::mcp::tenant_router().allow_unauthenticated("test");
+    let app = mcp::tenant_router().allow_unauthenticated("test");
     let req = Request::builder()
         .method("POST")
         .uri("/")
@@ -128,7 +117,7 @@ async fn malformed_json_is_parse_error() {
     let resp = app.oneshot(req).await.unwrap();
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(body["error"]["code"], rustango::mcp::codes::PARSE_ERROR);
+    assert_eq!(body["error"]["code"], codes::PARSE_ERROR);
     assert_eq!(body["id"], Value::Null);
 }
 
@@ -136,10 +125,10 @@ async fn malformed_json_is_parse_error() {
 #[tokio::test]
 async fn unauthenticated_routers_do_not_mount_the_sse_stream() {
     #[cfg_attr(not(feature = "sqlite"), allow(unused_mut))]
-    let mut apps = vec![rustango::mcp::tenant_router().allow_unauthenticated("test")];
+    let mut apps = vec![mcp::tenant_router().allow_unauthenticated("test")];
     #[cfg(feature = "sqlite")]
     apps.push(
-        rustango::mcp::router(rustango::sql::Pool::Sqlite(
+        mcp::router(rustango::sql::Pool::Sqlite(
             rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
         ))
         .allow_unauthenticated("test"),
@@ -171,7 +160,7 @@ async fn with_auth_puts_the_gate_in_front() {
         McpAuth::superuser(),
         McpAuth::permission("mcp.use"),
     ] {
-        let app = rustango::mcp::tenant_router().with_auth(auth.clone());
+        let app = mcp::tenant_router().with_auth(auth.clone());
         assert_eq!(
             anonymous_ping(app).await,
             StatusCode::UNAUTHORIZED,
@@ -183,7 +172,7 @@ async fn with_auth_puts_the_gate_in_front() {
 /// A custom layer goes in front too, once the caller says what it checks.
 #[tokio::test]
 async fn with_custom_auth_puts_the_layer_in_front() {
-    let app = rustango::mcp::tenant_router().with_custom_auth(
+    let app = mcp::tenant_router().with_custom_auth(
         rustango::auth::decorators::login_required_or_401(),
         "test: the session gate",
     );
@@ -194,13 +183,12 @@ async fn with_custom_auth_puts_the_layer_in_front() {
 #[test]
 #[should_panic(expected = "say what the layer checks")]
 fn with_custom_auth_needs_a_reason() {
-    let _ =
-        rustango::mcp::tenant_router().with_custom_auth(tower::layer::util::Identity::new(), "");
+    let _ = mcp::tenant_router().with_custom_auth(tower::layer::util::Identity::new(), "");
 }
 
 /// `allow_unauthenticated` needs a reason.
 #[test]
 #[should_panic(expected = "say why")]
 fn allow_unauthenticated_needs_a_reason() {
-    let _ = rustango::mcp::tenant_router().allow_unauthenticated(" ");
+    let _ = mcp::tenant_router().allow_unauthenticated(" ");
 }

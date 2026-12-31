@@ -21,6 +21,7 @@
 //! });
 //! ```
 
+use crate::sql;
 use std::future::Future;
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -203,7 +204,7 @@ pub fn disconnect_sso_signup_decided(id: ReceiverId) -> bool {
 pub(crate) fn send_signup_decided(ctx: SsoSignupDecidedContext) {
     let on = ctx.pool.clone();
     let pool = on.clone();
-    crate::sql::after_commit_on(&on, move || send_all(decided(), &pool, &ctx));
+    sql::after_commit_on(&on, move || send_all(decided(), &pool, &ctx));
 }
 
 /// Remove every SSO-signal receiver and the claim names; for tests.
@@ -246,7 +247,7 @@ pub(crate) fn send_after_commit(up: Option<SsoSignedUpContext>, inn: Option<SsoS
         return;
     };
     let pool = on.clone();
-    crate::sql::after_commit_on(&on, move || {
+    sql::after_commit_on(&on, move || {
         if let Some(ctx) = up {
             send_all(signed_up(), &pool, &ctx);
         }

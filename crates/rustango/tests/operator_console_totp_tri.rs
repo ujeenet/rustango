@@ -3,6 +3,8 @@
 #![cfg(all(feature = "tenancy", feature = "totp", feature = "testkit"))]
 
 use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
+use std::env;
+use std::time::SystemTime;
 #[path = "support/refuse_updates.rs"]
 mod refuse_updates;
 #[allow(dead_code)]
@@ -25,7 +27,7 @@ const PENDING: &str = "rustango_op_totp";
 const KEY: &str = "operator-console-totp-tri-key-0123456789";
 
 async fn setup(pool: &Pool) {
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     // Shared with other suites: create what is missing, never drop.
     rustango::testkit::migrate_framework(pool)
         .await
@@ -39,7 +41,7 @@ async fn setup(pool: &Pool) {
 }
 
 fn unique(prefix: &str) -> String {
-    let n = std::time::SystemTime::now()
+    let n = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
@@ -71,10 +73,10 @@ fn console_on(pool: &Pool, secret: SessionSecret) -> OperatorConsole {
 /// A console router; `require` sets the policy, which is read at build.
 fn app(pool: &Pool, require: bool) -> Router {
     if require {
-        std::env::set_var("RUSTANGO_OPERATOR_REQUIRE_TOTP", "1");
+        env::set_var("RUSTANGO_OPERATOR_REQUIRE_TOTP", "1");
     }
     let app = console_on(pool, SessionSecret::from_bytes(vec![6u8; 32])).router();
-    std::env::remove_var("RUSTANGO_OPERATOR_REQUIRE_TOTP");
+    env::remove_var("RUSTANGO_OPERATOR_REQUIRE_TOTP");
     app
 }
 
@@ -157,7 +159,7 @@ fn shown_key(page: &str) -> TotpSecret {
 /// Unix seconds early in a 30 s step, so the codes below stay in the window.
 async fn fresh_step() -> u64 {
     let now = || {
-        std::time::SystemTime::now()
+        SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs()
@@ -474,11 +476,11 @@ async fn without_a_key_the_page_says_how_to_set_it(pool: &Pool) {
     let op = operator(pool).await;
     let session = password_session(&app, &op).await;
     // Off dev/test, so the saved dev key does not stand in.
-    std::env::set_var("RUSTANGO_ENV", "staging");
-    std::env::remove_var("RUSTANGO_SECRET_KEY");
+    env::set_var("RUSTANGO_ENV", "staging");
+    env::remove_var("RUSTANGO_SECRET_KEY");
     let page = html(send(&app, "GET", "/account/totp", &session, String::new()).await).await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
-    std::env::remove_var("RUSTANGO_ENV");
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::remove_var("RUSTANGO_ENV");
     assert!(page.contains("openssl rand -base64 48"), "{page}");
     assert!(
         !page.contains("Set it up"),

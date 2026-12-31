@@ -11,6 +11,9 @@ mod uploads;
 mod words;
 mod workers;
 
+#[cfg(feature = "tenancy")]
+use rustango::tenancy::TenancyError;
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::OnceLock;
@@ -65,8 +68,8 @@ pub struct Console {
     schedules: Option<rustango_schedules::Schedules>,
 }
 
-impl std::fmt::Debug for Console {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Console {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Console")
             .field("rules", &self.rules)
             .field("max_upload", &self.max_upload)
@@ -164,11 +167,7 @@ impl Console {
     /// # Errors
     /// Reading the specs or writing a row failed.
     #[cfg(feature = "tenancy")]
-    pub async fn sync_permissions(
-        &self,
-        pool: &Pool,
-    ) -> Result<(), rustango::tenancy::TenancyError> {
-        use rustango::tenancy::TenancyError;
+    pub async fn sync_permissions(&self, pool: &Pool) -> Result<(), TenancyError> {
         let names = self.specs.labels(pool).await;
         for (table, _) in names.map_err(|e| TenancyError::Validation(e.to_string()))? {
             rights::list(&table, pool).await?;

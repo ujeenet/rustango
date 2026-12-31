@@ -1,6 +1,7 @@
 //! `CompiledStatement` — the result of writing a query to a specific dialect.
 
 use crate::core::{ModelSchema, SqlValue};
+use std::{fmt, mem};
 
 use super::{literal, Dialect, DialectKind, SqlError};
 
@@ -217,8 +218,8 @@ pub struct BindParams {
     anew: bool,
 }
 
-impl std::fmt::Debug for BindParams {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for BindParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "BindParams({} hidden)", self.values.len())
     }
 }
@@ -294,7 +295,7 @@ pub(crate) fn unbindable(v: &SqlValue, pg: bool) -> Option<&'static str> {
             let Some(first) = typed.next() else {
                 return (!elems.is_empty()).then_some("all-NULL array");
             };
-            if !typed.all(|e| std::mem::discriminant(e) == std::mem::discriminant(first)) {
+            if !typed.all(|e| mem::discriminant(e) == mem::discriminant(first)) {
                 return Some("mixed array");
             }
             match first {

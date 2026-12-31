@@ -9,8 +9,11 @@
     any(feature = "postgres", feature = "mysql", feature = "sqlite")
 ))]
 
+use rustango::tenancy;
+use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::{env, fs};
 
 use rustango::auth::permissions::Role;
 use rustango::core::tenant::{BackendKind, Org, StorageMode};
@@ -24,7 +27,7 @@ type HookResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 /// The cases set `DATABASE_URL` and the login secret.
 fn env_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
@@ -38,13 +41,13 @@ impl Engine {
     /// A project with one tenant table, `hook_t`.
     fn project(self, tmp: &Path) -> PathBuf {
         let dir = tmp.join("app").join("migrations");
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         self.write(
             &dir,
             "0001_t",
             None,
             "CREATE TABLE hook_t (id INT)",
-            serde_json::json!([{"op": "create_table", "v": 1,
+            json!([{"op": "create_table", "v": 1,
                 "table": {"name": "hook_t", "scope": "tenant", "fields": [
                     {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]),
         );
@@ -75,10 +78,10 @@ impl Engine {
             )
             .unwrap(),
             Engine::V2 => {
-                let file = serde_json::json!({"engine": 2, "format": 1, "id": id, "app": "project",
+                let file = json!({"engine": 2, "format": 1, "id": id, "app": "project",
                     "parents": parent.map_or_else(Vec::new, |p| vec![p]), "target": "tenant",
                     "operations": v2});
-                std::fs::write(path, file.to_string()).unwrap();
+                fs::write(path, file.to_string()).unwrap();
             }
         }
     }
@@ -121,7 +124,7 @@ impl Hook {
                 id: rustango::sql::Auto::default(),
                 name: "starter".into(),
                 description: slug.clone(),
-                data: serde_json::json!({}),
+                data: json!({}),
                 managed: false,
             };
             role.insert(t.pool()).await?;
@@ -230,7 +233,7 @@ async fn starters<DB: TenantDb>(registry: &Pool, org: &Org) -> i64 {
 
 async fn case<DB: TenantDb>(engine: Engine, kind: BackendKind, mode: StorageMode) {
     let _env = env_lock().lock().await;
-    std::env::set_var(
+    env::set_var(
         "RUSTANGO_TENANT_ROLE_SECRET",
         "c2VydmVyLXRlbmFudC10cmktbG9naW4tc2VjcmV0LTAx",
     );
@@ -295,15 +298,14 @@ async fn case<DB: TenantDb>(engine: Engine, kind: BackendKind, mode: StorageMode
     if engine == Engine::V2 {
         // As after a failed migration: B is in maintenance until a run succeeds.
         let served = TenantPools::<DB>::with_registry(registry.clone());
-        let sweep =
-            rustango::tenancy::for_each_tenant(&served, |_, _| async { HookResult::Ok(()) })
-                .await
-                .unwrap();
+        let sweep = tenancy::for_each_tenant(&served, |_, _| async { HookResult::Ok(()) })
+            .await
+            .unwrap();
         assert_eq!(sweep.errors().map(|(s, _)| s).collect::<Vec<_>>(), [&b]);
     }
 
     // The command line runs it too, and fails with it.
-    std::env::set_var("DATABASE_URL", &url);
+    env::set_var("DATABASE_URL", &url);
     let cli = || {
         let hook = hook.clone();
         Cli::new()
@@ -326,7 +328,7 @@ async fn case<DB: TenantDb>(engine: Engine, kind: BackendKind, mode: StorageMode
         "0002_bad",
         Some("0001_t"),
         "INSERT INTO no_such_table (id) VALUES (1)",
-        serde_json::json!([{"op": "data_sql", "v": 1, "id": "bad_v1",
+        json!([{"op": "data_sql", "v": 1, "id": "bad_v1",
             "tables": {"write": ["hook_t"]},
             "up": {"any": "INSERT INTO {{t:hook_t}} ({{c:id}}) VALUES (NULL), (NULL), ('x')"},
             "down": {"any": "DELETE FROM {{t:hook_t}}"}}]),
@@ -334,7 +336,7 @@ async fn case<DB: TenantDb>(engine: Engine, kind: BackendKind, mode: StorageMode
     let errors = fleet().await;
     assert!(errors.iter().all(|(_, e)| e.is_some()), "{errors:?}");
     assert_eq!(hook.take(), []);
-    std::fs::remove_file(dir.join("0002_bad.json")).unwrap();
+    fs::remove_file(dir.join("0002_bad.json")).unwrap();
 
     // A new tenant: the hook runs inside provisioning, whose failure it is.
     let opts = env.opts(&c).await;
@@ -394,7 +396,7 @@ async fn one_tenant_reports_the_typed_error() {
         .await
         .unwrap();
     let org = env.org(&registry, "typed").await;
-    let e = rustango::tenancy::migrate_one_tenant(&pools, &org, &dir, &env.url, None)
+    let e = tenancy::migrate_one_tenant(&pools, &org, &dir, &env.url, None)
         .await
         .expect_err("the hook fails");
     assert!(

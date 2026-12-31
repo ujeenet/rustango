@@ -36,6 +36,7 @@ mod blog {
     use chrono::{DateTime, Utc};
     use rustango::sql::ForeignKey;
     use rustango::{Auto, Model};
+    use std::error;
 
     #[derive(Model, Clone, Debug)]
     #[rustango(table = "authors", display = "name")]
@@ -66,7 +67,7 @@ mod blog {
     }
     // doc-snippet:end
 
-    async fn latest(pool: &rustango::sql::Pool) -> Result<(), Box<dyn std::error::Error>> {
+    async fn latest(pool: &rustango::sql::Pool) -> Result<(), Box<dyn error::Error>> {
         let pool = pool.clone();
         // doc-snippet:start
         use rustango::prelude::*;
@@ -148,7 +149,7 @@ mod blog {
     }
     // doc-snippet:end
 
-    async fn serve() -> Result<(), Box<dyn std::error::Error>> {
+    async fn serve() -> Result<(), Box<dyn error::Error>> {
         // doc-snippet:start
         rustango::manage::Cli::new()
             .jobs(|init| async move {
@@ -166,7 +167,7 @@ mod blog {
         // doc-snippet:end
     }
 
-    async fn dispatch(queue: &DatabaseJobQueue) -> Result<(), Box<dyn std::error::Error>> {
+    async fn dispatch(queue: &DatabaseJobQueue) -> Result<(), Box<dyn error::Error>> {
         use rustango::jobs::JobSink;
         // doc-snippet:start
         let to = "ada@example.com".to_owned();

@@ -14,7 +14,7 @@ fn the_guide_publishes_the_compiled_snippets() {
 mod blocks {
     use std::time::Duration;
 
-    use rustango::jobs::JobError;
+    use rustango::jobs::{JobError, RunHistory};
     use rustango::sql::Pool;
 
     fn dead(pool: Pool) {
@@ -28,7 +28,6 @@ mod blocks {
 
     fn on(pool: Pool) {
         // doc-snippet:start
-        use rustango::jobs::{DatabaseJobQueue, RunHistory};
 
         let queue = DatabaseJobQueue::with_workers(pool.clone(), 4)
             .run_history(RunHistory::new());
@@ -38,7 +37,6 @@ mod blocks {
 
     fn ages() {
         // doc-snippet:start
-        use rustango::jobs::{HistoryMode, RunHistory};
 
         let history = RunHistory::new()
             .keep_ok(Duration::from_secs(86_400))              // good runs: one day
@@ -64,7 +62,8 @@ mod blocks {
 
     async fn read(pool: Pool) -> Result<(), JobError> {
         // doc-snippet:start
-        use rustango::jobs::{DatabaseJobQueue, RunFilter, RunOutcome};
+        use rustango::jobs::RunFilter;
+use rustango::jobs::RunOutcome;
 
         // What failed since yesterday? Newest first, 50 at a time.
         let yesterday = chrono::Utc::now() - chrono::Duration::days(1);

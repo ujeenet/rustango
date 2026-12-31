@@ -8,18 +8,25 @@
 //! tenant** — tested concurrently, because that is the real case; and
 //! the run is visible exactly like a console-initiated one.
 
+use chrono::Utc;
+use rustango::tenancy::decommission::Action;
+use rustango::tenancy::org_edit::{apply, OrgPatch};
+use rustango::testkit;
+use serde_json::{json, Value};
+use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use rustango::core::tenant::Org;
+use rustango::core::tenant::{BackendKind, Org};
 use rustango::http::webhook::{sign, SignatureFormat};
 use rustango::sql::{sqlx, FetcherPool as _};
 use rustango::tenancy::provision::Provisioner;
 use rustango::tenancy::provision_store as store;
 use rustango::tenancy::provision_webhook::{router, UrlPolicy, WebhookConfig, WebhookState};
-use rustango::tenancy::TenantPools;
+use rustango::tenancy::{db_server, DbServerSpec, TenantDatabase, TenantPools};
 use tower::ServiceExt;
 
 const SECRET: &[u8] = b"shared-secret-at-least-32-bytes-long";
@@ -82,7 +89,7 @@ async fn boot(dir_hint: &tempfile::TempDir) -> Booted {
 }
 
 fn body_for(slug: &str, event_id: &str, ts: i64) -> String {
-    serde_json::json!({
+    json!({
         "event_id": event_id,
         "timestamp": ts,
         "slug": slug,
@@ -111,9 +118,9 @@ fn post(body: String, signature: Option<&str>) -> Request<Body> {
     b.body(Body::from(body)).unwrap()
 }
 
-async fn json_of(resp: axum::response::Response) -> serde_json::Value {
+async fn json_of(resp: axum::response::Response) -> Value {
     let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
-    serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
 
 /// Wait for the spawned provisioning task to finish, so assertions
@@ -126,7 +133,7 @@ async fn await_run(b: &Booted, run_id: i64) -> store::ProvisioningRun {
                 return run;
             }
         }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
     panic!("run {run_id} never reached a terminal state");
 }
@@ -137,17 +144,17 @@ async fn await_run(b: &Booted, run_id: i64) -> store::ProvisioningRun {
 async fn the_server_policy_creates_the_database() {
     let b = boot_with(UrlPolicy::Server("files".to_owned())).await;
     let dir = b.tmp.path().join("tenants");
-    std::fs::create_dir_all(&dir).unwrap();
-    let spec = rustango::tenancy::DbServerSpec::default()
+    fs::create_dir_all(&dir).unwrap();
+    let spec = DbServerSpec::default()
         .with_name("files".into())
-        .with_backend(rustango::core::tenant::BackendKind::Sqlite)
+        .with_backend(BackendKind::Sqlite)
         .with_sqlite_dir(Some(dir.display().to_string()))
         .with_active(true);
-    rustango::tenancy::db_server::add(&b.pools.registry_pool(), &spec, None)
+    db_server::add(&b.pools.registry_pool(), &spec, None)
         .await
         .expect("save the server");
     let slug = unique("signup");
-    let body = body_for(&slug, "evt-server", chrono::Utc::now().timestamp());
+    let body = body_for(&slug, "evt-server", Utc::now().timestamp());
     let resp = b
         .app
         .clone()
@@ -167,11 +174,10 @@ async fn the_server_policy_creates_the_database() {
         dir.join(format!("{slug}.db")).exists(),
         "the database file was not made"
     );
-    let records: Vec<rustango::tenancy::TenantDatabase> =
-        rustango::tenancy::TenantDatabase::objects()
-            .fetch(&b.pools.registry_pool())
-            .await
-            .unwrap();
+    let records: Vec<TenantDatabase> = TenantDatabase::objects()
+        .fetch(&b.pools.registry_pool())
+        .await
+        .unwrap();
     assert_eq!(records.len(), 1);
     assert!(
         records[0].created && records[0].org_id.is_some(),
@@ -184,7 +190,7 @@ async fn a_signed_delivery_creates_a_tenant() {
     let holder = tempfile::tempdir().expect("tenants dir");
     let b = boot(&holder).await;
     let slug = unique("acme");
-    let body = body_for(&slug, "evt-create", chrono::Utc::now().timestamp());
+    let body = body_for(&slug, "evt-create", Utc::now().timestamp());
 
     let resp = b
         .app
@@ -198,7 +204,7 @@ async fn a_signed_delivery_creates_a_tenant() {
         "should accept and queue"
     );
     let json = json_of(resp).await;
-    assert_eq!(json["duplicate"], serde_json::json!(false));
+    assert_eq!(json["duplicate"], json!(false));
     let run_id = json["run_id"].as_i64().expect("a run id to poll");
 
     let run = await_run(&b, run_id).await;
@@ -231,11 +237,7 @@ async fn a_signed_delivery_creates_a_tenant() {
 async fn an_unsigned_or_forged_delivery_is_refused_and_creates_nothing() {
     let holder = tempfile::tempdir().expect("tenants dir");
     let b = boot(&holder).await;
-    let body = body_for(
-        &unique("forged"),
-        "evt-forged",
-        chrono::Utc::now().timestamp(),
-    );
+    let body = body_for(&unique("forged"), "evt-forged", Utc::now().timestamp());
 
     for signature in [None, Some("sha256=deadbeef"), Some("garbage")] {
         let resp = b
@@ -270,14 +272,12 @@ async fn an_unsigned_or_forged_delivery_is_refused_and_creates_nothing() {
 async fn the_signature_is_checked_over_the_raw_bytes() {
     let holder = tempfile::tempdir().expect("tenants dir");
     let b = boot(&holder).await;
-    let original = body_for("victim", "evt-tamper", chrono::Utc::now().timestamp());
+    let original = body_for("victim", "evt-tamper", Utc::now().timestamp());
     let signature = signed(&original);
 
     // Same JSON *document* in a different byte encoding (whitespace).
-    let reformatted = serde_json::to_string_pretty(
-        &serde_json::from_str::<serde_json::Value>(&original).unwrap(),
-    )
-    .unwrap();
+    let reformatted =
+        serde_json::to_string_pretty(&serde_json::from_str::<Value>(&original).unwrap()).unwrap();
     assert_ne!(original, reformatted, "the bytes must actually differ");
 
     let resp = b
@@ -309,7 +309,7 @@ async fn the_signature_is_checked_over_the_raw_bytes() {
 async fn a_stale_or_future_delivery_is_refused() {
     let holder = tempfile::tempdir().expect("tenants dir");
     let b = boot(&holder).await;
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
 
     for (label, ts) in [
         ("stale", now - 3600),
@@ -338,7 +338,7 @@ async fn a_retried_delivery_returns_the_first_run() {
     let holder = tempfile::tempdir().expect("tenants dir");
     let b = boot(&holder).await;
     let slug = unique("retry");
-    let body = body_for(&slug, "evt-retry", chrono::Utc::now().timestamp());
+    let body = body_for(&slug, "evt-retry", Utc::now().timestamp());
     let sig = signed(&body);
 
     let first = b
@@ -359,7 +359,7 @@ async fn a_retried_delivery_returns_the_first_run() {
         "a duplicate is not a fresh acceptance"
     );
     let second_json = json_of(second).await;
-    assert_eq!(second_json["duplicate"], serde_json::json!(true));
+    assert_eq!(second_json["duplicate"], json!(true));
     assert_eq!(
         second_json["run_id"], first_json["run_id"],
         "a retry must point at the original run"
@@ -380,7 +380,7 @@ async fn two_simultaneous_deliveries_create_one_tenant() {
     let holder = tempfile::tempdir().expect("tenants dir");
     let b = boot(&holder).await;
     let slug = unique("racy");
-    let body = body_for(&slug, "evt-race", chrono::Utc::now().timestamp());
+    let body = body_for(&slug, "evt-race", Utc::now().timestamp());
     let sig = signed(&body);
 
     let handles: Vec<_> = (0..8)
@@ -412,8 +412,7 @@ async fn two_simultaneous_deliveries_create_one_tenant() {
     // Let whichever run started finish.
     for resp in resps {
         if let Some(id) = json_of(resp).await["run_id"].as_i64() {
-            let _ =
-                tokio::time::timeout(std::time::Duration::from_secs(10), await_run(&b, id)).await;
+            let _ = tokio::time::timeout(Duration::from_secs(10), await_run(&b, id)).await;
         }
     }
 
@@ -474,7 +473,7 @@ async fn a_delivery_that_loses_the_key_race_gets_the_twin_run() {
         .await
         .expect("trigger");
 
-    let body = body_for(&slug, "evt-twin", chrono::Utc::now().timestamp());
+    let body = body_for(&slug, "evt-twin", Utc::now().timestamp());
     let sig = signed(&body);
     let resp = b.app.clone().oneshot(post(body, Some(&sig))).await.unwrap();
     assert_eq!(
@@ -487,7 +486,7 @@ async fn a_delivery_that_loses_the_key_race_gets_the_twin_run() {
         .await
         .unwrap()
         .expect("twin run");
-    assert_eq!(json["duplicate"], serde_json::json!(true));
+    assert_eq!(json["duplicate"], json!(true));
     assert_eq!(json["run_id"].as_i64(), twin.id.get().copied());
 }
 
@@ -497,9 +496,9 @@ async fn a_delivery_that_loses_the_key_race_gets_the_twin_run() {
 async fn a_caller_supplied_url_is_refused_under_the_default_policy() {
     let holder = tempfile::tempdir().expect("tenants dir");
     let b = boot(&holder).await;
-    let body = serde_json::json!({
+    let body = json!({
         "event_id": "evt-policy",
-        "timestamp": chrono::Utc::now().timestamp(),
+        "timestamp": Utc::now().timestamp(),
         "slug": "sneaky",
         "database_url": "postgres://attacker:pw@evil.example.com:5432/exfil",
     })
@@ -537,7 +536,7 @@ async fn a_dangerous_slug_is_refused_at_the_door() {
     let holder = tempfile::tempdir().expect("tenants dir");
     let b = boot(&holder).await;
     for bad in ["Acme", "ac me", "acme;DROP TABLE x", "../../etc/passwd"] {
-        let body = body_for(bad, &unique("evt"), chrono::Utc::now().timestamp());
+        let body = body_for(bad, &unique("evt"), Utc::now().timestamp());
         let resp = b
             .app
             .clone()
@@ -563,11 +562,7 @@ async fn a_dangerous_slug_is_refused_at_the_door() {
 async fn the_run_is_visible_exactly_like_a_console_run() {
     let holder = tempfile::tempdir().expect("tenants dir");
     let b = boot(&holder).await;
-    let body = body_for(
-        &unique("visible"),
-        "evt-visible",
-        chrono::Utc::now().timestamp(),
-    );
+    let body = body_for(&unique("visible"), "evt-visible", Utc::now().timestamp());
     let resp = b
         .app
         .clone()
@@ -605,10 +600,7 @@ async fn age_run(b: &Booted, run_id: i64) {
     store::ProvisioningRun::objects()
         .where_(store::ProvisioningRun::id.eq(run_id))
         .update()
-        .set(
-            "started_at",
-            chrono::Utc::now() - chrono::Duration::hours(2),
-        )
+        .set("started_at", Utc::now() - chrono::Duration::hours(2))
         .execute(&b.pools.registry_pool())
         .await
         .unwrap();
@@ -636,12 +628,12 @@ async fn a_retry_after_an_interrupted_run_provisions_again() {
     let stuck_id = stuck.id.get().copied().unwrap();
     age_run(&b, stuck_id).await;
 
-    let body = body_for(&slug, "evt-stuck", chrono::Utc::now().timestamp());
+    let body = body_for(&slug, "evt-stuck", Utc::now().timestamp());
     let sig = signed(&body);
     let resp = b.app.clone().oneshot(post(body, Some(&sig))).await.unwrap();
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
     let json = json_of(resp).await;
-    assert_eq!(json["duplicate"], serde_json::json!(false));
+    assert_eq!(json["duplicate"], json!(false));
     let run_id = json["run_id"].as_i64().unwrap();
     assert_ne!(run_id, stuck_id);
     assert_eq!(
@@ -673,12 +665,12 @@ async fn a_retry_during_a_live_run_is_still_a_duplicate() {
     )
     .await
     .unwrap();
-    let body = body_for(&slug, "evt-live", chrono::Utc::now().timestamp());
+    let body = body_for(&slug, "evt-live", Utc::now().timestamp());
     let sig = signed(&body);
     let resp = b.app.clone().oneshot(post(body, Some(&sig))).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let json = json_of(resp).await;
-    assert_eq!(json["duplicate"], serde_json::json!(true));
+    assert_eq!(json["duplicate"], json!(true));
     assert_eq!(json["run_id"].as_i64(), live.id.get().copied());
 }
 
@@ -701,10 +693,10 @@ async fn half_made_at(b: &Booted, url: &str, slug: &str, key: &str, own: bool) -
         .await
         .unwrap();
     let run_id = run.id.get().copied().unwrap();
-    let mut org = rustango::testkit::org_with(|o| {
+    let mut org = testkit::org_with(|o| {
         o.slug = slug.to_owned();
         o.display_name = slug.to_owned();
-        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.backend_kind = BackendKind::Sqlite;
         o.database_url = Some(url.to_owned());
         o.active = false;
         o.host_pattern = Some(format!("{slug}.localhost"));
@@ -735,7 +727,7 @@ async fn a_retry_resumes_the_tenant_a_failed_run_left_behind() {
     let slug = unique("resume");
     let _ = half_made(&b, &holder, &slug, "evt-resume", true).await;
 
-    let body = body_for(&slug, "evt-resume", chrono::Utc::now().timestamp());
+    let body = body_for(&slug, "evt-resume", Utc::now().timestamp());
     let sig = signed(&body);
     let resp = b.app.clone().oneshot(post(body, Some(&sig))).await.unwrap();
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
@@ -769,7 +761,7 @@ async fn a_resume_onto_the_registry_database_is_refused() {
     );
     let _ = half_made_at(&b, &registry_url, &slug, "evt-onreg", true).await;
 
-    let body = body_for(&slug, "evt-onreg", chrono::Utc::now().timestamp());
+    let body = body_for(&slug, "evt-onreg", Utc::now().timestamp());
     let sig = signed(&body);
     let resp = b.app.clone().oneshot(post(body, Some(&sig))).await.unwrap();
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
@@ -804,7 +796,7 @@ async fn a_retry_does_not_resume_a_tenant_it_did_not_make() {
     let slug = unique("foreign");
     let _ = half_made(&b, &holder, &slug, "evt-foreign", false).await;
 
-    let body = body_for(&slug, "evt-foreign", chrono::Utc::now().timestamp());
+    let body = body_for(&slug, "evt-foreign", Utc::now().timestamp());
     let sig = signed(&body);
     let resp = b.app.clone().oneshot(post(body, Some(&sig))).await.unwrap();
     let run_id = json_of(resp).await["run_id"].as_i64().unwrap();
@@ -828,7 +820,7 @@ async fn a_purged_tenant_is_not_resumed_through_a_reused_id() {
     rustango::tenancy::decommission::decommission(
         b.pools.as_ref(),
         &slug,
-        rustango::tenancy::decommission::Action::Purge {
+        Action::Purge {
             purge_database: true,
         },
     )
@@ -837,11 +829,11 @@ async fn a_purged_tenant_is_not_resumed_through_a_reused_id() {
 
     let registry = b.pools.registry_pool();
     // Reused on purpose: a table without AUTOINCREMENT would do it itself.
-    let mut org = rustango::testkit::org();
+    let mut org = testkit::org();
     org.id = rustango::sql::Auto::Set(old_id);
     org.slug = slug.clone();
     org.display_name = slug.clone();
-    org.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+    org.backend_kind = BackendKind::Sqlite;
     org.database_url = Some(format!(
         "sqlite://{}/t_{slug}.db?mode=rwc",
         holder.path().display()
@@ -849,7 +841,7 @@ async fn a_purged_tenant_is_not_resumed_through_a_reused_id() {
     org.active = false;
     org.insert(&registry).await.unwrap();
 
-    let body = body_for(&slug, "evt-reused-2", chrono::Utc::now().timestamp());
+    let body = body_for(&slug, "evt-reused-2", Utc::now().timestamp());
     let sig = signed(&body);
     let resp = b.app.clone().oneshot(post(body, Some(&sig))).await.unwrap();
     let run_id = json_of(resp).await["run_id"].as_i64().unwrap();
@@ -861,7 +853,7 @@ async fn a_purged_tenant_is_not_resumed_through_a_reused_id() {
 
 /// Replay a failed run's delivery and wait for its run.
 async fn replay(b: &Booted, slug: &str, key: &str) -> store::ProvisioningRun {
-    let body = body_for(slug, key, chrono::Utc::now().timestamp());
+    let body = body_for(slug, key, Utc::now().timestamp());
     let sig = signed(&body);
     let resp = b.app.clone().oneshot(post(body, Some(&sig))).await.unwrap();
     let run_id = json_of(resp).await["run_id"].as_i64().unwrap();
@@ -885,7 +877,6 @@ async fn set_active_raw(b: &Booted, org_id: i64, active: bool) {
 /// inactive: that run must be resumed instead.
 #[tokio::test]
 async fn the_console_cannot_activate_a_half_made_tenant() {
-    use rustango::tenancy::org_edit::{apply, OrgPatch};
     let holder = tempfile::tempdir().expect("tenants dir");
     let b = boot(&holder).await;
     let slug = unique("activated");
@@ -903,7 +894,6 @@ async fn the_console_cannot_activate_a_half_made_tenant() {
 /// Any console edit of an active org unlinks it too.
 #[tokio::test]
 async fn a_retry_does_not_revive_a_tenant_edited_while_active() {
-    use rustango::tenancy::org_edit::{apply, OrgPatch};
     let holder = tempfile::tempdir().expect("tenants dir");
     let b = boot(&holder).await;
     let slug = unique("edited");
@@ -925,7 +915,7 @@ async fn a_retry_does_not_revive_a_tenant_edited_while_active() {
 async fn a_retry_does_not_revive_a_deactivated_tenant() {
     use rustango::core::Column as _;
     use rustango::sql::UpdaterPool as _;
-    use rustango::tenancy::decommission::{decommission, Action};
+    use rustango::tenancy::decommission::decommission;
     let holder = tempfile::tempdir().expect("tenants dir");
     let b = boot(&holder).await;
     let slug = unique("deactivated");
@@ -968,10 +958,10 @@ async fn a_reaped_run_does_not_revive_a_deactivated_tenant() {
     .await
     .unwrap();
     let run_id = run.id.get().copied().unwrap();
-    let mut org = rustango::testkit::org();
+    let mut org = testkit::org();
     org.slug = slug.clone();
     org.display_name = slug.clone();
-    org.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+    org.backend_kind = BackendKind::Sqlite;
     org.database_url = Some(format!(
         "sqlite://{}/t_{slug}.db?mode=rwc",
         holder.path().display()
@@ -981,13 +971,9 @@ async fn a_reaped_run_does_not_revive_a_deactivated_tenant() {
     store::attach_org(&registry, run_id, org.id.get().copied().unwrap())
         .await
         .unwrap();
-    rustango::tenancy::decommission::decommission(
-        b.pools.as_ref(),
-        &slug,
-        rustango::tenancy::decommission::Action::Deactivate,
-    )
-    .await
-    .expect("deactivate");
+    rustango::tenancy::decommission::decommission(b.pools.as_ref(), &slug, Action::Deactivate)
+        .await
+        .expect("deactivate");
     age_run(&b, run_id).await;
 
     let run = replay(&b, &slug, "evt-reaped").await;
@@ -997,9 +983,9 @@ async fn a_reaped_run_does_not_revive_a_deactivated_tenant() {
 }
 
 fn named_body(name: &str, host: &str, event_id: &str) -> String {
-    serde_json::json!({
+    json!({
         "event_id": event_id,
-        "timestamp": chrono::Utc::now().timestamp(),
+        "timestamp": Utc::now().timestamp(),
         "display_name": name,
         "host_pattern": format!("{host}.localhost"),
     })
@@ -1021,7 +1007,7 @@ async fn a_name_alone_creates_a_tenant() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
     let json = json_of(resp).await;
-    assert_eq!(json["slug"], serde_json::json!(slug));
+    assert_eq!(json["slug"], json!(slug));
     let run = await_run(&b, json["run_id"].as_i64().unwrap()).await;
     assert_eq!(
         store::RunState::parse(&run.state),
@@ -1040,7 +1026,7 @@ async fn a_retry_that_lost_its_slug_takes_a_new_one() {
     let registry = b.pools.registry_pool();
     let slug = unique("lost");
     // Someone else holds the slug now.
-    let other = body_for(&slug, "evt-other", chrono::Utc::now().timestamp());
+    let other = body_for(&slug, "evt-other", Utc::now().timestamp());
     let resp = b
         .app
         .clone()
@@ -1079,7 +1065,7 @@ async fn a_retry_that_lost_its_slug_takes_a_new_one() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
     let json = json_of(resp).await;
-    assert_eq!(json["slug"], serde_json::json!(format!("{slug}-2")));
+    assert_eq!(json["slug"], json!(format!("{slug}-2")));
     let run = await_run(&b, json["run_id"].as_i64().unwrap()).await;
     assert_eq!(
         store::RunState::parse(&run.state),
@@ -1095,17 +1081,16 @@ async fn a_retry_that_lost_its_slug_takes_a_new_one() {
 async fn a_retry_reclaims_its_own_half_made_database() {
     use rustango::core::Column as _;
     use rustango::sql::UpdaterPool as _;
-    use rustango::tenancy::TenantDatabase;
     let b = boot_with(UrlPolicy::Server("files".to_owned())).await;
     let registry = b.pools.registry_pool();
     let dir = b.tmp.path().join("tenants");
-    std::fs::create_dir_all(&dir).unwrap();
-    let spec = rustango::tenancy::DbServerSpec::default()
+    fs::create_dir_all(&dir).unwrap();
+    let spec = DbServerSpec::default()
         .with_name("files".into())
-        .with_backend(rustango::core::tenant::BackendKind::Sqlite)
+        .with_backend(BackendKind::Sqlite)
         .with_sqlite_dir(Some(dir.display().to_string()))
         .with_active(true);
-    rustango::tenancy::db_server::add(&registry, &spec, None)
+    db_server::add(&registry, &spec, None)
         .await
         .expect("save the server");
     let slug = unique("half");
@@ -1122,17 +1107,14 @@ async fn a_retry_reclaims_its_own_half_made_database() {
     .unwrap();
     age_run(&b, dead.id.get().copied().unwrap()).await;
     let file = dir.join(format!("{slug}.db"));
-    std::fs::write(&file, b"half made").unwrap();
+    fs::write(&file, b"half made").unwrap();
     let mut record = TenantDatabase::new(slug.clone(), "files", slug.clone());
     record.created = true;
     record.insert(&registry).await.unwrap();
     TenantDatabase::objects()
         .where_(TenantDatabase::org_slug.eq(slug.clone()))
         .update()
-        .set(
-            "created_at",
-            chrono::Utc::now() - chrono::Duration::hours(2),
-        )
+        .set("created_at", Utc::now() - chrono::Duration::hours(2))
         .execute(&registry)
         .await
         .unwrap();
@@ -1146,7 +1128,7 @@ async fn a_retry_reclaims_its_own_half_made_database() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
     let json = json_of(resp).await;
-    assert_eq!(json["slug"], serde_json::json!(slug));
+    assert_eq!(json["slug"], json!(slug));
     let run = await_run(&b, json["run_id"].as_i64().unwrap()).await;
     assert_eq!(
         store::RunState::parse(&run.state),
@@ -1157,5 +1139,5 @@ async fn a_retry_reclaims_its_own_half_made_database() {
     let records: Vec<TenantDatabase> = TenantDatabase::objects().fetch(&registry).await.unwrap();
     assert_eq!(records.len(), 1, "{records:?}");
     assert!(records[0].org_id.is_some());
-    assert_ne!(std::fs::read(&file).unwrap(), b"half made");
+    assert_ne!(fs::read(&file).unwrap(), b"half made");
 }

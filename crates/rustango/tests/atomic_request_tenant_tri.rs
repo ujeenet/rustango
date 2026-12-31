@@ -6,7 +6,10 @@
 //! PG runs schema mode (skips without `DATABASE_URL`), SQLite and MySQL
 //! database mode (MySQL skips without `MYSQL_TEST_URL`).
 
-use std::sync::Arc;
+use rustango::server::Builder;
+use rustango::testkit;
+use std::sync::{Arc, OnceLock};
+use tokio::sync::Mutex;
 
 use axum::body::Body;
 use axum::extract::Query;
@@ -27,9 +30,9 @@ use tower::ServiceExt as _;
 mod scratch_db;
 
 /// The org cache is process-global.
-fn lock() -> &'static tokio::sync::Mutex<()> {
-    static M: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    M.get_or_init(|| tokio::sync::Mutex::new(()))
+fn lock() -> &'static Mutex<()> {
+    static M: OnceLock<Mutex<()>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(()))
 }
 
 const TABLE: &str = "areqt_item";
@@ -230,7 +233,7 @@ async fn scenario(app: &Router, a: &str, tenant: &Pool, table: &str) {
 /// A tenant pool cache of 0 is refused at boot under `atomic_requests`.
 async fn refuses_an_uncached_pool<DB: TenantDb>(registry: rustango::sql::DbPool<DB>, url: &str) {
     let cfg = cap_one().with_max_cached_database_pools(0);
-    let built = rustango::server::Builder::from_pool(registry, url, "localhost")
+    let built = Builder::from_pool(registry, url, "localhost")
         .tenant_pools(cfg)
         .atomic_requests(AtomicRequests::new())
         .into_router()
@@ -242,11 +245,11 @@ async fn refuses_an_uncached_pool<DB: TenantDb>(registry: rustango::sql::DbPool<
 #[tokio::test]
 async fn sqlite_database_mode_runs_each_write_in_the_tenant_block() {
     let _g = lock().lock().await;
-    rustango::testkit::reset_org_cache();
+    testkit::reset_org_cache();
     let tmp = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
     let registry = rustango::sql::SqlitePool::connect(&url).await.unwrap();
-    let builder = rustango::server::Builder::from_pool(registry.clone(), url.clone(), "localhost")
+    let builder = Builder::from_pool(registry.clone(), url.clone(), "localhost")
         .tenant_pools(cap_one())
         .atomic_requests(AtomicRequests::new());
     let pools = builder.pools().clone();
@@ -291,10 +294,10 @@ async fn pg_schema_mode_runs_each_write_in_the_tenant_block() {
         return;
     };
     let _g = lock().lock().await;
-    rustango::testkit::reset_org_cache();
+    testkit::reset_org_cache();
     let db = scratch_db::ScratchDb::create(&admin, "rustango_areq_tenant").await;
     let registry = rustango::sql::PgPool::connect(db.url()).await.unwrap();
-    let builder = rustango::server::Builder::from_pool(registry.clone(), db.url(), "localhost")
+    let builder = Builder::from_pool(registry.clone(), db.url(), "localhost")
         .tenant_pools(cap_one())
         .atomic_requests(AtomicRequests::new());
     let pools = builder.pools().clone();
@@ -335,10 +338,10 @@ async fn mysql_database_mode_runs_each_write_in_the_tenant_block() {
         return;
     };
     let _g = lock().lock().await;
-    rustango::testkit::reset_org_cache();
+    testkit::reset_org_cache();
     let db = scratch_db::ScratchDb::create(&admin, "rustango_areq_reg").await;
     let registry = rustango::sql::MySqlPool::connect(db.url()).await.unwrap();
-    let builder = rustango::server::Builder::from_pool(registry.clone(), db.url(), "localhost")
+    let builder = Builder::from_pool(registry.clone(), db.url(), "localhost")
         .tenant_pools(cap_one())
         .atomic_requests(AtomicRequests::new());
     let pools = builder.pools().clone();

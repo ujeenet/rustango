@@ -10,18 +10,29 @@
 //! that says `false` gets a clear
 //! [`SqlError::OpNotSupportedInDialect`] instead of wrong SQL.
 
+use super::mysql::ByServer;
 use crate::query::DateTimeKind;
+use crate::sql;
+use serde_json::Value;
 use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::mem;
+use std::slice::Iter;
 use std::time::Duration;
+use std::vec::IntoIter;
 
 use crate::core::{
-    AggFunc, AggregateExpr, AggregateQuery, BulkInsertQuery, BulkUpdateQuery, CountQuery,
-    DeleteQuery, DerivedSource, Filter, InsertQuery, ModelSchema, Op, SearchClause, SelectQuery,
-    SqlValue, UpdateQuery, WhereExpr, WindowExpr, LIKE_ESCAPE_CLAUSE,
+    joins, AggFunc, AggregateExpr, AggregateQuery, Assignment, BinOp, BulkInsertQuery,
+    BulkUpdateQuery, CaseBranch, ConflictClause, CountQuery, DeleteQuery, DerivedSource,
+    DistinctMode, Expr, FieldType, Filter, InsertQuery, JoinKind, JsonAs, JsonPathStep, ModelEntry,
+    ModelSchema, Op, OrderItem, RelCorrelation, ScalarFn, SearchClause, SelectQuery, SetOp,
+    SqlValue, SubqueryJoin, UpdateQuery, WhereExpr, WindowExpr, WindowFn, LIKE_ESCAPE_CLAUSE,
 };
 
-use super::{CompiledStatement, Dialect, DialectKind, ListBind, SqlError};
+use super::{
+    dialect, schema_alias, CompiledStatement, Dialect, DialectKind, ListBind, SchemaAliasError,
+    SqlError,
+};
 
 #[cfg(feature = "jobs-postgres")]
 pub(crate) mod queue;
@@ -98,7 +109,7 @@ pub(super) struct Sql<'d> {
     /// Physical names for `schema = "…"`, read on the first one written.
     names: Option<super::SchemaNames>,
     /// The first schema name that had no physical name; `finish` fails on it.
-    alias_error: Option<super::SchemaAliasError>,
+    alias_error: Option<SchemaAliasError>,
     /// `(table, keys)` of the longest `IN` list bound one key per bind; past
     /// the bind cap, `finish` refuses it rather than leave it to the driver.
     in_list: Option<(&'static str, usize)>,
@@ -179,7 +190,7 @@ pub(super) struct DerivedJoins {
 /// being written, each with its text there and its place in the select list.
 pub(super) struct GroupKeys {
     depth: usize,
-    keys: Vec<(crate::core::Expr, String, usize)>,
+    keys: Vec<(Expr, String, usize)>,
 }
 
 /// `\u{1}<place>:<type>` is the column at that place of [`Sql::columns`].
@@ -335,7 +346,7 @@ impl<'d> Sql<'d> {
         } else if outer.iter().any(|s| s.name == alias) {
             format!("__rustango_j{}", self.joined.len()).into()
         } else if target.is_some() {
-            crate::core::joins::sql_label(alias)
+            joins::sql_label(alias)
         } else {
             alias.into()
         };
@@ -351,8 +362,8 @@ impl<'d> Sql<'d> {
     /// reused scratch buffer: a select-related list writes one per column.
     fn write_joined_label(&mut self, alias: &str, col: &str) {
         self.scratch.clear();
-        crate::core::joins::push_joined_key(&mut self.scratch, alias, col);
-        let label = crate::core::joins::sql_label(&self.scratch);
+        joins::push_joined_key(&mut self.scratch, alias, col);
+        let label = joins::sql_label(&self.scratch);
         self.d.push_quoted_ident(&mut self.sql, &label);
     }
 
@@ -380,7 +391,7 @@ impl<'d> Sql<'d> {
     /// Run `f` with `q` as this scope's qualifier.
     fn with_qualifier<R>(&mut self, q: Option<Qualifier>, f: impl FnOnce(&mut Self) -> R) -> R {
         let depth = self.scope_stack.len();
-        let prior = std::mem::replace(&mut self.qualifier, q.map(|q| (depth, q)));
+        let prior = mem::replace(&mut self.qualifier, q.map(|q| (depth, q)));
         let r = f(self);
         self.qualifier = prior;
         r
@@ -407,9 +418,7 @@ impl<'d> Sql<'d> {
     /// The physical name of a model's logical `schema = "…"` under the
     /// statement's schema names. A name that cannot be given fails the build.
     fn write_physical_schema(&mut self, logical: &str) {
-        let names = self
-            .names
-            .get_or_insert_with(super::schema_alias::current_names);
+        let names = self.names.get_or_insert_with(schema_alias::current_names);
         match names.physical(logical) {
             Ok(physical) => {
                 let physical = physical.to_owned();
@@ -458,7 +467,7 @@ impl<'d> Sql<'d> {
     pub(super) fn write_model_target(&mut self, model: &'static ModelSchema) {
         let schema = self.schema_of(model);
         if let TableSchema::Logical(logical) = schema {
-            if let Err(e) = super::schema_alias::refuse_shared_write(logical) {
+            if let Err(e) = schema_alias::refuse_shared_write(logical) {
                 self.alias_error.get_or_insert(e);
             }
         }
@@ -474,7 +483,7 @@ impl<'d> Sql<'d> {
     fn schema_of(&mut self, model: &'static ModelSchema) -> TableSchema<'static> {
         if !model.temporary {
             #[cfg(feature = "_dynmodels")]
-            if model.table_schema == Some(super::schema_alias::TENANT_SCHEMA_MARK) {
+            if model.table_schema == Some(schema_alias::TENANT_SCHEMA_MARK) {
                 return TableSchema::Tenant;
             }
             return model
@@ -501,14 +510,14 @@ impl<'d> Sql<'d> {
             }
             // Never bare: a dropped tenant table must not fall through to `public`.
             #[cfg(feature = "_dynmodels")]
-            TableSchema::Tenant => match super::schema_alias::running_tenant_schema() {
+            TableSchema::Tenant => match schema_alias::running_tenant_schema() {
                 Some(schema) => {
                     self.write_ident(&schema);
                     self.sql.push('.');
                 }
                 None => {
                     self.alias_error
-                        .get_or_insert(super::SchemaAliasError::Unsupported {
+                        .get_or_insert(SchemaAliasError::Unsupported {
                             logical: format!("the tenant schema of the runtime table {name}"),
                             reason: "this connection names no schema-mode tenant: run the query \
                                      on the tenant's pool, or in a transaction of it",
@@ -676,8 +685,8 @@ impl<'d> Sql<'d> {
             return Err(e.into());
         }
         self.check_in_list()?;
-        let params = super::BindParams::check(self.d, std::mem::take(&mut self.params))?
-            .naming(std::mem::take(&mut self.temps));
+        let params = super::BindParams::check(self.d, mem::take(&mut self.params))?
+            .naming(mem::take(&mut self.temps));
         if !self.statement_vars.is_empty() {
             // A statement-level hint: it covers every block of the statement.
             let start = self.sql.len() - self.sql.trim_start_matches('(').len();
@@ -794,7 +803,7 @@ fn write_index_hint(b: &mut Sql<'_>, query: &SelectQuery, table: &str) {
 fn statement_vars_prefix(vars: &[StatementVar]) -> String {
     let vars: Vec<&str> = vars.iter().map(|v| v.mariadb.as_str()).collect();
     let mut sql = String::new();
-    super::mysql::ByServer {
+    ByServer {
         mysql: "",
         mariadb: &format!("SET STATEMENT {} FOR", vars.join(", ")),
     }
@@ -831,7 +840,7 @@ pub(super) fn null_cast_for(
     column: &str,
 ) -> Option<BindCast> {
     let field = model.field_by_column(column)?;
-    if field.case_insensitive && field.ty == crate::core::FieldType::String {
+    if field.case_insensitive && field.ty == FieldType::String {
         if let Some(ty) = d.ci_text_bind_cast() {
             return Some(BindCast::Always(ty));
         }
@@ -887,7 +896,7 @@ pub(crate) fn split_values<Q: BindValues>(query: Cow<'_, Q>) -> (Cow<'_, Q>, Cow
     match query {
         Cow::Borrowed(q) => (Cow::Borrowed(q), Cow::Borrowed(q.values())),
         Cow::Owned(mut q) => {
-            let values = std::mem::take(q.values_mut());
+            let values = mem::take(q.values_mut());
             (Cow::Owned(q), Cow::Owned(values))
         }
     }
@@ -896,8 +905,8 @@ pub(crate) fn split_values<Q: BindValues>(query: Cow<'_, Q>) -> (Cow<'_, Q>, Cow
 /// One row's bind values: cloned when borrowed, moved when owned, so
 /// compiling an owned query copies no value.
 pub(super) enum Values<'a> {
-    Borrowed(std::slice::Iter<'a, SqlValue>),
-    Owned(std::vec::IntoIter<SqlValue>),
+    Borrowed(Iter<'a, SqlValue>),
+    Owned(IntoIter<SqlValue>),
 }
 
 impl<'a> From<Cow<'a, [SqlValue]>> for Values<'a> {
@@ -930,8 +939,8 @@ impl ExactSizeIterator for Values<'_> {}
 
 /// [`Values`] for every row of a multi-row query.
 pub(super) enum ValueRows<'a> {
-    Borrowed(std::slice::Iter<'a, Vec<SqlValue>>),
-    Owned(std::vec::IntoIter<Vec<SqlValue>>),
+    Borrowed(Iter<'a, Vec<SqlValue>>),
+    Owned(IntoIter<Vec<SqlValue>>),
 }
 
 impl<'a> From<Cow<'a, [Vec<SqlValue>]>> for ValueRows<'a> {
@@ -971,7 +980,7 @@ fn write_in_list(
     op: Op,
     elements: &[SqlValue],
     cast: Option<BindCast>,
-    lhs: Option<crate::core::FieldType>,
+    lhs: Option<FieldType>,
 ) {
     let negated = matches!(op, Op::NotIn);
     match list_bind(b.d, elements) {
@@ -1043,7 +1052,7 @@ fn list_bind(d: &dyn Dialect, elements: &[SqlValue]) -> Option<ListBind> {
     let first = elements.first()?;
     let same = elements
         .iter()
-        .all(|e| std::mem::discriminant(e) == std::mem::discriminant(first));
+        .all(|e| mem::discriminant(e) == mem::discriminant(first));
     match d.list_bind(first).filter(|_| same)? {
         ListBind::Json if json_item(first).is_none() => None,
         bind => Some(bind),
@@ -1117,12 +1126,12 @@ pub(crate) fn in_list_binds(d: &dyn Dialect, elements: &[SqlValue]) -> usize {
 
 /// `elements` (all [`json_item`]s) as one JSON array text.
 fn json_list(elements: &[SqlValue]) -> String {
-    serde_json::Value::Array(elements.iter().filter_map(json_item).collect()).to_string()
+    Value::Array(elements.iter().filter_map(json_item).collect()).to_string()
 }
 
 /// One list element as JSON; a bool is `1`/`0`, as stored. `None` for a
 /// type no JSON list carries.
-fn json_item(e: &SqlValue) -> Option<serde_json::Value> {
+fn json_item(e: &SqlValue) -> Option<Value> {
     use serde_json::Value as J;
     Some(match e {
         SqlValue::I16(n) => J::from(*n),
@@ -1344,7 +1353,7 @@ fn write_compound_select(b: &mut Sql<'_>, query: &SelectQuery) -> Result<(), Sql
         .compound
         .iter()
         .map(|branch| {
-            let intersect = branch.op == crate::core::SetOp::Intersection;
+            let intersect = branch.op == SetOp::Intersection;
             let wrap = intersect && mixed;
             mixed = (mixed && !wrap) || !intersect;
             wrap
@@ -1436,7 +1445,7 @@ fn order_cols_outside_projection(query: &SelectQuery) -> Vec<&'static str> {
     };
     let mut extra = Vec::new();
     for item in &query.compound_order_by {
-        if let crate::core::OrderItem::Column { column, .. } = item {
+        if let OrderItem::Column { column, .. } = item {
             if !projection.contains(column)
                 && !extra.contains(column)
                 && query.model.field_by_column(column).is_some()
@@ -1459,10 +1468,10 @@ fn write_compound_ordered_outside(
     with_total: bool,
 ) -> Result<(), SqlError> {
     fn dedupes(q: &SelectQuery) -> bool {
-        matches!(q.distinct, Some(crate::core::DistinctMode::All))
+        matches!(q.distinct, Some(DistinctMode::All))
             || q.compound
                 .iter()
-                .any(|branch| branch.op != crate::core::SetOp::UnionAll || dedupes(&branch.query))
+                .any(|branch| branch.op != SetOp::UnionAll || dedupes(&branch.query))
     }
     if dedupes(query) {
         return Err(SqlError::SetOpOrderOutsideProjection { column: extra[0] });
@@ -1493,13 +1502,13 @@ fn write_compound_ordered_outside(
         .iter()
         .flatten()
         .map(|col| match col.split_once('.') {
-            Some((alias, c)) => crate::core::joins::joined_label(alias, c).to_string(),
+            Some((alias, c)) => joins::joined_label(alias, c).to_string(),
             None => (*col).to_owned(),
         })
         .chain(query.joins.iter().flat_map(|j| {
             j.project
                 .iter()
-                .map(|c| crate::core::joins::joined_label(j.alias, c).to_string())
+                .map(|c| joins::joined_label(j.alias, c).to_string())
         }));
     for (i, label) in labels.enumerate() {
         if i > 0 {
@@ -1598,7 +1607,7 @@ fn write_distinct_on_via_window(
         }
     }
     for i in 0..query.computed.len() {
-        if !std::mem::take(&mut first_col) {
+        if !mem::take(&mut first_col) {
             b.sql.push_str(", ");
         }
         b.write_ident(&distinct_on_value_label(i));
@@ -1644,7 +1653,7 @@ fn write_distinct_on_via_window(
         }
     }
     for (i, value) in query.computed.iter().enumerate() {
-        if !std::mem::take(&mut inner_first) {
+        if !mem::take(&mut inner_first) {
             b.sql.push_str(", ");
         }
         write_expr(b, value, None)?;
@@ -1653,7 +1662,7 @@ fn write_distinct_on_via_window(
     }
     // Each sort key, so the outer ORDER BY can read relation and unprojected ones.
     for (i, item) in query.order_by.iter().enumerate() {
-        if !matches!(item, crate::core::OrderItem::Random) {
+        if !matches!(item, OrderItem::Random) {
             b.sql.push_str(", ");
             write_order_target(b, item)?;
             b.sql.push_str(" AS ");
@@ -1670,7 +1679,7 @@ fn write_distinct_on_via_window(
     }
     // The outer ORDER BY's writer, so the ranking keeps its NULLS order.
     write_order_limit_offset_with(b, &query.order_by, None, None, |b, _, item| {
-        if let crate::core::OrderItem::Column { column, .. } = item {
+        if let OrderItem::Column { column, .. } = item {
             write_model_col(b, scope.name, column, qualify, false);
             Ok(())
         } else {
@@ -1706,7 +1715,7 @@ fn write_distinct_on_via_window(
             query.limit,
             query.offset,
             |b, i, item| {
-                if matches!(item, crate::core::OrderItem::Random) {
+                if matches!(item, OrderItem::Random) {
                     return write_order_target(b, item);
                 }
                 b.write_ident(&distinct_on_order_label(i));
@@ -1728,12 +1737,8 @@ fn distinct_on_value_label(i: usize) -> String {
 
 /// Derived-table joins: `JOIN [LATERAL] (<subquery>) AS alias ON …`.
 /// They project no columns; they only filter or correlate.
-fn write_subquery_joins(
-    b: &mut Sql<'_>,
-    subquery_joins: &[crate::core::SubqueryJoin],
-) -> Result<(), SqlError> {
+fn write_subquery_joins(b: &mut Sql<'_>, subquery_joins: &[SubqueryJoin]) -> Result<(), SqlError> {
     for sj in subquery_joins {
-        use crate::core::JoinKind;
         let kind_kw = match sj.kind {
             JoinKind::Inner => "INNER JOIN",
             JoinKind::Left => "LEFT JOIN",
@@ -1763,7 +1768,7 @@ fn write_subquery_joins(
             if b.d.kind() == DialectKind::Mysql {
                 // MariaDB has no LATERAL: its syntax error names the reason.
                 b.sql.push(' ');
-                super::mysql::ByServer {
+                ByServer {
                     mysql: "LATERAL",
                     mariadb: "~ LATERAL_JOIN_IS_NOT_SUPPORTED_ON_MARIADB",
                 }
@@ -1819,7 +1824,7 @@ fn write_select_inner(
 fn with_joins<'j>(
     b: &mut Sql<'_>,
     joins: impl IntoIterator<Item = &'j crate::core::Join>,
-    derived: &[crate::core::SubqueryJoin],
+    derived: &[SubqueryJoin],
     f: impl FnOnce(&mut Sql<'_>) -> Result<(), SqlError>,
 ) -> Result<(), SqlError> {
     let mark = b.joined.len();
@@ -1852,10 +1857,10 @@ fn write_select_body_qualified(
     qualify: bool,
     order_helpers: bool,
 ) -> Result<(), SqlError> {
-    let label = std::mem::take(&mut b.label_model_cols) && qualify;
+    let label = mem::take(&mut b.label_model_cols) && qualify;
     // `.distinct_on(cols)` is native on PG. Elsewhere the window
     // fallback emits the whole statement, so return early.
-    if let Some(crate::core::DistinctMode::On(cols)) = &query.distinct {
+    if let Some(DistinctMode::On(cols)) = &query.distinct {
         if b.d.kind() != DialectKind::Postgres {
             return write_distinct_on_via_window(b, query, cols);
         }
@@ -1871,8 +1876,8 @@ fn write_select_body_qualified(
     // only, and the other dialects already returned above.
     if let Some(distinct) = &query.distinct {
         match distinct {
-            crate::core::DistinctMode::All => b.sql.push_str("DISTINCT "),
-            crate::core::DistinctMode::On(cols) => {
+            DistinctMode::All => b.sql.push_str("DISTINCT "),
+            DistinctMode::On(cols) => {
                 b.sql.push_str("DISTINCT ON (");
                 for (i, col) in cols.iter().enumerate() {
                     if i > 0 {
@@ -1912,7 +1917,7 @@ fn write_select_body_qualified(
     }
     for join in &query.joins {
         for col in &join.project {
-            if !std::mem::take(&mut first_col) {
+            if !mem::take(&mut first_col) {
                 b.sql.push_str(", ");
             }
             b.write_alias(join.alias);
@@ -1922,9 +1927,9 @@ fn write_select_body_qualified(
             b.write_joined_label(join.alias, col);
         }
     }
-    let aggregates = std::mem::replace(&mut b.aggregate_allowed, true);
+    let aggregates = mem::replace(&mut b.aggregate_allowed, true);
     let computed = query.computed.iter().try_for_each(|value| {
-        if !std::mem::take(&mut first_col) {
+        if !mem::take(&mut first_col) {
             b.sql.push_str(", ");
         }
         write_expr(b, value, None)
@@ -1965,7 +1970,7 @@ fn write_select_body_qualified(
 
     // A nested DISTINCT can't carry the helpers; with no LIMIT/OFFSET its
     // ORDER BY changes nothing, so drop it rather than fail on PG/MySQL.
-    let order_by: &[crate::core::OrderItem] =
+    let order_by: &[OrderItem] =
         if needs_helpers && !order_helpers && query.limit.is_none() && query.offset.is_none() {
             &[]
         } else {
@@ -2023,10 +2028,7 @@ fn write_distinct_order_helpers(b: &mut Sql<'_>, query: &SelectQuery) -> Result<
 /// The ORDER BY terms the select list lacks — a relation column no join
 /// projects, or a base column outside a `values()` projection — with
 /// their position.
-fn distinct_order_helpers(
-    query: &SelectQuery,
-) -> impl Iterator<Item = (usize, crate::core::Expr)> + '_ {
-    use crate::core::{Expr, OrderItem};
+fn distinct_order_helpers(query: &SelectQuery) -> impl Iterator<Item = (usize, Expr)> + '_ {
     query
         .order_by
         .iter()
@@ -2059,8 +2061,7 @@ fn distinct_order_helpers(
 
 /// An ORDER BY expression that is not a plain column: under DISTINCT it
 /// always gets a helper, and the ORDER BY names that helper.
-fn helper_expr(item: &crate::core::OrderItem) -> Option<&crate::core::Expr> {
-    use crate::core::{Expr, OrderItem};
+fn helper_expr(item: &OrderItem) -> Option<&Expr> {
     match item {
         OrderItem::Expr {
             expr: Expr::Column(_) | Expr::AliasedColumn { .. },
@@ -2120,7 +2121,7 @@ fn write_lock_clause(b: &mut Sql<'_>, lock: &crate::core::LockMode) {
         // MariaDB has only the older form; MySQL 8 takes `OF` and a wait
         // only after `FOR SHARE`.
         b.sql.push(' ');
-        super::mysql::ByServer {
+        ByServer {
             mysql: &format!("FOR SHARE{of}{wait}"),
             mariadb: &format!("LOCK IN SHARE MODE{wait}"),
         }
@@ -2135,7 +2136,7 @@ fn write_lock_clause(b: &mut Sql<'_>, lock: &crate::core::LockMode) {
     if mysql && !of.is_empty() {
         // MariaDB has no `OF`: it locks every table the query reads.
         b.sql.push(' ');
-        super::mysql::ByServer {
+        ByServer {
             mysql: of.trim_start(),
             mariadb: "",
         }
@@ -2191,7 +2192,6 @@ fn write_from_source(
 /// Emit the `KIND JOIN <target> AS <alias> ON <pred>` clauses shared
 /// by the SELECT and aggregate writers.
 fn write_model_joins(b: &mut Sql<'_>, joins: &[crate::core::Join]) -> Result<(), SqlError> {
-    use crate::core::JoinKind;
     for join in joins {
         // Reject a join kind the dialect lacks before writing
         // anything, so the user gets a clear error instead of a
@@ -2277,7 +2277,7 @@ fn write_agg_group_col(
 ) {
     let model_table = scope.name;
     if let Some((alias, c)) = col.split_once('.') {
-        let flat = crate::core::joins::joined_label(alias, c);
+        let flat = joins::joined_label(alias, c);
         // A derived source already projects the joined column as `alias__col`.
         if derived && alias != scope.model.table {
             b.write_ident(model_table);
@@ -2320,7 +2320,7 @@ fn write_aggregate_inner(
         table: scope.name,
         aliases: src.joins.iter().map(|j| j.alias).collect(),
     });
-    let prev_derived = std::mem::replace(&mut b.derived_joins, hidden);
+    let prev_derived = mem::replace(&mut b.derived_joins, hidden);
     let r = write_aggregate_body(b, query, scope, has_joins, derived);
     b.derived_joins = prev_derived;
     r
@@ -2368,7 +2368,7 @@ fn write_aggregate_body(
             b.write_ident(alias);
         }
         // A value here may be made of totals, such as a rounded sum.
-        let prev = std::mem::replace(&mut b.aggregate_allowed, true);
+        let prev = mem::replace(&mut b.aggregate_allowed, true);
         for (alias, expr) in &query.aggregates {
             comma(b);
             write_aggregate_expr(b, expr, query.model)?;
@@ -2450,11 +2450,7 @@ enum AggCast {
 
 /// The cast an aggregate needs, or `None` when the decoder already handles its
 /// type. Count, Max and Min return i64 everywhere; `SUM` follows its argument.
-fn aggregate_cast_kind(
-    b: &Sql<'_>,
-    func: AggFunc,
-    arg: Option<&crate::core::Expr>,
-) -> Option<AggCast> {
+fn aggregate_cast_kind(b: &Sql<'_>, func: AggFunc, arg: Option<&Expr>) -> Option<AggCast> {
     match func {
         AggFunc::Sum => sum_cast(arg.and_then(|a| expr_type(b, a))),
         AggFunc::Avg
@@ -2468,8 +2464,7 @@ fn aggregate_cast_kind(
 
 /// The cast a `SUM` over a column of type `ty` needs. Only a known integer
 /// becomes one: an unknown column may hold fractions, which that would round.
-fn sum_cast(ty: Option<crate::core::FieldType>) -> Option<AggCast> {
-    use crate::core::FieldType;
+fn sum_cast(ty: Option<FieldType>) -> Option<AggCast> {
     match ty {
         Some(FieldType::F32 | FieldType::F64) => Some(AggCast::Float),
         Some(FieldType::I16 | FieldType::I32 | FieldType::I64 | FieldType::Bool) => {
@@ -2531,7 +2526,7 @@ fn any_value_call(b: &Sql<'_>, arg: &str, kind: AnyValueArg) -> String {
     match b.d.kind() {
         DialectKind::Mysql => {
             let mut sql = String::new();
-            super::mysql::ByServer {
+            ByServer {
                 mysql: &format!("ANY_VALUE({arg})"),
                 mariadb: &format!("MIN({arg})"),
             }
@@ -2550,7 +2545,7 @@ fn write_total(
     b: &mut Sql<'_>,
     func: AggFunc,
     distinct: bool,
-    arg: Option<&crate::core::Expr>,
+    arg: Option<&Expr>,
     filter: Option<(&WhereExpr, &'static ModelSchema)>,
 ) -> Result<(), SqlError> {
     let name = match func {
@@ -2619,12 +2614,8 @@ fn write_total(
 
 /// The argument of a total. An aggregate or a group key's alias means nothing
 /// inside one, also in HAVING.
-fn write_total_arg(
-    b: &mut Sql<'_>,
-    func: AggFunc,
-    arg: &crate::core::Expr,
-) -> Result<(), SqlError> {
-    let allowed = std::mem::replace(&mut b.aggregate_allowed, false);
+fn write_total_arg(b: &mut Sql<'_>, func: AggFunc, arg: &Expr) -> Result<(), SqlError> {
+    let allowed = mem::replace(&mut b.aggregate_allowed, false);
     let keys = b.group_keys.take();
     let r = match func {
         AggFunc::Count => write_expr(b, arg, None),
@@ -2637,8 +2628,7 @@ fn write_total_arg(
 
 /// Write a total's argument or a group key. Integer arithmetic is 64 bits wide
 /// on every backend and fails past that; a sum that would lose digits is refused.
-fn write_number_arg(b: &mut Sql<'_>, expr: &crate::core::Expr) -> Result<(), SqlError> {
-    use crate::core::Expr;
+fn write_number_arg(b: &mut Sql<'_>, expr: &Expr) -> Result<(), SqlError> {
     if matches!(expr, Expr::Column(_) | Expr::AliasedColumn { .. }) {
         return write_expr(b, expr, None);
     }
@@ -2661,7 +2651,7 @@ fn write_number_arg(b: &mut Sql<'_>, expr: &crate::core::Expr) -> Result<(), Sql
             Ok(())
         }
         DialectKind::Mysql => {
-            let outer = std::mem::replace(&mut b.in_number, true);
+            let outer = mem::replace(&mut b.in_number, true);
             let r = write_expr(b, expr, None);
             b.in_number = outer;
             r
@@ -2670,21 +2660,20 @@ fn write_number_arg(b: &mut Sql<'_>, expr: &crate::core::Expr) -> Result<(), Sql
     }
 }
 
-fn is_int(ty: crate::core::FieldType) -> bool {
+fn is_int(ty: FieldType) -> bool {
     use crate::core::FieldType as T;
     matches!(ty, T::I16 | T::I32 | T::I64)
 }
 
-fn has_arithmetic(expr: &crate::core::Expr) -> bool {
-    matches!(expr, crate::core::Expr::BinOp { .. })
-        || expr.value_parts().into_iter().any(has_arithmetic)
+fn has_arithmetic(expr: &Expr) -> bool {
+    matches!(expr, Expr::BinOp { .. }) || expr.value_parts().into_iter().any(has_arithmetic)
 }
 
 /// Refuse arithmetic whose result depends on the backend: a decimal with a
 /// float loses digits, SQLite divides whole decimals as integers and cuts both
 /// sides of `%` to integers.
-fn check_arithmetic(b: &Sql<'_>, expr: &crate::core::Expr) -> Result<(), SqlError> {
-    use crate::core::{BinOp, Expr, FieldType as T};
+fn check_arithmetic(b: &Sql<'_>, expr: &Expr) -> Result<(), SqlError> {
+    use crate::core::FieldType as T;
     if let Expr::BinOp { left, op, right } = expr {
         let types = [expr_type(b, left), expr_type(b, right)];
         let decimal = types.contains(&Some(T::Decimal));
@@ -2711,8 +2700,9 @@ fn check_arithmetic(b: &Sql<'_>, expr: &crate::core::Expr) -> Result<(), SqlErro
 
 /// `expr` with its small integers as BIGINT: PostgreSQL multiplies two
 /// `INTEGER`s in 32 bits.
-fn widen_ints(b: &Sql<'_>, expr: &crate::core::Expr) -> crate::core::Expr {
-    use crate::core::{BinOp, Expr, FieldType as T, ScalarFn as F};
+fn widen_ints(b: &Sql<'_>, expr: &Expr) -> Expr {
+    use crate::core::FieldType as T;
+    use crate::core::ScalarFn as F;
     let wide = |e: &Expr| widen_ints(b, e);
     match expr {
         Expr::Literal(SqlValue::I16(n)) => Expr::Literal(SqlValue::I64(i64::from(*n))),
@@ -2749,7 +2739,7 @@ fn widen_ints(b: &Sql<'_>, expr: &crate::core::Expr) -> crate::core::Expr {
         Expr::Case { branches, default } => Expr::Case {
             branches: branches
                 .iter()
-                .map(|b| crate::core::CaseBranch::new(b.condition.clone(), wide(&b.then)))
+                .map(|b| CaseBranch::new(b.condition.clone(), wide(&b.then)))
                 .collect(),
             default: default.as_deref().map(|d| Box::new(wide(d))),
         },
@@ -2959,7 +2949,7 @@ fn aggregate_column(expr: &AggregateExpr) -> Option<&'static str> {
     match expr {
         AggregateExpr::CountAll => None,
         AggregateExpr::Agg { arg, .. } => match **arg {
-            crate::core::Expr::Column(c) => Some(c),
+            Expr::Column(c) => Some(c),
             _ => None,
         },
         AggregateExpr::ArrayAgg { column, .. }
@@ -2969,7 +2959,7 @@ fn aggregate_column(expr: &AggregateExpr) -> Option<&'static str> {
             aggregate_column(inner)
         }
         AggregateExpr::Window(w) => w.args.iter().find_map(|a| match a {
-            crate::core::Expr::Column(c) => Some(*c),
+            Expr::Column(c) => Some(*c),
             _ => None,
         }),
         // The column is on the child table inside the subquery, so
@@ -3118,9 +3108,9 @@ fn write_on_conflict(
     model: &ModelSchema,
     columns: &[&'static str],
     generated: &[&str],
-    conflict: &crate::core::ConflictClause,
+    conflict: &ConflictClause,
 ) -> Result<(), SqlError> {
-    if let crate::core::ConflictClause::DoUpdate { update_columns, .. } = conflict {
+    if let ConflictClause::DoUpdate { update_columns, .. } = conflict {
         if update_columns.is_empty() {
             return Err(SqlError::EmptyUpdateSet);
         }
@@ -3264,7 +3254,7 @@ pub(crate) fn compile_update_returning(
 fn write_set(
     b: &mut Sql<'_>,
     model: &'static ModelSchema,
-    set: &[crate::core::Assignment],
+    set: &[Assignment],
 ) -> Result<(), SqlError> {
     // MySQL assigns left to right, so an expression sees columns assigned
     // before it; the others read the row's old values.
@@ -3289,10 +3279,10 @@ fn write_set(
 /// `set` ordered so each column is assigned after every expression that
 /// reads its old value; unchanged when none does.
 fn old_value_order<'a>(
-    set: &'a [crate::core::Assignment],
+    set: &'a [Assignment],
     table: &'static str,
     dialect: &'static str,
-) -> Result<Vec<&'a crate::core::Assignment>, SqlError> {
+) -> Result<Vec<&'a Assignment>, SqlError> {
     let reads: Vec<Vec<&'static str>> = set
         .iter()
         .map(|a| TargetReads::of(table, &a.value))
@@ -3330,7 +3320,7 @@ struct TargetReads {
 }
 
 impl TargetReads {
-    fn of(table: &'static str, expr: &crate::core::Expr) -> Vec<&'static str> {
+    fn of(table: &'static str, expr: &Expr) -> Vec<&'static str> {
         let mut reads = Self {
             table,
             joined: false,
@@ -3363,8 +3353,7 @@ impl TargetReads {
         columns.iter().for_each(|c| self.bare(c));
     }
 
-    fn expr(&mut self, expr: &crate::core::Expr) {
-        use crate::core::Expr;
+    fn expr(&mut self, expr: &Expr) {
         match expr {
             Expr::Literal(_) => {}
             Expr::Column(c) => self.bare(c),
@@ -3443,7 +3432,7 @@ impl TargetReads {
         }
     }
 
-    fn correlation(&mut self, c: &crate::core::RelCorrelation) {
+    fn correlation(&mut self, c: &RelCorrelation) {
         use crate::core::RelCorrelation as C;
         match c {
             C::Fk { outer_column, .. } | C::Membership { outer_column, .. } => {
@@ -3490,8 +3479,7 @@ impl TargetReads {
         }
     }
 
-    fn order(&mut self, items: &[crate::core::OrderItem]) {
-        use crate::core::OrderItem;
+    fn order(&mut self, items: &[OrderItem]) {
         for item in items {
             match item {
                 OrderItem::Column { column, .. } => self.bare(column),
@@ -3503,7 +3491,7 @@ impl TargetReads {
 
     /// Run `f` as inside a subquery.
     fn nested(&mut self, f: impl FnOnce(&mut Self)) {
-        let prev = std::mem::replace(&mut self.inner, true);
+        let prev = mem::replace(&mut self.inner, true);
         f(self);
         self.inner = prev;
     }
@@ -3607,12 +3595,8 @@ pub(crate) fn keep_read_joins(q: &mut SelectQuery, joins: Vec<crate::core::Join>
 /// `F()` column references and arithmetic. A literal goes through
 /// [`Sql::push_param_typed`], so NULL casts still fire; a `Column`
 /// becomes a quoted ident; a `BinOp` becomes `(<left> <op> <right>)`.
-fn write_expr(
-    b: &mut Sql<'_>,
-    expr: &crate::core::Expr,
-    cast: Option<BindCast>,
-) -> Result<(), SqlError> {
-    use crate::core::{BinOp as BO, Expr};
+fn write_expr(b: &mut Sql<'_>, expr: &Expr, cast: Option<BindCast>) -> Result<(), SqlError> {
+    use crate::core::BinOp as BO;
     // A date bucket writes its source twice, so nested ones double.
     if b.too_long() {
         return Ok(());
@@ -3771,7 +3755,7 @@ fn write_expr(
                 RelAggKind::Sum => {
                     let bare = format!("SUM({})", col_sql(*column, "SUM")?);
                     // The relation table has no scope frame; find its model by name.
-                    let ty = crate::core::ModelEntry::for_table(table)
+                    let ty = ModelEntry::for_table(table)
                         .and_then(|e| e.schema.field_by_column((*column)?))
                         .map(|f| f.ty);
                     match sum_cast(ty) {
@@ -3809,7 +3793,7 @@ fn write_expr(
             // join lives inside a derived table.
             match &b.derived_joins {
                 Some(dj) if dj.depth == b.scope_stack.len() && dj.aliases.contains(alias) => {
-                    let label = crate::core::joins::joined_label(alias, column);
+                    let label = joins::joined_label(alias, column);
                     push_qualified(b.d, &mut b.sql, Some(dj.table), &label);
                 }
                 _ => {
@@ -3841,7 +3825,7 @@ fn write_expr(
 
 /// The type of `expr` when the writer can tell; see
 /// [`value_type`](crate::core::value_type::value_type).
-fn expr_type(b: &Sql<'_>, expr: &crate::core::Expr) -> Option<crate::core::FieldType> {
+fn expr_type(b: &Sql<'_>, expr: &Expr) -> Option<FieldType> {
     let column = |alias: Option<&str>, name: &str| match alias {
         Some(alias) => alias_model(b, alias)?.field_by_column(name),
         None if matches!(b.qualifier(), Some(Qualifier::Join(_))) => None,
@@ -3872,16 +3856,15 @@ fn alias_model(b: &Sql<'_>, alias: &str) -> Option<&'static ModelSchema> {
 }
 
 /// True for arithmetic whose operands are both known integers.
-fn is_int_expr(b: &Sql<'_>, expr: &crate::core::Expr) -> bool {
-    use crate::core::Expr;
+fn is_int_expr(b: &Sql<'_>, expr: &Expr) -> bool {
     let int = |e: &Expr| expr_type(b, e).is_some_and(is_int);
     matches!(expr, Expr::BinOp { left, right, .. } if int(left) && int(right))
 }
 
 /// Write a PG datetime argument, a timestamptz shifted to UTC so the
 /// result ignores the session TimeZone, as MySQL and SQLite do.
-fn write_pg_utc_arg(b: &mut Sql<'_>, arg: &crate::core::Expr) -> Result<(), SqlError> {
-    if expr_type(b, arg) != Some(crate::core::FieldType::DateTime) {
+fn write_pg_utc_arg(b: &mut Sql<'_>, arg: &Expr) -> Result<(), SqlError> {
+    if expr_type(b, arg) != Some(FieldType::DateTime) {
         return write_expr(b, arg, None);
     }
     b.sql.push('(');
@@ -3903,11 +3886,10 @@ fn write_pg_utc_arg(b: &mut Sql<'_>, arg: &crate::core::Expr) -> Result<(), SqlE
 /// [`JsonAs::Text`]: crate::core::JsonAs::Text
 fn write_json_path(
     b: &mut Sql<'_>,
-    source: &crate::core::Expr,
-    path: &[crate::core::JsonPathStep],
-    as_: crate::core::JsonAs,
+    source: &Expr,
+    path: &[JsonPathStep],
+    as_: JsonAs,
 ) -> Result<(), SqlError> {
-    use crate::core::{JsonAs, JsonPathStep};
     let as_text = match as_ {
         JsonAs::Json => false,
         JsonAs::Text => true,
@@ -3989,11 +3971,7 @@ fn write_json_path(
 }
 
 /// Refuse an empty path or an unsafe key: every backend inlines the key.
-fn check_json_path(
-    path: &[crate::core::JsonPathStep],
-    dialect: &'static str,
-) -> Result<(), SqlError> {
-    use crate::core::JsonPathStep;
+fn check_json_path(path: &[JsonPathStep], dialect: &'static str) -> Result<(), SqlError> {
     if path.is_empty() {
         return Err(SqlError::OpNotSupportedInDialect {
             op: "JsonPath requires at least one path step",
@@ -4019,13 +3997,12 @@ fn check_json_path(
 /// the source is written once per use, so bind order follows the text.
 fn write_typed_json_compare(
     b: &mut Sql<'_>,
-    source: &crate::core::Expr,
-    path: &[crate::core::JsonPathStep],
-    as_: crate::core::JsonAs,
+    source: &Expr,
+    path: &[JsonPathStep],
+    as_: JsonAs,
     op: Op,
-    rhs: &crate::core::Expr,
+    rhs: &Expr,
 ) -> Result<(), SqlError> {
-    use crate::core::{Expr, JsonAs, JsonPathStep};
     check_json_path(path, b.d.name())?;
     let bad = |reason| Err(SqlError::TypedJsonPath { reason });
     let Expr::Literal(v) = rhs else {
@@ -4167,12 +4144,11 @@ fn write_typed_json_compare(
 /// tests for null.
 fn write_json_type_test(
     b: &mut Sql<'_>,
-    source: &crate::core::Expr,
-    path: &[crate::core::JsonPathStep],
-    as_: Option<crate::core::JsonAs>,
+    source: &Expr,
+    path: &[JsonPathStep],
+    as_: Option<JsonAs>,
     negated: bool,
 ) -> Result<(), SqlError> {
-    use crate::core::JsonAs;
     let kind = b.d.kind();
     let names: &[&str] = match (kind, as_) {
         (DialectKind::Postgres, None) => &["null"],
@@ -4237,11 +4213,10 @@ fn write_json_type_test(
 /// itself (exact for integers); MariaDB's JSON is text, so it reads a DECIMAL.
 fn write_typed_json_operand(
     b: &mut Sql<'_>,
-    source: &crate::core::Expr,
-    path: &[crate::core::JsonPathStep],
-    as_: crate::core::JsonAs,
+    source: &Expr,
+    path: &[JsonPathStep],
+    as_: JsonAs,
 ) -> Result<(), SqlError> {
-    use crate::core::JsonAs;
     let kind = b.d.kind();
     match kind {
         DialectKind::Postgres => {
@@ -4260,7 +4235,7 @@ fn write_typed_json_operand(
                 _ => ("JSON_EXTRACT(", ")"),
             };
             if as_ == JsonAs::Number {
-                super::mysql::ByServer {
+                ByServer {
                     mysql: "JSON_EXTRACT(",
                     mariadb: "CAST(JSON_VALUE(",
                 }
@@ -4274,7 +4249,7 @@ fn write_typed_json_operand(
             b.sql.push_str(close);
             if as_ == JsonAs::Number {
                 b.sql.push(')');
-                super::mysql::ByServer {
+                ByServer {
                     mysql: "",
                     mariadb: "AS DECIMAL(65,30))",
                 }
@@ -4295,12 +4270,7 @@ fn write_typed_json_operand(
 }
 
 /// One bound value on the right of a typed comparison.
-fn write_typed_json_value(
-    b: &mut Sql<'_>,
-    as_: crate::core::JsonAs,
-    v: SqlValue,
-) -> Result<(), SqlError> {
-    use crate::core::JsonAs;
+fn write_typed_json_value(b: &mut Sql<'_>, as_: JsonAs, v: SqlValue) -> Result<(), SqlError> {
     match (b.d.kind(), as_) {
         (DialectKind::Postgres, JsonAs::Number | JsonAs::Bool) => write_pg_jsonb_value(b, as_, v)?,
         (DialectKind::Mysql, JsonAs::Number) => {
@@ -4318,7 +4288,7 @@ fn write_typed_json_value(
         // MySQL compares JSON `true` with a JSON value; MariaDB with the text.
         (DialectKind::Mysql, JsonAs::Bool) => {
             let v = match v {
-                SqlValue::Bool(t) => SqlValue::Json(serde_json::Value::Bool(t)),
+                SqlValue::Bool(t) => SqlValue::Json(Value::Bool(t)),
                 v => v,
             };
             b.write_bind(v);
@@ -4364,12 +4334,7 @@ fn check_decimal_65_30(text: &SqlValue) -> Result<(), SqlError> {
 }
 
 /// `to_jsonb(CAST(<bind> AS <type>))`, so `jsonb` compares by JSON value.
-fn write_pg_jsonb_value(
-    b: &mut Sql<'_>,
-    as_: crate::core::JsonAs,
-    v: SqlValue,
-) -> Result<(), SqlError> {
-    use crate::core::JsonAs;
+fn write_pg_jsonb_value(b: &mut Sql<'_>, as_: JsonAs, v: SqlValue) -> Result<(), SqlError> {
     let v = if as_ == JsonAs::Number {
         number_text(v)?
     } else {
@@ -4386,11 +4351,7 @@ fn write_pg_jsonb_value(
 }
 
 /// The checked MySQL `$."<k>"[<n>]` / SQLite `$.<k>[<n>]` path string.
-fn json_path_text(
-    path: &[crate::core::JsonPathStep],
-    kind: DialectKind,
-) -> Result<String, SqlError> {
-    use crate::core::JsonPathStep;
+fn json_path_text(path: &[JsonPathStep], kind: DialectKind) -> Result<String, SqlError> {
     let dialect = kind.name();
     check_json_path(path, dialect)?;
     let mut json_path = String::from("$");
@@ -4434,13 +4395,13 @@ fn json_path_text(
 /// A SQLite JSON path as JSON text: `json_extract` would turn `"a"` into
 /// `a` and `true` into `1`. Invalid JSON reads as a missing key. Whether
 /// `lhs` was one.
-fn write_sqlite_json_node(b: &mut Sql<'_>, lhs: &crate::core::Expr) -> Result<bool, SqlError> {
+fn write_sqlite_json_node(b: &mut Sql<'_>, lhs: &Expr) -> Result<bool, SqlError> {
     let (
         DialectKind::Sqlite,
-        crate::core::Expr::JsonPath {
+        Expr::JsonPath {
             source,
             path,
-            as_: crate::core::JsonAs::Json,
+            as_: JsonAs::Json,
         },
     ) = (b.d.kind(), lhs)
     else {
@@ -4461,16 +4422,15 @@ fn write_sqlite_json_node(b: &mut Sql<'_>, lhs: &crate::core::Expr) -> Result<bo
 /// when the comparison is not one of those.
 fn write_sqlite_json_value_eq(
     b: &mut Sql<'_>,
-    lhs: &crate::core::Expr,
+    lhs: &Expr,
     op: Op,
-    rhs: &crate::core::Expr,
+    rhs: &Expr,
 ) -> Result<bool, SqlError> {
-    use crate::core::Expr;
     let (
         Expr::JsonPath {
             source,
             path,
-            as_: crate::core::JsonAs::Json,
+            as_: JsonAs::Json,
         },
         Expr::Literal(SqlValue::Json(v)),
         Op::Eq | Op::Ne,
@@ -4539,7 +4499,6 @@ fn write_mariadb_lag_default(
     start: usize,
     p0: usize,
 ) -> Result<(), SqlError> {
-    use crate::core::{Expr, WindowFn};
     let (Some(x), Some(Expr::Literal(SqlValue::I64(n))), Some(d), 3) =
         (w.args.first(), w.args.get(1), w.args.get(2), w.args.len())
     else {
@@ -4590,7 +4549,7 @@ fn write_mariadb_lag_default(
         ),
     };
     b.sql.truncate(start);
-    super::mysql::ByServer {
+    ByServer {
         mysql: &mysql,
         mariadb: &maria,
     }
@@ -4599,7 +4558,6 @@ fn write_mariadb_lag_default(
 }
 
 fn write_window_call(b: &mut Sql<'_>, w: &WindowExpr) -> Result<(), SqlError> {
-    use crate::core::{Expr, WindowFn};
     let fn_name = match w.kind {
         WindowFn::RowNumber => "ROW_NUMBER",
         WindowFn::Rank => "RANK",
@@ -4731,8 +4689,8 @@ fn write_window_frame(b: &mut Sql<'_>, frame: &crate::core::WindowFrame) {
 /// than letting the database complain.
 fn write_case(
     b: &mut Sql<'_>,
-    branches: &[crate::core::CaseBranch],
-    default: Option<&crate::core::Expr>,
+    branches: &[CaseBranch],
+    default: Option<&Expr>,
 ) -> Result<(), SqlError> {
     if branches.is_empty() {
         return Err(SqlError::EmptyCaseBranches);
@@ -4762,11 +4720,7 @@ fn write_case(
 /// Emit a scalar function call. Most are a plain `FN(args…)` on
 /// every dialect; the ones that differ get their own arm.
 #[allow(clippy::too_many_lines)] // Per-fn arms are inherently linear.
-fn write_function(
-    b: &mut Sql<'_>,
-    kind: crate::core::ScalarFn,
-    args: &[crate::core::Expr],
-) -> Result<(), SqlError> {
+fn write_function(b: &mut Sql<'_>, kind: ScalarFn, args: &[Expr]) -> Result<(), SqlError> {
     use crate::core::ScalarFn as F;
     match kind {
         // -------- text: simple FN(arg) — unary, arity-checked --------
@@ -4871,8 +4825,8 @@ fn write_function(
             // PG has only `round(numeric, int)`: a float goes through
             // NUMERIC and back, so the row still decodes as a float.
             let float = match expr_type(b, &args[0]) {
-                Some(crate::core::FieldType::F64) => Some("DOUBLE PRECISION"),
-                Some(crate::core::FieldType::F32) => Some("REAL"),
+                Some(FieldType::F64) => Some("DOUBLE PRECISION"),
+                Some(FieldType::F32) => Some("REAL"),
                 _ => None,
             };
             match float {
@@ -5292,11 +5246,7 @@ fn write_function(
 /// PostGIS `ST_*` functions. Postgres only; the others return
 /// `OpNotSupportedInDialect`. Arity is checked here so a hand-built
 /// `Expr::Function` fails before it reaches the database.
-fn write_spatial_fn(
-    b: &mut Sql<'_>,
-    kind: crate::core::ScalarFn,
-    args: &[crate::core::Expr],
-) -> Result<(), SqlError> {
+fn write_spatial_fn(b: &mut Sql<'_>, kind: ScalarFn, args: &[Expr]) -> Result<(), SqlError> {
     use crate::core::ScalarFn as F;
     let (name, arity): (&'static str, usize) = match kind {
         F::StDistance => ("ST_Distance", 2),
@@ -5330,11 +5280,7 @@ fn write_spatial_fn(
 
 /// `LPAD(s, len, fill)` and `RPAD(s, len, fill)`. Native on PG and
 /// MySQL; SQLite gets a `substr`-based stand-in.
-fn write_pad(
-    b: &mut Sql<'_>,
-    kind: crate::core::ScalarFn,
-    args: &[crate::core::Expr],
-) -> Result<(), SqlError> {
+fn write_pad(b: &mut Sql<'_>, kind: ScalarFn, args: &[Expr]) -> Result<(), SqlError> {
     use crate::core::ScalarFn as F;
     if args.len() != 3 {
         return Err(SqlError::FunctionArityMismatch {
@@ -5400,11 +5346,7 @@ fn write_pad(
 /// `MD5(s)`, `SHA1(s)` and `SHA256(s)`. PG uses `pgcrypto`'s
 /// `digest` with `encode(…, 'hex')`, MySQL its own `MD5`/`SHA1`/
 /// `SHA2`. SQLite has no hash function and returns an error.
-fn write_hash(
-    b: &mut Sql<'_>,
-    kind: crate::core::ScalarFn,
-    args: &[crate::core::Expr],
-) -> Result<(), SqlError> {
+fn write_hash(b: &mut Sql<'_>, kind: ScalarFn, args: &[Expr]) -> Result<(), SqlError> {
     use crate::core::ScalarFn as F;
     if args.len() != 1 {
         return Err(SqlError::FunctionArityMismatch {
@@ -5464,7 +5406,7 @@ fn write_hash(
 }
 
 /// `POSITION(needle, hay)`. Every dialect spells this differently.
-fn write_position(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError> {
+fn write_position(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
     if args.len() != 2 {
         return Err(SqlError::FunctionArityMismatch {
             func: "POSITION",
@@ -5503,7 +5445,7 @@ fn write_position(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), Sql
 
 /// `REPEAT(s, n)`. Native on PG and MySQL; SQLite builds it from
 /// `zeroblob` and `replace`.
-fn write_repeat(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError> {
+fn write_repeat(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
     if args.len() != 2 {
         return Err(SqlError::FunctionArityMismatch {
             func: "REPEAT",
@@ -5525,7 +5467,7 @@ fn write_repeat(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlEr
 }
 
 /// `SIGN(x)`. Native on PG and MySQL; SQLite gets a CASE WHEN.
-fn write_sign(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError> {
+fn write_sign(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
     if args.len() != 1 {
         return Err(SqlError::FunctionArityMismatch {
             func: "SIGN",
@@ -5549,7 +5491,7 @@ fn write_sign(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlErro
 /// `LN(x)`, the natural log. Same name on PG and MySQL. SQLite only
 /// has it when built with `SQLITE_ENABLE_MATH_FUNCTIONS`, which
 /// sqlx's default build does not set, so it returns an error.
-fn write_log(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError> {
+fn write_log(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
     if args.len() != 1 {
         return Err(SqlError::FunctionArityMismatch {
             func: "LN",
@@ -5568,7 +5510,7 @@ fn write_log(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError
 
 /// `LOG(base, x)`. Same on PG and MySQL; SQLite errors, see
 /// [`write_log`].
-fn write_log_with_base(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError> {
+fn write_log_with_base(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
     if args.len() != 2 {
         return Err(SqlError::FunctionArityMismatch {
             func: "LOG",
@@ -5587,7 +5529,7 @@ fn write_log_with_base(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<()
 
 /// `EXP(x)`. Native on PG and MySQL; SQLite errors, see
 /// [`write_log`].
-fn write_exp(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError> {
+fn write_exp(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
     if args.len() != 1 {
         return Err(SqlError::FunctionArityMismatch {
             func: "EXP",
@@ -5606,11 +5548,7 @@ fn write_exp(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError
 
 /// `SIN`, `COS`, `TAN` and `ATAN2`. Native on PG and MySQL; SQLite errors,
 /// see [`write_log`].
-fn write_trig(
-    b: &mut Sql<'_>,
-    kind: crate::core::ScalarFn,
-    args: &[crate::core::Expr],
-) -> Result<(), SqlError> {
+fn write_trig(b: &mut Sql<'_>, kind: ScalarFn, args: &[Expr]) -> Result<(), SqlError> {
     use crate::core::ScalarFn as F;
     let (name, op) = match kind {
         F::Sin => ("SIN", "SIN (SQLite needs SQLITE_ENABLE_MATH_FUNCTIONS at build time; not enabled in sqlx-sqlite default build)"),
@@ -5642,7 +5580,7 @@ fn write_angle(
     b: &mut Sql<'_>,
     name: &'static str,
     factor: &str,
-    args: &[crate::core::Expr],
+    args: &[Expr],
 ) -> Result<(), SqlError> {
     if b.d.kind() != DialectKind::Sqlite || args.len() != 1 {
         return write_call_unary(b, name, args);
@@ -5656,7 +5594,7 @@ fn write_angle(
 }
 
 /// `PI()`. SQLite has no such function, so the constant is inlined.
-fn write_pi(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError> {
+fn write_pi(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
     if !args.is_empty() {
         return Err(SqlError::FunctionArityMismatch {
             func: "PI",
@@ -5674,7 +5612,7 @@ fn write_pi(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError>
 
 /// `RANDOM()` or `RAND()`. The value range differs per backend; see
 /// [`crate::core::ScalarFn::Random`].
-fn write_random(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError> {
+fn write_random(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
     if !args.is_empty() {
         return Err(SqlError::FunctionArityMismatch {
             func: "RANDOM",
@@ -5692,7 +5630,7 @@ fn write_random(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlEr
 }
 
 /// `make_interval(years => …, months => …, …)`. Postgres only.
-fn write_make_interval(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError> {
+fn write_make_interval(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
     if args.len() != 6 {
         return Err(SqlError::FunctionArityMismatch {
             func: "MAKE_INTERVAL",
@@ -5722,7 +5660,7 @@ fn write_make_interval(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<()
 
 /// `AGE(ts1, ts2)`, the gap between two timestamps. The result type
 /// differs: an `interval` on PG, a number of seconds elsewhere.
-fn write_age(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError> {
+fn write_age(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
     if args.len() != 2 {
         return Err(SqlError::FunctionArityMismatch {
             func: "AGE",
@@ -5763,8 +5701,7 @@ fn write_age(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError
 /// [`crate::core::funcs::trunc_with_tz`] and are inlined, because
 /// each dialect needs a different format token. Both are checked
 /// against a safe charset first.
-fn write_trunc_with_tz(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError> {
-    use crate::core::SqlValue;
+fn write_trunc_with_tz(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
     if args.len() != 3 {
         return Err(SqlError::FunctionArityMismatch {
             func: "TRUNC_WITH_TZ",
@@ -5773,10 +5710,9 @@ fn write_trunc_with_tz(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<()
         });
     }
     let (unit, tz) = match (&args[1], &args[2]) {
-        (
-            crate::core::Expr::Literal(SqlValue::String(u)),
-            crate::core::Expr::Literal(SqlValue::String(z)),
-        ) => (u.as_str(), z.as_str()),
+        (Expr::Literal(SqlValue::String(u)), Expr::Literal(SqlValue::String(z))) => {
+            (u.as_str(), z.as_str())
+        }
         _ => {
             return Err(SqlError::OpNotSupportedInDialect {
                 op: "TRUNC_WITH_TZ requires string literals for `unit` and `tz` (build via funcs::trunc_with_tz)",
@@ -5823,7 +5759,7 @@ fn write_trunc_with_tz(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<()
         DialectKind::Mysql => {
             // CONVERT_TZ needs a from/to pair; stored timestamps are
             // UTC. The DATE_FORMAT mask does the truncation.
-            let mask = super::dialect::datetime_bucket_mask(kind, "%i", "%S");
+            let mask = dialect::datetime_bucket_mask(kind, "%i", "%S");
             b.sql.push_str("DATE_FORMAT(CONVERT_TZ(");
             write_expr(b, &args[0], None)?;
             b.sql.push_str(", '+00:00', '");
@@ -5835,7 +5771,7 @@ fn write_trunc_with_tz(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<()
         DialectKind::Sqlite => {
             // SQLite has no timezone database, so `tz` is passed to
             // strftime as a modifier, usually a `±HH:MM` offset.
-            let mask = super::dialect::datetime_bucket_mask(kind, "%M", "%S");
+            let mask = dialect::datetime_bucket_mask(kind, "%M", "%S");
             b.sql.push_str("strftime('");
             b.sql.push_str(&mask);
             b.sql.push_str("', ");
@@ -5852,8 +5788,7 @@ fn write_trunc_with_tz(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<()
 /// must sit in the SQL text, not in a bound parameter, so it arrives
 /// as a string literal and is inlined after a check that it is one
 /// of A, B, C or D.
-fn write_setweight(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError> {
-    use crate::core::{Expr, SqlValue};
+fn write_setweight(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
     if args.len() != 2 {
         return Err(SqlError::FunctionArityMismatch {
             func: "setweight",
@@ -5893,7 +5828,7 @@ fn write_setweight(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), Sq
 /// `(a || b || c)`, Postgres tsvector concatenation. The other
 /// backends tie full-text search to the schema — a FULLTEXT index on
 /// MySQL, an FTS5 table on SQLite — so `||` has no meaning there.
-fn write_ts_concat(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError> {
+fn write_ts_concat(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
     if args.len() < 2 {
         return Err(SqlError::FunctionArityMismatch {
             func: "ts_concat (||)",
@@ -5921,7 +5856,7 @@ fn write_ts_concat(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), Sq
 /// The quarter on SQLite. `strftime` has no quarter token, so derive
 /// it from the month: `((month + 2) / 3)` gives 1 for January to
 /// March, 2 for April to June, and so on.
-fn write_extract_quarter_sqlite(b: &mut Sql<'_>, expr: &crate::core::Expr) -> Result<(), SqlError> {
+fn write_extract_quarter_sqlite(b: &mut Sql<'_>, expr: &Expr) -> Result<(), SqlError> {
     b.sql.push_str("((CAST(strftime('%m', ");
     write_expr(b, expr, None)?;
     b.sql.push_str(") AS INTEGER) + 2) / 3)");
@@ -5961,11 +5896,7 @@ impl ExtractField {
 /// Emit an `EXTRACT(<field> FROM x)` call. PG uses the standard
 /// syntax with a cast to integer, MySQL has a function per field,
 /// and SQLite goes through `strftime` plus a cast.
-fn write_extract_int(
-    b: &mut Sql<'_>,
-    field: ExtractField,
-    args: &[crate::core::Expr],
-) -> Result<(), SqlError> {
+fn write_extract_int(b: &mut Sql<'_>, field: ExtractField, args: &[Expr]) -> Result<(), SqlError> {
     if args.len() != 1 {
         return Err(SqlError::FunctionArityMismatch {
             func: "EXTRACT",
@@ -6037,7 +5968,7 @@ fn write_extract_int(
 /// Day of the week, normalised to PG's numbering: 0 is Sunday, 6 is
 /// Saturday. MySQL's `DAYOFWEEK()` starts at 1, so subtract one.
 /// SQLite's `strftime('%w')` already starts at 0.
-fn write_extract_weekday(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError> {
+fn write_extract_weekday(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
     if args.len() != 1 {
         return Err(SqlError::FunctionArityMismatch {
             func: "EXTRACT(WEEKDAY)",
@@ -6067,7 +5998,7 @@ fn write_extract_weekday(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<
 
 /// `a / b` as a decimal: NULL for a zero `b`, rounded to the same places on
 /// every backend. Both sides get a type that cannot divide as integers.
-fn write_decimal_div(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError> {
+fn write_decimal_div(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
     let [left, right] = args else {
         return Err(SqlError::FunctionArityMismatch {
             func: "DECIMAL_DIV",
@@ -6095,9 +6026,8 @@ fn write_date_bucket(
     b: &mut Sql<'_>,
     unit: crate::core::DateKind,
     zone: crate::core::Zone,
-    args: &[crate::core::Expr],
+    args: &[Expr],
 ) -> Result<(), SqlError> {
-    use crate::core::FieldType;
     let [source] = args else {
         return Err(SqlError::FunctionArityMismatch {
             func: "DATE_BUCKET",
@@ -6140,7 +6070,7 @@ fn write_date_bucket(
 
 /// Write `NAME(arg, arg, …)`, for the functions every dialect spells
 /// the same way.
-fn write_call(b: &mut Sql<'_>, name: &str, args: &[crate::core::Expr]) -> Result<(), SqlError> {
+fn write_call(b: &mut Sql<'_>, name: &str, args: &[Expr]) -> Result<(), SqlError> {
     b.sql.push_str(name);
     b.sql.push('(');
     let mut first = true;
@@ -6158,11 +6088,7 @@ fn write_call(b: &mut Sql<'_>, name: &str, args: &[crate::core::Expr]) -> Result
 /// [`write_call`] for a one-argument function. The check only fires
 /// for code that builds the IR by hand; the public builders already
 /// take exactly one argument.
-fn write_call_unary(
-    b: &mut Sql<'_>,
-    name: &'static str,
-    args: &[crate::core::Expr],
-) -> Result<(), SqlError> {
+fn write_call_unary(b: &mut Sql<'_>, name: &'static str, args: &[Expr]) -> Result<(), SqlError> {
     if args.len() != 1 {
         return Err(SqlError::FunctionArityMismatch {
             func: name,
@@ -6179,7 +6105,7 @@ fn write_sqlite_whole(
     b: &mut Sql<'_>,
     step: &str,
     past: &str,
-    args: &[crate::core::Expr],
+    args: &[Expr],
 ) -> Result<(), SqlError> {
     // `ROUND` makes a float of a whole number.
     if let [n] = args {
@@ -6388,7 +6314,7 @@ pub(super) fn write_bulk_update_pg(
             let vector = query
                 .model
                 .field_by_column(c)
-                .is_some_and(|f| matches!(f.ty, crate::core::FieldType::Vector(_)));
+                .is_some_and(|f| matches!(f.ty, FieldType::Vector(_)));
             null_cast_for(b.d, query.model, c).or(vector.then_some(BindCast::Untyped("vector")))
         })
         .collect();
@@ -6502,7 +6428,7 @@ pub(super) fn write_where_with_search(
 fn write_like(
     b: &mut Sql<'_>,
     col: &str,
-    ty: Option<crate::core::FieldType>,
+    ty: Option<FieldType>,
     value: SqlValue,
     negated: bool,
     escaped: bool,
@@ -6573,7 +6499,7 @@ pub(crate) fn inline_condition(
 #[cfg(feature = "_dynmodels")]
 pub(crate) fn inline_expr(
     d: &dyn Dialect,
-    expr: &crate::core::Expr,
+    expr: &Expr,
     model: &'static ModelSchema,
     columns: &[&str],
 ) -> Result<String, String> {
@@ -6742,7 +6668,7 @@ pub(super) fn write_where_expr(
             // Only a subquery reading the write's target needs it (1093). A
             // correlated one stays a plain IN and fails 1093: MySQL re-runs a
             // correlated derived table per row, seeing the write's own changes.
-            let outer_read = std::mem::take(&mut b.read_dml_target);
+            let outer_read = mem::take(&mut b.read_dml_target);
             let outer_reach = b.outer_reach.take();
             let start = b.sql.len();
             write_select(b, subquery)?;
@@ -6789,9 +6715,8 @@ pub(super) fn write_where_expr(
 fn write_rel_correlation(
     b: &mut Sql<'_>,
     table: &str,
-    correlation: &crate::core::RelCorrelation,
+    correlation: &RelCorrelation,
 ) -> Result<(), SqlError> {
-    use crate::core::RelCorrelation;
     let outer_table = match b.scope_stack.last() {
         Some(s) => s.name,
         // These only appear inside a query that pushed a frame.
@@ -6896,7 +6821,7 @@ fn write_rel_scopes(
     table: &str,
     alias: Option<&'static str>,
 ) -> Result<(), SqlError> {
-    let Some(model) = crate::core::ModelEntry::for_table(table).map(|e| e.schema) else {
+    let Some(model) = ModelEntry::for_table(table).map(|e| e.schema) else {
         return Ok(());
     };
     let scopes = model.global_scope_exprs(&[]);
@@ -6938,14 +6863,7 @@ fn null_test(op: Op, value: &SqlValue) -> Option<&'static str> {
 /// an aggregate left-hand side. `AggregateBuilder::filter` rejects
 /// them at build time with
 /// [`crate::core::QueryError::HavingOpNotSupported`].
-fn write_expr_compare(
-    b: &mut Sql<'_>,
-    lhs: &crate::core::Expr,
-    op: Op,
-    rhs: &crate::core::Expr,
-) -> Result<(), SqlError> {
-    use crate::core::{Expr, Op};
-
+fn write_expr_compare(b: &mut Sql<'_>, lhs: &Expr, op: Op, rhs: &Expr) -> Result<(), SqlError> {
     if let Expr::JsonPath { source, path, as_ } = lhs {
         if as_.is_typed() {
             return write_typed_json_compare(b, source, path, *as_, op, rhs);
@@ -7118,8 +7036,7 @@ fn write_expr_compare(
 
 /// The bind cast of the column `lhs` is, own or over a relation: a citext
 /// column compared with plain text would match by case.
-fn lhs_cast(b: &Sql<'_>, lhs: &crate::core::Expr) -> Option<BindCast> {
-    use crate::core::Expr;
+fn lhs_cast(b: &Sql<'_>, lhs: &Expr) -> Option<BindCast> {
     match lhs {
         Expr::Column(c) if !matches!(b.qualifier(), Some(Qualifier::Join(_))) => {
             b.scope_model().and_then(|m| null_cast_for(b.d, m, c))
@@ -7134,16 +7051,11 @@ fn lhs_cast(b: &Sql<'_>, lhs: &crate::core::Expr) -> Option<BindCast> {
 /// The right side of `<lhs> <op> <rhs>`. SQLite's `json_extract` gives an
 /// SQL value, so a JSON literal is unwrapped the same way; its as-text path
 /// has no affinity, so a number gets NUMERIC to compare as one.
-fn write_compare_rhs(
-    b: &mut Sql<'_>,
-    lhs: &crate::core::Expr,
-    rhs: &crate::core::Expr,
-) -> Result<(), SqlError> {
-    use crate::core::Expr;
+fn write_compare_rhs(b: &mut Sql<'_>, lhs: &Expr, rhs: &Expr) -> Result<(), SqlError> {
     let (Expr::JsonPath { as_, .. }, Expr::Literal(v)) = (lhs, rhs) else {
         return write_expr(b, rhs, lhs_cast(b, lhs));
     };
-    let as_text = *as_ == crate::core::JsonAs::Text;
+    let as_text = *as_ == JsonAs::Text;
     let (open, close) = match (as_text, v) {
         _ if b.d.kind() != DialectKind::Sqlite => return write_expr(b, rhs, None),
         (false, SqlValue::Json(_)) => ("json_extract(", ", '$')"),
@@ -7173,7 +7085,7 @@ fn write_column_compare(
 ) -> Result<(), SqlError> {
     let qualified = render_qualified_col(b, cf.column);
     b.sql.push_str(&qualified);
-    if let crate::core::Expr::Literal(v) = &cf.rhs {
+    if let Expr::Literal(v) = &cf.rhs {
         if let Some(test) = null_test(cf.op, v) {
             b.sql.push_str(test);
             return Ok(());
@@ -7305,20 +7217,15 @@ fn write_lhs_op(
     qualified_col: &str,
     op: Op,
     value: &SqlValue,
-    ty: Option<crate::core::FieldType>,
+    ty: Option<FieldType>,
     cast: Option<BindCast>,
 ) -> Result<(), SqlError> {
     match op {
         Op::Eq => simple_op(b, &qualified_col, " = ", value.clone(), cast),
         Op::SameInstant => {
-            if matches!(value, SqlValue::DateTime(_))
-                && b.d.kind() == crate::sql::DialectKind::Sqlite
-            {
+            if matches!(value, SqlValue::DateTime(_)) && b.d.kind() == DialectKind::Sqlite {
                 // The exact text, or a non-canonical spelling of the same millisecond.
-                let (fmt, glob) = (
-                    crate::sql::SQLITE_DATETIME_FORMAT,
-                    crate::sql::SQLITE_CANONICAL_GLOB,
-                );
+                let (fmt, glob) = (sql::SQLITE_DATETIME_FORMAT, sql::SQLITE_CANONICAL_GLOB);
                 b.sql.push('(');
                 simple_op(b, &qualified_col, " = ", value.clone(), cast);
                 b.sql.push_str(&format!(
@@ -7452,7 +7359,7 @@ fn write_lhs_op(
             // type. A scalar must stay uncast: that is the
             // element-containment form.
             let range_cast = if matches!(value, SqlValue::RangeLiteral(_)) {
-                ty.filter(|t| matches!(t, crate::core::FieldType::Range(_)))
+                ty.filter(|t| matches!(t, FieldType::Range(_)))
                     .and_then(|t| b.d.cast_type(t))
             } else {
                 None
@@ -7689,7 +7596,7 @@ fn op_label(op: Op) -> &'static str {
 
 fn write_order_limit_offset(
     b: &mut Sql<'_>,
-    order_by: &[crate::core::OrderItem],
+    order_by: &[OrderItem],
     limit: Option<i64>,
     offset: Option<i64>,
 ) -> Result<(), SqlError> {
@@ -7702,12 +7609,12 @@ fn write_order_limit_offset(
 /// given its position in `order_by`.
 fn write_order_limit_offset_with(
     b: &mut Sql<'_>,
-    order_by: &[crate::core::OrderItem],
+    order_by: &[OrderItem],
     limit: Option<i64>,
     offset: Option<i64>,
-    target: impl Fn(&mut Sql<'_>, usize, &crate::core::OrderItem) -> Result<(), SqlError>,
+    target: impl Fn(&mut Sql<'_>, usize, &OrderItem) -> Result<(), SqlError>,
 ) -> Result<(), SqlError> {
-    use crate::core::{NullsOrder, OrderItem};
+    use crate::core::NullsOrder;
     if !order_by.is_empty() {
         b.sql.push_str(" ORDER BY ");
         let supports_nulls = b.d.supports_nulls_order();
@@ -7771,8 +7678,7 @@ fn write_order_limit_offset_with(
 /// Write the `<target>` half of `<target> [DESC] [NULLS …]`. The
 /// MySQL nulls workaround needs it twice, once for the `IS NULL`
 /// term and once for the real sort.
-fn write_order_target(b: &mut Sql<'_>, item: &crate::core::OrderItem) -> Result<(), SqlError> {
-    use crate::core::OrderItem;
+fn write_order_target(b: &mut Sql<'_>, item: &OrderItem) -> Result<(), SqlError> {
     match item {
         OrderItem::Column { column, .. } => {
             let qualified = render_qualified_col(b, column);
@@ -7859,7 +7765,7 @@ pub(crate) fn compile_select_with_child_count(
 
 /// Where a table known only by name lives: its model's `schema = "…"`, if any.
 fn schema_of_table(table: &str) -> TableSchema<'static> {
-    crate::core::ModelEntry::for_table(table)
+    ModelEntry::for_table(table)
         .and_then(|e| e.schema.table_schema)
         .map_or(TableSchema::Own, TableSchema::Logical)
 }
@@ -7918,8 +7824,7 @@ pub(crate) fn compile_date_buckets(
     let col = d.quote_ident(column);
     // PG buckets a TIMESTAMPTZ in the session zone; the others store UTC.
     let pg_utc = d.kind() == DialectKind::Postgres
-        && select.model.field_by_column(column).map(|f| f.ty)
-            == Some(crate::core::FieldType::DateTime);
+        && select.model.field_by_column(column).map(|f| f.ty) == Some(FieldType::DateTime);
     b.sql.push_str(&match bucket {
         DateBucket::Date(kind) if pg_utc => {
             d.date_bucket_sql(kind, &format!("({col} AT TIME ZONE 'UTC')"), 0)

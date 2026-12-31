@@ -10,21 +10,41 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::body::Body;
+use axum::http::Request;
+use axum::response::Response;
+use axum::Router;
+use chrono::Utc;
+use rustango::auth::{passwords, User};
+use rustango::migrate::{file, Migration, MigrationScope, Operation};
+use rustango::orm::audit;
+use rustango::tenancy::decommission::{decommission, Action};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
+use rustango::tenancy::provision_store::events_since;
+use serde_json::{json, Value};
+use std::any::Any;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{atomic, mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
+use std::{env, fs, process};
+use tokio::sync::Notify;
 
 use rustango::core::tenant::{BackendKind, Org, StorageMode};
 use rustango::core::Column as _;
-use rustango::sql::{DatabaseName, FetcherPool as _, Login, LoginPassword, Pool};
+use rustango::sql::{Auto, DatabaseName, FetcherPool as _, Login, LoginName, LoginPassword, Pool};
 use rustango::tenancy::manage::api::{create_tenant, CreateTenantOpts};
-use rustango::tenancy::provision::{self, ProvisionRequest};
-use rustango::tenancy::provision_store;
+use rustango::tenancy::provision::{self, ProvisionRequest, TenantStorage};
 use rustango::tenancy::server_admin::{tenant_login_name, ServerAdmin};
 use rustango::tenancy::{
     db_server, DbServerSpec, TenancyError, TenantDatabase, TenantPools, TlsMode,
 };
+use rustango::tenancy::{
+    manage, provision_store, AppAdmin, DatabaseNameTemplate, FirstAdmin, NamingError, Operator,
+    TenantDb,
+};
 use rustango::testkit::matrix::Needs;
-use rustango::tri_dialect_test;
+use rustango::{sql, testkit, tri_dialect_test};
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 #[path = "support/scratch_db.rs"]
@@ -35,7 +55,7 @@ const T: Duration = Duration::from_secs(10);
 
 /// The scenarios set `RUSTANGO_SECRET_KEY`.
 fn env_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
@@ -66,7 +86,7 @@ async fn setup(_: &Pool) {}
 /// A tenant slug unique to this process and scenario: tenant databases
 /// and logins live on the shared server.
 fn slug(tag: &str) -> String {
-    format!("tp{}-{tag}", std::process::id())
+    format!("tp{}-{tag}", process::id())
 }
 
 fn db_name(slug: &str) -> DatabaseName {
@@ -119,20 +139,20 @@ struct Env {
     registry: Pool,
     tmp: tempfile::TempDir,
     #[allow(dead_code)]
-    guards: Vec<Box<dyn std::any::Any>>,
+    guards: Vec<Box<dyn Any>>,
 }
 
 impl Env {
     async fn new(backend: &Pool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         // Server tenants log in as logins derived from this secret.
-        std::env::set_var(
+        env::set_var(
             "RUSTANGO_TENANT_ROLE_SECRET",
             "c2VydmVyLXRlbmFudC10cmktbG9naW4tc2VjcmV0LTAx",
         );
 
         #[cfg_attr(not(any(feature = "postgres", feature = "mysql")), allow(unused_mut))]
-        let mut guards: Vec<Box<dyn std::any::Any>> = Vec::new();
+        let mut guards: Vec<Box<dyn Any>> = Vec::new();
         let url = match backend {
             #[cfg(feature = "postgres")]
             Pool::Postgres(_) => scratch(&mut guards, "DATABASE_URL").await,
@@ -142,7 +162,7 @@ impl Env {
             _ => unreachable!("unhandled variant"),
         };
         let registry = Pool::connect(&url).await.expect("registry");
-        rustango::testkit::migrate_framework(&registry)
+        testkit::migrate_framework(&registry)
             .await
             .expect("framework tables");
         let env = Self {
@@ -170,7 +190,7 @@ impl Env {
 
     fn dir(&self, name: &str) -> PathBuf {
         let dir = self.tmp.path().join(name);
-        std::fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
         dir
     }
 
@@ -348,22 +368,22 @@ impl Env {
 
     async fn provision(&self, dir: &Path, request: &ProvisionRequest) -> Result<(), TenancyError> {
         typed!(self.registry, p => provision::provision_tenant_recorded(
-            &p, &self.url, dir, &rustango::testkit::routed(request.clone()), None, None, None,
+            &p, &self.url, dir, &testkit::routed(request.clone()), None, None, None,
         )
         .await)
         .map(drop)
     }
 
     async fn run(&self, dir: &Path, args: &[&str]) -> Result<String, TenancyError> {
-        let args = rustango::testkit::routed_args(args);
+        let args = testkit::routed_args(args);
         let mut out = Vec::new();
-        typed!(self.registry, p => rustango::tenancy::manage::run_with_writer(&p, &self.url, dir, args, &mut out).await)?;
+        typed!(self.registry, p => manage::run_with_writer(&p, &self.url, dir, args, &mut out).await)?;
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
     /// Every stored event message of every run, and every audit change.
     async fn trail(&self) -> String {
-        use rustango::tenancy::provision_store::{events_since, ProvisioningRun};
+        use rustango::tenancy::provision_store::ProvisioningRun;
         let mut out = String::new();
         let runs: Vec<ProvisioningRun> = ProvisioningRun::objects()
             .fetch(&self.registry)
@@ -376,7 +396,7 @@ impl Env {
                 out.push_str(&format!("{} {} {:?}\n", e.step, e.status, e.message));
             }
         }
-        let audit = rustango::orm::audit::list(&self.registry, &Default::default(), 500, 0)
+        let audit = audit::list(&self.registry, &Default::default(), 500, 0)
             .await
             .unwrap();
         out.push_str(&format!(
@@ -388,7 +408,7 @@ impl Env {
 
     /// The step/status pairs of `slug`'s latest run.
     async fn steps(&self, slug: &str) -> Vec<String> {
-        use rustango::tenancy::provision_store::{events_since, ProvisioningRun};
+        use rustango::tenancy::provision_store::ProvisioningRun;
         let run = ProvisioningRun::objects()
             .where_(ProvisioningRun::slug.eq(slug.to_owned()))
             .order_by(&[("id", true)])
@@ -458,8 +478,8 @@ impl Env {
 }
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-async fn scratch(guards: &mut Vec<Box<dyn std::any::Any>>, var: &str) -> String {
-    let db = scratch_db::ScratchDb::create(&std::env::var(var).unwrap(), "rustango_tprov").await;
+async fn scratch(guards: &mut Vec<Box<dyn Any>>, var: &str) -> String {
+    let db = scratch_db::ScratchDb::create(&env::var(var).unwrap(), "rustango_tprov").await;
     let url = db.url().to_owned();
     guards.push(Box::new(db));
     url
@@ -474,16 +494,16 @@ fn write_migrations(dir: &Path, names: &[&str]) {
 
 /// A tenant migration `name` creating `table`.
 fn write_table_migration(dir: &Path, name: &str, table: &str) {
-    std::fs::create_dir_all(dir).unwrap();
-    let mig = rustango::migrate::Migration {
+    fs::create_dir_all(dir).unwrap();
+    let mig = Migration {
         name: name.to_owned(),
         created_at: "2026-10-25T00:00:00Z".into(),
         prev: None,
         atomic: true,
-        scope: rustango::migrate::MigrationScope::Tenant,
+        scope: MigrationScope::Tenant,
         replaces: Vec::new(),
         merges: Vec::new(),
-        snapshot: serde_json::from_value(serde_json::json!({
+        snapshot: serde_json::from_value(json!({
             "tables": [{
                 "name": table, "model": "T",
                 "fields": [{"name": "id", "column": "id", "ty": "i64",
@@ -491,25 +511,25 @@ fn write_table_migration(dir: &Path, name: &str, table: &str) {
             }]
         }))
         .unwrap(),
-        forward: vec![rustango::migrate::Operation::Schema(
+        forward: vec![Operation::Schema(
             rustango::migrate::SchemaChange::CreateTable(table.into()),
         )],
     };
-    rustango::migrate::file::write(&dir.join(format!("{name}.json")), &mig).unwrap();
+    file::write(&dir.join(format!("{name}.json")), &mig).unwrap();
 }
 
 /// A tenant data migration inserting user `username`. Runs after the
 /// system chain, which makes `rustango_users`.
 fn write_seed_user(dir: &Path, username: &str) {
-    let mig = rustango::migrate::Migration {
+    let mig = Migration {
         name: "0002_seed_user".to_owned(),
         created_at: "2026-10-25T00:00:01Z".into(),
         prev: None,
         atomic: true,
-        scope: rustango::migrate::MigrationScope::Tenant,
+        scope: MigrationScope::Tenant,
         replaces: Vec::new(),
         merges: Vec::new(),
-        snapshot: serde_json::from_value(serde_json::json!({
+        snapshot: serde_json::from_value(json!({
             "tables": [{
                 "name": "tp_notes", "model": "T",
                 "fields": [{"name": "id", "column": "id", "ty": "i64",
@@ -517,7 +537,7 @@ fn write_seed_user(dir: &Path, username: &str) {
             }]
         }))
         .unwrap(),
-        forward: vec![rustango::migrate::Operation::Data(
+        forward: vec![Operation::Data(
             rustango::migrate::DataOp {
                 sql: format!(
                     "INSERT INTO rustango_users (username, password_hash, is_superuser, active, \
@@ -528,7 +548,7 @@ fn write_seed_user(dir: &Path, username: &str) {
             },
         )],
     };
-    rustango::migrate::file::write(&dir.join("0002_seed_user.json"), &mig).unwrap();
+    file::write(&dir.join("0002_seed_user.json"), &mig).unwrap();
 }
 
 /// The tenant is active, its URL sealed, its record written, and its own
@@ -563,10 +583,9 @@ async fn assert_provisioned(env: &Env, slug: &str) -> String {
         assert!(stored.contains(&format!("{slug}.db")), "{stored}");
     }
     let tenant = Pool::connect(&url).await.expect("tenant connects");
-    let rows: Vec<(i64,)> =
-        rustango::sql::raw_query_pool("SELECT COUNT(*) FROM tp_notes", vec![], &tenant)
-            .await
-            .expect("its migration ran");
+    let rows: Vec<(i64,)> = sql::raw_query_pool("SELECT COUNT(*) FROM tp_notes", vec![], &tenant)
+        .await
+        .expect("its migration ran");
     assert_eq!(rows[0].0, 0);
     tenant.close().await;
     url
@@ -575,7 +594,7 @@ async fn assert_provisioned(env: &Env, slug: &str) -> String {
 // ------------------------------------------------------------- console
 
 struct Console {
-    app: axum::Router,
+    app: Router,
     cookie: String,
 }
 
@@ -586,15 +605,14 @@ impl Console {
 
     /// A console on `registry`, reached as `url`.
     async fn boot_on(registry: &Pool, url: &str, migrations: &Path) -> Self {
-        use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
-        let mut op = rustango::tenancy::Operator::new(
+        let mut op = Operator::new(
             "op",
-            rustango::auth::passwords::hash(&secrets::password("letmein")).unwrap(),
+            passwords::hash(&secrets::password("letmein")).unwrap(),
         );
         op.insert(registry).await.expect("seed operator");
         let dir = migrations.to_owned();
         let app = typed!(registry, p => {
-            let pools = std::sync::Arc::new(p);
+            let pools = Arc::new(p);
             let provisioner = provision::Provisioner::new(pools.clone(), url.to_owned(), dir).erased();
             OperatorConsole::new(pools, SessionSecret::from_env_or_random()).provisioner(provisioner).router()
         });
@@ -602,7 +620,7 @@ impl Console {
     }
 
     /// Sign in to `app` as the operator `op`.
-    async fn log_in(app: axum::Router) -> Self {
+    async fn log_in(app: Router) -> Self {
         let mut c = Self {
             app,
             cookie: String::new(),
@@ -628,30 +646,30 @@ impl Console {
 
     async fn get(&self, uri: &str) -> String {
         use tower::ServiceExt as _;
-        let req = axum::http::Request::builder()
+        let req = Request::builder()
             .uri(uri)
             .header("cookie", &self.cookie)
-            .body(axum::body::Body::empty())
+            .body(Body::empty())
             .unwrap();
         body(self.app.clone().oneshot(req).await.unwrap()).await
     }
 
-    async fn post(&self, uri: &str, form: &str) -> axum::response::Response {
+    async fn post(&self, uri: &str, form: &str) -> Response {
         use tower::ServiceExt as _;
-        let req = axum::http::Request::builder()
+        let req = Request::builder()
             .method("POST")
             .uri(uri)
             .header("cookie", "rustango_csrf=t")
             .header("x-csrf-token", "t")
             .header("cookie", &self.cookie)
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(axum::body::Body::from(form.to_owned()))
+            .body(Body::from(form.to_owned()))
             .unwrap();
         self.app.clone().oneshot(req).await.unwrap()
     }
 
     /// Submit the create form for `slug` on server `main`.
-    async fn create(&self, slug: &str) -> axum::response::Response {
+    async fn create(&self, slug: &str) -> Response {
         self.post(
             "/orgs/new",
             &format!("slug={slug}&host_pattern={slug}.localhost&storage_mode=database&database_source=server&server=main"),
@@ -660,7 +678,7 @@ impl Console {
     }
 }
 
-async fn body(resp: axum::response::Response) -> String {
+async fn body(resp: Response) -> String {
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .unwrap();
@@ -679,7 +697,7 @@ async fn the_console_creates_a_tenant_on_a_saved_server(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("con");
     env.clean(&[&a]).await;
@@ -715,7 +733,7 @@ async fn the_console_creates_a_tenant_on_a_saved_server(pool: &Pool) {
         .await,
     )
     .await;
-    let json: serde_json::Value = serde_json::from_str(&probe).expect("json");
+    let json: Value = serde_json::from_str(&probe).expect("json");
     assert_eq!(json["status"], "ok", "{probe}");
     assert_eq!(json["can_create_database"], true, "{probe}");
 
@@ -800,7 +818,7 @@ async fn the_cli_creates_tenants_on_a_saved_server(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let (a, b) = (slug("cli-a"), slug("cli-b"));
     env.clean(&[&a, &b]).await;
@@ -864,7 +882,7 @@ async fn a_failed_migration_drops_everything_it_made(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("mig");
     env.clean(&[&a]).await;
@@ -896,7 +914,7 @@ async fn a_failed_migration_drops_everything_it_made(pool: &Pool) {
 /// finishes the tenant it left inactive.
 async fn the_cli_fails_on_a_failed_migration_and_resumes(pool: &Pool) {
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("resume");
     env.clean(&[&a]).await;
@@ -946,7 +964,7 @@ async fn as_if_killed(env: &Env, slug: &str, ago: chrono::Duration) {
         .unwrap()
         .expect("a run");
     let id = run.id.get().copied().unwrap();
-    let at = chrono::Utc::now() - ago;
+    let at = Utc::now() - ago;
     ProvisioningRun::objects()
         .where_(ProvisioningRun::id.eq(id))
         .update()
@@ -969,7 +987,7 @@ async fn as_if_killed(env: &Env, slug: &str, ago: chrono::Duration) {
 async fn a_killed_create_is_resumed_and_never_activated(pool: &Pool) {
     use rustango::tenancy::org_edit::{apply, OrgPatch};
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("killed");
     env.clean(&[&a]).await;
@@ -1013,13 +1031,12 @@ async fn a_failed_first_admin_drops_everything_it_made(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("adm");
     env.clean(&[&a]).await;
     env.add_server("main").await;
-    let admin =
-        |name: &str| rustango::tenancy::FirstAdmin::new("ann@acme.test", Some(name)).unwrap();
+    let admin = |name: &str| FirstAdmin::new("ann@acme.test", Some(name)).unwrap();
 
     let req = ProvisionRequest::on_server(&a, "main").with_first_admin(Some(admin("taken")));
     let err = env
@@ -1044,8 +1061,8 @@ async fn a_failed_first_admin_drops_everything_it_made(pool: &Pool) {
     }
     let url = assert_provisioned(&env, &a).await;
     let tenant = Pool::connect(&url).await.expect("tenant");
-    let users: Vec<rustango::auth::User> = rustango::auth::User::objects()
-        .where_(rustango::auth::User::username.eq("ann".to_owned()))
+    let users: Vec<User> = User::objects()
+        .where_(User::username.eq("ann".to_owned()))
         .fetch(&tenant)
         .await
         .unwrap();
@@ -1055,7 +1072,7 @@ async fn a_failed_first_admin_drops_everything_it_made(pool: &Pool) {
         "a set-password link needs it unset"
     );
     tenant.close().await;
-    let audit = rustango::orm::audit::list(&env.registry, &Default::default(), 500, 0)
+    let audit = audit::list(&env.registry, &Default::default(), 500, 0)
         .await
         .unwrap();
     assert!(
@@ -1076,7 +1093,7 @@ async fn a_failed_insert_drops_what_it_made(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("ins");
     env.clean(&[&a]).await;
@@ -1109,7 +1126,7 @@ async fn an_existing_database_is_refused_and_kept(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("old");
     env.clean(&[&a]).await;
@@ -1117,7 +1134,7 @@ async fn an_existing_database_is_refused_and_kept(pool: &Pool) {
     // Someone else's database, under another login.
     let admin = env.admin().await;
     let name = db_name(&a);
-    let other = Login::new(rustango::sql::LoginName::new(format!("{a}-x")).unwrap());
+    let other = Login::new(LoginName::new(format!("{a}-x")).unwrap());
     admin
         .create_tenant_database(&name, &other, &LoginPassword::generate())
         .await
@@ -1170,11 +1187,11 @@ async fn an_existing_database_is_refused_and_kept(pool: &Pool) {
 /// A server whose admin may not provision is refused before any DDL.
 async fn a_blocked_server_is_refused_before_any_ddl(pool: &Pool) {
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("weak");
     env.clean(&[&a]).await;
-    let weak = format!("tp{}weak", std::process::id());
+    let weak = format!("tp{}weak", process::id());
     let drop_weak = match env.backend() {
         BackendKind::Postgres => {
             exec_text(&env.registry, &format!("DROP ROLE IF EXISTS \"{weak}\"")).await;
@@ -1240,11 +1257,11 @@ async fn a_limited_admin_is_told_what_to_grant(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("lim");
     env.clean(&[&a]).await;
-    let weak = format!("tp{}lim", std::process::id());
+    let weak = format!("tp{}lim", process::id());
     let (want, drop_weak): (Vec<String>, Option<String>) = match env.backend() {
         BackendKind::Postgres => {
             exec_text(&env.registry, &format!("DROP ROLE IF EXISTS \"{weak}\"")).await;
@@ -1309,7 +1326,7 @@ async fn a_limited_admin_is_told_what_to_grant(pool: &Pool) {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+            fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
         }
         let spec = DbServerSpec::default()
             .with_name("main".into())
@@ -1356,7 +1373,7 @@ async fn a_limited_admin_is_told_what_to_grant(pool: &Pool) {
         ),
     ] {
         let probe = body(c.post(&uri, &form).await).await;
-        let json: serde_json::Value = serde_json::from_str(&probe).expect("json");
+        let json: Value = serde_json::from_str(&probe).expect("json");
         assert_eq!(json["status"], "bad", "{uri}: {probe}");
         // The server Test lists each right; the dry run sends the refusal.
         let text = if json["rights"].is_array() && !json["rights"].as_array().unwrap().is_empty() {
@@ -1406,24 +1423,23 @@ async fn a_limited_admin_is_told_what_to_grant(pool: &Pool) {
 /// nested role, may provision.
 async fn a_role_based_admin_may_provision(pool: &Pool) {
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     if env.backend() != BackendKind::MySql {
         return;
     }
     let a = slug("role");
     env.clean(&[&a]).await;
-    let pid = std::process::id();
+    let pid = process::id();
     let (dba, outer, direct, nested) = (
         format!("tp{pid}dba"),
         format!("tp{pid}outer"),
         format!("tp{pid}u1"),
         format!("tp{pid}u2"),
     );
-    let version: Vec<(String,)> =
-        rustango::sql::raw_query_pool("SELECT VERSION()", vec![], &env.registry)
-            .await
-            .unwrap();
+    let version: Vec<(String,)> = sql::raw_query_pool("SELECT VERSION()", vec![], &env.registry)
+        .await
+        .unwrap();
     let mariadb = version[0].0.contains("MariaDB");
     for sql in [
         format!("DROP USER IF EXISTS '{direct}'@'%', '{nested}'@'%'"),
@@ -1489,13 +1505,13 @@ async fn a_role_based_admin_may_provision(pool: &Pool) {
 /// refused before `CREATE SCHEMA`, by the run, the form Test and the CLI.
 async fn a_registry_login_without_create_is_refused_for_schemas(pool: &Pool) {
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     if env.backend() != BackendKind::Postgres {
         return;
     }
     let a = slug("sch");
-    let reg = format!("tp{}reg", std::process::id());
+    let reg = format!("tp{}reg", process::id());
     exec_text(&env.registry, &format!("DROP ROLE IF EXISTS \"{reg}\"")).await;
     for sql in [
         format!("CREATE ROLE \"{reg}\" LOGIN PASSWORD 'regpw'"),
@@ -1529,10 +1545,7 @@ async fn a_registry_login_without_create_is_refused_for_schemas(pool: &Pool) {
         assert!(!text.contains("regpw"), "{text}");
     };
 
-    let req = rustango::testkit::routed(ProvisionRequest::new(
-        &a,
-        rustango::tenancy::provision::TenantStorage::Schema(None),
-    ));
+    let req = testkit::routed(ProvisionRequest::new(&a, TenantStorage::Schema(None)));
     let err = typed!(restricted, p => provision::provision_tenant_recorded(
         &p, &url, &env.dir("good"), &req, None, None, None,
     )
@@ -1540,9 +1553,9 @@ async fn a_registry_login_without_create_is_refused_for_schemas(pool: &Pool) {
     .map(drop)
     .expect_err("refused");
     has_all(&err.to_string());
-    let cli = typed!(restricted, p => rustango::tenancy::manage::run_with_writer(
+    let cli = typed!(restricted, p => manage::run_with_writer(
         &p, &url, &env.dir("good"),
-        rustango::testkit::routed_args(&["create-tenant", a.as_str(), "--mode", "schema"]),
+        testkit::routed_args(&["create-tenant", a.as_str(), "--mode", "schema"]),
         &mut Vec::new(),
     ).await)
     .expect_err("refused")
@@ -1557,11 +1570,11 @@ async fn a_registry_login_without_create_is_refused_for_schemas(pool: &Pool) {
         .await,
     )
     .await;
-    let json: serde_json::Value = serde_json::from_str(&probe).expect("json");
+    let json: Value = serde_json::from_str(&probe).expect("json");
     assert_eq!(json["status"], "bad", "{probe}");
     has_all(&format!("{} {}", json["message"], json["fix_sql"]).replace("\\\"", "\""));
 
-    let schemas: Vec<(i64,)> = rustango::sql::raw_query_pool(
+    let schemas: Vec<(i64,)> = sql::raw_query_pool(
         &format!("SELECT COUNT(*) FROM pg_namespace WHERE nspname = '{a}'"),
         vec![],
         &env.registry,
@@ -1608,7 +1621,7 @@ async fn the_api_creates_on_a_saved_server(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("api");
     env.clean(&[&a]).await;
@@ -1620,7 +1633,7 @@ async fn the_api_creates_on_a_saved_server(pool: &Pool) {
             .with_database_server(Some("main".into()))
     };
     let both = opts().with_database_url(Some("x".into()));
-    let err = typed!(env.registry, p => create_tenant(&p, &env.url, &good, &a, rustango::testkit::routed_opts(&a, both)).await)
+    let err = typed!(env.registry, p => create_tenant(&p, &env.url, &good, &a, testkit::routed_opts(&a, both)).await)
         .expect_err("both sources");
     assert!(err.to_string().contains("not both"), "{err}");
     let other = if env.server_backend() {
@@ -1629,11 +1642,11 @@ async fn the_api_creates_on_a_saved_server(pool: &Pool) {
         BackendKind::Postgres
     };
     let wrong = opts().with_backend(Some(other));
-    let err = typed!(env.registry, p => create_tenant(&p, &env.url, &good, &a, rustango::testkit::routed_opts(&a, wrong)).await)
+    let err = typed!(env.registry, p => create_tenant(&p, &env.url, &good, &a, testkit::routed_opts(&a, wrong)).await)
         .expect_err("another backend");
     assert!(err.to_string().contains("registry runs on"), "{err}");
 
-    typed!(env.registry, p => create_tenant(&p, &env.url, &good, &a, rustango::testkit::routed_opts(&a, opts())).await)
+    typed!(env.registry, p => create_tenant(&p, &env.url, &good, &a, testkit::routed_opts(&a, opts())).await)
         .expect("created");
     assert_provisioned(&env, &a).await;
     env.clean(&[&a]).await;
@@ -1646,16 +1659,12 @@ async fn the_api_creates_on_a_saved_server(pool: &Pool) {
         .where_(Org::slug.eq(a.clone()))
         .compile_delete()
         .unwrap();
-    rustango::sql::delete_pool(&orgs, &env.registry)
-        .await
-        .unwrap();
+    sql::delete_pool(&orgs, &env.registry).await.unwrap();
     let records = TenantDatabase::objects()
         .where_(TenantDatabase::org_slug.eq(a.clone()))
         .compile_delete()
         .unwrap();
-    rustango::sql::delete_pool(&records, &env.registry)
-        .await
-        .unwrap();
+    sql::delete_pool(&records, &env.registry).await.unwrap();
     let err = env
         .run(&good, &["remove-db-server", "main"])
         .await
@@ -1674,7 +1683,7 @@ async fn a_login_that_cannot_sign_in_is_rolled_back(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("shadow");
     env.clean(&[&a]).await;
@@ -1698,7 +1707,7 @@ async fn a_login_that_cannot_sign_in_is_rolled_back(pool: &Pool) {
         return;
     }
     // This client's address, as the server sees it.
-    let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
+    let rows: Vec<(String,)> = sql::raw_query_pool(
         "SELECT CAST(SUBSTRING_INDEX(USER(), '@', -1) AS CHAR)",
         vec![],
         &env.registry,
@@ -1742,7 +1751,7 @@ async fn a_login_that_cannot_sign_in_is_rolled_back(pool: &Pool) {
 /// utf8mb4's default, which ignores case.
 async fn the_tenant_database_takes_the_registry_collation(pool: &Pool) {
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     if env.backend() != BackendKind::MySql {
         return;
@@ -1754,7 +1763,7 @@ async fn the_tenant_database_takes_the_registry_collation(pool: &Pool) {
     env.provision(&env.dir("good"), &ProvisionRequest::on_server(&a, "main"))
         .await
         .expect("created");
-    let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
+    let rows: Vec<(String,)> = sql::raw_query_pool(
         "SELECT CAST(DEFAULT_COLLATION_NAME AS CHAR) FROM information_schema.SCHEMATA \
          WHERE SCHEMA_NAME = ?",
         vec![a.clone().into()],
@@ -1776,7 +1785,7 @@ async fn late_failures_roll_back(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     env.add_server("main").await;
     for step in ["check_login", "activate"] {
@@ -1786,12 +1795,12 @@ async fn late_failures_roll_back(pool: &Pool) {
         }
         let a = slug(&format!("late-{}", &step[..3]));
         env.clean(&[&a]).await;
-        std::env::set_var("RUSTANGO_PROVISION_FAIL_AT", step);
+        env::set_var("RUSTANGO_PROVISION_FAIL_AT", step);
         let err = env
             .provision(&env.dir("good"), &ProvisionRequest::on_server(&a, "main"))
             .await
             .expect_err("injected");
-        std::env::remove_var("RUSTANGO_PROVISION_FAIL_AT");
+        env::remove_var("RUSTANGO_PROVISION_FAIL_AT");
         let msg = err.to_string();
         assert!(msg.contains("dropped"), "{step}: {msg}");
         assert!(env.org(&a).await.is_none(), "{step}: the row survived");
@@ -1816,7 +1825,7 @@ async fn late_failures_roll_back(pool: &Pool) {
 async fn a_failed_login_create_drops_a_database_in_use(pool: &Pool) {
     use rustango::tenancy::provision::{ProvisionEvent, ProvisionStep, StepStatus};
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     if !env.server_backend() {
         return;
@@ -1824,8 +1833,8 @@ async fn a_failed_login_create_drops_a_database_in_use(pool: &Pool) {
     env.add_server("main").await;
     let a = slug("inuse");
     env.clean(&[&a]).await;
-    let (release, released) = std::sync::mpsc::channel::<()>();
-    let released = std::sync::Mutex::new(Some(released));
+    let (release, released) = mpsc::channel::<()>();
+    let released = Mutex::new(Some(released));
     let url = on_db(&env.url, &a);
     // On its own thread and runtime: the observer may not await.
     let hold_open = |e: ProvisionEvent| {
@@ -1838,7 +1847,7 @@ async fn a_failed_login_create_drops_a_database_in_use(pool: &Pool) {
         let Some(released) = released.lock().unwrap().take() else {
             return;
         };
-        let (open, opened) = std::sync::mpsc::channel();
+        let (open, opened) = mpsc::channel();
         let url = url.clone();
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -1851,14 +1860,14 @@ async fn a_failed_login_create_drops_a_database_in_use(pool: &Pool) {
         });
         opened.recv().expect("the session is open");
     };
-    std::env::set_var("RUSTANGO_PROVISION_FAIL_AT", "create_login");
-    let request = rustango::testkit::routed(ProvisionRequest::on_server(&a, "main"));
+    env::set_var("RUSTANGO_PROVISION_FAIL_AT", "create_login");
+    let request = testkit::routed(ProvisionRequest::on_server(&a, "main"));
     let done = typed!(env.registry, p => provision::provision_tenant_recorded(
         &p, &env.url, &env.dir("good"), &request, Some(&hold_open), None, None,
     )
     .await)
     .map(drop);
-    std::env::remove_var("RUSTANGO_PROVISION_FAIL_AT");
+    env::remove_var("RUSTANGO_PROVISION_FAIL_AT");
     let steps = env.steps(&a).await;
     let clean = env.nothing_left(&a).await;
     drop(release);
@@ -1879,7 +1888,7 @@ async fn an_interrupted_run_is_reclaimed(pool: &Pool) {
     }
     use rustango::sql::UpdaterPool as _;
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("intr");
     env.clean(&[&a]).await;
@@ -1914,10 +1923,7 @@ async fn an_interrupted_run_is_reclaimed(pool: &Pool) {
     TenantDatabase::objects()
         .where_(TenantDatabase::org_slug.eq(a.clone()))
         .update()
-        .set(
-            "created_at",
-            chrono::Utc::now() - chrono::Duration::hours(1),
-        )
+        .set("created_at", Utc::now() - chrono::Duration::hours(1))
         .execute(&env.registry)
         .await
         .unwrap();
@@ -1940,14 +1946,14 @@ async fn a_reclaim_drops_the_recorded_login(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("rlog");
     env.clean(&[&a]).await;
     env.add_server("main").await;
     let admin = env.admin().await;
     let name = db_name(&a);
-    let recorded = Login::new(rustango::sql::LoginName::new(format!("{a}_own")).unwrap());
+    let recorded = Login::new(LoginName::new(format!("{a}_own")).unwrap());
     admin
         .create_tenant_database(&name, &recorded, &LoginPassword::generate())
         .await
@@ -1961,10 +1967,7 @@ async fn a_reclaim_drops_the_recorded_login(pool: &Pool) {
         TenantDatabase::objects()
             .where_(TenantDatabase::org_slug.eq(a.clone()))
             .update()
-            .set(
-                "created_at",
-                chrono::Utc::now() - chrono::Duration::hours(1),
-            )
+            .set("created_at", Utc::now() - chrono::Duration::hours(1))
             .execute(&env.registry)
             .await
             .unwrap();
@@ -1997,7 +2000,7 @@ fn project_root(env: &Env) -> PathBuf {
 /// The tenant at `url` has the app's table too.
 async fn assert_app_migrated(url: &str) {
     let tenant = Pool::connect(url).await.expect("tenant connects");
-    rustango::sql::raw_query_pool::<(i64,)>("SELECT COUNT(*) FROM tp_posts", vec![], &tenant)
+    sql::raw_query_pool::<(i64,)>("SELECT COUNT(*) FROM tp_posts", vec![], &tenant)
         .await
         .expect("the app's migration ran");
     tenant.close().await;
@@ -2012,7 +2015,7 @@ async fn the_engine_migrates_every_app_dir(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("root");
     env.clean(&[&a]).await;
@@ -2039,7 +2042,7 @@ async fn the_api_runs_the_engine_steps(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("apisteps");
     env.clean(&[&a]).await;
@@ -2048,7 +2051,7 @@ async fn the_api_runs_the_engine_steps(pool: &Pool) {
         .with_mode(StorageMode::Database)
         .with_database_server(Some("main".into()));
     let root = project_root(&env);
-    typed!(env.registry, p => create_tenant(&p, &env.url, &root, &a, rustango::testkit::routed_opts(&a, opts)).await).expect("created");
+    typed!(env.registry, p => create_tenant(&p, &env.url, &root, &a, testkit::routed_opts(&a, opts)).await).expect("created");
     let url = assert_provisioned(&env, &a).await;
     assert_app_migrated(&url).await;
     let steps = env.steps(&a).await;
@@ -2073,7 +2076,7 @@ async fn concurrent_creates_make_one_tenant(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("race");
     env.clean(&[&a]).await;
@@ -2120,16 +2123,16 @@ async fn one_name_at_once_makes_a_tenant_each(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
-    rustango::testkit::skip_purge_settle();
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    testkit::skip_purge_settle();
     let env = Env::new(pool).await;
     let a = slug("same");
     let all = [a.clone(), format!("{a}-2"), format!("{a}-3")];
     env.clean(&[&all[0], &all[1], &all[2]]).await;
     env.add_server("main").await;
-    std::env::set_var("RUSTANGO_APEX_DOMAIN", "apex.test");
+    env::set_var("RUSTANGO_APEX_DOMAIN", "apex.test");
     let made = at_once(&env, vec![ProvisionRequest::named(a.clone()); 3]).await;
-    std::env::remove_var("RUSTANGO_APEX_DOMAIN");
+    env::remove_var("RUSTANGO_APEX_DOMAIN");
     let mut slugs: Vec<String> = made
         .into_iter()
         .map(|r| r.expect("a taken slug makes the next one"))
@@ -2160,12 +2163,12 @@ async fn one_chosen_slug_at_once_is_refused_as_taken(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("chosen");
     env.clean(&[&a]).await;
     env.add_server("main").await;
-    let request = rustango::testkit::routed(ProvisionRequest::on_server(&a, "main"));
+    let request = testkit::routed(ProvisionRequest::on_server(&a, "main"));
     let made = at_once(&env, vec![request; 3]).await;
     assert_eq!(made.iter().filter(|r| r.is_ok()).count(), 1, "{made:?}");
     assert_taken(&made);
@@ -2175,27 +2178,25 @@ async fn one_chosen_slug_at_once_is_refused_as_taken(pool: &Pool) {
 
 /// The same two races for schema tenants.
 async fn schema_tenants_race_for_a_name(pool: &Pool) {
-    use rustango::tenancy::decommission::{decommission, Action};
-    use rustango::tenancy::provision::TenantStorage;
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
-    rustango::testkit::skip_purge_settle();
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    testkit::skip_purge_settle();
     let env = Env::new(pool).await;
     if env.backend() != BackendKind::Postgres {
         return;
     }
     let a = slug("sch-same");
     let named = ProvisionRequest::named(a.clone()).with_storage(TenantStorage::Schema(None));
-    std::env::set_var("RUSTANGO_APEX_DOMAIN", "apex.test");
+    env::set_var("RUSTANGO_APEX_DOMAIN", "apex.test");
     let made = at_once(&env, vec![named; 3]).await;
-    std::env::remove_var("RUSTANGO_APEX_DOMAIN");
+    env::remove_var("RUSTANGO_APEX_DOMAIN");
     let mut slugs: Vec<String> = made
         .into_iter()
         .map(|r| r.expect("a taken slug makes the next one"))
         .collect();
 
     let b = slug("sch-chosen");
-    let chosen = rustango::testkit::routed(ProvisionRequest::new(&b, TenantStorage::Schema(None)));
+    let chosen = testkit::routed(ProvisionRequest::new(&b, TenantStorage::Schema(None)));
     let made = at_once(&env, vec![chosen; 3]).await;
     assert_eq!(made.iter().filter(|r| r.is_ok()).count(), 1, "{made:?}");
     assert_taken(&made);
@@ -2210,7 +2211,7 @@ async fn schema_tenants_race_for_a_name(pool: &Pool) {
         // Its own schema and login, with the tables its migration made.
         typed!(env.registry, p => {
             let tenant = p.scoped_pool(&org).await.expect("signs in");
-            let here: Vec<(String, i64)> = rustango::sql::raw_query_pool(
+            let here: Vec<(String, i64)> = sql::raw_query_pool(
                 "SELECT current_schema()::text, (SELECT COUNT(*) FROM tp_notes)",
                 vec![],
                 &tenant,
@@ -2257,27 +2258,25 @@ async fn a_name_alone_creates_a_tenant_with_app_setup(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     env.add_server("main").await;
     let good = env.dir("good");
     let a = slug("café-named");
     // The slug made from the name.
     let a = a.replace('é', "e");
-    let name = format!("TP{} Café Named", std::process::id());
+    let name = format!("TP{} Café Named", process::id());
     typed!(env.registry, p => named_create(&env, &good, p, &name, &a).await);
 }
 
-async fn named_create<DB: rustango::tenancy::TenantDb>(
+async fn named_create<DB: TenantDb>(
     env: &Env,
     dir: &Path,
     pools: TenantPools<DB>,
     name: &str,
     expected: &str,
 ) {
-    use rustango::tenancy::decommission::{decommission, Action};
-    use rustango::tenancy::DatabaseNameTemplate;
-    let purged = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, bool)>::new()));
+    let purged = Arc::new(Mutex::new(Vec::<(String, bool)>::new()));
     let pools = pools
         .tenant_database_name_template(DatabaseNameTemplate::parse("tpl_{random:10}").unwrap())
         .on_tenant_provisioned(|ctx| async move {
@@ -2356,13 +2355,13 @@ async fn a_failing_app_hook_rolls_back(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("hook-fails");
     env.clean(&[&a]).await;
     env.add_server("main").await;
     let good = env.dir("good");
-    let undone = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let undone = Arc::new(AtomicBool::new(false));
     let seen = undone.clone();
     let ok = typed!(env.registry, p => {
         let undone = undone.clone();
@@ -2371,7 +2370,7 @@ async fn a_failing_app_hook_rolls_back(pool: &Pool) {
             async move {
                 ctx.create_database("{own}_extra").await?;
                 ctx.on_rollback(move || async move {
-                    undone.store(true, std::sync::atomic::Ordering::SeqCst);
+                    undone.store(true, atomic::Ordering::SeqCst);
                     Ok(())
                 });
                 ctx.step("boom", async { Err::<(), _>("injected hook failure".into()) })
@@ -2380,7 +2379,7 @@ async fn a_failing_app_hook_rolls_back(pool: &Pool) {
         });
         provision::provision_tenant_recorded(
             &p, &env.url, &good,
-            &rustango::testkit::routed(ProvisionRequest::on_server(&a, "main")),
+            &testkit::routed(ProvisionRequest::on_server(&a, "main")),
             None, None, None,
         )
         .await
@@ -2390,7 +2389,7 @@ async fn a_failing_app_hook_rolls_back(pool: &Pool) {
     let text = err.to_string();
     assert!(text.contains("dropped"), "{text}");
     assert!(!text.contains("injected hook failure"), "{text}");
-    assert!(seen.load(std::sync::atomic::Ordering::SeqCst), "undo ran");
+    assert!(seen.load(atomic::Ordering::SeqCst), "undo ran");
     assert!(env.org(&a).await.is_none(), "the tenant is gone");
     assert!(env.records(&a).await.is_empty(), "the records are gone");
     assert!(
@@ -2414,13 +2413,13 @@ async fn the_app_makes_the_first_admin(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("app-admin");
     env.clean(&[&a]).await;
     env.add_server("main").await;
     let good = env.dir("good");
-    let asked = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let asked = Arc::new(Mutex::new(String::new()));
     let got = asked.clone();
     let outcome = typed!(env.registry, p => {
         let asked = asked.clone();
@@ -2428,14 +2427,14 @@ async fn the_app_makes_the_first_admin(pool: &Pool) {
             let asked = asked.clone();
             async move {
                 *asked.lock().unwrap() = req.admin().email().to_owned();
-                Ok(rustango::tenancy::AppAdmin::new()
+                Ok(AppAdmin::new()
                     .user_id(7)
                     .set_password_link("https://app.example/invite/abc"))
             }
         });
-        let mut request = rustango::testkit::routed(ProvisionRequest::on_server(&a, "main"));
+        let mut request = testkit::routed(ProvisionRequest::on_server(&a, "main"));
         request.first_admin =
-            Some(rustango::tenancy::FirstAdmin::new("owner@example.com", None).unwrap());
+            Some(FirstAdmin::new("owner@example.com", None).unwrap());
         provision::provision_tenant_recorded(&p, &env.url, &good, &request, None, None, None)
             .await
             .expect("provisioned")
@@ -2464,7 +2463,6 @@ async fn count(pool: &Pool, sql: &str) -> i64 {
 /// A record of an app database rustango never made (`created = false`):
 /// the purge deletes the record and leaves the database alone.
 async fn a_purge_keeps_an_app_database_it_did_not_make(pool: &Pool) {
-    use rustango::tenancy::decommission::{decommission, Action};
     if Needs::TenantDatabases
         .unmet(pool, "a_purge_keeps_an_app_database_it_did_not_make")
         .await
@@ -2472,7 +2470,7 @@ async fn a_purge_keeps_an_app_database_it_did_not_make(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("keeps");
     let theirs = format!("{a}-theirs");
@@ -2481,18 +2479,18 @@ async fn a_purge_keeps_an_app_database_it_did_not_make(pool: &Pool) {
     if env.server_backend() {
         env.bare_database(&theirs).await;
     } else {
-        std::fs::write(env.dir("tenants").join(format!("{theirs}.db")), b"").unwrap();
+        fs::write(env.dir("tenants").join(format!("{theirs}.db")), b"").unwrap();
     }
     let good = env.dir("good");
     env.provision(
         &good,
-        &rustango::testkit::routed(ProvisionRequest::on_server(&a, "main")),
+        &testkit::routed(ProvisionRequest::on_server(&a, "main")),
     )
     .await
     .expect("provisioned");
     // A record as a create that hit a foreign database leaves it.
     let mut left = env.records(&a).await.pop().expect("the own record");
-    left.id = rustango::sql::Auto::default();
+    left.id = Auto::default();
     left.database_name = theirs.clone();
     left.login_name = None;
     left.created = false;
@@ -2523,8 +2521,6 @@ async fn a_purge_keeps_an_app_database_it_did_not_make(pool: &Pool) {
 /// it. A purge ends the sessions opened with `database_url`; a failed rerun
 /// drops its new database and, on MySQL, takes back the login's grant.
 async fn the_tenant_login_uses_its_app_database(pool: &Pool) {
-    use rustango::tenancy::decommission::{decommission, Action};
-    use std::sync::atomic::{AtomicBool, Ordering};
     if Needs::TenantDatabases
         .unmet(pool, "the_tenant_login_uses_its_app_database")
         .await
@@ -2532,14 +2528,14 @@ async fn the_tenant_login_uses_its_app_database(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("appdb");
     env.clean(&[&a]).await;
     env.add_server("main").await;
     let good = env.dir("good");
-    let held = std::sync::Arc::new(tokio::sync::Mutex::new(None::<Pool>));
-    let fail = std::sync::Arc::new(AtomicBool::new(false));
+    let held = Arc::new(tokio::sync::Mutex::new(None::<Pool>));
+    let fail = Arc::new(AtomicBool::new(false));
     let (h, f) = (held.clone(), fail.clone());
     let ok = typed!(env.registry, p => {
         let p = p.on_tenant_provisioned(move |ctx| {
@@ -2562,7 +2558,7 @@ async fn the_tenant_login_uses_its_app_database(pool: &Pool) {
         });
         let made = provision::provision_tenant_recorded(
             &p, &env.url, &good,
-            &rustango::testkit::routed(ProvisionRequest::on_server(&a, "main")),
+            &testkit::routed(ProvisionRequest::on_server(&a, "main")),
             None, None, None,
         )
         .await
@@ -2610,7 +2606,7 @@ async fn ensuring_the_login_keeps_its_app_database(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("ensapp");
     env.clean(&[&a]).await;
@@ -2653,7 +2649,7 @@ async fn two_saved_servers_need_a_default(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     env.add_server("one").await;
     env.add_server("two").await;
@@ -2662,9 +2658,10 @@ async fn two_saved_servers_need_a_default(pool: &Pool) {
     assert!(
         matches!(
             done,
-            Err(TenancyError::Naming(
-                rustango::tenancy::NamingError::NoDefaultServer { saved: 2, .. }
-            ))
+            Err(TenancyError::Naming(NamingError::NoDefaultServer {
+                saved: 2,
+                ..
+            }))
         ),
         "{done:?}"
     );
@@ -2681,7 +2678,7 @@ async fn a_name_skips_open_runs_and_reserved_slugs(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     env.add_server("main").await;
     let a = slug("busy");
@@ -2712,7 +2709,7 @@ async fn a_name_skips_open_runs_and_reserved_slugs(pool: &Pool) {
 
 /// What a tenant with app databases is made with: the pools' hooks are the
 /// test's.
-async fn provision_with<DB: rustango::tenancy::TenantDb>(
+async fn provision_with<DB: TenantDb>(
     env: &Env,
     pools: &TenantPools<DB>,
     slug: &str,
@@ -2721,7 +2718,7 @@ async fn provision_with<DB: rustango::tenancy::TenantDb>(
         pools,
         &env.url,
         &env.dir("good"),
-        &rustango::testkit::routed(ProvisionRequest::on_server(slug, "main")),
+        &testkit::routed(ProvisionRequest::on_server(slug, "main")),
         None,
         None,
         None,
@@ -2740,10 +2737,9 @@ async fn drop_by_hand(env: &Env, name: &str) {
     admin.close().await;
 }
 
-const PURGE: rustango::tenancy::decommission::Action =
-    rustango::tenancy::decommission::Action::Purge {
-        purge_database: true,
-    };
+const PURGE: Action = Action::Purge {
+    purge_database: true,
+};
 
 /// The tenant's own record stays the own one when its link to the tenant
 /// was lost, or when it was deleted by hand: a purge drops the tenant's
@@ -2757,8 +2753,8 @@ async fn an_app_database_is_never_taken_for_the_own_one(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
-    rustango::testkit::skip_purge_settle();
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    testkit::skip_purge_settle();
     let env = Env::new(pool).await;
     let (a, b, c) = (slug("unlinked"), slug("norow"), slug("undone"));
     let extra = |s: &str| format!("{s}_extra");
@@ -2836,7 +2832,6 @@ async fn an_app_database_is_never_taken_for_the_own_one(pool: &Pool) {
 /// database it has nothing to do with stays. The hook gets a pool that
 /// works, or none.
 async fn a_purge_stopped_at_any_step_finishes_later(pool: &Pool) {
-    use rustango::tenancy::decommission::decommission;
     if Needs::TenantDatabases
         .unmet(pool, "a_purge_stopped_at_any_step_finishes_later")
         .await
@@ -2844,15 +2839,15 @@ async fn a_purge_stopped_at_any_step_finishes_later(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
-    rustango::testkit::skip_purge_settle();
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    testkit::skip_purge_settle();
     let env = Env::new(pool).await;
     env.add_server("main").await;
     let theirs = slug("bystander");
     env.clean(&[&theirs]).await;
     env.bare_database(&theirs).await;
     if !env.server_backend() {
-        std::fs::write(env.dir("tenants").join(format!("{theirs}.db")), b"").unwrap();
+        fs::write(env.dir("tenants").join(format!("{theirs}.db")), b"").unwrap();
     }
     let mut stops = vec![
         "deactivate:0",
@@ -2886,9 +2881,9 @@ async fn a_purge_stopped_at_any_step_finishes_later(pool: &Pool) {
             env.clean(&[&all[0], &all[1], &all[2]]).await;
             provision_with(&env, &p, &a).await.expect("provisioned");
 
-            std::env::set_var("RUSTANGO_PURGE_FAIL_AT", stop);
+            env::set_var("RUSTANGO_PURGE_FAIL_AT", stop);
             let stopped = decommission(&p, &a, PURGE).await;
-            std::env::remove_var("RUSTANGO_PURGE_FAIL_AT");
+            env::remove_var("RUSTANGO_PURGE_FAIL_AT");
             let e = stopped.expect_err(stop).to_string();
             assert!(e.contains("injected failure"), "{stop}: {e}");
             // What is gone is said, so the operator knows.
@@ -2915,9 +2910,9 @@ async fn a_purge_stopped_at_any_step_finishes_later(pool: &Pool) {
         let a = slug("stoprec");
         env.clean(&[&a, &format!("{a}_one"), &format!("{a}_two")]).await;
         provision_with(&env, &p, &a).await.expect("provisioned");
-        std::env::set_var("RUSTANGO_PURGE_FAIL_AT", "delete_record:0");
+        env::set_var("RUSTANGO_PURGE_FAIL_AT", "delete_record:0");
         let stopped = decommission(&p, &a, PURGE).await;
-        std::env::remove_var("RUSTANGO_PURGE_FAIL_AT");
+        env::remove_var("RUSTANGO_PURGE_FAIL_AT");
         stopped.expect_err("stopped");
         assert!(env.org(&a).await.is_none());
         assert_eq!(env.records(&a).await.len(), 1);
@@ -2935,8 +2930,7 @@ async fn a_purge_stopped_at_any_step_finishes_later(pool: &Pool) {
 /// The checks look at the app's databases too: one in use elsewhere stops
 /// the purge before the tenant is switched off and before the app's hook.
 async fn a_shared_app_database_stops_the_purge_early(pool: &Pool) {
-    use rustango::tenancy::decommission::decommission;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
     if Needs::TenantDatabases
         .unmet(pool, "a_shared_app_database_stops_the_purge_early")
         .await
@@ -2944,14 +2938,14 @@ async fn a_shared_app_database_stops_the_purge_early(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
-    rustango::testkit::skip_purge_settle();
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    testkit::skip_purge_settle();
     let env = Env::new(pool).await;
     let (a, b) = (slug("early"), slug("sharer"));
     let extra = format!("{a}_extra");
     env.clean(&[&a, &extra]).await;
     env.add_server("main").await;
-    let hooked = std::sync::Arc::new(AtomicUsize::new(0));
+    let hooked = Arc::new(AtomicUsize::new(0));
     let seen = hooked.clone();
     typed!(env.registry, p => {
         let p = p
@@ -2965,7 +2959,7 @@ async fn a_shared_app_database_stops_the_purge_early(pool: &Pool) {
         provision_with(&env, &p, &a).await.expect("provisioned");
         // Another tenant was pointed at the app's database.
         let mut other = env.org(&a).await.unwrap();
-        other.id = rustango::sql::Auto::default();
+        other.id = Auto::default();
         other.slug = b.clone();
         other.host_pattern = Some(format!("{b}.localhost"));
         other.database_url = Some(if env.server_backend() {
@@ -3002,7 +2996,6 @@ async fn a_shared_app_database_stops_the_purge_early(pool: &Pool) {
 /// keeps the login. The tenant's own database is gone: the row stops naming
 /// it, a resume is refused, other tenants purge, and so does this one.
 async fn a_failed_create_that_leaves_its_login_can_be_purged(pool: &Pool) {
-    use rustango::tenancy::decommission::decommission;
     let name = "a_failed_create_that_leaves_its_login_can_be_purged";
     if Needs::TenantDatabases.unmet(pool, name).await {
         return;
@@ -3012,14 +3005,14 @@ async fn a_failed_create_that_leaves_its_login_can_be_purged(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
-    rustango::testkit::skip_purge_settle();
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    testkit::skip_purge_settle();
     let env = Env::new(pool).await;
     let (a, b) = (slug("stuck"), slug("stuckb"));
     let extra = format!("{a}_extra");
     env.clean(&[&extra, &a, &b]).await;
     env.add_server("main").await;
-    let foreign = std::sync::Arc::new(tokio::sync::Mutex::new(None::<Pool>));
+    let foreign = Arc::new(tokio::sync::Mutex::new(None::<Pool>));
     typed!(env.registry, p => {
         provision_with(&env, &p, &b).await.expect("another tenant");
         let (url, held) = (on_db(&env.url, &extra), foreign.clone());
@@ -3077,20 +3070,20 @@ async fn a_create_the_hook_gave_up_on_is_undone(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
-    rustango::testkit::skip_purge_settle();
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    testkit::skip_purge_settle();
     let env = Env::new(pool).await;
     let a = slug("gaveup");
     let extra = format!("{a}_extra");
     env.clean(&[&a, &extra]).await;
     env.add_server("main").await;
     let (registry, wanted) = (env.registry.clone(), extra.clone());
-    let hasty = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let hasty = Arc::new(AtomicBool::new(true));
     let gives_up = hasty.clone();
     typed!(env.registry, p => {
         let p = p.on_tenant_provisioned(move |ctx| {
             let (registry, wanted) = (registry.clone(), wanted.clone());
-            let gives_up = gives_up.load(std::sync::atomic::Ordering::SeqCst);
+            let gives_up = gives_up.load(atomic::Ordering::SeqCst);
             async move {
                 if !gives_up {
                     return ctx.create_database("{own}_extra").await.map(drop);
@@ -3117,7 +3110,7 @@ async fn a_create_the_hook_gave_up_on_is_undone(pool: &Pool) {
         provision_with(&env, &p, &a).await.expect_err("the hook failed");
         assert!(!named_database_exists(&env, &extra).await, "left behind");
         assert!(env.records(&a).await.is_empty(), "a record is left");
-        hasty.store(false, std::sync::atomic::Ordering::SeqCst);
+        hasty.store(false, atomic::Ordering::SeqCst);
         provision_with(&env, &p, &a).await.expect("the name is free");
         assert!(named_database_exists(&env, &extra).await);
     });
@@ -3135,14 +3128,14 @@ async fn an_interrupted_app_database_can_be_made_again(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
-    rustango::testkit::skip_purge_settle();
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    testkit::skip_purge_settle();
     let env = Env::new(pool).await;
     let a = slug("halfapp");
     let (gone, there) = (format!("{a}_gone"), format!("{a}_there"));
     env.clean(&[&a, &gone, &there]).await;
     env.add_server("main").await;
-    let ask = std::sync::Arc::new(std::sync::Mutex::new(None::<&'static str>));
+    let ask = Arc::new(Mutex::new(None::<&'static str>));
     let asked = ask.clone();
     typed!(env.registry, p => {
         let p = p.on_tenant_provisioned(move |ctx| {
@@ -3157,7 +3150,7 @@ async fn an_interrupted_app_database_can_be_made_again(pool: &Pool) {
         provision_with(&env, &p, &a).await.expect("provisioned");
         for name in [&gone, &there] {
             let mut left = env.records(&a).await.into_iter().find(|r| r.database_name == a).unwrap();
-            left.id = rustango::sql::Auto::default();
+            left.id = Auto::default();
             left.database_name = name.clone();
             left.login_name = None;
             left.created = false;
@@ -3166,7 +3159,7 @@ async fn an_interrupted_app_database_can_be_made_again(pool: &Pool) {
         }
         env.bare_database(&there).await;
         if !env.server_backend() {
-            std::fs::write(env.dir("tenants").join(format!("{there}.db")), b"").unwrap();
+            fs::write(env.dir("tenants").join(format!("{there}.db")), b"").unwrap();
         }
 
         *ask.lock().unwrap() = Some("{own}_gone");
@@ -3196,14 +3189,14 @@ async fn asking_again_repairs_an_app_database(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
-    rustango::testkit::skip_purge_settle();
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    testkit::skip_purge_settle();
     let env = Env::new(pool).await;
     let a = slug("repair");
     let extra = format!("{a}_extra");
     env.clean(&[&a, &extra]).await;
     env.add_server("main").await;
-    let works = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let works = Arc::new(AtomicBool::new(false));
     let seen = works.clone();
     typed!(env.registry, p => {
         let p = p.on_tenant_provisioned(move |ctx| {
@@ -3219,11 +3212,11 @@ async fn asking_again_repairs_an_app_database(pool: &Pool) {
                     }
                     Err(_) => false,
                 };
-                seen.store(ok, std::sync::atomic::Ordering::SeqCst);
+                seen.store(ok, atomic::Ordering::SeqCst);
                 Ok(())
             }
         });
-        let ok = || works.swap(false, std::sync::atomic::Ordering::SeqCst);
+        let ok = || works.swap(false, atomic::Ordering::SeqCst);
         provision_with(&env, &p, &a).await.expect("provisioned");
         assert!(ok(), "the login uses its new database");
 
@@ -3253,7 +3246,6 @@ async fn asking_again_repairs_an_app_database(pool: &Pool) {
 /// A run with a random database name died before its tenant row: the next
 /// run for that slug drops what it left, under whatever name.
 async fn a_leftover_under_another_name_is_reclaimed(pool: &Pool) {
-    use rustango::tenancy::DatabaseNameTemplate;
     if Needs::TenantDatabases
         .unmet(pool, "a_leftover_under_another_name_is_reclaimed")
         .await
@@ -3261,8 +3253,8 @@ async fn a_leftover_under_another_name_is_reclaimed(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
-    rustango::testkit::skip_purge_settle();
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    testkit::skip_purge_settle();
     let env = Env::new(pool).await;
     let a = slug("relic");
     let (old, kept) = (format!("{a}_old"), format!("{a}_kept"));
@@ -3271,7 +3263,7 @@ async fn a_leftover_under_another_name_is_reclaimed(pool: &Pool) {
     for (name, created) in [(&old, true), (&kept, false)] {
         env.bare_database(name).await;
         if !env.server_backend() {
-            std::fs::write(env.dir("tenants").join(format!("{name}.db")), b"").unwrap();
+            fs::write(env.dir("tenants").join(format!("{name}.db")), b"").unwrap();
         }
         let mut left = TenantDatabase::new(a.clone(), "main", name.clone());
         left.created = created;
@@ -3285,10 +3277,7 @@ async fn a_leftover_under_another_name_is_reclaimed(pool: &Pool) {
         TenantDatabase::objects()
             .where_(TenantDatabase::org_slug.eq(a.clone()))
             .update()
-            .set(
-                "created_at",
-                chrono::Utc::now() - chrono::Duration::hours(1),
-            )
+            .set("created_at", Utc::now() - chrono::Duration::hours(1))
             .execute(&env.registry)
             .await
             .unwrap();
@@ -3319,8 +3308,8 @@ async fn a_renamed_tenant_keeps_its_unlinked_database(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
-    rustango::testkit::skip_purge_settle();
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    testkit::skip_purge_settle();
     let env = Env::new(pool).await;
     let (old, now) = (slug("oldname"), slug("newname"));
     env.clean(&[&old, &now]).await;
@@ -3340,10 +3329,7 @@ async fn a_renamed_tenant_keeps_its_unlinked_database(pool: &Pool) {
         .update()
         .set("org_slug", old.clone())
         .set("org_id", None::<i64>)
-        .set(
-            "created_at",
-            chrono::Utc::now() - chrono::Duration::hours(1),
-        )
+        .set("created_at", Utc::now() - chrono::Duration::hours(1))
         .execute(&env.registry)
         .await
         .unwrap();
@@ -3372,7 +3358,7 @@ async fn the_only_server_turned_off_is_no_default(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     env.add_server("main").await;
     let mut server = db_server::get(&env.registry, "main").await.unwrap();
@@ -3383,9 +3369,10 @@ async fn the_only_server_turned_off_is_no_default(pool: &Pool) {
     assert!(
         matches!(
             done,
-            Err(TenancyError::Naming(
-                rustango::tenancy::NamingError::NoDefaultServer { saved: 1, .. }
-            ))
+            Err(TenancyError::Naming(NamingError::NoDefaultServer {
+                saved: 1,
+                ..
+            }))
         ),
         "{done:?}"
     );
@@ -3401,13 +3388,13 @@ async fn a_failed_create_undoes_newest_first(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
-    let env = std::sync::Arc::new(Env::new(pool).await);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let env = Arc::new(Env::new(pool).await);
     let a = slug("undos");
     let extra = format!("{a}_extra");
     env.clean(&[&a, &extra]).await;
     env.add_server("main").await;
-    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(&str, bool)>::new()));
+    let log = Arc::new(Mutex::new(Vec::<(&str, bool)>::new()));
     let (out, url, dir) = (log.clone(), env.url.clone(), env.dir("tenants"));
     let on_server = env.server_backend();
     typed!(env.registry, p => {
@@ -3451,7 +3438,6 @@ async fn a_failed_create_undoes_newest_first(pool: &Pool) {
 /// A resumed tenant asks the app for its first admin again and says so, and
 /// each answer is in the registry's audit log.
 async fn a_resumed_first_admin_is_a_rerun(pool: &Pool) {
-    use std::sync::atomic::{AtomicBool, Ordering};
     if Needs::TenantDatabases
         .unmet(pool, "a_resumed_first_admin_is_a_rerun")
         .await
@@ -3459,20 +3445,20 @@ async fn a_resumed_first_admin_is_a_rerun(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("again");
     env.clean(&[&a]).await;
     let url = env.bare_database(&a).await;
     let good = env.dir("good");
-    let reruns = std::sync::Arc::new(std::sync::Mutex::new(Vec::<bool>::new()));
-    let fail = std::sync::Arc::new(AtomicBool::new(true));
+    let reruns = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let fail = Arc::new(AtomicBool::new(true));
     let (seen, failing) = (reruns.clone(), fail.clone());
     typed!(env.registry, p => {
         let p = p
             .on_first_admin(move |req| {
                 seen.lock().unwrap().push(req.is_rerun());
-                async { Ok(rustango::tenancy::AppAdmin::new().user_id(41)) }
+                async { Ok(AppAdmin::new().user_id(41)) }
             })
             .on_tenant_provisioned(move |_| {
                 let fail = failing.load(Ordering::SeqCst);
@@ -3488,25 +3474,25 @@ async fn a_resumed_first_admin_is_a_rerun(pool: &Pool) {
             if resume {
                 args.push("--resume");
             }
-            rustango::testkit::routed_args(&args)
+            testkit::routed_args(&args)
         };
         let mut out = Vec::new();
-        rustango::tenancy::manage::run_with_writer(&p, &env.url, &good, args(false), &mut out)
+        manage::run_with_writer(&p, &env.url, &good, args(false), &mut out)
             .await
             .expect_err("the setup fails");
         assert!(!env.org(&a).await.expect("left to resume").active);
         fail.store(false, Ordering::SeqCst);
-        rustango::tenancy::manage::run_with_writer(&p, &env.url, &good, args(true), &mut out)
+        manage::run_with_writer(&p, &env.url, &good, args(true), &mut out)
             .await
             .expect("resumed");
     });
     assert_eq!(*reruns.lock().unwrap(), vec![false, true]);
-    let audit = rustango::orm::audit::list(&env.registry, &Default::default(), 500, 0)
+    let audit = audit::list(&env.registry, &Default::default(), 500, 0)
         .await
         .unwrap();
     let made: Vec<_> = audit
         .iter()
-        .filter(|e| e.changes["made_by_app"] == serde_json::json!(true))
+        .filter(|e| e.changes["made_by_app"] == json!(true))
         .collect();
     assert_eq!(made.len(), 2, "{made:?}");
     assert!(made.iter().all(|e| e.entity_pk == format!("{a}:41")));
@@ -3529,7 +3515,6 @@ async fn purge_run(env: &Env, slug: &str) -> provision_store::ProvisioningRun {
 /// admin's page, and the console without a provisioner.
 async fn a_purge_outlives_its_client(pool: &Pool) {
     use rustango::tenancy::branding::{self, BrandAssetKind};
-    use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
     use tower::ServiceExt as _;
     if Needs::TenantDatabases
         .unmet(pool, "a_purge_outlives_its_client")
@@ -3538,17 +3523,17 @@ async fn a_purge_outlives_its_client(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
-    rustango::testkit::skip_purge_settle();
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    testkit::skip_purge_settle();
     let env = Env::new(pool).await;
     let (a, b) = (slug("gone-admin"), slug("gone-console"));
     env.clean(&[&a, &b]).await;
     env.add_server("main").await;
     let brand: rustango::storage::BoxedStorage =
-        std::sync::Arc::new(rustango::storage::LocalStorage::new(env.dir("brand")));
+        Arc::new(rustango::storage::LocalStorage::new(env.dir("brand")));
     // The purge stands in the app's hook while the client leaves.
-    let entered = std::sync::Arc::new(tokio::sync::Notify::new());
-    let go = std::sync::Arc::new(tokio::sync::Notify::new());
+    let entered = Arc::new(Notify::new());
+    let go = Arc::new(Notify::new());
     let (admin, console) = typed!(env.registry, p => {
         let (entered, go) = (entered.clone(), go.clone());
         let p = p.on_tenant_purged(move |_| {
@@ -3562,15 +3547,15 @@ async fn a_purge_outlives_its_client(pool: &Pool) {
         for s in [&a, &b] {
             provision_with(&env, &p, s).await.expect("provisioned");
         }
-        let pools = std::sync::Arc::new(p);
+        let pools = Arc::new(p);
         provision::set_admin_provisioner(
             provision::Provisioner::new(pools.clone(), env.url.clone(), env.dir("good"))
                 .with_brand_storage(brand.clone())
                 .erased(),
         );
-        let mut op = rustango::tenancy::Operator::new(
+        let mut op = Operator::new(
             "op",
-            rustango::auth::passwords::hash(&secrets::password("letmein")).unwrap(),
+            passwords::hash(&secrets::password("letmein")).unwrap(),
         );
         op.insert(&env.registry).await.expect("seed operator");
         let admin = rustango::admin::Builder::new(env.registry.clone())
@@ -3597,12 +3582,12 @@ async fn a_purge_outlives_its_client(pool: &Pool) {
                 if s == &b {
                     return console.post(&format!("/orgs/{s}/purge"), &form).await;
                 }
-                let req = axum::http::Request::builder()
+                let req = Request::builder()
                     .method("POST")
                     .uri(format!("/rustango_orgs/{id}/purge"))
                     .header("host", "admin.localhost")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(axum::body::Body::from(form.clone()))
+                    .body(Body::from(form.clone()))
                     .unwrap();
                 admin.clone().oneshot(req).await.unwrap()
             };
@@ -3639,8 +3624,8 @@ async fn a_panic_closes_the_purge_run(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
-    rustango::testkit::skip_purge_settle();
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    testkit::skip_purge_settle();
     let env = Env::new(pool).await;
     let a = slug("panic");
     env.clean(&[&a]).await;
@@ -3668,7 +3653,7 @@ async fn a_too_long_display_name_makes_nothing(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("longname");
     env.clean(&[&a]).await;
@@ -3699,25 +3684,25 @@ async fn a_too_long_display_name_makes_nothing(pool: &Pool) {
 /// tenant's; a request with its own host does not care.
 async fn a_name_skips_a_slug_whose_host_is_taken(pool: &Pool) {
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     env.add_server("main").await;
     let a = slug("hosted");
-    let mut holder = rustango::testkit::org_with(|o| {
+    let mut holder = testkit::org_with(|o| {
         o.slug = slug("holder");
         o.host_pattern = Some(format!("{a}.apex.test"));
         o.database_url = Some("sqlite::memory:".into());
     });
     holder.insert(&env.registry).await.expect("holder");
 
-    std::env::set_var("RUSTANGO_APEX_DOMAIN", "apex.test");
+    env::set_var("RUSTANGO_APEX_DOMAIN", "apex.test");
     let mut own_host = ProvisionRequest::named(a.clone());
     own_host.host_pattern = Some("elsewhere.test".into());
     let slugs = (
         provision::complete_request(&env.registry, &ProvisionRequest::named(a.clone())).await,
         provision::complete_request(&env.registry, &own_host).await,
     );
-    std::env::remove_var("RUSTANGO_APEX_DOMAIN");
+    env::remove_var("RUSTANGO_APEX_DOMAIN");
     assert_eq!(slugs.0.expect("completed").slug, format!("{a}-2"));
     assert_eq!(slugs.1.expect("completed").slug, a);
 }
@@ -3733,24 +3718,24 @@ async fn a_new_tenant_is_never_seen_without_its_run(pool: &Pool) {
         return;
     }
     let _g = env_lock().lock().await;
-    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
     let a = slug("linked");
     env.clean(&[&a]).await;
     env.add_server("main").await;
     env.slow_run_links().await;
 
-    let done = std::sync::atomic::AtomicBool::new(false);
+    let done = AtomicBool::new(false);
     let request = ProvisionRequest::on_server(&a, "main");
     let dir = env.dir("good");
     let create = async {
         let made = env.provision(&dir, &request).await;
-        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        done.store(true, atomic::Ordering::SeqCst);
         made
     };
     let watch = async {
         let mut unlinked = false;
-        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+        while !done.load(atomic::Ordering::SeqCst) {
             if let Some(org) = env.org(&a).await {
                 let run = ProvisioningRun::objects()
                     .where_(ProvisioningRun::org_id.eq(org.id.get().copied()))

@@ -161,6 +161,7 @@ impl TestCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::task;
 
     /// What `on_core` saw: the runtime ids of the core, of a spawn and of `on_main`.
     fn on_core(main: Handle) -> [tokio::runtime::Id; 3] {
@@ -180,7 +181,7 @@ mod tests {
                     .await
                     .unwrap();
                 let wrapped = on_main(async {
-                    tokio::task::yield_now().await;
+                    task::yield_now().await;
                     Handle::current().id()
                 })
                 .await;
@@ -196,9 +197,7 @@ mod tests {
     async fn a_core_reaches_the_main_runtime() {
         let main = Handle::current();
         let id = main.id();
-        let [own, spawned, wrapped] = tokio::task::spawn_blocking(move || on_core(main))
-            .await
-            .unwrap();
+        let [own, spawned, wrapped] = task::spawn_blocking(move || on_core(main)).await.unwrap();
         assert_ne!(own, id);
         assert_eq!([spawned, wrapped], [id, id]);
     }

@@ -1,5 +1,7 @@
 //! Data at the edges: large files and tables, nested functions, deleted rows.
 
+#[cfg(feature = "postgres")]
+use rustango::sql;
 use std::io::Cursor;
 
 use rustango::core::SqlValue;
@@ -522,7 +524,7 @@ async fn many_shapes_leave_few_statements_open() {
         .await
         .unwrap();
     let pool = e.pool().clone();
-    rustango::sql::atomic(&pool.clone(), move |_tx| {
+    sql::atomic(&pool.clone(), move |_tx| {
         Box::pin(async move {
             for shape in 0..150_u32 {
                 let fixed = names.iter().enumerate();
@@ -534,7 +536,7 @@ async fn many_shapes_leave_few_statements_open() {
             }
             let sql =
                 "SELECT COUNT(*) AS n FROM pg_prepared_statements WHERE statement LIKE '%ud_t%'";
-            let open = rustango::sql::raw_query_rows(sql, vec![], &pool).await?;
+            let open = sql::raw_query_rows(sql, vec![], &pool).await?;
             let Some(SqlValue::I64(open)) = open.rows()[0].get("n") else {
                 panic!("a count is a number");
             };

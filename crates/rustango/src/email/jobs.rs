@@ -38,19 +38,22 @@
 //!
 //! [`Email`]: crate::email::Email
 
+use std::collections::HashMap;
+#[cfg(feature = "jobs-postgres")]
+use std::sync::Arc;
 use std::sync::{OnceLock, RwLock};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::email::{BoxedMailer, Email};
-use crate::jobs::{Job, JobError, JobRegistry, JobSink};
+use crate::jobs::{Job, JobError, JobRegistry, JobSink, PayloadCodec};
 
 /// Fallback mailer for a custom [`JobRegistry`] that does not override
 /// `register_with`; the built-in queues keep the mailer in the handler.
-fn mailer_registry() -> &'static RwLock<std::collections::HashMap<&'static str, BoxedMailer>> {
-    static REG: OnceLock<RwLock<std::collections::HashMap<&'static str, BoxedMailer>>> =
-        OnceLock::new();
-    REG.get_or_init(|| RwLock::new(std::collections::HashMap::new()))
+fn mailer_registry() -> &'static RwLock<HashMap<&'static str, BoxedMailer>> {
+    static REG: OnceLock<RwLock<HashMap<&'static str, BoxedMailer>>> = OnceLock::new();
+    REG.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
 /// Config registered together with the job.
@@ -82,13 +85,13 @@ pub struct EmailJob {
 impl Job for EmailJob {
     const NAME: &'static str = "rustango.send_email";
     /// A queued email can carry a reset or sign-in link.
-    const PAYLOAD: crate::jobs::PayloadCodec = crate::jobs::PayloadCodec::Sealed;
+    const PAYLOAD: PayloadCodec = PayloadCodec::Sealed;
     /// 8 runs, 5s doubling between them: about ten minutes, enough to
     /// ride out a relay restart.
     const MAX_ATTEMPTS: u32 = 8;
 
-    fn retry_backoff(failed_attempt: u32) -> std::time::Duration {
-        crate::jobs::exponential_backoff(std::time::Duration::from_secs(5), failed_attempt)
+    fn retry_backoff(failed_attempt: u32) -> Duration {
+        crate::jobs::exponential_backoff(Duration::from_secs(5), failed_attempt)
     }
 
     async fn run(&self) -> Result<(), JobError> {
@@ -159,13 +162,12 @@ fn warn_on_second_db_mailer<Q: JobRegistry>(queue: &Q, mailer: &BoxedMailer) {
 
 /// A jobs table and a queue name on it: the jobs a queue may claim.
 #[cfg(feature = "jobs-postgres")]
-type DbQueue = (u64, Option<std::sync::Arc<str>>);
+type DbQueue = (u64, Option<Arc<str>>);
 
 /// Record `mailer` for `queue_id` on `db`. `true` the first time the
 /// queues of `db` disagree on their mailer.
 #[cfg(feature = "jobs-postgres")]
 fn mixed_db_mailers(db: DbQueue, queue_id: usize, mailer: &BoxedMailer) -> bool {
-    use std::collections::HashMap;
     type Seen = HashMap<DbQueue, (HashMap<usize, BoxedMailer>, bool)>;
     static SEEN: OnceLock<std::sync::Mutex<Seen>> = OnceLock::new();
     let mut seen = SEEN
@@ -174,7 +176,7 @@ fn mixed_db_mailers(db: DbQueue, queue_id: usize, mailer: &BoxedMailer) -> bool 
         .unwrap_or_else(|e| e.into_inner());
     let (queues, warned) = seen.entry(db).or_default();
     queues.insert(queue_id, mailer.clone());
-    let mixed = queues.values().any(|m| !std::sync::Arc::ptr_eq(m, mailer));
+    let mixed = queues.values().any(|m| !Arc::ptr_eq(m, mailer));
     if mixed && !*warned {
         *warned = true;
         return true;
@@ -229,8 +231,10 @@ pub fn reset_mailer_registry() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::email::{InMemoryMailer, NullMailer};
+    use crate::email::{InMemoryMailer, MailError, NullMailer};
     use crate::jobs::{InMemoryJobQueue, JobQueue as _};
+    use std::sync::atomic;
+    use std::sync::atomic::AtomicUsize;
     use std::sync::Arc as StdArc;
     use std::time::Duration;
     use tokio::sync::Mutex;
@@ -238,7 +242,7 @@ mod tests {
     /// These tests share the global mailer registry, so they must run
     /// one at a time.
     fn lock() -> &'static Mutex<()> {
-        static M: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+        static M: OnceLock<Mutex<()>> = OnceLock::new();
         M.get_or_init(|| Mutex::new(()))
     }
 
@@ -329,12 +333,12 @@ mod tests {
         q.register::<EmailJob>().await;
 
         // Count dead letters to see the worker reject the job.
-        let dl_count = StdArc::new(std::sync::atomic::AtomicUsize::new(0));
+        let dl_count = StdArc::new(AtomicUsize::new(0));
         let dl = dl_count.clone();
         q.on_dead_letter(move |_dl| {
             let dl = dl.clone();
             async move {
-                dl.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                dl.fetch_add(1, atomic::Ordering::SeqCst);
             }
         })
         .await;
@@ -344,12 +348,12 @@ mod tests {
 
         // JobError::Queue is not retried, so it dead-letters at once.
         for _ in 0..40 {
-            if dl_count.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            if dl_count.load(atomic::Ordering::SeqCst) > 0 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert_eq!(dl_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(dl_count.load(atomic::Ordering::SeqCst), 1);
         q.shutdown().await;
     }
 
@@ -445,13 +449,13 @@ mod tests {
     }
 
     /// Rejects every message and counts the calls.
-    struct Rejecting(std::sync::atomic::AtomicUsize);
+    struct Rejecting(AtomicUsize);
 
     #[async_trait::async_trait]
     impl crate::email::Mailer for Rejecting {
-        async fn send(&self, _: &Email) -> Result<(), crate::email::MailError> {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Err(crate::email::MailError::BadHeader("x".into()))
+        async fn send(&self, _: &Email) -> Result<(), MailError> {
+            self.0.fetch_add(1, atomic::Ordering::SeqCst);
+            Err(MailError::BadHeader("x".into()))
         }
     }
 
@@ -461,15 +465,15 @@ mod tests {
     async fn a_rejected_message_dead_letters_without_retry() {
         let _g = lock().lock().await;
         reset_mailer_registry();
-        let mailer = StdArc::new(Rejecting(std::sync::atomic::AtomicUsize::new(0)));
+        let mailer = StdArc::new(Rejecting(AtomicUsize::new(0)));
         let q = InMemoryJobQueue::with_workers(1);
         register_email_job(&q, EmailJobConfig::new(mailer.clone())).await;
-        let dead = StdArc::new(std::sync::atomic::AtomicUsize::new(0));
+        let dead = StdArc::new(AtomicUsize::new(0));
         let d = dead.clone();
         q.on_dead_letter(move |_| {
             let d = d.clone();
             async move {
-                d.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                d.fetch_add(1, atomic::Ordering::SeqCst);
             }
         })
         .await;
@@ -477,21 +481,13 @@ mod tests {
 
         dispatch_email(&q, &email()).await.unwrap();
         for _ in 0..40 {
-            if dead.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            if dead.load(atomic::Ordering::SeqCst) > 0 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert_eq!(
-            dead.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "not dead-lettered"
-        );
-        assert_eq!(
-            mailer.0.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "retried"
-        );
+        assert_eq!(dead.load(atomic::Ordering::SeqCst), 1, "not dead-lettered");
+        assert_eq!(mailer.0.load(atomic::Ordering::SeqCst), 1, "retried");
         q.shutdown().await;
     }
 

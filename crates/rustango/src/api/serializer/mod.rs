@@ -152,8 +152,16 @@ pub use guards::FieldGuards;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use validate_in::ValidateCtx;
 
+use crate::core::{ModelSchema, SqlValue, UserId, WhereExpr};
 use crate::forms::FormErrors;
+use crate::http::url_codec;
+use crate::sql;
+use crate::sql::{ExecError, HasPkValue, Pool};
 use serde_json::Value;
+use std::collections::HashMap;
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 
 /// A relation field read by `#[serializer(nested)]` and `slug`. A nullable
 /// `Option<ForeignKey<T>>` renders into an `Option` field, so NULL is `null`.
@@ -236,7 +244,7 @@ where
 #[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct SerializerContext {
-    user_id: Option<crate::core::UserId>,
+    user_id: Option<UserId>,
     superuser: bool,
     codenames: Vec<String>,
     #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -244,8 +252,8 @@ pub struct SerializerContext {
 }
 
 /// The user and the superuser flag only: a request holds secrets.
-impl std::fmt::Debug for SerializerContext {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for SerializerContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SerializerContext")
             .field("user_id", &self.user_id)
             .field("superuser", &self.superuser)
@@ -263,7 +271,7 @@ impl SerializerContext {
     /// A signed-in caller holding `codenames`; a superuser holds every one.
     #[must_use]
     pub fn for_user(
-        user_id: crate::core::UserId,
+        user_id: UserId,
         is_superuser: bool,
         codenames: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
@@ -277,7 +285,7 @@ impl SerializerContext {
 
     /// The signed-in caller, if any.
     #[must_use]
-    pub fn user_id(&self) -> Option<crate::core::UserId> {
+    pub fn user_id(&self) -> Option<UserId> {
         self.user_id
     }
 
@@ -349,10 +357,8 @@ pub struct PrefetchBatch<'a, S: ModelSerializer> {
 struct PrefetchLoad<'a, S: ModelSerializer> {
     models: &'a [S::Model],
     out: &'a mut [S],
-    pool: &'a crate::sql::Pool,
-    scope: &'a (dyn Fn(&'static crate::core::ModelSchema) -> Vec<crate::core::WhereExpr>
-             + Send
-             + Sync),
+    pool: &'a Pool,
+    scope: &'a (dyn Fn(&'static ModelSchema) -> Vec<WhereExpr> + Send + Sync),
     ctx: &'a SerializerContext,
 }
 
@@ -364,11 +370,7 @@ pub enum PrefetchRun<'a> {
     /// queryset fit, or why not.
     Checked(Result<&'static str, String>),
     /// The query that fills the field.
-    Load(
-        std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<(), crate::sql::ExecError>> + Send + 'a>,
-        >,
-    ),
+    Load(Pin<Box<dyn Future<Output = Result<(), ExecError>> + Send + 'a>>),
 }
 
 impl<'a, S: ModelSerializer> PrefetchBatch<'a, S> {
@@ -386,11 +388,9 @@ impl<'a, S: ModelSerializer> PrefetchBatch<'a, S> {
     #[cfg(any(feature = "admin", feature = "tenancy"))]
     pub(crate) fn load(
         (models, out): (&'a [S::Model], &'a mut [S]),
-        pool: &'a crate::sql::Pool,
+        pool: &'a Pool,
         children: Option<&'a ChildQuery>,
-        scope: &'a (dyn Fn(&'static crate::core::ModelSchema) -> Vec<crate::core::WhereExpr>
-                 + Send
-                 + Sync),
+        scope: &'a (dyn Fn(&'static ModelSchema) -> Vec<WhereExpr> + Send + Sync),
         ctx: &'a SerializerContext,
     ) -> Self {
         Self {
@@ -413,10 +413,9 @@ impl<'a, S: ModelSerializer> PrefetchBatch<'a, S> {
     ) -> PrefetchRun<'a>
     where
         S: Send,
-        S::Model: crate::core::Model + crate::sql::HasPkValue + Sync,
+        S::Model: crate::core::Model + HasPkValue + Sync,
         I: ModelSerializer,
-        I::Model:
-            crate::core::Model + crate::sql::DecodeModel + crate::sql::HasPkValue + Send + 'static,
+        I::Model: crate::core::Model + crate::sql::DecodeModel + HasPkValue + Send + 'static,
     {
         let children = match self.children {
             None => None,
@@ -437,7 +436,7 @@ impl<'a, S: ModelSerializer> PrefetchBatch<'a, S> {
                         .to_owned(),
                 ));
             }
-            let checked = crate::sql::check_prefetch_related::<S::Model, I::Model>(relation)
+            let checked = sql::check_prefetch_related::<S::Model, I::Model>(relation)
                 .map(|()| <I::Model as crate::core::Model>::SCHEMA.table);
             return PrefetchRun::Checked(checked.map_err(|e| e.to_string()));
         };
@@ -446,8 +445,7 @@ impl<'a, S: ModelSerializer> PrefetchBatch<'a, S> {
             qs = qs.where_raw(scope);
         }
         PrefetchRun::Load(Box::pin(async move {
-            let kids =
-                crate::sql::prefetch_related_of(load.models, relation, &qs, load.pool).await?;
+            let kids = sql::prefetch_related_of(load.models, relation, &qs, load.pool).await?;
             for (s, kids) in load.out.iter_mut().zip(kids) {
                 set(s, &kids, load.ctx);
             }
@@ -458,18 +456,14 @@ impl<'a, S: ModelSerializer> PrefetchBatch<'a, S> {
 
 /// The work [`ModelSerializer::computed_batch`] returns.
 #[doc(hidden)]
-pub type ComputedBatch<'a> = std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<(), crate::sql::ExecError>> + Send + 'a>,
->;
+pub type ComputedBatch<'a> = Pin<Box<dyn Future<Output = Result<(), ExecError>> + Send + 'a>>;
 
 /// A `computed_batch` function's answer as `pk text → value`, so each row
 /// finds its own by its key.
 #[doc(hidden)]
-pub fn computed_by_key<K, T>(
-    map: std::collections::HashMap<K, T>,
-) -> std::collections::HashMap<String, T>
+pub fn computed_by_key<K, T>(map: HashMap<K, T>) -> HashMap<String, T>
 where
-    K: Into<crate::core::SqlValue>,
+    K: Into<SqlValue>,
 {
     map.into_iter()
         .map(|(k, v)| (k.into().to_display_string(), v))
@@ -590,9 +584,9 @@ pub trait ModelSerializer: serde::Serialize + Sized {
 
     /// The key a `many(writable)` relation links `model` by.
     #[doc(hidden)]
-    fn link_owner(model: &Self::Model) -> crate::core::SqlValue {
+    fn link_owner(model: &Self::Model) -> SqlValue {
         let _ = model;
-        crate::core::SqlValue::Null
+        SqlValue::Null
     }
 
     /// Set the `many(writable)` field a body calls `key`.
@@ -615,7 +609,7 @@ pub trait ModelSerializer: serde::Serialize + Sized {
         models: &'a [Self::Model],
         out: &'a mut [Self],
         ctx: &'a SerializerContext,
-        pool: &'a crate::sql::Pool,
+        pool: &'a Pool,
     ) -> Option<ComputedBatch<'a>> {
         let _ = (models, out, ctx, pool);
         None
@@ -722,13 +716,7 @@ pub trait ModelSerializer: serde::Serialize + Sized {
     fn check_in_tx<'a>(
         &'a self,
         ctx: &'a mut ValidateCtx<'_>,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = Result<(), crate::api::viewset::HookError>>
-                + Send
-                + 'a,
-        >,
-    > {
+    ) -> Pin<Box<dyn Future<Output = Result<(), crate::api::viewset::HookError>> + Send + 'a>> {
         let _ = ctx;
         Box::pin(async { Ok(()) })
     }
@@ -775,12 +763,13 @@ pub trait ModelSerializer: serde::Serialize + Sized {
 /// A failed query returns `Err` rather than reporting "no
 /// collision".
 pub async fn check_unique_together<E: crate::sql::ReusableExecutor>(
-    schema: &'static crate::core::ModelSchema,
-    values: &std::collections::HashMap<&'static str, crate::core::SqlValue>,
-    exclude_pk: Option<&crate::core::SqlValue>,
+    schema: &'static ModelSchema,
+    values: &HashMap<&'static str, SqlValue>,
+    exclude_pk: Option<&SqlValue>,
     mut executor: E,
 ) -> Result<(), FormErrors> {
-    use crate::core::{Filter, Op, SqlValue};
+    use crate::core::Filter;
+    use crate::core::Op;
     use futures_util::FutureExt as _;
 
     let mut errors = FormErrors::default();
@@ -826,23 +815,18 @@ pub async fn check_unique_together<E: crate::sql::ReusableExecutor>(
         }
 
         // Through the ORM: a raw `SELECT 1` decoded as i64 failed on PG's INT4.
-        let select =
-            crate::core::SelectQuery::new(schema).where_clause(crate::core::WhereExpr::And(
-                predicates
-                    .into_iter()
-                    .map(crate::core::WhereExpr::Predicate)
-                    .collect(),
-            ));
+        let select = crate::core::SelectQuery::new(schema).where_clause(WhereExpr::And(
+            predicates.into_iter().map(WhereExpr::Predicate).collect(),
+        ));
         // Boxed: an `E::Exec` held across the `.await` would make the future not `Send`.
-        let hits =
-            crate::sql::count_rows_on(executor.again(), &crate::core::CountQuery::exists(select))
-                .boxed()
-                .await
-                .map_err(|e| {
-                    let mut errs = FormErrors::default();
-                    errs.add_non_field(format!("unique_together check failed: {e}"));
-                    errs
-                })?;
+        let hits = sql::count_rows_on(executor.again(), &crate::core::CountQuery::exists(select))
+            .boxed()
+            .await
+            .map_err(|e| {
+                let mut errs = FormErrors::default();
+                errs.add_non_field(format!("unique_together check failed: {e}"));
+                errs
+            })?;
         if hits > 0 {
             errors.add_non_field(format!(
                 "The fields {} must be unique together.",
@@ -878,8 +862,8 @@ pub async fn check_unique_together<E: crate::sql::ReusableExecutor>(
 /// assert_eq!(url, "/api/posts/42");
 /// ```
 #[must_use]
-pub fn hyperlink_url(template: &str, pk: &crate::core::SqlValue) -> String {
-    crate::http::url_codec::fill_pk_segment(template, &render_pk(pk))
+pub fn hyperlink_url(template: &str, pk: &SqlValue) -> String {
+    url_codec::fill_pk_segment(template, &render_pk(pk))
 }
 
 /// Add a `url` field, built from the primary key, and one
@@ -921,7 +905,7 @@ pub fn hyperlinked_to_value(
     mut base: Value,
     self_template: &str,
     pk_field: &str,
-    fk_templates: &std::collections::HashMap<&str, &str>,
+    fk_templates: &HashMap<&str, &str>,
 ) -> Value {
     let obj = base
         .as_object_mut()
@@ -929,8 +913,8 @@ pub fn hyperlinked_to_value(
 
     // The object's own URL, from base[pk_field].
     if let Some(pk_val) = obj.get(pk_field) {
-        let url = crate::http::url_codec::fill_pk_segment(self_template, &render_pk_json(pk_val));
-        obj.insert("url".into(), serde_json::Value::String(url));
+        let url = url_codec::fill_pk_segment(self_template, &render_pk_json(pk_val));
+        obj.insert("url".into(), Value::String(url));
     }
 
     // One `<field>_url` per template. A missing or null FK gives a
@@ -939,7 +923,7 @@ pub fn hyperlinked_to_value(
         let url_key = format!("{fk_field}_url");
         match obj.get(*fk_field) {
             Some(v) if !v.is_null() => {
-                let url = crate::http::url_codec::fill_pk_segment(template, &render_pk_json(v));
+                let url = url_codec::fill_pk_segment(template, &render_pk_json(v));
                 obj.insert(url_key, Value::String(url));
             }
             _ => {
@@ -951,8 +935,7 @@ pub fn hyperlinked_to_value(
     base
 }
 
-fn render_pk(pk: &crate::core::SqlValue) -> String {
-    use crate::core::SqlValue;
+fn render_pk(pk: &SqlValue) -> String {
     match pk {
         SqlValue::I16(v) => v.to_string(),
         SqlValue::I32(v) => v.to_string(),
@@ -979,53 +962,41 @@ fn render_pk_json(v: &Value) -> String {
 #[cfg(test)]
 mod hyperlinked_tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn hyperlink_url_substitutes_i64_pk() {
-        let url = hyperlink_url("/api/posts/{pk}", &crate::core::SqlValue::I64(42));
+        let url = hyperlink_url("/api/posts/{pk}", &SqlValue::I64(42));
         assert_eq!(url, "/api/posts/42");
     }
 
     #[test]
     fn hyperlink_url_substitutes_string_pk() {
-        let url = hyperlink_url(
-            "/users/{pk}",
-            &crate::core::SqlValue::String("alice".into()),
-        );
+        let url = hyperlink_url("/users/{pk}", &SqlValue::String("alice".into()));
         assert_eq!(url, "/users/alice");
     }
 
     #[test]
     fn hyperlink_urls_encode_a_string_pk_as_one_segment() {
-        let pk = crate::core::SqlValue::String("a/../admin".into());
+        let pk = SqlValue::String("a/../admin".into());
         assert_eq!(hyperlink_url("/u/{pk}", &pk), "/u/a%2F..%2Fadmin");
-        let mut fks = std::collections::HashMap::new();
+        let mut fks = HashMap::new();
         fks.insert("tag", "/t/{pk}");
-        let out = hyperlinked_to_value(
-            serde_json::json!({"id": "x?y=1", "tag": "é #"}),
-            "/u/{pk}",
-            "id",
-            &fks,
-        );
+        let out = hyperlinked_to_value(json!({"id": "x?y=1", "tag": "é #"}), "/u/{pk}", "id", &fks);
         assert_eq!(out["url"], "/u/x%3Fy%3D1");
         assert_eq!(out["tag_url"], "/t/%C3%A9%20%23");
     }
 
     #[test]
     fn hyperlink_url_substitutes_every_occurrence() {
-        let url = hyperlink_url("/posts/{pk}/comments/{pk}", &crate::core::SqlValue::I64(7));
+        let url = hyperlink_url("/posts/{pk}/comments/{pk}", &SqlValue::I64(7));
         assert_eq!(url, "/posts/7/comments/7");
     }
 
     #[test]
     fn hyperlinked_to_value_adds_url_field_for_self() {
-        let base = serde_json::json!({"id": 42, "title": "Hi"});
-        let out = hyperlinked_to_value(
-            base,
-            "/api/posts/{pk}",
-            "id",
-            &std::collections::HashMap::new(),
-        );
+        let base = json!({"id": 42, "title": "Hi"});
+        let out = hyperlinked_to_value(base, "/api/posts/{pk}", "id", &HashMap::new());
         assert_eq!(out["url"], "/api/posts/42");
         // The original fields stay.
         assert_eq!(out["id"], 42);
@@ -1034,13 +1005,13 @@ mod hyperlinked_tests {
 
     #[test]
     fn hyperlinked_to_value_adds_fk_url_keys() {
-        let base = serde_json::json!({
+        let base = json!({
             "id": 1,
             "title": "Hi",
             "author_id": 7,
-            "section_id": serde_json::Value::Null,
+            "section_id": Value::Null,
         });
-        let mut fks: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+        let mut fks: HashMap<&str, &str> = HashMap::new();
         fks.insert("author_id", "/users/{pk}");
         fks.insert("section_id", "/sections/{pk}");
         let out = hyperlinked_to_value(base, "/posts/{pk}", "id", &fks);
@@ -1053,25 +1024,15 @@ mod hyperlinked_tests {
     fn hyperlinked_to_value_handles_missing_pk_key_gracefully() {
         // No `id` in the input means no `url` in the output, and no
         // panic.
-        let base = serde_json::json!({"title": "Hi"});
-        let out = hyperlinked_to_value(
-            base,
-            "/api/posts/{pk}",
-            "id",
-            &std::collections::HashMap::new(),
-        );
+        let base = json!({"title": "Hi"});
+        let out = hyperlinked_to_value(base, "/api/posts/{pk}", "id", &HashMap::new());
         assert_eq!(out.get("url"), None);
     }
 
     #[test]
     fn hyperlinked_to_value_supports_string_pk() {
-        let base = serde_json::json!({"slug": "hello", "title": "Hello"});
-        let out = hyperlinked_to_value(
-            base,
-            "/posts/{pk}",
-            "slug",
-            &std::collections::HashMap::new(),
-        );
+        let base = json!({"slug": "hello", "title": "Hello"});
+        let out = hyperlinked_to_value(base, "/posts/{pk}", "slug", &HashMap::new());
         assert_eq!(out["url"], "/posts/hello");
     }
 }

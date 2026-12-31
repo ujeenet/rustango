@@ -1,5 +1,6 @@
 //! Parsed policy values: email domains, emails and plain token lists.
 
+use crate::sql::UnsavedRow;
 use std::fmt;
 use std::str::FromStr;
 
@@ -373,8 +374,8 @@ impl fmt::Display for EmailAddr {
     }
 }
 
-impl From<crate::sql::UnsavedRow> for PolicyError {
-    fn from(e: crate::sql::UnsavedRow) -> Self {
+impl From<UnsavedRow> for PolicyError {
+    fn from(e: UnsavedRow) -> Self {
         Self(e.to_string())
     }
 }

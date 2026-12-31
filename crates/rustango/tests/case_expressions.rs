@@ -7,7 +7,8 @@
 use rustango::core::{
     case::{case, value},
     funcs::lower,
-    Assignment, Column as _, Expr, Filter, Model as _, Op, SqlValue, UpdateQuery, WhereExpr, F,
+    Assignment, Column as _, Expr, Filter, Model as _, Op, QueryError, SqlValue, UpdateQuery,
+    WhereExpr, F,
 };
 use rustango::sql::{Dialect, MySql, Postgres, SqlError, Sqlite};
 use rustango::Model;
@@ -285,7 +286,7 @@ fn unknown_column_inside_case_when_predicate_is_caught() {
         .compile()
         .unwrap_err();
     assert!(
-        matches!(err, rustango::core::QueryError::UnknownField { ref field, .. }
+        matches!(err, QueryError::UnknownField { ref field, .. }
                  if field == "nope_col"),
         "expected UnknownField for the WHEN-predicate column, got: {err:?}",
     );
@@ -304,7 +305,7 @@ fn unknown_column_inside_case_then_branch_is_caught() {
         .compile()
         .unwrap_err();
     assert!(
-        matches!(err, rustango::core::QueryError::UnknownField { ref field, .. }
+        matches!(err, QueryError::UnknownField { ref field, .. }
                  if field == "nope_then"),
         "expected UnknownField for the THEN F() ref, got: {err:?}",
     );
@@ -323,7 +324,7 @@ fn unknown_column_inside_case_default_is_caught() {
         .compile()
         .unwrap_err();
     assert!(
-        matches!(err, rustango::core::QueryError::UnknownField { ref field, .. }
+        matches!(err, QueryError::UnknownField { ref field, .. }
                  if field == "nope_default"),
         "expected UnknownField for the default F() ref, got: {err:?}",
     );

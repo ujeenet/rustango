@@ -2,14 +2,19 @@
 //! deleted user go with it, and one operator stays active. The delete page,
 //! the bulk actions and the inline rows share it.
 
+#[cfg(feature = "sso")]
+use crate::auth::sso::link::UserLinks;
 use crate::core::{ModelSchema, SqlValue};
 use crate::sql::{ExecError, Pool, PoolTx};
+#[cfg(feature = "tenancy")]
+use crate::tenancy::operators::AdminOperatorWrite;
+use serde_json::Value;
 
 /// Read before the write's transaction; [`Self::before`] runs in it.
 pub(super) struct AccountRemoval {
     /// The links a hard delete takes along (a soft delete keeps them).
     #[cfg(feature = "sso")]
-    links: Option<crate::auth::sso::link::UserLinks>,
+    links: Option<UserLinks>,
 }
 
 impl AccountRemoval {
@@ -20,7 +25,7 @@ impl AccountRemoval {
             links: if model.soft_delete_column.is_some() {
                 None
             } else {
-                crate::auth::sso::link::UserLinks::of(pool, model.table).await?
+                UserLinks::of(pool, model.table).await?
             },
         })
     }
@@ -31,7 +36,7 @@ impl AccountRemoval {
         &self,
         tx: &mut PoolTx<'_>,
         table: &str,
-        rows: &[serde_json::Value],
+        rows: &[Value],
         pks: &[SqlValue],
     ) -> Result<AccountsLeft, ExecError> {
         let left = AccountsLeft::lock(tx, table, rows).await?;
@@ -47,7 +52,7 @@ impl AccountRemoval {
 #[must_use = "`check` must run after the write"]
 pub(super) struct AccountsLeft {
     #[cfg(feature = "tenancy")]
-    operators: crate::tenancy::operators::AdminOperatorWrite,
+    operators: AdminOperatorWrite,
 }
 
 impl AccountsLeft {
@@ -59,11 +64,11 @@ impl AccountsLeft {
     pub(super) async fn lock(
         tx: &mut PoolTx<'_>,
         table: &str,
-        rows: &[serde_json::Value],
+        rows: &[Value],
     ) -> Result<Self, ExecError> {
         Ok(Self {
             #[cfg(feature = "tenancy")]
-            operators: crate::tenancy::operators::AdminOperatorWrite::lock(tx, table, rows).await?,
+            operators: AdminOperatorWrite::lock(tx, table, rows).await?,
         })
     }
 

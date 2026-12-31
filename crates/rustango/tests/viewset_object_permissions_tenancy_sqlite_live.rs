@@ -6,19 +6,22 @@
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use axum::http::request::Parts;
+use rustango::testkit;
+use serde_json::Value;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::header::{AUTHORIZATION, HOST};
 use axum::http::{Request, StatusCode};
-use axum::Router;
+use axum::{Extension, Router};
 use rustango::api::viewset::ViewSet;
-use rustango::auth::AuthenticatedUser;
 use rustango::auth::User;
+use rustango::auth::{AuthenticatedUser, UserId};
 use rustango::core::tenant::{Org, TenantSlug};
 use rustango::core::Model as _;
-use rustango::sql::Auto;
 use rustango::sql::FetcherPool as _;
+use rustango::sql::{Auto, Pool};
 use rustango::tenancy::auth_backends::{AuthBackend, ModelBackend};
 use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
@@ -37,7 +40,7 @@ pub struct Note {
 }
 
 /// Only a superuser of this tenant sees a note.
-fn superuser_view(parts: &axum::http::request::Parts, _: Option<&serde_json::Value>) -> bool {
+fn superuser_view(parts: &Parts, _: Option<&Value>) -> bool {
     rustango::auth::object_permissions::is_superuser(parts)
 }
 rustango::register_object_permission!("vopt_note", "view", superuser_view);
@@ -52,7 +55,7 @@ fn org_id(slug: &str) -> i64 {
 }
 
 fn org(slug: &str) -> Org {
-    rustango::testkit::org_with(|o| {
+    testkit::org_with(|o| {
         o.id = Auto::Set(org_id(slug));
         o.slug = slug.to_owned();
         o.display_name = slug.to_owned();
@@ -67,11 +70,7 @@ struct HostOrPrefix;
 
 #[async_trait::async_trait]
 impl OrgResolver for HostOrPrefix {
-    async fn resolve(
-        &self,
-        parts: &axum::http::request::Parts,
-        _registry: &rustango::sql::Pool,
-    ) -> Result<Option<Org>, TenancyError> {
+    async fn resolve(&self, parts: &Parts, _registry: &Pool) -> Result<Option<Org>, TenancyError> {
         let host = parts
             .headers
             .get(HOST)
@@ -97,9 +96,7 @@ fn app(ns: &str, outer: Option<(AuthenticatedUser, &str)>) -> (Router, String) {
 fn app_bound(ns: &str, outer: Option<(AuthenticatedUser, TenantSlug)>) -> (Router, String) {
     app_layered(ns, |router| match outer {
         // An app layer that already decided who the caller is, for one tenant.
-        Some((user, tenant)) => router
-            .layer(axum::Extension(user))
-            .layer(axum::Extension(tenant)),
+        Some((user, tenant)) => router.layer(Extension(user)).layer(Extension(tenant)),
         None => {
             let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend)];
             router.require_auth(backends)
@@ -131,25 +128,25 @@ fn app_layered(ns: &str, outer: impl FnOnce(Router) -> Router) -> (Router, Strin
         .merge(vs().tenant_router("/beta/api/notes"))
         .merge(users().tenant_router("/api/users"))
         .merge(users().tenant_router("/beta/api/users"));
-    (outer(router).layer(axum::Extension(ctx)), template)
+    (outer(router).layer(Extension(ctx)), template)
 }
 
 /// A tenant database with one note and one superuser `ann`.
-async fn tenant(url: &str) -> rustango::sql::Pool {
-    let pool = rustango::sql::Pool::connect(url).await.expect("tenant db");
-    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
+async fn tenant(url: &str) -> Pool {
+    let pool = Pool::connect(url).await.expect("tenant db");
+    testkit::create_tables_for::<User>(&pool)
         .await
         .expect("users");
-    rustango::testkit::create_tables_for::<Note>(&pool)
+    testkit::create_tables_for::<Note>(&pool)
         .await
         .expect("notes");
-    let mut ann = rustango::testkit::user();
+    let mut ann = testkit::user();
     ann.username = "ann".into();
     ann.password_hash =
         rustango::auth::passwords::hash(&secrets::password("s3cret")).expect("hash");
     ann.is_superuser = true;
     ann.insert(&pool).await.expect("ann");
-    let mut bob = rustango::testkit::user();
+    let mut bob = testkit::user();
     bob.username = "bob".into();
     bob.insert(&pool).await.expect("bob");
     let mut note = Note {
@@ -184,14 +181,14 @@ async fn count(
     let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
         .await
         .unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
     Ok(body["count"].as_i64().expect("count"))
 }
 
 /// A superuser of `alpha` is one there, by host or by prefix, and refused on `beta`.
 #[tokio::test]
 async fn a_credential_counts_only_on_its_own_tenant() {
-    let su = AuthenticatedUser::new(rustango::auth::UserId::new(1), "ann").superuser(true);
+    let su = AuthenticatedUser::new(UserId::new(1), "ann").superuser(true);
     let (app, template) = app("outer", Some((su, "alpha")));
     let _alpha = tenant(&template.replace("{slug}", "alpha")).await;
     let _beta = tenant(&template.replace("{slug}", "beta")).await;
@@ -218,7 +215,7 @@ async fn a_credential_counts_only_on_its_own_tenant() {
 /// it cannot grant superuser there through the field rules.
 #[tokio::test]
 async fn a_credential_for_another_tenant_cannot_write() {
-    let su = AuthenticatedUser::new(rustango::auth::UserId::new(1), "ann").superuser(true);
+    let su = AuthenticatedUser::new(UserId::new(1), "ann").superuser(true);
     let (app, template) = app("write", Some((su, "alpha")));
     let _alpha = tenant(&template.replace("{slug}", "alpha")).await;
     let beta = tenant(&template.replace("{slug}", "beta")).await;
@@ -265,12 +262,12 @@ async fn an_agent_is_never_an_api_superuser_on_its_tenant() {
         org_id: org_id("alpha"),
         skills: Vec::new(),
         tools: Vec::new(),
-        user_id: Some(rustango::auth::UserId::new(1)),
+        user_id: Some(UserId::new(1)),
         jti: "raw:5".into(),
         secret_prefix: "abcd1234".into(),
     };
-    let su = AuthenticatedUser::new(rustango::auth::UserId::new(1), "ann").superuser(true);
-    let (as_agent, template) = app_layered("agent", |r| r.layer(axum::Extension(agent)));
+    let su = AuthenticatedUser::new(UserId::new(1), "ann").superuser(true);
+    let (as_agent, template) = app_layered("agent", |r| r.layer(Extension(agent)));
     let (as_su, _) = app_bound("agent", Some((su, alpha())));
     let pool = tenant(&template.replace("{slug}", "alpha")).await;
     let ann = User::objects()
@@ -338,12 +335,12 @@ fn dispatched(router: Router, slug: &'static str) -> Router {
 #[tokio::test]
 async fn a_tenant_superuser_is_nobody_on_a_shared_pool() {
     let shared = tenant("sqlite:file:vopt_shared?mode=memory&cache=shared").await;
-    let su = AuthenticatedUser::new(rustango::auth::UserId::new(1), "ann").superuser(true);
+    let su = AuthenticatedUser::new(UserId::new(1), "ann").superuser(true);
     let router = ViewSet::for_model(Note::SCHEMA, &["id", "title"])
         .allow_anonymous()
         .router("/shared/notes", shared)
-        .layer(axum::Extension(su))
-        .layer(axum::Extension(TenantSlug::new(org_id("alpha"), "alpha")));
+        .layer(Extension(su))
+        .layer(Extension(TenantSlug::new(org_id("alpha"), "alpha")));
     let app = dispatched(router, "alpha");
     assert_eq!(
         count(&app, "alpha.localhost", "/shared/notes", None).await,
@@ -356,7 +353,7 @@ async fn a_tenant_superuser_is_nobody_on_a_shared_pool() {
 /// tenant that reused the slug, as `require_auth` refuses it.
 #[tokio::test]
 async fn a_credential_of_a_purged_tenant_is_refused_on_its_heir() {
-    let su = AuthenticatedUser::new(rustango::auth::UserId::new(1), "ann").superuser(true);
+    let su = AuthenticatedUser::new(UserId::new(1), "ann").superuser(true);
     let (app, template) = app_bound("heir", Some((su, TenantSlug::new(99, "alpha"))));
     let _alpha = tenant(&template.replace("{slug}", "alpha")).await;
     for (host, path) in [

@@ -27,6 +27,7 @@
 #![cfg(feature = "jobs-postgres")]
 
 use rustango::jobs::DatabaseJobQueue;
+use rustango::sql;
 use rustango::sql::Pool;
 
 /// Skip when unconfigured; **fail loudly** when configured but
@@ -54,7 +55,7 @@ async fn concurrent_ensure_table_all_succeed() {
     // Start from nothing, so every task races to create rather than
     // finding the object already there — which is the only window the
     // bug lives in.
-    rustango::sql::raw_execute_pool("DROP TABLE IF EXISTS rustango_jobs", Vec::new(), &pool)
+    sql::raw_execute_pool("DROP TABLE IF EXISTS rustango_jobs", Vec::new(), &pool)
         .await
         .expect("drop");
 
@@ -84,7 +85,7 @@ async fn concurrent_ensure_table_all_succeed() {
     // And it really did build the thing, rather than swallowing an
     // error that happened to mean something else. Without this the test
     // would pass if `ensure_table` silently did nothing.
-    let rows: Vec<(i64,)> = rustango::sql::raw_query_pool(
+    let rows: Vec<(i64,)> = sql::raw_query_pool(
         "SELECT COUNT(*)::bigint FROM pg_class WHERE relname = 'rustango_jobs_pickup_idx'",
         Vec::new(),
         &pool,
@@ -111,10 +112,10 @@ async fn an_ordinary_unique_violation_is_still_an_error() {
         return;
     };
 
-    rustango::sql::raw_execute_pool("DROP TABLE IF EXISTS dup_probe_1458", Vec::new(), &pool)
+    sql::raw_execute_pool("DROP TABLE IF EXISTS dup_probe_1458", Vec::new(), &pool)
         .await
         .expect("drop");
-    rustango::sql::raw_execute_pool(
+    sql::raw_execute_pool(
         "CREATE TABLE dup_probe_1458 (k TEXT PRIMARY KEY)",
         Vec::new(),
         &pool,
@@ -123,10 +124,10 @@ async fn an_ordinary_unique_violation_is_still_an_error() {
     .expect("create");
 
     let insert = "INSERT INTO dup_probe_1458 (k) VALUES ('same')";
-    rustango::sql::raw_execute_pool(insert, Vec::new(), &pool)
+    sql::raw_execute_pool(insert, Vec::new(), &pool)
         .await
         .expect("first insert");
-    let second = rustango::sql::raw_execute_pool(insert, Vec::new(), &pool).await;
+    let second = sql::raw_execute_pool(insert, Vec::new(), &pool).await;
 
     assert!(
         second.is_err(),
@@ -134,5 +135,5 @@ async fn an_ordinary_unique_violation_is_still_an_error() {
          23505 to `pg_class_relname_nsp_index` is what keeps that true"
     );
 
-    let _ = rustango::sql::raw_execute_pool("DROP TABLE dup_probe_1458", Vec::new(), &pool).await;
+    let _ = sql::raw_execute_pool("DROP TABLE dup_probe_1458", Vec::new(), &pool).await;
 }

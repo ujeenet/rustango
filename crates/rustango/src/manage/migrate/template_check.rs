@@ -1,6 +1,8 @@
 //! `check --templates`: load every template the app would load and
 //! report each syntax error and unknown name with its file and line.
 
+#[cfg(feature = "_tera")]
+use crate::templates::extensions;
 use std::io::Write;
 #[cfg(feature = "_tera")]
 use std::path::Path;
@@ -85,7 +87,7 @@ fn run<W: Write>(dirs: &[PathBuf], w: &mut W) -> Result<(), MigrateError> {
     writeln!(w, "checking templates...")?;
     let mut failed = 0usize;
     for (set, sources) in builtin_sets() {
-        match crate::templates::extensions::builtin_html_tera(sources.iter().copied()) {
+        match extensions::builtin_html_tera(sources.iter().copied()) {
             Ok(t) => writeln!(
                 w,
                 "  ok    built-in {set}: {} template(s)",
@@ -154,7 +156,7 @@ fn builtin_sets() -> Vec<(&'static str, &'static [(&'static str, &'static str)])
 fn load_dir(dir: &Path) -> Result<usize, String> {
     let mut tera = check_tera();
     let glob = format!("{}/**/*", dir.display().to_string().trim_end_matches('/'));
-    match crate::templates::extensions::load_glob(&mut tera, &glob) {
+    match extensions::load_glob(&mut tera, &glob) {
         Ok(()) => Ok(tera.get_template_names().count()),
         Err(e) => Err(e
             .to_string()
@@ -167,7 +169,7 @@ fn load_dir(dir: &Path) -> Result<usize, String> {
 /// the check loads, it does not render.
 #[cfg(feature = "_tera")]
 fn check_tera() -> tera::Tera {
-    let mut tera = crate::templates::extensions::html_tera();
+    let mut tera = extensions::html_tera();
     let translator =
         std::sync::Arc::new(crate::i18n::Translator::new(crate::i18n::Locale::new("en")));
     crate::i18n::tera_tags::register(&mut tera, translator);
@@ -179,6 +181,7 @@ fn check_tera() -> tera::Tera {
 #[cfg(all(test, feature = "template_views"))]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| (*s).to_owned()).collect()
@@ -194,13 +197,13 @@ mod tests {
     #[test]
     fn good_templates_pass() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
+        fs::write(
             dir.path().join("base.html"),
             "<b>{% block c %}{% endblock %}</b>",
         )
         .unwrap();
-        std::fs::create_dir(dir.path().join("blog")).unwrap();
-        std::fs::write(
+        fs::create_dir(dir.path().join("blog")).unwrap();
+        fs::write(
             dir.path().join("blog/post.html"),
             r#"{% extends "base.html" %}{% block c %}{{ n | intcomma }} {{ t | truncatewords(count=3) }}{% endblock %}"#,
         )
@@ -215,9 +218,9 @@ mod tests {
     #[test]
     fn syntax_errors_in_every_file_are_reported_with_file_and_line() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.html"), "ok\n{% if x %}\nno end").unwrap();
-        std::fs::write(dir.path().join("b.html"), "line1\nline2 {{ x | }}").unwrap();
-        std::fs::write(dir.path().join("c.html"), "fine").unwrap();
+        fs::write(dir.path().join("a.html"), "ok\n{% if x %}\nno end").unwrap();
+        fs::write(dir.path().join("b.html"), "line1\nline2 {{ x | }}").unwrap();
+        fs::write(dir.path().join("c.html"), "fine").unwrap();
         let (r, out) = run_on(dir.path());
         assert!(r.is_err(), "{out}");
         let d = dir.path().display();
@@ -228,7 +231,7 @@ mod tests {
     #[test]
     fn unknown_filters_functions_and_includes_are_reported() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
+        fs::write(
             dir.path().join("p.html"),
             "{{ x | no_such_filter }}\n{{ no_such_fn() }}\n{% include \"missing.html\" %}",
         )
@@ -253,7 +256,7 @@ mod tests {
         if cfg!(feature = "_http_layers") {
             src.push_str(r#" {{ asset_url(name="a.css") }}"#);
         }
-        std::fs::write(dir.path().join("p.html"), src).unwrap();
+        fs::write(dir.path().join("p.html"), src).unwrap();
         let (r, out) = run_on(dir.path());
         assert!(r.is_ok(), "{out}");
     }

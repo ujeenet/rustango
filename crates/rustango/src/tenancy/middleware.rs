@@ -26,6 +26,10 @@
 //! }
 //! ```
 
+use crate::auth::bearer::Sent;
+#[cfg(feature = "sso")]
+use crate::tenancy::impersonation_handoff::JtiBlacklist;
+use crate::tenancy::session::SessionSecret;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -34,17 +38,17 @@ use axum::http::request::Parts;
 use axum::http::{Extensions, Request};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::Router;
+use axum::{middleware, Router};
 
 use crate::http::api_errors::ApiError;
-use crate::sql::Pool;
+use crate::sql::{schema_alias, Pool};
 use crate::tenancy::extractors::{MountedTenantContext, TenantRejection};
 
 pub use crate::auth::principal::{AuthenticatedUser, CurrentUser};
 
 use super::auth_backends::{AuthError, BoxedBackend};
 use super::TenancyError;
-use crate::auth::permissions;
+use crate::auth::{bearer, permissions, SubjectResolver};
 use crate::core::tenant::{Org, TenantSlug};
 
 // ------------------------------------------------------------------ Tenant pool resolution
@@ -87,8 +91,8 @@ impl crate::core::tenant::MountedLookup for crate::core::tenant::Mounted {
 
 /// Signing keys and registry pool of the mounted tenant context.
 pub(crate) struct SessionKeys<'a> {
-    pub session: &'a crate::tenancy::session::SessionSecret,
-    pub operator: &'a crate::tenancy::session::SessionSecret,
+    pub session: &'a SessionSecret,
+    pub operator: &'a SessionSecret,
     pub registry: Pool,
     /// The context's store of spent handoff ids.
     #[cfg(feature = "sso")]
@@ -98,8 +102,8 @@ pub(crate) struct SessionKeys<'a> {
 #[cfg(feature = "sso")]
 impl SessionKeys<'_> {
     /// Where this context's SSO hand-offs are spent.
-    pub(crate) fn spent(&self) -> crate::tenancy::impersonation_handoff::JtiBlacklist {
-        crate::tenancy::impersonation_handoff::JtiBlacklist::with_store(Arc::clone(self.jti))
+    pub(crate) fn spent(&self) -> JtiBlacklist {
+        JtiBlacklist::with_store(Arc::clone(self.jti))
     }
 }
 
@@ -125,7 +129,6 @@ pub(crate) async fn request_pool(
 /// reject — an unresolvable tenant is exactly the case where guessing
 /// is what the vulnerability was.
 async fn tenant_pool(parts: &Parts, ext: &Extensions) -> Result<(Arc<Org>, Pool), Response> {
-    use crate::tenancy::extractors::TenantRejection;
     let resolved = async {
         let org = request_org(parts, ext)
             .await
@@ -231,11 +234,11 @@ async fn auth_middleware(
     }
     restore(&mut parts.extensions, outer_tenant);
     restore(&mut parts.extensions, outer_ip);
-    let sent = crate::auth::bearer::Sent::of(&parts.headers);
+    let sent = Sent::of(&parts.headers);
     let mut req = Request::from_parts(parts, body);
 
     if let Some(resp) = error_response {
-        return crate::auth::bearer::challenge(resp, sent);
+        return bearer::challenge(resp, sent);
     }
 
     match authenticated {
@@ -246,13 +249,13 @@ async fn auth_middleware(
             req.extensions_mut().insert(user);
             req.extensions_mut().insert(tenant);
             // A bare connection in the handler names this tenant's schemas.
-            crate::sql::schema_alias::with_pool_schema_names(&pool, next.run(req)).await
+            schema_alias::with_pool_schema_names(&pool, next.run(req)).await
         }
-        None if state.required => crate::auth::bearer::challenge(
+        None if state.required => bearer::challenge(
             ApiError::unauthorized("authentication required").into_response(),
             sent,
         ),
-        None => crate::sql::schema_alias::with_pool_schema_names(&pool, next.run(req)).await,
+        None => schema_alias::with_pool_schema_names(&pool, next.run(req)).await,
     }
 }
 
@@ -297,9 +300,9 @@ async fn caller_perms(parts: &mut Parts) -> Result<permissions::CallerPerms, Res
 }
 
 fn unauthenticated(parts: &Parts) -> Response {
-    crate::auth::bearer::challenge(
+    bearer::challenge(
         ApiError::unauthorized("authentication required").into_response(),
-        crate::auth::bearer::Sent::of(&parts.headers),
+        Sent::of(&parts.headers),
     )
 }
 
@@ -399,7 +402,7 @@ pub trait RouterAuthExt<S>: sealed::Sealed {
     /// Publish the [`ActingSubject`](crate::auth::ActingSubject) `resolver`
     /// decides for each signed-in request. Must be placed inside (closer to
     /// handlers than) the auth layer; outside it sees no principal and sets none.
-    fn resolve_subject<R: crate::auth::SubjectResolver>(self, resolver: R) -> Self;
+    fn resolve_subject<R: SubjectResolver>(self, resolver: R) -> Self;
 }
 
 impl<S: Clone + Send + Sync + 'static> RouterAuthExt<S> for Router<S> {
@@ -408,7 +411,7 @@ impl<S: Clone + Send + Sync + 'static> RouterAuthExt<S> for Router<S> {
             backends: Arc::new(backends),
             required: true,
         };
-        self.layer(axum::middleware::from_fn_with_state(state, auth_middleware))
+        self.layer(middleware::from_fn_with_state(state, auth_middleware))
     }
 
     fn optional_auth(self, backends: Vec<BoxedBackend>) -> Self {
@@ -416,18 +419,18 @@ impl<S: Clone + Send + Sync + 'static> RouterAuthExt<S> for Router<S> {
             backends: Arc::new(backends),
             required: false,
         };
-        self.layer(axum::middleware::from_fn_with_state(state, auth_middleware))
+        self.layer(middleware::from_fn_with_state(state, auth_middleware))
     }
 
     fn require_perm(self, rule: impl Into<permissions::PermRule>) -> Self {
         let state = PermState {
             rule: Arc::new(rule.into()),
         };
-        self.layer(axum::middleware::from_fn_with_state(state, perm_middleware))
+        self.layer(middleware::from_fn_with_state(state, perm_middleware))
     }
 
-    fn resolve_subject<R: crate::auth::SubjectResolver>(self, resolver: R) -> Self {
-        self.layer(axum::middleware::from_fn_with_state(
+    fn resolve_subject<R: SubjectResolver>(self, resolver: R) -> Self {
+        self.layer(middleware::from_fn_with_state(
             Arc::new(resolver),
             subject_middleware::<R>,
         ))
@@ -440,7 +443,7 @@ mod sealed {
     impl<S> Sealed for axum::Router<S> {}
 }
 
-async fn subject_middleware<R: crate::auth::SubjectResolver>(
+async fn subject_middleware<R: SubjectResolver>(
     State(resolver): State<Arc<R>>,
     req: Request<Body>,
     next: Next,

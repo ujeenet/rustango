@@ -33,6 +33,7 @@
 //! the clocks within one sixth of `ttl` (5 s at the minimum of 30 s): a
 //! permit counts as lost that long before its key expires.
 
+use std::fmt;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -251,8 +252,8 @@ impl Drop for Permit {
     }
 }
 
-impl std::fmt::Debug for Permit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Permit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Permit")
             .field("lost", &self.is_lost())
             .finish_non_exhaustive()

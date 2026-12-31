@@ -2,6 +2,7 @@
 //! split makes requests slower without a sign of it.
 
 use super::shutdown::ServeOptions;
+use crate::sql;
 use crate::sql::Pool;
 
 /// Why `pool` does not fit the per-core runtime, and what to set.
@@ -13,7 +14,7 @@ pub(crate) fn small_pool(options: ServeOptions, pool: &Pool) -> Option<String> {
          split between {cores} cores, so all cores share them and database requests can be \
          slower than on the shared runtime. Set `[database] pool_max_size` (or {}) to at \
          least {needed}, or `[server] runtime` to \"shared\"",
-        crate::sql::MAX_CONNECTIONS_ENV
+        sql::MAX_CONNECTIONS_ENV
     ))
 }
 
@@ -34,7 +35,7 @@ pub(crate) fn note_small_tenant_pools(
     let Some(cores) = options.cores() else {
         return;
     };
-    let needed = crate::sql::smallest_split_pool(cores);
+    let needed = sql::smallest_split_pool(cores);
     let database = pools.database_pool_max_connections;
     let scoped = pools.scoped_pool_max_connections;
     if (database.min(scoped) as usize) < needed {

@@ -1,6 +1,11 @@
 //! `manage dbmigrate` under tenancy (11.1, 8.3): `apply`, `down`, `status`,
 //! `check --drift` and `sql` work per database, the registry and each tenant.
 
+use super::args;
+use crate::cli_args::Spec;
+use crate::migrate;
+use crate::migrate::v2::{cli, ledger, load};
+use crate::server::shutdown::StopOnSignal;
 use std::io::Write;
 use std::path::Path;
 
@@ -78,7 +83,7 @@ const APPLY_USAGE: &str = "dbmigrate apply [--plan | --dry-run] [--max-failures 
 
 /// Rollout flags (8.3), and whether `--plan` was given.
 fn fleet_flags(args: &[String]) -> Result<(FleetOptions, bool), TenancyError> {
-    let parsed = super::args::parse(
+    let parsed = args::parse(
         args,
         &super::args::Spec {
             verb: "dbmigrate apply",
@@ -219,7 +224,7 @@ async fn apply<DB: TenantDb>(
         return Ok(());
     }
     // SIGTERM or Ctrl-C: each tenant finishes its unit in flight, then it stops (6.11).
-    let on_signal = crate::server::shutdown::StopOnSignal::listen();
+    let on_signal = StopOnSignal::listen();
     fo.stop = Some(on_signal.flag());
     let report = Box::pin(fleet::run_fleet(f.pools, dir, f.registry_url, &fo)).await?;
     drop(on_signal);
@@ -273,7 +278,7 @@ async fn apply<DB: TenantDb>(
     Ok(())
 }
 
-const DOWN: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
+const DOWN: Spec<'static> = Spec {
     verb: "dbmigrate down",
     usage: "dbmigrate down [<n> | --to <id>] (--registry | --tenant <slug> | --all-tenants) \
             [--plan | --dry-run] [--accept-data-loss] [--cascade] [--abandon-fleet-run]   \
@@ -321,7 +326,7 @@ async fn down<DB: TenantDb>(
     }
     let registry = f.pools.registry_pool();
     // SIGTERM or Ctrl-C: the unit in flight finishes, no further database starts.
-    let on_signal = crate::server::shutdown::StopOnSignal::listen();
+    let on_signal = StopOnSignal::listen();
     let cmd = DownCmd {
         back: &back,
         tenants,
@@ -408,7 +413,7 @@ async fn down_locked<DB: TenantDb>(
         })
     };
     // A `down N` rerun while that run is open goes to the same heads.
-    let open = crate::migrate::v2::ledger::fleet_open_down(registry).await?;
+    let open = ledger::fleet_open_down(registry).await?;
     let resumed = match &open {
         Some((id, detail)) => {
             let d: DownDetail = detail
@@ -438,20 +443,20 @@ async fn down_locked<DB: TenantDb>(
         return Box::pin(down_each(f, dir, cmd, &heads, registry, w)).await;
     }
     let run_id = if let Some((id, _)) = resumed {
-        crate::migrate::v2::ledger::fleet_reopen(registry, &id).await?;
+        ledger::fleet_reopen(registry, &id).await?;
         id
     } else {
         if let Some((id, _)) = &open {
-            crate::migrate::v2::ledger::fleet_abandon(registry, id).await?;
+            ledger::fleet_abandon(registry, id).await?;
         }
-        let project = crate::migrate::v2::load::load_project(dir)
+        let project = load::load_project(dir)
             .map_err(|e| TenancyError::Migrate(MigrateError::Validation(e.to_string())))?;
         let id = run::new_run_id();
         let detail = DownDetail {
             spec,
             heads: heads.clone(),
         };
-        crate::migrate::v2::ledger::fleet_open(
+        ledger::fleet_open(
             registry,
             &id,
             crate::migrate::v2::ledger::FleetRun::Down,
@@ -466,7 +471,7 @@ async fn down_locked<DB: TenantDb>(
     let result = fleet::beating(
         registry,
         None,
-        crate::migrate::boxed(|| down_each(f, dir, cmd, &heads, registry, w)),
+        migrate::boxed(|| down_each(f, dir, cmd, &heads, registry, w)),
     )
     .await;
     let state = match &result {
@@ -474,7 +479,7 @@ async fn down_locked<DB: TenantDb>(
         Err(TenancyError::Migrate(MigrateError::Stopped(_))) => "stopped",
         Err(_) => "failed",
     };
-    crate::migrate::v2::ledger::fleet_close(registry, &run_id, state).await?;
+    ledger::fleet_close(registry, &run_id, state).await?;
     result
 }
 
@@ -556,7 +561,7 @@ async fn down_each<DB: TenantDb>(
                      `--to <id>`"
                 ))
             };
-            let ran: Result<Option<run::Report>, TenancyError> = crate::migrate::boxed(|| async {
+            let ran: Result<Option<run::Report>, TenancyError> = migrate::boxed(|| async {
                 let t = match t {
                     Reached::Target(t) => t,
                     Reached::MissingSchema => {
@@ -618,13 +623,8 @@ async fn down_each<DB: TenantDb>(
             .await;
             match ran {
                 Ok(Some(report)) => {
-                    crate::migrate::v2::cli::write_back(
-                        w,
-                        Some(&format!("tenant {slug}")),
-                        &report,
-                        dry,
-                    )?;
-                    crate::migrate::v2::cli::stopped(w, report.stopped)?;
+                    cli::write_back(w, Some(&format!("tenant {slug}")), &report, dry)?;
+                    cli::stopped(w, report.stopped)?;
                 }
                 Ok(None) => {}
                 Err(e) if dry => {
@@ -649,8 +649,8 @@ async fn down_each<DB: TenantDb>(
             Some(n) => back.run_steps(registry, dir, &opts, n).await?,
             None => back.run(registry, dir, &opts).await?,
         };
-        crate::migrate::v2::cli::write_back(w, Some("registry"), &report, dry)?;
-        crate::migrate::v2::cli::stopped(w, report.stopped)?;
+        cli::write_back(w, Some("registry"), &report, dry)?;
+        cli::stopped(w, report.stopped)?;
     }
     if !refused.is_empty() {
         return Err(TenancyError::Validation(format!(
@@ -669,8 +669,8 @@ async fn status<DB: TenantDb>(
     args: &[String],
     w: Out<'_>,
 ) -> Result<(), TenancyError> {
-    super::args::no_args(args, "dbmigrate status")?;
-    let project = crate::migrate::v2::load::load_project(dir)
+    args::no_args(args, "dbmigrate status")?;
+    let project = load::load_project(dir)
         .map_err(|e| TenancyError::Migrate(MigrateError::Validation(e.to_string())))?;
     let registry = f.pools.registry_pool();
     let reg = Options {
@@ -691,8 +691,7 @@ async fn status<DB: TenantDb>(
                 Err(e) => Err(e.to_string()),
                 Ok(open) => {
                     let opts = fleet::tenant_opts(&t);
-                    let r =
-                        crate::migrate::v2::cli::status_lines(&open.pool, &project, &opts).await;
+                    let r = cli::status_lines(&open.pool, &project, &opts).await;
                     open.close().await;
                     r.map_err(|e| e.to_string())
                 }
@@ -719,8 +718,8 @@ async fn drift<DB: TenantDb>(
     w: Out<'_>,
 ) -> Result<(), TenancyError> {
     let rest: Vec<String> = args.iter().filter(|a| *a != "--drift").cloned().collect();
-    super::args::no_args(&rest, "dbmigrate check --drift")?;
-    let project = crate::migrate::v2::load::load_project(dir)
+    args::no_args(&rest, "dbmigrate check --drift")?;
+    let project = load::load_project(dir)
         .map_err(|e| TenancyError::Migrate(MigrateError::Validation(e.to_string())))?;
     let mut found = 0usize;
     let mut each = |w: &mut (dyn Write + Send),
@@ -728,7 +727,7 @@ async fn drift<DB: TenantDb>(
                     r: Result<Option<Drift>, String>|
      -> Result<(), TenancyError> {
         match r {
-            Ok(None) => writeln!(w, "{label}: {}", crate::migrate::v2::cli::NOTHING_APPLIED)?,
+            Ok(None) => writeln!(w, "{label}: {}", cli::NOTHING_APPLIED)?,
             Ok(Some(drift)) => {
                 found += drift.found.len();
                 for d in drift.found.iter().chain(&drift.notes) {

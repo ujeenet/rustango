@@ -1,5 +1,7 @@
 //! Custom bulk actions: the context a handler gets, and its type.
 
+#[cfg(feature = "tenancy")]
+use crate::core::tenant::Org;
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -56,7 +58,7 @@ pub struct ActionCtx<'a> {
     pks: &'a [SqlValue],
     actor: &'a Actor,
     #[cfg(feature = "tenancy")]
-    org: Option<&'a crate::core::tenant::Org>,
+    org: Option<&'a Org>,
     parts: &'a Parts,
 }
 
@@ -65,7 +67,7 @@ impl<'a> ActionCtx<'a> {
         tx: &'a mut PoolTx<'static>,
         pks: &'a [SqlValue],
         actor: &'a Actor,
-        #[cfg(feature = "tenancy")] org: Option<&'a crate::core::tenant::Org>,
+        #[cfg(feature = "tenancy")] org: Option<&'a Org>,
         parts: &'a Parts,
     ) -> Self {
         Self {
@@ -100,7 +102,7 @@ impl<'a> ActionCtx<'a> {
     /// The tenant, under the tenant admin; `None` in a bare admin.
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub fn org(&self) -> Option<&'a crate::core::tenant::Org> {
+    pub fn org(&self) -> Option<&'a Org> {
         self.org
     }
 

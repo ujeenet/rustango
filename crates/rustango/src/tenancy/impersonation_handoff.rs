@@ -37,6 +37,10 @@
 //! redeemed token is refused on every replica. Ended impersonations are
 //! kept there too.
 
+use crate::auth::jti_store;
+use crate::auth::jti_store::JtiStore;
+use crate::auth::signed_cookie::SealedToken;
+use crate::core::tenant::TenantSlug;
 use std::sync::Arc;
 
 use base64::Engine;
@@ -166,12 +170,7 @@ impl HandoffPayload {
     /// Build a fresh payload with a random `jti` and `exp = now + ttl`.
     /// `pwf` is the fingerprint of the operator's current hash.
     #[must_use]
-    pub fn new(
-        op_id: i64,
-        tenant: &crate::core::tenant::TenantSlug,
-        ttl_secs: i64,
-        pwf: PasswordFingerprint,
-    ) -> Self {
+    pub fn new(op_id: i64, tenant: &TenantSlug, ttl_secs: i64, pwf: PasswordFingerprint) -> Self {
         let now = chrono::Utc::now().timestamp();
         let jti = random_id::<16>();
         Self {
@@ -206,7 +205,7 @@ impl crate::auth::signed_cookie::Expiring for HandoffPayload {
 /// tenant session key but not its tag, so neither verifies as the other.
 #[must_use]
 pub fn mint(secret: &SessionSecret, payload: &HandoffPayload) -> String {
-    crate::auth::signed_cookie::SealedToken::seal(secret.key(), HANDOFF_DOMAIN_TAG, payload)
+    SealedToken::seal(secret.key(), HANDOFF_DOMAIN_TAG, payload)
 }
 
 /// Verify a handoff token, decode it, and check it is bound to
@@ -219,12 +218,11 @@ pub fn mint(secret: &SessionSecret, payload: &HandoffPayload) -> String {
 /// See [`HandoffError`].
 pub fn decode(
     secret: &SessionSecret,
-    tenant: &crate::core::tenant::TenantSlug,
+    tenant: &TenantSlug,
     value: &str,
 ) -> Result<HandoffPayload, HandoffError> {
     let payload: HandoffPayload =
-        crate::auth::signed_cookie::SealedToken::open(secret.key(), HANDOFF_DOMAIN_TAG, value)
-            .map_err(SessionError::from)?;
+        SealedToken::open(secret.key(), HANDOFF_DOMAIN_TAG, value).map_err(SessionError::from)?;
     if !tenant.binds(&payload.slug, payload.org) {
         return Err(HandoffError::WrongTenant);
     }
@@ -236,7 +234,7 @@ pub fn decode(
 /// Storage comes from [`crate::auth::jti_store::JtiStore`]; the tenant admin
 /// uses a [`DbJtiStore`](crate::tenancy::DbJtiStore) on the registry.
 pub struct JtiBlacklist {
-    store: Arc<dyn crate::auth::jti_store::JtiStore>,
+    store: Arc<dyn JtiStore>,
 }
 
 impl JtiBlacklist {
@@ -249,13 +247,13 @@ impl JtiBlacklist {
 
     /// Back the blacklist with `store`, shared by every replica.
     #[must_use]
-    pub fn with_store(store: Arc<dyn crate::auth::jti_store::JtiStore>) -> Self {
+    pub fn with_store(store: Arc<dyn JtiStore>) -> Self {
         Self { store }
     }
 
     /// `true` if the jti was already marked used, or the store failed.
     pub async fn is_used(&self, jti: &str) -> bool {
-        crate::auth::jti_store::or_closed(self.store.is_used(jti).await, true)
+        jti_store::or_closed(self.store.is_used(jti).await, true)
     }
 
     /// Check and record in one step. Gives `Err(AlreadyUsed)` if the
@@ -284,7 +282,7 @@ impl JtiBlacklist {
         // `false` from `mark_used` is "already ended": it must read back.
         match self.store.mark_used(&key, exp).await {
             Ok(true) => true,
-            Ok(false) => crate::auth::jti_store::or_closed(self.store.is_used(&key).await, false),
+            Ok(false) => jti_store::or_closed(self.store.is_used(&key).await, false),
             Err(e) => {
                 tracing::error!(target: "rustango::tenancy", error = %e, "impersonation revoke failed");
                 false
@@ -313,13 +311,15 @@ impl JtiBlacklist {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::jti_store::{JtiFuture, JtiStoreError};
+    use chrono::Utc;
 
     fn key() -> SessionSecret {
         SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-x".to_vec())
     }
 
-    fn acme() -> crate::core::tenant::TenantSlug {
-        crate::core::tenant::TenantSlug::new(1, "acme")
+    fn acme() -> TenantSlug {
+        TenantSlug::new(1, "acme")
     }
 
     /// A tenant that reuses a purged tenant's slug refuses its handoff tokens.
@@ -327,7 +327,7 @@ mod tests {
     fn rejects_token_minted_for_a_purged_tenant_with_the_slug() {
         let secret = key();
         let token = mint(&secret, &payload(60));
-        let heir = crate::core::tenant::TenantSlug::new(2, "acme");
+        let heir = TenantSlug::new(2, "acme");
         assert_eq!(
             decode(&secret, &heir, &token).unwrap_err(),
             HandoffError::WrongTenant,
@@ -345,7 +345,7 @@ mod tests {
         let sig =
             crate::auth::signed_cookie::sign_tagged(&secret, HANDOFF_DOMAIN_TAG, b64.as_bytes());
         let sig_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig);
-        let zero = crate::core::tenant::TenantSlug::new(0, "acme");
+        let zero = TenantSlug::new(0, "acme");
         assert_eq!(
             decode(&secret, &zero, &format!("{b64}.{sig_b64}")).unwrap_err(),
             HandoffError::Malformed,
@@ -355,25 +355,16 @@ mod tests {
     /// A store that records nothing.
     struct Broken;
 
-    impl crate::auth::jti_store::JtiStore for Broken {
-        fn is_used<'a>(
-            &'a self,
-            _: &'a str,
-        ) -> crate::auth::jti_store::JtiFuture<
-            'a,
-            Result<bool, crate::auth::jti_store::JtiStoreError>,
-        > {
-            Box::pin(async { Err(crate::auth::jti_store::JtiStoreError::new("down")) })
+    impl JtiStore for Broken {
+        fn is_used<'a>(&'a self, _: &'a str) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
+            Box::pin(async { Err(JtiStoreError::new("down")) })
         }
         fn mark_used<'a>(
             &'a self,
             _: &'a str,
             _: i64,
-        ) -> crate::auth::jti_store::JtiFuture<
-            'a,
-            Result<bool, crate::auth::jti_store::JtiStoreError>,
-        > {
-            Box::pin(async { Err(crate::auth::jti_store::JtiStoreError::new("down")) })
+        ) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
+            Box::pin(async { Err(JtiStoreError::new("down")) })
         }
     }
 
@@ -381,7 +372,7 @@ mod tests {
     /// second end of the same session is still a success.
     #[tokio::test]
     async fn end_session_reports_a_failed_revoke() {
-        let exp = chrono::Utc::now().timestamp() + 60;
+        let exp = Utc::now().timestamp() + 60;
         let broken = JtiBlacklist::with_store(Arc::new(Broken));
         assert!(!broken.end_session("s1", exp).await);
         assert!(
@@ -418,12 +409,7 @@ mod tests {
         let payload = payload(60);
         let token = mint(&secret, &payload);
         assert_eq!(
-            decode(
-                &secret,
-                &crate::core::tenant::TenantSlug::new(2, "globex"),
-                &token
-            )
-            .unwrap_err(),
+            decode(&secret, &TenantSlug::new(2, "globex"), &token).unwrap_err(),
             HandoffError::WrongTenant,
         );
     }
@@ -498,7 +484,7 @@ mod tests {
     async fn jti_blacklist_first_use_succeeds_second_fails() {
         let bl = JtiBlacklist::new();
         let jti = "abc123";
-        let exp = chrono::Utc::now().timestamp() + 60;
+        let exp = Utc::now().timestamp() + 60;
         bl.mark_used(jti, exp).await.unwrap();
         assert!(bl.is_used(jti).await);
         assert_eq!(
@@ -514,13 +500,12 @@ mod tests {
         // default in-memory map. Two JtiBlacklist handles built from
         // the same store share state — that's exactly what a Redis-
         // backed store would give a multi-process deployment.
-        use crate::auth::jti_store::{InMemoryJtiStore, JtiStore};
-        use std::sync::Arc;
+        use crate::auth::jti_store::InMemoryJtiStore;
         let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new());
         let bl_a = JtiBlacklist::with_store(Arc::clone(&shared));
         let bl_b = JtiBlacklist::with_store(Arc::clone(&shared));
         let jti = "shared-token";
-        let exp = chrono::Utc::now().timestamp() + 60;
+        let exp = Utc::now().timestamp() + 60;
         bl_a.mark_used(jti, exp).await.unwrap();
         assert!(
             bl_b.is_used(jti).await,

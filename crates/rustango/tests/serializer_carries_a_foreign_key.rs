@@ -24,6 +24,7 @@
 use rustango::api::serializer::ModelSerializer;
 use rustango::sql::{Auto, ForeignKey};
 use rustango::{Model, Serializer};
+use serde_json::json;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "fk_ser_customer", display = "email")]
@@ -97,8 +98,8 @@ fn a_foreign_key_column_reaches_the_serializer() {
 fn it_renders_as_the_key() {
     let s = OrderSerializer::from_model(&order());
     let json = serde_json::to_value(&s).expect("serialize");
-    assert_eq!(json["customer_id"], serde_json::json!(42));
-    assert_eq!(json["referred_by_id"], serde_json::json!(7));
+    assert_eq!(json["customer_id"], json!(42));
+    assert_eq!(json["referred_by_id"], json!(7));
     assert!(
         !json["customer_id"].is_object(),
         "a foreign key must serialise as its key, not as a nested object: {json}"
@@ -109,7 +110,7 @@ fn it_renders_as_the_key() {
 /// the field at all, which is what made the column unusable.
 #[test]
 fn it_round_trips_through_json() {
-    let parsed: OrderSerializer = serde_json::from_value(serde_json::json!({
+    let parsed: OrderSerializer = serde_json::from_value(json!({
         "ref_code": "ORD-9",
         "customer_id": 99,
         "referred_by_id": null,

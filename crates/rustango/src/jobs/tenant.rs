@@ -1,12 +1,21 @@
 //! Job workers for every active tenant, under one budget per process.
 
+use crate::panic_guard;
+use crate::server::shutdown::Pulse;
+use crate::tenancy::extractors::{Tenant, TenantScope};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::pin::Pin;
+#[cfg(feature = "testkit")]
+use std::sync::atomic;
+#[cfg(feature = "testkit")]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
+use std::{fmt, mem};
+use tokio::task::JoinSet;
 
 use tokio::sync::{mpsc, watch, Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
@@ -17,9 +26,9 @@ use super::{
     DeadLetterFn, Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobRegistry,
     JobSink, Origin, PayloadCodec, QueueName, Running, StopSignal,
 };
-use crate::core::tenant::{Org, StorageMode, TenantSlug};
-use crate::sql::Pool;
-use crate::tenancy::{TenancyError, TenantDb, TenantPools};
+use crate::core::tenant::{Org, OrgGeneration, StorageMode, TenantSlug};
+use crate::sql::{sqlx, Pool};
+use crate::tenancy::{resolver, TenancyError, TenantDb, TenantPools};
 
 /// Jobs one slice runs before the tenant goes to the back of the line.
 const SLICE_JOBS: usize = 8;
@@ -98,8 +107,8 @@ impl JobTenant {
     }
 }
 
-impl std::fmt::Debug for JobTenant {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for JobTenant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JobTenant")
             .field("slug", &self.slug)
             .finish_non_exhaustive()
@@ -157,8 +166,8 @@ impl TenantReady {
     }
 }
 
-impl std::fmt::Debug for TenantReady {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for TenantReady {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TenantReady")
             .field("tenant", self.tenant())
             .finish_non_exhaustive()
@@ -184,19 +193,19 @@ pub(crate) mod sealed {
 /// `org` field. Sealed.
 pub trait TenantBound: sealed::Sealed {}
 
-impl<DB: TenantDb> sealed::Sealed for crate::tenancy::extractors::Tenant<DB> {
+impl<DB: TenantDb> sealed::Sealed for Tenant<DB> {
     fn target(&self) -> (&Pool, Option<&TenantSlug>) {
         (self.pool(), self.bound())
     }
 }
-impl<DB: TenantDb> TenantBound for crate::tenancy::extractors::Tenant<DB> {}
+impl<DB: TenantDb> TenantBound for Tenant<DB> {}
 
-impl sealed::Sealed for crate::tenancy::extractors::TenantScope {
+impl sealed::Sealed for TenantScope {
     fn target(&self) -> (&Pool, Option<&TenantSlug>) {
         (self.pool(), self.bound())
     }
 }
-impl TenantBound for crate::tenancy::extractors::TenantScope {}
+impl TenantBound for TenantScope {}
 
 impl sealed::Sealed for JobTenant {
     fn target(&self) -> (&Pool, Option<&TenantSlug>) {
@@ -316,7 +325,7 @@ struct Shared {
     /// Named queues some clone runs, and those a dispatch was warned about.
     queues: std::sync::Mutex<(Vec<QueueName>, Vec<QueueName>)>,
     /// Beats on each turn of the supervisor's loop.
-    pulse: crate::server::shutdown::Pulse,
+    pulse: Pulse,
     #[cfg(feature = "testkit")]
     stats: Stats,
 }
@@ -370,10 +379,10 @@ impl Shared {
 #[cfg(feature = "testkit")]
 #[derive(Default)]
 struct Stats {
-    probes: std::sync::atomic::AtomicU64,
-    own_pools: std::sync::atomic::AtomicU64,
+    probes: AtomicU64,
+    own_pools: AtomicU64,
     /// The most a probe was planned after a job's known due time, in µs.
-    planned_late: std::sync::atomic::AtomicU64,
+    planned_late: AtomicU64,
     /// Each tenant's latest state name, by org id.
     phases: std::sync::Mutex<HashMap<i64, &'static str>>,
     /// Set: the supervisor's loop stops, as if hung.
@@ -386,7 +395,7 @@ impl Stats {
         let late = at.saturating_duration_since(due).as_micros();
         self.planned_late.fetch_max(
             u64::try_from(late).unwrap_or(u64::MAX),
-            std::sync::atomic::Ordering::Relaxed,
+            atomic::Ordering::Relaxed,
         );
     }
 }
@@ -467,8 +476,8 @@ impl Default for TenantJobs {
     }
 }
 
-impl std::fmt::Debug for TenantJobs {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for TenantJobs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TenantJobs")
             .field("workers", &self.config.workers)
             .field("per_tenant", &self.config.per_tenant)
@@ -503,7 +512,7 @@ impl TenantJobs {
                 prefix: pg::worker_id_prefix(),
                 clean_ups: std::sync::Mutex::default(),
                 queues: std::sync::Mutex::default(),
-                pulse: crate::server::shutdown::Pulse::new(),
+                pulse: Pulse::new(),
                 #[cfg(feature = "testkit")]
                 stats: Stats::default(),
             }),
@@ -796,7 +805,6 @@ impl TenantJobs {
     #[doc(hidden)]
     #[must_use]
     pub fn probe_stats(&self) -> ProbeStats {
-        use std::sync::atomic::Ordering;
         let s = &self.shared.stats;
         ProbeStats {
             probes: s.probes.load(Ordering::Relaxed),
@@ -836,8 +844,8 @@ pub struct TenantQueue {
     queue: Option<QueueName>,
 }
 
-impl std::fmt::Debug for TenantQueue {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for TenantQueue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TenantQueue")
             .field("tenant", &self.tenant)
             .field("queue", &self.queue)
@@ -958,8 +966,8 @@ pub struct TenantWorkers {
     shared: Arc<Shared>,
 }
 
-impl std::fmt::Debug for TenantWorkers {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for TenantWorkers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TenantWorkers")
             .field("stopped", &*self.stop.borrow())
             .finish_non_exhaustive()
@@ -969,7 +977,7 @@ impl std::fmt::Debug for TenantWorkers {
 impl TenantWorkers {
     /// The supervisor's pulse: it beats at least every second while the loop turns.
     #[cfg_attr(not(feature = "manage"), allow(dead_code))]
-    pub(crate) fn pulse(&self) -> crate::server::shutdown::Pulse {
+    pub(crate) fn pulse(&self) -> Pulse {
         self.shared.pulse.clone()
     }
 
@@ -986,7 +994,7 @@ impl TenantWorkers {
     #[doc(hidden)]
     pub fn hang(&self) {
         let hang = &self.shared.stats.hang;
-        hang.store(true, std::sync::atomic::Ordering::Relaxed);
+        hang.store(true, atomic::Ordering::Relaxed);
         self.shared.wake(0);
     }
 
@@ -1123,7 +1131,7 @@ impl ReadyHooks {
         if self.retry_at.is_some_and(|at| at > now) {
             return Vec::new();
         }
-        std::mem::take(&mut self.left)
+        mem::take(&mut self.left)
     }
 
     /// Back from a turn: what is left of `run` after it ran or was put off.
@@ -1230,7 +1238,7 @@ enum Outcome {
 /// What one read of the registry found.
 #[derive(Default)]
 struct RegistryRead {
-    fingerprint: Option<crate::core::tenant::OrgGeneration>,
+    fingerprint: Option<OrgGeneration>,
     /// The active orgs and the unreadable rows, when the list was read.
     orgs: Option<Result<(Vec<Org>, Vec<crate::core::tenant::BadOrgRow>), String>>,
 }
@@ -1269,7 +1277,7 @@ impl ProbeSlot {
 
     fn free(&mut self, next: Option<OwnedSemaphorePermit>, ended: bool) {
         // Back first, so the woken supervisor finds it free.
-        drop(std::mem::replace(&mut self.permit, next));
+        drop(mem::replace(&mut self.permit, next));
         let _ = self.freed.send(ProbeFreed {
             org_id: self.org_id,
             generation: self.generation,
@@ -1328,7 +1336,7 @@ impl Drop for TurnEnd {
             generation: self.generation,
             outcome,
             slots: self.slots.take(),
-            hooks: std::mem::take(&mut self.hooks),
+            hooks: mem::take(&mut self.hooks),
         });
     }
 }
@@ -1359,7 +1367,7 @@ struct Supervisor<DB: TenantDb> {
     /// back before they end takes them again, so it never runs more.
     retired: HashMap<i64, Arc<Seats>>,
     /// Stops of tenants that left, drained under the shutdown deadline.
-    stopping: tokio::task::JoinSet<()>,
+    stopping: JoinSet<()>,
     heap: BinaryHeap<Reverse<(Instant, i64)>>,
     done_tx: mpsc::UnboundedSender<TurnDone>,
     done_rx: Option<mpsc::UnboundedReceiver<TurnDone>>,
@@ -1369,8 +1377,8 @@ struct Supervisor<DB: TenantDb> {
     /// Read the list again, whatever its age.
     relist_due: bool,
     /// The registry read under way, at most one: the loop never waits for it.
-    registry: tokio::task::JoinSet<RegistryRead>,
-    fingerprint: Option<crate::core::tenant::OrgGeneration>,
+    registry: JoinSet<RegistryRead>,
+    fingerprint: Option<OrgGeneration>,
     fingerprint_at: Option<Instant>,
     fault_relist_at: Option<Instant>,
     /// Doubles while tenant faults keep asking for the list again.
@@ -1413,14 +1421,14 @@ impl<DB: TenantDb> Supervisor<DB> {
             tenants: HashMap::new(),
             early: HashSet::new(),
             retired: HashMap::new(),
-            stopping: tokio::task::JoinSet::new(),
+            stopping: JoinSet::new(),
             heap: BinaryHeap::new(),
             done_tx,
             done_rx: Some(done_rx),
             listed: Vec::new(),
             listed_at: None,
             relist_due: true,
-            registry: tokio::task::JoinSet::new(),
+            registry: JoinSet::new(),
             fingerprint: None,
             fingerprint_at: None,
             fault_relist_at: None,
@@ -1436,7 +1444,7 @@ impl<DB: TenantDb> Supervisor<DB> {
         mut stop: watch::Receiver<bool>,
     ) {
         let mut done = self.done_rx.take().expect("one run");
-        let mut org_writes = crate::tenancy::resolver::org_writes();
+        let mut org_writes = resolver::org_writes();
         let mut maintenance = self.pools.maintenance_changes();
         let mut tick = tokio::time::interval(REGISTRY_TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1445,12 +1453,7 @@ impl<DB: TenantDb> Supervisor<DB> {
         loop {
             self.shared.pulse.beat();
             #[cfg(feature = "testkit")]
-            if self
-                .shared
-                .stats
-                .hang
-                .load(std::sync::atomic::Ordering::Relaxed)
-            {
+            if self.shared.stats.hang.load(atomic::Ordering::Relaxed) {
                 std::future::pending::<()>().await;
             }
             self.start_due_turns();
@@ -1548,7 +1551,7 @@ impl<DB: TenantDb> Supervisor<DB> {
                 continue;
             };
             // It left and came back, or waits elsewhere by now.
-            if !std::mem::take(&mut t.in_line) {
+            if !mem::take(&mut t.in_line) {
                 continue;
             }
             // Another turn of it changed its pace, or is probing.
@@ -1591,7 +1594,7 @@ impl<DB: TenantDb> Supervisor<DB> {
             if pace != Pace::Quick {
                 self.heap.pop();
                 t.next = None;
-                if !std::mem::replace(&mut t.in_line, true) {
+                if !mem::replace(&mut t.in_line, true) {
                     if let Some(line) = self.line(pace) {
                         line.waiting.push_back(org_id);
                     }
@@ -1688,7 +1691,7 @@ impl<DB: TenantDb> Supervisor<DB> {
         t.probing = false;
         // Now, not when its jobs are done: more of them may start meanwhile.
         t.pace = probe.answered.unwrap_or(t.pace);
-        if std::mem::take(&mut t.after_probe) || probe.more {
+        if mem::take(&mut t.after_probe) || probe.more {
             self.schedule(org_id, Instant::now());
         }
     }
@@ -1724,7 +1727,7 @@ impl<DB: TenantDb> Supervisor<DB> {
         };
         if t.generation != generation {
             // A turn from before the tenant left and came back: only its slot counts.
-            if std::mem::take(&mut t.saturated) {
+            if mem::take(&mut t.saturated) {
                 self.schedule(org_id, now);
             }
             return;
@@ -1739,8 +1742,7 @@ impl<DB: TenantDb> Supervisor<DB> {
             _ => t.pace,
         };
         let mut job_due = None;
-        let gate_was_busy =
-            std::mem::replace(&mut t.gate_busy, matches!(outcome, Outcome::GateBusy));
+        let gate_was_busy = mem::replace(&mut t.gate_busy, matches!(outcome, Outcome::GateBusy));
         let (phase, wait) = match outcome {
             Outcome::Ran => {
                 t.backoff = Duration::ZERO;
@@ -1793,8 +1795,8 @@ impl<DB: TenantDb> Supervisor<DB> {
                         .is_none_or(|at| at.elapsed() >= self.fault_relist_every)
                 {
                     self.fault_relist_at = Some(now);
-                    self.fault_relist_every = (self.fault_relist_every * 2)
-                        .min(crate::tenancy::resolver::org_change_settles_within());
+                    self.fault_relist_every =
+                        (self.fault_relist_every * 2).min(resolver::org_change_settles_within());
                     // Read on the next registry tick: maybe its URL moved.
                     self.relist_due = true;
                 }
@@ -1853,7 +1855,7 @@ impl<DB: TenantDb> Supervisor<DB> {
                 at = at.min(clean.0);
             }
         }
-        let saturated = std::mem::take(&mut t.saturated);
+        let saturated = mem::take(&mut t.saturated);
         self.schedule(org_id, at);
         if saturated {
             self.schedule(org_id, now);
@@ -1867,10 +1869,10 @@ impl<DB: TenantDb> Supervisor<DB> {
         if !self.registry.is_empty() {
             return;
         }
-        let settle = crate::tenancy::resolver::org_change_settles_within();
-        let mut relist = std::mem::take(&mut self.relist_due)
+        let settle = resolver::org_change_settles_within();
+        let mut relist = mem::take(&mut self.relist_due)
             || self.listed_at.is_none_or(|at| at.elapsed() >= settle);
-        let check = crate::tenancy::resolver::gen_check_every()
+        let check = resolver::gen_check_every()
             .is_some_and(|every| self.fingerprint_at.is_none_or(|at| at.elapsed() >= every));
         if !relist && !check {
             return;
@@ -1936,7 +1938,7 @@ impl<DB: TenantDb> Supervisor<DB> {
         let mut keep = HashSet::new();
         let first = self.listed_at.is_some() && self.tenants.is_empty();
         let spread = START_SPREAD.min(self.config.idle_poll_max);
-        let listed = std::mem::take(&mut self.listed);
+        let listed = mem::take(&mut self.listed);
         for org in &listed {
             let Some(slug) = TenantSlug::of(org) else {
                 continue;
@@ -2042,7 +2044,7 @@ fn released_by(deadline: Instant) -> Instant {
 /// Stop one tenant's running jobs by `deadline`; each aborted job's rows
 /// go back on the pool it ran on, all at once and within [`RELEASE_BOUND`].
 async fn stop_tenant(running: Running<Lease>, deadline: Instant) {
-    let mut releases = tokio::task::JoinSet::new();
+    let mut releases = JoinSet::new();
     for lease in running.stop_by(deadline).await {
         let held = lease
             .held
@@ -2154,7 +2156,7 @@ impl<DB: TenantDb> Turn<DB> {
                 run: self.tenant_run(pool, None),
             };
             // Built inside the guard: the closure itself may panic too.
-            let run = crate::panic_guard::catch_unwind(async move { hook(ready).await });
+            let run = panic_guard::catch_unwind(async move { hook(ready).await });
             let run = pg::run_scope(pool, Some(&self.slug), run);
             let error = match tokio::time::timeout(HOOK_TIMEOUT, run).await {
                 Ok(Ok(Ok(()))) => {
@@ -2163,7 +2165,7 @@ impl<DB: TenantDb> Turn<DB> {
                 }
                 Ok(Ok(Err(e))) => e.to_string(),
                 Ok(Err(panic)) => {
-                    format!("panicked: {}", crate::panic_guard::panic_message(&*panic))
+                    format!("panicked: {}", panic_guard::panic_message(&*panic))
                 }
                 Err(_) => format!("took over {HOOK_TIMEOUT:?}"),
             };
@@ -2236,7 +2238,7 @@ impl<DB: TenantDb> Turn<DB> {
             shape: self.shared.shape(self.slug.org_id, pool),
             queue_name: self.lanes[lane].name.as_ref().map(QueueName::arc),
             history: self.config.retention.mode(),
-            ending_lease: super::pg::ENDING_LEASE,
+            ending_lease: pg::ENDING_LEASE,
         }
     }
 
@@ -2342,7 +2344,6 @@ impl<DB: TenantDb> Turn<DB> {
         };
         #[cfg(feature = "testkit")]
         {
-            use std::sync::atomic::Ordering;
             self.shared.stats.probes.fetch_add(1, Ordering::Relaxed);
             if !bg.is_cached() {
                 self.shared.stats.own_pools.fetch_add(1, Ordering::Relaxed);
@@ -2555,10 +2556,7 @@ fn refused(e: TenancyError) -> Outcome {
             relist: matches!(e, TenancyError::Driver(_) | TenancyError::Validation(_)),
             error: e.to_string(),
             // The pool gave up before the step did.
-            silent: matches!(
-                e,
-                TenancyError::Driver(crate::sql::sqlx::Error::PoolTimedOut)
-            ),
+            silent: matches!(e, TenancyError::Driver(sqlx::Error::PoolTimedOut)),
         },
     }
 }
@@ -2582,9 +2580,7 @@ fn fault(e: JobError, fix: Fix) -> Outcome {
             relist: false,
             silent: matches!(
                 e,
-                JobError::Store(crate::sql::ExecError::Driver(
-                    crate::sql::sqlx::Error::PoolTimedOut
-                ))
+                JobError::Store(crate::sql::ExecError::Driver(sqlx::Error::PoolTimedOut))
             ),
         },
     }
@@ -2593,6 +2589,10 @@ fn fault(e: JobError, fix: Fix) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(feature = "sqlite", feature = "testkit"))]
+    use crate::sql::{Auto, SqlitePool};
+    #[cfg(all(feature = "sqlite", feature = "testkit"))]
+    use crate::testkit;
 
     /// Bound to no tenant, a sealed row would open for no tenant's workers.
     #[cfg(all(feature = "sqlite", feature = "_aead"))]
@@ -2658,14 +2658,12 @@ mod tests {
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     #[tokio::test]
     async fn one_tenant_probes_once_at_a_time() {
-        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let registry = SqlitePool::connect("sqlite::memory:").await.unwrap();
         let pools = Arc::new(TenantPools::new(registry));
         let jobs = TenantJobs::new().per_tenant(NonZeroUsize::new(PROBES).unwrap());
         let mut sup = Supervisor::new(pools, Arc::clone(&jobs.shared), jobs.config.clone());
-        sup.listed = vec![crate::testkit::org_with(|o| {
-            o.id = crate::sql::Auto::Set(7);
+        sup.listed = vec![testkit::org_with(|o| {
+            o.id = Auto::Set(7);
             o.slug = "busy".into();
         })];
         sup.listed_at = Some(Instant::now());
@@ -2701,15 +2699,13 @@ mod tests {
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     #[tokio::test]
     async fn an_answer_takes_a_tenant_out_of_the_silent_line() {
-        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let registry = SqlitePool::connect("sqlite::memory:").await.unwrap();
         let pools = Arc::new(TenantPools::new(registry));
         let jobs = TenantJobs::new();
         let mut sup = Supervisor::new(pools, Arc::clone(&jobs.shared), jobs.config.clone());
         let org = |url: &str| {
-            crate::testkit::org_with(|o| {
-                o.id = crate::sql::Auto::Set(7);
+            testkit::org_with(|o| {
+                o.id = Auto::Set(7);
                 o.slug = "late".into();
                 o.database_url = Some(url.into());
             })
@@ -2791,9 +2787,7 @@ mod tests {
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     #[tokio::test]
     async fn a_wake_before_the_org_list_is_kept() {
-        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let registry = SqlitePool::connect("sqlite::memory:").await.unwrap();
         let pools = Arc::new(TenantPools::new(registry));
         let jobs = TenantJobs::new();
         let mut sup = Supervisor::new(pools, Arc::clone(&jobs.shared), jobs.config.clone());
@@ -2805,8 +2799,8 @@ mod tests {
         sup.on_registry_read(read(Err("the registry is down".into())));
         let orgs = (1..=20)
             .map(|id| {
-                crate::testkit::org_with(|o| {
-                    o.id = crate::sql::Auto::Set(id);
+                testkit::org_with(|o| {
+                    o.id = Auto::Set(id);
                     o.slug = format!("t{id}");
                 })
             })

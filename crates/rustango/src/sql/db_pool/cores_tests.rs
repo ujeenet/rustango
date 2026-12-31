@@ -473,11 +473,13 @@ where
 #[cfg(feature = "sqlite")]
 mod sqlite {
     use super::*;
+    use crate::sql::SqlitePool;
+    use std::thread;
 
     /// An in-memory database is one database on every core, and outlives them.
     #[tokio::test]
     async fn an_in_memory_database_is_never_sliced() {
-        let pool: crate::sql::SqlitePool = options(20).connect("sqlite::memory:").await.unwrap();
+        let pool: SqlitePool = options(20).connect("sqlite::memory:").await.unwrap();
         let core = TestCore::start(0, 2);
         let on = pool.clone();
         core.run(async move {
@@ -502,7 +504,7 @@ mod sqlite {
     async fn the_checkpointer_outlives_the_core() {
         let dir = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}", dir.path().join("w.db").display());
-        let pool: crate::sql::SqlitePool = options(9)
+        let pool: SqlitePool = options(9)
             .checkpoint_plan(CheckpointPlan {
                 period: Duration::from_millis(20),
                 skip_below: 0,
@@ -526,18 +528,18 @@ mod sqlite {
     async fn a_reset_that_did_not_run_closes_the_connection() {
         let dir = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}?mode=rwc", dir.path().join("r.db").display());
-        let pool: crate::sql::SqlitePool = options(1).connect(&url).await.unwrap();
+        let pool: SqlitePool = options(1).connect(&url).await.unwrap();
         let mut conn = pool.acquire().await.unwrap();
         conn.run_execute("CREATE TEMP TABLE of_a_tenant (v INT)")
             .await
             .unwrap();
-        let gone = std::thread::spawn(|| {
+        let gone = thread::spawn(|| {
             let rt = tokio::runtime::Runtime::new().unwrap();
             rt.handle().clone()
         })
         .join()
         .unwrap();
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             serve_core::join(serve_core::Core {
                 index: 0,
                 count: 1,
