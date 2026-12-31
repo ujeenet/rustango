@@ -59,7 +59,15 @@ impl fmt::Display for OperatorError {
     }
 }
 
-impl std::error::Error for OperatorError {}
+impl std::error::Error for OperatorError {
+    /// `Driver` shows its error's own text, so the chain goes on below it.
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Driver(e) => e.source(),
+            _ => None,
+        }
+    }
+}
 
 impl From<ExecError> for OperatorError {
     fn from(e: ExecError) -> Self {

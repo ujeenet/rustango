@@ -221,7 +221,14 @@ impl fmt::Display for SsoError {
     }
 }
 
-impl std::error::Error for SsoError {}
+impl std::error::Error for SsoError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            SsoError::Oauth(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 /// Check a provider key and issuer before a config is saved, as
 /// [`build_provider`] would at login.
@@ -588,6 +595,15 @@ mod tests {
     use crate::http::outbound;
     use crate::http::outbound::Allowlist;
     use serde_json::json;
+
+    #[test]
+    fn a_failed_handshake_gives_its_cause() {
+        use std::error::Error as _;
+        let failed = SsoError::from(OAuthError::StateMismatch);
+        let cause = failed.source().expect("a cause").to_string();
+        assert_eq!(cause, OAuthError::StateMismatch.to_string());
+        assert!(SsoError::Inactive.source().is_none());
+    }
 
     /// The admin's `kind` dropdown offers exactly what the code builds.
     #[test]

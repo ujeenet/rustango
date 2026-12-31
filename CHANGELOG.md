@@ -280,6 +280,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Operator console: pages fit the width of a phone.
 - `SessionUser` and `SessionOperator` log an error when the database cannot be read. The visitor still counts as signed out.
 - Generated passwords use every allowed character equally often.
+- `SsoError` gives its cause in `source()`; `OperatorError` and `CodeError` pass on the cause of the error they show.
 
 ## [0.99.4] — 2026-12-28
 
