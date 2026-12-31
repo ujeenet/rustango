@@ -117,7 +117,6 @@ pub(crate) fn removed(path: &str) -> Option<(&'static str, &'static str)> {
 
 /// The keys that name the database piece by piece. An address in the
 /// environment replaces them all.
-#[cfg(feature = "manage")]
 pub(crate) const DATABASE_PARTS: &[&str] = &[
     "database.driver",
     "database.host",

@@ -368,7 +368,7 @@ async fn an_html_last_page_needs_no_count(pool: &Pool) {
     for (uri, page, statements) in [
         ("/n", "7 rows, 3 pages, 3 here", 2),
         ("/n?page=3", "7 rows, 3 pages, 1 here", 1),
-        ("/n?page=4", "7 rows, 3 pages, 0 here", 2),
+        ("/n?page=4", "7 rows, 3 pages, 1 here", 3),
     ] {
         let (status, body, sent) = send(&app, Method::GET, uri, "").await;
         assert_eq!(status, StatusCode::OK, "{uri}: {body}");

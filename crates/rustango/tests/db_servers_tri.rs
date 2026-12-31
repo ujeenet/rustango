@@ -613,7 +613,7 @@ async fn a_template_tenant_blocks_only_its_own_server(pool: &Pool) {
     seed_operator(&env).await;
     env.template = Some(match env.backend() {
         BackendKind::Sqlite => format!("sqlite://{}/{{slug}}.db", env.dir().display()),
-        _ => env.url.clone(),
+        _ => format!("{}/t_{{slug}}", env.url.rsplit_once('/').unwrap().0),
     });
     let elsewhere = |name: &str| match env.backend() {
         BackendKind::Sqlite => env

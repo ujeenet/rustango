@@ -1224,7 +1224,14 @@ self_pk_span = Some(at);
                 let mut audit = out.audit.take().unwrap_or_default();
                 meta.parse_nested_meta(|inner| {
                     if inner.path.is_ident("track") {
-                        audit.track = listed(&inner, field_list)?;
+                        let more = listed(&inner, field_list)?;
+                        audit.track = match (audit.track.take(), more) {
+                            (Some((mut names, span)), Some((more, _))) => {
+                                names.extend(more);
+                                Some((names, span))
+                            }
+                            (first, more) => more.or(first),
+                        };
                         return Ok(());
                     }
                     Err(inner.error(

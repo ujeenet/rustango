@@ -188,6 +188,10 @@ async fn the_admin_creates_reruns_and_purges_a_tenant() {
 #[tokio::test]
 async fn the_tenant_pages_leave_an_audit_row_each() {
     let b = boot(Arc::default()).await;
+    #[cfg(feature = "totp")]
+    rustango::admin::totp_store::ensure_table(&b.registry)
+        .await
+        .unwrap();
     let password = secrets::password("tenant-pages");
     let mut user = AdminUser::new_with_password("pages-admin", &password, true).unwrap();
     user.insert(&b.registry).await.unwrap();

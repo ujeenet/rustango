@@ -229,6 +229,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::template_views` | Vistas basadas en plantillas |
 | `rustango::tenancy` | Multi-tenancy, general |
 | `rustango::tenancy::admin` | Admin de inquilino |
+| `rustango::tenancy::audit` | Cambios de inquilinos que no se pudieron escribir en el registro de auditoría |
 | `rustango::tenancy::decommission` | Baja y purga de inquilinos |
 | `rustango::tenancy::first_admin` | El primer admin de un inquilino nuevo y su enlace |
 | `rustango::tenancy::login` | Campo de inicio de sesión de los usuarios del inquilino y comprobaciones de email |

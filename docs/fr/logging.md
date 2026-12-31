@@ -231,6 +231,7 @@ la racine `rustango::`, donc `RUST_LOG=rustango=warn` les atteint tous :
 | `rustango::template_views` | Vues adossées à des templates |
 | `rustango::tenancy` | Multi-tenancy, général |
 | `rustango::tenancy::admin` | Admin de locataire |
+| `rustango::tenancy::audit` | Changements de locataires qui n'ont pas pu être écrits dans le journal d'audit |
 | `rustango::tenancy::decommission` | Désactivation et purge de locataire |
 | `rustango::tenancy::first_admin` | Le premier admin d'un nouveau locataire et son lien |
 | `rustango::tenancy::login` | Champ de connexion des utilisateurs du locataire et contrôles d'e-mail |

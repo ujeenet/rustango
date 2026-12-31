@@ -228,6 +228,7 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::template_views` | Template-basierte Views |
 | `rustango::tenancy` | Mandantenfähigkeit, allgemein |
 | `rustango::tenancy::admin` | Mandanten-Admin |
+| `rustango::tenancy::audit` | Mandanten-Änderungen, die nicht ins Audit-Log geschrieben werden konnten |
 | `rustango::tenancy::decommission` | Mandanten-Stilllegung und -Bereinigung |
 | `rustango::tenancy::first_admin` | Der erste Admin eines neuen Mandanten und sein Link |
 | `rustango::tenancy::login` | Anmeldefeld der Mandantenbenutzer und E-Mail-Prüfungen |

@@ -407,7 +407,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Translations: the editor shows a read-only table without the form, and refuses a save.
 - Admin: a generic foreign key whose columns have other names than their fields shows its target.
 - Admin: a generic foreign key to a type that is gone keeps its value on save. Before, the form blanked it.
-- Admin home: "Recent actions" links rows with a space in the key, and jobs, correctly.
+- Admin home: "Recent actions" links a job to its page under Jobs.
 - Admin: read-only inline cells look as they do in the list.
 - Admin: an inline row refused for a missing permission says so. Before, it said the table is read-only.
 - ViewSets, HTML views, `ModelForm` and runtime tables refuse `.` and `..` as the key of a new row, as the admin does: no page could show it.
