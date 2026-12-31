@@ -16,9 +16,10 @@
 //!
 //! [`register_filters`]: crate::templates::default_filters::register_filters
 
-use crate::templates::extensions;
+use crate::templates::{extensions, humanize};
 use crate::text;
 use std::collections::HashMap;
+use std::str::FromStr;
 
 use serde_json::{to_value, Value};
 use tera::Tera;
@@ -87,6 +88,29 @@ pub fn register_filters(tera: &mut Tera) {
     tera.register_function("widthratio", extensions::adapt_function(widthratio));
 }
 
+/// The argument `name`, or the one given under another name.
+fn arg<'a>(args: &'a HashMap<String, Value>, name: &str) -> Option<&'a Value> {
+    args.get(name).or_else(|| args.values().next())
+}
+
+/// The whole number in `v`, also when it was written as text.
+fn whole<T: TryFrom<i64> + FromStr>(v: &Value) -> Option<T> {
+    match v {
+        Value::Number(n) => n.as_i64().and_then(|n| T::try_from(n).ok()),
+        Value::String(s) => s.parse().ok(),
+        _ => None,
+    }
+}
+
+/// `f` on the text `value` prints as. Null is empty text; a list or an
+/// object is not text and passes through.
+fn on_text(value: &Value, f: impl FnOnce(&str) -> String) -> extensions::Result<Value> {
+    Ok(match value {
+        Value::Array(_) | Value::Object(_) => value.clone(),
+        other => to_value(f(&value_to_string(other)))?,
+    })
+}
+
 // ------------------------------------------------------------------ pluralize
 
 /// `pluralize` — return the singular/plural suffix that matches an
@@ -104,19 +128,19 @@ pub fn register_filters(tera: &mut Tera) {
 /// the page.
 fn pluralize(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
     let count = count_for_pluralize(value);
-    let arg = |k: &str| args.get(k).and_then(Value::as_str);
+    let named = |k: &str| args.get(k).and_then(Value::as_str);
     // Tera's own form: `pluralize(singular="y", plural="ies")`.
-    if arg("singular").is_some() || arg("plural").is_some() {
+    if named("singular").is_some() || named("plural").is_some() {
         let word = if count == 1 {
-            arg("singular").unwrap_or("")
+            named("singular").unwrap_or("")
         } else {
-            arg("plural").unwrap_or("s")
+            named("plural").unwrap_or("s")
         };
         return Ok(to_value(word)?);
     }
     // `suffix=`, else a lone argument under any name (positional shapes).
     let lone = (args.len() == 1).then(|| args.values().next()).flatten();
-    let suffix_arg = arg("suffix")
+    let suffix_arg = named("suffix")
         .or_else(|| lone.and_then(Value::as_str))
         .unwrap_or("s");
     Ok(to_value(text::pluralize(count, suffix_arg))?)
@@ -161,11 +185,7 @@ fn truncatewords(value: &Value, args: &HashMap<String, Value>) -> extensions::Re
         // Non-string values pass through rather than erroring.
         return Ok(value.clone());
     };
-    let n = args
-        .get("count")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_i64)
-        .unwrap_or(-1);
+    let n = arg(args, "count").and_then(Value::as_i64).unwrap_or(-1);
     if n <= 0 {
         // Not `text::truncate_words(s, 0, …)`, which emits a stray
         // suffix. An empty string is the right answer here.
@@ -204,9 +224,7 @@ fn linebreaks(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<V
 /// - An empty string is not null, so it passes through.
 fn default_if_none(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
     if value.is_null() {
-        let fallback = args
-            .get("default")
-            .or_else(|| args.values().next())
+        let fallback = arg(args, "default")
             .cloned()
             .unwrap_or(Value::String(String::new()));
         return Ok(fallback);
@@ -223,7 +241,7 @@ fn default_if_none(value: &Value, args: &HashMap<String, Value>) -> extensions::
 /// - `{{ "abc"|add:"def" }}` → `"abcdef"`
 /// - `{{ [1, 2]|add:[3, 4] }}` → `"[1, 2, 3, 4]"`
 fn add(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
-    let rhs = args.get("value").or_else(|| args.values().next());
+    let rhs = arg(args, "value");
     let Some(rhs) = rhs else {
         return Ok(value.clone());
     };
@@ -270,11 +288,7 @@ fn cut(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    let needle = args
-        .get("needle")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let needle = arg(args, "needle").and_then(Value::as_str).unwrap_or("");
     Ok(to_value(text::cut(s, needle))?)
 }
 
@@ -291,11 +305,7 @@ fn divisibleby(value: &Value, args: &HashMap<String, Value>) -> extensions::Resu
             None => return Ok(Value::Bool(false)),
         },
     };
-    let divisor = args
-        .get("divisor")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    let divisor = arg(args, "divisor").and_then(Value::as_i64).unwrap_or(0);
     if divisor == 0 {
         return Ok(Value::Bool(false));
     }
@@ -315,17 +325,11 @@ fn divisibleby(value: &Value, args: &HashMap<String, Value>) -> extensions::Resu
 /// A negative precision means "at most N decimals, hidden when the
 /// value is round". Good for prices, where `$5.00` should read `$5`.
 fn floatformat(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
-    let Some(f) = value.as_f64() else {
+    let Some(f) = humanize::number_f64(value) else {
         return Ok(value.clone());
     };
-    let precision: i64 = args
-        .get("precision")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_i64)
-        .unwrap_or(-1);
-    Ok(to_value(crate::text::numberformat::floatformat(
-        f, precision,
-    ))?)
+    let precision: i64 = arg(args, "precision").and_then(Value::as_i64).unwrap_or(-1);
+    Ok(to_value(text::numberformat::floatformat(f, precision))?)
 }
 
 // ------------------------------------------------------------------ escapejs
@@ -358,9 +362,7 @@ fn escapejs(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Val
 ///
 /// The argument is comma-separated and defaults to `"yes,no,maybe"`.
 fn yesno(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
-    let raw = args
-        .get("choices")
-        .or_else(|| args.values().next())
+    let raw = arg(args, "choices")
         .and_then(Value::as_str)
         .unwrap_or("yes,no,maybe");
     // null → None, bool → Some(b), anything else → Some(true).
@@ -385,11 +387,7 @@ fn get_digit(value: &Value, args: &HashMap<String, Value>) -> extensions::Result
     let Some(n) = value.as_i64() else {
         return Ok(value.clone());
     };
-    let idx = args
-        .get("index")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    let idx = arg(args, "index").and_then(Value::as_i64).unwrap_or(0);
     if idx < 1 {
         return Ok(value.clone());
     }
@@ -409,11 +407,7 @@ fn dictsort(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<
     let Some(arr) = value.as_array() else {
         return Ok(value.clone());
     };
-    let key = args
-        .get("key")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let key = arg(args, "key").and_then(Value::as_str).unwrap_or("");
     if key.is_empty() {
         return Ok(value.clone());
     }
@@ -432,11 +426,7 @@ fn dictsortreversed(value: &Value, args: &HashMap<String, Value>) -> extensions:
     let Some(arr) = value.as_array() else {
         return Ok(value.clone());
     };
-    let key = args
-        .get("key")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let key = arg(args, "key").and_then(Value::as_str).unwrap_or("");
     if key.is_empty() {
         return Ok(value.clone());
     }
@@ -469,11 +459,7 @@ fn oxford_join(value: &Value, args: &HashMap<String, Value>) -> extensions::Resu
     let Some(arr) = value.as_array() else {
         return Ok(value.clone());
     };
-    let conj = args
-        .get("conj")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_str)
-        .unwrap_or("and");
+    let conj = arg(args, "conj").and_then(Value::as_str).unwrap_or("and");
     let items: Vec<String> = arr
         .iter()
         .map(|v| match v {
@@ -497,9 +483,7 @@ fn initials(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    let limit = args
-        .get("count")
-        .or_else(|| args.values().next())
+    let limit = arg(args, "count")
         .and_then(Value::as_i64)
         .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
     Ok(to_value(text::initials(s, limit))?)
@@ -522,11 +506,7 @@ fn truncatechars(value: &Value, args: &HashMap<String, Value>) -> extensions::Re
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    let n = match args
-        .get("count")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_i64)
-    {
+    let n = match arg(args, "count").and_then(Value::as_i64) {
         Some(n) if n >= 0 => n as usize,
         _ => return Ok(value.clone()),
     };
@@ -551,15 +531,15 @@ fn truncatechars_html(value: &Value, args: &HashMap<String, Value>) -> extension
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    let n = match args
-        .get("count")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_i64)
-    {
+    let n = match arg(args, "count").and_then(Value::as_i64) {
         Some(n) if n >= 0 => n as usize,
         _ => return Ok(value.clone()),
     };
-    // Reserve one visible char for the ellipsis.
+    // The ellipsis takes one visible char, but only a text that is cut has one.
+    let whole = text::truncate_html_chars(s, n, "…");
+    if whole == s {
+        return Ok(to_value(whole)?);
+    }
     let visible_budget = n.saturating_sub(1);
     Ok(to_value(text::truncate_html_chars(s, visible_budget, "…"))?)
 }
@@ -575,11 +555,7 @@ fn truncatewords_html(value: &Value, args: &HashMap<String, Value>) -> extension
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    let n = match args
-        .get("count")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_i64)
-    {
+    let n = match arg(args, "count").and_then(Value::as_i64) {
         Some(n) if n >= 0 => n as usize,
         _ => return Ok(value.clone()),
     };
@@ -601,9 +577,7 @@ fn urlize_filter(value: &Value, args: &HashMap<String, Value>) -> extensions::Re
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    let nofollow = args
-        .get("nofollow")
-        .or_else(|| args.values().next())
+    let nofollow = arg(args, "nofollow")
         .and_then(Value::as_bool)
         .unwrap_or(false);
     Ok(to_value(text::urlize(s, nofollow))?)
@@ -735,11 +709,7 @@ fn wordwrap(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    let width = args
-        .get("width")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    let width = arg(args, "width").and_then(Value::as_i64).unwrap_or(0);
     if width <= 0 {
         return Ok(value.clone());
     }
@@ -845,78 +815,59 @@ fn linenumbers(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<
 // ------------------------------------------------------------------ ljust / rjust / center
 
 fn pad_arg(args: &HashMap<String, Value>) -> usize {
-    args.get("width")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as usize
+    arg(args, "width").and_then(Value::as_u64).unwrap_or(0) as usize
 }
 
 /// `ljust:N` — pad on the right with spaces to width N.
 /// `{{ "Joel"|ljust:10 }}` → `"Joel      "`. A value already N or
 /// longer passes through unchanged.
 fn ljust(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
-    let s = value.as_str().unwrap_or("");
-    let width = pad_arg(args);
-    Ok(to_value(text::ljust(s, width))?)
+    on_text(value, |s| text::ljust(s, pad_arg(args)))
 }
 
 /// `rjust:N` — pad on the left with spaces to width N.
 /// `{{ "Joel"|rjust:10 }}` → `"      Joel"`.
 fn rjust(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
-    let s = value.as_str().unwrap_or("");
-    let width = pad_arg(args);
-    Ok(to_value(text::rjust(s, width))?)
+    on_text(value, |s| text::rjust(s, pad_arg(args)))
 }
 
 /// `center:N` — center the value in a field of width N.
 /// `{{ "Joel"|center:10 }}` → `"   Joel   "`. When the padding does not
 /// split evenly, the extra space goes on the right.
 fn center_filter(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
-    let s = value.as_str().unwrap_or("");
-    let width = pad_arg(args);
-    Ok(to_value(text::center(s, width))?)
+    on_text(value, |s| text::center(s, pad_arg(args)))
 }
 
 /// `striptags` — remove HTML tags and return the text. **This is not a
 /// sanitizer.** Use it only on input you already trust.
 fn striptags(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
-    let s = value.as_str().unwrap_or("");
-    Ok(to_value(text::strip_tags(s))?)
+    on_text(value, text::strip_tags)
 }
 
 /// `capfirst` — uppercase the first character and leave the rest alone.
 fn capfirst(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
-    let s = value.as_str().unwrap_or("");
-    Ok(to_value(text::capfirst(s))?)
+    on_text(value, text::capfirst)
 }
 
 /// `addslashes` — put a backslash before every quote and backslash.
 /// Not safe inside `<script>`: it leaves `</script>` intact; use `escapejs`.
 fn addslashes(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
-    let s = value.as_str().unwrap_or("");
-    let mut out = String::with_capacity(s.len() + 8);
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '\'' => out.push_str("\\'"),
-            '"' => out.push_str("\\\""),
-            other => out.push(other),
+    on_text(value, |s| {
+        let mut out = String::with_capacity(s.len() + 8);
+        for ch in s.chars() {
+            if matches!(ch, '\\' | '\'' | '"') {
+                out.push('\\');
+            }
+            out.push(ch);
         }
-    }
-    Ok(to_value(out)?)
+        out
+    })
 }
 
 /// `length_is:"N"` — `true` when the length equals `N`. A string counts
 /// characters, not bytes; an array or object counts its entries.
 fn length_is(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
-    let target = args
-        .get("arg")
-        .and_then(|v| match v {
-            Value::Number(n) => n.as_i64(),
-            Value::String(s) => s.parse::<i64>().ok(),
-            _ => None,
-        })
-        .unwrap_or(-1);
+    let target: i64 = arg(args, "arg").and_then(whole).unwrap_or(-1);
     if target < 0 {
         return Ok(to_value(false)?);
     }
@@ -953,16 +904,8 @@ fn pprint(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value
 /// to at most `N` characters, with `...` appended. The `href` itself
 /// does not change.
 fn urlizetrunc(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
-    let s = value.as_str().unwrap_or("");
-    let limit = args
-        .get("arg")
-        .and_then(|v| match v {
-            Value::Number(n) => n.as_u64().map(|n| n as usize),
-            Value::String(s) => s.parse::<usize>().ok(),
-            _ => None,
-        })
-        .unwrap_or(usize::MAX);
-    Ok(to_value(text::urlize_trunc(s, false, limit))?)
+    let limit = arg(args, "arg").and_then(whole).unwrap_or(usize::MAX);
+    on_text(value, |s| text::urlize_trunc(s, false, limit))
 }
 
 /// `widthratio` — compute `round((value / max) * width)`, for bar
@@ -1024,14 +967,7 @@ fn truncate_middle_filter(
         Value::String(s) => s.as_str(),
         _ => return Ok(value.clone()),
     };
-    let width = args
-        .get("width")
-        .and_then(|v| match v {
-            Value::Number(n) => n.as_u64().map(|n| n as usize),
-            Value::String(s) => s.parse::<usize>().ok(),
-            _ => None,
-        })
-        .unwrap_or(32);
+    let width = args.get("width").and_then(whole).unwrap_or(32);
     let placeholder = args
         .get("placeholder")
         .and_then(|v| v.as_str())
@@ -1098,7 +1034,7 @@ fn filesizeformat(value: &Value, _: &HashMap<String, Value>) -> extensions::Resu
         Value::String(s) => s.parse::<f64>().unwrap_or(0.0),
         _ => 0.0,
     };
-    Ok(to_value(crate::templates::humanize::naturalsize(n))?)
+    Ok(to_value(humanize::naturalsize(n))?)
 }
 
 #[cfg(test)]
@@ -1320,6 +1256,62 @@ mod tests {
     fn truncatechars_html_no_truncation_short_input() {
         let out = truncatechars_html(&json!("<p>short</p>"), &args_pos(json!(50))).unwrap();
         assert_eq!(out, json!("<p>short</p>"));
+    }
+
+    /// A text of exactly `count` visible characters is not cut.
+    #[test]
+    fn truncatechars_html_keeps_a_text_that_just_fits() {
+        let cut = |n: i64| truncatechars_html(&json!("<p>12345</p>"), &args_pos(json!(n)));
+        assert_eq!(cut(5).unwrap(), json!("<p>12345</p>"));
+        assert_eq!(cut(4).unwrap(), json!("<p>123…</p>"));
+    }
+
+    /// The text filters print a number as text instead of nothing.
+    #[test]
+    fn text_filters_take_a_number() {
+        let none = HashMap::new();
+        let three = args_pos(json!(3));
+        for (got, want) in [
+            (ljust(&json!(5), &three), "5  "),
+            (rjust(&json!(5), &three), "  5"),
+            (center_filter(&json!(5), &three), " 5 "),
+            (striptags(&json!(5), &none), "5"),
+            (capfirst(&json!(5.5), &none), "5.5"),
+            (capfirst(&json!(true), &none), "True"),
+            (addslashes(&json!(5), &none), "5"),
+            (urlizetrunc(&json!(5), &none), "5"),
+            (capfirst(&Value::Null, &none), ""),
+        ] {
+            assert_eq!(got.unwrap(), json!(want));
+        }
+        assert_eq!(capfirst(&json!([1]), &none).unwrap(), json!([1]));
+    }
+
+    /// Tera arguments always have a name; any name works for the only one.
+    #[test]
+    fn length_is_and_urlizetrunc_take_a_named_argument() {
+        let named = |name: &str, v: Value| HashMap::from([(name.to_owned(), v)]);
+        assert_eq!(
+            length_is(&json!("abc"), &named("length", json!(3))).unwrap(),
+            json!(true)
+        );
+        let out = urlizetrunc(
+            &json!("see http://example.com/a/long/path"),
+            &named("limit", json!(8)),
+        );
+        let out = out.unwrap();
+        assert!(
+            !out.as_str()
+                .unwrap()
+                .contains(">http://example.com/a/long/path<"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn floatformat_takes_a_decimal() {
+        let out = floatformat(&json!("34.50"), &args_pos(json!(1))).unwrap();
+        assert_eq!(out, json!("34.5"));
     }
 
     #[test]

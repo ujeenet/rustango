@@ -95,6 +95,7 @@ pub fn parse_ordering(
 ) -> Vec<OrderItem> {
     let mut seen: Vec<&'static str> = Vec::new();
     raw.split(',')
+        .map(str::trim)
         .filter(|s| !s.is_empty())
         .filter_map(|part| {
             let (field_name, desc) = if let Some(name) = part.strip_prefix('-') {
@@ -205,6 +206,12 @@ pub fn page_offset(page: i64, page_size: i64) -> i64 {
         .saturating_mul(page_size.max(0))
 }
 
+/// The 1-based last page of `total` rows; an empty list has one page.
+#[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
+pub(crate) fn last_page(total: i64, page_size: i64) -> i64 {
+    (total - 1).max(0) / page_size.max(1) + 1
+}
+
 /// The total of a list whose page at `offset` holds `rows` of at most
 /// `limit`: a page that is not full is the last one. `None` when only a
 /// count can tell: a full page, or an empty one past the end.
@@ -290,6 +297,16 @@ pub(crate) fn reject_nul_in<V: AsRef<str>>(
         .try_for_each(|v| reject_nul(v.as_ref()).map(drop))
 }
 
+/// [`reject_nul`] on urlencoded bytes, keys included. Decoding makes a NUL
+/// only of a raw one or of `%00`.
+#[cfg(any(feature = "admin", feature = "template_views"))]
+pub(crate) fn reject_nul_urlencoded(bytes: &[u8]) -> Result<(), NulInValue> {
+    if bytes.contains(&0) || bytes.windows(3).any(|w| w == b"%00") {
+        return Err(NulInValue);
+    }
+    Ok(())
+}
+
 /// [`reject_nul`] on every key and string of a JSON body, nested ones too.
 #[cfg(feature = "forms")]
 pub(crate) fn reject_nul_json(value: &Value) -> Result<(), NulInValue> {
@@ -337,6 +354,8 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert_eq!(got[0], OrderItem::column("a", true));
         assert_eq!(got[1], OrderItem::column("b", false));
+        // A space after the comma is no part of the name.
+        assert_eq!(parse_ordering("-a, b ", &allow, schema), got);
 
         let many: Vec<String> = (0..12).map(|i| format!("f{i}")).collect();
         let fields: &'static [FieldSchema] = Box::leak(

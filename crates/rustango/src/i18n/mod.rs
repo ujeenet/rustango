@@ -598,23 +598,26 @@ impl Translator {
         .unwrap_or_else(|| substitute(key, params))
     }
 
-    /// `true` when strings are registered for `locale` (or its base
-    /// language) in **either** the file/programmatic catalogs or the DB
-    /// override layer — so a locale supplied only via
-    /// [`Self::load_overrides`] is reported as available too.
+    /// `true` when strings are registered for `locale`, or a shorter form of
+    /// it (`zh-hant` for `zh-hant-tw`), in the catalogs, the plural catalogs
+    /// or the DB overrides: wherever [`Self::translate`] looks before the
+    /// fallback chain.
     #[must_use]
     pub fn has_locale(&self, locale: &str) -> bool {
         let req = normalized(locale);
-        let base = base_of(&req);
-        let cats = self.catalogs.read().unwrap_or_else(PoisonError::into_inner);
-        if cats.contains_key(&*req) || cats.contains_key(base) {
-            return true;
-        }
         let ov = self
             .overrides
             .read()
             .unwrap_or_else(PoisonError::into_inner);
-        ov.contains_key(&*req) || ov.contains_key(base)
+        let cats = self.catalogs.read().unwrap_or_else(PoisonError::into_inner);
+        let plurals = self
+            .plural_catalogs
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let known =
+            |loc: &str| ov.contains_key(loc) || cats.contains_key(loc) || plurals.contains_key(loc);
+        let mut shorter = truncations(&req);
+        known(&req) || shorter.any(known)
     }
 
     /// All registered locale identifiers (for `negotiate_language`).
@@ -1357,6 +1360,16 @@ mod tests {
         assert!(t.has_locale("fr"));
         assert!(t.has_locale("en-US"));
         assert!(!t.has_locale("ja"));
+    }
+
+    /// The same shorter forms as `translate`.
+    #[test]
+    fn has_locale_drops_one_subtag_at_a_time() {
+        let hello = HashMap::from([("hello".to_owned(), "您好".to_owned())]);
+        let t = Translator::new(Locale::new("en")).add_locale(Locale::new("zh-Hant"), hello);
+        assert_eq!(t.translate("zh-Hant-TW", "hello", &[]), "您好");
+        assert!(t.has_locale("zh-Hant-TW"));
+        assert!(!t.has_locale("zh"));
     }
 
     /// Explicit fallback chain. Build a translator where

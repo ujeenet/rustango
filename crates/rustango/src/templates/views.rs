@@ -828,6 +828,22 @@ async fn view_outcome(
 }
 
 impl ListView {
+    /// Log the names of a URL allow-list that match no field: each would be
+    /// ignored on every request.
+    fn warn_unknown_names(&self) {
+        for (list, names) in [
+            ("filter_fields", &self.filter_fields),
+            ("search_fields", &self.search_fields),
+            ("ordering_fields", &self.ordering_fields),
+        ] {
+            for name in names {
+                if self.schema.field_by_name_or_column(name).is_none() {
+                    tracing::warn!(target: "rustango::template_views", table = self.schema.table, list, name = %name, "a ListView names an unknown field; it is ignored");
+                }
+            }
+        }
+    }
+
     /// Refuse to mount when a field list names a credential column.
     fn refuse_credentials(&self, who: &str) {
         let names = self
@@ -1241,6 +1257,7 @@ impl ListView {
     #[must_use]
     pub fn router(self, prefix: &str, tera: Arc<Tera>, pool: Pool) -> Router<()> {
         self.refuse_credentials("ListView");
+        self.warn_unknown_names();
         let bulk = self.bulk_actions_enabled;
         let (schema, access) = (self.schema, self.access.clone());
         let state = Arc::new(ListViewState {
@@ -1274,6 +1291,7 @@ impl ListView {
     #[must_use]
     pub fn tenant_router(self, prefix: &str, tera: Arc<Tera>) -> Router<()> {
         self.refuse_credentials("ListView");
+        self.warn_unknown_names();
         let bulk = self.bulk_actions_enabled;
         let (schema, access) = (self.schema, self.access.clone());
         let state = Arc::new(TenantListViewState { vs: self, tera });
@@ -1402,9 +1420,9 @@ async fn handle_list(
         Err(refused) => return refused,
     };
 
-    let window = (page_size, offset);
-    let (mut object_list, total) =
-        match read_page(&state.vs, &state.pool, (&select_q, &count_q), window).await {
+    let window = (page, page_size, offset);
+    let (mut object_list, total, page) =
+        match read_page(&state.vs, &state.pool, (select_q, count_q), window).await {
             Ok(read) => read,
             Err(refused) => return refused,
         };
@@ -1465,18 +1483,22 @@ async fn list_queries(
     Ok((select_q, CountQuery::new(vs.schema, where_clause)))
 }
 
-/// The page's rows and the list's total, for the static and tenant handlers.
+/// The page's rows, the list's total and the page shown, for the static and
+/// tenant handlers: past the end it is the last page.
 /// A last page shows the total itself; a list with a "view" hook counts.
 async fn read_page(
     vs: &ListView,
     pool: &Pool,
-    (select_q, count_q): (&SelectQuery, &CountQuery),
-    (page_size, offset): (i64, i64),
-) -> Result<(Vec<Value>, i64), Response> {
+    (mut select_q, count_q): (SelectQuery, CountQuery),
+    (page, page_size, offset): (i64, i64, i64),
+) -> Result<(Vec<Value>, i64, i64), Response> {
     let fields = resolved_fields(vs.schema, vs.fields.as_deref());
-    let rows = select_rows_as_json(select_q, &fields, pool)
-        .await
-        .map_err(|e| read_failed("query rows", &e))?;
+    let read = async |q: &SelectQuery| {
+        select_rows_as_json(q, &fields, pool)
+            .await
+            .map_err(|e| read_failed("query rows", &e))
+    };
+    let rows = read(&select_q).await?;
     #[cfg(feature = "admin")]
     let hooked = crate::auth::object_permissions::Hooks::All.any(vs.schema.table, "view");
     #[cfg(not(feature = "admin"))]
@@ -1484,11 +1506,16 @@ async fn read_page(
     let shown = list_params::total_of_last_page(offset, page_size, rows.len());
     let total = match shown.filter(|_| !hooked) {
         Some(total) => total,
-        None => count_rows_pool(count_q, pool)
+        None => count_rows_pool(&count_q, pool)
             .await
             .map_err(|e| read_failed("count rows", &e))?,
     };
-    Ok((rows, total))
+    let last = list_params::last_page(total, page_size);
+    if page <= last {
+        return Ok((rows, total, page));
+    }
+    select_q.offset = Some(list_params::page_offset(last, page_size));
+    Ok((read(&select_q).await?, total, last))
 }
 
 /// The list page context; both the static and the tenant handler build it here.
@@ -1501,7 +1528,7 @@ fn list_context(
     active_ordering: &str,
     params: &HashMap<String, String>,
 ) -> Context {
-    let total_pages = ((total - 1).max(0) / page_size) + 1;
+    let total_pages = list_params::last_page(total, page_size);
     let mut ctx = Context::new();
     // `1 … 7 8 9 … 42` rather than one link per page.
     ctx.insert("page_marks", &page_marks(total, page_size, page));
@@ -2462,7 +2489,7 @@ fn form_fields(
     schema
         .fields
         .iter()
-        .filter(|f| takes_input(schema, f, kind) && is_listed(allowed, f))
+        .filter(|f| schema.takes_input(f, kind) && is_listed(allowed, f))
         .map(|f| {
             let value = values.get(f.name).or_else(|| values.get(f.column));
             let value = match f.ty {
@@ -2879,7 +2906,7 @@ fn refused_errors(r: crate::sql::Refusal, e: &ExecError) -> WriteFailed {
 /// anything else a logged 500.
 fn delete_failed(e: &ExecError) -> Response {
     if e.is_still_referenced() {
-        return (StatusCode::CONFLICT, sql::STILL_REFERENCED).into_response();
+        return ApiError::conflict(sql::STILL_REFERENCED).into_response();
     }
     read_failed("delete row", &e)
 }
@@ -3268,11 +3295,6 @@ async fn save_update(
     }
 }
 
-/// Whether a form may set `f`; only DeleteView stamps the soft-delete column.
-fn takes_input(schema: &ModelSchema, f: &FieldSchema, kind: WriteKind) -> bool {
-    f.accepts_input(kind) && schema.soft_delete_column != Some(f.column)
-}
-
 /// Whether the view's write allow-list names `f`, by field name or column.
 fn is_listed(allowed: &[String], f: &FieldSchema) -> bool {
     allowed.iter().any(|n| n == f.name || n == f.column)
@@ -3365,7 +3387,7 @@ fn parse_form(
     let mut values: Vec<SqlValue> = Vec::new();
     let mut errors: HashMap<String, String> = HashMap::new();
     for f in schema.fields {
-        if !takes_input(schema, f, kind) || !is_listed(allowed, f) {
+        if !schema.takes_input(f, kind) || !is_listed(allowed, f) {
             continue;
         }
         // By name only: [`canonical_form`] dropped a renamed column's key.
@@ -3647,16 +3669,15 @@ fn resolve_active_order(
     params: &HashMap<String, String>,
 ) -> Result<(Vec<OrderItem>, String), String> {
     // URL override path.
-    if let Some(raw) = params.get("ordering").filter(|s| !s.is_empty()) {
-        let (name, desc) = if let Some(rest) = raw.strip_prefix('-') {
-            (rest, true)
-        } else {
-            (raw.as_str(), false)
+    if let Some(raw) = params.get("ordering").map(|s| s.trim()) {
+        let (name, desc) = match raw.strip_prefix('-') {
+            Some(rest) => (rest, true),
+            None => (raw, false),
         };
         if ordering_fields.iter().any(|f| f == name) {
             if let Some(field) = schema.field_by_name_or_column(name) {
                 let order = vec![OrderItem::column(field.column, desc)];
-                return Ok((schema.with_pk_tiebreak(order), raw.clone()));
+                return Ok((schema.with_pk_tiebreak(order), raw.to_owned()));
             }
         }
         // Not in allowlist or unknown field — fall through to the
@@ -4599,11 +4620,11 @@ async fn refuse_cascade(
         let denied = cascade_denied(parts);
         match cascade::cascade_refusal(tx, (parts, Hooks::All), schema, rows, denied).await {
             Ok(None) => Ok(()),
-            Ok(Some((table, how))) => Err((
-                StatusCode::FORBIDDEN,
-                cascade::refusal_message(table, how.perm()),
-            )
-                .into_response()),
+            Ok(Some((table, how))) => Err(ApiError::forbidden(cascade::refusal_message(
+                table,
+                how.perm(),
+            ))
+            .into_response()),
             Err(e) => Err(read_failed("check cascaded rows", &e)),
         }
     }
@@ -5120,13 +5141,14 @@ mod tenant {
         // same code on PG / MySQL / SQLite.
         let pool = t.pool().clone();
         let window = (page_size, offset);
-        let (select_q, count_q) =
+        let queries =
             match super::list_queries(&state.vs, &pool, &parts, &params, order_by, window).await {
                 Ok(q) => q,
                 Err(refused) => return refused,
             };
-        let (mut object_list, total) =
-            match super::read_page(&state.vs, &pool, (&select_q, &count_q), window).await {
+        let window = (page, page_size, offset);
+        let (mut object_list, total, page) =
+            match super::read_page(&state.vs, &pool, queries, window).await {
                 Ok(read) => read,
                 Err(refused) => return refused,
             };

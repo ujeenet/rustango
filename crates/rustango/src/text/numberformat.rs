@@ -120,12 +120,18 @@ pub fn floatformat(value: f64, precision: i64) -> String {
 /// `value` to `decimals` places, halves away from zero on its shortest
 /// decimal form (`0.125` → `0.13`, `2.5` → `3`), and never `-0`.
 pub(crate) fn round_half_up(value: f64, decimals: usize) -> String {
-    if !value.is_finite() {
-        return value.to_string();
-    }
     // f64 `Display` never uses an exponent, so this is plain digits.
-    let shortest = format!("{}", value.abs());
-    let (int_part, frac_part) = shortest.split_once('.').unwrap_or((&shortest, ""));
+    round_text(&value.to_string(), decimals)
+}
+
+/// [`round_half_up`] on a number already written as plain digits, so a
+/// decimal keeps those an f64 would lose. Text without digits (`inf`) stays.
+pub(crate) fn round_text(value: &str, decimals: usize) -> String {
+    if !value.contains(|c: char| c.is_ascii_digit()) {
+        return value.to_owned();
+    }
+    let shortest = value.trim_start_matches('-');
+    let (int_part, frac_part) = shortest.split_once('.').unwrap_or((shortest, ""));
     let mut digits: Vec<u8> = int_part
         .bytes()
         .chain(
@@ -157,7 +163,7 @@ pub(crate) fn round_half_up(value: f64, decimals: usize) -> String {
     }
     let int_len = digits.len() - decimals;
     let mut out = String::with_capacity(digits.len() + 2);
-    if value < 0.0 && digits.iter().any(|d| *d != b'0') {
+    if value.starts_with('-') && digits.iter().any(|d| *d != b'0') {
         out.push('-');
     }
     // Only ASCII digits went in.

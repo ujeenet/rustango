@@ -20,11 +20,17 @@
 //! }
 //! ```
 
-use crate::api::openapi::{Operation, Parameter, PathItem, RequestBody, Response, Schema};
+use crate::api::openapi::{
+    OpenApiSchema as _, Operation, Parameter, PathItem, RequestBody, Response, Schema,
+};
+use crate::sql;
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use rust_decimal::Decimal;
+use serde_json::Value;
 use std::mem;
 
 use super::{Bodies, PaginationStyle, ViewSet, WriteAction};
-use crate::core::{FieldType, WriteKind};
+use crate::core::{ArrayElem, FieldType, WriteKind};
 use crate::forms::{absent_is_missing, absent_takes_default, Encoding};
 
 /// A write that hits a unique key answers 409 (`write_failure`).
@@ -763,69 +769,46 @@ fn field_to_schema(f: &crate::core::FieldSchema) -> Schema {
     field_type_to_schema(f.ty).field_limits(Some(f), None, None, None, None)
 }
 
+/// The schema of the Rust type a column of type `t` maps to, except where a
+/// ViewSet reads and writes another form.
 pub(super) fn field_type_to_schema(t: FieldType) -> Schema {
     match t {
         FieldType::I16 => {
             // JSON Schema has no `int16`. Render as `int32` and clamp
             // via min/max so the schema still describes the actual
             // bounds Postgres / MySQL enforce.
-            let mut s = Schema::int32();
+            let mut s = i16::openapi_schema();
             s.minimum = Some(f64::from(i16::MIN));
             s.maximum = Some(f64::from(i16::MAX));
             s
         }
-        FieldType::I32 => Schema::int32(),
-        FieldType::I64 => Schema::integer(),
-        FieldType::F32 => {
-            let mut s = Schema::number();
-            s.format = Some("float".into());
-            s
-        }
-        FieldType::F64 => {
-            let mut s = Schema::number();
-            s.format = Some("double".into());
-            s
-        }
-        FieldType::Bool => Schema::boolean(),
-        FieldType::String => Schema::string(),
-        FieldType::DateTime => Schema::datetime(),
-        FieldType::Date => Schema::date(),
-        FieldType::Time => Schema::time(),
-        FieldType::Uuid => Schema::uuid(),
-        FieldType::Json => Schema::default(), // free-form
-        FieldType::Decimal => Schema::decimal(),
+        FieldType::I32 => i32::openapi_schema(),
+        FieldType::I64 => i64::openapi_schema(),
+        FieldType::F32 => f32::openapi_schema(),
+        FieldType::F64 => f64::openapi_schema(),
+        FieldType::Bool => bool::openapi_schema(),
+        FieldType::String => String::openapi_schema(),
+        FieldType::DateTime => DateTime::<Utc>::openapi_schema(),
+        FieldType::Date => NaiveDate::openapi_schema(),
+        FieldType::Time => NaiveTime::openapi_schema(),
+        FieldType::Uuid => uuid::Uuid::openapi_schema(),
+        FieldType::Json => Value::openapi_schema(),
+        FieldType::Decimal => Decimal::openapi_schema(),
         // Forms read and `row_to_json` writes hex; `Schema::binary` would say base64.
         FieldType::Binary => {
             let mut s = Schema::string().description("hex-encoded bytes, even length");
             s.format = Some("hex".into());
             s
         }
-        // PG array column: `type: array` with element-typed items.
-        FieldType::Array(elem) => {
-            use crate::core::ArrayElem;
-            let items = match elem {
-                ArrayElem::Text => Schema::string(),
-                ArrayElem::Int => Schema::int32(),
-                ArrayElem::BigInt => Schema::integer(),
-            };
-            Schema::array_of(items)
-        }
+        FieldType::Array(ArrayElem::Text) => Vec::<String>::openapi_schema(),
+        FieldType::Array(ArrayElem::Int) => Vec::<i32>::openapi_schema(),
+        FieldType::Array(ArrayElem::BigInt) => Vec::<i64>::openapi_schema(),
         // PG range column: serialized as a range-literal string
         // (`"[1,10)"`), so a `string` schema is the honest shape.
         FieldType::Range(_) => Schema::string(),
-        // PG hstore: a string→string map → `object` with
-        // string-typed additionalProperties.
-        FieldType::HStore => Schema {
-            type_: Some("object".into()),
-            additional_properties: Some(Box::new(Schema::string())),
-            ..Default::default()
-        },
-        // Pgvector embedding: a JSON array of numbers.
-        FieldType::Vector(_) => Schema::array_of(Schema::number()),
-        // PostGIS Point: a JSON object `{ x, y, srid }`.
-        FieldType::Geometry(_) => {
-            <crate::sql::Point as crate::api::openapi::OpenApiSchema>::openapi_schema()
-        }
+        FieldType::HStore => sql::HStore::openapi_schema(),
+        FieldType::Vector(_) => sql::Vector::openapi_schema(),
+        FieldType::Geometry(_) => sql::Point::openapi_schema(),
     }
 }
 
@@ -850,7 +833,7 @@ mod tests {
     #[cfg(feature = "admin")]
     use crate::api::openapi::OpenApiSpec;
     use crate::api::viewset::ViewSetPerms;
-    use serde_json::{json, Value};
+    use serde_json::json;
     use std::collections::HashMap;
     use std::sync::OnceLock;
 
@@ -1436,6 +1419,12 @@ mod tests {
         let body = body_schema(coll.post.as_ref());
         let status = &body["properties"]["status"];
         assert_eq!(status["enum"], json!(["draft", "live", null]), "{body}");
+        // `blank` lets a write send "" beside the choices.
+        let blank = field_to_schema(&FieldSchema {
+            blank: true,
+            ..FIELDS[0]
+        });
+        assert_eq!(blank.enum_, [json!("draft"), json!("live"), json!("")]);
         assert_eq!(status["maxLength"], 16, "{body}");
         assert_eq!(body["properties"]["rank"]["minimum"], 1.0, "{body}");
         assert_eq!(body["properties"]["rank"]["maximum"], 5.0, "{body}");

@@ -1008,6 +1008,11 @@ impl Schema {
     ) -> Self {
         if let Some(choices) = field.and_then(|f| f.choices) {
             self.enum_ = choices.iter().map(|(v, _)| Value::from(*v)).collect();
+            // A write takes "" for a blank field, whatever its choices.
+            let empty = Value::from("");
+            if field.is_some_and(|f| f.blank) && !self.enum_.contains(&empty) {
+                self.enum_.push(empty);
+            }
             if self
                 .type_
                 .as_ref()

@@ -21,13 +21,19 @@ pub use ::reqwest::{Client, ClientBuilder, Method, StatusCode, Url};
 /// identity. Redirect, proxy and address checks are set after it runs.
 pub type ClientConfig = Arc<dyn Fn(ClientBuilder) -> ClientBuilder + Send + Sync>;
 
+/// The `User-Agent` of [`client_builder`]; some APIs refuse a call without one.
+const USER_AGENT: &str = concat!("rustango/", env!("CARGO_PKG_VERSION"));
+
 /// A client builder on rustls with the ring provider and the pinned
 /// webpki roots, the same on every host (a distroless image has no OS
 /// trust store). Roots added with `tls_certs_merge` join the pinned ones.
+/// It sends `rustango/<version>` as the `User-Agent` unless you set your own.
 #[must_use]
 pub fn client_builder() -> ClientBuilder {
     install_provider();
-    Client::builder().tls_certs_only(roots().iter().cloned())
+    Client::builder()
+        .user_agent(USER_AGENT)
+        .tls_certs_only(roots().iter().cloned())
 }
 
 fn roots() -> &'static [::reqwest::Certificate] {

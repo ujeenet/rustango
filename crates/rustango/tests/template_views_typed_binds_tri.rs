@@ -294,6 +294,13 @@ fn app(pool: &Pool) -> Router {
                 .router("/tags", t.clone(), pool.clone()),
         )
         .merge(
+            DeleteView::for_model(Tag::SCHEMA)
+                .allow_anonymous()
+                .template("detail.html")
+                .success_url("/tags")
+                .router("/tags", t.clone(), pool.clone()),
+        )
+        .merge(
             CreateView::for_model(Doc::SCHEMA, &["name"])
                 .allow_anonymous()
                 .template("form.html")
@@ -1376,10 +1383,66 @@ async fn list_view_takes_column_names(pool: &Pool) {
         ("search=PP", "apple;"),
         ("ordering=body_text", "apple;pear;plum;"),
         ("ordering=-body_text", "plum;pear;apple;"),
+        ("ordering=%20-body_text", "plum;pear;apple;"),
     ] {
         let page = send(pool, Method::GET, &format!("/colnotes?{query}"), "").await;
         assert_eq!(page, (StatusCode::OK, rows.to_owned()), "{query}");
     }
+}
+
+/// A page past the end shows the last page, not an empty one.
+async fn a_page_past_the_end_shows_the_last_page(pool: &Pool) {
+    for body in ["a", "b", "c"] {
+        let mut note = Note {
+            id: Auto::Unset,
+            writer: 1,
+            body: body.into(),
+        };
+        note.insert(pool).await.expect("note");
+    }
+    let mut t = extensions::html_tera();
+    t.add_raw_template(
+        "n.html",
+        "{{ page }}/{{ total_pages }} {% for r in object_list %}{{ r.body }};{% endfor %}",
+    )
+    .unwrap();
+    let list = |pool: &Pool| {
+        ListView::for_model(Note::SCHEMA)
+            .allow_anonymous()
+            .template("n.html")
+            .page_size(2)
+            .router("/n", Arc::new(t.clone()), pool.clone())
+    };
+    let get = async |uri: &str| {
+        let req = Request::get(uri).body(Body::empty()).unwrap();
+        let res = list(pool).oneshot(req).await.unwrap();
+        let body = axum::body::to_bytes(res.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        String::from_utf8_lossy(&body).into_owned()
+    };
+    assert_eq!(get("/n?page=2&ordering=id").await, get("/n?page=99").await);
+    assert!(get("/n?page=99").await.starts_with("2/2 "), "page 99");
+    matrix::fresh_table::<Note>(pool).await;
+    assert_eq!(get("/n?page=99").await, "1/1 ");
+}
+
+/// A refused delete answers in the app's error format, as other refusals do.
+async fn a_delete_of_a_referenced_row_is_an_api_error(pool: &Pool) {
+    let tag = Tag {
+        code: "t".into(),
+        name: "T".into(),
+    };
+    tag.insert(pool).await.expect("tag");
+    let mut pin = Pin {
+        id: Auto::Unset,
+        tag: ForeignKey::new("t".to_owned()),
+    };
+    pin.insert(pool).await.expect("pin");
+    let (status, body) = send(pool, Method::POST, "/tags/t/delete", "").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let json: serde_json::Value = serde_json::from_str(&body).expect("a JSON error");
+    assert!(json["error"].is_string(), "{json}");
 }
 
 /// These views do not check host claims, so they refuse the tables that hold them.
@@ -1404,6 +1467,8 @@ tri_dialect_test! {
     setup: setup,
     scenarios: [
         list_view_takes_column_names,
+        a_page_past_the_end_shows_the_last_page,
+        a_delete_of_a_referenced_row_is_an_api_error,
         update_view_keeps_what_its_inputs_cannot_show,
         update_view_keeps_line_breaks,
         update_view_keeps_an_empty_json_object,

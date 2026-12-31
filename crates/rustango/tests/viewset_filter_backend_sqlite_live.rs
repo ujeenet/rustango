@@ -132,6 +132,14 @@ async fn filter_backend_constrains_list_by_default() {
     assert_eq!(body["count"], 5);
 }
 
+/// A backend reads any parameter, so none may hold a NUL byte.
+#[tokio::test]
+async fn a_nul_byte_never_reaches_a_backend() {
+    let app = router().await;
+    let resp = app.oneshot(get("/posts?anything=a%00b")).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
 #[tokio::test]
 async fn filter_backend_ands_with_builtin_filter_fields() {
     let app = router().await;

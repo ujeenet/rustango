@@ -2355,6 +2355,14 @@ impl ModelSchema {
         None
     }
 
+    /// Whether a form or request body may set `field` in `kind`:
+    /// [`FieldSchema::accepts_input`], and not the soft-delete column, which
+    /// only a delete or a restore stamps.
+    #[must_use]
+    pub fn takes_input(&self, field: &FieldSchema, kind: WriteKind) -> bool {
+        field.accepts_input(kind) && self.soft_delete_column != Some(field.column)
+    }
+
     /// Look up a field by its Rust name, else by its SQL column: the one
     /// rule for the builders that took columns before field names.
     #[must_use]

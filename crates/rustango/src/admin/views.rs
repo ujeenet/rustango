@@ -702,10 +702,8 @@ pub(crate) async fn table_view(
         // No total means no last page. The pager renders "Page N"
         // and uses `has_next_skipped` for prev/next.
         page
-    } else if total == 0 {
-        1
     } else {
-        ((total - 1) / page_size) + 1
+        list_params::last_page(total, page_size)
     };
     let read_only = state.is_read_only(model.table);
 

@@ -28,6 +28,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
+use rust_decimal::Decimal;
 use serde_json::{to_value, Value};
 use tera::Tera;
 
@@ -85,7 +86,7 @@ pub fn register_filters(tera: &mut Tera) {
 /// ```
 #[must_use]
 pub fn intcomma(n: i64) -> String {
-    format_with_commas_i64(n)
+    numberformat::format_i64(n, 3, ",")
 }
 
 /// [`intcomma`] for `f64`: separators go in the whole-number part,
@@ -99,45 +100,46 @@ pub fn intcomma(n: i64) -> String {
 /// ```
 #[must_use]
 pub fn intcomma_f64(f: f64) -> String {
-    let s = format!("{f}");
-    let (sign, body) = if let Some(rest) = s.strip_prefix('-') {
-        ("-", rest)
-    } else {
-        ("", s.as_str())
-    };
-    let formatted = if let Some((int_part, frac_part)) = body.split_once('.') {
-        let int_with_commas = comma_separate_digits(int_part);
-        format!("{int_with_commas}.{frac_part}")
-    } else {
-        comma_separate_digits(body)
-    };
-    format!("{sign}{formatted}")
+    intcomma_text(&f.to_string())
+}
+
+fn intcomma_text(number: &str) -> String {
+    let (sign, body) = split_sign(number);
+    let (int_part, frac_part) = body.split_once('.').unwrap_or((body, ""));
+    let point = if frac_part.is_empty() { "" } else { "." };
+    let int_part = numberformat::group_digits(int_part, 3, ",");
+    format!("{sign}{int_part}{point}{frac_part}")
 }
 
 fn intcomma_filter(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
-    if let Some(n) = value.as_i64() {
-        return Ok(to_value(intcomma(n))?);
+    match number(value) {
+        Some(n) => Ok(to_value(intcomma_text(&n))?),
+        None => Ok(value.clone()),
     }
-    if let Some(n) = value.as_u64() {
-        return Ok(to_value(format_with_commas_u64(n))?);
-    }
-    if let Some(f) = value.as_f64() {
-        return Ok(to_value(intcomma_f64(f))?);
-    }
-    Ok(value.clone())
 }
 
-fn format_with_commas_i64(n: i64) -> String {
-    numberformat::format_i64(n, 3, ",")
+/// A number value as plain digits, with a sign and a point if it needs them.
+/// A Decimal field reaches a template as text, so numeric text counts too.
+pub(super) fn number(value: &Value) -> Option<String> {
+    match value {
+        Value::Number(n) => match n.as_f64() {
+            // Whole numbers print themselves; a float may print an exponent.
+            Some(f) if n.is_f64() => Some(if f == 0.0 { 0.0 } else { f }.to_string()),
+            _ => Some(n.to_string()),
+        },
+        Value::String(s) => s.trim().parse::<Decimal>().ok().map(|d| d.to_string()),
+        _ => None,
+    }
 }
 
-fn format_with_commas_u64(n: u64) -> String {
-    comma_separate_digits(&n.to_string())
+/// [`number`] for the filters that round to a unit anyway.
+pub(super) fn number_f64(value: &Value) -> Option<f64> {
+    number(value)?.parse().ok()
 }
 
-/// Put a comma every three digits, counting from the right.
-fn comma_separate_digits(digits: &str) -> String {
-    numberformat::group_digits(digits, 3, ",")
+/// The minus sign, or nothing, and the rest.
+fn split_sign(number: &str) -> (&str, &str) {
+    number.split_at(usize::from(number.starts_with('-')))
 }
 
 // ------------------------------------------------------------------ format_number / format_currency
@@ -194,12 +196,13 @@ fn locale_number_fmt(locale: &str) -> NumberFmt {
     }
 }
 
-/// Join the digits before and after the decimal using `fmt`. Pass
-/// `""` for `frac_part` when there is none. The caller keeps the
-/// minus sign.
-fn apply_number_fmt(integer_part: &str, frac_part: &str, fmt: NumberFmt) -> String {
+/// `number` (plain digits) with the point and group separator of `fmt`.
+fn apply_number_fmt(number: &str, fmt: NumberFmt) -> String {
+    let (sign, body) = split_sign(number);
+    let (integer_part, frac_part) = body.split_once('.').unwrap_or((body, ""));
     let bytes = integer_part.as_bytes();
-    let mut out = String::with_capacity(bytes.len() + bytes.len() / 3 + frac_part.len() + 1);
+    let mut out = String::with_capacity(number.len() + bytes.len() / 3 + 1);
+    out.push_str(sign);
     for (i, b) in bytes.iter().enumerate() {
         if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(fmt.group);
@@ -230,7 +233,8 @@ fn apply_number_fmt(integer_part: &str, frac_part: &str, fmt: NumberFmt) -> Stri
 /// * fr: `,` decimal, narrow no-break space (U+202F) groups
 ///
 /// As a Tera filter it takes the same `locale` and `decimals`
-/// arguments, and passes non-numeric input through unchanged:
+/// arguments, and passes non-numeric input through unchanged. Numeric text,
+/// which is how a Decimal field arrives, counts as a number:
 ///
 /// ```jinja
 /// {{ 1234567.89 | format_number(locale="de") }}            {# → 1.234.567,89 #}
@@ -248,54 +252,29 @@ fn apply_number_fmt(integer_part: &str, frac_part: &str, fmt: NumberFmt) -> Stri
 /// ```
 #[must_use]
 pub fn format_number(value: f64, locale: &str, decimals: Option<usize>) -> String {
+    // `-0.0 == 0.0`, so this prints "0", never "-0".
+    let value = if value == 0.0 { 0.0 } else { value };
+    format_number_text(&value.to_string(), locale, decimals)
+}
+
+fn format_number_text(number: &str, locale: &str, decimals: Option<usize>) -> String {
     let fmt = locale_number_fmt(locale);
-    let s = match decimals {
-        Some(d) => numberformat::round_half_up(value, d),
-        // `-0.0 == 0.0`, so this prints "0", never "-0".
-        None => format!("{}", if value == 0.0 { 0.0 } else { value }),
-    };
-    let negative = s.starts_with('-');
-    let body = if negative { &s[1..] } else { &s };
-    let (int_part, frac_part) = body.split_once('.').unwrap_or((body, ""));
-    let formatted = apply_number_fmt(int_part, frac_part, fmt);
-    if negative {
-        format!("-{formatted}")
-    } else {
-        formatted
+    match decimals {
+        Some(d) => apply_number_fmt(&numberformat::round_text(number, d), fmt),
+        None => apply_number_fmt(number, fmt),
     }
 }
 
 fn format_number_filter(value: &Value, args: &HashMap<String, Value>) -> extensions::Result<Value> {
+    let Some(n) = number(value) else {
+        return Ok(value.clone());
+    };
     let locale = args.get("locale").and_then(Value::as_str).unwrap_or("en");
     let decimals = args
         .get("decimals")
         .and_then(Value::as_u64)
         .map(|n| n as usize);
-
-    // Integers take their own path so they gain no trailing zeros
-    // unless `decimals` asked for them.
-    if let Some(n) = value.as_i64() {
-        let fmt = locale_number_fmt(locale);
-        let abs = n.unsigned_abs().to_string();
-        let frac = match decimals {
-            Some(d) => "0".repeat(d),
-            None => String::new(),
-        };
-        let body = apply_number_fmt(&abs, &frac, fmt);
-        return Ok(to_value(if n < 0 { format!("-{body}") } else { body })?);
-    }
-    if let Some(n) = value.as_u64() {
-        let fmt = locale_number_fmt(locale);
-        let frac = match decimals {
-            Some(d) => "0".repeat(d),
-            None => String::new(),
-        };
-        return Ok(to_value(apply_number_fmt(&n.to_string(), &frac, fmt))?);
-    }
-    if let Some(f) = value.as_f64() {
-        return Ok(to_value(format_number(f, locale, decimals))?);
-    }
-    Ok(value.clone())
+    Ok(to_value(format_number_text(&n, locale, decimals))?)
 }
 
 /// How to show one currency.
@@ -413,15 +392,16 @@ fn currency_fmt(code: &str) -> CurrencyFmt {
 /// ```
 #[must_use]
 pub fn format_currency(amount: f64, currency: &str, locale: &str) -> String {
+    format_currency_text(&amount.to_string(), currency, locale)
+}
+
+fn format_currency_text(amount: &str, currency: &str, locale: &str) -> String {
     let cur = currency_fmt(currency);
     let fmt = locale_number_fmt(locale);
 
-    let body_str = numberformat::round_half_up(amount, cur.decimals as usize);
-    let negative = body_str.starts_with('-');
-    let unsigned = if negative { &body_str[1..] } else { &body_str };
-    let (int_part, frac_part) = unsigned.split_once('.').unwrap_or((unsigned, ""));
-    let formatted = apply_number_fmt(int_part, frac_part, fmt);
-    let sign = if negative { "-" } else { "" };
+    let rounded = numberformat::round_text(amount, cur.decimals as usize);
+    let (sign, unsigned) = split_sign(&rounded);
+    let formatted = apply_number_fmt(unsigned, fmt);
 
     let loc = Locale::new(locale);
     let base = loc.base_language();
@@ -462,24 +442,16 @@ fn format_currency_filter(
     value: &Value,
     args: &HashMap<String, Value>,
 ) -> extensions::Result<Value> {
+    let Some(amount) = number(value) else {
+        return Ok(value.clone());
+    };
     let currency = args
         .get("currency")
         .and_then(Value::as_str)
         .unwrap_or("USD");
     let locale = args.get("locale").and_then(Value::as_str).unwrap_or("en");
 
-    let amount = match value.as_f64() {
-        Some(f) => f,
-        None => match value.as_i64() {
-            Some(i) => i as f64,
-            None => match value.as_u64() {
-                Some(u) => u as f64,
-                None => return Ok(value.clone()),
-            },
-        },
-    };
-
-    Ok(to_value(format_currency(amount, currency, locale))?)
+    Ok(to_value(format_currency_text(&amount, currency, locale))?)
 }
 
 // ------------------------------------------------------------------ intword
@@ -530,12 +502,8 @@ fn scale_down(mut scaled: f64, base: f64, max_step: usize) -> (f64, usize) {
 }
 
 fn intword_filter(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
-    let n = match value.as_i64() {
-        Some(v) => v as f64,
-        None => match value.as_f64() {
-            Some(v) => v,
-            None => return Ok(value.clone()),
-        },
+    let Some(n) = number_f64(value) else {
+        return Ok(value.clone());
     };
     if n.abs() < 1_000_000.0 {
         if let Some(i) = value.as_i64() {
@@ -602,29 +570,15 @@ pub fn naturalsize_si(n: f64) -> String {
 }
 
 fn naturalsize_filter(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
-    let n = match value.as_u64() {
-        Some(v) => v as f64,
-        None => match value.as_i64() {
-            Some(v) if v >= 0 => v as f64,
-            _ => match value.as_f64() {
-                Some(v) => v,
-                None => return Ok(value.clone()),
-            },
-        },
+    let Some(n) = number_f64(value) else {
+        return Ok(value.clone());
     };
     Ok(to_value(naturalsize(n))?)
 }
 
 fn naturalsize_si_filter(value: &Value, _: &HashMap<String, Value>) -> extensions::Result<Value> {
-    let n = match value.as_u64() {
-        Some(v) => v as f64,
-        None => match value.as_i64() {
-            Some(v) if v >= 0 => v as f64,
-            _ => match value.as_f64() {
-                Some(v) => v,
-                None => return Ok(value.clone()),
-            },
-        },
+    let Some(n) = number_f64(value) else {
+        return Ok(value.clone());
     };
     Ok(to_value(naturalsize_si(n))?)
 }
@@ -1186,6 +1140,43 @@ mod tests {
     }
 
     // -------- intword --------
+
+    /// A Decimal field reaches a template as text.
+    #[test]
+    fn number_filters_format_a_decimal() {
+        let mut tera = Tera::default();
+        register_filters(&mut tera);
+        let show = |filter: &str, value: Value| {
+            let mut tera = tera.clone();
+            tera.add_raw_template("t", &format!("{{{{ v | {filter} }}}}"))
+                .unwrap();
+            let mut ctx = tera::Context::new();
+            ctx.insert("v", &value);
+            tera.render("t", &ctx).unwrap()
+        };
+        for (filter, value, want) in [
+            ("intcomma", "1234.50", "1,234.50"),
+            ("intcomma", "-1234567", "-1,234,567"),
+            // More digits than an f64 holds.
+            (
+                "intcomma",
+                "12345678901234567890.12",
+                "12,345,678,901,234,567,890.12",
+            ),
+            ("format_number(locale=\"de\")", "1234.50", "1.234,50"),
+            ("format_number(decimals=1)", "-1234.25", "-1,234.3"),
+            ("format_currency", "1234.5", "$1,234.50"),
+            ("format_currency", "-0.001", "$0.00"),
+            ("intword", "1200000.00", "1.2 million"),
+            ("naturalsize", "2048", "2.0 KB"),
+            ("naturalsize_si", "2000", "2.0 kB"),
+        ] {
+            assert_eq!(show(filter, value.into()), want, "{filter} of {value}");
+        }
+        for filter in ["intcomma", "format_number", "format_currency", "intword"] {
+            assert_eq!(show(filter, "n/a".into()), "n/a", "{filter}");
+        }
+    }
 
     #[test]
     fn intword_below_million_unchanged() {

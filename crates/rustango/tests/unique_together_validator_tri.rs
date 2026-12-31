@@ -204,6 +204,23 @@ async fn a_null_in_the_pair_never_collides(pool: &Pool) {
         .expect("form check: NULL is no collision");
 }
 
+/// A failed check says so without the driver's words.
+async fn a_failed_check_does_not_tell_its_cause(pool: &Pool) {
+    matrix::drop_table(pool, UtvMembership::SCHEMA.table).await;
+    let by_serializer = check_unique_together(UtvMembership::SCHEMA, &values(1, 2), None, pool)
+        .await
+        .unwrap_err();
+    let by_form = form::<UtvMembership>(1, 2)
+        .validate_unique_together(pool, None)
+        .await
+        .unwrap_err();
+    for err in [by_serializer, by_form] {
+        assert_eq!(err.non_field().len(), 1, "{err:?}");
+        let text = &err.non_field()[0];
+        assert!(!text.contains("utv_membership"), "{text}");
+    }
+}
+
 tri_dialect_test!(
     model: UtvMembership,
     scenarios: [
@@ -216,5 +233,6 @@ tri_dialect_test!(
         model_form_flags_a_collision,
         model_form_skips_a_partial_unique_index,
         a_null_in_the_pair_never_collides,
+        a_failed_check_does_not_tell_its_cause,
     ],
 );

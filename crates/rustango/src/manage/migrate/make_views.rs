@@ -206,10 +206,7 @@ impl Plan {
         self.shown
             .iter()
             .copied()
-            .filter(|f| {
-                f.accepts_input(WriteKind::Insert)
-                    && self.schema.soft_delete_column != Some(f.column)
-            })
+            .filter(|f| self.schema.takes_input(f, WriteKind::Insert))
             .collect()
     }
 

@@ -229,6 +229,8 @@ mod tests {
         calls: Arc<AtomicUsize>,
         /// The last token request: its Authorization header and form.
         asked: Arc<Mutex<(Option<String>, String)>>,
+        /// The User-Agent of the last token request.
+        agent: Arc<Mutex<String>>,
         reply: Arc<dyn Fn(usize) -> Response + Send + Sync>,
         /// The API answers 401 to this token.
         revoked: &'static str,
@@ -240,6 +242,7 @@ mod tests {
                 tokens: Arc::default(),
                 calls: Arc::default(),
                 asked: Arc::default(),
+                agent: Arc::default(),
                 reply: Arc::new(reply),
                 revoked: "",
             }
@@ -264,6 +267,10 @@ mod tests {
                         move |State(s): State<Srv>, h: HeaderMap, body: String| async move {
                             let n = s.tokens.fetch_add(1, Ordering::SeqCst) + 1;
                             *s.asked.lock().unwrap() = (auth(&h), body);
+                            *s.agent.lock().unwrap() = h
+                                .get("user-agent")
+                                .map(|v| v.to_str().unwrap().to_owned())
+                                .unwrap_or_default();
                             tokio::time::sleep(Duration::from_millis(40)).await;
                             (s.reply)(n)
                         },
@@ -331,6 +338,19 @@ mod tests {
             "grant_type=client_credentials&client_id=my-app\
              &client_secret=s3cr3t%2Fwith%2Bsigns%26more&scope=a%20b&audience=x"
         );
+    }
+
+    #[tokio::test]
+    async fn the_token_call_sends_the_apps_user_agent() {
+        let srv = Srv::new(|n| grant(n, json!(3600)));
+        let base = srv.start().await;
+        let c = HttpClient::builder()
+            .user_agent("acme/1.0")
+            .client_credentials(login(&base))
+            .build()
+            .unwrap();
+        call(&c, &base).await;
+        assert_eq!(*srv.agent.lock().unwrap(), "acme/1.0");
     }
 
     #[tokio::test]

@@ -93,7 +93,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::http::outbound::{self, TargetError, TargetPolicy};
+use crate::http::outbound::{self, TargetPolicy};
 use crate::http::reqwest::chain_without_url;
 use crate::http::webhook::{sign as sign_body, sign_delivery, SignatureFormat};
 use crate::jobs::{exponential_backoff, Job, JobError, JobRegistry, JobSink};
@@ -402,9 +402,12 @@ async fn deliver(event: &WebhookEvent) -> Result<(), JobError> {
     };
     let egress =
         outbound::shared(policy).map_err(|e| JobError::Queue(format!("build http client: {e}")))?;
-    let target = egress.check(&event.target_url).await.map_err(|e| match e {
-        TargetError::Dns(_) => JobError::Retryable(e.to_string()),
-        _ => JobError::Fatal(e.to_string()),
+    let target = egress.check(&event.target_url).await.map_err(|e| {
+        if e.is_transient() {
+            JobError::Retryable(e.to_string())
+        } else {
+            JobError::Fatal(e.to_string())
+        }
     })?;
 
     let req = target

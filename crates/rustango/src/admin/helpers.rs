@@ -1159,7 +1159,14 @@ impl FormLayout {
         pk_locked: bool,
     ) -> Self {
         // `editable = false` fields never render; auto fields only on edit.
-        let visible = |f: &&'static FieldSchema| f.editable && (pk_locked || !f.auto);
+        // Only a delete or a restore stamps the soft-delete column; listed as
+        // read-only it still shows.
+        let stamped = |f: &FieldSchema| {
+            model.soft_delete_column == Some(f.column)
+                && !admin_cfg.readonly_fields.contains(&f.name)
+        };
+        let visible =
+            |f: &&'static FieldSchema| f.editable && (pk_locked || !f.auto) && !stamped(f);
         let groups = if admin_cfg.fieldsets.is_empty() {
             vec![("", model.scalar_fields().filter(visible).collect())]
         } else {

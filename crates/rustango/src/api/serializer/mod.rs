@@ -153,7 +153,7 @@ pub use guards::FieldGuards;
 pub use validate_in::ValidateCtx;
 
 use crate::core::{ModelSchema, SqlValue, UserId, WhereExpr};
-use crate::forms::FormErrors;
+use crate::forms::{self, FormErrors};
 use crate::http::url_codec;
 use crate::sql;
 use crate::sql::{ExecError, HasPkValue, Pool};
@@ -761,80 +761,21 @@ pub trait ModelSerializer: serde::Serialize + Sized {
 ///
 /// # Errors
 /// A failed query returns `Err` rather than reporting "no
-/// collision".
+/// collision"; its cause is logged, not told.
 pub async fn check_unique_together<E: crate::sql::ReusableExecutor>(
     schema: &'static ModelSchema,
     values: &HashMap<&'static str, SqlValue>,
     exclude_pk: Option<&SqlValue>,
-    mut executor: E,
+    executor: E,
 ) -> Result<(), FormErrors> {
-    use crate::core::Filter;
-    use crate::core::Op;
-    use futures_util::FutureExt as _;
-
+    let value = |column: &str| values.get(column).cloned();
     let mut errors = FormErrors::default();
-
-    for index in schema.indexes {
-        // Only multi-column unique indexes. A single-column UNIQUE is
-        // the field's own `unique` attribute, which the INSERT
-        // catches. Partial unique indexes need predicate evaluation,
-        // which this layer does not do.
-        if !index.unique || index.columns.len() < 2 || index.where_clause.is_some() {
-            continue;
-        }
-
-        // Build a WHERE of ANDed equalities. If a column has no
-        // value, skip the whole constraint: a partly bound set cannot
-        // be checked for a collision.
-        let mut predicates: Vec<Filter> = Vec::with_capacity(index.columns.len());
-        let mut all_bound = true;
-        for col in index.columns {
-            // A NULL never collides in a unique index, and `= None` now
-            // matches NULLs, so it skips the check like an unbound one.
-            let Some(val) = values.get(*col).filter(|v| !matches!(v, SqlValue::Null)) else {
-                all_bound = false;
-                break;
-            };
-            predicates.push(Filter {
-                column: col,
-                op: Op::Eq,
-                value: val.clone(),
-            });
-        }
-        if !all_bound {
-            continue;
-        }
-
-        // On an update, exclude the row being edited.
-        if let (Some(pk_field), Some(pk_value)) = (schema.primary_key(), exclude_pk) {
-            predicates.push(Filter {
-                column: pk_field.column,
-                op: Op::Ne,
-                value: pk_value.clone(),
-            });
-        }
-
-        // Through the ORM: a raw `SELECT 1` decoded as i64 failed on PG's INT4.
-        let select = crate::core::SelectQuery::new(schema).where_clause(WhereExpr::And(
-            predicates.into_iter().map(WhereExpr::Predicate).collect(),
+    for index in forms::unique_together_clashes(schema, value, exclude_pk, executor).await? {
+        errors.add_non_field(format!(
+            "The fields {} must be unique together.",
+            index.columns.join(", "),
         ));
-        // Boxed: an `E::Exec` held across the `.await` would make the future not `Send`.
-        let hits = sql::count_rows_on(executor.again(), &crate::core::CountQuery::exists(select))
-            .boxed()
-            .await
-            .map_err(|e| {
-                let mut errs = FormErrors::default();
-                errs.add_non_field(format!("unique_together check failed: {e}"));
-                errs
-            })?;
-        if hits > 0 {
-            errors.add_non_field(format!(
-                "The fields {} must be unique together.",
-                index.columns.join(", "),
-            ));
-        }
     }
-
     if errors.is_empty() {
         Ok(())
     } else {

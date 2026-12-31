@@ -412,10 +412,8 @@ pub(crate) async fn audit_log_view(
 
     let last_page = if capped {
         page
-    } else if total == 0 {
-        1
     } else {
-        ((total - 1) / AUDIT_PAGE_SIZE) + 1
+        list_params::last_page(total, AUDIT_PAGE_SIZE)
     };
 
     let entries_ctx: Vec<Value> = entries

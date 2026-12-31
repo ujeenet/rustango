@@ -136,8 +136,6 @@ use crate::auth::{access, object_permissions};
 use crate::cache::CacheError;
 #[cfg(feature = "tenancy")]
 use crate::core::tenant::{Org, TenantSlug};
-#[cfg(feature = "admin")]
-use crate::http::content_negotiation;
 use crate::middleware::rate_limit;
 use crate::orm::audit;
 use crate::orm::audit::TxUpdate;
@@ -182,12 +180,13 @@ use std::time::{Duration, Instant};
 use axum::body::{Body, Bytes};
 use axum::extract::{FromRequestParts, NestedPath, Query, Request, State};
 use axum::http::{header, StatusCode};
-use axum::response::IntoResponse as _;
+use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::routing::get;
 use axum::{body, Router};
 use serde_json::{json, Value};
 
+use crate::core::clock::ceil_secs;
 use crate::core::{
     table_policy, Assignment, CountQuery, FieldSchema, FieldType, Filter, InsertQuery, JsonAs,
     LockMode, ModelSchema, Op, OrderItem, ScalarFn, SearchClause, SelectQuery, SqlValue,
@@ -2395,7 +2394,7 @@ impl ThrottleStore {
         let count = w.count.saturating_add(cost);
         if count > rule.max {
             let left = w.window.saturating_sub(now.duration_since(w.start));
-            return Err(left.as_secs().max(1));
+            return Err(ceil_secs(left).max(1));
         }
         w.count = count;
         Ok(())
@@ -4231,6 +4230,11 @@ async fn run_list(
         return json_error(StatusCode::BAD_REQUEST, &e.to_string());
     }
 
+    // A backend reads any parameter, and Postgres refuses NUL in text.
+    if let Err(e) = list_params::reject_nul_in(params.values()) {
+        return json_error(StatusCode::BAD_REQUEST, &e.to_string());
+    }
+
     // Filter backends add predicates, ANDed with the built-in
     // `filter_fields` parsed above.
     filters.extend(scope_filters(&state, parts, &params));
@@ -4376,7 +4380,7 @@ async fn run_list(
             let (count, last_page) = if state.vs.count {
                 let window = (offset, page_size, results.len());
                 let count = or_500!(acq.total(&count_q, window, hooked).await);
-                (Some(count), Some(((count - 1).max(0) / page_size) + 1))
+                (Some(count), Some(list_params::last_page(count, page_size)))
             } else {
                 (None, None)
             };
@@ -4539,54 +4543,29 @@ async fn handle_query(State(state): State<Arc<ViewSetState>>, req: Request) -> R
 }
 
 /// Parse a QUERY body into the same param map `run_list` takes for
-/// GET. Dispatches on `Content-Type`: urlencoded (or none) goes
-/// through the querystring path, a JSON object is flattened to
-/// strings (arrays comma-joined, so `{"status__in":["a","b"]}`
-/// matches `status__in=a,b`), and anything else is a 415.
+/// GET, by the rules of [`params::Params`](crate::http::params::Params): a
+/// JSON object is flattened to strings (arrays comma-joined, so
+/// `{"status__in":["a","b"]}` matches `status__in=a,b`).
 #[cfg(feature = "admin")]
 async fn parse_query_body_params(
     parts: &Parts,
     body: Body,
 ) -> Result<HashMap<String, String>, Response> {
+    use crate::http::params::BodyKind;
     const CAP: usize = 1 << 20;
-    let essence = content_negotiation::media_type(
-        parts
-            .headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or(""),
-    );
-    let bytes = match body::to_bytes(body, CAP).await {
-        Ok(b) => b,
-        Err(_) => return Err(ApiError::too_large(Some(CAP)).into_response()),
-    };
-
-    if content_negotiation::is_json(&essence) {
-        let value: Value = serde_json::from_slice(&bytes).map_err(|e| {
-            json_error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                &format!("invalid JSON QUERY body: {e}"),
-            )
-        })?;
-        let Value::Object(obj) = value else {
-            return Err(json_error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "QUERY JSON body must be an object of criteria",
-            ));
-        };
-        Ok(obj
-            .iter()
-            .map(|(k, v)| (k.clone(), json_value_to_param(v)))
-            .collect())
-    } else if essence.is_empty() || essence == "application/x-www-form-urlencoded" {
-        serde_urlencoded::from_bytes::<HashMap<String, String>>(&bytes)
-            .map_err(|e| json_error(StatusCode::BAD_REQUEST, &format!("invalid QUERY body: {e}")))
-    } else {
-        Err(json_error(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "QUERY body must be application/x-www-form-urlencoded or application/json",
-        ))
+    let kind = BodyKind::of(&parts.headers).map_err(IntoResponse::into_response)?;
+    let bytes = body::to_bytes(body, CAP)
+        .await
+        .map_err(|_| ApiError::too_large(Some(CAP)).into_response())?;
+    match kind {
+        BodyKind::Json => kind.parse::<HashMap<String, Value>>(&bytes).map(|obj| {
+            obj.iter()
+                .map(|(k, v)| (k.clone(), json_value_to_param(v)))
+                .collect()
+        }),
+        BodyKind::UrlEncoded => kind.parse(&bytes),
     }
+    .map_err(IntoResponse::into_response)
 }
 
 /// Flatten a JSON value to the string form the filter parser wants:
@@ -5061,7 +5040,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ItemPk {
         let raw =
             <axum::extract::RawPathParams as FromRequestParts<S>>::from_request_parts(parts, state)
                 .await
-                .map_err(axum::response::IntoResponse::into_response)?;
+                .map_err(IntoResponse::into_response)?;
         Ok(Self(raw.iter().last().map(|(_, v)| v.to_owned())))
     }
 }
@@ -5944,7 +5923,7 @@ async fn create_many(
         break (tx, pks);
     };
     if let Err(e) = tx.commit().await {
-        return json_server_error("viewset::bulk_create::commit", &e);
+        return write_failure("viewset::bulk_create::commit", &e.into()).into_response();
     }
     wrote(state);
 
@@ -6151,12 +6130,8 @@ async fn update_inner(
                 let keep = edited.written() || app.is_some();
                 if let Some(tx) = tx.filter(|_| keep) {
                     if let Err(e) = sql::commit_then(&acq.pool, tx, after).await {
-                        return match app {
-                            Some(_) => {
-                                Failed::write("viewset::update::commit", &e, None).into_response()
-                            }
-                            None => json_server_error("viewset::update::commit", &e),
-                        };
+                        // A deferred rule of the table is only checked here.
+                        return Failed::write("viewset::update::commit", &e, None).into_response();
                     }
                 }
                 break edited;
@@ -7351,6 +7326,17 @@ mod throttle_store_tests {
         let windows = store.windows.lock().unwrap();
         assert!(!windows.contains_key("big"), "10% spent is the cheapest");
         assert!((0..3).all(|n| windows.contains_key(&format!("s{n}"))));
+    }
+
+    /// Part of a second left counts as a whole one, or the client comes back
+    /// too early.
+    #[test]
+    fn retry_after_rounds_up() {
+        let (store, now) = (ThrottleStore::new(4), Instant::now());
+        let rule = ThrottleRule::new(1, 10);
+        store.spend("k".into(), rule, 1, now).unwrap();
+        let later = now + Duration::from_millis(5_100);
+        assert_eq!(store.spend("k".into(), rule, 1, later), Err(5));
     }
 
     /// A rejected spend charges nothing.

@@ -1437,6 +1437,36 @@ mod tests {
         (p, peers)
     }
 
+    /// GitHub's API refuses a request without a `User-Agent`.
+    #[tokio::test]
+    async fn provider_calls_send_a_user_agent() {
+        use axum::http::HeaderMap;
+        let agents = Arc::new(Mutex::new(Vec::new()));
+        let seen = |reply: &'static str| {
+            let agents = agents.clone();
+            move |h: HeaderMap| {
+                let agent = h.get("user-agent").map(|v| v.to_str().unwrap().to_owned());
+                agents.lock().unwrap().push(agent.unwrap_or_default());
+                async move { reply }
+            }
+        };
+        let app = Router::new()
+            .route("/token", routing::post(seen(r#"{"access_token":"t"}"#)))
+            .route("/user", routing::get(seen(r#"{"id":7}"#)))
+            .route("/user/emails", routing::get(seen("[]")));
+        let base = serve(app).await;
+        let mut p = providers::github("c", "s", "https://app/cb")
+            .with_userinfo_url(format!("{base}/user"))
+            .with_emails_url(format!("{base}/user/emails"));
+        p.token_url = format!("{base}/token");
+        let (_, flow) = p.begin();
+        p.complete_with(&flow, "code", &flow.state, &loopback())
+            .await
+            .unwrap();
+        let ours = concat!("rustango/", env!("CARGO_PKG_VERSION"));
+        assert_eq!(*agents.lock().unwrap(), [ours; 3]);
+    }
+
     /// The GitHub preset reads the verified flag from `/user/emails`.
     #[tokio::test]
     async fn github_flow_fetches_user_emails() {
