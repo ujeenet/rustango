@@ -39,7 +39,6 @@ pub(crate) fn pg_facts(name: String, typmod: i64, dims: i64, user_defined: i64) 
 
 /// Whether a SQLite key column of this type takes its number from the rowid:
 /// only a lone `INTEGER`, spelled so, does. `INT` does not.
-#[cfg(feature = "sqlite")]
 pub(crate) fn is_rowid(declared: &str, pk_columns: usize) -> bool {
     pk_columns == 1 && declared.eq_ignore_ascii_case("INTEGER")
 }
