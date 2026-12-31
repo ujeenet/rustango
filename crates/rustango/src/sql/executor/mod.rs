@@ -1829,6 +1829,8 @@ pub(crate) async fn ensure_indexes(
 
 /// How often a boot tries the index lock another boot holds.
 const INDEX_LOCK_RETRY: Duration = Duration::from_millis(100);
+/// How often a boot says that it still waits for that lock.
+const INDEX_LOCK_WARN: Duration = Duration::from_secs(30);
 
 /// [`ensure_indexes`] under a lock per table, so an invalid index is a
 /// failed build, never one in progress: it is dropped and built again.
@@ -1844,10 +1846,16 @@ async fn ensure_indexes_locked(
     let mut conn = pool.acquire().await?;
     conn.close_on_drop();
     let named = || vec![SqlValue::String(table.to_owned())];
+    let started = std::time::Instant::now();
+    let mut next_warning = INDEX_LOCK_WARN;
     loop {
         let got: Vec<(bool,)> = raw_query_on(lock, named(), &mut conn).await?;
         if got.first().is_some_and(|g| g.0) {
             break;
+        }
+        if started.elapsed() >= next_warning {
+            next_warning += INDEX_LOCK_WARN;
+            tracing::warn!(target: "rustango::sql", table, waited_secs = started.elapsed().as_secs(), "still waiting: another process builds this table's indexes");
         }
         tokio::time::sleep(INDEX_LOCK_RETRY).await;
     }
