@@ -140,3 +140,18 @@ async fn empty_hstore_round_trips() {
         .unwrap();
     assert!(row.attrs.is_empty());
 }
+
+/// `values()` read an hstore as NULL.
+#[tokio::test]
+async fn values_give_the_stored_hstore() {
+    let _g = live_lock().lock().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
+    fresh(&pool).await;
+    let mut attrs = HStore::from_iter([("color", "red")]);
+    attrs.insert("size".to_owned(), None);
+    insert(&pool, "widget", attrs.clone()).await;
+    let rows = Product::objects().values_list(&["attrs"]).fetch(&pool);
+    assert_eq!(rows.await.expect("values_list")[0], [attrs.into()]);
+}

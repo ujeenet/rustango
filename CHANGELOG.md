@@ -246,6 +246,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - PostgreSQL: a condition inside `CASE WHEN` and `is_distinct_from` treat a column as a plain filter does: case-insensitive text, ranges, and `like` on a number.
 - PostgreSQL: a `CASE` in an update can write NULL, a range or an empty array to a column of any type. Before, the update failed.
 - PostgreSQL: an empty array works in `array_contains`, `array_contained_by` and `array_overlap`, and in a save after a row whose array was not empty. Before, both failed.
+- PostgreSQL: `values()`, `values_list()` and `raw_query_rows` read ranges, hstore, vectors and points, and arrays with a NULL in them. Before, `values()` gave NULL and the raw read failed.
 - SQLite: `sign` of NULL is NULL. Before, it was 0.
 - MySQL: `position(..)` and `json_array_length(..)` divided by a whole number give a whole number, as on the other databases.
 

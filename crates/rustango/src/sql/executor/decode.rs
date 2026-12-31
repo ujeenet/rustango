@@ -7,7 +7,13 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use super::RowRef;
+#[cfg(feature = "postgres")]
+use crate::core::{ArrayElem, RangeElem};
 use crate::core::{DecimalSpec, FieldType, SqlValue};
+#[cfg(feature = "postgres")]
+use crate::sql::{HStore, Point, Range, Vector};
+#[cfg(feature = "postgres")]
+use sqlx::postgres::PgRow;
 
 /// A leading result column: its output name and what its model declares.
 pub(super) type TypedCol = (Cow<'static, str>, Option<Declared>);
@@ -50,9 +56,8 @@ pub(super) enum Cell {
     NaiveDateTime,
     Date,
     Time,
-    TextArray,
-    I64Array,
-    I32Array,
+    /// An array, range, hstore, vector or point; see [`pg_only_value`].
+    PgOnly(FieldType),
     /// SQLite with no declared type: the cell's storage class decides.
     Dynamic,
 }
@@ -297,17 +302,17 @@ where
     Ok(row.decode_cell(i, row.plan_cell(i, declared)))
 }
 
-/// The first type in the list sqlx would decode a `ty` column as.
+/// The first type in the list sqlx would decode a `ty` column as, or `$other`.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 macro_rules! first_compatible {
-    ($db:ty, $ty:expr, [$($t:ty => $cell:ident),* $(,)?]) => {{
+    ($db:ty, $ty:expr, [$($t:ty => $cell:expr),* $(,)?], $other:expr) => {
         $(
             if <$t as sqlx::Type<$db>>::compatible($ty) {
-                return Cell::$cell;
-            }
+                $cell
+            } else
         )*
-        Cell::Null
-    }};
+        { $other }
+    };
 }
 
 /// One typed read; NULL and a failed read are both `None`. Unchecked:
@@ -365,45 +370,97 @@ where
     }
 }
 
+/// The PG-only type a `ty` column reads as.
 #[cfg(feature = "postgres")]
-impl DecodeRow for sqlx::postgres::PgRow {
+fn pg_only_type(ty: &sqlx::postgres::PgTypeInfo) -> Option<FieldType> {
+    first_compatible!(sqlx::Postgres, ty, [
+        Vec<String> => Some(FieldType::Array(ArrayElem::Text)),
+        Vec<i64> => Some(FieldType::Array(ArrayElem::BigInt)),
+        Vec<i32> => Some(FieldType::Array(ArrayElem::Int)),
+        Range<i32> => Some(FieldType::Range(RangeElem::Int)),
+        Range<i64> => Some(FieldType::Range(RangeElem::BigInt)),
+        Range<rust_decimal::Decimal> => Some(FieldType::Range(RangeElem::Numeric)),
+        Range<chrono::NaiveDate> => Some(FieldType::Range(RangeElem::Date)),
+        Range<chrono::DateTime<chrono::Utc>> => Some(FieldType::Range(RangeElem::DateTime)),
+        HStore => Some(FieldType::HStore),
+        // The size and the SRID are the value's own.
+        Vector => Some(FieldType::Vector(0)),
+        Point => Some(FieldType::Geometry(0)),
+    ], None)
+}
+
+/// A column of the PG-only type `ty` as the value its model field gives. An
+/// array reads as a JSON array, its NULLs kept.
+#[cfg(feature = "postgres")]
+pub(super) fn pg_only_value<I: sqlx::ColumnIndex<PgRow>>(
+    row: &PgRow,
+    index: I,
+    ty: FieldType,
+) -> Result<SqlValue, sqlx::Error> {
+    fn read<'r, T, I>(row: &'r PgRow, index: I) -> Result<SqlValue, sqlx::Error>
+    where
+        I: sqlx::ColumnIndex<PgRow>,
+        T: sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Into<SqlValue>,
+    {
+        let value = sqlx::Row::try_get::<Option<T>, _>(row, index)?;
+        Ok(value.map_or(SqlValue::Null, Into::into))
+    }
+    fn array<'r, T, I>(row: &'r PgRow, index: I) -> Result<SqlValue, sqlx::Error>
+    where
+        I: sqlx::ColumnIndex<PgRow>,
+        T: Into<serde_json::Value>,
+        Vec<Option<T>>: sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+    {
+        let items = sqlx::Row::try_get::<Option<Vec<Option<T>>>, _>(row, index)?;
+        Ok(items.map_or(SqlValue::Null, |v| SqlValue::Json(v.into())))
+    }
+    match ty {
+        FieldType::Array(ArrayElem::Text) => array::<String, _>(row, index),
+        FieldType::Array(ArrayElem::Int) => array::<i32, _>(row, index),
+        FieldType::Array(ArrayElem::BigInt) => array::<i64, _>(row, index),
+        FieldType::Range(RangeElem::Int) => read::<Range<i32>, _>(row, index),
+        FieldType::Range(RangeElem::BigInt) => read::<Range<i64>, _>(row, index),
+        FieldType::Range(RangeElem::Numeric) => read::<Range<rust_decimal::Decimal>, _>(row, index),
+        FieldType::Range(RangeElem::Date) => read::<Range<chrono::NaiveDate>, _>(row, index),
+        FieldType::Range(RangeElem::DateTime) => {
+            read::<Range<chrono::DateTime<chrono::Utc>>, _>(row, index)
+        }
+        FieldType::HStore => read::<HStore, _>(row, index),
+        FieldType::Vector(_) => read::<Vector, _>(row, index),
+        FieldType::Geometry(_) => read::<Point, _>(row, index),
+        _ => Ok(SqlValue::Null),
+    }
+}
+
+#[cfg(feature = "postgres")]
+impl DecodeRow for PgRow {
     /// PG reports the exact column type, so it alone decides.
     fn plan_cell(&self, i: usize, _declared: Option<FieldType>) -> Cell {
         use sqlx::{Column as _, Row as _};
-        first_compatible!(sqlx::Postgres, self.column(i).type_info(), [
-            i64 => I64,
-            i32 => I32,
-            i16 => I16,
-            f64 => F64,
-            f32 => F32,
-            bool => Bool,
-            rust_decimal::Decimal => Decimal,
-            uuid::Uuid => Uuid,
-            chrono::DateTime<chrono::Utc> => DateTime,
-            chrono::NaiveDateTime => NaiveDateTime,
-            chrono::NaiveDate => Date,
-            chrono::NaiveTime => Time,
-            String => String,
-            serde_json::Value => Json,
-            Vec<u8> => Binary,
-            Vec<String> => TextArray,
-            Vec<i64> => I64Array,
-            Vec<i32> => I32Array,
-        ])
+        let ty = self.column(i).type_info();
+        first_compatible!(sqlx::Postgres, ty, [
+            i64 => Cell::I64,
+            i32 => Cell::I32,
+            i16 => Cell::I16,
+            f64 => Cell::F64,
+            f32 => Cell::F32,
+            bool => Cell::Bool,
+            rust_decimal::Decimal => Cell::Decimal,
+            uuid::Uuid => Cell::Uuid,
+            chrono::DateTime<chrono::Utc> => Cell::DateTime,
+            chrono::NaiveDateTime => Cell::NaiveDateTime,
+            chrono::NaiveDate => Cell::Date,
+            chrono::NaiveTime => Cell::Time,
+            String => Cell::String,
+            serde_json::Value => Cell::Json,
+            Vec<u8> => Cell::Binary,
+        ], pg_only_type(ty).map_or(Cell::Null, Cell::PgOnly))
     }
 
     fn decode_cell(&self, i: usize, cell: Cell) -> SqlValue {
-        // `SqlValue` has no list variant, so an `array_agg` reads as a JSON array.
-        fn array<T: Into<serde_json::Value>>(v: Vec<T>) -> SqlValue {
-            SqlValue::Json(serde_json::Value::Array(
-                v.into_iter().map(Into::into).collect(),
-            ))
-        }
         match cell {
             Cell::Uuid => get(self, i).map(SqlValue::Uuid),
-            Cell::TextArray => get::<_, Vec<String>>(self, i).map(array),
-            Cell::I64Array => get::<_, Vec<i64>>(self, i).map(array),
-            Cell::I32Array => get::<_, Vec<i32>>(self, i).map(array),
+            Cell::PgOnly(ty) => pg_only_value(self, i, ty).ok(),
             Cell::ScaledDecimal(spec) => return rescaled(self.decode_cell(i, Cell::Decimal), spec),
             other => decode_common(self, i, other),
         }
@@ -461,17 +518,17 @@ impl DecodeRow for sqlx::mysql::MySqlRow {
             _ => {}
         }
         first_compatible!(sqlx::MySql, ty, [
-            i64 => I64,
-            f64 => F64,
-            bool => Bool,
-            rust_decimal::Decimal => Decimal,
-            chrono::DateTime<chrono::Utc> => DateTime,
-            chrono::NaiveDateTime => NaiveDateTime,
-            chrono::NaiveDate => Date,
-            chrono::NaiveTime => Time,
-            String => String,
-            Vec<u8> => Binary,
-        ])
+            i64 => Cell::I64,
+            f64 => Cell::F64,
+            bool => Cell::Bool,
+            rust_decimal::Decimal => Cell::Decimal,
+            chrono::DateTime<chrono::Utc> => Cell::DateTime,
+            chrono::NaiveDateTime => Cell::NaiveDateTime,
+            chrono::NaiveDate => Cell::Date,
+            chrono::NaiveTime => Cell::Time,
+            String => Cell::String,
+            Vec<u8> => Cell::Binary,
+        ], Cell::Null)
     }
 
     fn decode_cell(&self, i: usize, cell: Cell) -> SqlValue {

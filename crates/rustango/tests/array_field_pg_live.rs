@@ -213,3 +213,26 @@ async fn an_empty_array_takes_the_type_of_its_column() {
     let within = title(Post::tags.array_contained_by(none())).await;
     assert_eq!(within.expect("<@"), ["full", "empty"]);
 }
+
+/// `values()` read an array with a NULL in it as NULL.
+#[tokio::test]
+async fn values_keep_the_nulls_of_an_array() {
+    let _g = live_lock().lock().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
+    fresh(&pool).await;
+    let mixed = |items: Vec<SqlValue>| SqlValue::Array(items);
+    let id = insert(&pool, "gaps", &[], &[]).await;
+    let set = r#"UPDATE "arr_post" SET "tags" = $1, "scores" = $2 WHERE "id" = $3"#;
+    let tags = mixed(vec!["a".into(), SqlValue::Null]);
+    let scores = mixed(vec![SqlValue::Null, SqlValue::I32(2)]);
+    sql::raw_execute_pool(set, vec![tags, scores, SqlValue::I64(id)], &pool)
+        .await
+        .expect("arrays with a NULL");
+    let rows = Post::objects().values_list(&["tags", "scores"]);
+    let rows = rows.fetch(&pool).await.expect("values_list");
+    let json = |v| SqlValue::Json(v);
+    assert_eq!(rows[0][0], json(serde_json::json!(["a", null])));
+    assert_eq!(rows[0][1], json(serde_json::json!([null, 2])));
+}

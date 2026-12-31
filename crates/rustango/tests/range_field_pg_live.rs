@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use rustango::core::case::case;
 use rustango::core::{Column as _, SqlValue, F};
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool, Range, UpdaterPool as _};
-use rustango::Model;
+use rustango::{sql, Model};
 use tokio::sync::Mutex;
 
 fn live_lock() -> &'static Mutex<()> {
@@ -191,4 +191,34 @@ async fn a_range_keeps_its_type_in_case_and_null_safe_compare() {
     let same = Event::seats.is_not_distinct_from(Range::closed_open(1, 99));
     let names = Event::objects().where_(same).pluck::<String>("name", &pool);
     assert_eq!(names.await.expect("IS NOT DISTINCT FROM"), ["a"]);
+}
+
+/// `values()` read a range as NULL.
+#[tokio::test]
+async fn values_give_a_range_as_its_literal() {
+    let _g = live_lock().lock().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
+    fresh(&pool).await;
+    let days = Range::closed_open(date(2025, 1, 1), date(2025, 2, 1));
+    insert(&pool, "a", Range::at_least(5), days.clone()).await;
+    let rows = Event::objects().values_list(&["seats", "valid_on"]);
+    let rows = rows.fetch(&pool).await.expect("values_list");
+    // As the typed read gives them.
+    let want: [SqlValue; 2] = [Range::<i32>::at_least(5).into(), days.into()];
+    assert_eq!(rows[0], want);
+
+    let kinds = "SELECT '[1,5)'::int8range, '[1.5,2.5)'::numrange, NULL::int4range, \
+                 '[2025-01-01 00:00+00,2025-01-02 00:00+00)'::tstzrange";
+    let rows = sql::raw_query_rows(kinds, Vec::new(), &pool).await;
+    let rows = rows.expect("raw rows");
+    let text = |s: &str| SqlValue::RangeLiteral(s.to_owned());
+    let want = [
+        text("[1,5)"),
+        text("[1.5,2.5)"),
+        SqlValue::Null,
+        text("[2025-01-01T00:00:00+00:00,2025-01-02T00:00:00+00:00)"),
+    ];
+    assert_eq!(rows.rows()[0].values(), want);
 }
