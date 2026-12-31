@@ -258,6 +258,7 @@ mod tests {
     async fn the_rejection_is_an_api_error() {
         let r = Unauthenticated.into_response();
         assert_eq!(r.status(), axum::http::StatusCode::UNAUTHORIZED);
+        assert!(r.headers().contains_key("www-authenticate"));
         let b = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
         let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
         assert_eq!(v["error"], "unauthorized");

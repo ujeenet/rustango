@@ -572,6 +572,7 @@ async fn session_user_malformed_cookie_returns_none_on_sqlite() {
 #[cfg(feature = "runtime")]
 #[tokio::test]
 async fn an_unreadable_session_user_is_logged() {
+    use rustango::tenancy::session;
     use rustango::tenancy::tenant_console::{encode, PasswordFingerprint, COOKIE_NAME};
     let logs = testkit::CaptureWriter::default();
     let writer = logs.clone();
@@ -599,9 +600,29 @@ async fn an_unreadable_session_user_is_logged() {
     );
     let cookie = format!("{COOKIE_NAME}={}", encode(&secret, &session));
     assert_eq!(whoami_with(&app, &cookie).await, "anon");
-    let logs = logs.contents();
-    assert!(
-        logs.contains("ERROR") && logs.contains("session user not read"),
-        "{logs}"
+
+    // Nor has the registry an operators table.
+    async fn operator(SessionOperator(op): SessionOperator) -> String {
+        op.map_or_else(|| "anon".to_owned(), |o| o.username)
+    }
+    let registry = SqlitePool::connect("sqlite::memory:").await.unwrap();
+    let app = app_with(
+        operator,
+        registry,
+        fake_sqlite_org(),
+        secret.clone(),
+        secret.clone(),
     );
+    let login = SessionPayload::new(1, 3600, PasswordFingerprint::of(&secret, "hash"));
+    let cookie = format!(
+        "{}={}",
+        session::COOKIE_NAME,
+        session::encode(&secret, &login)
+    );
+    assert_eq!(whoami_with(&app, &cookie).await, "anon");
+
+    let logs = logs.contents();
+    for line in ["session user not read", "session operator not read"] {
+        assert!(logs.contains("ERROR") && logs.contains(line), "{logs}");
+    }
 }
