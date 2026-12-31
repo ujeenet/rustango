@@ -1016,7 +1016,7 @@ fn write_project(root: &Path, args: &NewArgs) -> Result<(), String> {
     write(
         root,
         "Dockerfile",
-        &templates::dockerfile_prod(name, template, backend.engine()),
+        &templates::dockerfile_prod(name, template, backend, backend.engine()),
     )?;
     write(root, "Dockerfile.dev", templates::dockerfile_dev())?;
     write(root, ".dockerignore", templates::DOCKERIGNORE)?;
@@ -1173,7 +1173,8 @@ mod tests {
         // `Secure`; the release image must not fall back to the dev tier.
         let dev = templates::config_dev_settings_toml("demo", Backend::Postgres);
         assert!(dev.contains("secure_cookies    = false"), "{dev}");
-        let image = templates::dockerfile_prod("demo", Template::Fullstack, Engine::V2);
+        let image =
+            templates::dockerfile_prod("demo", Template::Fullstack, Backend::Postgres, Engine::V2);
         assert!(image.contains("ENV RUSTANGO_ENV=prod"), "{image}");
     }
 
@@ -1454,7 +1455,7 @@ mod tests {
                     ),
                     (
                         "Dockerfile",
-                        templates::dockerfile_prod(&name, template, engine),
+                        templates::dockerfile_prod(&name, template, backend, engine),
                     ),
                     ("Dockerfile.dev", templates::dockerfile_dev().to_owned()),
                     (".dockerignore", templates::DOCKERIGNORE.to_owned()),
@@ -1765,19 +1766,38 @@ mod tests {
     /// The deploy image probes `/health`, so every template must mount it.
     #[test]
     fn every_template_mounts_the_dockerfile_health_path() {
-        assert!(
-            templates::dockerfile_prod("myapp", Template::Fullstack, Engine::V2)
-                .contains("8080/health ")
-        );
+        assert!(templates::dockerfile_prod(
+            "myapp",
+            Template::Fullstack,
+            Backend::Postgres,
+            Engine::V2
+        )
+        .contains("8080/health "));
         for template in [Template::Api, Template::Fullstack, Template::Tenant] {
             let main = templates::main_rs(template, "myapp");
             assert!(main.contains(".with_health()"), "{template:?}: {main}");
         }
     }
 
+    /// The `docker run` line is for the project's own database.
+    #[test]
+    fn the_dockerfile_hint_fits_the_backend() {
+        let hint = |b| templates::dockerfile_prod("myapp", Template::Fullstack, b, b.engine());
+        let sqlite = hint(Backend::Sqlite);
+        assert!(!sqlite.contains("DB_HOST"), "{sqlite}");
+        assert!(
+            sqlite.contains("-e DATABASE_URL='sqlite:///home/app/myapp.db?mode=rwc' \\\n"),
+            "{sqlite}"
+        );
+        assert!(sqlite.contains("FEATURES=postgres,mimalloc"), "{sqlite}");
+        assert!(hint(Backend::Mysql).contains("-e DB_DRIVER=mysql -e DB_HOST=..."));
+        assert!(hint(Backend::Postgres).contains("8080:8080 -e DB_HOST=... -e DB_USER=... \\\n"));
+    }
+
     #[test]
     fn dockerfile_builds_a_release_binary_and_drops_root() {
-        let body = templates::dockerfile_prod("myapp", Template::Fullstack, Engine::V2);
+        let body =
+            templates::dockerfile_prod("myapp", Template::Fullstack, Backend::Postgres, Engine::V2);
         assert!(
             body.contains("AS builder") && body.matches("FROM ").count() >= 2,
             "the deploy image must be multi-stage, or the toolchain ships with it: {body}"
@@ -2334,7 +2354,7 @@ mod tests {
     #[test]
     fn the_prod_dockerfile_names_the_required_keys() {
         for template in [Template::Api, Template::Fullstack, Template::Tenant] {
-            let docker = templates::dockerfile_prod("app", template, Engine::V2);
+            let docker = templates::dockerfile_prod("app", template, Backend::Postgres, Engine::V2);
             // The api template mounts no session.
             let sessions = template != Template::Api;
             assert_eq!(
@@ -2660,7 +2680,7 @@ mod tests {
     fn images_use_their_own_toolchain() {
         for body in [
             templates::dockerfile_dev().to_owned(),
-            templates::dockerfile_prod("myapp", Template::Fullstack, Engine::V2),
+            templates::dockerfile_prod("myapp", Template::Fullstack, Backend::Postgres, Engine::V2),
         ] {
             assert!(
                 body.contains("ENV RUSTUP_TOOLCHAIN=$RUST_VERSION"),
@@ -2672,7 +2692,8 @@ mod tests {
     /// A fresh project has no `Cargo.lock` until cargo runs once.
     #[test]
     fn dockerfile_locks_only_when_a_lockfile_exists() {
-        let body = templates::dockerfile_prod("myapp", Template::Fullstack, Engine::V2);
+        let body =
+            templates::dockerfile_prod("myapp", Template::Fullstack, Backend::Postgres, Engine::V2);
         assert!(!body.contains("flags=\"--release --locked\""), "{body}");
         assert!(
             body.contains("if [ -f Cargo.lock ]; then flags=\"$flags --locked\"; fi"),

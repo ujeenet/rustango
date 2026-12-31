@@ -466,7 +466,7 @@ pub fn dockerfile_dev() -> &'static str {
 /// `--locked` is deliberate once `Cargo.lock` exists: a deploy image is
 /// exactly where an unnoticed dependency bump should fail the build rather
 /// than ship. A fresh project has no lock yet, so the first build resolves.
-pub fn dockerfile_prod(name: &str, template: Template, engine: Engine) -> String {
+pub fn dockerfile_prod(name: &str, template: Template, backend: Backend, engine: Engine) -> String {
     // Only a template that reads `config/` writes one for the image to copy.
     let config = if template.reads_settings() {
         "COPY config /app/config\n"
@@ -496,19 +496,37 @@ pub fn dockerfile_prod(name: &str, template: Template, engine: Engine) -> String
         .iter()
         .map(|dir| format!("COPY {dir} /app/{dir}\n"))
         .collect();
+    // The volume keeps the owner of the image's folder, so the app can write.
+    let database = match backend {
+        Backend::Sqlite => format!(
+            "-v {name}_data:/home/app \\\n#     -e DATABASE_URL='sqlite:///home/app/{name}.db?mode=rwc' \\"
+        ),
+        _ => {
+            let driver = match backend.feature() {
+                "mysql" => "-e DB_DRIVER=mysql ",
+                _ => "",
+            };
+            format!(
+                "{driver}-e DB_HOST=... -e DB_USER=... \\\n#     -e DB_PASSWORD=... -e DB_NAME=... \\"
+            )
+        }
+    };
+    let other = match backend {
+        Backend::Sqlite => "postgres",
+        _ => "sqlite",
+    };
     format!(
         r#"# The deployable image. `Dockerfile.dev` is the hot-reload one
 # docker-compose.yml uses; this one is for shipping.
 #
 #   docker build -t {name}:latest .
-#   docker run --rm -p 8080:8080 -e DB_HOST=... -e DB_USER=... \
-#     -e DB_PASSWORD=... -e DB_NAME=... \
+#   docker run --rm -p 8080:8080 {database}
 #     {run_keys} {name}:latest
 #
 {keys_note}
 #
 # Pick a non-default backend at build time (NO_DEFAULT drops mimalloc unless listed):
-#   docker build --build-arg FEATURES=sqlite,mimalloc --build-arg NO_DEFAULT=1 .
+#   docker build --build-arg FEATURES={other},mimalloc --build-arg NO_DEFAULT=1 .
 
 FROM rust:1-bookworm AS builder
 # The image's own toolchain, not rust-toolchain.toml's `stable`.
