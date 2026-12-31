@@ -65,7 +65,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::{to_bytes, Body};
+use axum::body::Body;
 use axum::extract::Request;
 use axum::http::header::{CONTENT_LENGTH, SET_COOKIE, TRANSFER_ENCODING};
 use axum::http::request::Parts;
@@ -78,9 +78,8 @@ use sha2::{Digest, Sha256};
 
 use crate::cache::keyspace::{Area, KeySpace};
 use crate::cache::{BoxedCache, OnStoreError};
-use crate::http::api_errors::{ApiError, ErrorCode};
+use crate::http::api_errors::{read_or_refuse, too_large, ApiError, ErrorCode};
 use crate::http::body::collect_capped;
-use crate::http::body::over_cap;
 use crate::http::vary::CREDENTIAL_HEADERS;
 
 const DEFAULT_HEADER: &str = "idempotency-key";
@@ -246,12 +245,9 @@ async fn handle(cfg: Arc<IdempotencyLayer>, req: Request<Body>, next: Next) -> R
     if declared_len.is_some_and(|n| n > cfg.body_cap) {
         return too_large();
     }
-    let req_bytes = match to_bytes(body, cfg.body_cap).await {
+    let req_bytes = match read_or_refuse(body, cfg.body_cap).await {
         Ok(b) => b,
-        Err(e) if over_cap(&e) => return too_large(),
-        Err(_) => {
-            return ApiError::bad_request("request body could not be read").into_response();
-        }
+        Err(refused) => return refused,
     };
     // Org id and slug, not the slug alone: a reused slug must not replay the old org's.
     let space = match KeySpace::of_request(&mut parts).await {
@@ -389,13 +385,18 @@ impl InFlight {
         let renew = tokio::spawn({
             let (cache, key, token) = (cache.clone(), key.clone(), token.clone());
             async move {
-                let every = (ttl / 2).max(Duration::from_millis(10));
+                let wait = |d: Duration| tokio::time::sleep(d.max(Duration::from_millis(10)));
+                wait(ttl / 2).await;
                 loop {
-                    tokio::time::sleep(every).await;
-                    if cache.get(&key).await.ok().flatten().as_deref() != Some(token.as_str()) {
-                        return;
+                    match cache.touch_if(&key, &token, Some(ttl)).await {
+                        Ok(true) => wait(ttl / 2).await,
+                        Ok(false) => return,
+                        // Soon again: the marker must not run out under a slow handler.
+                        Err(e) => {
+                            tracing::warn!(target: "rustango::idempotency", error = %e, "idempotency: in-flight marker not renewed; trying again");
+                            wait(ttl / 20).await;
+                        }
                     }
-                    let _ = cache.touch(&key, Some(ttl)).await;
                 }
             }
         });
@@ -422,7 +423,7 @@ impl Drop for InFlight {
                 if let Some(r) = renew {
                     let _ = r.await;
                 }
-                let _ = delete_if_owner(&cache, &key, &token).await;
+                let _ = cache.delete_if(&key, &token).await;
             });
         }
     }
@@ -437,25 +438,12 @@ async fn release(in_flight: Option<InFlight>) {
         f.renew = None;
     }
     if let Some(key) = f.key.as_deref() {
-        if let Err(e) = delete_if_owner(&f.cache, key, &f.token).await {
+        if let Err(e) = f.cache.delete_if(key, &f.token).await {
             tracing::warn!(target: "rustango::idempotency", error = %e, "idempotency: in-flight marker not released");
         }
     }
     // Cleared only now, so a delete cancelled above is retried by `Drop`.
     f.key = None;
-}
-
-/// Delete the marker only while it holds `token`, so a late run can't free a
-/// newer run's key. Get-then-delete: the `Cache` trait has no compare-and-delete.
-async fn delete_if_owner(
-    cache: &BoxedCache,
-    key: &str,
-    token: &str,
-) -> Result<(), crate::cache::CacheError> {
-    if cache.get(key).await?.as_deref() == Some(token) {
-        cache.delete(key).await?;
-    }
-    Ok(())
 }
 
 /// The request-body hash a marker carries.
@@ -523,10 +511,6 @@ impl KeyHasher {
             self.field(v.as_bytes());
         }
     }
-}
-
-fn too_large() -> Response<Body> {
-    ApiError::from_code(ErrorCode::PayloadTooLarge, "request body too large").into_response()
 }
 
 /// Hash of who sent the request, where, and with which client key.
@@ -1279,13 +1263,14 @@ mod tests {
 
     #[test]
     fn only_a_size_limit_error_counts_as_over_cap() {
+        use crate::http::body::over_cap;
         let io = axum::Error::new(std::io::Error::other("connection reset"));
         assert!(!over_cap(&io));
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
         let err = rt
-            .block_on(to_bytes(Body::from("0123456789"), 4))
+            .block_on(axum::body::to_bytes(Body::from("0123456789"), 4))
             .unwrap_err();
         assert!(over_cap(&err));
     }
@@ -2013,5 +1998,89 @@ mod tests {
         let _ = app.clone().oneshot(make_req()).await.unwrap();
         let _ = app.clone().oneshot(make_req()).await.unwrap();
         assert_eq!(counter.load(Ordering::SeqCst), 1);
+    }
+
+    /// Counts reads of the marker; with `fail_next` the first one fails.
+    struct FlakyMarker {
+        inner: BoxedCache,
+        fail_next: std::sync::atomic::AtomicBool,
+        reads: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::cache::Cache for FlakyMarker {
+        async fn get(&self, key: &str) -> Result<Option<String>, crate::cache::CacheError> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            if self.fail_next.swap(false, Ordering::SeqCst) {
+                return Err(crate::cache::CacheError::Connection("blip".into()));
+            }
+            self.inner.get(key).await
+        }
+        async fn set(
+            &self,
+            key: &str,
+            value: &str,
+            ttl: Option<Duration>,
+        ) -> Result<(), crate::cache::CacheError> {
+            self.inner.set(key, value, ttl).await
+        }
+        async fn delete(&self, key: &str) -> Result<(), crate::cache::CacheError> {
+            self.inner.delete(key).await
+        }
+        async fn delete_if(&self, k: &str, v: &str) -> Result<bool, crate::cache::CacheError> {
+            self.inner.delete_if(k, v).await
+        }
+        async fn exists(&self, key: &str) -> Result<bool, crate::cache::CacheError> {
+            self.inner.exists(key).await
+        }
+        async fn clear(&self) -> Result<(), crate::cache::CacheError> {
+            self.inner.clear().await
+        }
+        async fn touch(
+            &self,
+            key: &str,
+            ttl: Option<Duration>,
+        ) -> Result<bool, crate::cache::CacheError> {
+            self.inner.touch(key, ttl).await
+        }
+    }
+
+    /// One failed renewal does not end them, or a retry runs the handler again.
+    #[tokio::test]
+    async fn a_failed_renewal_is_tried_again() {
+        let ttl = Duration::from_millis(600);
+        let inner = cache();
+        let key = "idem:x:inflight".to_owned();
+        inner.set(&key, "sha:t", Some(ttl)).await.unwrap();
+        let flaky: BoxedCache = StdArc::new(FlakyMarker {
+            inner: inner.clone(),
+            fail_next: true.into(),
+            reads: AtomicUsize::new(0),
+        });
+        let held = InFlight::hold(flaky, key.clone(), "sha:t".into(), ttl);
+        tokio::time::sleep(ttl * 2).await;
+        let marker = inner.get(&key).await.unwrap();
+        assert_eq!(marker.as_deref(), Some("sha:t"), "the marker ran out");
+        release(Some(held)).await;
+        assert_eq!(inner.get(&key).await.unwrap(), None);
+    }
+
+    /// The release is one `delete_if`: no read, so no gap in which the next run
+    /// takes the key and loses it.
+    #[tokio::test]
+    async fn a_release_never_reads_and_then_deletes() {
+        let inner = cache();
+        let key = "idem:x:inflight".to_owned();
+        inner.set(&key, "sha:t", None).await.unwrap();
+        let counting = StdArc::new(FlakyMarker {
+            inner: inner.clone(),
+            fail_next: false.into(),
+            reads: AtomicUsize::new(0),
+        });
+        let minute = Duration::from_secs(60);
+        let held = InFlight::hold(counting.clone(), key.clone(), "sha:t".into(), minute);
+        release(Some(held)).await;
+        assert_eq!(inner.get(&key).await.unwrap(), None);
+        assert_eq!(counting.reads.load(Ordering::SeqCst), 0);
     }
 }

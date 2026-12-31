@@ -345,7 +345,7 @@ mod remote {
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
             .await
-            .map_err(|e| e.without_url().to_string())?;
+            .map_err(crate::http::reqwest::chain_without_url)?;
         if !resp.status().is_success() {
             return Err(format!("JWKS answered HTTP {}", resp.status().as_u16()));
         }
@@ -712,6 +712,17 @@ mod tests {
 
         fn local(url: &str) -> Jwks {
             Jwks::new(url).with_egress(loopback())
+        }
+
+        /// A failed fetch says why.
+        #[tokio::test]
+        async fn a_failed_fetch_names_its_cause() {
+            let token = encode_with_key(&claims(), &fresh_ec().kid("k")).unwrap();
+            let check = Validation::new().audience("api");
+            let jwks = local("http://127.0.0.1:1/jwks");
+            let err = jwks.decode_at(&token, NOW, &check).await.unwrap_err();
+            let err = err.to_string();
+            assert!(err.contains("refused"), "{err}");
         }
 
         /// The set is fetched once; a new `kid` refetches only after the gap.

@@ -583,6 +583,27 @@ impl IntoResponse for ApiError {
     }
 }
 
+/// Read `body` whole, or the answer to send instead: `413` past `cap`, `400`
+/// when the stream broke.
+#[cfg_attr(not(any(feature = "admin", feature = "hmac-auth")), allow(dead_code))]
+pub(crate) async fn read_or_refuse(
+    body: axum::body::Body,
+    cap: usize,
+) -> Result<axum::body::Bytes, Response> {
+    axum::body::to_bytes(body, cap).await.map_err(|e| {
+        if crate::http::body::over_cap(&e) {
+            return too_large();
+        }
+        ApiError::bad_request("request body could not be read").into_response()
+    })
+}
+
+/// The `413` of [`read_or_refuse`], for a body that says its size up front.
+#[cfg_attr(not(any(feature = "admin", feature = "hmac-auth")), allow(dead_code))]
+pub(crate) fn too_large() -> Response {
+    ApiError::from_code(ErrorCode::PayloadTooLarge, "request body too large").into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

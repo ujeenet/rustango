@@ -51,6 +51,7 @@ use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::{Compress, Compression, Crc, FlushCompress, Status};
 
 use crate::http::body::collect_capped;
+use crate::http::content_negotiation::media_type;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -492,12 +493,7 @@ fn pick_encoding(
 }
 
 fn is_uncompressible(content_type: &str) -> bool {
-    let main = content_type
-        .split(';')
-        .next()
-        .map(str::trim)
-        .unwrap_or(content_type)
-        .to_ascii_lowercase();
+    let main = media_type(content_type);
 
     // SSE: the compressor buffers, which breaks streaming.
     if main == "text/event-stream" {

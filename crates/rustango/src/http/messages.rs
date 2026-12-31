@@ -44,6 +44,7 @@
 //! The cookie is sent with `HttpOnly` and `SameSite=Lax`, but **not**
 //! `Secure`, so it can travel over plain HTTP. Terminate TLS in front
 //! of the app, and don't put anything sensitive in a message body.
+//! With an empty secret no message is read back: anyone could forge one.
 //!
 //! There is no middleware: you must attach the returned `Set-Cookie`
 //! to the response yourself.
@@ -441,6 +442,11 @@ pub fn stamp_into_context(
 
 fn read_cookie(secret: &[u8], headers: &HeaderMap) -> Option<Vec<Message>> {
     let value = crate::http::cookies::cookie_from_headers(headers, MESSAGES_COOKIE)?;
+    if secret.is_empty() {
+        // Anyone can sign with an empty key, so the message proves nothing.
+        tracing::error!(target: "rustango::messages", "the messages secret is empty; flash messages are dropped");
+        return None;
+    }
     let (payload_b64, sig_b64) = value.split_once('.')?;
     let payload = URL_SAFE_NO_PAD.decode(payload_b64).ok()?;
     let sig = URL_SAFE_NO_PAD.decode(sig_b64).ok()?;
@@ -834,5 +840,13 @@ mod tests {
         );
         // The cookie still rides along, so the message isn't lost.
         assert!(res.headers().get(axum::http::header::SET_COOKIE).is_some());
+    }
+
+    /// Anyone can sign with an empty key, so such a cookie proves nothing.
+    #[test]
+    fn an_empty_secret_reads_no_message() {
+        let set = push(b"", &empty_headers(), Level::Success, "forged", "");
+        let headers = headers_with(&cookie_from_set(&set));
+        assert!(drain(b"", &headers).0.is_empty());
     }
 }

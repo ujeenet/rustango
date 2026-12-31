@@ -118,6 +118,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{de::DeserializeOwned, Serialize};
+use sha2::{Digest as _, Sha256};
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::task::JoinSet;
 
@@ -1246,15 +1247,22 @@ enum Next {
 impl Ran {
     /// `runs` counts this run.
     fn next(self, runs: u32, max_attempts: u32) -> Next {
-        match self.result {
-            Ok(()) => Next::Done,
-            Err(JobError::Retryable(error)) if !attempts_spent(runs, max_attempts) => Next::Retry {
+        let (error, again) = match self.result {
+            Ok(()) => return Next::Done,
+            Err(JobError::Retryable(error)) => (error, true),
+            Err(e) => {
+                // A follow-up enqueue that met a busy database, say.
+                let again = matches!(&e, JobError::Store(db) if db.is_try_later());
+                (e.to_string(), again)
+            }
+        };
+        if again && !attempts_spent(runs, max_attempts) {
+            return Next::Retry {
                 wait: self.retry_in,
                 error,
-            },
-            Err(JobError::Retryable(msg)) => Next::DeadLetter(msg),
-            Err(e) => Next::DeadLetter(e.to_string()),
+            };
         }
+        Next::DeadLetter(error)
     }
 }
 
@@ -1286,7 +1294,6 @@ struct Registered {
     codec: PayloadCodec,
     #[cfg(feature = "jobs-postgres")]
     history: HistoryMode,
-    #[cfg(feature = "jobs-postgres")]
     history_errors: bool,
 }
 
@@ -1300,14 +1307,20 @@ fn current_shape<T: Job>(payload: serde_json::Value) -> serde_json::Value {
         .unwrap_or(payload)
 }
 
+/// The error of a job whose earlier runs spent its attempts.
+const NO_ATTEMPTS_LEFT: &str = "no attempts left: an earlier run stopped without finishing";
+
+/// The same in memory, where only a shutdown stops a run.
+const ABORTED_AT_SHUTDOWN: &str = "attempts spent by runs aborted at shutdown";
+
 impl Registered {
-    /// `error` as the database keeps it (history, job and dead rows): a sealed
-    /// job's text is withheld, as it can quote the payload the Jobs page hides.
-    #[cfg(feature = "jobs-postgres")]
+    /// `error` as the database and the log keep it: a sealed job's text is
+    /// withheld, as it can quote the payload the Jobs page hides.
     fn kept_error(&self, error: &str) -> String {
-        let fixed = sealed::is_fixed(error) || error == pg::NO_ATTEMPTS_LEFT;
+        let fixed =
+            sealed::is_fixed(error) || [NO_ATTEMPTS_LEFT, ABORTED_AT_SHUTDOWN].contains(&error);
         if self.codec == PayloadCodec::Sealed && !self.history_errors && !fixed {
-            let hash = crate::crypto::internal::sha256_hex(error.as_bytes());
+            let hash = crate::hex::hex_encode(&Sha256::digest(error.as_bytes()));
             return format!("withheld: {} bytes, sha256 {hash}", error.len());
         }
         error.to_owned()
@@ -1481,7 +1494,6 @@ impl HandlerRegistry {
             codec: T::PAYLOAD,
             #[cfg(feature = "jobs-postgres")]
             history: T::HISTORY,
-            #[cfg(feature = "jobs-postgres")]
             history_errors: T::HISTORY_ERRORS,
         };
         self.handlers.insert(T::NAME, entry);
@@ -1554,7 +1566,7 @@ pub struct JobDeadLetter {
 /// Run a dead-letter callback; a panic in it is logged, not propagated.
 pub(crate) async fn deliver_dead_letter(cb: DeadLetterFn, dl: JobDeadLetter) {
     let name = dl.name;
-    if let Err(panic) = crate::panic_guard::catch_unwind(cb(dl)).await {
+    if let Err(panic) = crate::panic_guard::catch_unwind(async move { cb(dl).await }).await {
         let msg = crate::panic_guard::panic_message(&*panic);
         tracing::error!(target: "rustango::jobs", job = name, panic = msg, "dead-letter callback panicked");
     }
@@ -1668,7 +1680,7 @@ impl Default for InMemoryJobQueue {
 
 /// Build an [`InMemoryJobQueue`] from a loaded
 /// [`crate::config::JobsSettings`]. Uses `s.concurrency`, or 4 workers
-/// when it is unset.
+/// when it is unset; 0 becomes 1.
 ///
 /// ## Why only the in-memory backend?
 ///
@@ -1688,7 +1700,15 @@ impl Default for InMemoryJobQueue {
 #[cfg(feature = "config")]
 #[must_use]
 pub fn inmemory_from_settings(s: &crate::config::JobsSettings) -> Arc<InMemoryJobQueue> {
-    let workers = s.concurrency.map_or(4, |c| c as usize);
+    let workers = match s.concurrency {
+        // No worker would take jobs and never run them.
+        Some(0) => {
+            tracing::warn!(target: "rustango::jobs", "`[jobs] concurrency = 0` starts no worker; using 1");
+            1
+        }
+        Some(n) => n as usize,
+        None => 4,
+    };
     if let Some(backend) = s.backend.as_deref() {
         if backend != "memory" {
             tracing::warn!(
@@ -1940,7 +1960,7 @@ async fn worker_loop(w: InMemoryWorker) {
             current.lock().unwrap().take();
             lock(ledger).finish(&envelope.id);
             pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-            let error = "attempts spent by runs aborted at shutdown".to_owned();
+            let error = ABORTED_AT_SHUTDOWN.to_owned();
             let attempts = envelope.attempt;
             let entry = registry.lock().await.lookup(envelope.name);
             dead_letter_job(&dead_letter, entry.as_ref(), envelope, attempts, error).await;
@@ -2008,7 +2028,7 @@ async fn worker_loop(w: InMemoryWorker) {
                 wait: backoff,
                 error,
             } => {
-                tracing::debug!(target: "rustango::jobs", job = envelope.name, attempt = runs, %error, "job failed; retrying");
+                tracing::debug!(target: "rustango::jobs", job = envelope.name, attempt = runs, error = entry.kept_error(&error), "job failed; retrying");
                 lock(ledger).requeue(&envelope.id);
                 let mut retry = envelope;
                 retry.attempt = runs;
@@ -2071,7 +2091,11 @@ async fn dead_letter_job(
         // The callback sees who enqueued the job, as the job did.
         job.context.install(deliver_dead_letter(cb, dl)).await;
     } else {
-        tracing::error!(target: "rustango::jobs", job = job.name, attempts, error = %error, "job dead-lettered");
+        let error = match entry {
+            Some(entry) => entry.kept_error(&error),
+            None => error,
+        };
+        tracing::error!(target: "rustango::jobs", job = job.name, attempts, error, "job dead-lettered");
     }
 }
 
@@ -2113,6 +2137,15 @@ mod tests {
         let fatal = ran(Err(JobError::Fatal("no".into()))).next(1, 3);
         assert!(matches!(fatal, Next::DeadLetter(e) if e == "fatal: no"));
         assert!(attempts_spent(3, 3) && !attempts_spent(2, 3) && attempts_spent(1, 0));
+        // A busy or lost database is a retry, a broken query is not.
+        let store = |e| ran(Err(JobError::Store(crate::sql::ExecError::Driver(e))));
+        let busy = || store(sqlx::Error::PoolTimedOut);
+        assert!(matches!(busy().next(1, 3), Next::Retry { .. }));
+        assert!(matches!(busy().next(3, 3), Next::DeadLetter(_)));
+        let away = store(sqlx::Error::Io(std::io::Error::other("reset")));
+        assert!(matches!(away.next(1, 3), Next::Retry { .. }));
+        let broken = store(sqlx::Error::ColumnNotFound("x".into()));
+        assert!(matches!(broken.next(1, 3), Next::DeadLetter(_)));
     }
 
     /// Pins the documented 1s, 2s, 4s, 8s sequence.
@@ -2481,6 +2514,80 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(captured.lock().await.len(), 1);
         assert!(captured.lock().await[0].error.contains("dead now"));
+        q.shutdown().await;
+    }
+
+    /// A callback that panics before it returns its future costs no worker.
+    #[tokio::test]
+    async fn a_dead_letter_callback_that_panics_at_once_keeps_the_worker() {
+        let q = InMemoryJobQueue::with_workers(1);
+        q.register::<AlwaysFail>().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        q.on_dead_letter(move |_| {
+            assert!(
+                seen.fetch_add(1, Ordering::SeqCst) > 0,
+                "the first call panics"
+            );
+            async {}
+        })
+        .await;
+        q.start().await;
+        for _ in 0..2 {
+            q.dispatch(&AlwaysFail { fatal: true }).await.unwrap();
+        }
+        for _ in 0..200 {
+            if calls.load(Ordering::SeqCst) == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "the only worker died");
+        q.shutdown().await;
+    }
+
+    /// The error of a sealed job can quote its payload: the log withholds it, as
+    /// the database queue's does.
+    #[cfg(all(feature = "_aead", feature = "runtime"))]
+    #[tokio::test]
+    async fn a_sealed_jobs_error_is_withheld_from_the_log() {
+        #[derive(Serialize, Deserialize)]
+        struct Reset;
+        impl Job for Reset {
+            const NAME: &'static str = "test:sealed_log";
+            const PAYLOAD: PayloadCodec = PayloadCodec::Sealed;
+            const MAX_ATTEMPTS: u32 = 2;
+            fn retry_backoff(_: u32) -> Duration {
+                Duration::ZERO
+            }
+            async fn run(&self) -> Result<(), JobError> {
+                Err(JobError::Retryable("no mailbox alice@x.test".into()))
+            }
+        }
+        let buf = crate::testkit::CaptureWriter::default();
+        let log = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(buf.clone())
+            .finish();
+        let _log = tracing::subscriber::set_default(log);
+        let q = InMemoryJobQueue::with_workers(1);
+        q.register::<Reset>().await;
+        q.start().await;
+        q.dispatch(&Reset).await.unwrap();
+        for _ in 0..200 {
+            if buf.contents().contains("job dead-lettered") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let log = buf.contents();
+        assert!(log.contains("job dead-lettered"), "{log}");
+        assert!(log.contains("job failed; retrying"), "{log}");
+        assert!(
+            log.contains("withheld: ") && !log.contains("alice"),
+            "{log}"
+        );
         q.shutdown().await;
     }
 
@@ -3212,6 +3319,14 @@ mod tests {
         s.concurrency = Some(8);
         let q = inmemory_from_settings(&s);
         assert_eq!(q.worker_count, 8);
+    }
+
+    #[cfg(feature = "config")]
+    #[test]
+    fn inmemory_from_settings_starts_at_least_one_worker() {
+        let mut s = crate::config::JobsSettings::default();
+        s.concurrency = Some(0);
+        assert_eq!(inmemory_from_settings(&s).worker_count, 1);
     }
 
     #[cfg(feature = "config")]

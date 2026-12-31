@@ -40,6 +40,7 @@ use serde_json::Value;
 
 use super::BroadcastFn;
 use crate::http::outbound::{self, bounded_text, TargetPolicy};
+use crate::http::reqwest::chain_without_url;
 
 /// Most bytes of a failed response body kept in the error.
 pub const ERROR_BODY_MAX: usize = 256;
@@ -94,7 +95,7 @@ async fn send(req: reqwest::RequestBuilder, value: Value) -> Result<(), String> 
         .send()
         .await
         // The webhook URL is the secret; reqwest's Display appends it.
-        .map_err(|e| format!("slack POST failed: {}", e.without_url()))?;
+        .map_err(|e| format!("slack POST failed: {}", chain_without_url(e)))?;
     let status = resp.status();
     if status.is_success() {
         return Ok(());
@@ -128,6 +129,7 @@ mod tests {
         let err = cb(json!("hi")).await.unwrap_err();
         assert!(err.starts_with("slack POST failed"), "{err}");
         assert!(!err.contains("SECRETTOKEN"), "{err}");
+        assert!(err.contains("refused"), "the cause is missing: {err}");
     }
 
     #[test]

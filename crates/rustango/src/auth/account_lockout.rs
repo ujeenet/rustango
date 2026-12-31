@@ -668,6 +668,11 @@ pub(crate) const NULL_STORE_WARNING: &str =
     "account lockout uses a cache that stores nothing (`NullCache`), so no account ever locks; \
      back it with a Redis, database or in-memory cache";
 
+/// A lock that ends the moment it starts.
+pub(crate) const ZERO_DURATION_WARNING: &str =
+    "`[auth] lockout_duration_secs = 0`: an account lock ends at once, so no account ever locks; \
+     set a duration above 0";
+
 /// `check --deploy` can't run the app's startup code, so it only advises.
 pub(crate) const CHECK_DEPLOY_NOTE: &str =
     "account lockout: unless your app sets `[cache] backend = \"redis\"` or calls \

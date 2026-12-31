@@ -56,6 +56,10 @@ fn install_hook() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let hook = hooks::pre_sign_up_hook(|p: PreSignUp<'_, '_>| {
+            assert!(
+                !p.email.as_str().starts_with("early-"),
+                "the hook panics before its future"
+            );
             Box::pin(async move {
                 hook_calls().lock().unwrap().insert(
                     0,
@@ -349,6 +353,27 @@ async fn a_slow_receiver_does_not_delay_the_sign_in(pool: &Pool) {
     );
 }
 
+/// A receiver that panics before its first await stops neither the sign-in nor
+/// the receivers after it.
+async fn a_receiver_that_panics_at_once_stops_nothing(pool: &Pool) {
+    let _rx = listen(false);
+    sig::clear_all();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    sig::connect_sso_signed_up(|ctx: SsoSignedUpContext| -> std::future::Ready<()> {
+        panic!("no welcome for {}", ctx.user_id)
+    });
+    sig::connect_sso_signed_up(move |ctx: SsoSignedUpContext| {
+        let _ = tx.send(ctx.user_id);
+        async {}
+    });
+    let t = tok();
+    provider(pool, "early", "open", None).await;
+    let id = person(&format!("er-{t}"), &format!("er-{t}@client.org"));
+    let admitted = sign_in(pool, "early", &id).await.unwrap();
+    let seen = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+    assert_eq!(seen.ok().flatten(), Some(admitted.user_id));
+}
+
 /// A veto rolls back the user, its link, its roles and the invite it used.
 async fn a_veto_rolls_back_the_signup(pool: &Pool) {
     let mut rx = listen(false);
@@ -401,7 +426,11 @@ async fn a_veto_rolls_back_the_signup(pool: &Pool) {
 async fn a_slow_or_panicking_hook_refuses(pool: &Pool) {
     let t = tok();
     provider(pool, "hk", "open", None).await;
-    for (who, token) in [("slow", "hook_timed_out"), ("panic", "hook_panicked")] {
+    for (who, token) in [
+        ("slow", "hook_timed_out"),
+        ("panic", "hook_panicked"),
+        ("early", "hook_panicked"),
+    ] {
         let email = format!("{who}-{t}@client.org");
         let started = Instant::now();
         assert_eq!(
@@ -462,6 +491,7 @@ tri_dialect_test!(
         signals_follow_the_real_commit,
         no_signal_without_a_commit,
         a_slow_receiver_does_not_delay_the_sign_in,
+        a_receiver_that_panics_at_once_stops_nothing,
         a_veto_rolls_back_the_signup,
         a_slow_or_panicking_hook_refuses,
         the_hook_writes_through_its_transaction,

@@ -56,6 +56,8 @@ use axum::body::Body;
 use axum::http::{Request, Response, StatusCode};
 use tower::Service;
 
+use crate::middleware::after::take_ready;
+
 /// The future a receiver returns. It is `'static` because the
 /// receiver is stored behind an `Arc` and may run after the caller
 /// has returned.
@@ -321,10 +323,7 @@ where
     }
 
     fn call(&mut self, req: Request<Body>) -> Self::Future {
-        // The usual tower pattern: move the readied service into the
-        // future and keep the fresh clone here.
-        let clone = self.inner.clone();
-        let mut inner = std::mem::replace(&mut self.inner, clone);
+        let mut inner = take_ready(&mut self.inner);
 
         let method = req.method().as_str().to_owned();
         let path = req.uri().path().to_owned();

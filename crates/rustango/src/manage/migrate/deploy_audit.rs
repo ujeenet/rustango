@@ -267,6 +267,9 @@ pub(crate) fn login_store_audit(
     if lockout.stores_nothing() {
         out.warnings
             .push(crate::auth::account_lockout::NULL_STORE_WARNING.into());
+    } else if lockout.lock_duration().is_zero() {
+        out.warnings
+            .push(crate::auth::account_lockout::ZERO_DURATION_WARNING.into());
     } else if lockout.is_process_local() {
         out.info
             .push(crate::auth::account_lockout::CHECK_DEPLOY_NOTE.into());

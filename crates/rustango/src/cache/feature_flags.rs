@@ -116,6 +116,14 @@ impl FeatureFlags {
         }
     }
 
+    /// One read. An error is not "never set": the caller answers `false`, or
+    /// a flag that is switched off would come on.
+    async fn read(&self, key: &str) -> Result<Option<String>, CacheError> {
+        self.cache.get(key).await.inspect_err(|error| {
+            tracing::warn!(target: "rustango::feature_flags", key, %error, "flag read failed; the flag counts as off");
+        })
+    }
+
     /// Globally enable the flag for everyone.
     ///
     /// # Errors
@@ -179,13 +187,10 @@ impl FeatureFlags {
 
     /// Read the global state only. Returns `false` when the flag is off
     /// or was never set. Per-user overrides and the rollout percentage
-    /// are ignored here; use [`Self::is_enabled_for`] for those.
+    /// are ignored here; use [`Self::is_enabled_for`] for those. A failed
+    /// cache read is `false`.
     pub async fn is_enabled(&self, name: &str) -> bool {
-        match self.cache.get(&self.global_key(name)).await.ok().flatten() {
-            Some(v) if v == "on" => true,
-            Some(_) => false,
-            None => false,
-        }
+        matches!(self.read(&self.global_key(name)).await, Ok(Some(v)) if v == "on")
     }
 
     /// Resolve the flag for one user. The first rule that applies wins:
@@ -194,49 +199,25 @@ impl FeatureFlags {
     /// 2. The global state.
     /// 3. The rollout percentage, if above 0.
     /// 4. Otherwise `false`.
+    ///
+    /// A failed cache read is `false`, whatever the other rules say.
     pub async fn is_enabled_for(&self, name: &str, user_id: &str) -> bool {
-        // 1. Per-user override.
-        match self
-            .cache
-            .get(&self.user_key(name, user_id))
-            .await
-            .ok()
-            .flatten()
-            .as_deref()
-        {
-            Some("on") => return true,
-            Some(_) => return false,
-            None => {}
+        self.resolve_for(name, user_id).await.unwrap_or(false)
+    }
+
+    async fn resolve_for(&self, name: &str, user_id: &str) -> Result<bool, CacheError> {
+        // `off` in the global state also cancels any percentage.
+        for key in [self.user_key(name, user_id), self.global_key(name)] {
+            if let Some(state) = self.read(&key).await? {
+                return Ok(state == "on");
+            }
         }
-        // 2. Global state. `off` here also cancels any percentage.
-        match self
-            .cache
-            .get(&self.global_key(name))
-            .await
-            .ok()
-            .flatten()
-            .as_deref()
-        {
-            Some("on") => return true,
-            Some(_) => return false,
-            None => {}
-        }
-        // 3. Percentage rollout.
         let pct = self
-            .cache
-            .get(&self.pct_key(name))
-            .await
-            .ok()
-            .flatten()
+            .read(&self.pct_key(name))
+            .await?
             .and_then(|s| s.parse::<u8>().ok())
             .unwrap_or(0);
-        if pct == 0 {
-            return false;
-        }
-        if pct >= 100 {
-            return true;
-        }
-        bucket_for(name, user_id) < pct
+        Ok(bucket_for(name, user_id) < pct)
     }
 }
 
@@ -571,5 +552,54 @@ mod tests {
             let u = format!("u-{i}");
             assert!(bucket_for("flag", &u) < 100);
         }
+    }
+
+    /// Reads of one key fail; the rest works.
+    struct OneKeyDown(InMemoryCache, &'static str);
+
+    #[async_trait::async_trait]
+    impl crate::cache::Cache for OneKeyDown {
+        async fn touch(&self, k: &str, t: Option<Duration>) -> Result<bool, CacheError> {
+            self.0.touch(k, t).await
+        }
+        async fn get(&self, k: &str) -> Result<Option<String>, CacheError> {
+            if k == self.1 {
+                return Err(CacheError::Connection("timeout".into()));
+            }
+            self.0.get(k).await
+        }
+        async fn set(&self, k: &str, v: &str, t: Option<Duration>) -> Result<(), CacheError> {
+            self.0.set(k, v, t).await
+        }
+        async fn delete(&self, k: &str) -> Result<(), CacheError> {
+            self.0.delete(k).await
+        }
+        async fn exists(&self, k: &str) -> Result<bool, CacheError> {
+            self.0.exists(k).await
+        }
+        async fn clear(&self) -> Result<(), CacheError> {
+            self.0.clear().await
+        }
+    }
+
+    /// A failed read is not "never set": it must not reach a rule that says on.
+    #[tokio::test]
+    async fn a_failed_read_never_turns_a_flag_on() {
+        let down = |key| FeatureFlags::new(StdArc::new(OneKeyDown(InMemoryCache::new(), key)));
+        let f = down("flag:new:user:a");
+        f.enable("new").await.unwrap();
+        f.disable_for_user("new", "a").await.unwrap();
+        assert!(
+            !f.is_enabled_for("new", "a").await,
+            "the user's off is lost"
+        );
+        assert!(f.is_enabled_for("new", "b").await, "others keep the flag");
+        let f = down("flag:new");
+        f.set_percentage("new", 100).await.unwrap();
+        f.disable("new").await.unwrap();
+        assert!(
+            !f.is_enabled_for("new", "a").await,
+            "the kill switch is lost"
+        );
     }
 }

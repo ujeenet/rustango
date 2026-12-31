@@ -195,7 +195,7 @@ impl From<ExecError> for AdminError {
         if let Some(table) = missing_table(&e) {
             return Self::TableMissing { table };
         }
-        if e.is_transient() || e.is_lock_wait() || e.is_outage() {
+        if e.is_try_later() {
             return Self::Unavailable(e);
         }
         Self::Internal(e.to_string())

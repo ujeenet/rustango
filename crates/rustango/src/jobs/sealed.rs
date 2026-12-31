@@ -25,7 +25,6 @@ const UNDECODABLE: &str = "sealed payload does not decode as this job";
 
 /// Whether `error` is one of the fixed texts above, bare or as [`JobError`]
 /// shows it: these never quote the payload, so they stay readable.
-#[cfg(feature = "jobs-postgres")]
 pub(crate) fn is_fixed(error: &str) -> bool {
     [
         FORGED,

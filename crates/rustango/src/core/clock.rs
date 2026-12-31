@@ -10,6 +10,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// Earliest believable time, 2024-01-01: anything earlier is an unset clock.
 pub const CLOCK_FLOOR: u64 = 1_704_067_200;
 
+/// `d` in whole seconds, rounded up: a limit or a wait never gets shorter.
+pub(crate) fn ceil_secs(d: Duration) -> u64 {
+    d.as_secs().saturating_add(u64::from(d.subsec_nanos() > 0))
+}
+
 /// The system clock reads before [`CLOCK_FLOOR`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the system clock is not set (it reads before 2024-01-01)")]

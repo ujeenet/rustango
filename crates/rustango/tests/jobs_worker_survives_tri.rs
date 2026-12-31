@@ -22,7 +22,7 @@ use rustango::jobs::{
     Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobLimit, JobQueue,
     JobRegistry, JobSink, JobState, RunHistory, UniqueKey,
 };
-use rustango::sql::Pool;
+use rustango::sql::{DialectKind, Pool};
 use rustango::tri_dialect_test;
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +36,22 @@ async fn setup(pool: &Pool) {
     PgJobQueue::ensure_table(pool)
         .await
         .expect("ensure rustango_jobs");
+}
+
+/// On SQLite a pool of its own with a short acquire timeout: a reclaim waits
+/// at least that long, and the shared pool's 30 s outlast these tests. Keep
+/// the directory: it holds the database file.
+async fn short_wait(pool: &Pool) -> (Pool, Option<tempfile::TempDir>) {
+    if pool.dialect().kind() != DialectKind::Sqlite {
+        return (pool.clone(), None);
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let url = format!("sqlite://{}", dir.path().join("jobs.db").display());
+    let own = Pool::connect_with_timeout(&url, Duration::from_secs(1))
+        .await
+        .expect("sqlite pool");
+    setup(&own).await;
+    (own, Some(dir))
 }
 
 /// Per-token `(started, finished)` run counts; tokens keep the three
@@ -975,6 +991,8 @@ async fn shutdown_releases_an_aborted_job(pool: &Pool) {
 /// A row a killed worker left locked runs again while the queue
 /// runs; before, only a sweep at exit freed it.
 async fn a_dead_workers_row_is_reclaimed_while_running(pool: &Pool) {
+    let (own, _dir) = short_wait(pool).await;
+    let pool = &own;
     let tick = token(pool, "dead_worker");
     let q = queue(pool, 1, Duration::from_millis(20))
         .await
@@ -1199,10 +1217,7 @@ async fn a_claim_without_an_answer_is_given_back(pool: &Pool) {
     near.register::<Once>().await;
     let once = token(pool, "unanswered_claim");
     // MySQL sends the row before its commit: there the commit's answer goes.
-    link.lose_the_claim_of(
-        &once,
-        pool.dialect().kind() == rustango::sql::DialectKind::Mysql,
-    );
+    link.lose_the_claim_of(&once, pool.dialect().kind() == DialectKind::Mysql);
     near.dispatch(&Once {
         token: once.clone(),
     })
@@ -1871,7 +1886,7 @@ async fn a_wrong_typed_context_column_runs_as_system(pool: &Pool) {
 /// lock: a no-op `ADD COLUMN` on PG would wait behind any reader.
 async fn ensure_table_does_not_wait_behind_a_reader(pool: &Pool) {
     // A SQLite transaction holds the database's write lock.
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         return;
     }
     let mut reader = rustango::sql::transaction_pool(pool).await.expect("tx");
@@ -2073,7 +2088,7 @@ async fn queue_names_match_exactly(pool: &Pool) {
 /// An older table gets `queue_name` and its pickup index from `ensure_table`.
 async fn an_older_table_gets_the_queue_index(pool: &Pool) {
     PgJobQueue::ensure_table(pool).await.expect("ensure");
-    let mysql = pool.dialect().kind() == rustango::sql::DialectKind::Mysql;
+    let mysql = pool.dialect().kind() == DialectKind::Mysql;
     let drop_idx = if mysql {
         "DROP INDEX `rustango_jobs_queue_idx` ON `rustango_jobs`"
     } else {
@@ -2101,14 +2116,14 @@ async fn an_older_table_gets_the_queue_index(pool: &Pool) {
     tx.commit().await.expect("commit");
     PgJobQueue::ensure_table(pool).await.expect("ensure");
     let probe = match pool.dialect().kind() {
-        rustango::sql::DialectKind::Postgres => {
+        DialectKind::Postgres => {
             "SELECT COUNT(*) FROM pg_indexes WHERE indexname = 'rustango_jobs_queue_idx'"
         }
-        rustango::sql::DialectKind::Mysql => {
+        DialectKind::Mysql => {
             "SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics \
              WHERE table_schema = DATABASE() AND index_name = 'rustango_jobs_queue_idx'"
         }
-        rustango::sql::DialectKind::Sqlite => {
+        DialectKind::Sqlite => {
             "SELECT COUNT(*) FROM sqlite_master WHERE name = 'rustango_jobs_queue_idx'"
         }
         _ => unreachable!("unhandled variant"),
@@ -2282,7 +2297,7 @@ async fn a_running_job_cannot_be_cancelled(pool: &Pool) {
 /// `ensure_table` adds `unique_key` to an older table; until then a
 /// unique dispatch is refused.
 async fn an_older_table_gets_the_unique_column(pool: &Pool) {
-    let mysql = pool.dialect().kind() == rustango::sql::DialectKind::Mysql;
+    let mysql = pool.dialect().kind() == DialectKind::Mysql;
     let drop_idx = if mysql {
         "DROP INDEX `rustango_jobs_unique_idx` ON `rustango_jobs`"
     } else {
@@ -2842,6 +2857,8 @@ async fn may_run(pool: &Pool) -> bool {
 /// A job that failed fatally and could not be kept is not run again by a
 /// reclaim. Kept later, it shows how often it ran and keeps its retry budget.
 async fn a_fatal_job_that_cannot_be_kept_does_not_run_again(pool: &Pool) {
+    let (own, _dir) = short_wait(pool).await;
+    let pool = &own;
     let tok = token(pool, "fatal_unkept");
     let q = queue(pool, 1, Duration::from_millis(10)).await;
     q.dispatch(&FailFirst {
@@ -3057,7 +3074,7 @@ async fn a_slow_attempt_spend_is_not_run_twice(pool: &Pool) {
 /// A unique dispatch that gives up waiting for the holder's row fails alone:
 /// the caller's block still writes and commits.
 async fn a_timed_out_holder_read_leaves_the_block_usable(pool: &Pool) {
-    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() != DialectKind::Postgres {
         return; // `lock_timeout` is PostgreSQL's
     }
     let q = Arc::new(queue(pool, 1, Duration::from_secs(60)).await);
@@ -3307,7 +3324,7 @@ async fn two_tenants_keep_their_jobs_apart(pool: &Pool) {
 async fn drop_tenants(pool: &Pool, tag: &str) {
     for side in ["a", "b"] {
         let sql = match pool.dialect().kind() {
-            rustango::sql::DialectKind::Mysql => {
+            DialectKind::Mysql => {
                 format!(
                     "DROP DATABASE IF EXISTS `rgo_jobs_{tag}_{side}_{}`",
                     std::process::id()

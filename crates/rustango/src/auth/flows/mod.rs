@@ -127,7 +127,7 @@ impl From<&crate::sql::ExecError> for DatabaseFault {
     fn from(e: &crate::sql::ExecError) -> Self {
         Self {
             message: e.to_string(),
-            try_later: e.is_transient() || e.is_lock_wait() || e.is_outage(),
+            try_later: e.is_try_later(),
         }
     }
 }

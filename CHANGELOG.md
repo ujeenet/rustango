@@ -217,6 +217,28 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - MySQL: a path prefix or `X-Org` header in another letter case finds no tenant, as on the other databases.
 - MCP: an open stream ends within about a minute after its tenant moved to another database, so the client connects again.
 - PostgreSQL frees the lock of an index build or a tenant login change about a minute after the machine holding it is lost.
+- `IdempotencyLayer`: one short cache error during a slow request no longer lets a retry run the handler a second time.
+- Feature flags: when the cache cannot be read, the flag is off. Before, a failed read could turn on a flag that was switched off.
+- `CsrfLayer`, `MethodOverrideLayer`, `HmacAuthLayer` and `SessionLayer` work over a service with a concurrency limit or a buffer. Before, a request could panic.
+- `MethodOverrideLayer`: a form field without `=` no longer hides `_method`. A refused body gets an error answer, not an empty one, and `413` also when an outer limit stopped it.
+- `HmacAuthLayer`: a request body that breaks off gets `400`, not `413`.
+- `SessionLayer`: signing out also removes a cookie named `__Host-` or set with `SameSite=None`.
+- `CacheRateLimitLayer`: a window with a part of a second is rounded up. Before, it was cut, and the limit was looser.
+- `FileCache`: counters start the clean-up too. Before, a rate limiter could fill the directory.
+- `DatabaseCache`: `add` does not take a key at the very moment it expires, and on MySQL taking an expired key counts towards the clean-up.
+- `CacheScope::global(..).app()`: `delete_prefix` refuses a prefix that covers every tenant's keys, as `clear` does.
+- Locks and semaphores: a release that is cut off is finished in the background. Before, the lock stayed until its time ran out.
+- Jobs: a job whose follow-up `enqueue` meets a busy or lost database is tried again. Before, it went to the dead letters at once.
+- Jobs: a dead-letter callback, an SSO sign-up hook or an SSO signal receiver that panics at once no longer stops the worker or the sign-in.
+- Jobs: the in-memory queue does not write the error text of a sealed job to the log.
+- `[jobs] concurrency = 0` starts one worker and logs a warning. Before, no job ever ran.
+- `check --deploy` warns when `[auth] lockout_duration_secs` is 0, as no account ever locks then.
+- Flash messages: with an empty secret no message is read back, as anyone could forge one.
+- MCP: too many open streams answer `429` with `Retry-After`, in the error format of the app.
+- Webhook, Slack and JWKS errors say why the connection failed.
+- Live events: a clean-up of old events that fails no longer makes every client load everything again.
+- Live reload: the documented setup no longer reloads the page for ever. Compressed, partial and very large pages are sent unchanged.
+- `DebugPanelState::default()` keeps 100 requests, as `new()` does.
 
 ## [0.99.4] — 2026-12-28
 

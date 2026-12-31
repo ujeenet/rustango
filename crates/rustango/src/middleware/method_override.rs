@@ -60,9 +60,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use axum::body::{to_bytes, Body};
-use axum::http::{header, HeaderMap, Method, Request, Response, StatusCode};
+use axum::body::Body;
+use axum::http::{header, HeaderMap, Method, Request, Response};
 use tower::Service;
+
+use crate::http::api_errors::read_or_refuse;
+use crate::http::content_negotiation::media_type;
+use crate::middleware::after::take_ready;
 
 const DEFAULT_HEADER: &str = "x-http-method-override";
 const DEFAULT_FORM_FIELD: &str = "_method";
@@ -166,7 +170,7 @@ where
 
     fn call(&mut self, req: Request<Body>) -> Self::Future {
         let cfg = Arc::clone(&self.cfg);
-        let mut inner = self.inner.clone();
+        let mut inner = take_ready(&mut self.inner);
         Box::pin(async move {
             match maybe_rewrite(req, &cfg).await {
                 Ok(req) => inner.call(req).await,
@@ -196,21 +200,7 @@ async fn maybe_rewrite(
     // 2. Form field: only for a urlencoded body.
     if is_form_content_type(req.headers()) {
         let (parts, body) = req.into_parts();
-        let bytes = match to_bytes(body, cfg.body_limit).await {
-            Ok(b) => b,
-            Err(e) => {
-                let too_large = std::error::Error::source(&e)
-                    .is_some_and(|s| s.is::<http_body_util::LengthLimitError>());
-                let status = if too_large {
-                    StatusCode::PAYLOAD_TOO_LARGE
-                } else {
-                    StatusCode::BAD_REQUEST
-                };
-                let mut refused = Response::new(Body::empty());
-                *refused.status_mut() = status;
-                return Err(refused);
-            }
-        };
+        let bytes = read_or_refuse(body, cfg.body_limit).await?;
         if let Some(target) = form_method(&bytes, cfg.form_field) {
             if cfg.allowed.contains(&target) {
                 let mut parts = parts;
@@ -230,25 +220,19 @@ fn header_method(headers: &HeaderMap, name: &str) -> Option<Method> {
 }
 
 fn is_form_content_type(headers: &HeaderMap) -> bool {
-    let Some(ct) = headers
+    headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-    else {
-        return false;
-    };
-    let main = ct
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    main == "application/x-www-form-urlencoded"
+        .is_some_and(|ct| media_type(ct) == "application/x-www-form-urlencoded")
 }
 
 fn form_method(bytes: &[u8], field: &str) -> Option<Method> {
     let body = std::str::from_utf8(bytes).ok()?;
     for pair in body.split('&') {
-        let (k, v) = pair.split_once('=')?;
+        // A field without `=` is not the end of the form.
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
         if percent_decode_eq(k, field) {
             let decoded = percent_decode_string(v);
             return Method::from_bytes(decoded.to_ascii_uppercase().as_bytes()).ok();
@@ -273,6 +257,7 @@ fn swap_method(req: Request<Body>, target: Method) -> Request<Body> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
     use axum::routing::post;
     use axum::Router;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -581,5 +566,34 @@ mod tests {
     fn percent_decode_handles_bad_escape() {
         assert_eq!(percent_decode_string("100%"), "100%");
         assert_eq!(percent_decode_string("a%ZZ"), "a%ZZ");
+    }
+
+    /// A field without `=` does not hide the one after it.
+    #[tokio::test]
+    async fn a_field_without_a_value_does_not_end_the_form() {
+        let (router, _, _, _, d) = router_with_flags();
+        let svc = wrap(router, MethodOverrideLayer::default());
+        let resp = svc
+            .oneshot(req_form_body("draft&_method=DELETE"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert!(d.load(Ordering::SeqCst), "sent as POST");
+    }
+
+    /// A smaller limit set outside this layer is a `413` too, with a body.
+    #[tokio::test]
+    async fn an_outer_body_limit_is_413() {
+        let (router, _, _, _, _) = router_with_flags();
+        let svc = wrap(router, MethodOverrideLayer::default());
+        let body = http_body_util::Limited::new(Body::from("_method=DELETE"), 4);
+        let mut req = req_form_body("");
+        *req.body_mut() = Body::new(body);
+        let resp = svc.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        assert!(!bytes.is_empty(), "an empty answer");
     }
 }

@@ -57,6 +57,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::core::Column as _;
+use crate::http::content_negotiation::media_type;
 use crate::sql::{Auto, ExecError};
 use crate::storage::{StorageError, StorageRegistry};
 use chrono::{DateTime, Utc};
@@ -2125,18 +2126,11 @@ fn stored_content_type(mime: &str) -> &str {
 /// when the backend stores a type, the safe type for the row's MIME.
 fn upload_matches(meta: &crate::storage::ObjectMeta, media: &Media) -> bool {
     // `type/subtype` only: a backend may rewrite the parameters.
-    let norm = |t: &str| {
-        t.split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase()
-    };
     u64::try_from(media.size_bytes) == Ok(meta.size)
         && meta
             .content_type
             .as_deref()
-            .is_none_or(|t| norm(t) == norm(stored_content_type(&media.mime)))
+            .is_none_or(|t| media_type(t) == media_type(stored_content_type(&media.mime)))
 }
 
 /// `m.storage_key`, if it has the shape [`build_key`] gives: a delete

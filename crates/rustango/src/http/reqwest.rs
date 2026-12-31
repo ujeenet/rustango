@@ -129,7 +129,12 @@ pub(crate) fn chain(e: &(dyn std::error::Error + 'static)) -> String {
 }
 
 /// [`chain`] without the URL, which may carry a signature or token.
-#[cfg(any(feature = "azure-identity", feature = "storage-s3"))]
+#[cfg(any(
+    feature = "http-client",
+    feature = "webhook-delivery",
+    feature = "azure-identity",
+    feature = "storage-s3"
+))]
 pub(crate) fn chain_without_url(e: ::reqwest::Error) -> String {
     chain(&e.without_url())
 }

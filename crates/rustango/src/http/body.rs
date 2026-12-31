@@ -57,7 +57,10 @@ impl http_body::Body for Prefixed {
 }
 
 /// Whether a body read failed on a size cap, not on the stream.
-#[cfg_attr(not(any(feature = "admin", feature = "csrf")), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "admin", feature = "csrf", feature = "hmac-auth")),
+    allow(dead_code)
+)]
 pub(crate) fn over_cap(e: &axum::Error) -> bool {
     let mut err: Option<&(dyn std::error::Error + 'static)> = Some(e);
     while let Some(e) = err {

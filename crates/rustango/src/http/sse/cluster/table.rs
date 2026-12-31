@@ -583,7 +583,11 @@ async fn step(p: &Poller, cursor: &mut Option<Cursor>) -> Result<(), ExecError> 
     }
     c.polls = c.polls.wrapping_add(1);
     if c.purge_due {
-        c.purge_due = purge(pool).await?;
+        // The rows are delivered: a purge that fails must not count as a failed poll.
+        c.purge_due = purge(pool).await.unwrap_or_else(|error| {
+            tracing::debug!(target: "rustango::sse::table", %error, "event purge failed; tried again later");
+            false
+        });
     }
     Ok(())
 }
@@ -888,5 +892,29 @@ mod tests {
         proxy.silence(false);
         poll(&p, &mut c).await.expect("the database is back");
         assert!(c.is_some());
+    }
+
+    /// The rows are delivered before the purge, so its failure is no failed poll.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_failed_purge_keeps_the_cursor() {
+        let pool = table_with(1..=2).await;
+        let now = pool.dialect().utc_now_plus_secs_sql("-86400");
+        for sql in [
+            format!("UPDATE {TABLE} SET created_at = {now}"),
+            format!(
+                "CREATE TRIGGER no_delete BEFORE DELETE ON {TABLE} \
+                 BEGIN SELECT RAISE(ABORT, 'no right to delete'); END"
+            ),
+        ] {
+            crate::sql::raw_execute_pool(&sql, Vec::new(), &pool)
+                .await
+                .expect("setup");
+        }
+        assert!(purge(&pool).await.is_err(), "the purge must fail here");
+        let p = Poller::of(&pool);
+        let mut c = Some(Cursor::new(0, 1));
+        step(&p, &mut c).await.expect("a failed poll");
+        assert_eq!(c.map(|c| (c.last, c.purge_due)), Some((2, false)));
     }
 }

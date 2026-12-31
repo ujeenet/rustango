@@ -96,7 +96,7 @@ pub enum HttpError {
 impl HttpError {
     fn transport(e: ::reqwest::Error) -> Self {
         // A URL can hold credentials or a token; callers name the target.
-        Self::Reqwest(crate::http::reqwest::chain(&e.without_url()))
+        Self::Reqwest(crate::http::reqwest::chain_without_url(e))
     }
 }
 

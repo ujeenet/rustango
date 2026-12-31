@@ -19,10 +19,6 @@
 //! It reads RFC 7231 `Accept` headers, including `q=` values.
 
 /// A `Content-Type` value's media type: lowercased, parameters dropped.
-#[cfg_attr(
-    not(any(feature = "admin", feature = "tenancy", feature = "csrf")),
-    allow(dead_code)
-)]
 pub(crate) fn media_type(content_type: &str) -> String {
     content_type
         .split(';')

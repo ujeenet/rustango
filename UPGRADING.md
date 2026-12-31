@@ -215,6 +215,14 @@ Nothing to change in your code. There is no migration.
   `ddl_pool` return `TenancyError::Maintenance` for a tenant whose migrations
   failed. This reads the registry at most once every 5 seconds.
 - **MySQL:** a path prefix and the `X-Org` header must have the exact letter case.
+- **Jobs:** a job that returns `JobError::Store` because the database was busy or
+  away is tried again, up to `MAX_ATTEMPTS`. Its work runs again, so make it safe
+  to repeat.
+- **Feature flags** are off while the cache cannot be read, also for users with
+  their own "on".
+- **Flash messages** need a secret that is not empty.
+- **`CacheScope::global(..).app()`** refuses `delete_prefix("")`, `"t"` and other
+  beginnings of `tenant`. Use the root cache if you mean every tenant.
 
 ## 0.99.4
 
