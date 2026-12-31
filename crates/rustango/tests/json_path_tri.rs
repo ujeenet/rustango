@@ -6,7 +6,7 @@
 //! `#>` — and the least coverage of it here. Not a decision, just the
 //! cost of writing a third copy by hand.
 //!
-//! What is asserted is that the *emitted SQL executes*. Each dialect
+//! What is asserted is the *value the emitted SQL finds*. Each dialect
 //! spells the extraction differently —
 //!
 //! | | emission |
@@ -15,17 +15,16 @@
 //! | MySQL | `JSON_UNQUOTE(JSON_EXTRACT(data, '$.city'))` |
 //! | SQLite | `json_extract(data, '$.city')` |
 //!
-//! — so a writer that produces something plausible but unparseable is
-//! the failure this catches, and it can only be caught by handing the
-//! statement to a real database. `EXPLAIN` does that without depending
-//! on the row data matching.
+//! — so a writer that produces something plausible but unparseable, or a
+//! path to the wrong place, is the failure this catches, and it can only be
+//! caught by running the statement on a real database.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use rustango::core::funcs::{json_path, json_path_indexed};
 use rustango::core::{Expr, JsonAs, JsonPathStep, Op, SqlValue, WhereExpr, F};
 use rustango::query::QuerySet;
-use rustango::sql::{explain_pool, Auto, DialectKind, ExplainOptions, Pool};
+use rustango::sql::{Auto, DialectKind, Pool};
 use rustango::testkit::matrix;
 use rustango::{sql, tri_dialect_test, Model};
 use serde_json::{json, Value};
@@ -57,59 +56,65 @@ async fn seeded(pool: &Pool) {
     row.insert(pool).await.expect("seed JSON row");
 }
 
-/// Compile a predicate around `e` and hand it to the database.
-///
-/// `EXPLAIN` rather than `SELECT`: the claim is that the emission is
-/// executable SQL for this dialect, and a plan proves the server
-/// accepted it without the test also having to agree about what the
-/// rows contain.
-async fn assert_expr_executes(pool: &Pool, e: Expr) {
-    let qs = QuerySet::<Demo>::default().where_raw(WhereExpr::ExprCompare {
-        lhs: e,
-        op: Op::Eq,
-        rhs: Expr::Literal(SqlValue::String("NYC".into())),
+/// A second row, with other values at the paths of the seeded one.
+async fn seed_elsewhere(pool: &Pool) {
+    let data = json!({
+        "city": "Oslo",
+        "address": { "city": "Rome" },
+        "items": [ { "name": "y" }, { "name": "x" } ],
     });
-    let q = qs.compile().expect("compile");
-    let plan = explain_pool(&q, ExplainOptions::default(), pool)
+    let id = Auto::Unset;
+    Demo { id, data }.insert(pool).await.expect("seed");
+}
+
+/// Rows where `path` gives the text `s`.
+async fn count_path_text(pool: &Pool, path: Expr, s: &str) -> i64 {
+    use rustango::sql::CounterPool as _;
+    QuerySet::<Demo>::default()
+        .where_raw(WhereExpr::ExprCompare {
+            lhs: path,
+            op: Op::Eq,
+            rhs: Expr::Literal(SqlValue::String(s.into())),
+        })
+        .count(pool)
         .await
-        .unwrap_or_else(|e| {
-            panic!(
-                "the emitted JSON-path SQL was rejected by {}: {e}",
-                pool.dialect().name()
-            )
-        });
-    assert!(!plan.is_empty(), "expected a non-empty plan");
+        .unwrap_or_else(|e| panic!("{}: {e}", pool.dialect().name()))
 }
 
 async fn a_single_key_path_executes(pool: &Pool) {
-    assert_expr_executes(pool, json_path(F("data"), &["city"], JsonAs::Text)).await;
+    seed_elsewhere(pool).await;
+    // `NYC` is only below `address`.
+    for (city, rows) in [("Oslo", 1), ("NYC", 0)] {
+        assert_eq!(count_text_eq(pool, "city", city).await, rows, "{city}");
+    }
 }
 
 async fn a_nested_key_path_executes(pool: &Pool) {
-    assert_expr_executes(
-        pool,
-        json_path(F("data"), &["address", "city"], JsonAs::Text),
-    )
-    .await;
+    seed_elsewhere(pool).await;
+    let path = || json_path(F("data"), &["address", "city"], JsonAs::Text);
+    for (city, rows) in [("NYC", 1), ("Rome", 1), ("Oslo", 0)] {
+        assert_eq!(count_path_text(pool, path(), city).await, rows, "{city}");
+    }
 }
 
 /// Array indexing is where the three spellings diverge most — `->0`,
 /// `$[0]`, `$.items[0]` — so it is the step most likely to emit
 /// something one backend cannot parse.
 async fn an_array_indexed_path_executes(pool: &Pool) {
-    assert_expr_executes(
-        pool,
-        json_path_indexed(
-            F("data"),
-            [
-                JsonPathStep::Key("items".into()),
-                JsonPathStep::Index(0),
-                JsonPathStep::Key("name".into()),
-            ],
-            JsonAs::Text,
-        ),
-    )
-    .await;
+    seed_elsewhere(pool).await;
+    let name = |index| {
+        let steps = [
+            JsonPathStep::Key("items".into()),
+            JsonPathStep::Index(index),
+            JsonPathStep::Key("name".into()),
+        ];
+        json_path_indexed(F("data"), steps, JsonAs::Text)
+    };
+    // `x` is first in one row and second in the other.
+    for (index, text, rows) in [(0, "x", 1), (0, "y", 1), (1, "x", 1), (1, "y", 0)] {
+        let found = count_path_text(pool, name(index), text).await;
+        assert_eq!(found, rows, "{index} {text}");
+    }
 }
 
 /// Rows where `data` equals `v`, or `json_path(data, key, text) = s`.
@@ -123,16 +128,7 @@ async fn count_json_eq(pool: &Pool, v: Value) -> i64 {
 }
 
 async fn count_text_eq(pool: &Pool, key: &str, s: &str) -> i64 {
-    use rustango::sql::CounterPool as _;
-    QuerySet::<Demo>::default()
-        .where_raw(WhereExpr::ExprCompare {
-            lhs: json_path(F("data"), &[key], JsonAs::Text),
-            op: Op::Eq,
-            rhs: Expr::Literal(SqlValue::String(s.into())),
-        })
-        .count(pool)
-        .await
-        .expect("count")
+    count_path_text(pool, json_path(F("data"), &[key], JsonAs::Text), s).await
 }
 
 /// MySQL compared a JSON column to the JSON bound as text.

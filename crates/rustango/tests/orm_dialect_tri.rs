@@ -21,6 +21,7 @@ use rustango::testkit::matrix;
 use rustango::testkit::matrix::Backend;
 use rustango::testkit::matrix::{drop_table, fresh_table};
 use rustango::{sql, tri_dialect_test, Model};
+use std::f64::consts;
 
 /// A natural string PK: no `id` column at all.
 #[derive(Model, Debug, Clone)]
@@ -1727,6 +1728,67 @@ async fn a_log_in_a_base_takes_a_float(pool: &Pool) {
     }
 }
 
+/// Constants, random numbers and the time functions, by value: a server may
+/// take SQL that means something else.
+async fn constants_and_time_gaps_have_the_right_value(pool: &Pool) {
+    let kind = pool.dialect().kind();
+    seed_meas(pool, 1, "2024-01-06T23:30:00Z").await;
+    let rows = |lhs: Expr, op, rhs: Expr| {
+        let q = Meas::objects().where_raw(compare(lhs, op, rhs));
+        async move { q.count(pool).await.expect("count") }
+    };
+    let near =
+        |x: f64| -> Expr { SqlValue::List(vec![(x - 1e-3).into(), (x + 1e-3).into()]).into() };
+
+    let pi = rows(funcs::pi(), Op::Between, near(consts::PI));
+    assert_eq!(pi.await, 1, "pi");
+    // Each call draws again; only SQLite's are not in [0, 1).
+    let drawn = rows(funcs::random(), Op::Ne, funcs::random());
+    assert_eq!(drawn.await, 1, "random");
+    if kind != DialectKind::Sqlite {
+        for (op, bound) in [(Op::Gte, 0.0_f64), (Op::Lt, 1.0)] {
+            assert_eq!(rows(funcs::random(), op, bound.into()).await, 1, "{op:?}");
+        }
+        let e = rows(funcs::exp(1.0_f64), Op::Between, near(consts::E));
+        assert_eq!(e.await, 1, "exp");
+        let ln = rows(funcs::log(10.0_f64), Op::Between, near(consts::LN_10));
+        assert_eq!(ln.await, 1, "log");
+    }
+
+    // The later time first is a positive gap.
+    let at = |s: &str| s.parse::<DateTime<Utc>>().expect("a time");
+    let earlier = at("2024-01-06T22:30:00Z");
+    let hours = |h: i64| -> (Op, Expr) {
+        match kind {
+            DialectKind::Postgres => {
+                let gap = funcs::make_interval(0_i64, 0_i64, 0_i64, h, 0_i64, 0_i64);
+                (Op::Eq, gap)
+            }
+            DialectKind::Mysql => (Op::Eq, (h * 3600).into()),
+            _ => (Op::Between, near(h as f64 * 3600.0)),
+        }
+    };
+    let (op, gap) = hours(1);
+    let age = funcs::age(F("at"), earlier);
+    assert_eq!(rows(age, op, gap).await, 1, "age");
+    let (op, gap) = hours(-1);
+    let age = funcs::age(earlier, F("at"));
+    assert_eq!(rows(age, op, gap).await, 1, "a negative age");
+
+    // Two hours east it is the next day. PG reads the sign of an offset the
+    // other way round, so it gets the name of a zone.
+    let next_day: Expr = match kind {
+        DialectKind::Postgres => at("2024-01-07T00:00:00Z").into(),
+        _ => "2024-01-07 00:00:00".into(),
+    };
+    let zone = match kind {
+        DialectKind::Postgres => "Europe/Kyiv",
+        _ => "+02:00",
+    };
+    let day = funcs::trunc_with_tz(F("at"), "day", zone);
+    assert_eq!(rows(day, Op::Eq, next_day).await, 1, "trunc_with_tz");
+}
+
 /// A place and a JSON length are whole, so `/` drops the fraction; MySQL kept it.
 async fn a_position_and_a_json_length_divide_whole(pool: &Pool) {
     post("abc", None).insert(pool).await.expect("post");
@@ -1928,6 +1990,7 @@ tri_dialect_test! {
         whole_number_arguments_take_any_integer,
         sign_of_null_is_null,
         a_log_in_a_base_takes_a_float,
+        constants_and_time_gaps_have_the_right_value,
         a_position_and_a_json_length_divide_whole,
         a_case_condition_keeps_the_column_type,
         a_whole_decimal_divides_as_a_decimal,
