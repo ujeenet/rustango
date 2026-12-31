@@ -143,6 +143,14 @@ pub enum TargetError {
     Client(String),
 }
 
+impl TargetError {
+    /// Whether asking again may help.
+    #[cfg(any(feature = "http-client", feature = "webhook-delivery"))]
+    pub(crate) fn is_transient(&self) -> bool {
+        matches!(self, Self::Dns(_))
+    }
+}
+
 impl fmt::Display for TargetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -470,6 +478,10 @@ async fn checked_lookup(
 }
 
 async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, TargetError> {
+    #[cfg(all(test, feature = "http-client"))]
+    if FAILING_LOOKUPS.with(|n| n.replace(n.get().saturating_sub(1))) > 0 {
+        return Err(TargetError::Dns("no answer".into()));
+    }
     let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
         .map_err(|e| TargetError::Dns(e.to_string()))?
@@ -478,6 +490,12 @@ async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, TargetError> {
         return Err(TargetError::Dns(format!("no addresses for {host}")));
     }
     Ok(addrs)
+}
+
+#[cfg(all(test, feature = "http-client"))]
+thread_local! {
+    /// How many of this thread's next lookups fail.
+    pub(crate) static FAILING_LOOKUPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// Check a host's resolved addresses. An allowlisted host skips the

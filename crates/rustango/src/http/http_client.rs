@@ -435,7 +435,6 @@ impl HttpClientBuilder {
         let ua = self
             .user_agent
             .unwrap_or_else(|| concat!("rustango-http/", env!("CARGO_PKG_VERSION")).to_owned());
-        let ua = HeaderValue::from_str(&ua).map_err(|e| HttpError::Header(e.to_string()))?;
         let login = match self.credentials {
             Some(credentials) => {
                 let egress = match credentials.egress.clone().or_else(|| self.egress.clone()) {
@@ -446,6 +445,7 @@ impl HttpClientBuilder {
                     timeout: Some(timeout),
                     connect_timeout: Some(connect),
                     egress: Some(egress),
+                    user_agent: Some(ua.clone()),
                     ..Self::default()
                 };
                 Some(Arc::new(Login {
@@ -456,6 +456,7 @@ impl HttpClientBuilder {
             None => None,
         };
 
+        let ua = HeaderValue::from_str(&ua).map_err(|e| HttpError::Header(e.to_string()))?;
         // The User-Agent is ours, so it stays on the client across origins.
         let mut default_headers = self.default_headers;
         default_headers.remove(::reqwest::header::USER_AGENT);
@@ -649,7 +650,17 @@ impl HttpClient {
         let policy = &self.policy;
         let mut attempt: u32 = 0;
         loop {
-            let mut req = self.transport.request(hop.method.clone(), &hop.url).await?;
+            let may_retry = retry_on && attempt < policy.max_retries;
+            let mut req = match self.transport.request(hop.method.clone(), &hop.url).await {
+                Ok(req) => req,
+                // The checked client looks the name up itself: retried as any DNS error.
+                Err(HttpError::Target(e)) if may_retry && e.is_transient() => {
+                    tokio::time::sleep(policy.backoff_for(attempt)).await;
+                    attempt += 1;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             if let Some(ct) = &hop.content_type {
                 req = req.header(CONTENT_TYPE, ct.clone());
             }
@@ -674,7 +685,7 @@ impl HttpClient {
                     {
                         login.credentials.refused(sent).await;
                     }
-                    if retry_on && attempt < policy.max_retries && policy.retries(&resp) {
+                    if may_retry && policy.retries(&resp) {
                         let backoff = retry_after(&resp, policy)
                             .unwrap_or_else(|| policy.backoff_for(attempt));
                         attempt += 1;
@@ -684,7 +695,7 @@ impl HttpClient {
                     return Ok(resp);
                 }
                 Err(e) => {
-                    if retry_on && attempt < policy.max_retries && is_transport_retryable(&e) {
+                    if may_retry && is_transport_retryable(&e) {
                         let backoff = policy.backoff_for(attempt);
                         attempt += 1;
                         tokio::time::sleep(backoff).await;
@@ -1456,6 +1467,38 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(hits.load(Ordering::SeqCst), 0);
+        srv.abort();
+    }
+
+    /// The egress check looks the name up before the request; a failed
+    /// lookup is retried like any other transport error.
+    #[tokio::test]
+    async fn a_failed_lookup_under_an_egress_guard_is_retried() {
+        use crate::http::outbound::{self, Allowlist, TargetPolicy};
+
+        let (url, srv) = start(Router::new().route("/", get(|| async { "ok" }))).await;
+        let url = url.replace("127.0.0.1", "localhost");
+        let egress = outbound::shared(TargetPolicy::Public(Allowlist::parse("localhost"))).unwrap();
+        let client = HttpClient::builder()
+            .egress(egress)
+            .retry_policy(RetryPolicy {
+                max_retries: 1,
+                initial_backoff: Duration::from_millis(1),
+                ..RetryPolicy::default()
+            })
+            .build()
+            .unwrap();
+
+        outbound::FAILING_LOOKUPS.with(|n| n.set(1));
+        assert_eq!(client.get(url.clone()).send().await.unwrap().status(), 200);
+
+        // A verb that is not safe to repeat is not.
+        outbound::FAILING_LOOKUPS.with(|n| n.set(1));
+        let err = client.post(url).send().await.unwrap_err();
+        assert!(
+            matches!(err, HttpError::Target(TargetError::Dns(_))),
+            "{err:?}"
+        );
         srv.abort();
     }
 
