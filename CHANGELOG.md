@@ -290,6 +290,20 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Table import: the upload time says it is UTC, and file sizes are rounded.
 - Admin staff: giving the same role or permission twice at the same moment is no error.
 - Telemetry: spans name the table of every framework query, not only of some.
+- `inspectdb`: a foreign key to a column other than `id` gets `on = ".."`. On PostgreSQL each column of a composite key names its own partner, and a read-only login sees foreign keys.
+- `inspectdb`: `numeric(12, 3)` gets `max_digits` and `decimal_places`, and `citext` gets `citext`.
+- `inspectdb`: on PostgreSQL a view that the login does not own no longer stops the run.
+- `inspectdb`: on SQLite only a lone `INTEGER` primary key is `Auto`. On MySQL a hidden auto-increment key is `Auto` too.
+- `inspectdb`, `dumpdata` and `flush`: on SQLite a table such as `sqliteish` is no longer taken for one of SQLite's own.
+- `inspectdb` and `startapp`: a table or app named `option`, `string` or `vec` gives code that compiles.
+- `loaddata` and data migrations: a whole number above 2^53 for a `Decimal` keeps every digit.
+- `startapp`: the starter model does not take the table of a model you already have.
+- `startapp --with-manage-bin`: the binary reads `.env`, and a tenancy one the settings files too. The command also names the `default-run` line that `Cargo.toml` then needs.
+- `Cli::nest_with`: two routers under the same prefix work. Before, the server stopped at start.
+- `make:notification`: the code no longer sends from `noreply@example.com`, so your configured sender is used.
+- Migration errors wrapped in `RustangoError` give the same exit code as bare ones.
+- `[database] sqlite_synchronous` is read in any letter case, as its environment variable is.
+- `cargo rustango new`: the `docker run` line in the `Dockerfile` fits the database of the project.
 
 ## [0.99.4] — 2026-12-28
 
