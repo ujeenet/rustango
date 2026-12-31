@@ -51,9 +51,10 @@ use crate::auth::sso::{
     build_provider_for, finish_handshake, open_flow, seal_flow, CallbackParams, FlowPurpose,
     FlowScope, NoCode, SSO_FLOW_COOKIE,
 };
+use crate::orm::signals::auth::meta_of;
 #[cfg(feature = "admin-sso")]
 use crate::orm::signals::auth::{
-    meta_of, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
+    send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
 };
 #[cfg(feature = "admin-sso")]
 use axum::{
