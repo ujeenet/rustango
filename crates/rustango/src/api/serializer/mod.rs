@@ -730,6 +730,14 @@ pub trait ModelSerializer: serde::Serialize + Sized {
     fn validate(&self) -> Result<(), FormErrors> {
         Ok(())
     }
+
+    /// [`Self::validate`], with the field rules of only the fields (by
+    /// JSON key) `sent` holds for: the others carry no value of the client's.
+    #[doc(hidden)]
+    fn validate_sent(&self, sent: &dyn Fn(&str) -> bool) -> Result<(), FormErrors> {
+        let _ = sent;
+        self.validate()
+    }
 }
 
 /// Check, before a save, that a row does not collide with an

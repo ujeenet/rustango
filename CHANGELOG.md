@@ -283,6 +283,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A filter through a relation (`author__age`) and on part of a date (`created__year`) refuses a value of the wrong type.
 - `filter("views__icontains", "4")` works on a number, as `Q::like` does.
 - `where_raw`: a misspelled column in a comparison is an error before the query runs.
+- ViewSet: a field left out of a POST takes its column default. Before, the serializer rules could refuse it.
+- `#[derive(Form)]`: a value that cannot be read gets one error, not a second one about its size.
+- A name in a derive attribute that is no Rust name is a compile error at that name, not a panic.
 - `SsoError` gives its cause in `source()`; `OperatorError` and `CodeError` pass on the cause of the error they show.
 
 ## [0.99.4] — 2026-12-28

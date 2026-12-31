@@ -1,7 +1,7 @@
 //! `#[derive(Serializer)]`.
 
 use crate::rustango_root;
-use crate::util::parse::{ident_from_name, ident_name};
+use crate::util::parse::{ident_from_name, ident_name, ident_value};
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::{Data, DeriveInput, Fields, LitStr};
@@ -30,12 +30,12 @@ pub(crate) struct SerializerFieldAttrs {
     /// `#[serializer(method = "fn_name")]` — computed field. The macro
     /// emits a `from_model` initializer that calls
     /// `Self::fn_name(&model)` and stores the return value.
-    method: Option<String>,
+    method: Option<syn::Ident>,
     /// `#[serializer(validate = "fn_name")]` — per-field validator
     /// callable run by `Self::validate(&self)`. Must return
     /// `Result<(), String>`. Errors land in `FormErrors` keyed by
     /// the field name.
-    validate: Option<String>,
+    validate: Option<syn::Ident>,
     /// `#[serializer(nested)]` on a field whose type is another
     /// `Serializer` — the macro emits `from_model` initializer that
     /// reads the parent via `model.<source>.value()` then calls the
@@ -71,7 +71,7 @@ pub(crate) struct SerializerFieldAttrs {
     /// `Default::default()`, same graceful-degrade contract as
     /// `nested`. Source defaults to the field name; override with
     /// `source = "..."`.
-    slug: Option<String>,
+    slug: Option<syn::Ident>,
     /// `#[serializer(max_length = N)]` — caps
     /// the character count of a string field on write. Overrides the
     /// model's `max_length`; when absent the model value is inherited.
@@ -128,13 +128,11 @@ pub(crate) fn parse_serializer_container_attrs(
                 // cross-field validation. Field-level
                 // `#[serializer(validate = "...")]` on a field is
                 // parsed separately in `parse_serializer_field_attrs`.
-                let s: LitStr = meta.value()?.parse()?;
-                cross_validate = Some(syn::Ident::new(&s.value(), s.span()));
+                cross_validate = Some(ident_value(&meta)?);
                 return Ok(());
             }
             if meta.path.is_ident("validate_in") {
-                let s: LitStr = meta.value()?.parse()?;
-                validate_in = Some(syn::Ident::new(&s.value(), s.span()));
+                validate_in = Some(ident_value(&meta)?);
                 return Ok(());
             }
             Err(meta.error(
@@ -337,18 +335,15 @@ pub(crate) fn parse_serializer_field_attrs(
                 return Ok(());
             }
             if meta.path.is_ident("source") {
-                let s: LitStr = meta.value()?.parse()?;
-                out.source = Some(s.value());
+                out.source = Some(ident_name(&ident_value(&meta)?));
                 return Ok(());
             }
             if meta.path.is_ident("method") {
-                let s: LitStr = meta.value()?.parse()?;
-                out.method = Some(s.value());
+                out.method = Some(ident_value(&meta)?);
                 return Ok(());
             }
             if meta.path.is_ident("validate") {
-                let s: LitStr = meta.value()?.parse()?;
-                out.validate = Some(s.value());
+                out.validate = Some(ident_value(&meta)?);
                 return Ok(());
             }
             if meta.path.is_ident("many") && meta.input.peek(syn::token::Paren) {
@@ -381,8 +376,7 @@ pub(crate) fn parse_serializer_field_attrs(
                 return Ok(());
             }
             if meta.path.is_ident("slug") {
-                let s: LitStr = meta.value()?.parse()?;
-                out.slug = Some(s.value());
+                out.slug = Some(ident_value(&meta)?);
                 return Ok(());
             }
             if meta.path.is_ident("max_length") {
@@ -415,8 +409,7 @@ pub(crate) fn parse_serializer_field_attrs(
                 return Ok(());
             }
             if meta.path.is_ident("computed_batch") {
-                let s: LitStr = meta.value()?.parse()?;
-                out.computed_batch = Some(syn::Ident::new(&s.value(), s.span()));
+                out.computed_batch = Some(ident_value(&meta)?);
                 return Ok(());
             }
             Err(meta.error(
@@ -568,11 +561,10 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             // populates via the macro-emitted set_<field> helper
             // after fetching the M2M children.
             quote! { #ident: ::std::vec::Vec::new() }
-        } else if let Some(method) = &fi.attrs.method {
+        } else if let Some(method_ident) = &fi.attrs.method {
             // SerializerMethodField: call Self::<method>(&model) to
             // compute the value. Method signature must be
             // `fn <method>(model: &T) -> <field type>`.
-            let method_ident = syn::Ident::new(method, ident.span());
             if fi.attrs.context {
                 let ctx = if in_ctx {
                     quote!(__ctx)
@@ -583,7 +575,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             } else {
                 quote! { #ident: Self::#method_ident(model) }
             }
-        } else if let Some(slug_field) = &fi.attrs.slug {
+        } else if let Some(slug_ident) = &fi.attrs.slug {
             // SlugRelatedField. Source defaults to the field
             // name on this struct; override via `source = "..."`. The
             // source field on the model is expected to be a
@@ -599,7 +591,6 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
                 .unwrap_or(&ident_name(&fi.ident))
                 .to_owned();
             let src_ident = ident_from_name(&src_name, ident.span());
-            let slug_ident = syn::Ident::new(slug_field, ident.span());
             quote! {
                 #ident: #root::__rt::serializer::LoadedRelation::render(
                     &model.#src_ident,
@@ -756,8 +747,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
         .filter_map(|fi| {
             let ident = &fi.ident;
             let name_lit = &fi.de_name;
-            let method = fi.attrs.validate.as_ref()?;
-            let method_ident = syn::Ident::new(method, ident.span());
+            let method_ident = fi.attrs.validate.as_ref()?;
             Some(quote! {
                 if __sent(#name_lit) {
                     if let ::core::result::Result::Err(__e) = Self::#method_ident(&self.#ident) {
@@ -801,13 +791,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
         }
     };
     let validate_body = quote! {
-        let __sent = |_: &str| true;
-        #checks
-    };
-    // PATCH: only the keys the body carries.
-    let validate_patch_body = quote! {
-        let __sent = |__n: &str| __obj.is_some_and(|__o| __o.contains_key(__n));
-        #checks
+        <Self as #root::__rt::serializer::ModelSerializer>::validate_sent(self, &|_: &str| true)
     };
     // Inherent `validate(&self)` — kept for back-compat with direct
     // `serializer.validate()` calls that don't import `ModelSerializer`.
@@ -838,6 +822,13 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
         quote! {
             fn validate(&self) -> ::core::result::Result<(), #root::__rt::forms::FormErrors> {
                 #validate_body
+            }
+
+            fn validate_sent(
+                &self,
+                __sent: &dyn ::core::ops::Fn(&str) -> bool,
+            ) -> ::core::result::Result<(), #root::__rt::forms::FormErrors> {
+                #checks
             }
         }
     } else {
@@ -1027,27 +1018,6 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             }
         })
         .collect();
-    let patch_validate_call = if has_run_validations {
-        quote! { __merged.__rustango_validate_patch(__obj) }
-    } else {
-        quote! { let _ = (&__merged, __obj); ::core::result::Result::Ok(()) }
-    };
-    let patch_validate_helper = if has_run_validations {
-        quote! {
-            impl #struct_name {
-                #[doc(hidden)]
-                fn __rustango_validate_patch(
-                    &self,
-                    __obj: ::core::option::Option<&#root::__rt::serde_json::Map<::std::string::String, #root::__rt::serde_json::Value>>,
-                ) -> ::core::result::Result<(), #root::__rt::forms::FormErrors> {
-                    #validate_patch_body
-                }
-            }
-        }
-    } else {
-        quote! {}
-    };
-
     // OpenAPI: emit `impl OpenApiSchema` when our `openapi` feature is on.
     // Only includes fields shown in JSON output (skips write_only). For each
     // `Option<T>` field, omit from `required` and add `.nullable()`.
@@ -1585,7 +1555,11 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
                 let __obj = __body.as_object();
                 let __merged =
                     <Self as #root::__rt::serializer::ModelSerializer>::merged_with(__stored, __body)?;
-                #patch_validate_call
+                // Only the keys the body carries.
+                <Self as #root::__rt::serializer::ModelSerializer>::validate_sent(
+                    &__merged,
+                    &|__n: &str| __obj.is_some_and(|__o| __o.contains_key(__n)),
+                )
             }
 
             fn merged_with(
@@ -1609,8 +1583,6 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
 
             #trait_validate_override
         }
-
-        #patch_validate_helper
 
         impl #root::__rt::serde::Serialize for #struct_name {
             fn serialize<S>(&self, serializer: S)
@@ -1647,4 +1619,43 @@ fn is_option(ty: &syn::Type) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use proc_macro2::TokenStream;
+    use quote::quote;
+
+    /// `syn::Ident::new` panicked on these.
+    #[test]
+    fn a_name_that_is_no_ident_is_refused() {
+        let refusal = |container: TokenStream, field: TokenStream| {
+            let input = syn::parse2(quote! {
+                #[serializer(model = Post, #container)]
+                struct S {
+                    #[serializer(#field)]
+                    title: String,
+                }
+            });
+            match super::expand_serializer(&input.expect("a struct")) {
+                Ok(_) => "accepted".to_owned(),
+                Err(e) => e.to_string(),
+            }
+        };
+        for container in [quote!(validate = "Self::ok"), quote!(validate_in = "")] {
+            let said = refusal(container, quote!(read_only));
+            assert!(said.contains("not a valid Rust name"), "{said}");
+        }
+        for field in [
+            quote!(method = "a-b"),
+            quote!(validate = "a b"),
+            quote!(slug = "owner.name"),
+            quote!(source = "owner.name"),
+            quote!(computed_batch = "1st"),
+        ] {
+            let said = refusal(quote!(), field.clone());
+            assert!(said.contains("not a valid Rust name"), "{field}: {said}");
+        }
+        assert_eq!(refusal(quote!(), quote!(source = "type")), "accepted");
+    }
 }
