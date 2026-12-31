@@ -294,6 +294,9 @@ Most apps change nothing, but read the list. There is no migration.
   index filter, an included column or a generated column are now a conflict.
   Put one file after the other.
 - **Exit codes:** a database that is away during `dbmigrate` gives 1, not 65.
+- **`testkit`:** `.json(…)` of the test client panics on a value that does not
+  serialize, and `send_following_redirects` on a body over 16 MiB. Before, both
+  sent an empty body.
 
 ## 0.99.4
 

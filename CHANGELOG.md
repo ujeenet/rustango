@@ -23,6 +23,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- `testkit`: `TestClient` and `RequestFactory` panic when a request body cannot be built. Before, they sent an empty one.
+- `testkit`: `with_overridden` sends the second `setting_changed` signal also when the test panics.
+- `testkit`: `ScratchDb` reads an admin URL with a `/` in its query and keeps the query. `ScratchDb::owns_login` drops a login with the database.
 - `CompressionLayer`: `gzip;Q=0` with a capital Q refuses gzip, as `q=0` does.
 - Server: a connection timeout of many years in an environment variable is cut to one year. Before, it could make every connection fail.
 - Server: up to 4,096 clients can wait to be accepted, not 128. When many connected at once, some were turned away and waited a second.

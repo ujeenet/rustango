@@ -40,9 +40,11 @@
 //! [`Settings`]: crate::config::Settings
 //! [`current`]: crate::testkit::settings::current
 
+use std::panic::resume_unwind;
 use std::sync::OnceLock;
 
 use crate::config::Settings;
+use crate::panic_guard;
 
 tokio::task_local! {
     pub(crate) static OVERLAY: Settings;
@@ -56,7 +58,8 @@ static FALLBACK: OnceLock<Settings> = OnceLock::new();
 /// scope [`current`] returns `overlay`; outside it, the fallback.
 ///
 /// A `setting_changed` signal fires on entry and on exit, so code
-/// that caches config can refresh.
+/// that caches config can refresh. When `future` panics the exit signal
+/// fires first, then the panic goes on.
 pub async fn with_overridden<F>(overlay: Settings, future: F) -> F::Output
 where
     F: std::future::Future,
@@ -64,10 +67,12 @@ where
     use crate::orm::signals::setting::{send_setting_changed, SettingChangedContext};
     // Let receivers flush cached config before the overlay applies.
     send_setting_changed(SettingChangedContext { enter: true }).await;
-    let result = OVERLAY.scope(overlay, future).await;
+    let result = OVERLAY
+        .scope(overlay, panic_guard::catch_unwind(future))
+        .await;
     // And again, so they refresh against the restored settings.
     send_setting_changed(SettingChangedContext { enter: false }).await;
-    result
+    result.unwrap_or_else(|panic| resume_unwind(panic))
 }
 
 /// The active Settings: the task's overlay, else the fallback, else

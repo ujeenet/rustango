@@ -340,10 +340,12 @@ impl<'a> RequestBuilder<'a> {
 
     /// Set the request body to a JSON-serialized value, with the
     /// `content-type: application/json` header.
+    ///
+    /// # Panics
+    /// When `value` does not serialize.
     #[must_use]
     pub fn json<T: serde::Serialize>(mut self, value: &T) -> Self {
-        let bytes = serde_json::to_vec(value).unwrap_or_default();
-        self.body = Body::from(bytes);
+        self.body = json_body(value);
         self.content_type = Some("application/json");
         self
     }
@@ -406,15 +408,19 @@ impl<'a> RequestBuilder<'a> {
     /// `HEAD`; other methods and 307/308 repeat the method and body. Returns the final
     /// response and the visited `(status, location)` chain, ending with
     /// the final status and path.
+    ///
+    /// # Panics
+    /// When the request body cannot be read or is over 16 MiB: it is kept
+    /// to be sent again.
     pub async fn send_following_redirects(
         self,
         max_hops: usize,
     ) -> (TestResponse, Vec<(u16, String)>) {
         let client = self.client;
         let mut body = Some(
-            to_bytes(self.body, 16 * 1024 * 1024)
+            to_bytes(self.body, REPEATED_BODY_LIMIT)
                 .await
-                .unwrap_or_default(),
+                .unwrap_or_else(|e| panic!("could not read the request body: {e}")),
         );
         let mut req = Outgoing {
             method: self.method,
@@ -865,10 +871,12 @@ impl FactoryRequestBuilder {
 
     /// Set the body to a JSON-serialized value, plus `content-type:
     /// application/json`.
+    ///
+    /// # Panics
+    /// When `value` does not serialize.
     #[must_use]
     pub fn json<T: serde::Serialize>(mut self, value: &T) -> Self {
-        let bytes = serde_json::to_vec(value).unwrap_or_default();
-        self.body = Body::from(bytes);
+        self.body = json_body(value);
         self.content_type = Some("application/json");
         self
     }
@@ -924,6 +932,16 @@ impl FactoryRequestBuilder {
         req
     }
 }
+
+/// `value` as a JSON body: an empty one would test another request.
+fn json_body<T: serde::Serialize>(value: &T) -> Body {
+    let bytes = serde_json::to_vec(value)
+        .unwrap_or_else(|e| panic!("could not serialize the request body: {e}"));
+    Body::from(bytes)
+}
+
+/// The most of a request body kept to be sent again after a redirect.
+const REPEATED_BODY_LIMIT: usize = 16 * 1024 * 1024;
 
 /// The most of a response body [`TestResponse`] reads.
 const RESPONSE_BODY_LIMIT: usize = 16 * 1024 * 1024;
@@ -2003,6 +2021,35 @@ mod tests {
     #[should_panic(expected = "invalid request header name")]
     fn an_invalid_factory_header_panics() {
         let _ = RequestFactory::new().get("/x").header("bad name", "v");
+    }
+
+    /// JSON has no keys that are pairs.
+    fn no_json() -> HashMap<(i32, i32), i32> {
+        HashMap::from([((1, 2), 3)])
+    }
+
+    #[test]
+    #[should_panic(expected = "could not serialize the request body")]
+    fn a_json_body_that_does_not_serialize_panics() {
+        let _ = TestClient::new(app()).post("/echo").json(&no_json());
+    }
+
+    #[test]
+    #[should_panic(expected = "could not serialize the request body")]
+    fn a_factory_json_body_that_does_not_serialize_panics() {
+        let _ = RequestFactory::new().post("/x").json(&no_json());
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "could not read the request body")]
+    async fn a_request_body_too_large_to_repeat_panics() {
+        let client = TestClient::new(app());
+        let big = vec![b'x'; REPEATED_BODY_LIMIT + 1];
+        let _ = client
+            .post("/echo")
+            .body(big)
+            .send_following_redirects(1)
+            .await;
     }
 
     #[tokio::test]
