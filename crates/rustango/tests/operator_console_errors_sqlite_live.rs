@@ -7,13 +7,17 @@
 mod secrets;
 use axum::response::Response;
 use rustango::auth::passwords;
+use rustango::core::tenant::Org;
 use rustango::http::url_codec;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Notify;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request};
-use rustango::sql::{sqlx, SqlitePool};
+use rustango::sql::{sqlx, FetcherPool as _, SqlitePool};
+use rustango::storage::{BoxedStorage, InMemoryStorage, LocalStorage, Storage, StorageError};
 use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::{Operator, TenantPools};
 use tower::ServiceExt;
@@ -32,6 +36,11 @@ struct Booted {
 
 async fn boot() -> Booted {
     let tmp = tempfile::tempdir().expect("tempdir");
+    let storage = Arc::new(LocalStorage::new(tmp.path().join("brand")));
+    boot_with(tmp, storage).await
+}
+
+async fn boot_with(tmp: tempfile::TempDir, storage: BoxedStorage) -> Booted {
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
     let pool = SqlitePool::connect(&url).await.expect("connect");
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(pool.clone()));
@@ -57,9 +66,6 @@ async fn boot() -> Booted {
     let mut op = Operator::new(username.clone(), passwords::hash(password).unwrap());
     op.insert(&registry).await.expect("seed operator");
 
-    let storage: rustango::storage::BoxedStorage = Arc::new(rustango::storage::LocalStorage::new(
-        tmp.path().join("brand"),
-    ));
     let app = OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random())
         .brand_storage(storage)
         .router();
@@ -353,4 +359,90 @@ async fn a_large_logo_is_judged_by_the_brand_cap() {
     assert!(shown.contains("file too large: 2098176 bytes"), "{shown}");
     let shown = upload_logo(3 << 20).await;
     assert!(shown.contains("upload too large or incomplete"), "{shown}");
+}
+
+/// Holds its first delete until `go`, or for a second.
+struct SlowDelete {
+    files: InMemoryStorage,
+    held: AtomicU64,
+    at_delete: Notify,
+    go: Notify,
+}
+
+#[async_trait::async_trait]
+impl Storage for SlowDelete {
+    async fn save(&self, key: &str, data: &[u8]) -> Result<(), StorageError> {
+        self.files.save(key, data).await
+    }
+    async fn load(&self, key: &str) -> Result<Vec<u8>, StorageError> {
+        self.files.load(key).await
+    }
+    async fn delete(&self, key: &str) -> Result<(), StorageError> {
+        if self.held.fetch_add(1, Ordering::SeqCst) == 0 {
+            self.at_delete.notify_one();
+            let _ = tokio::time::timeout(Duration::from_secs(1), self.go.notified()).await;
+        }
+        self.files.delete(key).await
+    }
+    async fn exists(&self, key: &str) -> Result<bool, StorageError> {
+        self.files.exists(key).await
+    }
+    fn url(&self, _: &str) -> Option<String> {
+        None
+    }
+}
+
+/// Two uploads of one tenant's logo in different formats: whichever is named
+/// last, its file is there.
+#[tokio::test]
+async fn an_upload_does_not_delete_the_logo_of_another() {
+    let files = Arc::new(SlowDelete {
+        files: InMemoryStorage::new(),
+        held: AtomicU64::new(0),
+        at_delete: Notify::new(),
+        go: Notify::new(),
+    });
+    let b = boot_with(tempfile::tempdir().expect("tempdir"), files.clone()).await;
+    let registry = rustango::sql::Pool::from(b.raw.clone());
+    let mut org = Org::new("acme");
+    org.insert(&registry).await.expect("org");
+    let upload = |ty: &str| {
+        let body = format!(
+            "--b\r\nContent-Disposition: form-data; name=\"logo\"; filename=\"l\"\r\n\
+             Content-Type: image/{ty}\r\n\r\n{ty}\r\n--b--\r\n"
+        );
+        let req = Request::builder()
+            .method("POST")
+            .uri("/orgs/acme/edit/branding")
+            .header("x-csrf-token", "t")
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+            .header(header::COOKIE, format!("rustango_csrf=t; {}", b.cookie))
+            .body(Body::from(body))
+            .unwrap();
+        let app = b.app.clone();
+        async move {
+            let resp = app.oneshot(req).await.unwrap();
+            url_codec::url_decode(resp.headers()[header::LOCATION].to_str().unwrap())
+        }
+    };
+    // The second upload runs while the first cleans up after itself.
+    let second = async {
+        files.at_delete.notified().await;
+        let shown = upload("webp").await;
+        files.go.notify_one();
+        shown
+    };
+    let (first, second) = tokio::join!(upload("png"), second);
+    for shown in [first, second] {
+        assert!(shown.contains("uploaded 1 brand asset"), "{shown}");
+    }
+    let org = Org::objects()
+        .fetch(&registry)
+        .await
+        .expect("org")
+        .remove(0);
+    let logo = org.logo_path.expect("a logo is named");
+    assert_eq!(logo, "logo.webp", "the later one");
+    assert!(files.exists("acme/logo.webp").await.unwrap(), "its file");
+    assert!(!files.exists("acme/logo.png").await.unwrap(), "the old one");
 }
