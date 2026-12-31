@@ -1370,6 +1370,11 @@ jobs:
       RUSTANGO_S3_TEST_KEY: rustango
       RUSTANGO_S3_TEST_SECRET: rustango123
       RUSTANGO_S3_TEST_REGION: us-east-1
+      # Azurite, for the Azure backend; its key is made when it starts.
+      RUSTANGO_AZURE_TEST_ACCOUNT: rustangotest
+      RUSTANGO_AZURE_TEST_CONTAINER: rustango-test
+      RUSTANGO_AZURE_TEST_ENDPOINT: http://127.0.0.1:10000/rustangotest
+      RUSTANGO_REQUIRE_LIVE: postgres
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
@@ -1416,6 +1421,36 @@ jobs:
           echo "MinIO did not become healthy" >&2
           docker logs minio >&2 || true
           exit 1
+      - name: Start Azurite
+        run: |
+          key="$(openssl rand -base64 64 | tr -d '\n')"
+          echo "::add-mask::$key"
+          img=ghcr.io/ujeenet/ci-azurite:3.38.0
+          if ! docker pull "$img"; then
+            img=mcr.microsoft.com/azure-storage/azurite:3.38.0
+            docker pull "$img"
+          fi
+          docker run -d --name azurite -p 10000:10000 \
+            -e AZURITE_ACCOUNTS="$RUSTANGO_AZURE_TEST_ACCOUNT:$key" \
+            "$img" azurite-blob --blobHost 0.0.0.0
+          for i in $(seq 1 60); do
+            # Any answer will do: without a signature it is a 4xx.
+            if curl -s -o /dev/null http://127.0.0.1:10000/; then
+              echo "Azurite answers after ${i}s"
+              echo "RUSTANGO_AZURE_TEST_KEY=$key" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Azurite did not answer" >&2
+          docker logs azurite >&2 || true
+          exit 1
+      # Live tests inside the storage modules, which skip in every other job.
+      - run: >-
+          cargo nextest run --profile live -p rustango --features postgres,storage-s3,storage-azure --lib
+          -E 'test(=storage::s3::tests::live_multipart_skipped_without_env) |
+          test(=storage::azure::tests::live_round_trip_skipped_without_env) |
+          test(=storage::azure::tests::live_block_upload_skipped_without_env)'
       - run: cargo nextest run --profile live -p rustango --features postgres,storage-s3 --test s3_live_presign
       # Again with STS temporary keys, so the session token is signed and sent.
       - name: s3_live_presign with STS keys
@@ -1452,11 +1487,11 @@ jobs:
         # MariaDB speaks the same protocol, but not the same SQL.
         db: [mysql, mariadb]
         # Migrations engine v2 supports MySQL 8 only: on MariaDB its lib tests and the
-        # replica harness are skipped, except the check that it refuses the server and
+        # replica harness are skipped, except the checks that it refuses the server and
         # the engine v1 FK repair test.
         include:
           - db: mariadb
-            v2_skip: " - (binary(=rustango) & test(/^(migrate::v2|tenancy::migrate_v2)::/) & not test(/a_mariadb_server_is_refused|v1_repairs_old_framework_fks/)) - binary(=migrate_v2_k8s_tri)"
+            v2_skip: " - (binary(=rustango) & test(/^(migrate::v2|tenancy::migrate_v2)::/) & not test(/a_mariadb_server_is_refused|mariadb_is_refused_before_the_grant_check|v1_repairs_old_framework_fks/)) - binary(=migrate_v2_k8s_tri)"
     env:
       MYSQL_TEST_URL: mysql://rustango:rustango@127.0.0.1:3306/rustango_test
       RUSTANGO_REQUIRE_LIVE: mysql
@@ -1468,6 +1503,9 @@ jobs:
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           .github/scripts/db-slots.sh ${{ matrix.db }} 3
+      # Unset on MySQL: the tests that read it are for a MariaDB server only.
+      - if: matrix.db == 'mariadb'
+        run: echo "MARIADB_TEST_URL=$MYSQL_TEST_URL" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@1.94
       - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
@@ -1640,6 +1678,13 @@ jobs:
           (binary(=rustango) & test(/^jobs::tables::tests::/)) |
           (binary(=rustango) & test(/^sql::executor::queue::tests::/)) |
           (binary(=rustango) & test(/^sql::db_pool::cores_tests::/)) |
+          (binary(=rustango) & test(/^migrate::v2::ledger::cache_runs_tests::/)) |
+          (binary(=rustango) & test(/^tenancy::user_totp::missing_table_tests::/)) |
+          (binary(=rustango) & test(/^tenancy::operator_console::totp::missing_table_tests::/)) |
+          (binary(=rustango) & test(/^tenancy::upgrade::tests::/)) |
+          (binary(=rustango) & test(/^tenancy::app_databases::tests::/)) |
+          (binary(=rustango) & test(/^orm::audit::cascade::tx_source_tests::/)) |
+          (binary(=rustango) & test(/^jobs::pg::tests::shared_look::/)) |
           binary(=agent_grants_unique_tri) |
           binary(=mcp_resources_order_tri) |
           binary(=mcp_add_skill_tools_tri) |
@@ -1836,6 +1881,7 @@ jobs:
     env:
       DATABASE_URL: postgres://rustango:rustango@localhost:5432/rustango_test
       MYSQL_TEST_URL: mysql://rustango:rustango@127.0.0.1:3306/rustango_test
+      RUSTANGO_REQUIRE_LIVE: postgres,mysql
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
@@ -1903,6 +1949,7 @@ jobs:
           --health-retries 20
     env:
       DATABASE_URL: postgres://rustango:rustango@127.0.0.1:5432/rustango_test
+      RUSTANGO_REQUIRE_LIVE: postgres
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
@@ -2313,6 +2360,24 @@ jobs:
           cargo run --locked -- makemigrations
           git status --porcelain -- system migrations
           test -z "$(git status --porcelain -- system migrations)"
+      # Its chapter on two backends skips without a MySQL server.
+      - name: Start MySQL
+        if: matrix.example == 'cookbook_blog'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker run -d --name cookbook-db -p 3306:3306 \
+            -e MYSQL_ROOT_PASSWORD=rustango -e MYSQL_DATABASE=rustango_test \
+            -e MYSQL_USER=rustango -e MYSQL_PASSWORD=rustango \
+            --health-cmd "mysqladmin ping -h 127.0.0.1 -u rustango -prustango" --health-interval 2s \
+            ghcr.io/ujeenet/ci-mysql:8.0
+          for _ in $(seq 90); do
+            if [ "$(docker inspect -f '{{.State.Health.Status}}' cookbook-db)" = healthy ]; then
+              echo "MYSQL_TEST_URL=mysql://rustango:rustango@127.0.0.1:3306/rustango_test" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs cookbook-db; exit 1
       # `--locked`: a bad upstream release arrives when we choose to bump, not before.
       - name: Test
         working-directory: crates/rustango/examples/${{ matrix.example }}

@@ -1,15 +1,16 @@
 //! Every suite that needs a service CI must provide is named in the job
 //! that provides it.
 //!
-//! Four families, and each one skips silently when its dependency is
+//! Five families, and each one skips silently when its dependency is
 //! absent — so an unnamed suite runs in `postgres_test`, returns early,
 //! and prints `ok` having exercised nothing:
 //!
 //! | family | detected by | job |
 //! |---|---|---|
-//! | MySQL — `*_mysql_live.rs`, `*_tri.rs` | filename | `mysql_live` |
+//! | MySQL — `*_mysql_live.rs`, `*_tri.rs` | filename, or a MySQL arm | `mysql_live` |
 //! | Redis | `env::var("REDIS_TEST_URL")` | `redis_live` |
 //! | S3 | `env::var("RUSTANGO_S3_TEST_…")` | `s3_live` |
+//! | S3 and Azure lib tests | `async fn live_…` in `src/storage` | `s3_live` |
 //! | PostGIS | filename | `postgis_live` |
 //!
 //! It was called `every_mysql_arm_runs_in_ci` while already checking
@@ -289,16 +290,47 @@ fn code_lines(src: &str) -> impl Iterator<Item = &str> {
         .filter(|l| !l.starts_with("//"))
 }
 
-/// The suite reaches MySQL through `testkit::matrix::Backend::MySql`, or a
-/// local `Backend::Mysql` enum, whatever its filename. A quoted mention (a
-/// guard's own pattern) is not a call.
-fn calls_the_mysql_backend(src: &str) -> bool {
+/// The code has one of `pats`. A quoted mention (a guard's own pattern) is
+/// not a call.
+fn calls_any(src: &str, pats: &[&str]) -> bool {
     code_lines(src).any(|l| {
-        ["Backend::MySql", "Backend::Mysql"]
-            .iter()
+        pats.iter()
             .any(|pat| l.match_indices(pat).any(|(i, _)| !l[..i].ends_with('"')))
     })
 }
+
+/// The code has a MySQL arm through the testkit's macros or
+/// `testkit::matrix::Backend::MySql`.
+fn calls_the_mysql_backend(src: &str) -> bool {
+    calls_any(
+        src,
+        &[
+            "Backend::MySql",
+            "tri_dialect_test!",
+            "two_tenants_test!",
+            "TwoTenants::<sqlx::MySql>",
+            "MySql if \"mysql\"",
+        ],
+    )
+}
+
+/// The code has a MySQL arm, or names the variable it connects with.
+fn reaches_mysql(src: &str) -> bool {
+    calls_the_mysql_backend(src) || code_lines(src).any(|l| l.contains("\"MYSQL_TEST_URL\""))
+}
+
+/// The suite reaches MySQL, whatever its filename. A local `Backend::Mysql`
+/// counts here only: under `src/` that is also an enum of the migrations.
+fn suite_reaches_mysql(src: &str) -> bool {
+    reaches_mysql(src) || calls_any(src, &["Backend::Mysql"])
+}
+
+/// Guards that name the services' variables to look for them, and use none.
+const GUARDS: [&str; 3] = [
+    "docs_live_suite_counts",
+    "every_live_suite_runs_in_ci",
+    "framework_tables_are_never_hand_built",
+];
 
 /// The suite gates on `testkit::matrix::pg_extension(.., "<name>")`,
 /// whatever its filename. The arguments may span lines.
@@ -348,12 +380,11 @@ fn suites_with_a_mysql_arm() -> BTreeSet<String> {
     .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("rs"))
     .filter_map(|p| {
         let stem = p.file_stem()?.to_str()?.to_owned();
-        // This file names the pattern in order to look for it.
-        if stem == "every_live_suite_runs_in_ci" {
+        if GUARDS.contains(&stem.as_str()) {
             return None;
         }
         let src = fs::read_to_string(&p).unwrap_or_default();
-        (has_a_mysql_arm(&stem) || calls_the_mysql_backend(&src)).then_some(stem)
+        (has_a_mysql_arm(&stem) || suite_reaches_mysql(&src)).then_some(stem)
     })
     .collect()
 }
@@ -507,20 +538,15 @@ fn lib_modules_with_a_mysql_arm() -> BTreeSet<String> {
                 stack.push(p);
                 continue;
             }
+            // The testkit's own files define what the others are found by.
             if p.extension().and_then(|s| s.to_str()) != Some("rs")
                 || p.ends_with("testkit/matrix.rs")
+                || p.ends_with("testkit/two_tenants.rs")
             {
                 continue;
             }
             let text = fs::read_to_string(&p).unwrap_or_default();
-            // The two-tenant fixture reaches MySQL too.
-            let reaches = code_lines(&text).any(|l| {
-                l.contains("Backend::MySql")
-                    || l.contains("live_url(\"MYSQL_TEST_URL\"")
-                    || l.contains("MySql if \"mysql\"")
-                    || l.contains("TwoTenants::<sqlx::MySql>")
-            });
-            if reaches {
+            if reaches_mysql(&text) {
                 out.insert(lib_module_path(&src, &p));
             }
         }
@@ -611,7 +637,13 @@ fn the_live_jobs_set_the_url_their_suites_read() {
 
     for (job, var) in [
         ("mysql_live", "MYSQL_TEST_URL:"),
+        ("mysql_live", "MARIADB_TEST_URL="),
+        ("mysql_live", "RUSTANGO_REQUIRE_LIVE: mysql\n"),
         ("postgres_test", "DATABASE_URL:"),
+        ("s3_live", "RUSTANGO_REQUIRE_LIVE: postgres\n"),
+        ("postgis_live", "RUSTANGO_REQUIRE_LIVE: postgres\n"),
+        ("live_parallel", "RUSTANGO_REQUIRE_LIVE: postgres,mysql\n"),
+        ("doc_examples", "MYSQL_TEST_URL="),
     ] {
         let block = job_block(&yaml, job);
         assert!(
@@ -1263,6 +1295,41 @@ fn the_s3_job_sets_every_variable_its_suites_read() {
     }
 }
 
+/// The storage backends' own live tests skip without a server, so `s3_live`
+/// names each one and gives them Azurite's variables.
+#[test]
+fn every_storage_unit_live_test_is_named_in_the_s3_job() {
+    let root = repo_root();
+    let yaml = fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read ci.yml");
+    let block = job_block(&yaml, "s3_live");
+    let cmds = run_commands(&block);
+    let mut found = 0;
+    for file in ["s3", "azure"] {
+        let path = root.join(format!("crates/rustango/src/storage/{file}.rs"));
+        let src = fs::read_to_string(&path).expect("read the storage backend");
+        for line in code_lines(&src) {
+            let Some((name, _)) = line
+                .strip_prefix("async fn live_")
+                .and_then(|l| l.split_once('('))
+            else {
+                continue;
+            };
+            found += 1;
+            let test = format!("test(=storage::{file}::tests::live_{name})");
+            assert!(
+                cmds.iter()
+                    .any(|c| c.contains("nextest run") && c.contains(&test)),
+                "`s3_live` never runs `{test}`, and it skips in every other job"
+            );
+        }
+    }
+    assert!(found > 0, "found no live test in the storage backends");
+    for var in ["ACCOUNT:", "CONTAINER:", "ENDPOINT:", "KEY="] {
+        let var = format!("RUSTANGO_AZURE_TEST_{var}");
+        assert!(block.contains(&var), "`s3_live` does not set `{var}`");
+    }
+}
+
 /// Every suite that needs an environment-gated service is named by the
 /// job that provides it.
 ///
@@ -1279,7 +1346,7 @@ fn the_s3_job_sets_every_variable_its_suites_read() {
 /// By what it *reads*, not what it is called. A suite that reads
 /// `REDIS_TEST_URL` needs Redis whatever its filename; the naming
 /// convention is a hint, the env var is the requirement. MySQL also counts
-/// a `Backend::MySql` call. PostGIS is matched on filename or a
+/// the testkit's macros and `Backend::MySql`. PostGIS is matched on filename or a
 /// `pg_extension(.., "postgis")` gate, because it has no variable.
 ///
 /// ## Why omission is silent
@@ -1343,8 +1410,7 @@ fn every_env_gated_live_suite_is_named_in_its_job() {
             if stem.ends_with("_seed") {
                 continue;
             }
-            // This file reads the variables in order to check for them.
-            if stem == "every_live_suite_runs_in_ci" {
+            if GUARDS.contains(&stem) {
                 continue;
             }
             let src = fs::read_to_string(&p).unwrap_or_default();
@@ -1354,9 +1420,7 @@ fn every_env_gated_live_suite_is_named_in_its_job() {
                 // variables while a mention in prose or a list does
                 // not.
                 Detect::Reads(var) => src.contains(&format!("env::var(\"{var}")),
-                Detect::MySqlArm => {
-                    src.contains("env::var(\"MYSQL_TEST_URL") || calls_the_mysql_backend(&src)
-                }
+                Detect::MySqlArm => suite_reaches_mysql(&src),
                 Detect::PgExtension(ext) => stem.contains(ext) || gates_on_pg_extension(&src, ext),
             };
             if needs && !runs(stem) {
@@ -1391,7 +1455,7 @@ enum Detect {
     /// variable trains people to add exclusions, which is how a
     /// ratchet stops ratcheting.
     Reads(&'static str),
-    /// It reads `MYSQL_TEST_URL` or calls `testkit::matrix::Backend::MySql`.
+    /// [`suite_reaches_mysql`].
     MySqlArm,
     /// Its filename contains this extension, or it gates on
     /// `testkit::matrix::pg_extension(.., "<name>")`: PostGIS suites skip
@@ -1519,6 +1583,18 @@ fn a_mysql_or_postgis_suite_is_found_by_what_it_calls() {
     assert!(!calls_the_mysql_backend(
         "// Backend::MySql is skipped here"
     ));
+    for arm in [
+        "rustango::tri_dialect_test! {",
+        "    crate::two_tenants_test!(scenarios: [rows_stay_home]);",
+        "    goldens_apply_live_mysql: MySql if \"mysql\",",
+        "    Pool::Mysql(_) => scratch(&mut guards, \"MYSQL_TEST_URL\").await,",
+        "for var in [\"MYSQL_TEST_URL\", \"MARIADB_TEST_URL\"] {",
+    ] {
+        assert!(reaches_mysql(arm), "{arm}");
+        assert!(!reaches_mysql(&format!("//! {arm}")), "{arm}");
+    }
+    assert!(suite_reaches_mysql("fresh(Backend::Mysql, &path).await"));
+    assert!(!reaches_mysql("render_file(&file, Backend::Mysql)"));
     assert!(gates_on_pg_extension(
         "if !matrix::pg_extension(&pg.clone().into(), \"postgis\").await {",
         "postgis"
