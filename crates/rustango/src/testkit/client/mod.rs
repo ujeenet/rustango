@@ -1829,9 +1829,11 @@ mod tests {
         c.force_login_tenant_user(&secret, &acme(), &user_with_id(42), 3600);
         let cookie = c.cookie(tenant_console::COOKIE_NAME).unwrap();
 
-        // Cross-tenant replay fails — the slug binding holds.
-        let globex = TenantSlug::new(2, "globex");
-        assert!(decode(&secret, &globex, &cookie).is_err());
+        // Cross-tenant replay fails, by the slug alone too.
+        for id in [1, 2] {
+            let globex = TenantSlug::new(id, "globex");
+            assert!(decode(&secret, &globex, &cookie).is_err(), "org {id}");
+        }
         // So does a tenant that reused the slug after a purge.
         let heir = TenantSlug::new(2, "acme");
         assert!(decode(&secret, &heir, &cookie).is_err());
