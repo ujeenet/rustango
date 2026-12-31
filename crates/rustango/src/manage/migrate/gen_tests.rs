@@ -8,8 +8,8 @@ use crate::cache::{CacheError, InMemoryCache, NullCache, ScopedCache};
 #[cfg(feature = "config")]
 use crate::config::{ConfigError, Settings};
 use crate::core::{FieldSchema, FieldType, SqlValue};
-#[cfg(feature = "sqlite")]
 use crate::migrate::scaffold::{self, StartAppOptions};
+#[cfg(feature = "sqlite")]
 use crate::migrate::{MigrationScope, SchemaChange};
 #[cfg(feature = "sqlite")]
 use crate::sql;
