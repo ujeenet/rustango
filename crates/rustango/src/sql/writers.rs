@@ -13,6 +13,7 @@
 use super::mysql::ByServer;
 use crate::query::DateTimeKind;
 use crate::sql;
+use rust_decimal::Decimal;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -4791,9 +4792,9 @@ fn write_function(b: &mut Sql<'_>, kind: ScalarFn, args: &[Expr]) -> Result<(), 
                 b.sql.push_str("SUBSTRING(");
                 write_expr(b, &args[0], None)?;
                 b.sql.push_str(" FROM ");
-                write_expr(b, &args[1], None)?;
+                write_int_arg(b, &args[1])?;
                 b.sql.push_str(" FOR ");
-                write_expr(b, &args[2], None)?;
+                write_int_arg(b, &args[2])?;
                 b.sql.push(')');
                 Ok(())
             } else {
@@ -4834,14 +4835,14 @@ fn write_function(b: &mut Sql<'_>, kind: ScalarFn, args: &[Expr]) -> Result<(), 
                 Some(ty) if args.len() == 2 && b.d.kind() == DialectKind::Postgres => {
                     b.sql.push_str("CAST(ROUND(CAST(");
                     write_expr(b, &args[0], None)?;
-                    b.sql.push_str(" AS NUMERIC), CAST(");
-                    write_expr(b, &args[1], None)?;
-                    b.sql.push_str(" AS INTEGER)) AS ");
+                    b.sql.push_str(" AS NUMERIC), ");
+                    write_int_arg(b, &args[1])?;
+                    b.sql.push_str(") AS ");
                     b.sql.push_str(ty);
                     b.sql.push(')');
                     Ok(())
                 }
-                _ => write_call(b, "ROUND", args),
+                _ => write_call_ints(b, "ROUND", args, &[1]),
             }
         }
 
@@ -5298,7 +5299,7 @@ fn write_pad(b: &mut Sql<'_>, kind: ScalarFn, args: &[Expr]) -> Result<(), SqlEr
         _ => "RPAD",
     };
     if b.d.kind() != DialectKind::Sqlite {
-        return write_call(b, name, args);
+        return write_call_ints(b, name, args, &[1]);
     }
     // SQLite has no LPAD or RPAD, so build one from `len` copies of
     // the fill, `replace(printf('%.*c', len, ' '), ' ', fill)`:
@@ -5464,7 +5465,7 @@ fn write_repeat(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
         b.sql.push(')');
         return Ok(());
     }
-    write_call(b, "REPEAT", args)
+    write_call_ints(b, "REPEAT", args, &[1])
 }
 
 /// `SIGN(x)`. Native on PG and MySQL; SQLite gets a CASE WHEN.
@@ -5480,12 +5481,14 @@ fn write_sign(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
         return write_call(b, "SIGN", args);
     }
     // The `0`, `1` and `-1` are inlined rather than bound, to keep
-    // the parameter count down.
+    // the parameter count down. No ELSE: NULL has no sign.
     b.sql.push_str("(CASE WHEN ");
     write_expr(b, &args[0], None)?;
     b.sql.push_str(" > 0 THEN 1 WHEN ");
     write_expr(b, &args[0], None)?;
-    b.sql.push_str(" < 0 THEN -1 ELSE 0 END)");
+    b.sql.push_str(" < 0 THEN -1 WHEN ");
+    write_expr(b, &args[0], None)?;
+    b.sql.push_str(" = 0 THEN 0 END)");
     Ok(())
 }
 
@@ -5509,7 +5512,7 @@ fn write_log(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
     write_call_unary(b, "LN", args)
 }
 
-/// `LOG(base, x)`. Same on PG and MySQL; SQLite errors, see
+/// `LOG(base, x)`. Native on PG and MySQL; SQLite errors, see
 /// [`write_log`].
 fn write_log_with_base(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
     if args.len() != 2 {
@@ -5525,7 +5528,25 @@ fn write_log_with_base(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
             dialect: b.d.name(),
         });
     }
-    write_call(b, "LOG", args)
+    if b.d.kind() != DialectKind::Postgres {
+        return write_call(b, "LOG", args);
+    }
+    // PG has only `log(numeric, numeric)`: a float goes through NUMERIC and back.
+    let float = args
+        .iter()
+        .any(|a| matches!(expr_type(b, a), Some(FieldType::F32 | FieldType::F64)));
+    if float {
+        b.sql.push_str("CAST(");
+    }
+    b.sql.push_str("LOG(");
+    write_numeric_arg(b, &args[0])?;
+    b.sql.push_str(", ");
+    write_numeric_arg(b, &args[1])?;
+    b.sql.push(')');
+    if float {
+        b.sql.push_str(" AS DOUBLE PRECISION)");
+    }
+    Ok(())
 }
 
 /// `EXP(x)`. Native on PG and MySQL; SQLite errors, see
@@ -5653,7 +5674,12 @@ fn write_make_interval(b: &mut Sql<'_>, args: &[Expr]) -> Result<(), SqlError> {
         }
         b.sql.push_str(kw);
         b.sql.push_str(" => ");
-        write_expr(b, &args[i], None)?;
+        // Only the seconds are a float.
+        if *kw == "secs" {
+            write_expr(b, &args[i], None)?;
+        } else {
+            write_int_arg(b, &args[i])?;
+        }
     }
     b.sql.push(')');
     Ok(())
@@ -6074,13 +6100,15 @@ fn write_date_bucket(
 fn write_call(b: &mut Sql<'_>, name: &str, args: &[Expr]) -> Result<(), SqlError> {
     b.sql.push_str(name);
     b.sql.push('(');
-    let mut first = true;
-    for a in args {
-        if !first {
+    for (i, a) in args.iter().enumerate() {
+        if i > 0 {
             b.sql.push_str(", ");
         }
-        first = false;
-        write_expr(b, a, None)?;
+        if ints.contains(&i) {
+            write_int_arg(b, a)?;
+        } else {
+            write_expr(b, a, None)?;
+        }
     }
     b.sql.push(')');
     Ok(())
@@ -6093,6 +6121,16 @@ fn write_call_unary(b: &mut Sql<'_>, name: &'static str, args: &[Expr]) -> Resul
     if args.len() != 1 {
         return Err(SqlError::FunctionArityMismatch {
             func: name,
+    write_call_ints(b, name, args, &[])
+}
+
+/// [`write_call`] whose arguments at the places `ints` are whole numbers.
+fn write_call_ints(
+    b: &mut Sql<'_>,
+    name: &str,
+    args: &[Expr],
+    ints: &[usize],
+) -> Result<(), SqlError> {
             expected: "1",
             got: args.len(),
         });
@@ -6107,6 +6145,55 @@ fn write_sqlite_whole(
     step: &str,
     past: &str,
     args: &[Expr],
+/// An argument PG wants as `integer`: it finds no function for a `bigint`.
+/// A literal binds as one type, since a cached statement keeps its first.
+fn write_int_arg(b: &mut Sql<'_>, arg: &Expr) -> Result<(), SqlError> {
+    if b.d.kind() != DialectKind::Postgres {
+        return write_expr(b, arg, None);
+    }
+    let literal = match arg {
+        Expr::Literal(SqlValue::I16(n)) => Some(i32::from(*n)),
+        Expr::Literal(SqlValue::I32(n)) => Some(*n),
+        Expr::Literal(SqlValue::I64(n)) => i32::try_from(*n).ok(),
+        _ => None,
+    };
+    if let Some(n) = literal {
+        b.push_param(SqlValue::I32(n));
+        return Ok(());
+    }
+    if matches!(expr_type(b, arg), Some(FieldType::I16 | FieldType::I32)) {
+        return write_expr(b, arg, None);
+    }
+    b.sql.push_str("CAST(");
+    write_expr(b, arg, None)?;
+    b.sql.push_str(" AS INTEGER)");
+    Ok(())
+}
+
+/// An argument PG wants as `numeric`. A literal binds as one type, as in
+/// [`write_int_arg`].
+fn write_numeric_arg(b: &mut Sql<'_>, arg: &Expr) -> Result<(), SqlError> {
+    let literal = match arg {
+        Expr::Literal(SqlValue::I16(n)) => Some(Decimal::from(*n)),
+        Expr::Literal(SqlValue::I32(n)) => Some(Decimal::from(*n)),
+        Expr::Literal(SqlValue::I64(n)) => Some(Decimal::from(*n)),
+        Expr::Literal(SqlValue::F32(n)) => Decimal::try_from(*n).ok(),
+        Expr::Literal(SqlValue::F64(n)) => Decimal::try_from(*n).ok(),
+        _ => None,
+    };
+    if let Some(n) = literal {
+        b.push_param(SqlValue::Decimal(n));
+        return Ok(());
+    }
+    if expr_type(b, arg).is_some_and(|t| is_int(t) || t == FieldType::Decimal) {
+        return write_expr(b, arg, None);
+    }
+    b.sql.push_str("CAST(");
+    write_expr(b, arg, None)?;
+    b.sql.push_str(" AS NUMERIC)");
+    Ok(())
+}
+
 ) -> Result<(), SqlError> {
     // `ROUND` makes a float of a whole number.
     if let [n] = args {

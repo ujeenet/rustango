@@ -241,6 +241,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `DebugPanelState::default()` keeps 100 requests, as `new()` does.
 - PostgreSQL: a `distinct_on` query inside a subquery keeps its order, so the right row of each group is taken. Before, it could be any row.
 - PostgreSQL: `distinct_on` works on a column that a joined table has too, when the result leaves that column out. Before, the query failed.
+- PostgreSQL: `lpad`, `rpad`, `repeat`, `substr`, `round_to` and `make_interval` take `i64` numbers and columns. Before, the query failed.
+- PostgreSQL: `log_with_base` takes floats. Before, the query failed.
+- SQLite: `sign` of NULL is NULL. Before, it was 0.
+- MySQL: `position(..)` and `json_array_length(..)` divided by a whole number give a whole number, as on the other databases.
 
 ## [0.99.4] — 2026-12-28
 
