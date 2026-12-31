@@ -2043,7 +2043,7 @@ let all = Post::objects().with_trashed().fetch(&pool).await?;    // every row
 let trash = Post::objects().only_trashed().fetch(&pool).await?;  // soft-deleted rows only
 ```
 
-These take the `&Pool` and run on all three backends; `soft_delete_on` / `restore_on` are the executor forms, on every backend (pass a transaction). The admin's "Delete" button soft-deletes any model that has the column.
+These take the `&Pool` and run on all three backends; `soft_delete_on` / `restore_on` are the executor forms, on every backend (pass a transaction). The admin's "Delete" button soft-deletes any model that has the column. Forms never write the column: `ModelForm`, the admin and the HTML views leave it to a delete and `restore`.
 
 A soft-delete model hides its soft-deleted rows from every query by default. The column adds an implicit global scope named `"soft_delete"` (`GlobalScope::SOFT_DELETE`), so the rule is the global-scope rule: it applies to every `QuerySet` (fetch, `count`, `exists`, aggregates, bulk `update` and `delete`), to the `Model` shortcuts built on one (`all`, `find`, `count`, `destroy`, `delete_where`, …), and to relation filters and counts into the model (`where_has`, `annotate_count`, a reverse-relation accessor, prefetched children). `.with_trashed()` lifts it, `.only_trashed()` keeps only soft-deleted rows, and `.active()` brings the filter back even after `.without_global_scopes()`; the last of the three wins. `.without_global_scope("soft_delete")` and `.without_global_scopes()` lift it too.
 

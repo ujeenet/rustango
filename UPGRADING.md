@@ -240,6 +240,16 @@ Most apps change nothing, but read the list. There is no migration.
   a whole number first.
 - **Many-to-many `where_has`, `where_doesnt_have` and counts** leave out targets
   that a soft delete or a global scope hides.
+- **Soft-delete column:** `ModelForm`, `ModelFormFor` and the admin's forms never
+  set it. An app that restores rows through a form must call `restore`. Naming the
+  column in `ModelForm::fields` is a validation error.
+- **`ModelFormFor`:** a left-out field with a column default is left to the
+  database, not reported as required. `into_update_query` no longer sets the
+  primary key.
+- **`ListView`:** `?page=99` of a list with 3 pages shows page 3, not an empty page.
+- **`Params`** refuses a NUL byte with a 400.
+- **Email templates:** a template that exists but fails to render is
+  `EmailRenderError::Tera`, never `Missing`.
 
 ## 0.99.4
 

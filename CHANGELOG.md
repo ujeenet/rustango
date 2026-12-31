@@ -280,6 +280,26 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Operator console: pages fit the width of a phone.
 - `SessionUser` and `SessionOperator` log an error when the database cannot be read. The visitor still counts as signed out.
 - Generated passwords use every allowed character equally often.
+- `ModelForm`, `ModelFormFor` and the admin's forms never set the soft-delete column. Before, a posted value could delete or restore a row.
+- `ModelFormFor`: a left-out field that has a column default is no longer required, and an update never sets the primary key.
+- `ModelFormFor::validate_unique_together` and `check_unique_together` no longer show the database's error text when the check itself fails. The cause is in the log.
+- ViewSet: a rule the database checks only at commit answers `409` for an update and a bulk create too. Before, it was a `500`.
+- ViewSet: a NUL byte in any list parameter is a `400`, also one that only a filter backend reads. The `Params` extractor refuses it too. Before, PostgreSQL answered with a `500`.
+- ViewSet: `Retry-After` of a throttled request rounds up. Before, a client could come back up to a second too early.
+- `ListView`: a page past the end shows the last page, as the admin does. Before, it was empty.
+- `?ordering=a, b` works with a space after the comma, and a `ListView` ignores spaces around the name.
+- `ListView`: a name in `filter_fields`, `search_fields` or `ordering_fields` that the model does not have is logged at start.
+- `DeleteView`: a refused delete answers in the app's error format. Before, it was plain text.
+- OpenAPI: a blank choice, a nullable item of a list or a map, and the JSON type of array, range, vector and hstore fields are described as the API sends them.
+- OpenAPI viewer pages work with a nonce in the `Content-Security-Policy`.
+- Template filters: `intcomma`, `format_number`, `format_currency` and `floatformat` format a `Decimal`. Before, they gave it back as it was.
+- Template filters: `ljust`, `rjust`, `center`, `striptags`, `capfirst`, `addslashes` and `urlizetrunc` take a number, and `length_is` and `urlizetrunc` take a named argument.
+- `truncatechars_html` keeps a text that is exactly as long as the limit.
+- Email templates: an error inside a template is reported as one. Before, it could be reported as a missing template.
+- `Translator::has_locale` finds the shorter forms that `translate` uses, such as `zh-Hant` for `zh-Hant-TW`.
+- `parse_duration` reads a lower-case `t`, as in `p1dt12h`.
+- Outbound HTTP: a failed name lookup is tried again under an egress guard too.
+- OAuth2 and SSO calls send a `User-Agent`; GitHub refuses calls without one. `client_credentials` token calls send the client's own.
 
 ## [0.99.4] — 2026-12-28
 
