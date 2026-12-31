@@ -3,6 +3,8 @@
 
 #![cfg(all(feature = "sso", feature = "tenancy"))]
 
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
 use chrono::{DateTime, TimeDelta, Utc};
 use rustango::admin::AdminUser;
 use rustango::auth::oauth2::NormalizedUser;
@@ -34,6 +36,7 @@ use serde_json::{json, Value};
 use std::future::Future;
 use std::path::Path;
 use std::slice;
+use tower::ServiceExt as _;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
@@ -2041,11 +2044,51 @@ async fn landing_rule(pool: &Pool, position: i32, kind: &str, value: Option<&str
     .unwrap();
 }
 
+/// The bulk-invite page is an admin page; a refusal keeps what was typed.
+async fn a_refused_bulk_invite_keeps_the_input(pool: &Pool) {
+    use http_body_util::BodyExt as _;
+    let send = |req: Request<Body>| async move {
+        let app = rustango::admin::Builder::new(pool.clone())
+            .admin_prefix("")
+            .tenant_mode()
+            .build();
+        let res = app.oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    };
+    let uri = "/rustango_sso_invites/bulk";
+    let (status, page) = send(Request::get(uri).body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let body = "targets=a%40bulk.test%0D%0A%3Cnope&roles=&provider_slug=okta&max_uses=3";
+    let form = Request::post(uri)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(body))
+        .unwrap();
+    let (status, refused) = send(form).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    for html in [&page, &refused] {
+        assert!(html.contains("breadcrumb"), "in the admin's frame: {html}");
+        assert!(html.contains(r#"<label for="targets">"#), "{html}");
+    }
+    assert!(refused.contains(r#"role="alert""#), "{refused}");
+    for kept in [
+        "a@bulk.test\r\n&lt;nope</textarea>",
+        r#"value="okta""#,
+        r#"value="3""#,
+    ] {
+        assert!(refused.contains(kept), "{kept}: {refused}");
+    }
+    let stored = SsoInvite::objects()
+        .filter("target", "a@bulk.test")
+        .fetch(pool)
+        .await
+        .expect("invites");
+    assert!(stored.is_empty(), "all or none");
+}
+
 /// A bare-admin password login on `pool`; its `Location`.
 async fn bare_login(pool: &Pool, next: Option<&str>) -> String {
-    use axum::body::Body;
-    use axum::http::{header, Request};
-    use tower::ServiceExt as _;
     #[cfg(feature = "totp")]
     rustango::admin::totp_store::ensure_table(pool)
         .await
@@ -2171,6 +2214,7 @@ async fn public_rules_body(pool: Pool) {
 tri_dialect_test!(
     setup: setup,
     scenarios: [
+        a_refused_bulk_invite_keeps_the_input,
         signup_rolls_back_with_the_callers_block,
         an_email_link_locks_the_password,
         a_role_without_permissions_is_privileged,
