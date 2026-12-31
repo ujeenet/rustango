@@ -13,9 +13,11 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request};
-use rustango::sql::{sqlx, SqlitePool};
+use rustango::core::tenant::{BackendKind, StorageMode};
+use rustango::sql::{sqlx, Auto, Pool, SqlitePool};
 use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::{Operator, TenantPools};
+use rustango::testkit;
 use tower::ServiceExt;
 
 static UNIQ: AtomicU64 = AtomicU64::new(0);
@@ -99,6 +101,28 @@ async fn boot() -> Booted {
 
 /// Make every `rustango_orgs` query fail inside the driver. Operators
 /// live in their own table, so the session still authenticates.
+/// [`boot`] with the tenant `acme`.
+async fn boot_with_tenant() -> Booted {
+    let b = boot().await;
+    let mut org = testkit::org_with(|o| {
+        o.id = Auto::default();
+        o.slug = "acme".into();
+        o.display_name = "Acme".into();
+        o.storage_mode = StorageMode::Database;
+        o.backend_kind = BackendKind::Sqlite;
+        o.database_url = Some("sqlite::memory:".into());
+    });
+    org.insert(&Pool::from(b.raw.clone())).await.expect("org");
+    b
+}
+
+/// Tenants can be read but not saved.
+async fn break_org_updates(raw: &SqlitePool) {
+    let fault = "CREATE TRIGGER no_save BEFORE UPDATE ON rustango_orgs \
+                 BEGIN SELECT RAISE(ABORT, 'no such table'); END";
+    sqlx::query(fault).execute(raw).await.expect("trigger");
+}
+
 async fn break_org_table(raw: &SqlitePool) {
     sqlx::query("DROP TABLE rustango_orgs")
         .execute(raw)
@@ -149,8 +173,8 @@ async fn the_hosts_page_tells_an_outage_from_a_missing_tenant() {
 
 #[tokio::test]
 async fn a_failed_branding_save_withholds_the_driver_text() {
-    let b = boot().await;
-    break_org_table(&b.raw).await;
+    let b = boot_with_tenant().await;
+    break_org_updates(&b.raw).await;
     let boundary = "b";
     let mut body = Vec::new();
     body.extend_from_slice(
@@ -309,7 +333,7 @@ async fn failed_operator_saves_withhold_the_driver_text() {
 
 #[tokio::test]
 async fn a_cut_off_upload_is_a_client_error() {
-    let b = boot().await;
+    let b = boot_with_tenant().await;
     // The file part never ends: no closing boundary.
     let body = b"--b\r\nContent-Disposition: form-data; name=\"logo\"; filename=\"logo\"\r\n\
           Content-Type: image/png\r\n\r\npng-without-an-end"
@@ -343,7 +367,7 @@ async fn a_cut_off_upload_is_a_client_error() {
 
 /// The location a logo of `len` bytes is answered with.
 async fn upload_logo(len: usize) -> String {
-    let b = boot().await;
+    let b = boot_with_tenant().await;
     let mut body = b"--b\r\nContent-Disposition: form-data; name=\"logo\"; filename=\"logo\"\r\n\
           Content-Type: image/png\r\n\r\n"
         .to_vec();
