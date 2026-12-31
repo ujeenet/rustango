@@ -40,6 +40,13 @@ use super::Schema;
 pub trait OpenApiSchema {
     /// The schema for this type's JSON form.
     fn openapi_schema() -> Schema;
+
+    /// The schema inside a list or a map, where nothing else says that an
+    /// `Option` may be null.
+    #[doc(hidden)]
+    fn item_schema() -> Schema {
+        Self::openapi_schema()
+    }
 }
 
 impl Schema {
@@ -130,23 +137,27 @@ impl<T: OpenApiSchema> OpenApiSchema for Option<T> {
     fn openapi_schema() -> Schema {
         T::openapi_schema()
     }
+
+    fn item_schema() -> Schema {
+        T::openapi_schema().nullable()
+    }
 }
 
 impl<T: OpenApiSchema> OpenApiSchema for Vec<T> {
     fn openapi_schema() -> Schema {
-        Schema::array_of(T::openapi_schema())
+        Schema::array_of(T::item_schema())
     }
 }
 
 impl<T: OpenApiSchema, const N: usize> OpenApiSchema for [T; N] {
     fn openapi_schema() -> Schema {
-        Schema::array_of(T::openapi_schema())
+        Schema::array_of(T::item_schema())
     }
 }
 
 impl<T: OpenApiSchema> OpenApiSchema for &[T] {
     fn openapi_schema() -> Schema {
-        Schema::array_of(T::openapi_schema())
+        Schema::array_of(T::item_schema())
     }
 }
 
@@ -184,7 +195,7 @@ impl<T, K: OpenApiSchema, On> OpenApiSchema for crate::sql::ForeignKey<T, K, On>
 // The PG column wrappers serialize as their inner JSON shape.
 impl<T: OpenApiSchema> OpenApiSchema for crate::sql::Array<T> {
     fn openapi_schema() -> Schema {
-        Schema::array_of(T::openapi_schema())
+        Schema::array_of(T::item_schema())
     }
 }
 
@@ -214,7 +225,7 @@ impl OpenApiSchema for crate::sql::Point {
 impl<V: OpenApiSchema> OpenApiSchema for HashMap<String, V> {
     fn openapi_schema() -> Schema {
         let mut s = Schema::object();
-        s.additional_properties = Some(Box::new(V::openapi_schema()));
+        s.additional_properties = Some(Box::new(V::item_schema()));
         s
     }
 }
@@ -222,7 +233,7 @@ impl<V: OpenApiSchema> OpenApiSchema for HashMap<String, V> {
 impl<V: OpenApiSchema> OpenApiSchema for BTreeMap<String, V> {
     fn openapi_schema() -> Schema {
         let mut s = Schema::object();
-        s.additional_properties = Some(Box::new(V::openapi_schema()));
+        s.additional_properties = Some(Box::new(V::item_schema()));
         s
     }
 }
@@ -230,7 +241,7 @@ impl<V: OpenApiSchema> OpenApiSchema for BTreeMap<String, V> {
 impl<V: OpenApiSchema> OpenApiSchema for IndexMap<String, V> {
     fn openapi_schema() -> Schema {
         let mut s = Schema::object();
-        s.additional_properties = Some(Box::new(V::openapi_schema()));
+        s.additional_properties = Some(Box::new(V::item_schema()));
         s
     }
 }
@@ -261,9 +272,7 @@ impl OpenApiSchema for chrono::NaiveDate {
 }
 impl OpenApiSchema for chrono::NaiveTime {
     fn openapi_schema() -> Schema {
-        let mut s = Schema::string();
-        s.format = Some("time".into());
-        s
+        Schema::time()
     }
 }
 
@@ -338,6 +347,18 @@ mod tests {
         let v = type_of::<HashMap<String, i64>>();
         assert_eq!(v["type"], "object");
         assert_eq!(v["additionalProperties"]["type"], "integer");
+    }
+
+    #[test]
+    fn an_option_inside_a_list_or_a_map_is_nullable() {
+        let nullable = serde_json::json!(["string", "null"]);
+        assert_eq!(type_of::<Vec<Option<String>>>()["items"]["type"], nullable);
+        for map in [
+            type_of::<HashMap<String, Option<String>>>(),
+            type_of::<crate::sql::HStore>(),
+        ] {
+            assert_eq!(map["additionalProperties"]["type"], nullable, "{map}");
+        }
     }
 
     #[test]
