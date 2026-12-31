@@ -1929,6 +1929,8 @@ async fn panicking_test_drops_its_database(backend: Backend) {
     });
     let ended = test.await;
     let Ok(url) = rx.await else {
+        // A panic before the URL is sent is a broken server, not a skip.
+        ended.expect("the test's database is set up");
         eprintln!("skipping — backend URL unset");
         return;
     };

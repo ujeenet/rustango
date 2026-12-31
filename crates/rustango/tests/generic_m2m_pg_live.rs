@@ -59,7 +59,9 @@ async fn pool() -> Option<Pool> {
         .await
         .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}"))
         .into();
-    contenttypes::ensure_seeded(&pool).await.ok()?;
+    contenttypes::ensure_seeded(&pool)
+        .await
+        .expect("seed the content types");
     contenttypes::clear_cache();
     let pg = pool.as_postgres().unwrap();
     for ddl in [

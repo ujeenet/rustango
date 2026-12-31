@@ -12,8 +12,10 @@ use chrono::DateTime;
 use rustango::core::{
     CountQuery, FieldSchema, FieldType, Model as _, ModelEntry, ModelSchema, SelectQuery, SqlValue,
 };
+#[cfg(feature = "sqlite")]
+use rustango::migrate::v2::leaked_bytes;
 use rustango::migrate::v2::testing::{end, session};
-use rustango::migrate::v2::{leaked_bytes, HistError, HistTable, StepCtx};
+use rustango::migrate::v2::{HistError, HistTable, StepCtx};
 use rustango::migrate::{detect_changes, render_changes_split_with_dialect};
 use rustango::migrate::{SchemaSnapshot, TableSnapshot};
 use rustango::orm::audit::{self, AuditLog};
@@ -715,11 +717,10 @@ tri_dialect_test! {
 }
 
 /// Leaked bytes per distinct state, and none on re-intern.
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn hist_interning_leaks_once_per_state() {
-    let Ok(pool) = Pool::connect("sqlite::memory:").await else {
-        return;
-    };
+    let pool = Pool::connect("sqlite::memory:").await.expect("connect");
     let mut k = kinds();
     k.name = "s1_leak_kinds".into();
     let before = leaked_bytes();
