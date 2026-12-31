@@ -2138,21 +2138,31 @@ mod tests {
         assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
-    /// An MCP agent token from the same lifecycle is not a user bearer.
+    /// An MCP agent token from the same lifecycle is not a user bearer, even
+    /// with every claim of a login token.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn an_agent_token_is_not_a_user_bearer() {
         let (auth, pool, user) = verify_env("jwt_agent_1848").await;
         let t = sqlite_tenant(&pool).await;
-        let mut custom = Map::new();
-        custom.insert("tenant".into(), org().slug.into());
-        custom.insert("kind".into(), "agent".into());
         let id = *user.id.get().unwrap();
-        let token = auth
-            .lifecycle()
-            .issue_access_claims(id, &CustomClaims::trusted(custom));
+        let login = auth.lifecycle().decode_access(&login_access(&auth, &user));
+        let mut custom = login.unwrap().custom;
+        let reissue = |custom: &Map<String, Value>| {
+            auth.lifecycle()
+                .issue_access_claims(id, &CustomClaims::trusted(custom.clone()))
+        };
 
-        assert!(auth.verify_for_tenant(&token, &t).await.is_err());
+        // Without `kind` the same claims are accepted, so `kind` is what refuses.
+        assert_eq!(auth.verify_for_tenant(&reissue(&custom), &t).await, Ok(id));
+        custom.insert(
+            jwt_lifecycle::CLAIM_KIND.into(),
+            jwt_lifecycle::KIND_AGENT.into(),
+        );
+        assert_eq!(
+            auth.verify_for_tenant(&reissue(&custom), &t).await,
+            Err("invalid or expired token")
+        );
     }
 
     /// A logout or a password change ends a token for `verify_for_tenant` too.
