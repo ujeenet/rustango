@@ -296,6 +296,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - MCP: a busy database is logged once, not also as an error.
 - Translations: a second folder in `[i18n] locale_paths` adds to a language. Before, it replaced the whole language.
 - `pgettext` uses the text without a context in the reader's language before the text of another language.
+- Tenant admin: a custom view can read the mailer, the request id and the stop signal, and can upgrade to a WebSocket.
+- Stopping the server or the workers waits until the locks of stopped jobs are given back.
 
 ## [0.99.4] — 2026-12-28
 

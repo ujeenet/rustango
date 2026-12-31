@@ -1103,6 +1103,27 @@ impl<DB: TenantDb> Builder<DB> {
             .map(drop)
     }
 
+    /// Refuse what a wrong setting alone breaks. Needs no migrated registry, so
+    /// a start that is refused here has changed no database.
+    pub(crate) fn refuse_bad_setup(&self) -> Result<(), Box<dyn error::Error>> {
+        self.routes.clone().with_env_overrides()?;
+        // Before `resolver()`, whose push would panic instead.
+        if let Some(h) = &self.header_resolver {
+            crate::tenancy::OrgResolver::check_boot(h, &env::tier_from_env())?;
+        }
+        server::refuse_unsealed_key()?;
+        #[cfg(feature = "sso")]
+        {
+            sso_central::check_boot(&self.apex)?;
+            sso_central::sso_central_host()?;
+        }
+        schema_alias::check_table_schemas()?;
+        if self.atomic_requests.is_some() {
+            check_atomic_requests(self.pools.pool_config(), schema_tenants::<DB>())?;
+        }
+        Ok(())
+    }
+
     /// Bind + serve. Owns the host dispatcher, operator console,
     /// tenant admin, and the API router fallback.
     ///
@@ -1124,12 +1145,8 @@ impl<DB: TenantDb> Builder<DB> {
     /// # Errors
     /// Pre-warm and bootstrap failures surfaced during assembly.
     pub async fn into_router(mut self) -> Result<Router, Box<dyn error::Error>> {
+        self.refuse_bad_setup()?;
         self.routes = self.routes.with_env_overrides()?;
-        // Before `resolver()`, whose push would panic instead.
-        if let Some(h) = &self.header_resolver {
-            crate::tenancy::OrgResolver::check_boot(h, &env::tier_from_env())?;
-        }
-        server::refuse_unsealed_key()?;
         tenancy::boot_checks(self.pools.as_ref()).await?;
         // Also with `[migrate] boot = "off"`: another process parks tenants.
         self.pools.watch_maintenance();
@@ -1137,14 +1154,9 @@ impl<DB: TenantDb> Builder<DB> {
         // Checked before the dispatcher routes anything to it.
         #[cfg(feature = "sso")]
         let central_host = {
-            sso_central::check_boot(&self.apex)?;
             sso_central::check_unclaimed(&DB::into_pool(self.registry.clone())).await?;
             sso_central::sso_central_host()?
         };
-        schema_alias::check_table_schemas()?;
-        if self.atomic_requests.is_some() {
-            check_atomic_requests(self.pools.pool_config(), schema_tenants::<DB>())?;
-        }
         let resolver_for_admin = self.resolver();
         // Picks the prefixed admin routes for a path under its tenant's prefix.
         let dispatch_resolver = Arc::new(self.resolver());
@@ -1982,6 +1994,8 @@ impl ServedJobs {
         if let Some(workers) = self.tenants {
             workers.shutdown().await;
         }
+        // The server already waited for its streams' own.
+        shutdown::wait_for_releases().await;
     }
 }
 
@@ -2278,26 +2292,22 @@ fn build_admin_routes(tenant_admin: &Router, routes: &RouteConfig) -> Router {
                     builder = builder.header(k, v);
                 }
                 let mut fresh = builder.body(body).expect("valid request");
+                *fresh.version_mut() = parts.version;
+                let (old, new) = (parts.extensions, fresh.extensions_mut());
                 // Keep the client IP the login limits key on.
-                let ext = fresh.extensions_mut();
-                if let Some(ci) = parts
-                    .extensions
-                    .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-                {
-                    ext.insert(*ci);
-                }
+                keep::<axum::extract::ConnectInfo<std::net::SocketAddr>>(&old, new);
                 #[cfg(feature = "_http_layers")]
-                if let Some(ip) = parts
-                    .extensions
-                    .get::<crate::middleware::real_ip::TrustedRealIp>()
                 {
-                    ext.insert(*ip);
+                    keep::<crate::middleware::real_ip::TrustedRealIp>(&old, new);
+                    keep::<crate::middleware::request_id::RequestId>(&old, new);
                 }
-                // For the custom admin views, as any other handler gets it.
+                // For the custom admin views, as any other handler gets them.
                 #[cfg(feature = "jobs-postgres")]
-                if let Some(jobs) = parts.extensions.get::<TenantJobs>() {
-                    ext.insert(jobs.clone());
-                }
+                keep::<TenantJobs>(&old, new);
+                #[cfg(feature = "email")]
+                keep::<BoxedMailer>(&old, new);
+                keep::<shutdown::Shutdown>(&old, new);
+                keep::<hyper::upgrade::OnUpgrade>(&old, new);
                 svc.oneshot(fresh)
                     .await
                     .unwrap_or_else(|_| unreachable!("Router is Infallible"))
@@ -2326,6 +2336,16 @@ fn build_admin_routes(tenant_admin: &Router, routes: &RouteConfig) -> Router {
     mounts
         .iter()
         .fold(Router::new(), |r, path| r.route(path, any(make())))
+}
+
+/// Copy the `T` a layer or the server put on a request to another request.
+fn keep<T: Clone + Send + Sync + 'static>(
+    from: &axum::http::Extensions,
+    to: &mut axum::http::Extensions,
+) {
+    if let Some(v) = from.get::<T>() {
+        to.insert(v.clone());
+    }
 }
 
 /// Whether `root` contains any `*.json` files at the top level. Used
@@ -3116,6 +3136,49 @@ mod secrets_tests {
         }
     }
 
+    /// A custom admin view gets what the layers and the server put on a request.
+    #[tokio::test]
+    async fn the_tenant_admin_gets_the_request_extensions() {
+        use axum::http::{Extensions, Request, Version};
+        use tower::ServiceExt as _;
+        async fn seen(version: Version, ext: Extensions) -> String {
+            #[cfg(feature = "email")]
+            assert!(ext.get::<super::BoxedMailer>().is_some(), "no mailer");
+            #[cfg(feature = "_http_layers")]
+            assert!(
+                ext.get::<crate::middleware::request_id::RequestId>()
+                    .is_some(),
+                "no request id"
+            );
+            assert!(
+                ext.get::<super::shutdown::Shutdown>().is_some(),
+                "no stop signal"
+            );
+            assert!(
+                ext.get::<hyper::upgrade::OnUpgrade>().is_some(),
+                "no upgrade"
+            );
+            format!("{version:?}")
+        }
+        let admin = Router::new().fallback(seen);
+        let app = super::build_admin_routes(&admin, &RouteConfig::default());
+        let mut req = Request::get("/__admin/live")
+            .version(Version::HTTP_10)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let upgrade = hyper::upgrade::on(&mut req);
+        let ext = req.extensions_mut();
+        ext.insert(upgrade);
+        ext.insert(super::shutdown::Shutdown::default());
+        #[cfg(feature = "_http_layers")]
+        ext.insert(crate::middleware::request_id::RequestId("r-1".into()));
+        #[cfg(feature = "email")]
+        ext.insert::<super::BoxedMailer>(std::sync::Arc::new(crate::email::InMemoryMailer::new()));
+        let resp = app.oneshot(req).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), 64).await.unwrap();
+        assert_eq!(&bytes[..], b"HTTP/1.0");
+    }
+
     /// The impersonation TTL env var reaches the routes the server builds
     /// with, and a bad value stops it instead of running on the default.
     #[tokio::test]
@@ -3130,12 +3193,35 @@ mod secrets_tests {
                 "{bad}: {err:?}"
             );
         }
+        g.set(VAR, " ");
+        let routes = RouteConfig::default().with_env_overrides();
+        assert_eq!(routes.unwrap().impersonation_ttl.as_secs(), 60 * 60);
         g.set(VAR, "900");
         let routes = RouteConfig::default().with_env_overrides();
         g.remove(VAR);
         assert_eq!(routes.unwrap().impersonation_ttl.as_secs(), 900);
         let routes = RouteConfig::default().with_env_overrides();
         assert_eq!(routes.unwrap().impersonation_ttl.as_secs(), 60 * 60);
+    }
+
+    /// A lock a stopped job held is given back before the process ends.
+    #[cfg(feature = "cache")]
+    #[tokio::test]
+    async fn stopping_the_jobs_waits_for_their_releases() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static RELEASED: AtomicBool = AtomicBool::new(false);
+        super::shutdown::ReleaseRegistry::process().push(tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            RELEASED.store(true, Ordering::SeqCst);
+        }));
+        let jobs = super::ServedJobs {
+            #[cfg(feature = "jobs-postgres")]
+            tenants: None,
+            #[cfg(feature = "manage")]
+            app: None,
+        };
+        jobs.shutdown().await;
+        assert!(RELEASED.load(Ordering::SeqCst));
     }
 
     #[tokio::test]

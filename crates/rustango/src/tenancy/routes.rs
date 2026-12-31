@@ -39,7 +39,7 @@
 //! else in your app uses.
 
 use crate::auth::signed_cookie::IdleLimit;
-use crate::env::EnvError;
+use crate::env::{self, EnvError};
 use crate::http::local_path::{has_dot_segment, path_is_under, resolved_path};
 use crate::server::DocsLink;
 use std::time::Duration;
@@ -246,7 +246,10 @@ impl RouteConfig {
     /// # Errors
     /// The var is set but is not a whole number of seconds, or is `0`.
     pub(crate) fn with_env_overrides(mut self) -> Result<Self, EnvError> {
-        if let Some(secs) = crate::env::optional::<u32>(IMPERSONATION_TTL_ENV)? {
+        if env::non_blank(IMPERSONATION_TTL_ENV).is_none() {
+            return Ok(self);
+        }
+        if let Some(secs) = env::optional::<u32>(IMPERSONATION_TTL_ENV)? {
             if secs == 0 {
                 return Err(EnvError::Parse {
                     name: IMPERSONATION_TTL_ENV.to_owned(),
