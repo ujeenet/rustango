@@ -2430,7 +2430,7 @@ dependencies = [
 
 [[package]]
 name = "rustango-dynmodels"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "axum",
@@ -2480,7 +2480,7 @@ dependencies = [
 
 [[package]]
 name = "rustango-schedules"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "chrono",
@@ -2499,7 +2499,7 @@ dependencies = [
 
 [[package]]
 name = "rustango-telemetry"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "chrono",

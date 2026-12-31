@@ -5,9 +5,14 @@ All notable changes to `rustango-telemetry`. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] — 2026-12-31
+
+It needs rustango 0.99.5.
+
 ### Fixed
 
 - Only `/health` and `/ready` themselves are left out of the traces, not pages below them.
+- Spans name the table of every framework query, not only of some.
 
 ## [0.2.0] — 2026-12-26
 

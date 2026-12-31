@@ -25,18 +25,20 @@ Two conventions worth knowing:
 
 Newest first. Each entry links [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) for the steps and the GitHub release page for the full notes.
 
-### 0.99.5 (2026-12-29)
+### 0.99.5 (2026-12-31)
 
-A small speed release. Nothing in your code changes, and there is no migration. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0995) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.99.5)
+A big repair release: more than 350 fixes, and new server settings. There is no migration, and most apps change nothing. Some rules are stricter, so read [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0995) first. [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.99.5)
 
 - **Server settings in the settings file.** `[server] runtime` switches between the shared and the per-core server. `max_connections` and two timeouts sit next to it. *For everyone who tunes a server.* See [Speed tuning](speed-tuning.md#switch-and-switch-back).
 - **Compression with one line.** `[server] compression_level` compresses the answers of your own routes. Level 1 is fast, level 9 is small. *For APIs with big JSON answers and no proxy that compresses.* Read the safety note first if you serve HTML forms. See [The compression level](speed-tuning.md#the-compression-level).
-- **Less work per request.** A connection keeps one copy of the app, where each request used to make its own. *For every app.*
-- **Room for more clients at once.** Up to 4,096 can wait to connect, not 128. *For servers with sudden crowds.*
-- **A clean stop under load.** A busy connection no longer misses the stop signal. *For every app that restarts while people use it.*
-- **The right page after sign-in.** A page whose path only begins like the login page, such as `/admin/login_attempts`, is no longer skipped. *For the admin and the tenant admin.*
-- **Safer file names.** `sanitize_filename` never returns `.` or `..`. *For uploads that keep the client's name.* See [Files](files.md#safe-filenames).
-- **Forms work over HTTP/2.** With the `http2` feature, requests now carry a `Host` header, so same-site form posts pass the CSRF check. *For apps that turn on `http2`.*
+- **A calmer server.** Up to 4,096 clients can wait to connect, not 128, and a busy connection no longer misses the stop signal. *For servers with sudden crowds.*
+- **The same answer on every database.** On SQLite, a `Decimal` divided by a whole number keeps its fraction: 7.00 / 2 is 3.5, not 3. Many functions, casts and filters that failed or differed on one database now agree. *For every app that computes in the database.* See [The ORM](orm.md).
+- **A purge drops only its own database.** A tenant whose address comes from a template, or names no database, is checked too. *For apps with a database per tenant: update soon.*
+- **Tenant changes are in the audit log** from the console, the registry admin, the command line and the webhook alike. *For operators.*
+- **Safer sign-in.** A dead API key no longer locks out people who share its address, a failed identity provider no longer counts as a wrong try, and an expired sign-in form is shown again instead of a bare `403`. *For every app with a login.*
+- **The admin keeps what you typed and says why.** Clearer refusals, a translations editor that saves only the cells you changed, and pages that fit a phone in the operator console. *For the people who use the admin.*
+- **Migrations v2 go back more often.** A rollback with `undo` restores rows with generated or sealed columns, and the tenant commands take the flags their errors name. *For projects on the new engine.*
+- **Names are checked by the compiler.** A misspelled field or widget in `admin(...)` does not compile. Before, it was dropped without a word. *For every model.*
 - **Safer exports and links.** CSV exports defuse more kinds of formula, a download keeps its name in any alphabet, and outbound calls refuse more addresses that are not public. *For exports, webhooks and links from users.*
 
 ### 0.99.4 (2026-12-28)
