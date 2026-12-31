@@ -521,3 +521,33 @@ async fn a_page_exports_only_so_many_rows_in_one_go() {
         assert_eq!((status, body.lines().count()), (200, 131_074), "{at}");
     }
 }
+
+/// A database that is away is a 503 on each page, as elsewhere in the admin.
+#[cfg(feature = "console")]
+#[tokio::test]
+async fn a_database_that_is_away_is_a_503() {
+    use rustango::__dynmodels::{FindLinks as _, LinksError};
+    let _g = live_lock().lock().await;
+    for p in places("a_database_that_is_away_is_a_503").await {
+        // The others share their connections with the registry.
+        if p.other.is_some() {
+            continue;
+        }
+        let (e, at) = (&p.editor, p.label);
+        let old = table("ud_goods", vec![text("about", 50)]);
+        e.create(&old, "").await.unwrap();
+        let goods = model(e, "ud_goods").await;
+        let app = admin(&p);
+        for uri in ["/ud_goods", "/dyn_table"] {
+            let (status, _, body) = asked(&app, uri).await;
+            assert_eq!(status, 200, "{at}: {uri}: {body}");
+        }
+        e.pool().close().await;
+        for uri in ["/ud_goods", "/dyn_table"] {
+            let (status, again, body) = asked(&app, uri).await;
+            assert_eq!((status, again), (503, true), "{at}: {uri}: {body}");
+        }
+        let links = goods.links_or_why(e.pool()).await;
+        assert!(matches!(links, Err(LinksError::Database(_))), "{at}");
+    }
+}

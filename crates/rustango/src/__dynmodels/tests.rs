@@ -13,6 +13,7 @@ const NAMES: &[&str] = &[
     "enum CallerNeed",
     "enum ChangeError",
     "enum FunctionChange",
+    "enum LinksError",
     "enum RequestRefused",
     "enum Stopped",
     "enum TriggerChange",

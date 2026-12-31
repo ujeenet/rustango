@@ -54,7 +54,7 @@ pub use ddl::{
     TriggerChange, ViewChange,
 };
 pub use limit::{is_lock_wait, is_stale_table, within, Asks, Stopped};
-pub use links::{alias_of, Below, FindLinks, LiveLinks, RowLinks};
+pub use links::{alias_of, Below, FindLinks, LinksError, LiveLinks, RowLinks};
 #[cfg(feature = "tenancy")]
 pub use web::owner_column;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
