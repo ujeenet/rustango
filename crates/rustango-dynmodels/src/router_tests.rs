@@ -1105,7 +1105,8 @@ async fn http_writes_soft_delete_and_a_moved_column() {
         )
         .await;
         let (s, _) = call(&app, "GET", "/api/dyn_w", None).await;
-        assert!(s.is_server_error() || s.is_client_error(), "{b:?}: {s}");
+        // `Soft` does not say the table changed, so this is no 503.
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{b:?}");
         assert_eq!(router.cached(), 0, "{b:?}: a moved column keeps its view");
         let (s, _) = call(&app, "GET", "/api/dyn_w", None).await;
         assert_eq!(
