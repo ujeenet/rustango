@@ -3,8 +3,8 @@
 {% block content %}
 <div class="pw-card">
   <h1>Two-factor sign-in</h1>
-  {% if error %}<div class="error">{{ error }}</div>{% endif %}
-  {% if success %}<div class="success">{{ success }}</div>{% endif %}
+  {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
+  {% if success %}<div class="success" role="status">{{ success }}</div>{% endif %}
   {% if enabled %}
   <p class="sub">Signing in to <strong>{{ operator_username }}</strong> asks for a code
     from your authenticator app after the password.</p>
