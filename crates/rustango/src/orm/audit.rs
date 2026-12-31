@@ -27,8 +27,9 @@
 //! too, rows `SET NULL` / `SET DEFAULT` changes an `update` entry.
 
 use crate::core::{
-    BulkInsertQuery, ConflictClause, DeleteQuery, FieldSchema, Filter, InsertQuery, LockMode,
-    ModelEntry, ModelSchema, Op, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
+    is_secret_field, AdminConfig, BulkInsertQuery, ConflictClause, DeleteQuery, FieldSchema,
+    Filter, InsertQuery, LockMode, ModelEntry, ModelSchema, Op, SelectQuery, SqlValue, UpdateQuery,
+    WhereExpr,
 };
 use crate::migrate::SchemaSnapshot;
 use crate::sql;
@@ -334,9 +335,11 @@ impl PendingEntry {
         let models: Vec<_> = ModelEntry::on_table(self.entity_table).collect();
         for (key, value) in map.iter_mut() {
             let secret = models.iter().any(|m| {
-                m.schema
-                    .scalar_fields()
-                    .any(|f| (f.name == key || f.column == key) && f.stores_credential())
+                let cfg = m.schema.admin.unwrap_or(&AdminConfig::DEFAULT);
+                m.schema.scalar_fields().any(|f| {
+                    (f.name == key || f.column == key)
+                        && (f.stores_credential() || is_secret_field(cfg, f))
+                })
             });
             if secret {
                 *value = mask_change(value);
@@ -1256,6 +1259,14 @@ impl DiffEmit {
             Self::InTx
         } else {
             Self::Deferred
+        }
+    }
+
+    /// The entries still to write once the write committed.
+    pub(crate) fn left(self, entries: Vec<PendingEntry>) -> Vec<PendingEntry> {
+        match self {
+            Self::InTx => Vec::new(),
+            Self::Deferred => entries,
         }
     }
 }

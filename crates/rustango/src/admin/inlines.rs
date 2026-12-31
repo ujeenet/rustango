@@ -67,6 +67,7 @@ use std::collections::{HashMap, HashSet};
 use std::slice;
 
 use super::account_guard::{AccountRemoval, AccountsLeft};
+use super::audit::LoggedValues;
 use super::errors::AdminError;
 use super::fk_choices::{FkChoices, FkWidget};
 use super::form_refusal::{FormRefusal, RowAt};
@@ -535,10 +536,9 @@ pub(crate) async fn render_for_parent_in(
                 let cells: Vec<Value> = display_fields
                     .iter()
                     .map(|f| {
-                        let raw = row.get(f.name).cloned().unwrap_or(Value::Null);
                         json!({
                             "label": render::caption(f),
-                            "value": render_cell(&child_cfg, f, &raw),
+                            "value": render_cell(&child_cfg, f, row),
                         })
                     })
                     .collect();
@@ -697,10 +697,9 @@ pub(crate) async fn render_generic_for_parent_in(
                 let cells: Vec<Value> = display_fields
                     .iter()
                     .map(|f| {
-                        let raw = row.get(f.name).cloned().unwrap_or(Value::Null);
                         json!({
                             "label": render::caption(f),
-                            "value": render_cell(&child_cfg, f, &raw),
+                            "value": render_cell(&child_cfg, f, row),
                         })
                     })
                     .collect();
@@ -801,26 +800,14 @@ fn resolve_render_fields(
         .collect()
 }
 
-/// Convert a JSON value into a short display string. Mirrors what the
-/// list-view cell renderer does for unknown-type cells — strings
-/// pass through, primitives stringify, complex values get debug-printed
-/// so the operator at least sees something instead of a blank cell.
-/// One read-only cell: a secret shows only whether it is set.
-fn render_cell(cfg: &AdminConfig, f: &FieldSchema, raw: &Value) -> String {
-    if is_secret_field(cfg, f) || (!raw.is_null() && helpers::stores_secret_key(f)) {
-        helpers::render_secret_value(Some(raw))
+/// One read-only cell, as the child's own list shows it: a secret shows only
+/// whether it is set.
+fn render_cell(cfg: &AdminConfig, f: &FieldSchema, row: &Value) -> String {
+    let raw = row.get(f.name).filter(|v| !v.is_null());
+    if is_secret_field(cfg, f) || (raw.is_some() && helpers::stores_secret_key(f)) {
+        helpers::render_secret_value(raw)
     } else {
-        render_cell_text(raw)
-    }
-}
-
-fn render_cell_text(value: &Value) -> String {
-    match value {
-        Value::Null => String::new(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => html_escape(s),
-        other => html_escape(&other.to_string()),
+        render::render_value_json(row, f)
     }
 }
 
@@ -1778,8 +1765,9 @@ enum InlineWrite {
     },
 }
 
-/// One child row an inline write touches, for its admin signals.
-pub(crate) enum ChildSignal {
+/// One row an admin write touches, for its admin signals.
+#[derive(Clone)]
+pub(crate) enum RowSignal {
     Save {
         table: &'static str,
         pk: String,
@@ -1791,7 +1779,13 @@ pub(crate) enum ChildSignal {
     },
 }
 
-impl ChildSignal {
+impl RowSignal {
+    pub(crate) fn table(&self) -> &'static str {
+        match self {
+            Self::Save { table, .. } | Self::Delete { table, .. } => table,
+        }
+    }
+
     /// `admin_pre_*` when `pre`, else `admin_post_*`.
     pub(crate) async fn send(self, pre: bool, state: &AppState) {
         use crate::orm::signals::admin::{self as sig, AdminDeleteContext, AdminSaveContext};
@@ -1847,18 +1841,18 @@ impl InlinePlan {
 
     /// The rows this plan will write, for `admin_pre_*`; a new row's PK is
     /// empty unless the form typed it.
-    pub(crate) fn planned_rows(&self) -> Vec<ChildSignal> {
+    pub(crate) fn planned_rows(&self) -> Vec<RowSignal> {
         let mut out = Vec::new();
         for t in &self.targets {
             let table = t.child.table;
             for w in &t.existing {
                 out.push(match w {
-                    InlineWrite::Update { pk, .. } => ChildSignal::Save {
+                    InlineWrite::Update { pk, .. } => RowSignal::Save {
                         table,
                         pk: pk.to_display_string(),
                         change: true,
                     },
-                    InlineWrite::Delete { pk, .. } => ChildSignal::Delete {
+                    InlineWrite::Delete { pk, .. } => RowSignal::Delete {
                         table,
                         pk: pk.to_display_string(),
                     },
@@ -1872,7 +1866,7 @@ impl InlinePlan {
                     .position(|c| *c == t.pk.column)
                     .map(|n| i.query.values[n].to_display_string())
                     .unwrap_or_default();
-                out.push(ChildSignal::Save {
+                out.push(RowSignal::Save {
                     table,
                     pk,
                     change: false,
@@ -1934,8 +1928,8 @@ impl InlineRemove {
 
 struct InlineInsert {
     query: InsertQuery,
-    /// The audit form of the new row.
-    audit: HashMap<String, String>,
+    /// The new row's values, for its audit entry.
+    audit: LoggedValues,
     #[cfg(feature = "tenancy")]
     claims: AdminClaims,
     at: RowAt,
@@ -1944,7 +1938,7 @@ struct InlineInsert {
 /// What a child UPDATE's audit entry diffs its locked row against.
 struct ChildAudit {
     pk: String,
-    form: HashMap<String, String>,
+    written: LoggedValues,
 }
 
 /// Check every submitted inline row (FK and generic) against the child
@@ -2072,9 +2066,6 @@ async fn plan_target(
         table: table.to_owned(),
         action,
     };
-    let read_only = || AdminError::ReadOnly {
-        table: table.to_owned(),
-    };
     // Never skipped quietly: the user must see the row is not saved.
     let at = |slot: usize, row: &str| RowAt {
         row: row.to_owned(),
@@ -2154,7 +2145,7 @@ async fn plan_target(
                     continue;
                 }
                 if !state.can_add(table) {
-                    return Err(read_only().into());
+                    return Err(state.write_refused(table, "add").into());
                 }
                 if !object_permissions::is_allowed(table, "add", parts, None) {
                     return Err(refused("add").into());
@@ -2202,21 +2193,11 @@ async fn plan_target(
                         sql_values.push(SqlValue::Uuid(uuid::Uuid::now_v7()));
                     }
                 }
-                let audit = {
-                    let written: Vec<(&'static str, SqlValue)> = columns
-                        .iter()
-                        .copied()
-                        .zip(sql_values.iter().cloned())
-                        .collect();
-                    // The pins are not form input; the snapshot still names the parent.
-                    let mut row = row.clone();
-                    for (column, value) in &target.scope.0 {
-                        if let Some(f) = target.child.field_by_column(column) {
-                            row.insert(f.name.to_owned(), value.to_display_string());
-                        }
-                    }
-                    audit::audit_form(target.child, &cfg, &row, &written)
-                };
+                // The pins are written too, so the snapshot names the parent.
+                let written: Vec<(&'static str, SqlValue)> =
+                    columns.into_iter().zip(sql_values).collect();
+                let audit = audit::logged_values(target.child, &cfg, &written);
+                let (columns, sql_values) = written.into_iter().unzip();
                 // The new PK feeds the scope re-read, audit entry and `admin_post_save`.
                 let mut query = InsertQuery::new(target.child, columns, sql_values);
                 query.returning = vec![target.pk.column];
@@ -2239,7 +2220,7 @@ async fn plan_target(
 
             if delete_flag {
                 if !state.can_delete(table) {
-                    return Err(read_only().into());
+                    return Err(state.write_refused(table, "delete").into());
                 }
                 if !deleted.insert(pk.to_display_string()) {
                     continue;
@@ -2299,7 +2280,7 @@ async fn plan_target(
                 continue;
             }
             if state.is_read_only(table) {
-                return Err(read_only().into());
+                return Err(state.write_refused(table, "change").into());
             }
             if !object_permissions::is_allowed(table, "change", parts, Some(&before)) {
                 return Err(refused("change").into());
@@ -2317,7 +2298,7 @@ async fn plan_target(
             });
             let audit = ChildAudit {
                 pk: pk.to_display_string(),
-                form: audit::audit_form(target.child, &cfg, &row, &values),
+                written: audit::logged_values(target.child, &cfg, &values),
             };
             let set = values
                 .into_iter()
@@ -2496,7 +2477,7 @@ pub(crate) async fn apply_plan_tx(
                         &query,
                         locked(&query.where_clause),
                         &fields,
-                        |row| audit::admin_audit_diff_entry(child, &audit.pk, row, &audit.form),
+                        |row| audit::admin_audit_diff_entry(child, &audit.pk, row, &audit.written),
                         DiffEmit::Deferred,
                     )
                     .await
@@ -2507,7 +2488,7 @@ pub(crate) async fn apply_plan_tx(
                         claim_written(tx, child, &claims, &pk).await?;
                         admit_written(tx, parts, child, target.pk, pk, Written::Edited).await?;
                         entries.extend(deferred);
-                        written_rows.push(ChildSignal::Save {
+                        written_rows.push(RowSignal::Save {
                             table,
                             pk: key,
                             change: true,
@@ -2544,7 +2525,7 @@ pub(crate) async fn apply_plan_tx(
                         &row,
                         None,
                     ));
-                    written_rows.push(ChildSignal::Delete { table, pk });
+                    written_rows.push(RowSignal::Delete { table, pk });
                 }
             }
         }
@@ -2591,7 +2572,7 @@ pub(crate) async fn apply_plan_tx(
             #[cfg(feature = "tenancy")]
             claim_written(tx, child, &insert.claims, &pk).await?;
             admit_written(tx, parts, child, target.pk, pk, Written::Created).await?;
-            written_rows.push(ChildSignal::Save {
+            written_rows.push(RowSignal::Save {
                 table,
                 pk: key,
                 change: false,
@@ -2623,7 +2604,7 @@ pub(crate) async fn apply_plan_tx(
 /// What a committed inline save still owes: its `admin_post_*` signals and
 /// the best-effort audit entries of children without `audit(...)`.
 pub(crate) struct InlineApplied {
-    pub(crate) signals: Vec<ChildSignal>,
+    pub(crate) signals: Vec<RowSignal>,
     pub(crate) audit: Vec<PendingEntry>,
 }
 
@@ -2913,12 +2894,26 @@ mod tests {
         );
     }
 
+    /// A cell reads as the change list shows it.
     #[test]
-    fn render_cell_text_handles_primitives() {
-        assert_eq!(render_cell_text(&Value::Null), "");
-        assert_eq!(render_cell_text(&json!(42)), "42");
-        assert_eq!(render_cell_text(&json!(true)), "true");
-        assert_eq!(render_cell_text(&json!("hi <b>")), "hi &lt;b&gt;");
+    fn a_read_only_cell_reads_as_the_list_shows_it() {
+        let cell = |ty: FieldType, v: Value| {
+            let f = FieldSchema::new("n", "n", ty);
+            render_cell(&AdminConfig::DEFAULT, &f, &json!({ "n": v }))
+        };
+        assert_eq!(cell(FieldType::I64, json!(42)), "42");
+        assert_eq!(cell(FieldType::String, json!("hi <b>")), "hi &lt;b&gt;");
+        for (ty, v) in [
+            (FieldType::Bool, json!(true)),
+            (FieldType::I64, Value::Null),
+            (FieldType::DateTime, json!("2026-01-02T03:04:05Z")),
+        ] {
+            let f = FieldSchema::new("n", "n", ty);
+            assert_eq!(
+                cell(ty, v.clone()),
+                render::render_value_json(&json!({ "n": v }), &f)
+            );
+        }
     }
 
     /// A read-only secret shows only whether it is set, never its value.

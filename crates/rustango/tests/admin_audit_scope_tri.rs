@@ -17,7 +17,8 @@ use rustango::core::Filter;
 use rustango::orm::audit::{self, AuditLog, AuditOp, AuditSource, PendingEntry};
 use rustango::prelude::*;
 use rustango::sql::{Auto, Pool};
-use rustango::{tri_dialect_test, Model};
+use rustango::testkit::matrix;
+use rustango::{sql, tri_dialect_test, Model};
 use serde_json::json;
 use tower::ServiceExt as _;
 
@@ -51,7 +52,7 @@ fn deny_view(_: &Parts, _: Option<&serde_json::Value>) -> bool {
 rustango::register_object_permission!(VIEW_HOOKED, "view", deny_view);
 
 async fn setup(pool: &Pool) {
-    rustango::testkit::matrix::fresh_table::<Audit>(pool).await;
+    matrix::fresh_table::<Audit>(pool).await;
     audit::ensure_table(pool).await.expect("audit table");
     for t in [SEEN, HIDDEN, QS_HOOKED, VIEW_HOOKED] {
         AuditLog::delete_where("entity_table", t, pool)
@@ -388,6 +389,67 @@ async fn a_page_past_the_end_is_the_last_one(pool: &Pool) {
     assert!(body.contains("/audfacet_many_000/0"), "{body}");
 }
 
+/// A cleanup rule that does not read clears nothing; a guess could.
+async fn a_bad_cleanup_rule_is_refused(pool: &Pool) {
+    let perms = [
+        audit::VIEW_CODENAME,
+        audit::DELETE_CODENAME,
+        "audscope_seen.view",
+    ];
+    for form in [
+        "",
+        "days=",
+        "days=abc",
+        "days=-1",
+        "mode=keep_last",
+        "mode=keep_last&keep=2x",
+        "mode=everything&days=36500",
+    ] {
+        let status = post(pool, &perms, "/__audit/cleanup", form).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{form:?}");
+    }
+    assert_eq!(seen_rows(pool).await.len(), 1);
+}
+
+/// A read-only audit table is not cleaned either, nor offers it.
+async fn a_read_only_log_is_not_cleaned(pool: &Pool) {
+    let app = || {
+        Builder::new(pool.clone())
+            .admin_prefix("")
+            .read_only(["rustango_audit_log"])
+            .build()
+    };
+    let cleanup = Request::post("/__audit/cleanup")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("days=36500"))
+        .unwrap();
+    let res = app().oneshot(cleanup).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let page = Request::get("/__audit").body(Body::empty()).unwrap();
+    let res = app().oneshot(page).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let body = String::from_utf8_lossy(&bytes);
+    assert!(!body.contains("/__audit/cleanup"), "{body}");
+}
+
+/// Only a missing table reads as an empty log; a failed read says so.
+async fn a_failed_read_is_no_empty_log(pool: &Pool) {
+    let table = "rustango_audit_log";
+    matrix::drop_table(pool, table).await;
+    let (status, body) = superuser_get(pool, "/__audit").await;
+    assert_eq!(status, StatusCode::OK, "no table yet: {body}");
+    // One without the columns the page reads.
+    let narrow = format!("CREATE TABLE {table} (id BIGINT PRIMARY KEY)");
+    sql::raw_execute_pool(&narrow, Vec::new(), pool)
+        .await
+        .expect("narrow table");
+    let (status, _) = superuser_get(pool, "/__audit").await;
+    matrix::drop_table(pool, table).await;
+    audit::ensure_table(pool).await.expect("audit table again");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -403,5 +465,8 @@ tri_dialect_test! {
         audit_model_perms_do_not_open_the_feed,
         feed_perms_do_not_open_the_audit_model,
         huge_page_is_refused,
+        a_bad_cleanup_rule_is_refused,
+        a_read_only_log_is_not_cleaned,
+        a_failed_read_is_no_empty_log,
     ],
 }

@@ -263,6 +263,28 @@ async fn read_only_child_table_refuses_inline_writes() {
     assert!(!edit_page(ro_app()).await.contains(formset));
 }
 
+/// A user without `add` on the child is told so, not that it is read-only.
+#[tokio::test]
+async fn a_missing_inline_permission_is_named() {
+    let pool = fresh_pool().await;
+    let app = Builder::new(pool.clone())
+        .admin_prefix("")
+        .with_user_perms(["ips_parent.view", "ips_parent.change", "ips_child.view"].map(Into::into))
+        .build();
+    let form = "name=p1&ips_child-TOTAL_FORMS=1&ips_child-INITIAL_FORMS=0&ips_child-0-title=new";
+    let req = Request::post("/ips_parent/1")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form))
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let bytes = body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(!text.contains("read-only"), "{text}");
+    assert!(text.contains("ips_child"), "{text}");
+    assert_eq!(children(&pool).await.len(), 2);
+}
+
 /// Denies `change` on child rows titled `locked`.
 fn not_locked(_parts: &axum::http::request::Parts, row: Option<&serde_json::Value>) -> bool {
     row.is_none_or(|r| r["title"] != "locked")

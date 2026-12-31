@@ -216,6 +216,8 @@ pub use executor::row_to_json_sqlite;
 pub(crate) use executor::select_key_batches;
 #[cfg(feature = "template_views")]
 pub(crate) use executor::select_stored_uuids;
+#[cfg(feature = "admin")]
+pub(crate) use executor::stored_json;
 pub(crate) use executor::{
     bulk_insert_pks_tx, compile_bulk_update_batches, count_rows_on, count_stmt_on,
     execute_batches_tx, fetch_in_chunks, fetch_select_in_chunks, fetch_values_list_on, inserted_pk,

@@ -12,8 +12,9 @@
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::orm::contenttypes;
-use rustango::sql::Auto;
 use rustango::sql::{sqlx, PgPool, Pool};
+use rustango::sql::{Auto, FetcherPool as _};
+use rustango::testkit::matrix;
 use rustango::{admin, Model};
 use tower::ServiceExt;
 
@@ -74,6 +75,24 @@ pub struct Comment {
     pub id: Auto<i64>,
     pub content_type_id: i64,
     pub object_pk: i64,
+    #[rustango(max_length = 500)]
+    pub body: String,
+}
+
+/// Its two columns are named other than their fields.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "gfklist_note")]
+#[rustango(app = "gfklist_blog")]
+#[rustango(generic_fk(name = "about", ct_column = "ct_ref", pk_column = "pk_ref"))]
+#[rustango(admin(list_display = "body, about"))]
+#[allow(dead_code)]
+pub struct Note {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(column = "ct_ref")]
+    pub kind_id: i64,
+    #[rustango(column = "pk_ref")]
+    pub target_id: i64,
     #[rustango(max_length = 500)]
     pub body: String,
 }
@@ -333,5 +352,35 @@ async fn gfk_target_without_view_perm_is_not_labelled() {
             html.contains(&format!("pk={post_pk})")),
             "{uri}: fallback missing: {html}"
         );
+    }
+}
+
+// A pair whose columns are named other than their fields still links.
+#[tokio::test]
+async fn a_renamed_gfk_pair_is_linked() {
+    let _g = live_lock().lock().await;
+    let Some(pool) = pool().await else {
+        eprintln!("skipping: DATABASE_URL not set");
+        return;
+    };
+    fresh(&pool).await;
+    let p = Pool::from(pool.clone());
+    let (_, post_pk) = seed_comment_on_post(&p).await;
+    matrix::fresh_table::<Note>(&p).await;
+    let kind_id = Comment::objects().fetch(&p).await.expect("comment")[0].content_type_id;
+    let mut note = Note {
+        id: Auto::Unset,
+        kind_id,
+        target_id: post_pk,
+        body: "n".into(),
+    };
+    note.save(&p).await.expect("note");
+    let link = format!(r#"<a href="/__admin/gfklist_post/{post_pk}">"#);
+    for uri in [
+        "/gfklist_note".to_owned(),
+        format!("/gfklist_note/{}", note.id.get().unwrap()),
+    ] {
+        let html = get_html(admin::router(pool.clone()), &uri).await;
+        assert!(html.contains(&link), "{uri}: no `{link}`: {html}");
     }
 }

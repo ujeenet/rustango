@@ -20,6 +20,7 @@ use rustango::prelude::*;
 use rustango::sql::{Auto, DialectKind, Pool};
 use rustango::testkit::matrix;
 use rustango::{sql, tri_dialect_test, Model};
+use serde_json::json;
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone)]
@@ -89,6 +90,37 @@ pub struct Memo {
     pub body: String,
     #[rustango(soft_delete)]
     pub deleted_at: Option<DateTime<Utc>>,
+}
+
+/// Typed values and a field the admin shows as a password.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "aaw_sheet", admin(formfield_overrides = "pin:password"))]
+#[allow(dead_code)]
+pub struct Sheet {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub pin: String,
+    pub meta: serde_json::Value,
+    #[rustango(max_digits = 8, decimal_places = 2)]
+    pub price: rust_decimal::Decimal,
+}
+
+/// The same password field, logged by the ORM on its own.
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "aaw_safe",
+    audit(track = "pin, note"),
+    admin(formfield_overrides = "pin:password")
+)]
+#[allow(dead_code)]
+pub struct Safe {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub pin: String,
+    #[rustango(max_length = 32)]
+    pub note: String,
 }
 
 /// A custom action that writes in the admin's transaction.
@@ -175,6 +207,8 @@ async fn setup(pool: &Pool) {
     fresh_table::<Note>(pool).await;
     fresh_table::<Memo>(pool).await;
     fresh_table::<Card>(pool).await;
+    fresh_table::<Sheet>(pool).await;
+    fresh_table::<Safe>(pool).await;
     audit::ensure_table(pool).await.expect("audit table");
     for t in [
         "aaw_order",
@@ -185,6 +219,8 @@ async fn setup(pool: &Pool) {
         "aaw_step",
         "aaw_card",
         "aaw_item",
+        "aaw_sheet",
+        "aaw_safe",
     ] {
         AuditLog::delete_where("entity_table", t, pool)
             .await
@@ -759,6 +795,55 @@ async fn inline_delete_stamps_a_soft_delete_child(pool: &Pool) {
     );
 }
 
+/// The log holds what was stored: JSON as JSON, a decimal at its scale.
+async fn a_logged_value_is_the_stored_one(pool: &Pool) {
+    let form = "pin=first&meta=%7B%22a%22%3A%5B1%5D%7D&price=1.5";
+    let (status, body) = post(pool, "/aaw_sheet", form).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let id = Sheet::objects().fetch(pool).await.expect("sheet")[0].id;
+    let id = id.get().expect("pk");
+    let form = "pin=second&meta=%7B%22a%22%3A%5B2%5D%7D&price=1.50";
+    let (status, body) = post(pool, &format!("/aaw_sheet/{id}"), form).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let rows = audit_rows(pool, "aaw_sheet").await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let (created, updated) = (&rows[0].2, &rows[1].2);
+    assert_eq!(created["meta"], json!({"a": [1]}), "{created}");
+    let meta = json!({"before": {"a": [1]}, "after": {"a": [2]}});
+    assert_eq!(updated["meta"], meta, "{updated}");
+    assert!(updated.get("price").is_none(), "1.5 is 1.50: {updated}");
+    for changes in [created, updated] {
+        let text = changes.to_string();
+        assert!(
+            !text.contains("first") && !text.contains("second"),
+            "{text}"
+        );
+    }
+}
+
+/// A field the admin shows as a password is masked in the ORM's own entries.
+async fn an_orm_write_masks_a_password_field(pool: &Pool) {
+    let mut safe = Safe {
+        id: Auto::default(),
+        pin: "first".into(),
+        note: "a".into(),
+    };
+    safe.save(pool).await.expect("insert");
+    safe.pin = "second".into();
+    safe.note = "b".into();
+    safe.save(pool).await.expect("update");
+    let rows = audit_rows(pool, "aaw_safe").await;
+    assert!(!rows.is_empty(), "no entry");
+    for (_, _, changes) in &rows {
+        let text = changes.to_string();
+        assert!(
+            !text.contains("first") && !text.contains("second"),
+            "{text}"
+        );
+        assert!(changes.get("pin").is_some(), "the change is named: {text}");
+    }
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -772,5 +857,7 @@ tri_dialect_test! {
         delete_audit_failure_keeps_the_row,
         inline_delete_stamps_a_soft_delete_child,
         tx_action_audits_in_its_transaction,
+        a_logged_value_is_the_stored_one,
+        an_orm_write_masks_a_password_field,
     ],
 }

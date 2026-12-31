@@ -1605,6 +1605,49 @@ async fn home_links_open_the_nested_index(pool: &Pool) {
     assert_eq!(status, StatusCode::OK, "{html}");
 }
 
+/// A client gone after the commit: every row's `post_save` still runs.
+async fn a_lost_client_does_not_cost_the_signals(pool: &Pool) {
+    use rustango::orm::signals::admin as sig;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+    let mut o = SOrder {
+        id: Auto::default(),
+        name: "o".into(),
+    };
+    o.insert(pool).await.expect("order");
+    let o = *o.id.get().expect("pk");
+    let _guard = signal_lock().lock().await;
+    sig::clear_all();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let seen: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let (first, log) = (started.clone(), seen.clone());
+    sig::connect_admin_post_save(move |x| {
+        let (first, log) = (first.clone(), log.clone());
+        async move {
+            first.notify_one();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            log.lock().unwrap().push(x.table);
+        }
+    });
+    let form = "name=new&aed_sline-TOTAL_FORMS=1&aed_sline-INITIAL_FORMS=0&aed_sline-0-qty=3";
+    let uri = format!("/aed_sorder/{o}");
+    let request = send(pool, "POST", &uri, form);
+    tokio::select! {
+        _ = request => panic!("answered before the first receiver ran"),
+        () = started.notified() => {}
+    }
+    for _ in 0..50 {
+        if seen.lock().unwrap().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    sig::clear_all();
+    let mut tables = seen.lock().unwrap().clone();
+    tables.sort_unstable();
+    assert_eq!(tables, ["aed_sline", "aed_sorder"]);
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -1626,6 +1669,7 @@ tri_dialect_test! {
         stale_form_still_wins,
         inline_rows_take_no_auto_or_generated_input,
         inline_child_writes_send_admin_signals,
+        a_lost_client_does_not_cost_the_signals,
         detail_page_bounds_inline_rows_and_history,
         inline_save_reads_children_in_one_select,
         refused_edit_keeps_the_typed_inline_rows,

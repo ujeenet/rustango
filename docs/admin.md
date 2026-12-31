@@ -451,7 +451,8 @@ fingerprint. Two places surface it:
 Both show one line per field: `price: 10 → 12` for a change, `price: 10` for a
 create or a delete. `none` in italics is a null and `empty` is an empty text. A
 value is cut after 80 characters and an entry lists 20 fields; **Full JSON**
-opens the whole entry. A secret shows as `[set]` or `[changed]`, never as its value.
+opens the whole entry. JSON and array fields are logged as JSON. A secret, or a
+field shown with the `password` widget, reads `[set]` or `[changed]`, never its value.
 
 [![The Activity feed: every audited change across models with JSON diffs, facet cards by table/operation/source, and a cleanup form](img/admin-audit.png)](img/admin-audit.png)
 

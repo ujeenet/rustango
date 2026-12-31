@@ -6,7 +6,7 @@
 
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 use super::access::AdminRequest;
-use super::inlines::{InlinePlanError, Submitted};
+use super::inlines::{InlinePlanError, RowSignal, Submitted};
 #[cfg(feature = "_dynmodels")]
 use super::runtime;
 use crate::admin::date_hierarchy::DateSelection;
@@ -19,9 +19,9 @@ use crate::auth::{grants, object_permissions};
 #[cfg(all(any(feature = "tenancy", feature = "admin-staff"), feature = "tenancy"))]
 use crate::core::tenant::RequestTenant;
 use crate::forms::input_value;
-use crate::http::{url_codec, Form};
-use crate::orm::signals::admin;
-use crate::orm::signals::admin::{AdminDeleteContext, AdminSaveContext};
+use crate::http::Form;
+use crate::i18n::db;
+use crate::i18n::db::Translation;
 use crate::query::list_params;
 use crate::sql;
 use crate::sql::row_total::RowTotal;
@@ -38,12 +38,12 @@ use std::slice;
 
 use crate::core::{
     AdminConfig, AggregateExpr, AggregateQuery, Assignment, DeleteQuery, Expr, FieldSchema,
-    FieldType, Filter, GenericRelation, InsertQuery, Join, ModelSchema, Op, OrderItem, Relation,
-    SearchClause, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
+    FieldType, Filter, GenericRelation, InsertQuery, Join, Model as _, ModelSchema, Op, OrderItem,
+    Relation, SearchClause, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
 };
-use crate::orm::audit::{AuditOp, DiffEmit, RowDiffWrite};
+use crate::orm::audit::{AuditOp, DiffEmit, PendingEntry, RowDiffWrite};
 use crate::orm::contenttypes::ContentType;
-use crate::sql::{ExecError, Pool, PoolTx, Refusal};
+use crate::sql::{ExecError, Pool, PoolTx, Refusal, WriteTx};
 use axum::extract::{Path, Query};
 use axum::http::request::Parts;
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -101,6 +101,11 @@ fn render_json_path_cell(row: &Value, field: &'static FieldSchema, key: &str) ->
     }
 }
 
+/// The cell of `column` in a fetched row, whose keys are field names.
+fn cell_by_column<'r>(row: &'r Value, model: &ModelSchema, column: &str) -> Option<&'r Value> {
+    row.get(model.field_by_column(column)?.name)
+}
+
 /// Render one generic-FK cell: read `(ct_column, pk_column)` off the
 /// JSON row and emit a link to the target.
 ///
@@ -108,18 +113,14 @@ fn render_json_path_cell(row: &Value, field: &'static FieldSchema, key: &str) ->
 /// with [`gfk_ct_map`] first, so there is no DB I/O per cell.
 fn render_gfk_cell(
     row: &Value,
+    model: &ModelSchema,
     gr: &GenericRelation,
     ct_map: &HashMap<i64, ContentType>,
     admin_prefix: &str,
 ) -> String {
-    let ct_id = row
-        .get(gr.ct_column)
-        .and_then(Value::as_i64)
-        .unwrap_or_default();
-    let object_pk = row
-        .get(gr.pk_column)
-        .and_then(Value::as_i64)
-        .unwrap_or_default();
+    let cell = |column| cell_by_column(row, model, column).and_then(Value::as_i64);
+    let ct_id = cell(gr.ct_column).unwrap_or_default();
+    let object_pk = cell(gr.pk_column).unwrap_or_default();
     if ct_id == 0 && object_pk == 0 {
         return render::NULL_HTML.to_owned();
     }
@@ -143,6 +144,7 @@ fn render_gfk_cell(
 /// user may not view is left out, so its cell gets no label or link.
 async fn gfk_ct_map(
     state: &AppState,
+    model: &ModelSchema,
     rows: &[Value],
     relations: impl Iterator<Item = &'static GenericRelation>,
 ) -> HashMap<i64, ContentType> {
@@ -151,7 +153,7 @@ async fn gfk_ct_map(
     for gr in relations {
         needed.extend(
             rows.iter()
-                .filter_map(|row| row.get(gr.ct_column).and_then(Value::as_i64)),
+                .filter_map(|row| cell_by_column(row, model, gr.ct_column)?.as_i64()),
         );
     }
     if needed.is_empty() {
@@ -235,12 +237,8 @@ pub(crate) async fn index(parts: Parts, state: AppState) -> Html<String> {
     let recent_actions_ctx: Vec<Value> = recent
         .into_iter()
         .map(|entry| {
-            let action_url = format!(
-                "{}/{}/{}",
-                state.config.admin_prefix,
-                url_codec::url_encode(&entry.entity_table),
-                url_codec::url_encode(&entry.entity_pk),
-            );
+            let prefix = &state.config.admin_prefix;
+            let action_url = audit::detail_url(prefix, &entry.entity_table, &entry.entity_pk);
             json!({
                 "table": entry.entity_table,
                 "pk": entry.entity_pk,
@@ -779,6 +777,7 @@ pub(crate) async fn table_view(
     // lookup per cell.
     let gfk_ct_map = gfk_ct_map(
         &state,
+        model,
         &rows,
         model.generic_relations.iter().filter(|gr| {
             display_items
@@ -924,7 +923,7 @@ pub(crate) async fn table_view(
                         }
                         DisplayItem::Computed(m) => (m.render)(row),
                         DisplayItem::GenericFk(gr) => {
-                            render_gfk_cell(row, gr, &gfk_ct_map, &state.config.admin_prefix)
+                            render_gfk_cell(row, model, gr, &gfk_ct_map, &state.config.admin_prefix)
                         }
                         DisplayItem::JsonPath(f, key) => render_json_path_cell(row, f, key),
                     };
@@ -2515,6 +2514,7 @@ pub(crate) async fn detail_view(
     // falls back to `(ct=N, pk=M)` instead of failing the page.
     let gfk_cts = gfk_ct_map(
         &state,
+        model,
         slice::from_ref(&row),
         model.generic_relations.iter(),
     )
@@ -2522,7 +2522,7 @@ pub(crate) async fn detail_view(
     for gfk in model.generic_relations {
         cells_ctx.push(json!({
             "label": render::humanize(gfk.name),
-            "value": render_gfk_cell(&row, gfk, &gfk_cts, &state.config.admin_prefix),
+            "value": render_gfk_cell(&row, model, gfk, &gfk_cts, &state.config.admin_prefix),
         }));
     }
 
@@ -2792,7 +2792,7 @@ pub(crate) async fn create_submit(
             return Ok(refused(e.as_str().to_owned().into()).await);
         }
     };
-    let audit_form = audit::audit_form(model, &admin_cfg, &form, &collected);
+    let logged = audit::logged_values(model, &admin_cfg, &collected);
     let (columns, values): (Vec<&'static str>, Vec<SqlValue>) = collected.into_iter().unzip();
 
     let query = InsertQuery {
@@ -2811,13 +2811,12 @@ pub(crate) async fn create_submit(
         .position(|c| *c == pk_field.column)
         .map(|i| query.values[i].to_display_string())
         .unwrap_or_default();
-    admin::send_admin_pre_save(AdminSaveContext {
+    let adding = RowSignal::Save {
         table: model.table,
         pk: typed_pk,
         change: false,
-        tenant: state.config.tenant.clone(),
-    })
-    .await;
+    };
+    adding.send(true, &state).await;
     // An `audit(...)` model's entry commits with the INSERT, as on edit.
     let emit = DiffEmit::for_model(model);
     // MySQL breaks two claims of one free value with a deadlock: retry once.
@@ -2840,7 +2839,7 @@ pub(crate) async fn create_submit(
             pk_field,
             |pk| {
                 let pk = pk.to_display_string();
-                audit::admin_audit_entry(model, &pk, AuditOp::Create, &audit_form)
+                audit::admin_audit_entry(model, &pk, AuditOp::Create, &logged)
             },
             emit,
         )
@@ -2910,22 +2909,18 @@ pub(crate) async fn create_submit(
             return Ok(refused(write_error(&state, model, &e)).await);
         }
     }
-    if let Err(e) = tx.commit().await {
-        return Ok(refused(write_error(&state, model, &e.into())).await);
-    }
-    if let Some(entry) = deferred {
-        audit::emit_best_effort(&state, &entry).await;
-    }
     let pk_value = pk.to_display_string();
-    // `save_model` hook. It fires only on admin writes, not on every
+    // The `save_model` hook fires only on admin writes, not on every
     // ORM insert, so it is a seam for admin-only side effects.
-    admin::send_admin_post_save(AdminSaveContext {
+    let saved = RowSignal::Save {
         table: model.table,
         pk: pk_value.clone(),
         change: false,
-        tenant: state.config.tenant.clone(),
-    })
-    .await;
+    };
+    let audit = vec![deferred.into_iter().collect()];
+    if let Err(e) = commit_write(&state, tx, audit, vec![saved]).await {
+        return Ok(refused(write_error(&state, model, &e)).await);
+    }
     // A `change` hook judges the row, which is not read back here.
     let can_edit =
         !state.is_read_only(model.table) && !Hooks::All.judges(model.table, Some("change"));
@@ -3416,7 +3411,7 @@ pub(crate) async fn update_submit(
             return Ok(refused(e.as_str().to_owned().into()).await);
         }
     };
-    let audit_form = audit::audit_form(model, &admin_cfg, &form, &collected);
+    let logged = audit::logged_values(model, &admin_cfg, &collected);
     let assignments: Vec<Assignment> = collected
         .into_iter()
         .map(|(column, value)| Assignment {
@@ -3457,14 +3452,13 @@ pub(crate) async fn update_submit(
         }),
         table_lock_wait: None,
     };
-    let signal = (!quiet).then(|| AdminSaveContext {
+    let signal = (!quiet).then(|| RowSignal::Save {
         table: model.table,
         pk: pk_text.clone(),
         change: true,
-        tenant: state.config.tenant.clone(),
     });
     if let Some(signal) = signal.clone() {
-        admin::send_admin_pre_save(signal).await;
+        signal.send(true, &state).await;
     }
     // One signal per inline row too, as for bulk actions.
     for row in inline_plan.planned_rows() {
@@ -3551,7 +3545,7 @@ pub(crate) async fn update_submit(
             &query,
             before_select.clone(),
             &pre_update_fields,
-            |row| audit::admin_audit_diff_entry(model, &pk_text, row, &audit_form),
+            |row| audit::admin_audit_diff_entry(model, &pk_text, row, &logged),
             emit,
         )
         .await;
@@ -3656,20 +3650,10 @@ pub(crate) async fn update_submit(
             return Ok(refused(why.nothing_saved()).await);
         }
     };
-    if let Err(e) = tx.commit().await {
-        return Ok(refused(write_error(&state, model, &e.into())).await);
-    }
-    if let Some(entry) = deferred {
-        audit::emit_best_effort(&state, &entry).await;
-    }
-    audit::emit_many_best_effort(&state, &applied.audit, "inline").await;
-    // The `post_save` hook fires after the commit and the audit
-    // emit. `change = true` marks this as an edit, not a create.
-    if let Some(signal) = signal {
-        admin::send_admin_post_save(signal).await;
-    }
-    for row in applied.signals {
-        row.send(false, &state).await;
+    let audit = vec![deferred.into_iter().collect(), applied.audit];
+    let signals = signal.into_iter().chain(applied.signals).collect();
+    if let Err(e) = commit_write(&state, tx, audit, signals).await {
+        return Ok(refused(write_error(&state, model, &e)).await);
     }
 
     let may = (true, may_add(&state, &parts, model.table));
@@ -3740,7 +3724,7 @@ pub(super) async fn hidden_fk_refusal(
 
 /// A failed ROLLBACK must not replace the refusal with a 500; dropping
 /// the connection discards the tx anyway.
-async fn rollback_quietly(tx: crate::sql::WriteTx, table: &str) {
+async fn rollback_quietly(tx: WriteTx, table: &str) {
     if let Err(e) = tx.rollback().await {
         tracing::warn!(target: "rustango::admin", error = %e, table, "admin edit rollback failed");
     }
@@ -3811,12 +3795,11 @@ async fn delete_row(
         AuditOp::Delete
     };
 
-    admin::send_admin_pre_delete(AdminDeleteContext {
+    let signal = RowSignal::Delete {
         table: model.table,
         pk: pk_text.clone(),
-        tenant: state.config.tenant.clone(),
-    })
-    .await;
+    };
+    signal.clone().send(true, &state).await;
     let list_url = format!("{}/{}", state.config.admin_prefix, model.table);
     // An `audit(...)` model's entry commits with the write, as on edit.
     let emit = DiffEmit::for_model(model);
@@ -3913,18 +3896,8 @@ async fn delete_row(
             return Err(e.into());
         }
     }
-    tx.commit().await.map_err(ExecError::from)?;
-    if emit == DiffEmit::Deferred {
-        audit::emit_best_effort(&state, &entry).await;
-    }
-    // The `delete_model` hook fires after the delete and the audit
-    // emit, in both soft and hard delete mode.
-    admin::send_admin_post_delete(AdminDeleteContext {
-        table: model.table,
-        pk: pk_text.clone(),
-        tenant: state.config.tenant.clone(),
-    })
-    .await;
+    // The `delete_model` hook fires in both soft and hard delete mode.
+    commit_write(&state, tx, vec![emit.left(vec![entry])], vec![signal]).await?;
     Ok(Redirect::to(&Notice::Deleted.on(&list_url)).into_response())
 }
 
@@ -4282,7 +4255,9 @@ async fn run_action(
         .iter()
         .map(|row| render::read_value_as_string_json(row, pk_field).unwrap_or_default())
         .collect();
-    send_row_signals(&state, model.table, &row_pks, is_delete, true).await;
+    for signal in row_signals(model.table, &row_pks, is_delete) {
+        signal.send(true, &state).await;
+    }
 
     // One snapshot per row. For `delete_selected` it is what was deleted;
     // other actions tag the action name, so the panel shows who ran what.
@@ -4374,11 +4349,8 @@ async fn run_action(
                 return Err(e.into());
             }
         }
-        tx.commit().await.map_err(ExecError::from)?;
-        if emit == DiffEmit::Deferred {
-            audit::emit_many_best_effort(&state, &entries, &action).await;
-        }
-        send_row_signals(&state, model.table, &row_pks, is_delete, false).await;
+        let signals = row_signals(model.table, &row_pks, is_delete);
+        commit_write(&state, tx, vec![emit.left(entries)], signals).await?;
         return done(is_delete);
     };
     let left = match accounts
@@ -4424,11 +4396,8 @@ async fn run_action(
             return Err(e.into());
         }
     }
-    tx.commit().await.map_err(ExecError::from)?;
-    if emit == DiffEmit::Deferred {
-        audit::emit_many_best_effort(&state, &entries, &action).await;
-    }
-    send_row_signals(&state, model.table, &row_pks, is_delete, false).await;
+    let signals = row_signals(model.table, &row_pks, is_delete);
+    commit_write(&state, tx, vec![emit.left(entries)], signals).await?;
 
     done(is_delete)
 }
@@ -4595,37 +4564,48 @@ impl BulkWrite {
     }
 }
 
-/// One admin pre/post signal per row of a bulk action, in row order.
-async fn send_row_signals(
+/// One signal per row of a bulk action, in row order.
+fn row_signals(table: &'static str, pks: &[String], is_delete: bool) -> Vec<RowSignal> {
+    pks.iter()
+        .cloned()
+        .map(|pk| match is_delete {
+            true => RowSignal::Delete { table, pk },
+            false => RowSignal::Save {
+                table,
+                pk,
+                change: true,
+            },
+        })
+        .collect()
+}
+
+/// Commit `tx`, then do what the write still owes, also when the client left
+/// meanwhile: each write's best-effort `audit` entries, the reload of the live
+/// translators if it touched translations, and the `admin_post_*` signals.
+async fn commit_write(
     state: &AppState,
-    table: &'static str,
-    pks: &[String],
-    is_delete: bool,
-    pre: bool,
-) {
-    use crate::orm::signals::admin as sig;
-    let tenant = || state.config.tenant.clone();
-    for pk in pks {
-        let pk = pk.clone();
-        match (is_delete, pre) {
-            (true, true) => {
-                let ctx = AdminDeleteContext::new(table, pk).with_tenant(tenant());
-                sig::send_admin_pre_delete(ctx).await;
-            }
-            (true, false) => {
-                let ctx = AdminDeleteContext::new(table, pk).with_tenant(tenant());
-                sig::send_admin_post_delete(ctx).await;
-            }
-            (false, true) => {
-                let ctx = AdminSaveContext::new(table, pk, true).with_tenant(tenant());
-                sig::send_admin_pre_save(ctx).await;
-            }
-            (false, false) => {
-                let ctx = AdminSaveContext::new(table, pk, true).with_tenant(tenant());
-                sig::send_admin_post_save(ctx).await;
-            }
-        }
+    tx: WriteTx,
+    audit: Vec<Vec<PendingEntry>>,
+    signals: Vec<RowSignal>,
+) -> Result<(), ExecError> {
+    let mut after: Vec<sql::AfterCommit> = Vec::new();
+    for entries in audit.into_iter().filter(|e| !e.is_empty()) {
+        let state = state.clone();
+        after.push(Box::pin(async move {
+            audit::emit_many_best_effort(&state, &entries).await;
+        }));
     }
+    let translations = Translation::SCHEMA.table;
+    if signals.iter().any(|s| s.table() == translations) {
+        let pool = state.pool.clone();
+        after.push(Box::pin(async move { db::reload_after_save(&pool).await }));
+    }
+    for signal in signals {
+        let state = state.clone();
+        after.push(Box::pin(async move { signal.send(false, &state).await }));
+    }
+    let after = after.into_iter().map(session::carried).collect();
+    sql::commit_then(&state.pool, tx, after).await
 }
 
 /// The object-permission hooks a bulk action must pass on every row. A custom
