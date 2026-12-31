@@ -51,7 +51,7 @@ use crate::sql::SqlitePool;
 use std::io;
 use std::io::Write;
 
-use crate::sql::{DialectKind, Pool};
+use crate::sql::{self, DialectKind, Pool};
 
 use super::error::MigrateError;
 use super::v2::typemap::{field_type_of, Mapped, ReadOnly, TypeFacts};
@@ -1199,28 +1199,6 @@ fn rust_str(s: &str) -> String {
     format!("{s:?}")
 }
 
-/// `default` minus the casts PostgreSQL appends (`'{}'::jsonb`), cut only
-/// outside quotes and parentheses so `'a::b'` survives.
-fn strip_pg_cast(default: &str) -> &str {
-    let (mut depth, mut quoted, mut cut) = (0_i32, false, None);
-    let bytes = default.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\'' => quoted = !quoted,
-            b'(' if !quoted => depth += 1,
-            b')' if !quoted => depth -= 1,
-            b':' if !quoted && depth == 0 && bytes.get(i + 1) == Some(&b':') => {
-                cut.get_or_insert(i);
-                i += 1;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    default[..cut.unwrap_or(default.len())].trim()
-}
-
 /// Emit one `#[derive(Model)]` block for a table.
 #[cfg(test)]
 fn write_model<W: Write>(
@@ -1364,7 +1342,7 @@ fn emit_field_as<W: Write>(
     }
     if !col.is_auto {
         if let Some(default) = &col.default {
-            let cleaned = strip_pg_cast(default);
+            let cleaned = sql::strip_pg_cast(default);
             if !cleaned.is_empty() {
                 attrs.push(format!("default = {}", rust_str(cleaned)));
             }
@@ -1627,19 +1605,6 @@ mod tests {
             mariadb_default_sql("current_timestamp(6)", "datetime").as_deref(),
             Some("CURRENT_TIMESTAMP(6)")
         );
-    }
-
-    /// Only a top-level PG cast is cut.
-    #[test]
-    fn strip_pg_cast_keeps_quoted_and_nested_colons() {
-        assert_eq!(strip_pg_cast(r#"'{"a":1}'::jsonb"#), r#"'{"a":1}'"#);
-        assert_eq!(strip_pg_cast("'a::b'::text"), "'a::b'");
-        assert_eq!(strip_pg_cast("'it''s'::character varying"), "'it''s'");
-        assert_eq!(
-            strip_pg_cast("(now() + '1 day'::interval)"),
-            "(now() + '1 day'::interval)"
-        );
-        assert_eq!(strip_pg_cast("now()"), "now()");
     }
 
     /// Attribute values are Rust literals, so quotes cannot end them.

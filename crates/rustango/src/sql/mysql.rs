@@ -801,18 +801,7 @@ impl Dialect for MySql {
                 return format!("({})", self.utc_now_sql());
             }
             e if dialect::is_uuid_expr(e) => return "(UUID())".to_owned(),
-            _ => {
-                if let Some(idx) = out.rfind("::") {
-                    let suffix = &out[idx + 2..];
-                    if !suffix.is_empty()
-                        && suffix
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    {
-                        out.truncate(idx);
-                    }
-                }
-            }
+            e => out = dialect::strip_pg_cast(e).to_owned(),
         }
         let renders_as_lob = ty.eq_ignore_ascii_case("json")
             || ty.eq_ignore_ascii_case("binary")
@@ -1958,6 +1947,10 @@ mod tests {
         assert_eq!(
             MySql.translate_default_expr("''", "string", Some(500)),
             "''"
+        );
+        assert_eq!(
+            MySql.translate_default_expr("'x'::character varying", "string", Some(20)),
+            "'x'"
         );
         // Non-LOB scalars are never wrapped.
         assert_eq!(MySql.translate_default_expr("0", "i64", None), "0");

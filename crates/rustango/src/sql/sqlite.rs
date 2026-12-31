@@ -414,23 +414,7 @@ impl Dialect for Sqlite {
         if dialect::is_uuid_expr(trimmed) {
             return SQLITE_UUID_V4.to_owned();
         }
-        // Strip a Postgres `::<type>` cast, so `'[]'::jsonb` becomes
-        // `'[]'`. `::` cannot appear inside a quoted literal, so
-        // searching from the right is safe for the defaults the
-        // derive emits.
-        if let Some(idx) = trimmed.rfind("::") {
-            // Only strip when what follows is a bare identifier, so
-            // an expression holding `::` elsewhere survives.
-            let suffix = &trimmed[idx + 2..];
-            if !suffix.is_empty()
-                && suffix
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
-            {
-                return trimmed[..idx].to_owned();
-            }
-        }
-        expr.to_owned()
+        dialect::strip_pg_cast(trimmed).to_owned()
     }
 
     /// SQLite has no `BOOLEAN`; it stores 1 and 0 as integers, so
@@ -878,6 +862,14 @@ mod tests {
         assert_eq!(Sqlite.column_type(FieldType::Date, None), "TEXT");
         assert_eq!(Sqlite.column_type(FieldType::Uuid, None), "TEXT");
         assert_eq!(Sqlite.column_type(FieldType::Json, None), "TEXT");
+    }
+
+    #[test]
+    fn a_postgres_default_loses_its_cast() {
+        let d = |e: &str| Sqlite.translate_default_expr(e, "string", Some(20));
+        assert_eq!(d("'x'::character varying"), "'x'");
+        assert_eq!(d("'[]'::jsonb"), "'[]'");
+        assert_eq!(d("'a::b'"), "'a::b'");
     }
 
     #[test]
