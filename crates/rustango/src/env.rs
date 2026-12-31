@@ -353,9 +353,13 @@ impl fmt::Display for Tier {
 /// `RUSTANGO_BIND`; blank (an unset compose variable) counts as not set.
 #[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]
 pub(crate) fn bind_from_env() -> Option<String> {
-    env::var("RUSTANGO_BIND")
-        .ok()
-        .filter(|b| !b.trim().is_empty())
+    non_blank("RUSTANGO_BIND")
+}
+
+/// `name`, unless it is unset or blank (an unset compose variable).
+#[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]
+pub(crate) fn non_blank(name: &str) -> Option<String> {
+    env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
 /// Listener address when neither `RUSTANGO_BIND` nor `[server] bind` is set:
@@ -565,7 +569,8 @@ pub struct DatabaseUrlBuilder {
     params: Option<String>,
 }
 
-redacted_debug!(DatabaseUrlBuilder { driver, host, port, user, database, params; password });
+// `params` can hold `password=`.
+redacted_debug!(DatabaseUrlBuilder { driver, host, port, user, database; password, params });
 
 impl DatabaseUrlBuilder {
     #[must_use]
@@ -2717,6 +2722,20 @@ mod tests {
             &noted,
             &SettingSource::Env("DATABASE_URL")
         ));
+    }
+
+    #[test]
+    fn the_url_builder_never_prints_the_password() {
+        let mut b = DatabaseUrlBuilder::new(DbDriver::Postgres);
+        b = b
+            .user("app")
+            .password("s3cret-pw")
+            .params("password=s3cret-param");
+        let shown = format!("{b:?}");
+        assert!(
+            shown.contains("app") && !shown.contains("s3cret"),
+            "{shown}"
+        );
     }
 
     #[test]

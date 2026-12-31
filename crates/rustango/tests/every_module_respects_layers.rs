@@ -277,6 +277,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("middleware::compression", L3),
     ("middleware::etag", L3),
     ("middleware::access_log", L3),
+    ("middleware::logged_path", L3),
     ("middleware::tracing_layer", L3),
     ("middleware::server_timing", L3),
     ("middleware::gate", L3),

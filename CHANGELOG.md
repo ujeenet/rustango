@@ -287,6 +287,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - S3: a disk with only one of `access_key_id` and `secret_access_key` is refused at start.
 - Media: Word, Excel and PowerPoint files keep their type. Before, they were stored as unknown data.
 - Media: deleting a deleted file again keeps the first delete time, so the clean-up is not put off.
+- `[audit] redact_paths` also hides path parts in the lines of failed request transactions and of CSP reports.
+- `Debug` of the token request and answer types, `DbTarget` and `DatabaseUrlBuilder` hides passwords and tokens. A `pass=` in a Redis address is hidden too.
 
 ## [0.99.4] — 2026-12-28
 

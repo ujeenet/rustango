@@ -38,6 +38,7 @@
 //! [`SecurityHeadersLayer::relaxed`]: crate::middleware::security_headers::SecurityHeadersLayer::relaxed
 //! [`SecurityHeadersLayer::dev`]: crate::middleware::security_headers::SecurityHeadersLayer::dev
 
+use super::access_log::RedactPaths;
 use super::after::After;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -45,7 +46,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::header::HeaderValue;
-use axum::http::{HeaderName, Request, Response, StatusCode};
+use axum::http::{Extensions, HeaderName, Request, Response, StatusCode};
 use axum::Router;
 
 /// Configuration for the security headers middleware.
@@ -455,7 +456,8 @@ pub fn csp_report_router(path: &str) -> Router {
 /// Largest CSP report body accepted.
 const CSP_REPORT_MAX_BYTES: usize = 64 * 1024;
 
-async fn handle_csp_report(body: axum::body::Bytes) -> StatusCode {
+async fn handle_csp_report(extensions: Extensions, body: axum::body::Bytes) -> StatusCode {
+    let hidden = RedactPaths::shared(&extensions).unwrap_or_default();
     let Ok(value) = crate::text::json::parse_max::<Value>(&body, CSP_REPORT_MAX_BYTES) else {
         return StatusCode::BAD_REQUEST;
     };
@@ -466,6 +468,7 @@ async fn handle_csp_report(body: axum::body::Bytes) -> StatusCode {
             for r in violations.by_ref().take(CSP_REPORTS_LOGGED) {
                 let b = &r["body"];
                 log_csp_violation(
+                    &hidden,
                     str_at(b, "documentURL"),
                     str_at(b, "effectiveDirective"),
                     str_at(b, "blockedURL"),
@@ -480,6 +483,7 @@ async fn handle_csp_report(body: axum::body::Bytes) -> StatusCode {
         v => {
             let report = v.get("csp-report").unwrap_or(&v);
             log_csp_violation(
+                &hidden,
                 str_at(report, "document-uri"),
                 str_at(report, "violated-directive"),
                 str_at(report, "blocked-uri"),
@@ -497,13 +501,14 @@ fn str_at<'a>(v: &'a Value, key: &str) -> &'a str {
 const CSP_REPORTS_LOGGED: usize = 10;
 
 // `?` escapes the newlines a forged report may carry.
-fn log_csp_violation(document_uri: &str, violated: &str, blocked: &str) {
-    // Query and fragment can carry tokens (`?token=`, `?code=`): log the path only.
-    let no_query = |u: &'_ str| u.split(['?', '#']).next().unwrap_or_default().to_owned();
+fn log_csp_violation(hidden: &RedactPaths, document_uri: &str, violated: &str, blocked: &str) {
+    // Query and fragment can carry tokens (`?token=`, `?code=`): log the path
+    // only, without the segments `[audit] redact_paths` hides.
+    let shown = |u: &str| hidden.apply_url(u.split(['?', '#']).next().unwrap_or_default());
     tracing::warn!(
-        target: "rustango::security_headers", document_uri = ?no_query(document_uri),
+        target: "rustango::security_headers", document_uri = ?shown(document_uri),
         violated_directive = ?violated,
-        blocked_uri = ?no_query(blocked),
+        blocked_uri = ?shown(blocked),
         "CSP violation report",
     );
 }
@@ -1049,8 +1054,12 @@ mod tests {
 mod csp_report_tests {
     use crate::forms::csrf;
     #[cfg(feature = "runtime")]
+    use crate::middleware::access_log::{AccessLogLayer, AccessLogRouterExt as _};
+    #[cfg(feature = "runtime")]
     use crate::testkit::CaptureWriter;
     use axum::body::Body;
+    #[cfg(feature = "runtime")]
+    use axum::http::Extensions;
     use axum::http::Request;
     #[cfg(feature = "runtime")]
     use tokio::runtime::Builder;
@@ -1140,7 +1149,7 @@ mod csp_report_tests {
         let body = format!("[{}]", vec![one; 500].join(","));
         let rt = Builder::new_current_thread().build().unwrap();
         let status = tracing::subscriber::with_default(subscriber, || {
-            rt.block_on(super::handle_csp_report(body.into()))
+            rt.block_on(super::handle_csp_report(Extensions::new(), body.into()))
         });
         assert_eq!(status, 204);
         let out = buf.contents();
@@ -1160,11 +1169,36 @@ mod csp_report_tests {
         let body = r#"{"csp-report":{"document-uri":"https://app.test/reset?token=SECRET1#x","violated-directive":"img-src","blocked-uri":"https://app.test/cb?code=SECRET2"}}"#;
         let rt = Builder::new_current_thread().build().unwrap();
         let status = tracing::subscriber::with_default(subscriber, || {
-            rt.block_on(super::handle_csp_report(body.into()))
+            rt.block_on(super::handle_csp_report(Extensions::new(), body.into()))
         });
         assert_eq!(status, 204);
         let out = buf.contents();
         assert!(out.contains("https://app.test/reset"), "{out}");
+        assert!(!out.contains("SECRET"), "{out}");
+    }
+
+    /// A page whose path holds a token is reported without it.
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn a_report_hides_the_paths_the_access_log_hides() {
+        let buf = CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_ansi(false)
+            .finish();
+        let rt = Builder::new_current_thread().build().unwrap();
+        let body = r#"{"csp-report":{"document-uri":"https://app.test/reset/SECRET1","violated-directive":"img-src","blocked-uri":"https://app.test/reset/SECRET2"}}"#;
+        let app = super::csp_report_router("/__csp-report")
+            .access_log(AccessLogLayer::default().redact_path("/reset/{token}"));
+        let status = tracing::subscriber::with_default(subscriber, || {
+            let req = Request::post("/__csp-report")
+                .body(Body::from(body))
+                .unwrap();
+            rt.block_on(app.oneshot(req)).unwrap().status()
+        });
+        assert_eq!(status, 204);
+        let out = buf.contents();
+        assert!(out.contains("https://app.test/reset/"), "{out}");
         assert!(!out.contains("SECRET"), "{out}");
     }
 

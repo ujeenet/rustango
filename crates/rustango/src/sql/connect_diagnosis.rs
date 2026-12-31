@@ -290,14 +290,14 @@ pub fn redact(url: &str) -> String {
         return ENCRYPTED_LABEL.to_owned();
     }
     let url = redact_userinfo(url);
-    // sqlx also reads `password=` from the query. Every `?`/`&` chunk is
+    // sqlx also reads `password=` from the query, a Redis client `pass=`. Every `?`/`&` chunk is
     // checked, so it is masked even if the userinfo pass ate the `?`.
     url.split_inclusive(['?', '&'])
         .map(|piece| {
             let chunk = piece.trim_end_matches(['?', '&']);
             let delim = &piece[chunk.len()..];
             match chunk.split_once('=') {
-                Some((k, _)) if url_codec::url_decode(k) == "password" => {
+                Some((k, _)) if matches!(&*url_codec::url_decode(k), "password" | "pass") => {
                     format!("{k}=***{delim}")
                 }
                 _ => piece.to_owned(),
@@ -414,6 +414,16 @@ mod tests {
         fn kind(&self) -> sqlx::error::ErrorKind {
             sqlx::error::ErrorKind::Other
         }
+    }
+
+    /// Redis names the password `pass` in a query.
+    #[test]
+    fn a_redis_query_password_is_hidden() {
+        let shown = redact("redis://h/0?pass=s3cret&protocol=3");
+        assert!(
+            !shown.contains("s3cret") && shown.contains("protocol=3"),
+            "{shown}"
+        );
     }
 
     /// pg_hba refusals are not a password problem, so no secret fallback fires.
