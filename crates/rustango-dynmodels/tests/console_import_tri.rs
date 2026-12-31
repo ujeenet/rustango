@@ -145,6 +145,11 @@ async fn a_file_is_imported<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert!(page.contains(r#"value="semicolon" selected"#), "{page}");
     assert!(page.contains("Rome, Oslo, Again"), "{page}");
     assert!(page.contains("Wrong rows: 1 of 3."), "{page}");
+    // Enter presses the first button of the form.
+    let (_, form) = page.split_once(r#"class="change-form">"#).unwrap();
+    let (_, first) = form.split_once("<button").unwrap();
+    let (first, _) = first.split_once('>').unwrap();
+    assert!(first.contains(r#"value="look""#), "{first}");
     let form = "was_split=semicolon&split=semicolon&c0=code&c1=name&c2=people&rows=all";
     let look = site.post(&at, &format!("{form}&act=look")).await;
     assert_eq!(look.status, 200, "{}", look.body);

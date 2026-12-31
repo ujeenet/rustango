@@ -701,6 +701,13 @@ async fn a_form_saves_what_it_shows(pool: &Pool) {
         assert_eq!(page.body.matches("<dd>20").count(), 5, "{}", page.body);
     }
 
+    // Enter presses the first button of the form.
+    let blank = send(&app, "GET", "/sched_schedule/new", "", &root).await;
+    let (_, form) = blank.body.split_once(r#"id="schedule-form">"#).unwrap();
+    let (_, first) = form.split_once("<button").unwrap();
+    let (first, _) = first.split_once('>').unwrap();
+    assert!(first.contains(r#"name="_save""#), "{first}");
+
     let r = send(
         &app,
         "POST",

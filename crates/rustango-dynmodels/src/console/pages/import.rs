@@ -32,10 +32,11 @@ const SILENT: Duration = Duration::minutes(10);
 const AROUND: usize = 64 << 10;
 
 /// `n` bytes for people.
-fn size_text(n: usize) -> String {
+pub(super) fn size_text(n: usize) -> String {
     match n {
-        n if n >= 1 << 20 => format!("{} MB", n >> 20),
-        n if n >= 1 << 10 => format!("{} KB", n >> 10),
+        // From here on the nearest KB would be 1024.
+        n if n >= (1 << 20) - (1 << 9) => format!("{} MB", (n + (1 << 19)) >> 20),
+        n if n >= 1 << 10 => format!("{} KB", (n + (1 << 9)) >> 10),
         n => format!("{n} bytes"),
     }
 }
@@ -126,7 +127,7 @@ impl Rows {
             .map(|u| {
                 json!({
                     "name": u.name, "url": self.url_of(u), "state": state_text(u.state),
-                    "at": u.created_at.get().map(|t| t.format("%Y-%m-%d %H:%M").to_string()),
+                    "at": u.created_at.get().map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()),
                 })
             })
             .collect();
