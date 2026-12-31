@@ -4,6 +4,7 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use chrono::{DateTime, NaiveDate, Utc};
+use rustango::core::case::case;
 use rustango::core::funcs::{self, now};
 use rustango::core::joins::aliased;
 use rustango::core::{
@@ -1727,6 +1728,30 @@ async fn a_position_and_a_json_length_divide_whole(pool: &Pool) {
     assert_eq!(posts_where(pool, half, 1_i64).await, 1, "length / 2");
 }
 
+/// A CASE condition and a null-safe compare read a column as WHERE does:
+/// PG lost its type, so citext minded case and LIKE on a bigint failed.
+async fn a_case_condition_keeps_the_column_type(pool: &Pool) {
+    let when = |cond: Filter| {
+        let one = case().when(WhereExpr::Predicate(cond), 1_i64);
+        compare(one.default(0_i64), Op::Eq, 1_i64)
+    };
+    seed_meas(pool, 14, "2024-01-06T10:00:00Z").await;
+    seed_meas(pool, 20, "2024-01-06T11:00:00Z").await;
+    let q = Meas::objects().where_raw(when(Filter::new("n", Op::Like, "%4%")));
+    assert_eq!(q.count(pool).await.expect("LIKE in CASE"), 1);
+
+    fresh_table::<CiName>(pool).await;
+    let name = "bob".to_owned();
+    CiName { id: 1, name }.insert(pool).await.expect("name");
+    let count = |cond: WhereExpr| CiName::objects().where_raw(cond).count(pool);
+    let bob = |op| Filter::new("name", op, "BOB");
+    assert_eq!(count(when(bob(Op::Eq))).await.expect("CASE"), 1, "CASE");
+    let same = count(WhereExpr::Predicate(bob(Op::IsNotDistinctFrom)));
+    assert_eq!(same.await.expect("null-safe"), 1, "IS NOT DISTINCT FROM");
+    let same = count(compare(F("name"), Op::IsNotDistinctFrom, "BOB"));
+    assert_eq!(same.await.expect("null-safe"), 1, "as an expression");
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -1778,6 +1803,7 @@ tri_dialect_test! {
         sign_of_null_is_null,
         a_log_in_a_base_takes_a_float,
         a_position_and_a_json_length_divide_whole,
+        a_case_condition_keeps_the_column_type,
     ],
 }
 

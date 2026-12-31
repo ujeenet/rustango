@@ -12,8 +12,9 @@ use chrono::NaiveDate;
 use std::ops::Bound;
 use std::sync::OnceLock;
 
-use rustango::core::Column as _;
-use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool, Range};
+use rustango::core::case::case;
+use rustango::core::{Column as _, SqlValue, F};
+use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool, Range, UpdaterPool as _};
 use rustango::Model;
 use tokio::sync::Mutex;
 
@@ -164,4 +165,30 @@ async fn range_contains_operator_filters() {
         .map(|e| e.name)
         .collect();
     assert_eq!(names, vec!["small"]);
+}
+
+/// A range binds as text, so PG needs its type in a CASE and a null-safe
+/// compare too.
+#[tokio::test]
+async fn a_range_keeps_its_type_in_case_and_null_safe_compare() {
+    let _g = live_lock().lock().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
+    fresh(&pool).await;
+    let days = || Range::closed_open(date(2025, 1, 1), date(2025, 2, 1));
+    insert(&pool, "a", Range::closed_open(1, 10), days()).await;
+    insert(&pool, "b", Range::closed_open(20, 30), days()).await;
+
+    let wider = case()
+        .when(
+            Event::name.eq("a"),
+            SqlValue::from(Range::closed_open(1, 99)),
+        )
+        .default(F("seats"));
+    let n = Event::objects().update().set_expr("seats", wider);
+    assert_eq!(n.execute(&pool).await.expect("CASE in an UPDATE"), 2);
+    let same = Event::seats.is_not_distinct_from(Range::closed_open(1, 99));
+    let names = Event::objects().where_(same).pluck::<String>("name", &pool);
+    assert_eq!(names.await.expect("IS NOT DISTINCT FROM"), ["a"]);
 }

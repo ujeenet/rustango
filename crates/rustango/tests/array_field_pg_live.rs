@@ -10,8 +10,9 @@
 
 use std::sync::OnceLock;
 
-use rustango::core::Column as _;
-use rustango::sql::{sqlx, Array, Auto, FetcherPool as _, Pool};
+use rustango::core::case::case;
+use rustango::core::{Column as _, SqlValue, TypedFilter, F};
+use rustango::sql::{sqlx, Array, Auto, FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::{sql, Model};
 use tokio::sync::Mutex;
 
@@ -114,7 +115,6 @@ async fn empty_array_round_trips() {
 /// element's type; NULL elements are bound, not dropped.
 #[tokio::test]
 async fn a_mixed_array_is_refused_and_nulls_are_kept() {
-    use rustango::core::SqlValue;
     let _g = live_lock().lock().await;
     let Some(pool) = pool().await else {
         return;
@@ -177,4 +177,39 @@ async fn array_contains_operator_filters() {
         .unwrap()
         .len();
     assert_eq!(n, 2);
+}
+
+/// An empty array says no element type: PG took it as `int4[]`, and a cached
+/// statement kept the type of the first array.
+#[tokio::test]
+async fn an_empty_array_takes_the_type_of_its_column() {
+    let _g = live_lock().lock().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
+    fresh(&pool).await;
+    // One statement text, so the second row meets the first one's plan.
+    insert(&pool, "full", &["a"], &[1]).await;
+    insert(&pool, "empty", &[], &[]).await;
+    insert(&pool, "full again", &["b"], &[2]).await;
+
+    let none = Vec::<String>::new;
+    let title = |f: TypedFilter<Post>| {
+        let q = Post::objects().where_(f).order_by(&[("id", false)]);
+        q.pluck::<String>("title", &pool)
+    };
+    let all = title(Post::tags.array_contains(none())).await;
+    assert_eq!(all.expect("@>").len(), 3);
+    let within = title(Post::tags.array_contained_by(none())).await;
+    assert_eq!(within.expect("<@"), ["empty"]);
+    let shared = title(Post::tags.array_overlap(none())).await;
+    assert!(shared.expect("&&").is_empty());
+
+    let clear = case()
+        .when(Post::title.eq("full"), SqlValue::Array(Vec::new()))
+        .default(F("tags"));
+    let n = Post::objects().update().set_expr("tags", clear);
+    assert_eq!(n.execute(&pool).await.expect("CASE in an UPDATE"), 3);
+    let within = title(Post::tags.array_contained_by(none())).await;
+    assert_eq!(within.expect("<@"), ["full", "empty"]);
 }

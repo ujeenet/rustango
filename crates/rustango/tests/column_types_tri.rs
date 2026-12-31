@@ -2,6 +2,7 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use rustango::core::case::case;
 use rustango::core::{SelectQuery, SqlValue};
 use rustango::orm::audit::{self, AuditLog};
 use rustango::prelude::*;
@@ -307,6 +308,21 @@ async fn orm_refuses_an_unexpanded_list(pool: &Pool) {
     );
 }
 
+/// A CASE of nothing but NULLs has no type of its own; PG took it as text.
+async fn a_case_writes_null_to_a_uuid(pool: &Pool) {
+    seed_tokens(pool).await;
+    let null = case().when(Token::id.eq(ID), SqlValue::Null);
+    let n = Token::objects()
+        .where_(Token::id.eq(ID))
+        .update()
+        .set_expr("parent", null)
+        .execute(pool)
+        .await;
+    assert_eq!(n.expect("update with CASE"), 1);
+    let rows = Token::objects().where_(Token::id.eq(ID)).fetch(pool).await;
+    assert_eq!(rows.expect("fetch")[0].parent, None);
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -320,5 +336,6 @@ tri_dialect_test! {
         auto_uuid_pk_round_trips,
         db_generated_uuid_pk_fills_on_every_backend,
         audit_diff_skips_an_unchanged_uuid,
+        a_case_writes_null_to_a_uuid,
     ],
 }

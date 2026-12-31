@@ -43,10 +43,10 @@ pub enum SqlValue {
     /// element. Used by [`crate::core::Op::ArrayContains`],
     /// `ArrayContainedBy` and `ArrayOverlap` (PG `@>` / `<@` / `&&`).
     ///
-    /// The first element picks the bind type: `I32`, `I64`, `String`
-    /// or `Bool`. Other element types error at bind time. An empty
-    /// array binds as `Vec::<i32>::new()`; PG then infers the element
-    /// type from the clause.
+    /// The first element that is not NULL picks the bind type: `I16`,
+    /// `I32`, `I64`, `String`, `Bool` or `Uuid`. Other element types
+    /// error at bind time. An empty array has no element to ask, so the
+    /// writer casts it to the type of its column.
     Array(Vec<SqlValue>),
     /// PG range literal, bound as text. Postgres casts it to the
     /// column's range type. The string is bound as-is; we never parse

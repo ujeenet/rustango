@@ -243,6 +243,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - PostgreSQL: `distinct_on` works on a column that a joined table has too, when the result leaves that column out. Before, the query failed.
 - PostgreSQL: `lpad`, `rpad`, `repeat`, `substr`, `round_to` and `make_interval` take `i64` numbers and columns. Before, the query failed.
 - PostgreSQL: `log_with_base` takes floats. Before, the query failed.
+- PostgreSQL: a condition inside `CASE WHEN` and `is_distinct_from` treat a column as a plain filter does: case-insensitive text, ranges, and `like` on a number.
+- PostgreSQL: a `CASE` in an update can write NULL, a range or an empty array to a column of any type. Before, the update failed.
+- PostgreSQL: an empty array works in `array_contains`, `array_contained_by` and `array_overlap`, and in a save after a row whose array was not empty. Before, both failed.
 - SQLite: `sign` of NULL is NULL. Before, it was 0.
 - MySQL: `position(..)` and `json_array_length(..)` divided by a whole number give a whole number, as on the other databases.
 
