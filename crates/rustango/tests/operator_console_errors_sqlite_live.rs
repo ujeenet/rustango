@@ -130,6 +130,23 @@ async fn a_failed_tenant_probe_withholds_the_driver_text() {
     assert!(body.contains("Could not read the tenant"), "{body}");
 }
 
+/// A registry that cannot be read is an outage, not "no such tenant".
+#[tokio::test]
+async fn the_hosts_page_tells_an_outage_from_a_missing_tenant() {
+    let b = boot().await;
+    let status = || async {
+        let req = Request::builder()
+            .uri("/orgs/acme/hosts")
+            .header(header::COOKIE, &b.cookie)
+            .body(Body::empty());
+        let resp = b.app.clone().oneshot(req.unwrap()).await.unwrap();
+        resp.status()
+    };
+    assert_eq!(status().await, 404);
+    break_org_table(&b.raw).await;
+    assert_eq!(status().await, 500);
+}
+
 #[tokio::test]
 async fn a_failed_branding_save_withholds_the_driver_text() {
     let b = boot().await;

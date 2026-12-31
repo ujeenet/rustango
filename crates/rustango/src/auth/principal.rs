@@ -19,7 +19,7 @@
 //! }
 //! ```
 
-use crate::auth::ApiKeyId;
+use crate::auth::{bearer, ApiKeyId};
 #[cfg(feature = "mcp")]
 use crate::mcp::auth::McpAgent;
 use axum::extract::FromRequestParts;
@@ -201,7 +201,8 @@ pub struct Unauthenticated;
 
 impl IntoResponse for Unauthenticated {
     fn into_response(self) -> Response {
-        crate::http::api_errors::ApiError::unauthorized("authentication required").into_response()
+        let err = crate::http::api_errors::ApiError::unauthorized("authentication required");
+        bearer::challenge(err.into_response(), bearer::Sent::Nothing)
     }
 }
 
@@ -257,6 +258,7 @@ mod tests {
     async fn the_rejection_is_an_api_error() {
         let r = Unauthenticated.into_response();
         assert_eq!(r.status(), axum::http::StatusCode::UNAUTHORIZED);
+        assert!(r.headers().contains_key("www-authenticate"));
         let b = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
         let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
         assert_eq!(v["error"], "unauthorized");

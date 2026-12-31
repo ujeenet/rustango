@@ -2,6 +2,8 @@
 //! resolves a path. The one copy of these rules.
 
 use crate::http::url_codec;
+#[cfg(any(feature = "tenancy", feature = "admin"))]
+use axum::http::Method;
 
 /// Open-redirect defence. Returns `Some(next)` only for a
 /// same-origin, root-relative path. Rejects:
@@ -86,6 +88,13 @@ pub(crate) fn login_next(next: Option<&str>, login_url: &str, logout_url: &str) 
     // `/login_attempts` is a page like any other.
     let loops = |url: &str| path_is_under(&path, &resolved_path(url));
     (!loops(login_url) && !loops(logout_url)).then_some(next)
+}
+
+/// The page to come back to after a sign-in: what a GET asked for, with its
+/// query. Another method has none; repeating its path as a GET would only 405.
+#[cfg(any(feature = "tenancy", feature = "admin"))]
+pub(crate) fn wanted_page<'a>(method: &Method, wanted: &'a str) -> Option<&'a str> {
+    (method == Method::GET || method == Method::HEAD).then_some(wanted)
 }
 
 /// The path of `next` as a browser resolves it: query and fragment cut,
@@ -175,6 +184,20 @@ mod tests {
     #[test]
     fn safe_next_strips_surrounding_whitespace() {
         assert_eq!(safe_next("  /profile  "), Some("/profile".to_owned()));
+    }
+
+    #[cfg(any(feature = "tenancy", feature = "admin"))]
+    #[test]
+    fn only_a_get_has_a_page_to_come_back_to() {
+        let wanted = "/admin/posts?page=2";
+        for (method, page) in [
+            (Method::GET, Some(wanted)),
+            (Method::HEAD, Some(wanted)),
+            (Method::POST, None),
+            (Method::DELETE, None),
+        ] {
+            assert_eq!(wanted_page(&method, wanted), page, "{method}");
+        }
     }
 
     /// Only the login and logout pages and what is below them loop.

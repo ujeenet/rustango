@@ -385,6 +385,37 @@ async fn the_pending_state_opens_no_page(pool: &Pool) {
     assert!(location(&resp).starts_with("/login?"));
 }
 
+/// A logout also ends a sign-in that still waits for its code.
+async fn a_logout_ends_a_waiting_sign_in(pool: &Pool) {
+    let app = app(pool, false);
+    let op = operator(pool).await;
+    let now = fresh_step().await;
+    let session = password_session(&app, &op).await;
+    let secret = enroll(pool, &app, &op, &session, now).await;
+    let form = |t: u64| {
+        let code = totp::generate_at(&secret, t, Default::default());
+        format!("totp_code={code}&next=/orgs")
+    };
+    let waiting = set_cookie(&password_step(&app, &op).await, PENDING).unwrap();
+    let out = send(&app, "POST", "/logout", &session, String::new()).await;
+    assert_eq!(location(&out), "/login");
+
+    let resp = send(&app, "POST", "/login/totp", &waiting, form(now)).await;
+    assert!(
+        set_cookie(&resp, SESSION).is_none(),
+        "it outlived the logout"
+    );
+    assert!(
+        location(&resp).starts_with("/login?"),
+        "{}",
+        location(&resp)
+    );
+    // A sign-in begun after the logout completes.
+    let fresh = set_cookie(&password_step(&app, &op).await, PENDING).unwrap();
+    let resp = send(&app, "POST", "/login/totp", &fresh, form(now)).await;
+    assert!(set_cookie(&resp, SESSION).is_some(), "{}", location(&resp));
+}
+
 /// Under the required policy, an operator without a device enrolls at sign-in.
 async fn a_required_policy_enrolls_at_sign_in(pool: &Pool) {
     let app = app(pool, true);
@@ -608,6 +639,7 @@ tri_dialect_test!(
         without_a_key_the_page_says_how_to_set_it,
         enroll_sign_in_replay_disable,
         the_pending_state_opens_no_page,
+        a_logout_ends_a_waiting_sign_in,
         a_required_policy_enrolls_at_sign_in,
         a_code_sign_in_upgrades_a_weak_hash,
         another_operator_resets_a_lost_device,

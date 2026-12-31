@@ -17,16 +17,16 @@ use super::totp_store::AdminTotp;
 use super::{helpers, templates};
 #[cfg(feature = "admin-staff")]
 use crate::auth::grants::ReadError;
-#[cfg(feature = "totp")]
-use crate::auth::login_throttle::LoginAttempt;
 use crate::auth::login_throttle::{ClientIp, LoginRefused, LoginScope};
+#[cfg(feature = "totp")]
+use crate::auth::login_throttle::{CodeStep, LoginAttempt};
 use crate::auth::passwords::PasswordError;
 #[cfg(feature = "totp")]
 use crate::auth::totp::TotpSecret;
 use crate::auth::{login_throttle, password_validators, passwords, signed_cookie};
 use crate::forms::csrf;
 use crate::orm::audit::AuditSource;
-use crate::orm::signals::auth::meta_from_parts;
+use crate::orm::signals::auth::meta_of;
 use crate::sql::Pool;
 use crate::{sql, styles};
 use chrono::{DateTime, Utc};
@@ -342,7 +342,7 @@ async fn login_submit(
     use crate::orm::signals::auth::UserLoggedInContext;
     let door = LoginDoor {
         source: "admin",
-        request: meta_from_parts(&extensions, &headers, Some("/login")),
+        request: meta_of(&uri, &extensions, &headers),
         tenant: state.config.tenant.clone(),
     };
 
@@ -443,13 +443,20 @@ async fn login_submit(
 
     // Verify before the active check, so active and inactive accounts
     // take the same time.
-    let (password_ok, upgrade) = match passwords::verify_login(&form.password, stored_hash).await {
+    let (password_ok, upgrade) = match passwords::check_login_in(
+        passwords::HashLane::Login,
+        &form.password,
+        stored_hash,
+        AdminUser::SCHEMA,
+        id,
+    )
+    .await
+    {
         Ok(outcome) => (
             outcome.is_match(),
-            crate::auth::passwords::Upgrade::of(&outcome, &form.password),
+            passwords::Upgrade::of(&outcome, &form.password),
         ),
-        Err(PasswordError::Busy) => return LoginRefused::Busy.into_response(),
-        Err(_) => (false, None),
+        Err(_) => return LoginRefused::Busy.into_response(),
     };
     // Only after a right password, so the refusal reads as a wrong one.
     #[cfg(feature = "sso")]
@@ -523,10 +530,10 @@ async fn login_submit(
             if !accepted {
                 // A wrong code counts; a missing one is just the prompt
                 // and spends no limit tokens.
-                if code.is_empty() {
-                    attempt.prompted().await;
-                } else {
-                    attempt.failed().await;
+                attempt
+                    .settle_code(Some(false), code, CodeStep::SignIn)
+                    .await;
+                if !code.is_empty() {
                     let source = AuditSource::User { id: id.to_string() };
                     account_audit_as(&state, id, source, "totp_failed").await;
                     door.failed(&form.username, AuthFailureReason::InvalidCredentials)
@@ -566,7 +573,7 @@ async fn login_submit(
     let auth_hash = PasswordFingerprint::of(&secret, stored_hash);
     let cookie_value = session::encode(
         &secret,
-        session::CookieUser::new(id, form.username.clone(), is_superuser),
+        session::CookieUser::new(id, stored_name.to_owned(), is_superuser),
         &auth_hash,
         sessions_revoked_at(&row).unwrap_or_default(),
         state.config.idle,
@@ -586,7 +593,7 @@ async fn login_submit(
     send_user_logged_in(UserLoggedInContext {
         source: "admin",
         user_id: id,
-        username: form.username.clone(),
+        username: stored_name.to_owned(),
         is_superuser,
         request: door.request,
         tenant: state.config.tenant.clone(),
@@ -659,13 +666,12 @@ async fn change_password_submit(
         .get("username")
         .and_then(|v| v.as_str())
         .unwrap_or_default();
-    let verify = async {
-        match passwords::verify_async(&form.current_password, stored_hash).await {
-            Ok(ok) => Ok(ok),
-            Err(PasswordError::Busy) => Err(LoginRefused::Busy),
-            Err(_) => Ok(false),
-        }
-    };
+    let verify = passwords::verify_current(
+        &form.current_password,
+        stored_hash,
+        AdminUser::SCHEMA,
+        user_id,
+    );
     let ok = match login_throttle::shared()
         .verify_current_password(&LoginScope::Admin, &ip, username, verify)
         .await
@@ -870,7 +876,6 @@ async fn totp_enroll_form(state: AppState) -> Response {
 /// Report an account page's code check: it never clears password failures.
 #[cfg(feature = "totp")]
 async fn settle_code(attempt: LoginAttempt, ok: Option<bool>, code: &str) {
-    use crate::auth::login_throttle::CodeStep;
     attempt.settle_code(ok, code, CodeStep::Account).await;
 }
 
@@ -894,6 +899,9 @@ async fn totp_reenroll(
     settle_code(attempt, ok, code).await;
     match started {
         Ok(Reenroll::Refused) => {
+            if !code.is_empty() {
+                totp_audit(state, session, user_id, "totp_failed").await;
+            }
             let msg = "Enter a current code from your authenticator to re-enroll.";
             return Html(render_totp_enroll(state, true, "", "", Some(msg), None)).into_response();
         }
@@ -1091,12 +1099,13 @@ async fn totp_disable_submit(
 
 async fn logout_submit(
     State(state): State<AppState>,
+    uri: Uri,
     extensions: Extensions,
     headers: HeaderMap,
 ) -> Response {
     use crate::orm::signals::auth::send_user_logged_out;
     use crate::orm::signals::auth::UserLoggedOutContext;
-    let meta = meta_from_parts(&extensions, &headers, Some("/logout"));
+    let meta = meta_of(&uri, &extensions, &headers);
 
     let decoded = state.config.session_secret.as_ref().and_then(|secret| {
         let val = cookies::cookie_from_headers(&headers, SESSION_COOKIE)?;
@@ -1258,7 +1267,15 @@ async fn live_session(gate: &SessionGate, cookie: Option<&str>) -> Result<Visito
         // Password changed / logged out / user deleted / deactivated → force re-login.
         GateCheck::Reject => return Ok(Visitor::SignedOut(None)),
         // Row found + fingerprint matches: trust the LIVE flag.
-        GateCheck::Live { is_superuser, .. } => session.is_superuser = is_superuser,
+        // And the stored name, which locks and logs go by.
+        GateCheck::Live {
+            is_superuser,
+            username,
+            ..
+        } => {
+            session.is_superuser = is_superuser;
+            session.username = username;
+        }
         GateCheck::DbError(e) => {
             return Err(error_pages::with_page_words(
                 ApiError::outage("admin session check", e).into_response(),
@@ -1434,9 +1451,8 @@ impl SessionGate {
         wanted: &str,
         why: Option<Ended>,
     ) -> Response {
-        let next = (request.method() == axum::http::Method::GET)
-            .then(|| local_path::login_next(Some(wanted), &self.login_path, &self.logout_path))
-            .flatten();
+        let page = local_path::wanted_page(request.method(), wanted);
+        let next = local_path::login_next(page, &self.login_path, &self.logout_path);
         let query: Vec<String> = next
             .iter()
             .map(|n| format!("next={}", url_codec::url_encode(n)))
@@ -1501,10 +1517,12 @@ fn cookie_value(req: &Request<Body>) -> Option<&str> {
 
 /// Outcome of the gate's per-request liveness lookup.
 enum GateCheck {
-    /// Row found and the session survives. Carries the live `is_superuser`,
-    /// so the gate does not trust the cookie's copy, and the logout cut-off.
+    /// Row found and the session survives. Carries the live `is_superuser`
+    /// and username, so the gate does not trust the cookie's copies, and the
+    /// logout cut-off.
     Live {
         is_superuser: bool,
+        username: String,
         sessions_revoked_at: Option<DateTime<Utc>>,
     },
     /// Force a re-login: password changed, logged out, user deleted, or
@@ -1567,8 +1585,10 @@ async fn live_check(
                 .get("is_superuser")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            let username = row.get("username").and_then(Value::as_str);
             GateCheck::Live {
                 is_superuser,
+                username: username.unwrap_or_default().to_owned(),
                 sessions_revoked_at: revoked_at,
             }
         }

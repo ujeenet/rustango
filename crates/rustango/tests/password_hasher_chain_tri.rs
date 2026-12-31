@@ -17,8 +17,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{header, request::Parts, Request};
+use axum::http::{header, request::Parts, Request, StatusCode};
 use axum::Router;
+use base64::Engine as _;
 use rustango::admin::AdminUser;
 use rustango::auth::password_hashers::{
     Argon2idHasher, HasherError, PasswordHasher, PasswordHasherChain,
@@ -253,10 +254,7 @@ async fn the_admin_login_moves_bcrypt_to_argon2id(pool: &Pool) {
     admin.username = unique("adm");
     admin.password_hash = bcrypt_hash();
     admin.insert(pool).await.expect("seed admin");
-    let app = rustango::admin::Builder::new(pool.clone())
-        .admin_prefix("")
-        .with_session_auth(SessionSecret::from_bytes(vec![7u8; 32]))
-        .build();
+    let app = bare_admin(pool);
     let form = format!(
         "username={}&password={pw_laravel_pass_123}&_csrf=t",
         admin.username,
@@ -280,7 +278,6 @@ async fn the_admin_login_moves_bcrypt_to_argon2id(pool: &Pool) {
 
 /// HTTP Basic accepts the old hash; like a weak argon2id one, it is not rewritten here.
 async fn basic_auth_accepts_bcrypt(pool: &Pool) {
-    use base64::Engine as _;
     let user = seed_user(pool, bcrypt_hash()).await;
     let n = UNIQ.fetch_add(1, Ordering::SeqCst);
     let addr: std::net::SocketAddr = format!("10.63.{}.{}:1", (n >> 8) & 255, n & 255)
@@ -348,6 +345,127 @@ async fn the_tenant_admin_login_moves_bcrypt_to_argon2id<DB: TenantDb>(tt: &TwoT
     );
 }
 
+/// What a refused sign-in shows: status, where to, body. The signature of a
+/// message and the form's token differ each time and are cut.
+async fn shown(res: Response) -> (StatusCode, String, String) {
+    let to = res.headers().get(header::LOCATION);
+    let to = to.map_or("", |v| v.to_str().unwrap());
+    let to = to
+        .split("&flash_exp=")
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let status = res.status();
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20).await;
+    let body = String::from_utf8_lossy(&body.unwrap()).into_owned();
+    let lines = body.lines().filter(|l| !l.contains("name=\"_csrf\""));
+    let body = lines.collect::<Vec<_>>().join("\n");
+    (status, to, body)
+}
+
+/// A stored hash no hasher reads answers like an unknown name, so it does not
+/// show that the account exists.
+async fn an_unreadable_hash_answers_like_an_unknown_user(pool: &Pool) {
+    let password = secrets::password("laravel-pass-123");
+    let user = seed_user(pool, "x".into()).await;
+    let got = authenticate_user(pool, &slug(), &user.username, &password).await;
+    assert!(got.expect("no error for the caller to show").is_none());
+    let mut op = Operator::new(unique("op"), "x");
+    op.insert(pool).await.expect("seed operator");
+    let got = authenticate_operator(pool, &op.username, &password).await;
+    assert!(got.expect("no error for the caller to show").is_none());
+
+    let mut admin = testkit::admin_user();
+    admin.username = unique("adm");
+    admin.password_hash = "x".into();
+    admin.insert(pool).await.expect("seed admin");
+    let app = bare_admin(pool);
+    let mut answers = Vec::new();
+    let unknown = unique("adm");
+    for name in [&admin.username, &unknown] {
+        let form = format!("username={name}&password={password}&_csrf=t");
+        let res = post(&app, "/login", "admin.test", form).await;
+        let (status, to, body) = shown(res).await;
+        answers.push((status, to, body.replace(name.as_str(), "NAME")));
+    }
+    assert_eq!(answers[0], answers[1]);
+}
+
+/// The same on the tenant admin's form and its JWT login.
+async fn a_tenant_door_hides_an_unreadable_hash<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    configure();
+    let a = tt.pool(Side::A).await.unwrap();
+    let secret = SessionSecret::from_bytes(b"tenant-admin-session-secret-32b!".to_vec());
+    let admin = tenant_admin(tt.pools().clone(), tt.registry_url(), &secret);
+    let user = seed_user(&a, "x".into()).await;
+    let mut answers = Vec::new();
+    let unknown = unique("u");
+    for name in [&user.username, &unknown] {
+        let password = secrets::password("laravel-pass-123");
+        let form = format!("username={name}&password={password}&_csrf=t");
+        let res = post(&admin, "/__login", tt.host(Side::A), form).await;
+        answers.push(shown(res).await);
+    }
+    assert_eq!(answers[0].0, StatusCode::SEE_OTHER);
+    assert_eq!(answers[0], answers[1]);
+}
+
+/// A change-password form reads the current password with the same chain as
+/// the sign-in: an old hash is no wrong password.
+async fn change_password_accepts_a_bcrypt_hash(pool: &Pool) {
+    let mut admin = testkit::admin_user();
+    admin.username = unique("adm");
+    admin.password_hash = bcrypt_hash();
+    admin.insert(pool).await.expect("seed admin");
+    let args = [
+        "change-password".into(),
+        admin.username.clone(),
+        "--current".into(),
+        secrets::password("laravel-pass-123"),
+        "--password".into(),
+        secrets::password("another-pass-456"),
+    ];
+    let (dir, mut out) = (std::path::Path::new("./migrations"), Vec::new());
+    rustango::manage::migrate::run_with_writer(pool, dir, args, &mut out)
+        .await
+        .expect("the right password was refused");
+}
+
+/// The session and the page name an admin as stored, not as typed. Only a
+/// case-insensitive database lets the other spelling in.
+async fn an_admin_session_carries_the_stored_name(pool: &Pool) {
+    let mut admin = testkit::admin_user();
+    admin.username = unique("adm");
+    admin.password_hash = bcrypt_hash();
+    admin.insert(pool).await.expect("seed admin");
+    let app = bare_admin(pool);
+    let form = format!(
+        "username={}&password={}&_csrf=t",
+        admin.username.to_uppercase(),
+        secrets::password("laravel-pass-123")
+    );
+    let res = post(&app, "/login", "admin.test", form).await;
+    let cookie = res.headers().get_all(header::SET_COOKIE).iter();
+    let cookie = cookie
+        .filter_map(|v| v.to_str().ok()?.strip_prefix("rustango_admin_session="))
+        .next();
+    let Some(cookie) = cookie else {
+        assert_ne!(pool.dialect().name(), "mysql", "{}", res.status());
+        return;
+    };
+    let body = cookie.split('.').next().unwrap();
+    let json = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(body);
+    let json = String::from_utf8(json.unwrap()).unwrap();
+    assert!(json.contains(&admin.username), "{json}");
+}
+
+fn bare_admin(pool: &Pool) -> Router {
+    rustango::admin::Builder::new(pool.clone())
+        .admin_prefix("")
+        .with_session_auth(SessionSecret::from_bytes(vec![7u8; 32]))
+        .build()
+}
+
 fn tenant_admin<DB: TenantDb>(
     pools: Arc<TenantPools<DB>>,
     url: &str,
@@ -372,11 +490,17 @@ tri_dialect_test! {
         an_operator_login_moves_bcrypt_to_argon2id,
         the_admin_login_moves_bcrypt_to_argon2id,
         basic_auth_accepts_bcrypt,
+        an_unreadable_hash_answers_like_an_unknown_user,
+        change_password_accepts_a_bcrypt_hash,
+        an_admin_session_carries_the_stored_name,
     ],
 }
 
 rustango::two_tenants_test! {
-    scenarios: [the_tenant_admin_login_moves_bcrypt_to_argon2id],
+    scenarios: [
+        the_tenant_admin_login_moves_bcrypt_to_argon2id,
+        a_tenant_door_hides_an_unreadable_hash,
+    ],
 }
 
 /// Schema mode: the upgrade lands in the tenant's own schema.

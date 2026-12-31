@@ -408,6 +408,7 @@ async fn totp_page(app: &Router, cookies: &str, form: Option<String>) -> String 
 #[tokio::test]
 async fn reenroll_needs_a_current_code() {
     let (pool, _alice) = seed().await;
+    audit::ensure_table(&pool).await.unwrap();
     let (id, secret) = enrolled_user(&pool, "erin1776").await;
     let app = router(pool.clone());
     let csrf = fetch_csrf(&app).await;
@@ -435,6 +436,9 @@ async fn reenroll_needs_a_current_code() {
         assert!(!html.contains("Setup key"), "re-enroll started by {body}");
     }
 
+    // The two codes sent and refused are on the trail; asking is not.
+    assert_eq!(failed_rows(&pool, id).await, 2, "re-enroll");
+
     let next = totp::generate_at(&secret, now + 30, Default::default());
     let html = totp_page(
         &app,
@@ -443,6 +447,41 @@ async fn reenroll_needs_a_current_code() {
     )
     .await;
     assert!(html.contains("Setup key"), "a fresh code must start it");
+}
+
+/// Wrong codes at sign-in are code failures: a right code on the account page
+/// clears them, as it clears its own.
+#[tokio::test]
+async fn a_right_code_clears_wrong_sign_in_codes() {
+    let (pool, _alice) = seed().await;
+    let (_id, secret) = enrolled_user(&pool, "ivan1776").await;
+    let app = router(pool);
+    let csrf = fetch_csrf(&app).await;
+    let now = unix_now();
+    let at = |t: u64| totp::generate_at(&secret, t, Default::default());
+    let session = session_cookie(&app, &csrf, "ivan1776", &at(now)).await;
+    let wrong = (0..1_000_000u32)
+        .map(|n| format!("{n:06}"))
+        .find(|c| {
+            ![now - 30, now, now + 30, now + 60]
+                .iter()
+                .any(|t| *c == at(*t))
+        })
+        .unwrap();
+    let password = secrets::password("correct horse");
+    // One short of the lock, twice.
+    for n in 0..4 {
+        let (status, _) = login(&app, &csrf, "ivan1776", &password, &wrong).await;
+        assert_ne!(status, StatusCode::TOO_MANY_REQUESTS, "first round, {n}");
+    }
+    let cookies = format!("rustango_csrf={csrf}; {session}");
+    let right = format!("_csrf={csrf}&reset=1&totp_code={}", at(now + 30));
+    let html = totp_page(&app, &cookies, Some(right)).await;
+    assert!(html.contains("Setup key"), "the code was refused: {html}");
+    for n in 0..4 {
+        let (status, _) = login(&app, &csrf, "ivan1776", &password, &wrong).await;
+        assert_ne!(status, StatusCode::TOO_MANY_REQUESTS, "second round, {n}");
+    }
 }
 
 /// Wrong step-up codes lock the account like wrong login codes.

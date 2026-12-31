@@ -1450,6 +1450,7 @@ async fn an_anonymous_refusal_is_401_and_a_permission_refusal_is_403() {
         "a policy that said `Unauthenticated` got a 403, so a token client never \
          refreshes and the member is silently logged out"
     );
+    assert_eq!(anon.headers()["www-authenticate"], "Bearer");
 
     let known = app
         .oneshot(

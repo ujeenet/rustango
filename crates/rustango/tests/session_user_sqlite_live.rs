@@ -567,3 +567,62 @@ async fn session_user_malformed_cookie_returns_none_on_sqlite() {
         "SessionUser should swallow malformed cookies and return None",
     );
 }
+
+/// A user row that cannot be read signs the visitor out, and the log says why.
+#[cfg(feature = "runtime")]
+#[tokio::test]
+async fn an_unreadable_session_user_is_logged() {
+    use rustango::tenancy::session;
+    use rustango::tenancy::tenant_console::{encode, PasswordFingerprint, COOKIE_NAME};
+    let logs = testkit::CaptureWriter::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    // A tenant database without a users table.
+    let secret = SessionSecret::from_bytes(b"test_tenant_session_secret_32by!".to_vec());
+    let registry = SqlitePool::connect("sqlite::memory:").await.unwrap();
+    let app = app_with(
+        whoami,
+        registry,
+        fake_sqlite_org(),
+        secret.clone(),
+        secret.clone(),
+    );
+    let session = TenantSessionPayload::new(
+        UserId::new(1),
+        &TenantSlug::new(1, "acme"),
+        3600,
+        PasswordFingerprint::of(&secret, "hash"),
+    );
+    let cookie = format!("{COOKIE_NAME}={}", encode(&secret, &session));
+    assert_eq!(whoami_with(&app, &cookie).await, "anon");
+
+    // Nor has the registry an operators table.
+    async fn operator(SessionOperator(op): SessionOperator) -> String {
+        op.map_or_else(|| "anon".to_owned(), |o| o.username)
+    }
+    let registry = SqlitePool::connect("sqlite::memory:").await.unwrap();
+    let app = app_with(
+        operator,
+        registry,
+        fake_sqlite_org(),
+        secret.clone(),
+        secret.clone(),
+    );
+    let login = SessionPayload::new(1, 3600, PasswordFingerprint::of(&secret, "hash"));
+    let cookie = format!(
+        "{}={}",
+        session::COOKIE_NAME,
+        session::encode(&secret, &login)
+    );
+    assert_eq!(whoami_with(&app, &cookie).await, "anon");
+
+    let logs = logs.contents();
+    for line in ["session user not read", "session operator not read"] {
+        assert!(logs.contains("ERROR") && logs.contains(line), "{logs}");
+    }
+}

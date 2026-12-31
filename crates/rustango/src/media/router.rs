@@ -99,6 +99,7 @@
 //! the admin already uses. It is table-level, not row-level — see its
 //! docs for what that does and does not cover.
 
+use crate::auth::bearer;
 #[cfg(feature = "tenancy")]
 use crate::auth::AuthenticatedUser;
 use crate::http::url_codec;
@@ -979,13 +980,14 @@ pub fn media_router_with<A: MediaAuthorizer>(manager: MediaManager, authorizer: 
                     // 401 means "authenticate", 403 means "you may
                     // not". A token client treats 401 as its cue to
                     // refresh.
-                    return match decision {
+                    let err = match decision {
                         MediaDecision::Unauthenticated => {
                             ApiError::unauthorized("authentication required")
                         }
                         _ => ApiError::forbidden("not authorized for this media operation"),
-                    }
-                    .into_response();
+                    };
+                    let sent = bearer::Sent::of(&parts.headers);
+                    return bearer::challenge(err.into_response(), sent);
                 }
                 // Replacing tags may create new ones: say whether the
                 // caller may, for the handler to check new slugs.

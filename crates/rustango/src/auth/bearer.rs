@@ -2,9 +2,19 @@
 
 use axum::http::header::AUTHORIZATION;
 use axum::http::HeaderMap;
-#[cfg(any(feature = "tenancy", feature = "admin", feature = "mcp"))]
+#[cfg(any(
+    feature = "tenancy",
+    feature = "admin",
+    feature = "mcp",
+    feature = "template_views"
+))]
 use axum::http::{header::WWW_AUTHENTICATE, HeaderValue, StatusCode};
-#[cfg(any(feature = "tenancy", feature = "admin", feature = "mcp"))]
+#[cfg(any(
+    feature = "tenancy",
+    feature = "admin",
+    feature = "mcp",
+    feature = "template_views"
+))]
 use axum::response::Response;
 
 /// The bearer token in `headers`. The scheme is case-insensitive
@@ -24,11 +34,25 @@ pub fn token(headers: &HeaderMap) -> Option<&str> {
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 
-#[cfg(any(feature = "tenancy", feature = "admin", feature = "mcp"))]
+#[cfg(any(
+    feature = "tenancy",
+    feature = "admin",
+    feature = "mcp",
+    feature = "template_views"
+))]
 pub(crate) use challenge::{challenge, Sent};
 
 /// The 401 challenge, for the auth layers that send one.
-#[cfg(any(feature = "tenancy", feature = "admin", feature = "mcp"))]
+#[cfg(any(
+    feature = "tenancy",
+    feature = "admin",
+    feature = "mcp",
+    feature = "template_views"
+))]
+#[cfg_attr(
+    not(any(feature = "tenancy", feature = "admin", feature = "mcp")),
+    allow(dead_code)
+)]
 mod challenge {
     use super::{token, HeaderMap, HeaderValue, Response, StatusCode, WWW_AUTHENTICATE};
 

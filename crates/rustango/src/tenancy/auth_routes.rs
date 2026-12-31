@@ -44,10 +44,10 @@ use crate::auth::login_throttle::LoginAttempt;
 use crate::auth::login_throttle::{ClientIp, LoginDoor, LoginScope};
 #[cfg(feature = "sso")]
 use crate::auth::sso::policy::LoginPage;
-use crate::auth::{bearer, signed_cookie, User};
+use crate::auth::{bearer, passwords, signed_cookie, User};
 use crate::http::api_errors::ApiError;
 use crate::middleware::rate_limit::RateLimitLayer;
-use crate::orm::signals::auth::{meta_from_parts, AuthFailureReason, UserLoggedInContext};
+use crate::orm::signals::auth::{meta_of, AuthFailureReason, AuthRequestMeta, UserLoggedInContext};
 use crate::sql::{ExecError, Pool};
 use crate::tenancy;
 #[cfg(feature = "sso")]
@@ -63,7 +63,7 @@ use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, Request, State};
 use axum::http::request::Parts;
-use axum::http::{Extensions, HeaderMap, StatusCode};
+use axum::http::{Extensions, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -413,9 +413,10 @@ impl JwtAuth {
         router
             .with_state(self.clone())
             // Tokens and the user's identity: no cache keeps them.
-            .layer(axum::middleware::map_response(
-                crate::http::vary::token_reply,
-            ))
+            .layer(axum::middleware::map_response(|resp| async {
+                // A refused sign-in is a 401 too, and each names its scheme.
+                bearer::challenge(crate::http::vary::token_reply(resp).await, Sent::Nothing)
+            }))
     }
 
     /// The lifecycle behind this auth, e.g. to mint a token in a test.
@@ -717,19 +718,21 @@ fn login<T: Into<TenantScope>>(
     State(auth): State<JwtAuth>,
     t: T,
     ip: ClientIp,
+    uri: Uri,
     extensions: Extensions,
     headers: HeaderMap,
     Json(body): Json<LoginInput>,
 ) -> impl Future<Output = Result<Json<LoginOutput>, Response>> + Send {
-    login_in(auth, t.into(), ip, extensions, headers, body)
+    let request = meta_of(&uri, &extensions, &headers);
+    login_in(auth, t.into(), ip, request, extensions, body)
 }
 
 async fn login_in(
     auth: JwtAuth,
     t: TenantScope,
     ip: ClientIp,
+    request: AuthRequestMeta,
     extensions: Extensions,
-    headers: HeaderMap,
     body: LoginInput,
 ) -> Result<Json<LoginOutput>, Response> {
     use crate::auth::login_throttle::LoginRefused;
@@ -738,7 +741,7 @@ async fn login_in(
     let tenant = bound_tenant(&auth, &t)?;
     let door = LoginDoor {
         source: "jwt",
-        request: meta_from_parts(&extensions, &headers, Some("/auth/login")),
+        request,
         tenant: Some(t.org.slug.clone()),
     };
 
@@ -776,10 +779,11 @@ async fn login_in(
 
     // Verify before the active check so active vs inactive accounts take
     // the same time (audit H1).
-    let outcome = password::verify_login_in(
-        crate::tenancy::password::HashLane::Login,
+    let outcome = password::check_login_in::<User>(
+        password::HashLane::Login,
         &body.password,
         &user.password_hash,
+        &user.id,
     )
     .await
     .map_err(busy)?;
@@ -837,12 +841,12 @@ async fn login_in(
         }
     };
     attempt.succeeded().await;
-    user.password_hash = crate::auth::passwords::store_upgrade(
+    user.password_hash = passwords::store_upgrade(
         t.pool(),
         <User as crate::core::Model>::SCHEMA,
         uid,
         &user.password_hash,
-        crate::auth::passwords::Upgrade::of(&outcome, &body.password),
+        passwords::Upgrade::of(&outcome, &body.password),
     )
     .await;
 
@@ -1247,19 +1251,20 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for LogoutBody {
 fn logout<T: Into<TenantScope>>(
     State(auth): State<JwtAuth>,
     t: T,
+    uri: Uri,
     extensions: Extensions,
     headers: HeaderMap,
     bearer: Bearer,
     body: LogoutBody,
 ) -> impl Future<Output = Result<StatusCode, Response>> + Send {
-    logout_in(auth, t.into(), extensions, headers, bearer, body)
+    let request = meta_of(&uri, &extensions, &headers);
+    logout_in(auth, t.into(), request, bearer, body)
 }
 
 async fn logout_in(
     auth: JwtAuth,
     t: TenantScope,
-    extensions: Extensions,
-    headers: HeaderMap,
+    request: AuthRequestMeta,
     bearer: Bearer,
     body: LogoutBody,
 ) -> Result<StatusCode, Response> {
@@ -1280,14 +1285,10 @@ async fn logout_in(
     // expired token falls through to a best-effort revoke as before.)
     if let Some(c) = &claims {
         if !ours(c) {
-            return Err(err(
-                StatusCode::UNAUTHORIZED,
-                "token issued for a different tenant",
-            ));
+            return Err(unauthorized("token issued for a different tenant"));
         }
     }
     let user_id = claims.map(|c| c.sub);
-    let meta = meta_from_parts(&extensions, &headers, Some("/auth/logout"));
     let (refresh, unread) = match body.0 {
         Ok(input) => (input.and_then(|i| i.refresh), None),
         Err(refusal) => (None, Some(refusal)),
@@ -1338,7 +1339,7 @@ async fn logout_in(
         source: "jwt",
         user_id,
         username: None,
-        request: meta,
+        request,
         tenant: Some(t.org.slug.clone()),
     })
     .await;
@@ -1781,8 +1782,7 @@ mod tests {
             let _ = logout_in(
                 auth.clone(),
                 scope(),
-                Extensions::new(),
-                HeaderMap::new(),
+                AuthRequestMeta::default(),
                 Bearer(pair.access.clone()),
                 LogoutBody(Ok(Some(out))),
             )
@@ -1857,8 +1857,7 @@ mod tests {
         let resp = logout_in(
             auth.clone(),
             TenantScope::for_test(org(), pool.clone()),
-            Extensions::new(),
-            HeaderMap::new(),
+            AuthRequestMeta::default(),
             Bearer(pair.access.clone()),
             LogoutBody(Ok(Some(out))),
         )
@@ -1996,8 +1995,7 @@ mod tests {
         let resp = logout_in(
             auth.clone(),
             TenantScope::for_test(org(), pool.clone()),
-            Extensions::new(),
-            HeaderMap::new(),
+            AuthRequestMeta::default(),
             Bearer(pair.access.clone()),
             LogoutBody(Ok(None)),
         )

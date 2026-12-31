@@ -224,9 +224,10 @@ pub async fn change_password_cmd<W: Write + Send>(
         ));
     }
     let user = admin_named(pool, "change-password", &username).await?;
-    let ok = passwords::verify_async(&current, &user.password_hash)
+    let ok = passwords::verify_login(&current, &user.password_hash)
         .await
-        .map_err(|e| MigrateError::Validation(format!("change-password: {e}")))?;
+        .map_err(|e| MigrateError::Validation(format!("change-password: {e}")))?
+        .is_match();
     if !ok {
         return Err(MigrateError::Validation(
             "change-password: current password did not match".into(),

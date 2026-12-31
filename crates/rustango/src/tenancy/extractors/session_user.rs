@@ -40,6 +40,8 @@ use crate::tenancy::auth::{Operator, User};
 use crate::tenancy::middleware::{request_org, request_pool, session_keys};
 use crate::tenancy::{operator_console, session, tenant_console};
 
+const LOG: &str = "rustango::tenancy::session";
+
 // ------------------------------------------------------------------ SessionUser
 
 /// Reads the `rustango_tenant_session` cookie and returns the
@@ -58,7 +60,12 @@ impl<S: Send + Sync> FromRequestParts<S> for SessionUser {
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        Ok(SessionUser(Self::read(parts).await.unwrap_or(None)))
+        let user = Self::read(parts).await.unwrap_or_else(|e| {
+            // Never a rejection, so the log is where an outage shows.
+            tracing::error!(target: LOG, error = %e, "session user not read; the visitor counts as signed out");
+            None
+        });
+        Ok(SessionUser(user))
     }
 }
 
@@ -167,7 +174,10 @@ impl<S: Send + Sync> FromRequestParts<S> for SessionOperator {
             .where_(Operator::id.eq(payload.oid))
             .fetch(&keys.registry)
             .await
-            .unwrap_or_default();
+            .unwrap_or_else(|e| {
+                tracing::error!(target: LOG, error = %e, "session operator not read; the visitor counts as signed out");
+                Vec::new()
+            });
 
         let op = ops.into_iter().next().filter(|o| {
             o.active

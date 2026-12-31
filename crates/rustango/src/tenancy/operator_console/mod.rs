@@ -82,14 +82,15 @@ use super::routes::RouteConfig;
 use crate::admin::shown;
 use crate::api::pagination::PageMark;
 use crate::auth::login_throttle::{ClientIp, LoginDoor, LoginRefused, LoginScope};
-use crate::auth::signed_cookie;
+use crate::auth::{passwords, signed_cookie};
 use crate::core::tenant::Org;
 use crate::core::Column as _;
 use crate::core::{Assignment, ModelSchema, SqlValue, WhereExpr};
 use crate::error::body;
 use crate::forms::csrf;
-use crate::http::{cookies, Form};
+use crate::http::{cookies, local_path, Form};
 use crate::middleware::access_log::AccessLogLayer;
+use crate::orm::signals::auth::meta_of;
 use crate::server::{welcome, DocsLink};
 use crate::tenancy::provision::TenantProvisioner;
 use crate::tenancy::server::LinkApex;
@@ -451,6 +452,13 @@ where
     E: crate::sql::RetryError + fmt::Display,
 {
     crate::http::api_errors::ApiError::page_fault(context, e)
+}
+
+/// `e`'s own text when the operator can act on it, else `what` with the cause
+/// logged and withheld.
+fn explained(context: &str, slug: &str, what: &str, e: &TenancyError) -> String {
+    e.user_facing()
+        .unwrap_or_else(|| withheld(context, slug, what, e))
 }
 
 /// Operator text for a failure whose cause is logged, not shown.
@@ -822,7 +830,7 @@ fn router_unlogged(
             )
             .route(
                 at("/account/totp/disable"),
-                get(totp_post_only_redirect).post(totp::account_disable),
+                get(post_only_redirect).post(totp::account_disable),
             );
     }
     // Registry-wide shared SSO providers (admin-sso): every operator sees
@@ -848,7 +856,7 @@ fn router_unlogged(
     if edit_enabled {
         private = private.route(
             at("/operators/{id}/reset-totp"),
-            get(op_post_only_redirect).post(operators::operator_reset_totp),
+            get(post_only_redirect).post(operators::operator_reset_totp),
         );
     }
     if edit_enabled {
@@ -862,15 +870,15 @@ fn router_unlogged(
             // warming needs no migrations directory.
             .route(
                 at("/orgs/prewarm"),
-                get(orgs_post_only_redirect).post(prewarm_pools),
+                get(post_only_redirect).post(prewarm_pools),
             )
             .route(
                 at("/operators/{id}/active"),
-                get(op_post_only_redirect).post(operators::operator_set_active),
+                get(post_only_redirect).post(operators::operator_set_active),
             )
             .route(
                 at("/operators/{id}/reset-password"),
-                get(op_post_only_redirect).post(operators::operator_reset_password),
+                get(post_only_redirect).post(operators::operator_reset_password),
             )
             .route(
                 at("/orgs/{slug}/edit"),
@@ -884,11 +892,11 @@ fn router_unlogged(
             // do, and a read-only console must not offer it.
             .route(
                 at("/orgs/{slug}/deactivate"),
-                get(org_post_only_redirect).post(decommission::deactivate),
+                get(post_only_redirect).post(decommission::deactivate),
             )
             .route(
                 at("/orgs/{slug}/purge"),
-                get(org_post_only_redirect).post(decommission::purge),
+                get(post_only_redirect).post(decommission::purge),
             )
             // Probing an existing tenant, as opposed to the create
             // form's probe of a URL being typed.
@@ -903,15 +911,15 @@ fn router_unlogged(
             .route(at("/orgs/{slug}/hosts"), get(hosts::org_hosts_view))
             .route(
                 at("/orgs/{slug}/hosts/add"),
-                get(org_post_only_redirect).post(hosts::org_hosts_add),
+                get(post_only_redirect).post(hosts::org_hosts_add),
             )
             .route(
                 at("/orgs/{slug}/hosts/remove"),
-                get(org_post_only_redirect).post(hosts::org_hosts_remove),
+                get(post_only_redirect).post(hosts::org_hosts_remove),
             )
             .route(
                 at("/orgs/{slug}/hosts/toggle"),
-                get(org_post_only_redirect).post(hosts::org_hosts_toggle),
+                get(post_only_redirect).post(hosts::org_hosts_toggle),
             );
     }
     if provisioning_enabled {
@@ -942,15 +950,15 @@ fn router_unlogged(
             // provisioner's migrations directory and its registry URL.
             .route(
                 at("/orgs/migrate"),
-                get(op_post_only_redirect).post(migrate::migrate_all),
+                get(post_only_redirect).post(migrate::migrate_all),
             )
             .route(
                 at("/orgs/{slug}/migrate"),
-                get(org_post_only_redirect).post(migrate::migrate_one),
+                get(post_only_redirect).post(migrate::migrate_one),
             )
             .route(
                 at("/orgs/{slug}/setup"),
-                get(org_post_only_redirect).post(provisioning::rerun_setup),
+                get(post_only_redirect).post(provisioning::rerun_setup),
             )
             // The index has to come before the `{run_id}` route it
             // shares a prefix with, and be a distinct path: a run id is
@@ -969,7 +977,7 @@ fn router_unlogged(
             )
             .route(
                 at("/orgs/provision/{run_id}/resume"),
-                get(op_post_only_redirect).post(provisioning::provision_resume),
+                get(post_only_redirect).post(provisioning::provision_resume),
             );
     }
     if impersonation_enabled {
@@ -979,7 +987,7 @@ fn router_unlogged(
         // GET bounces back, as with branding above.
         private = private.route(
             at("/orgs/{slug}/impersonate"),
-            get(org_post_only_redirect).post(org_impersonate),
+            get(post_only_redirect).post(org_impersonate),
         );
     }
     let private = private.route_layer(middleware::from_fn_with_state(
@@ -1298,26 +1306,10 @@ async fn require_session(
     }
 }
 
-/// GET handler for POST-only sub-form routes. It bounces back to the
-/// parent edit form, so a bare GET lands somewhere useful instead of
-/// on a 405 page.
-async fn org_post_only_redirect(crate::http::Path(slug): crate::http::Path<String>) -> Redirect {
-    Redirect::to(&format!("/orgs/{slug}/edit"))
-}
-
-/// The same bounce for the operator routes, which are keyed by id
-/// rather than slug and land back on the one list page.
-async fn op_post_only_redirect() -> Redirect {
-    Redirect::to("/operators")
-}
-
-#[cfg(feature = "totp")]
-async fn totp_post_only_redirect() -> Redirect {
-    Redirect::to("/account/totp")
-}
-
-async fn orgs_post_only_redirect() -> Redirect {
-    Redirect::to("/orgs")
+/// GET handler for POST-only routes: a bare GET lands on the page the form
+/// is on, instead of on a 405.
+async fn post_only_redirect(uri: Uri) -> Redirect {
+    Redirect::to(&page_of(uri.path()))
 }
 
 /// Open a pool for every active database-mode tenant.
@@ -1387,38 +1379,36 @@ fn orgs_notice(msg: &str, is_error: bool) -> Response<Body> {
     flash::redirect("/orgs", msg)
 }
 
-/// Rewrite a `next` path so the bounce back from `/login` lands on a
-/// URL that answers GET.
-///
-/// GET and HEAD keep the path as-is. Anything else strips back to the
-/// nearest known parent with a GET handler, or to `/` when the path is
-/// not recognised.
+/// The page whose form posts to `path`, one that answers GET; the welcome
+/// page for a path not known here.
+fn page_of(path: &str) -> String {
+    let path = path.split('?').next().unwrap_or(path);
+    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    match parts.as_slice() {
+        ["orgs", "new" | "test-connection"] => "/orgs/new".to_owned(),
+        ["orgs", "provision", run, ..] => format!("/orgs/provision/{run}"),
+        // `/orgs/prewarm` and `/orgs/migrate`: buttons on the list.
+        ["orgs"] | ["orgs", _] => "/orgs".to_owned(),
+        ["orgs", slug, "hosts", ..] => format!("/orgs/{slug}/hosts"),
+        ["orgs", slug, ..] => format!("/orgs/{slug}/edit"),
+        ["operators", ..] => "/operators".to_owned(),
+        ["account", ..] => "/account/totp".to_owned(),
+        ["change-password"] => "/change-password".to_owned(),
+        [list @ ("sso-shared" | "db-servers"), row, "edit"] => format!("/{list}/{row}/edit"),
+        [list @ ("sso-shared" | "db-servers"), ..] => format!("/{list}"),
+        _ => "/".to_owned(),
+    }
+}
+
+/// The `next` that brings a signed-out operator back: the page they asked
+/// for, or the one their form is on.
 fn sanitize_next_for_method(method: &Method, path: &str) -> String {
-    if method == Method::GET || method == Method::HEAD {
-        return path.to_owned();
-    }
-    // Drop query string so the rewrite is path-only.
-    let path_only = path.split('?').next().unwrap_or(path);
-    // Known operator-console POST-only routes → parent GET URL.
-    // Pattern matching is intentionally explicit (a regex would
-    // hide the route taxonomy here).
-    if let Some(rest) = path_only.strip_prefix("/orgs/") {
-        // /orgs/{slug}/edit/branding → /orgs/{slug}/edit
-        // /orgs/{slug}/impersonate    → /orgs/{slug}/edit
-        // /orgs/{slug}/edit          → /orgs/{slug}/edit (GET form)
-        if let Some(slug_end) = rest.find('/') {
-            let slug = &rest[..slug_end];
-            return format!("/orgs/{slug}/edit");
-        }
-    }
-    // Unknown POST path — fall back to the welcome page so the
-    // operator isn't stranded.
-    "/".to_owned()
+    local_path::wanted_page(method, path).map_or_else(|| page_of(path), str::to_owned)
 }
 
 /// A page of this console a sign-in may come back to.
 fn operator_next(next: Option<&str>) -> Option<String> {
-    crate::http::local_path::login_next(next, "/login", "/logout")
+    local_path::login_next(next, "/login", "/logout")
 }
 
 fn redirect_to_login(next_path: &str) -> Response<Body> {
@@ -1473,10 +1463,10 @@ struct LoginSubmit {
 }
 
 /// The operator sign-in's door. Operators live in the registry, outside any tenant.
-fn login_door(extensions: &Extensions, headers: &HeaderMap, path: &str) -> LoginDoor {
+fn login_door(uri: &Uri, extensions: &Extensions, headers: &HeaderMap) -> LoginDoor {
     LoginDoor {
         source: "operator",
-        request: crate::orm::signals::auth::meta_from_parts(extensions, headers, Some(path)),
+        request: meta_of(uri, extensions, headers),
         tenant: None,
     }
 }
@@ -1484,12 +1474,13 @@ fn login_door(extensions: &Extensions, headers: &HeaderMap, path: &str) -> Login
 async fn login_submit(
     State(state): State<ConsoleState>,
     ip: ClientIp,
+    uri: Uri,
     extensions: Extensions,
     headers: HeaderMap,
     Form(form): Form<LoginSubmit>,
 ) -> Response<Body> {
     use crate::orm::signals::auth::AuthFailureReason;
-    let door = login_door(&extensions, &headers, "/login");
+    let door = login_door(&uri, &extensions, &headers);
     let next = sanitize_next(form.next.as_deref());
 
     // Rate limits and the account lock, before the lookup.
@@ -1584,18 +1575,20 @@ async fn start_session(
 
 async fn logout(
     State(state): State<ConsoleState>,
+    uri: Uri,
     extensions: Extensions,
     headers: HeaderMap,
 ) -> Response<Body> {
-    use crate::orm::signals::auth::{meta_from_parts, send_user_logged_out, UserLoggedOutContext};
-    // Best-effort: decode the session cookie so the signal carries
-    // operator_id. Receivers tolerate `None`.
+    use crate::orm::signals::auth::{send_user_logged_out, UserLoggedOutContext};
+    // For the signal; a dead cookie still names its operator's id.
     let oid = decode_operator_session(&headers, &state.session_secret);
-    let meta = meta_from_parts(&extensions, &headers, Some("/logout"));
+    let mut username = None;
+    let meta = meta_of(&uri, &extensions, &headers);
     // End the operator's sessions everywhere, impersonation ones included.
     let revoked = match live_session(&state, &headers).await {
         Ok(Some((op, payload))) => match operator_id(&op) {
             Ok(id) => {
+                username = Some(op.username);
                 signed_cookie::revoke_sessions::<auth::Operator>(
                     &state.registry,
                     id,
@@ -1621,7 +1614,7 @@ async fn logout(
     send_user_logged_out(UserLoggedOutContext {
         source: "operator",
         user_id: oid,
-        username: None,
+        username,
         request: meta,
         // Operators live in the registry, outside any tenant.
         tenant: None,
@@ -1774,7 +1767,9 @@ async fn change_password_submit(
             return registry_fault("operator_console: change-password lookup", &e);
         }
     };
-    let verify = password::verify_current(&form.current_password, &op_row.password_hash);
+    let (current, stored) = (&form.current_password, &op_row.password_hash);
+    let model = <auth::Operator as crate::core::Model>::SCHEMA;
+    let verify = passwords::verify_current(current, stored, model, op_id);
     let ok = match crate::auth::login_throttle::shared()
         .verify_current_password(&LoginScope::Operator, &ip, &op_row.username, verify)
         .await
@@ -1799,7 +1794,7 @@ async fn change_password_submit(
             ));
         }
     };
-    match crate::auth::passwords::store_password_change(
+    match passwords::store_password_change(
         &state.registry,
         <auth::Operator as crate::core::Model>::SCHEMA,
         &op_row.id,
@@ -2177,9 +2172,7 @@ async fn org_edit_submit(
         {
             Ok(a) => a,
             Err(e) => {
-                let msg = e.user_facing().unwrap_or_else(|| {
-                    withheld("operator_console::org_edit", &slug, "Could not save", &e)
-                });
+                let msg = explained("operator_console::org_edit", &slug, "Could not save", &e);
                 return redirect_with_error(&slug, &msg);
             }
         };
@@ -2359,7 +2352,7 @@ fn branding_route() -> axum::routing::MethodRouter<ConsoleState> {
     let limit = branding::max_brand_bytes()
         .saturating_mul(2)
         .saturating_add(64 * 1024);
-    get(org_post_only_redirect)
+    get(post_only_redirect)
         .post(org_edit_branding)
         .layer(axum::extract::DefaultBodyLimit::max(limit))
 }
@@ -2788,7 +2781,7 @@ mod flash_tests {
         use axum::http::HeaderMap;
         let secret = SessionSecret::from_bytes(vec![3; 32]);
         let refused = flash::Flash::Error("Invalid credentials");
-        let resp = flash::signed_redirect(&secret, "/login", refused);
+        let resp = flash::Signer::operator(&secret).redirect("/login", refused);
         let to = resp.headers()[header::LOCATION]
             .to_str()
             .unwrap()
@@ -3076,6 +3069,33 @@ mod sanitize_next_method_tests {
             sanitize_next_for_method(&Method::POST, "/orgs/acme/edit"),
             "/orgs/acme/edit"
         );
+    }
+
+    /// Every POST-only route lands on the page its form is on.
+    #[test]
+    fn a_form_route_leads_back_to_its_page() {
+        for (post, page) in [
+            ("/orgs/prewarm", "/orgs"),
+            ("/orgs/migrate", "/orgs"),
+            ("/orgs/new", "/orgs/new"),
+            ("/orgs/test-connection", "/orgs/new"),
+            ("/orgs/provision/7/resume", "/orgs/provision/7"),
+            ("/orgs/acme/hosts/add", "/orgs/acme/hosts"),
+            ("/orgs/acme/hosts/toggle", "/orgs/acme/hosts"),
+            ("/orgs/acme/purge", "/orgs/acme/edit"),
+            ("/orgs/acme/setup", "/orgs/acme/edit"),
+            ("/operators", "/operators"),
+            ("/operators/3/reset-password", "/operators"),
+            ("/account/totp/disable", "/account/totp"),
+            ("/change-password", "/change-password"),
+            ("/sso-shared/2/edit", "/sso-shared/2/edit"),
+            ("/sso-shared/2/email-link", "/sso-shared"),
+            ("/db-servers/main/edit", "/db-servers/main/edit"),
+            ("/db-servers/main/delete", "/db-servers"),
+        ] {
+            assert_eq!(super::page_of(post), page, "{post}");
+            assert_eq!(sanitize_next_for_method(&Method::POST, post), page);
+        }
     }
 
     #[test]

@@ -24,7 +24,7 @@ use super::super::decommission::Action;
 use super::super::error::TenancyError;
 use super::super::provision_store::{self as store, RunKind};
 use super::flash::{self, Flash};
-use super::{urlencoding_lite, withheld, ConsoleState};
+use super::{explained, urlencoding_lite, withheld, ConsoleState};
 
 #[derive(Deserialize)]
 pub(super) struct PurgeForm {
@@ -57,14 +57,12 @@ pub(super) async fn deactivate(
             back_to_orgs(Some(&msg), None)
         }
         Err(e) => {
-            let msg = e.user_facing().unwrap_or_else(|| {
-                withheld(
-                    "operator_console::deactivate",
-                    &slug,
-                    "Could not deactivate",
-                    &e,
-                )
-            });
+            let msg = explained(
+                "operator_console::deactivate",
+                &slug,
+                "Could not deactivate",
+                &e,
+            );
             back_to_orgs(None, Some(&msg))
         }
     }

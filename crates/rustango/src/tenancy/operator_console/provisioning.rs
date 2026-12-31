@@ -45,7 +45,9 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
 use tera::Context;
 
-use super::{db_servers, emit_op_audit, inject_op_brand, withheld, withheld_in, ConsoleState};
+use super::{
+    db_servers, emit_op_audit, explained, inject_op_brand, withheld, withheld_in, ConsoleState,
+};
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::sql::connect_diagnosis::redact;
 use crate::tenancy::first_admin::{FirstAdmin, Handover};
@@ -424,14 +426,12 @@ pub(super) async fn org_new_submit(
             show_outcome(&state, &op, &headers, run_id, outcome, "provision/").await
         }
         Err(e) => {
-            let msg = e.user_facing().unwrap_or_else(|| {
-                withheld(
-                    "operator_console::provision",
-                    &request.slug,
-                    "Could not create the tenant",
-                    &e,
-                )
-            });
+            let msg = explained(
+                "operator_console::provision",
+                &request.slug,
+                "Could not create the tenant",
+                &e,
+            );
             // A taken name is another create's: its run is not this one's to show.
             let resume = match &e {
                 TenancyError::Taken(_) if resumable_before.is_none() => None,
@@ -637,14 +637,12 @@ pub(super) async fn provision_resume(
                 Redirect::to(&format!("/orgs/provision/{new_id}")).into_response()
             }
             _ => {
-                let msg = e.user_facing().unwrap_or_else(|| {
-                    withheld(
-                        "operator_console::provision",
-                        &run.slug,
-                        "Could not resume the tenant",
-                        &e,
-                    )
-                });
+                let msg = explained(
+                    "operator_console::provision",
+                    &run.slug,
+                    "Could not resume the tenant",
+                    &e,
+                );
                 back(&msg).await
             }
         },
@@ -705,14 +703,12 @@ pub(super) async fn test_connection(
             };
             return match p.dry_run(&request).await {
                 Ok(dry) => Json(probe.with_note(&would_use(&dry))).into_response(),
-                Err(e) => probe_bad(&e.user_facing().unwrap_or_else(|| {
-                    withheld(
-                        "operator_console::test_connection",
-                        &name,
-                        "Could not check",
-                        &e,
-                    )
-                })),
+                Err(e) => probe_bad(&explained(
+                    "operator_console::test_connection",
+                    &name,
+                    "Could not check",
+                    &e,
+                )),
             };
         }
         return Json(probe).into_response();
@@ -759,8 +755,14 @@ pub(super) async fn test_connection(
     let url = match resolved {
         Ok(Some(u)) => u,
         Ok(None) => return probe_bad("Choose where the tenant's database comes from."),
-        Err(TenancyError::Validation(msg)) => return probe_bad(&msg),
-        Err(_) => return probe_bad("Could not check this database URL."),
+        Err(e) => {
+            return probe_bad(&explained(
+                "operator_console::test_connection",
+                field("slug").unwrap_or_default(),
+                "Could not check this database URL",
+                &e,
+            ))
+        }
     };
 
     match preflight::check(&url, &Preflight::default()).await {
@@ -833,7 +835,7 @@ pub(super) async fn test_tenant_connection(
         }
         .into_response(),
         Ok(Err(why)) => probe_bad(&why),
-        Err(e) => probe_bad(&withheld(
+        Err(e) => probe_bad(&explained(
             "operator_console::test_tenant_connection",
             &slug,
             "Could not resolve the tenant's database URL",
@@ -1296,14 +1298,12 @@ pub(super) async fn status_lines(state: &ConsoleState, slug: &str) -> Option<Vec
         Ok(lines) => lines,
         Err(e) => Some(vec![StatusLine::new(
             "status",
-            e.user_facing().unwrap_or_else(|| {
-                withheld(
-                    "operator_console::status",
-                    slug,
-                    "Could not read the status",
-                    &e,
-                )
-            }),
+            explained(
+                "operator_console::status",
+                slug,
+                "Could not read the status",
+                &e,
+            ),
         )]),
     }
 }
