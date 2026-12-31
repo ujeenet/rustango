@@ -22,7 +22,9 @@
 //! - NOT NULL → a plain field; nullable → `Option<T>`
 //! - `varchar(N)` → `#[rustango(max_length = N)]`
 //! - Any auto-increment spelling → an `Auto<T>` PK
-//! - FK references → `#[rustango(fk = "<target_table>")]`
+//! - `numeric(P, S)` → `max_digits` and `decimal_places`; `citext` → `citext`
+//! - FK references → `#[rustango(fk = "<target_table>")]`, with `on` when
+//!   the target column is not `id`
 //!
 //! ## What it skips
 //!
@@ -51,9 +53,12 @@ use crate::sql::SqlitePool;
 use std::io;
 use std::io::Write;
 
+use crate::core::SqlValue;
 use crate::sql::{self, DialectKind, Pool};
 
 use super::error::MigrateError;
+#[cfg(feature = "sqlite")]
+use super::v2::typemap::is_rowid;
 use super::v2::typemap::{field_type_of, Mapped, ReadOnly, TypeFacts};
 
 /// Parsed args for the `inspectdb` verb.
@@ -149,7 +154,7 @@ pub(crate) async fn inspectdb_cmd<W: Write>(
     let parsed = parse_inspectdb_args(args)?;
     let dialect_name = pool.dialect().kind();
     let tables = list_tables(pool, &parsed.schema, parsed.table.as_deref()).await?;
-    let views = list_views(pool, &parsed.schema, parsed.table.as_deref()).await?;
+    let views = list_relations(pool, &parsed.schema, true, parsed.table.as_deref()).await?;
     if tables.is_empty() && views.is_empty() {
         let label = if dialect_name == DialectKind::Sqlite {
             "<database file>".to_owned()
@@ -167,7 +172,11 @@ pub(crate) async fn inspectdb_cmd<W: Write>(
     for table in &tables {
         let columns = list_columns(pool, &parsed.schema, table).await?;
         let pk_columns = list_pk_columns(pool, &parsed.schema, table).await?;
-        let fks = list_fks(pool, &parsed.schema, table).await?;
+        let mut fks = list_fk_targets(pool, &parsed.schema, table).await?;
+        for fk in fks.iter_mut().filter(|f| f.on.is_none()) {
+            let key = list_pk_columns(pool, &parsed.schema, &fk.table).await?;
+            fk.on = key.into_iter().next();
+        }
         write_model_with_dialect(w, table, &columns, &pk_columns, &fks, dialect_name)?;
         writeln!(w)?;
     }
@@ -227,32 +236,83 @@ pub(super) struct ColumnRow {
     pub default: Option<String>,
     /// `true` when the column auto-increments. Each backend signals
     /// this differently: `is_identity` or `nextval(...)` on PG,
-    /// `EXTRA = 'auto_increment'` on MySQL, `INTEGER PRIMARY KEY` or
-    /// `AUTOINCREMENT` on SQLite.
+    /// `EXTRA = 'auto_increment'` on MySQL, a lone `INTEGER PRIMARY KEY`
+    /// on SQLite.
     pub is_auto: bool,
+}
+
+/// Where a foreign key column points.
+#[derive(Debug, Clone)]
+struct FkTarget {
+    column: String,
+    table: String,
+    /// `None` when SQLite names no column: the target's primary key.
+    on: Option<String>,
 }
 
 // ====================================================================
 // Per-dialect introspection
 // ====================================================================
 
-#[cfg_attr(
-    not(any(feature = "postgres", feature = "mysql")),
-    allow(unused_variables)
-)]
 pub(crate) async fn list_tables(
     pool: &Pool,
     schema: &str,
     only: Option<&str>,
 ) -> Result<Vec<String>, MigrateError> {
-    match pool {
-        #[cfg(feature = "postgres")]
-        Pool::Postgres(pg) => list_tables_pg(pg, schema, only).await,
-        #[cfg(feature = "mysql")]
-        Pool::Mysql(my) => list_tables_my(my, schema, only).await,
-        #[cfg(feature = "sqlite")]
-        Pool::Sqlite(sq) => list_tables_sqlite(sq, only).await,
-    }
+    list_relations(pool, schema, false, only).await
+}
+
+/// The tables of `schema`, or its `views`; just `only` when it is named.
+async fn list_relations(
+    pool: &Pool,
+    schema: &str,
+    views: bool,
+    only: Option<&str>,
+) -> Result<Vec<String>, MigrateError> {
+    let mut binds = Vec::new();
+    let kind = pool.dialect().kind();
+    // `CAST(... AS CHAR)`: MySQL 8 reports these strings as VARBINARY.
+    let (name, from) = match kind {
+        DialectKind::Sqlite => {
+            let kind = if views { "view" } else { "table" };
+            // `sqlite_…` are SQLite's own; a bare `_` would match any letter.
+            let ours = r"name NOT LIKE 'sqlite\_%' ESCAPE '\'";
+            (
+                "name",
+                format!("sqlite_master WHERE type = '{kind}' AND {ours}"),
+            )
+        }
+        _ => {
+            let place = if kind == DialectKind::Mysql {
+                let (here, database) = my_database(schema);
+                binds.extend(database.map(SqlValue::from));
+                here
+            } else {
+                binds.push(SqlValue::from(schema));
+                "$1"
+            };
+            let from = if views {
+                format!("information_schema.views WHERE table_schema = {place}")
+            } else {
+                let tables = sql::BASE_TABLE;
+                format!("information_schema.tables WHERE table_schema = {place} AND {tables}")
+            };
+            ("table_name", from)
+        }
+    };
+    let one = only.map(|only| {
+        binds.push(SqlValue::from(only));
+        let at = pool.dialect().placeholder(binds.len());
+        format!(" AND {name} = {at}")
+    });
+    let text = match kind {
+        DialectKind::Mysql => format!("CAST({name} AS CHAR)"),
+        _ => format!("CAST({name} AS TEXT)"),
+    };
+    let one = one.unwrap_or_default();
+    let sql = format!("SELECT {text} AS relation FROM {from}{one} ORDER BY {name}");
+    let rows: Vec<(String,)> = sql::raw_query_pool(&sql, binds, pool).await?;
+    Ok(rows.into_iter().map(|(name,)| name).collect())
 }
 
 #[cfg_attr(
@@ -297,11 +357,11 @@ pub(crate) async fn list_pk_columns(
     not(any(feature = "postgres", feature = "mysql")),
     allow(unused_variables)
 )]
-pub(super) async fn list_fks(
+async fn list_fk_targets(
     pool: &Pool,
     schema: &str,
     table: &str,
-) -> Result<Vec<(String, String)>, MigrateError> {
+) -> Result<Vec<FkTarget>, MigrateError> {
     match pool {
         #[cfg(feature = "postgres")]
         Pool::Postgres(pg) => list_fks_pg(pg, schema, table).await,
@@ -310,6 +370,16 @@ pub(super) async fn list_fks(
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(sq) => list_fks_sqlite(sq, table).await,
     }
+}
+
+/// The `(column, table)` of each foreign key.
+pub(super) async fn list_fks(
+    pool: &Pool,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<(String, String)>, MigrateError> {
+    let fks = list_fk_targets(pool, schema, table).await?;
+    Ok(fks.into_iter().map(|f| (f.column, f.table)).collect())
 }
 
 /// `(table, column)` in key order of the live index a `CREATE INDEX name ON
@@ -422,25 +492,6 @@ pub(super) async fn index_exists(
     not(any(feature = "postgres", feature = "mysql")),
     allow(unused_variables)
 )]
-async fn list_views(
-    pool: &Pool,
-    schema: &str,
-    only: Option<&str>,
-) -> Result<Vec<String>, MigrateError> {
-    match pool {
-        #[cfg(feature = "postgres")]
-        Pool::Postgres(pg) => list_views_pg(pg, schema, only).await,
-        #[cfg(feature = "mysql")]
-        Pool::Mysql(my) => list_views_my(my, schema, only).await,
-        #[cfg(feature = "sqlite")]
-        Pool::Sqlite(sq) => list_views_sqlite(sq, only).await,
-    }
-}
-
-#[cfg_attr(
-    not(any(feature = "postgres", feature = "mysql")),
-    allow(unused_variables)
-)]
 async fn view_definition(
     pool: &Pool,
     schema: &str,
@@ -457,34 +508,6 @@ async fn view_definition(
 }
 
 // -------------------------------------------------------------- Postgres
-
-#[cfg(feature = "postgres")]
-async fn list_tables_pg(
-    pool: &PgPool,
-    schema: &str,
-    only: Option<&str>,
-) -> Result<Vec<String>, MigrateError> {
-    use sqlx::Row as _;
-    let one = if only.is_some() {
-        " AND table_name = $2"
-    } else {
-        ""
-    };
-    let sql = format!(
-        "SELECT table_name FROM information_schema.tables \
-         WHERE table_schema = $1 AND {}{one} ORDER BY table_name",
-        crate::sql::BASE_TABLE
-    );
-    let mut q = crate::sql::audited::query(sql).bind(schema);
-    if let Some(t) = only {
-        q = q.bind(t);
-    }
-    let rows = q.fetch_all(pool).await.map_err(MigrateError::Driver)?;
-    Ok(rows
-        .into_iter()
-        .map(|r| r.try_get::<String, _>("table_name").unwrap_or_default())
-        .collect())
-}
 
 #[cfg(feature = "postgres")]
 async fn list_columns_pg(
@@ -570,60 +593,31 @@ async fn list_fks_pg(
     pool: &PgPool,
     schema: &str,
     table: &str,
-) -> Result<Vec<(String, String)>, MigrateError> {
-    use sqlx::Row as _;
-    let rows = sqlx::query(
-        r#"SELECT kcu.column_name AS local_column, ccu.table_name AS foreign_table
-           FROM information_schema.table_constraints tc
-           JOIN information_schema.key_column_usage kcu
-             ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
-           JOIN information_schema.constraint_column_usage ccu
-             ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema
-           WHERE tc.constraint_type = 'FOREIGN KEY'
-             AND tc.table_schema = $1 AND tc.table_name = $2
-           ORDER BY kcu.ordinal_position"#,
+) -> Result<Vec<FkTarget>, MigrateError> {
+    // pg_catalog, as for the primary key.
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        r#"SELECT a.attname::text, r.relname::text, ra.attname::text
+           FROM pg_constraint c
+           JOIN pg_class t ON t.oid = c.conrelid
+           JOIN pg_namespace n ON n.oid = t.relnamespace
+           JOIN pg_class r ON r.oid = c.confrelid
+           CROSS JOIN LATERAL unnest(c.conkey, c.confkey) WITH ORDINALITY AS k(own, target, ord)
+           JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.own
+           JOIN pg_attribute ra ON ra.attrelid = c.confrelid AND ra.attnum = k.target
+           WHERE c.contype = 'f' AND n.nspname = $1 AND t.relname = $2
+           ORDER BY k.ord, c.conname"#,
     )
     .bind(schema)
     .bind(table)
     .fetch_all(pool)
     .await
     .map_err(MigrateError::Driver)?;
-    Ok(rows
-        .into_iter()
-        .map(|r| {
-            (
-                r.try_get::<String, _>("local_column").unwrap_or_default(),
-                r.try_get::<String, _>("foreign_table").unwrap_or_default(),
-            )
-        })
-        .collect())
-}
-
-#[cfg(feature = "postgres")]
-async fn list_views_pg(
-    pool: &PgPool,
-    schema: &str,
-    only: Option<&str>,
-) -> Result<Vec<String>, MigrateError> {
-    use sqlx::Row as _;
-    let sql = if only.is_some() {
-        r#"SELECT table_name FROM information_schema.views
-           WHERE table_schema = $1 AND table_name = $2
-           ORDER BY table_name"#
-    } else {
-        r#"SELECT table_name FROM information_schema.views
-           WHERE table_schema = $1
-           ORDER BY table_name"#
+    let target = |(column, table, on)| FkTarget {
+        column,
+        table,
+        on: Some(on),
     };
-    let mut q = sqlx::query(sql).bind(schema);
-    if let Some(v) = only {
-        q = q.bind(v);
-    }
-    let rows = q.fetch_all(pool).await.map_err(MigrateError::Driver)?;
-    Ok(rows
-        .into_iter()
-        .map(|r| r.try_get::<String, _>("table_name").unwrap_or_default())
-        .collect())
+    Ok(rows.into_iter().map(target).collect())
 }
 
 #[cfg(feature = "postgres")]
@@ -632,7 +626,8 @@ async fn view_definition_pg(
     schema: &str,
     view: &str,
 ) -> Result<Option<String>, MigrateError> {
-    let def: Option<String> = sqlx::query_scalar(
+    // NULL for a view the login does not own.
+    let def: Option<Option<String>> = sqlx::query_scalar(
         r#"SELECT view_definition FROM information_schema.views
            WHERE table_schema = $1 AND table_name = $2"#,
     )
@@ -641,7 +636,7 @@ async fn view_definition_pg(
     .fetch_optional(pool)
     .await
     .map_err(MigrateError::Driver)?;
-    Ok(def)
+    Ok(def.flatten())
 }
 
 // -------------------------------------------------------------- MySQL
@@ -649,7 +644,6 @@ async fn view_definition_pg(
 /// The SQL for "in this database", and the name to bind first when it is a
 /// `?`. On MySQL `--schema` is the database name, so the Postgres default
 /// `public` means the connection's own.
-#[cfg(feature = "mysql")]
 fn my_database(schema: &str) -> (&'static str, Option<&str>) {
     if schema == "public" || schema.is_empty() {
         ("DATABASE()", None)
@@ -659,48 +653,14 @@ fn my_database(schema: &str) -> (&'static str, Option<&str>) {
 }
 
 #[cfg(feature = "mysql")]
-async fn list_tables_my(
-    pool: &MySqlPool,
-    schema: &str,
-    only: Option<&str>,
-) -> Result<Vec<String>, MigrateError> {
-    use sqlx::Row as _;
-    // **Every string column needs `CAST(... AS CHAR)`.** MySQL 8
-    // reports `information_schema` strings as VARBINARY, and sqlx
-    // refuses to decode those as `String`.
-    let (here, database) = my_database(schema);
-    let one = if only.is_some() {
-        " AND TABLE_NAME = ?"
-    } else {
-        ""
-    };
-    let sql = format!(
-        "SELECT CAST(TABLE_NAME AS CHAR) AS TABLE_NAME FROM information_schema.tables \
-         WHERE TABLE_SCHEMA = {here} AND {}{one} ORDER BY TABLE_NAME",
-        crate::sql::BASE_TABLE
-    );
-    let mut q = crate::sql::audited::query(sql);
-    if let Some(database) = database {
-        q = q.bind(database);
-    }
-    if let Some(t) = only {
-        q = q.bind(t);
-    }
-    let rows = q.fetch_all(pool).await.map_err(MigrateError::Driver)?;
-    Ok(rows
-        .into_iter()
-        .map(|r| r.try_get::<String, _>("TABLE_NAME").unwrap_or_default())
-        .collect())
-}
-
-#[cfg(feature = "mysql")]
 async fn list_columns_my(
     pool: &MySqlPool,
     schema: &str,
     table: &str,
 ) -> Result<Vec<ColumnRow>, MigrateError> {
     use sqlx::Row as _;
-    // See `list_tables_my` for why every string column is `CAST AS CHAR`.
+    // MySQL 8 reports these strings as VARBINARY, which sqlx does not decode
+    // as `String`: each is `CAST AS CHAR`, here and below.
     let (here, database) = my_database(schema);
     let mut data_type = String::new();
     crate::sql::MYSQL_DATA_TYPE.write(&mut data_type);
@@ -730,7 +690,8 @@ async fn list_columns_my(
         let nullable: String = r.try_get("IS_NULLABLE").unwrap_or_else(|_| "NO".into());
         let default: Option<String> = r.try_get("COLUMN_DEFAULT").ok().flatten();
         let extra: String = r.try_get("EXTRA").unwrap_or_default();
-        let is_auto = extra.eq_ignore_ascii_case("auto_increment");
+        // A hidden column adds words to it.
+        let is_auto = extra.to_ascii_lowercase().contains("auto_increment");
         let mariadb = r.try_get::<i64, _>("IS_MARIADB").is_ok_and(|v| v == 1);
         let default = default.and_then(|d| {
             if mariadb {
@@ -762,7 +723,6 @@ async fn list_pk_columns_my(
     table: &str,
 ) -> Result<Vec<String>, MigrateError> {
     use sqlx::Row as _;
-    // See `list_tables_my` for why every string column is `CAST AS CHAR`.
     let (here, database) = my_database(schema);
     let sql = format!(
         r#"SELECT CAST(kcu.COLUMN_NAME AS CHAR) AS COLUMN_NAME
@@ -792,13 +752,13 @@ async fn list_fks_my(
     pool: &MySqlPool,
     schema: &str,
     table: &str,
-) -> Result<Vec<(String, String)>, MigrateError> {
+) -> Result<Vec<FkTarget>, MigrateError> {
     use sqlx::Row as _;
-    // See `list_tables_my` for why every string column is `CAST AS CHAR`.
     let (here, database) = my_database(schema);
     let sql = format!(
         r#"SELECT CAST(COLUMN_NAME AS CHAR)            AS COLUMN_NAME,
-                  CAST(REFERENCED_TABLE_NAME AS CHAR)  AS REFERENCED_TABLE_NAME
+                  CAST(REFERENCED_TABLE_NAME AS CHAR)  AS REFERENCED_TABLE_NAME,
+                  CAST(REFERENCED_COLUMN_NAME AS CHAR) AS REFERENCED_COLUMN_NAME
            FROM information_schema.KEY_COLUMN_USAGE
            WHERE TABLE_SCHEMA = {here} AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL
            ORDER BY ORDINAL_POSITION"#
@@ -811,45 +771,11 @@ async fn list_fks_my(
     let rows = q.fetch_all(pool).await.map_err(MigrateError::Driver)?;
     Ok(rows
         .into_iter()
-        .map(|r| {
-            (
-                r.try_get::<String, _>("COLUMN_NAME").unwrap_or_default(),
-                r.try_get::<String, _>("REFERENCED_TABLE_NAME")
-                    .unwrap_or_default(),
-            )
+        .map(|r| FkTarget {
+            column: r.try_get("COLUMN_NAME").unwrap_or_default(),
+            table: r.try_get("REFERENCED_TABLE_NAME").unwrap_or_default(),
+            on: r.try_get("REFERENCED_COLUMN_NAME").ok(),
         })
-        .collect())
-}
-
-#[cfg(feature = "mysql")]
-async fn list_views_my(
-    pool: &MySqlPool,
-    schema: &str,
-    only: Option<&str>,
-) -> Result<Vec<String>, MigrateError> {
-    use sqlx::Row as _;
-    // See `list_tables_my` for why every string column is `CAST AS CHAR`.
-    let (here, database) = my_database(schema);
-    let one = if only.is_some() {
-        " AND TABLE_NAME = ?"
-    } else {
-        ""
-    };
-    let sql = format!(
-        "SELECT CAST(TABLE_NAME AS CHAR) AS TABLE_NAME FROM information_schema.views \
-         WHERE TABLE_SCHEMA = {here}{one} ORDER BY TABLE_NAME"
-    );
-    let mut q = crate::sql::audited::query(sql);
-    if let Some(database) = database {
-        q = q.bind(database);
-    }
-    if let Some(v) = only {
-        q = q.bind(v);
-    }
-    let rows = q.fetch_all(pool).await.map_err(MigrateError::Driver)?;
-    Ok(rows
-        .into_iter()
-        .map(|r| r.try_get::<String, _>("TABLE_NAME").unwrap_or_default())
         .collect())
 }
 
@@ -877,55 +803,22 @@ async fn view_definition_my(
 // -------------------------------------------------------------- SQLite
 
 #[cfg(feature = "sqlite")]
-async fn list_tables_sqlite(
-    pool: &SqlitePool,
-    only: Option<&str>,
-) -> Result<Vec<String>, MigrateError> {
-    use sqlx::Row as _;
-    let sql = if only.is_some() {
-        // Skip `sqlite_%`: those are SQLite's own tables.
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name = ? ORDER BY name"
-    } else {
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
-    };
-    let mut q = crate::sql::audited::query(sql);
-    if let Some(t) = only {
-        q = q.bind(t);
-    }
-    let rows = q.fetch_all(pool).await.map_err(MigrateError::Driver)?;
-    Ok(rows
-        .into_iter()
-        .map(|r| r.try_get::<String, _>("name").unwrap_or_default())
-        .collect())
-}
-
-#[cfg(feature = "sqlite")]
 async fn list_columns_sqlite(
     pool: &SqlitePool,
     table: &str,
 ) -> Result<Vec<ColumnRow>, MigrateError> {
     use sqlx::Row as _;
     // PRAGMA takes no placeholders, so the table name is spliced in
-    // and must be quoted. `PRAGMA table_info` gives nullability,
-    // default and the PK flag; `sqlite_master` gives the declared
-    // type and whether AUTOINCREMENT is set.
+    // and must be quoted.
     let pragma = format!("PRAGMA table_info({})", crate::sql::quote_with(table, '"'));
     let rows = crate::sql::audited::query(pragma)
         .fetch_all(pool)
         .await
         .map_err(MigrateError::Driver)?;
-    // PRAGMA does not report AUTOINCREMENT, so read the stored
-    // CREATE TABLE text instead.
-    let create_sql: Option<String> = sqlx::query_scalar::<_, String>(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
-    )
-    .bind(table)
-    .fetch_optional(pool)
-    .await
-    .map_err(MigrateError::Driver)?;
-    let has_autoincrement = create_sql
-        .as_deref()
-        .is_some_and(|s| s.to_ascii_uppercase().contains("AUTOINCREMENT"));
+    let pk_columns = rows
+        .iter()
+        .filter(|r| r.try_get::<i64, _>("pk").unwrap_or(0) > 0)
+        .count();
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
         let name: String = r.try_get("name").unwrap_or_default();
@@ -933,12 +826,7 @@ async fn list_columns_sqlite(
         let notnull: i64 = r.try_get("notnull").unwrap_or(0);
         let default: Option<String> = r.try_get("dflt_value").ok().flatten();
         let pk_flag: i64 = r.try_get("pk").unwrap_or(0);
-        // An `INTEGER PRIMARY KEY` column is a ROWID alias, so it
-        // auto-increments already. `AUTOINCREMENT` is the stricter,
-        // gap-free form. Either counts.
-        let upper = declared_ty.to_ascii_uppercase();
-        let is_int_pk = pk_flag > 0 && (upper == "INTEGER" || upper.starts_with("INT"));
-        let is_auto = (is_int_pk && pk_flag == 1) || (has_autoincrement && pk_flag == 1);
+        let is_auto = pk_flag > 0 && is_rowid(&declared_ty, pk_columns);
         out.push(ColumnRow {
             name,
             facts: TypeFacts {
@@ -985,10 +873,7 @@ async fn list_pk_columns_sqlite(
 }
 
 #[cfg(feature = "sqlite")]
-async fn list_fks_sqlite(
-    pool: &SqlitePool,
-    table: &str,
-) -> Result<Vec<(String, String)>, MigrateError> {
+async fn list_fks_sqlite(pool: &SqlitePool, table: &str) -> Result<Vec<FkTarget>, MigrateError> {
     use sqlx::Row as _;
     let pragma = format!(
         "PRAGMA foreign_key_list({})",
@@ -1000,33 +885,13 @@ async fn list_fks_sqlite(
         .map_err(MigrateError::Driver)?;
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
-        let local: String = r.try_get("from").unwrap_or_default();
-        let target: String = r.try_get("table").unwrap_or_default();
-        out.push((local, target));
+        out.push(FkTarget {
+            column: r.try_get("from").unwrap_or_default(),
+            table: r.try_get("table").unwrap_or_default(),
+            on: r.try_get("to").ok().flatten(),
+        });
     }
     Ok(out)
-}
-
-#[cfg(feature = "sqlite")]
-async fn list_views_sqlite(
-    pool: &SqlitePool,
-    only: Option<&str>,
-) -> Result<Vec<String>, MigrateError> {
-    use sqlx::Row as _;
-    let sql = if only.is_some() {
-        "SELECT name FROM sqlite_master WHERE type = 'view' AND name NOT LIKE 'sqlite_%' AND name = ? ORDER BY name"
-    } else {
-        "SELECT name FROM sqlite_master WHERE type = 'view' AND name NOT LIKE 'sqlite_%' ORDER BY name"
-    };
-    let mut q = crate::sql::audited::query(sql);
-    if let Some(v) = only {
-        q = q.bind(v);
-    }
-    let rows = q.fetch_all(pool).await.map_err(MigrateError::Driver)?;
-    Ok(rows
-        .into_iter()
-        .map(|r| r.try_get::<String, _>("name").unwrap_or_default())
-        .collect())
 }
 
 #[cfg(feature = "sqlite")]
@@ -1168,11 +1033,8 @@ pub(super) fn table_to_struct_name(table: &str) -> String {
         out.push_str("Unnamed");
     } else if out.starts_with(|c: char| c.is_ascii_digit()) {
         out.insert(0, 'T');
-    } else if matches!(out.as_str(), "Self" | "Model" | "Auto") {
-        // `Model` / `Auto` would shadow the header's imports.
-        out.push('_');
     }
-    out
+    super::scaffold::free_type_name(out)
 }
 
 /// A field name per column; one that `sanitize_field_name` gave an
@@ -1206,7 +1068,7 @@ fn write_model<W: Write>(
     table: &str,
     columns: &[ColumnRow],
     pk_columns: &[String],
-    fks: &[(String, String)],
+    fks: &[FkTarget],
 ) -> io::Result<()> {
     write_model_with_dialect(w, table, columns, pk_columns, fks, DialectKind::Postgres)
 }
@@ -1265,7 +1127,7 @@ fn write_model_with_dialect<W: Write>(
     table: &str,
     columns: &[ColumnRow],
     pk_columns: &[String],
-    fks: &[(String, String)],
+    fks: &[FkTarget],
     dialect: DialectKind,
 ) -> io::Result<()> {
     let struct_name = table_to_struct_name(table);
@@ -1298,7 +1160,7 @@ fn emit_field<W: Write>(
     w: &mut W,
     col: &ColumnRow,
     pk_column: Option<&str>,
-    fks: &[(String, String)],
+    fks: &[FkTarget],
     dialect: DialectKind,
 ) -> io::Result<()> {
     emit_field_as(
@@ -1316,16 +1178,13 @@ fn emit_field_as<W: Write>(
     col: &ColumnRow,
     field_name: &str,
     pk_column: Option<&str>,
-    fks: &[(String, String)],
+    fks: &[FkTarget],
     dialect: DialectKind,
 ) -> io::Result<()> {
     let mapped = field_type_of(dialect, &col.raw_type, &col.facts);
     let (rust_ty, todo_note) = rust_type_for(mapped.as_ref());
     let is_pk = pk_column == Some(col.name.as_str());
-    let fk_target = fks
-        .iter()
-        .find(|(local, _)| local == &col.name)
-        .map(|(_, target)| target.as_str());
+    let fk_target = fks.iter().find(|f| f.column == col.name);
 
     let mut attrs: Vec<String> = Vec::new();
     if field_name.trim_start_matches("r#") != col.name {
@@ -1335,10 +1194,23 @@ fn emit_field_as<W: Write>(
         attrs.push("primary_key".into());
     }
     if let Some(target) = fk_target {
-        attrs.push(format!("fk = {}", rust_str(target)));
+        attrs.push(format!("fk = {}", rust_str(&target.table)));
+        // `id` is what the derive takes by itself.
+        if let Some(on) = target.on.as_deref().filter(|on| *on != "id") {
+            attrs.push(format!("on = {}", rust_str(on)));
+        }
     }
-    if let Some(max) = mapped.as_ref().and_then(|m| m.max_length) {
-        attrs.push(format!("max_length = {max}"));
+    if let Some(m) = &mapped {
+        if let Some(max) = m.max_length {
+            attrs.push(format!("max_length = {max}"));
+        }
+        if let Some(d) = m.decimal {
+            let (digits, places) = (d.max_digits(), d.decimal_places());
+            attrs.push(format!("max_digits = {digits}, decimal_places = {places}"));
+        }
+        if m.case_insensitive {
+            attrs.push("citext".into());
+        }
     }
     if !col.is_auto {
         if let Some(default) = &col.default {
@@ -1697,6 +1569,14 @@ mod tests {
         assert_eq!(table_to_struct_name("self"), "Self_");
         assert_eq!(table_to_struct_name("model"), "Model_");
         assert_eq!(table_to_struct_name("auto"), "Auto_");
+        // The fields of every struct are written with these.
+        for (table, name) in [
+            ("option", "Option_"),
+            ("string", "String_"),
+            ("vec", "Vec_"),
+        ] {
+            assert_eq!(table_to_struct_name(table), name);
+        }
     }
 
     #[test]

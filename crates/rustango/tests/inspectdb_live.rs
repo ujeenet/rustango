@@ -162,6 +162,8 @@ async fn inspectdb_finds_the_pk_as_a_select_only_role() {
     for sql in [
         "CREATE ROLE rustango_ro_pk LOGIN PASSWORD 'ro'",
         "GRANT SELECT ON inspectdb_author TO rustango_ro_pk",
+        "CREATE VIEW inspectdb_names AS SELECT name FROM inspectdb_author",
+        "GRANT SELECT ON inspectdb_names TO rustango_ro_pk",
     ] {
         sqlx::query(sql).execute(&pool).await.unwrap();
     }
@@ -183,12 +185,15 @@ async fn inspectdb_finds_the_pk_as_a_select_only_role() {
     )
     .await
     .expect("inspectdb as a read-only role");
+    // The definition of a view it does not own reads as NULL.
+    let view = inspected(&ro, "inspectdb_names").await;
     ro.close().await;
     for sql in ["DROP OWNED BY rustango_ro_pk", "DROP ROLE rustango_ro_pk"] {
         sqlx::query(sql).execute(&pool).await.unwrap();
     }
     let out = String::from_utf8(buf).unwrap();
     assert!(out.contains("primary_key"), "pk not found: {out}");
+    assert!(view.contains("pub struct InspectdbNames"), "{view}");
 }
 
 /// inspectdb on the FK-bearing table emits `fk = "..."` on the
@@ -317,4 +322,46 @@ async fn inspectdb_emits_view_with_marker_and_definition_on_pg() {
         .execute(&pool)
         .await
         .unwrap();
+}
+
+/// `inspectdb --table <table>`'s output.
+async fn inspected(pool: &Pool, table: &str) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    let args = vec!["inspectdb".into(), "--table".into(), table.to_owned()];
+    migrate::run_with_writer(pool, Path::new("./migrations"), args, &mut buf)
+        .await
+        .expect("inspectdb_cmd --table");
+    String::from_utf8(buf).expect("utf8 output")
+}
+
+/// A foreign key names its column when that is not `id`, a decimal its size.
+#[tokio::test]
+async fn inspectdb_names_the_target_column_and_the_decimal_size() {
+    let _g = live_lock().lock().await;
+    let Some(pool) = pool().await else { return };
+    for sql in [
+        "DROP TABLE IF EXISTS inspectdb_line, inspectdb_order CASCADE",
+        "CREATE TABLE inspectdb_order (id BIGSERIAL PRIMARY KEY, code UUID NOT NULL UNIQUE, \
+         a INT NOT NULL, b INT NOT NULL, UNIQUE (a, b))",
+        "CREATE TABLE inspectdb_line (id BIGSERIAL PRIMARY KEY, \
+         order_code UUID NOT NULL REFERENCES inspectdb_order(code), \
+         x INT NOT NULL, y INT NOT NULL, price NUMERIC(12, 3) NOT NULL, \
+         FOREIGN KEY (x, y) REFERENCES inspectdb_order(a, b))",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    let out = inspected(&pool.clone().into(), "inspectdb_line").await;
+    sqlx::query("DROP TABLE inspectdb_line, inspectdb_order")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for want in [
+        r#"fk = "inspectdb_order", on = "code""#,
+        // Each column of a composite key keeps its own partner.
+        r#"fk = "inspectdb_order", on = "a""#,
+        r#"fk = "inspectdb_order", on = "b""#,
+        "max_digits = 12, decimal_places = 3",
+    ] {
+        assert!(out.contains(want), "missing `{want}` in:\n{out}");
+    }
 }
