@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-/// The pages' blocks that the example app does not have.
+/// The pages' blocks that the example app does not have. Paths stay full, as on the page.
 #[allow(dead_code)]
 mod blocks {
     use axum::body::Body;
@@ -12,8 +12,6 @@ mod blocks {
     use futures_util::{stream, StreamExt as _};
     use rustango::sql::{ExecError, Pool};
     use rustango_telemetry::{Setup, TenantField};
-    use std::error;
-    use std::process::ExitCode;
 
     mod my_app {
         pub mod urls {
@@ -26,15 +24,15 @@ mod blocks {
     }
 
     #[rustango::main(logging = false)]
-    async fn main() -> ExitCode {
+    async fn main() -> std::process::ExitCode {
         if let Err(e) = run().await {
             eprintln!("Error: {e}");
             return rustango::manage::exit_code(&*e);
         }
-        ExitCode::SUCCESS
+        std::process::ExitCode::SUCCESS
     }
 
-    async fn run() -> Result<(), Box<dyn error::Error>> {
+    async fn run() -> Result<(), Box<dyn std::error::Error>> {
         rustango::env::load_dotenv();
         let _telemetry = rustango_telemetry::init()?;
         rustango::manage::Cli::new()
@@ -92,7 +90,7 @@ mod blocks {
         Ok(())
     }
 
-    fn all_options() -> Result<(), Box<dyn error::Error>> {
+    fn all_options() -> Result<(), Box<dyn std::error::Error>> {
         let settings = rustango::config::Settings::load_from_env()?;
         let _telemetry = Setup::new()
             .settings(&settings)
