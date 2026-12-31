@@ -9,6 +9,7 @@
 //! (the `Vector` PG binary `Encode`), a k-NN query ordered by L2
 //! distance, and typed decode of the stored embedding back to `Vec<f32>`.
 
+use rustango::core::SqlValue;
 use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, PgPool, Pool, Vector};
 use rustango::testkit::matrix;
@@ -122,6 +123,11 @@ async fn bulk_update_sets_a_vector_column_to_null() {
         };
         n.save(&pool).await.unwrap();
     }
+    // `values()` read a vector as NULL.
+    let cells = Note::objects().values_list(&["embedding"]).fetch(&pool);
+    let want = SqlValue::Vector(vec![1.0, 0.0, 0.0]);
+    assert_eq!(cells.await.expect("values_list")[0], [want]);
+
     let mut rows = Note::objects().fetch(&pool).await.unwrap();
     for r in &mut rows {
         r.embedding = None;

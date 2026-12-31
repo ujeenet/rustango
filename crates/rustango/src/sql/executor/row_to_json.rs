@@ -6,8 +6,6 @@
 
 use super::{run_on, DecodeModel, ExecError, RowRef, SqlExecutor};
 use crate::core::{joins, FieldSchema, Join, SelectQuery, SqlValue};
-#[cfg(feature = "postgres")]
-use crate::sql::Range;
 use crate::sql::{Pool, PoolTx};
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 use chrono::NaiveDateTime;
@@ -330,48 +328,9 @@ fn pg_only_cell(
     field: &FieldSchema,
     col: &str,
 ) -> Result<Value, sqlx::Error> {
-    use crate::core::ArrayElem;
-    use crate::core::FieldType;
-    use crate::core::RangeElem;
-    use sqlx::Row as _;
-    let json = |r: Result<Value, serde_json::Error>| r.map_err(|e| bad_cell(field, e.to_string()));
-    let literal = |v: SqlValue| match v {
-        SqlValue::RangeLiteral(s) => Ok(Value::String(s)),
-        other => Err(bad_cell(field, format!("not a range literal: {other:?}"))),
-    };
-    match field.ty {
-        FieldType::Array(ArrayElem::Text) => json(serde_json::to_value(
-            row.try_get::<Vec<Option<String>>, _>(col)?,
-        )),
-        FieldType::Array(ArrayElem::Int) => json(serde_json::to_value(
-            row.try_get::<Vec<Option<i32>>, _>(col)?,
-        )),
-        FieldType::Array(ArrayElem::BigInt) => json(serde_json::to_value(
-            row.try_get::<Vec<Option<i64>>, _>(col)?,
-        )),
-        FieldType::Range(RangeElem::Int) => literal(row.try_get::<Range<i32>, _>(col)?.into()),
-        FieldType::Range(RangeElem::BigInt) => literal(row.try_get::<Range<i64>, _>(col)?.into()),
-        FieldType::Range(RangeElem::Numeric) => {
-            literal(row.try_get::<Range<rust_decimal::Decimal>, _>(col)?.into())
-        }
-        FieldType::Range(RangeElem::Date) => {
-            literal(row.try_get::<Range<chrono::NaiveDate>, _>(col)?.into())
-        }
-        FieldType::Range(RangeElem::DateTime) => literal(
-            row.try_get::<Range<chrono::DateTime<chrono::Utc>>, _>(col)?
-                .into(),
-        ),
-        FieldType::HStore => json(serde_json::to_value(
-            row.try_get::<crate::sql::HStore, _>(col)?,
-        )),
-        FieldType::Vector(_) => json(serde_json::to_value(
-            row.try_get::<crate::sql::Vector, _>(col)?,
-        )),
-        FieldType::Geometry(_) => json(serde_json::to_value(
-            row.try_get::<crate::sql::Point, _>(col)?,
-        )),
-        _ => Ok(Value::Null),
-    }
+    super::decode::pg_only_value(row, col, field.ty)?
+        .into_json()
+        .ok_or_else(|| bad_cell(field, "the value has no JSON form".to_owned()))
 }
 
 /// MySQL counterpart of [`row_to_json`]. Decodes each column by

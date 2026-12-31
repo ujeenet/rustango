@@ -4,11 +4,12 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use chrono::{DateTime, NaiveDate, Utc};
-use rustango::core::funcs::now;
+use rustango::core::case::case;
+use rustango::core::funcs::{self, now};
 use rustango::core::joins::aliased;
 use rustango::core::{
     aggregates, AggregateExpr, BinOp, BulkInsertQuery, ConflictClause, Expr, FieldType, Filter,
-    InsertQuery, NullsOrder, Op, SearchClause, SqlValue, WhereExpr,
+    InsertQuery, NullsOrder, Op, SearchClause, SqlValue, WhereExpr, F,
 };
 use rustango::prelude::*;
 use rustango::sql::{
@@ -1647,6 +1648,110 @@ async fn a_group_sum_past_i64_is_an_error(pool: &Pool) {
     assert!(all.is_err(), "{all:?}");
 }
 
+fn compare(lhs: impl Into<Expr>, op: Op, rhs: impl Into<Expr>) -> WhereExpr {
+    WhereExpr::ExprCompare {
+        lhs: lhs.into(),
+        op,
+        rhs: rhs.into(),
+    }
+}
+
+/// How many posts `lhs = rhs` finds.
+async fn posts_where(pool: &Pool, lhs: Expr, rhs: impl Into<Expr>) -> i64 {
+    let q = Post::objects().where_raw(compare(lhs, Op::Eq, rhs));
+    q.count(pool).await.expect("count")
+}
+
+/// PG finds no `lpad(text, bigint, text)`: whole-number arguments are ints.
+async fn whole_number_arguments_take_any_integer(pool: &Pool) {
+    post("abc", Some(2)).insert(pool).await.expect("post");
+    let slug = || F("slug");
+    // The same statement each time, so a cached one sees every width.
+    for n in [Expr::from(5_i64), 5_i32.into(), 5_i16.into(), 5_i64.into()] {
+        let padded = funcs::lpad(slug(), n.clone(), "x");
+        assert_eq!(posts_where(pool, padded, "xxabc").await, 1, "lpad {n:?}");
+        let padded = funcs::rpad(slug(), n.clone(), "x");
+        assert_eq!(posts_where(pool, padded, "abcxx").await, 1, "rpad {n:?}");
+    }
+    let part = funcs::substr(slug(), 2_i64, 2_i64);
+    assert_eq!(posts_where(pool, part, "bc").await, 1, "substr");
+    let twice = funcs::repeat(slug(), 2_i64);
+    assert_eq!(posts_where(pool, twice, "abcabc").await, 1, "repeat");
+    // `parent_id` is a bigint column.
+    let twice = funcs::repeat(slug(), F("parent_id"));
+    assert_eq!(posts_where(pool, twice, "abcabc").await, 1, "a column");
+    let tenth = |n| SqlValue::Decimal(rust_decimal::Decimal::new(n, 1));
+    let rounded = funcs::round_to(tenth(124), 0_i64);
+    assert_eq!(posts_where(pool, rounded, tenth(120)).await, 1, "round_to");
+    if pool.dialect().kind() == DialectKind::Postgres {
+        let days = |d: i64, h: i64| funcs::make_interval(0_i64, 0_i64, d, h, 0_i64, 0_i64);
+        assert_eq!(posts_where(pool, days(1, 0), days(0, 24)).await, 1);
+    }
+}
+
+/// `SIGN(NULL)` is NULL; SQLite gave 0.
+async fn sign_of_null_is_null(pool: &Pool) {
+    for (slug, n) in [("a", Some(-7)), ("b", Some(0)), ("c", Some(7)), ("d", None)] {
+        post(slug, n).insert(pool).await.expect("post");
+    }
+    let sign = || funcs::sign(F("parent_id"));
+    for n in [-1_i64, 0, 1] {
+        assert_eq!(posts_where(pool, sign(), n).await, 1, "sign {n}");
+    }
+    assert_eq!(posts_where(pool, sign(), SqlValue::Null).await, 1, "NULL");
+}
+
+/// PG has only `log(numeric, numeric)`; a float argument found no function.
+async fn a_log_in_a_base_takes_a_float(pool: &Pool) {
+    if pool.dialect().kind() == DialectKind::Sqlite {
+        return; // no math functions in the bundled build
+    }
+    post("a", None).insert(pool).await.expect("post");
+    let near = SqlValue::List(vec![2.999_999_f64.into(), 3.000_001_f64.into()]);
+    for (base, x) in [
+        (Expr::from(2_i64), Expr::from(8.0_f64)),
+        (2.0_f64.into(), 8_i64.into()),
+        (2_i64.into(), 8_i64.into()),
+    ] {
+        let log = funcs::log_with_base(base, x);
+        let q = Post::objects().where_raw(compare(log, Op::Between, near.clone()));
+        assert_eq!(q.count(pool).await.expect("log"), 1);
+    }
+}
+
+/// A place and a JSON length are whole, so `/` drops the fraction; MySQL kept it.
+async fn a_position_and_a_json_length_divide_whole(pool: &Pool) {
+    post("abc", None).insert(pool).await.expect("post");
+    let half = funcs::position("c", F("slug")) / 2_i64;
+    assert_eq!(posts_where(pool, half, 1_i64).await, 1, "position / 2");
+    let half = funcs::json_array_length(serde_json::json!([1, 2, 3])) / 2_i64;
+    assert_eq!(posts_where(pool, half, 1_i64).await, 1, "length / 2");
+}
+
+/// A CASE condition and a null-safe compare read a column as WHERE does:
+/// PG lost its type, so citext minded case and LIKE on a bigint failed.
+async fn a_case_condition_keeps_the_column_type(pool: &Pool) {
+    let when = |cond: Filter| {
+        let one = case().when(WhereExpr::Predicate(cond), 1_i64);
+        compare(one.default(0_i64), Op::Eq, 1_i64)
+    };
+    seed_meas(pool, 14, "2024-01-06T10:00:00Z").await;
+    seed_meas(pool, 20, "2024-01-06T11:00:00Z").await;
+    let q = Meas::objects().where_raw(when(Filter::new("n", Op::Like, "%4%")));
+    assert_eq!(q.count(pool).await.expect("LIKE in CASE"), 1);
+
+    fresh_table::<CiName>(pool).await;
+    let name = "bob".to_owned();
+    CiName { id: 1, name }.insert(pool).await.expect("name");
+    let count = |cond: WhereExpr| CiName::objects().where_raw(cond).count(pool);
+    let bob = |op| Filter::new("name", op, "BOB");
+    assert_eq!(count(when(bob(Op::Eq))).await.expect("CASE"), 1, "CASE");
+    let same = count(WhereExpr::Predicate(bob(Op::IsNotDistinctFrom)));
+    assert_eq!(same.await.expect("null-safe"), 1, "IS NOT DISTINCT FROM");
+    let same = count(compare(F("name"), Op::IsNotDistinctFrom, "BOB"));
+    assert_eq!(same.await.expect("null-safe"), 1, "as an expression");
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -1694,6 +1799,11 @@ tri_dialect_test! {
         distinct_on_pages_the_survivors,
         distinct_on_honours_nulls_order,
         reverse_flips_nulls_and_keeps_distinct_on_rows,
+        whole_number_arguments_take_any_integer,
+        sign_of_null_is_null,
+        a_log_in_a_base_takes_a_float,
+        a_position_and_a_json_length_divide_whole,
+        a_case_condition_keeps_the_column_type,
     ],
 }
 

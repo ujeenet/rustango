@@ -234,8 +234,10 @@ Post::objects()
 | Dialect | ASC default | DESC default |
 |---|---|---|
 | PostgreSQL | NULLS LAST | NULLS FIRST |
-| SQLite | NULLS LAST | NULLS FIRST |
+| SQLite | NULLs first (smallest-value semantics) | NULLs last |
 | MySQL | NULLs first (smallest-value semantics) | NULLs last |
+
+The `ORDER BY` inside a window follows the same table. A window takes no `NullsOrder`, so `lag`, `row_number` or `first_value` over a column with NULLs may pick another row on PostgreSQL.
 
 Use `.nulls_first()` / `.nulls_last()` on a typed key, or `.order_by_with_nulls(...)` / `.order_by_expr_with_nulls(...)`, to pin the placement; otherwise the database's native default applies. On MySQL the writer emits `<col> IS NULL <asc|desc>` ahead of the actual sort to emulate; the emitted SQL has two ORDER BY terms per pinned column but the semantic matches PG/SQLite.
 
@@ -643,6 +645,8 @@ let rows: Vec<HashMap<String, SqlValue>> = Post::objects()
 
 **Caveat: you do not get model structs back.** `.only()` / `.defer()` return `Vec<HashMap<String, SqlValue>>` (or `Vec<Vec<SqlValue>>` if you swap in `.values_list(...)` instead), not partially-filled `Post` values, and nothing lazy-loads the columns you left out. Typed partial-row decode is queued for a future slice.
 
+**PostgreSQL column types.** A range comes back as `SqlValue::RangeLiteral` (`[1,10)`), an hstore, a vector and a point as `SqlValue::HStore`, `Vector` and `Geometry`, and an array as a JSON array in `SqlValue::Json`.
+
 **Typo-safety**: `.defer(&["nope_col"])` surfaces `QueryError::UnknownField` at `.compile()` time. The typo doesn't silently turn into "project all columns." `.only(&[])` surfaces `QueryError::EmptyValuesProjection`; `.defer(&[])` is a semantic no-op (projects every column).
 
 ### Matching with regular expressions
@@ -814,7 +818,7 @@ Most functions emit identical SQL across PG / MySQL / SQLite. The divergent shap
 
 | Builder | PG | MySQL | SQLite |
 |---|---|---|---|
-| `concat([a, b])` | `CONCAT(a, b)` | `CONCAT(a, b)` | `(a \|\| b)` |
+| `concat([a, b])` | `(CAST(a AS TEXT) \|\| CAST(b AS TEXT))` | `CONCAT(a, b)` | `(a \|\| b)` |
 | `substr(s, 1, 3)` | `SUBSTRING(s FROM 1 FOR 3)` | `SUBSTRING(s, 1, 3)` | `SUBSTR(s, 1, 3)` |
 | `greatest([a, b])` | `GREATEST(a, b)` | `GREATEST(a, b)` | `MAX(a, b)` scalar |
 | `least([a, b])` | `LEAST(a, b)` | `LEAST(a, b)` | `MIN(a, b)` scalar |
@@ -860,7 +864,9 @@ Or build a `Vec<Expr>` and pass it directly. The shape and result are the same.
 ### Caveats
 
 - **`length` counts characters** on every backend: `LENGTH` on PG and SQLite, `CHAR_LENGTH` on MySQL.
-- **`round(x, n)` on PG**: PG's 2-arg form requires `numeric`, not `double`. Either pass an integer column or cast the float first; MySQL and SQLite accept either type.
+- **`round` and a half**: a decimal rounds away from zero on every backend (2.5 gives 3). In `round(x)` a float goes to the even number on PG and MySQL (2.5 gives 2), away from zero on SQLite. PG has `round_to` only for `numeric`: a float column or literal goes there and back for you, and any other float expression (`sqrt(…)`) needs a `cast` to `Decimal` first.
+- **`greatest` / `least` and NULL**: PG skips a NULL argument. MySQL and SQLite give NULL as soon as one argument is NULL. Wrap the arguments in `coalesce` when a column may be NULL.
+- **Lengths and places** (`lpad`, `rpad`, `repeat`, `substr`, `round_to`) take any integer type. On PG they must fit an `i32`.
 - **`greatest([single_arg])` / `least([single_arg])` on SQLite**: not supported. SQLite's `MAX(x)` with one arg is the *aggregate*, not the scalar, form. The writer returns `OpNotSupportedInDialect`. PG and MySQL accept the single-arg form as a no-op returning `x`. Wrap with at least one literal to stay portable.
 - **`substr` with negative start**: PG treats negative as "start from char position N" (effectively clamps to 0); MySQL and SQLite treat negative as "count from end". Avoid negative starts in portable code.
 

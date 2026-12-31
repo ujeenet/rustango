@@ -472,6 +472,38 @@ async fn values_keep_a_related_join_that_is_read(pool: &Pool) {
     assert_eq!(ints(late.fetch(pool).await.expect("late")), [1, 2, 3, 4]);
 }
 
+/// The order inside a DISTINCT ON subquery picks the row; PG lost it.
+async fn a_nested_distinct_on_keeps_its_order(pool: &Pool) {
+    seed(pool).await;
+    let best = Post::objects()
+        .distinct_on(&["grp"])
+        .order_by(&[("grp", false), ("rank", true)]);
+    let mut best = best.compile().expect("compile");
+    best.projection = Some(vec!["id"]);
+    let got = Post::objects()
+        .where_in_subquery("id", best)
+        .order_by(&[("id", false)])
+        .fetch(pool)
+        .await
+        .expect("nested DISTINCT ON");
+    assert_eq!(ids(&got), [2, 4], "highest rank per group");
+}
+
+/// DISTINCT ON a column the joined table has too, and the output leaves out.
+async fn distinct_on_a_name_both_tables_have(pool: &Pool) {
+    seed(pool).await;
+    let rows = Post::objects()
+        .distinct_on(&["id"])
+        .order_by(&[("id", false)])
+        .values_list(&["title", "author__name"])
+        .fetch(pool)
+        .await
+        .expect("DISTINCT ON under a join");
+    let text = |s: &str| SqlValue::String(s.into());
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[1], [text("c"), text("amy")]);
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -487,5 +519,7 @@ tri_dialect_test! {
         an_order_before_the_totals_is_kept,
         an_order_the_totals_cannot_follow_is_refused,
         values_keep_a_related_join_that_is_read,
+        a_nested_distinct_on_keeps_its_order,
+        distinct_on_a_name_both_tables_have,
     ],
 }

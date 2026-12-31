@@ -239,6 +239,16 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Live events: a clean-up of old events that fails no longer makes every client load everything again.
 - Live reload: the documented setup no longer reloads the page for ever. Compressed, partial and very large pages are sent unchanged.
 - `DebugPanelState::default()` keeps 100 requests, as `new()` does.
+- PostgreSQL: a `distinct_on` query inside a subquery keeps its order, so the right row of each group is taken. Before, it could be any row.
+- PostgreSQL: `distinct_on` works on a column that a joined table has too, when the result leaves that column out. Before, the query failed.
+- PostgreSQL: `lpad`, `rpad`, `repeat`, `substr`, `round_to` and `make_interval` take `i64` numbers and columns. Before, the query failed.
+- PostgreSQL: `log_with_base` takes floats. Before, the query failed.
+- PostgreSQL: a condition inside `CASE WHEN` and `is_distinct_from` treat a column as a plain filter does: case-insensitive text, ranges, and `like` on a number.
+- PostgreSQL: a `CASE` in an update can write NULL, a range or an empty array to a column of any type. Before, the update failed.
+- PostgreSQL: an empty array works in `array_contains`, `array_contained_by` and `array_overlap`, and in a save after a row whose array was not empty. Before, both failed.
+- PostgreSQL: `values()`, `values_list()` and `raw_query_rows` read ranges, hstore, vectors and points, and arrays with a NULL in them. Before, `values()` gave NULL and the raw read failed.
+- SQLite: `sign` of NULL is NULL. Before, it was 0.
+- MySQL: `position(..)` and `json_array_length(..)` divided by a whole number give a whole number, as on the other databases.
 
 ## [0.99.4] — 2026-12-28
 

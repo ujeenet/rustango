@@ -78,6 +78,10 @@ async fn point_column_round_trips_through_postgis() {
         got.y
     );
 
+    // `values()` read a point as NULL.
+    let cells = Place::objects().values_list(&["location"]).fetch(&pool);
+    assert_eq!(cells.await.expect("values_list")[0], [got.into()]);
+
     // Cross-check: PostGIS itself parsed our encoded bytes as a real
     // Point — `ST_AsText` reflects the coordinates back.
     let wkt: String = sqlx::query_scalar("SELECT ST_AsText(location) FROM gis_place_live")
