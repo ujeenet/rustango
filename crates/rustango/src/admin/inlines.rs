@@ -2827,6 +2827,7 @@ use crate::text::html_escape;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::FieldType;
     #[cfg(feature = "sqlite")]
     use crate::testkit::assertions::QueryCounter;
 
@@ -2922,7 +2923,7 @@ mod tests {
         let f = FieldSchema {
             name: "password_hash",
             column: "password_hash",
-            ty: crate::core::FieldType::String,
+            ty: FieldType::String,
             nullable: false,
             primary_key: false,
             auto: false,
