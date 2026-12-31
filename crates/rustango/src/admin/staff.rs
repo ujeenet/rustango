@@ -10,7 +10,7 @@ use crate::core::Model as _;
 use crate::core::SqlValue;
 #[cfg(feature = "jobs-postgres")]
 use crate::jobs::admin_ops::JobsPerm;
-use crate::sql::{Auto, ExecError, FetcherPool as _, Pool};
+use crate::sql::{atomic, Auto, ExecError, FetcherPool as _, Pool};
 use crate::Model;
 
 pub use crate::admin::access::{ConsoleAccess, ACCESS_ADMIN_CODENAME};
@@ -194,6 +194,36 @@ impl AdminUserPermission {
         }
     }
 }
+
+macro_rules! insert_new {
+    ($($row:ty),+) => {$(
+        impl $row {
+            /// `insert`, but `false` when the same row is there already, even
+            /// one another session saved just now. The caller's block goes on.
+            ///
+            /// # Errors
+            /// As `insert`.
+            pub async fn insert_new(&mut self, pool: &Pool) -> Result<bool, ExecError> {
+                let (mut row, on) = (self.clone(), pool.clone());
+                let saved = atomic(pool, move |_tx| {
+                    Box::pin(async move {
+                        row.insert(&on).await?;
+                        Ok::<_, ExecError>(row)
+                    })
+                });
+                match saved.await {
+                    Ok(row) => {
+                        *self = row;
+                        Ok(true)
+                    }
+                    Err(e) if e.is_unique_violation() => Ok(false),
+                    Err(e) => Err(e),
+                }
+            }
+        }
+    )+};
+}
+insert_new!(AdminRolePermission, AdminUserRole, AdminUserPermission);
 
 /// Why a staff helper refused.
 #[derive(Debug, thiserror::Error)]

@@ -455,8 +455,8 @@ async fn join_role(pool: &Pool, user_id: i64, role: &AdminRole) -> Result<bool, 
     if !member.is_empty() {
         return Ok(false);
     }
-    AdminUserRole::new(user_id, rid).insert(pool).await?;
-    Ok(true)
+    // Another admin may add them at the same moment.
+    Ok(AdminUserRole::new(user_id, rid).insert_new(pool).await?)
 }
 
 /// `create-admin-role <name> [--perm <codename>]...`: a managed role
@@ -523,11 +523,12 @@ pub async fn create_admin_role_cmd<W: Write + Send>(
     let rid = role_id(&role)?;
     let held = staff::role_codenames(rid, pool).await?;
     for perm in perms {
-        if held.iter().any(|h| h == perm) {
+        // Another admin may grant it at the same moment.
+        let has = held.iter().any(|h| h == perm);
+        if has || !AdminRolePermission::new(rid, perm).insert_new(pool).await? {
             writeln!(w, "`{name}` already has `{perm}`")?;
             continue;
         }
-        AdminRolePermission::new(rid, perm).insert(pool).await?;
         writeln!(w, "granted `{perm}` to `{name}`")?;
     }
     Ok(())

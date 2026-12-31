@@ -192,13 +192,14 @@ impl Grants {
             for action in ACTIONS {
                 let codename = format!("{}.{action}", self.table);
                 let mut row = AdminUserPermission::new(user, codename, true);
-                row.insert(pool).await?;
+                row.insert_new(pool).await?;
             }
         }
         for c in &self.roles {
             if c.give {
+                // Someone else may have given it since the page was read.
                 let mut row = AdminRolePermission::new(c.role, &*c.codename);
-                row.insert(pool).await?;
+                row.insert_new(pool).await?;
                 continue;
             }
             let rows = AdminRolePermission::objects()
