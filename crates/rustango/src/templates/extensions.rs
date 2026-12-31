@@ -332,10 +332,14 @@ macro_rules! register_template_function {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "template_views")]
+    use crate::templates::default_filters::FILTERS;
     use crate::templates::extensions;
     use std::collections::HashMap;
     use std::fs;
 
+    #[cfg(feature = "template_views")]
+    use serde_json::json;
     use serde_json::Value;
 
     use super::*;
@@ -440,26 +444,44 @@ mod tests {
         );
     }
 
-    /// Every built-in JSON filter, fed markup, renders it escaped.
+    /// Every built-in JSON filter, fed markup as text, as a list, as rows and
+    /// a number, renders without an error and with its output escaped.
     #[cfg(feature = "template_views")]
     #[test]
     fn no_default_filter_output_is_marked_safe() {
-        let mut ctx = tera::Context::new();
-        ctx.insert("x", "<script>alert(1)</script> https://e.com/<i>");
+        let markup = "<script>alert(1)</script> https://e.com/<i>";
+        let inputs = [
+            json!(markup),
+            json!([markup, "<i>b</i>", ["<b>child</b>"]]),
+            json!([{"n": markup}, {"n": "<i>b</i>"}]),
+            json!(1234.5),
+            json!(7),
+        ];
         let mut tera = html_tera();
-        for &(name, _) in crate::templates::default_filters::FILTERS {
-            tera.add_raw_template(name, &format!("{{{{ x | {name} }}}}"))
-                .unwrap();
+        // Many filters pass their input through until they get an argument.
+        for args in ["", "(arg=2)", "(arg=\"n\")"] {
+            for &(name, _) in FILTERS {
+                tera.add_raw_template(name, &format!("{{{{ x | {name}{args} }}}}"))
+                    .unwrap();
+                for x in &inputs {
+                    let mut ctx = tera::Context::new();
+                    ctx.insert("x", x);
+                    let out = tera
+                        .render(name, &ctx)
+                        .unwrap_or_else(|e| panic!("{x} | {name}{args}: {e}"));
+                    assert!(!out.contains(['<', '>']), "{x} | {name}{args}: {out}");
+                }
+            }
         }
-        for &(name, _) in crate::templates::default_filters::FILTERS {
-            let Ok(out) = tera.render(name, &ctx) else {
-                continue;
-            };
-            assert!(
-                !out.contains("<script") && !out.contains("<i>"),
-                "{name}: {out}"
-            );
-        }
+        // The loop saw a list filter's own text, not its input passed through.
+        let mut ctx = tera::Context::new();
+        ctx.insert("x", &["<b>a</b>", "<i>b</i>"]);
+        tera.add_raw_template("list", "{{ x | oxford_join }}")
+            .unwrap();
+        assert_eq!(
+            tera.render("list", &ctx).unwrap(),
+            "&lt;b&gt;a&lt;/b&gt; and &lt;i&gt;b&lt;/i&gt;"
+        );
     }
 
     #[test]
