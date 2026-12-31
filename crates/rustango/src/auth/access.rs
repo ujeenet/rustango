@@ -283,6 +283,7 @@ impl Outcome {
     /// The answer to a refused request, in the app's error format; `None`
     /// to proceed.
     pub(crate) fn refusal(self) -> Option<Response> {
+        use crate::auth::bearer::{challenge, Sent};
         use crate::http::api_errors::ApiError;
         use axum::response::IntoResponse as _;
         let err = match self {
@@ -291,7 +292,7 @@ impl Outcome {
             Self::Forbidden => ApiError::forbidden("permission denied"),
             Self::Unavailable(e) => ApiError::outage("permission check", e),
         };
-        Some(err.into_response())
+        Some(challenge(err.into_response(), Sent::Nothing))
     }
 }
 
@@ -503,6 +504,8 @@ mod tests {
         ];
         for (outcome, code) in cases {
             let res = outcome.refusal().expect("refused");
+            let asks = res.headers().contains_key("www-authenticate");
+            assert_eq!(asks, res.status() == 401);
             let tag = res
                 .extensions()
                 .get::<crate::http::error_format::FrameworkError>()

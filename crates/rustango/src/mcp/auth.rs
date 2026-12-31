@@ -15,8 +15,8 @@
 //! one tenant is refused on another.
 
 use super::types::{codes, JsonRpcError, JsonRpcResponse};
-use crate::auth::signed_cookie;
 use crate::auth::signed_cookie::SessionSecret;
+use crate::auth::{bearer, signed_cookie};
 use crate::tenancy;
 use std::collections::HashMap;
 use std::future::Future;
@@ -343,7 +343,8 @@ async fn agent_token_in(
         })
         .into_response(),
         Err(MintError::Unauthorized) => {
-            ApiError::unauthorized("invalid agent credentials").into_response()
+            let err = ApiError::unauthorized("invalid agent credentials").into_response();
+            bearer::challenge(err, bearer::Sent::Nothing)
         }
         Err(MintError::Internal) => fault("token issuance failed"),
         Err(MintError::Unavailable) => {
@@ -751,7 +752,7 @@ pub(crate) fn raw_key_cache_test_lock() -> &'static Mutex<()> {
 // across processes.
 
 pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
-    crate::auth::bearer::token(headers)
+    bearer::token(headers)
 }
 
 /// The request's [`external_origin`](crate::middleware::real_ip::external_origin),

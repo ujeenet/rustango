@@ -19,7 +19,7 @@
 //! }
 //! ```
 
-use crate::auth::ApiKeyId;
+use crate::auth::{bearer, ApiKeyId};
 #[cfg(feature = "mcp")]
 use crate::mcp::auth::McpAgent;
 use axum::extract::FromRequestParts;
@@ -201,7 +201,8 @@ pub struct Unauthenticated;
 
 impl IntoResponse for Unauthenticated {
     fn into_response(self) -> Response {
-        crate::http::api_errors::ApiError::unauthorized("authentication required").into_response()
+        let err = crate::http::api_errors::ApiError::unauthorized("authentication required");
+        bearer::challenge(err.into_response(), bearer::Sent::Nothing)
     }
 }
 

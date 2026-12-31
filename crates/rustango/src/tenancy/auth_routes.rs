@@ -413,9 +413,10 @@ impl JwtAuth {
         router
             .with_state(self.clone())
             // Tokens and the user's identity: no cache keeps them.
-            .layer(axum::middleware::map_response(
-                crate::http::vary::token_reply,
-            ))
+            .layer(axum::middleware::map_response(|resp| async {
+                // A refused sign-in is a 401 too, and each names its scheme.
+                bearer::challenge(crate::http::vary::token_reply(resp).await, Sent::Nothing)
+            }))
     }
 
     /// The lifecycle behind this auth, e.g. to mint a token in a test.
@@ -1280,10 +1281,7 @@ async fn logout_in(
     // expired token falls through to a best-effort revoke as before.)
     if let Some(c) = &claims {
         if !ours(c) {
-            return Err(err(
-                StatusCode::UNAUTHORIZED,
-                "token issued for a different tenant",
-            ));
+            return Err(unauthorized("token issued for a different tenant"));
         }
     }
     let user_id = claims.map(|c| c.sub);

@@ -81,7 +81,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::{header, HeaderName, Request, Response};
+use axum::http::{header, HeaderName, HeaderValue, Request, Response};
 use axum::response::IntoResponse as _;
 use base64::Engine;
 
@@ -436,7 +436,10 @@ async fn verify_request(
 }
 
 fn deny(msg: &str) -> Response<Body> {
-    ApiError::unauthorized(msg).into_response()
+    let mut resp = ApiError::unauthorized(msg).into_response();
+    resp.headers_mut()
+        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static(SCHEME));
+    resp
 }
 
 // =====================================================================
@@ -1160,6 +1163,7 @@ mod tests {
             .unwrap();
         let resp = svc.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), 401);
+        assert_eq!(resp.headers()[header::WWW_AUTHENTICATE], SCHEME);
     }
 
     #[cfg(feature = "cache")]
