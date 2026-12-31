@@ -69,6 +69,7 @@ use crate::tenancy::{
     TenantPoolsConfig, TenantPoolsHandle,
 };
 use crate::{env, logging, migrate, observe, server};
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::future::Future;
 #[cfg(feature = "_http_layers")]
@@ -2528,6 +2529,7 @@ impl Cli {
         // The app's routes, before every layer and page of ours.
         let mut api = observe::routes(mem::take(&mut self.api));
         let admin = self.admin_prefix();
+        let mut redirected = HashSet::new();
         for (path, build) in std::mem::take(&mut self.nested) {
             let router = build(pool.clone()).map_err(|e| -> Box<dyn error::Error> { e })?;
             // The admin is known by its prefix: its routes would name tables.
@@ -2537,7 +2539,10 @@ impl Cli {
                 observe::routes(router)
             };
             api = api.nest(&path, router);
-            api = with_trailing_slash_redirect(api, &path);
+            // Two routers may share a prefix; its redirect is one route.
+            if redirected.insert(path.trim_end_matches('/').to_owned()) {
+                api = with_trailing_slash_redirect(api, &path);
+            }
         }
         // `_http_layers`, not `admin`: the manage-only `api` template calls
         // `.with_welcome()` / `.with_health()` too.
@@ -6918,6 +6923,30 @@ mod observability_without_admin_tests {
             .expect("request");
         let body = body::to_bytes(res.into_body(), 64).await.unwrap();
         assert_eq!(&body[..], b"sqlite");
+    }
+
+    /// Two routers under one prefix both serve, as the generators suggest.
+    #[tokio::test]
+    async fn two_mounts_share_a_prefix() {
+        let _serial = serialized();
+        let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
+        let one = |path: &'static str| {
+            move |_: Pool| Router::new().route(path, routing::get(|| async { "ok" }))
+        };
+        let app = Cli::new()
+            .nest_with("/api", one("/posts"))
+            .nest_with("/api", one("/tags"))
+            .assemble_app(pool)
+            .expect("app");
+        for (uri, status) in [
+            ("/api/posts", StatusCode::OK),
+            ("/api/tags", StatusCode::OK),
+            ("/api/", StatusCode::PERMANENT_REDIRECT),
+        ] {
+            let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+            let res = app.clone().oneshot(req).await.expect("request");
+            assert_eq!(res.status(), status, "{uri}");
+        }
     }
 
     /// `/admin/` redirects to the mount, keeping the query; `/admin` serves.
