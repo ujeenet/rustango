@@ -8,7 +8,8 @@
 ))]
 
 use axum::body::Body;
-use axum::http::Request;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt as _;
 use rustango::admin::Builder;
 use rustango::i18n::admin::{apply_edits, apply_form, editor_rows};
 use rustango::i18n::db::{all, ensure_table};
@@ -17,6 +18,8 @@ use rustango::prelude::*;
 use rustango::sql::{DialectKind, Pool};
 use rustango::testkit::matrix;
 use rustango::{sql, tri_dialect_test};
+use std::sync::Arc;
+use tower::ServiceExt as _;
 
 /// A table whose FK pins a translation row, so deleting that row fails.
 const PIN: &str = "i18n_editor_pin";
@@ -314,8 +317,6 @@ async fn locale_spellings_are_one_locale(pool: &Pool) {
 /// The admin's add form takes a translation without "Updated by".
 async fn the_add_form_leaves_updated_by_optional(pool: &Pool) {
     use axum::http::header;
-    use http_body_util::BodyExt as _;
-    use tower::ServiceExt as _;
     let app = || {
         Builder::new(pool.clone())
             .admin_prefix("")
@@ -392,7 +393,6 @@ async fn an_untouched_cell_is_not_written(pool: &Pool) {
 
 /// A long catalog posts more than one MiB.
 async fn a_large_form_is_saved(pool: &Pool) {
-    use tower::ServiceExt as _;
     let app = Builder::new(pool.clone())
         .admin_prefix("")
         .registry_mode()
@@ -407,6 +407,66 @@ async fn a_large_form_is_saved(pool: &Pool) {
     assert!(status.is_redirection(), "{status}");
     let rows = editor_rows(pool).await.expect("rows");
     assert_eq!(rows, [edit("en", "greet", "Hello")]);
+}
+
+/// A row saved or deleted on its own page reaches the running app too.
+async fn a_row_page_save_reaches_the_live_translator(pool: &Pool) {
+    let t = Arc::new(Translator::new(Locale::new("en")));
+    db::register_live_translator(&t);
+    let post = |uri: String, form: &'static str| async move {
+        let app = Builder::new(pool.clone())
+            .admin_prefix("")
+            .registry_mode()
+            .build();
+        let req = Request::post(uri)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(form))
+            .unwrap();
+        let status = app.oneshot(req).await.unwrap().status();
+        assert!(status.is_redirection(), "{form}: {status}");
+    };
+    let table = "/rustango_translations";
+    post(
+        table.to_owned(),
+        "locale=de&key=greet&value=Hallo&updated_by=",
+    )
+    .await;
+    assert_eq!(t.gettext("de", "greet"), "Hallo");
+    let id = all(pool).await.expect("rows")[0].id;
+    let id = id.get().expect("pk");
+    let form = "locale=de&key=greet&value=Moin&updated_by=";
+    post(format!("{table}/{id}"), form).await;
+    assert_eq!(t.gettext("de", "greet"), "Moin");
+    post(format!("{table}/{id}/delete"), "").await;
+    assert_eq!(t.gettext("de", "greet"), "greet");
+}
+
+/// Where the table is read-only the grid has no form, and a post is refused.
+async fn a_read_only_table_is_shown_not_edited(pool: &Pool) {
+    let seed = [edit("en", "greet", "Hello <b>")];
+    apply_edits(pool, &seed, "alice").await.expect("seed");
+    let app = || {
+        Builder::new(pool.clone())
+            .admin_prefix("")
+            .registry_mode()
+            .read_only(["rustango_translations"])
+            .build()
+    };
+    let uri = "/rustango_translations/editor";
+    let page = Request::get(uri).body(Body::empty()).unwrap();
+    let res = app().oneshot(page).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8_lossy(&bytes);
+    assert!(html.contains("Hello &lt;b&gt;"), "{html}");
+    assert!(!html.contains("tr:en:greet"), "{html}");
+    let save = Request::post(uri)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("tr%3Aen%3Agreet=Hi&orig%3Aen%3Agreet=Hello"))
+        .unwrap();
+    let res = app().oneshot(save).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(editor_rows(pool).await.expect("rows"), seed);
 }
 
 tri_dialect_test! {
@@ -425,5 +485,7 @@ tri_dialect_test! {
         a_cleared_cell_entered_again_is_kept,
         a_database_error_rolls_the_save_back,
         locale_spellings_are_one_locale,
+        a_row_page_save_reaches_the_live_translator,
+        a_read_only_table_is_shown_not_edited,
     ],
 }

@@ -477,6 +477,15 @@ pub async fn refresh_live_translators(pool: &Pool) -> Result<(), ExecError> {
     Ok(())
 }
 
+/// [`refresh_live_translators`] after a save. The rows are stored, so a failed
+/// reload is only logged: it delays them until the next one.
+#[cfg(feature = "admin")]
+pub(crate) async fn reload_after_save(pool: &Pool) {
+    if let Err(e) = refresh_live_translators(pool).await {
+        tracing::warn!(target: "rustango::i18n", error = %e, "translations saved, reload failed");
+    }
+}
+
 /// Reload `translator`'s override layer from the DB so subsequent
 /// `translate(...)` calls reflect persisted edits — call after seeding,
 /// on boot, and after each admin save. Returns the row count loaded.

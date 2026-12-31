@@ -5,55 +5,13 @@
 
 use serde_json::Value;
 use std::fmt::Write as _;
+use std::iter;
 
 use super::fk_choices::FkWidget;
 use crate::core::{FieldSchema, FieldType};
 
 /// Escape for HTML body or attribute context: the crate's one escaper.
 pub(crate) use crate::text::html_escape as escape;
-
-/// Parse a form-payload string into a typed [`serde_json::Value`]
-/// matching `field.ty`. Used by the admin audit emit to coerce form
-/// values back to typed JSON before diffing — operators see numbers
-/// as numbers and booleans as booleans, not as quoted strings.
-///
-/// Falls back to `Value::String(raw)` when the raw doesn't parse as
-/// the field's type (e.g. a malformed integer); the emit path's job
-/// is to record what happened, not to validate.
-pub(crate) fn coerce_form_to_json(field: &FieldSchema, raw: &str) -> Value {
-    if raw.is_empty() && field.nullable {
-        return Value::Null;
-    }
-    match field.ty {
-        FieldType::I16 => raw
-            .parse::<i16>()
-            .map(Value::from)
-            .unwrap_or_else(|_| Value::String(raw.to_owned())),
-        FieldType::I32 => raw
-            .parse::<i32>()
-            .map(Value::from)
-            .unwrap_or_else(|_| Value::String(raw.to_owned())),
-        FieldType::I64 => raw
-            .parse::<i64>()
-            .map(Value::from)
-            .unwrap_or_else(|_| Value::String(raw.to_owned())),
-        FieldType::F32 => raw
-            .parse::<f32>()
-            .map(|n| crate::core::__json_value(&n))
-            .unwrap_or_else(|_| Value::String(raw.to_owned())),
-        FieldType::F64 => raw
-            .parse::<f64>()
-            .map(Value::from)
-            .unwrap_or_else(|_| Value::String(raw.to_owned())),
-        FieldType::Bool => match raw.to_ascii_lowercase().as_str() {
-            "true" | "on" | "1" | "yes" => Value::Bool(true),
-            "false" | "off" | "0" | "no" | "" => Value::Bool(false),
-            _ => Value::String(raw.to_owned()),
-        },
-        // String / Uuid / Date / DateTime / Json all stringify cleanly.
-        _ => Value::String(raw.to_owned()),
-    }
-}
 
 pub(crate) use crate::forms::input_value::{json_bool, render_value_for_input_json};
 
@@ -138,7 +96,8 @@ fn choice_html(field: &FieldSchema, raw: &str) -> Option<String> {
 /// integer they'd have to memorize.
 ///
 /// `value` is the currently-selected CT id as a string (numeric).
-/// Empty string renders no row pre-selected. `readonly` true emits a
+/// Empty string renders no row pre-selected; an id no row has stays selected,
+/// so a save keeps it. `readonly` true emits a
 /// `disabled` attribute (matches the read-only feel `pk_locked` gives
 /// the regular [`render_input`] path).
 pub(crate) fn render_gfk_select(
@@ -147,29 +106,29 @@ pub(crate) fn render_gfk_select(
     readonly: bool,
     cts: &[crate::orm::contenttypes::ContentType],
 ) -> String {
-    let name = escape(field.name);
-    let disabled = if readonly { " disabled" } else { "" };
     let required = if field.nullable || field.primary_key {
         ""
     } else {
         " required"
     };
-    let mut out = format!(r#"<select name="{name}" id="{name}"{required}{disabled}>"#,);
-    out.push_str(r#"<option value="">— choose target —</option>"#);
-    for ct in cts {
-        let Some(id) = ct.id.get().copied() else {
-            continue;
-        };
-        let selected = if value == id.to_string() {
-            " selected"
-        } else {
-            ""
-        };
-        let label = escape(&format!("{}.{}", ct.app_label, ct.model_name));
-        let _ = write!(out, r#"<option value="{id}"{selected}>{label}</option>"#);
-    }
-    out.push_str("</select>");
-    out
+    let listed: Vec<(String, String)> = cts
+        .iter()
+        .filter_map(|ct| {
+            let label = format!("{}.{}", ct.app_label, ct.model_name);
+            Some((ct.id.get()?.to_string(), label))
+        })
+        .collect();
+    let options = iter::once(("", "— choose target —")).chain(
+        listed
+            .iter()
+            .map(|(id, label)| (id.as_str(), label.as_str())),
+    );
+    // Its placeholder is the blank option.
+    let field = FieldSchema {
+        nullable: false,
+        ..*field
+    };
+    render_select(&field, value, readonly, required, options)
 }
 
 /// Render a form input for `field`, optionally pre-filled with `value`.
@@ -898,6 +857,21 @@ mod tests {
     use crate::core::{FieldSchema, FieldType};
     use serde_json::json;
 
+    /// A stored target type no row has any more is kept by a save, not blanked.
+    #[test]
+    fn a_gone_content_type_stays_selected() {
+        let f = field("kind", "kind", FieldType::I64);
+        for (value, kept) in [("7", true), ("", false)] {
+            let html = render_gfk_select(&f, value, false, &[]);
+            assert_eq!(
+                html.contains(r#"<option value="7" selected>"#),
+                kept,
+                "{html}"
+            );
+            assert_eq!(html.matches(r#"<option value="""#).count(), 1, "{html}");
+        }
+    }
+
     fn field(name: &'static str, column: &'static str, ty: FieldType) -> FieldSchema {
         FieldSchema {
             name,
@@ -956,12 +930,6 @@ mod tests {
         // A step of 1 second would make a millisecond value invalid.
         assert!(render_input(&f, "10:00:00.123", false).contains(r#"step="0.001""#));
         assert!(render_input(&f, "10:00:05", false).contains(r#"step="1""#));
-    }
-
-    #[test]
-    fn coerced_f32_keeps_its_digits() {
-        let f = field("ratio", "ratio", FieldType::F32);
-        assert_eq!(coerce_form_to_json(&f, "0.1"), json!(0.1));
     }
 
     #[test]

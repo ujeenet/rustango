@@ -45,6 +45,19 @@ fn decimal_json(field: &FieldSchema, d: rust_decimal::Decimal) -> Value {
     Value::String(d.to_string())
 }
 
+/// `value` written to `field` as its row then reads: the JSON the
+/// `row_to_json` family gives for the stored cell.
+#[cfg(feature = "admin")]
+pub(crate) fn stored_json(field: &FieldSchema, value: &SqlValue) -> Value {
+    match value {
+        SqlValue::Decimal(d) => decimal_json(field, *d),
+        SqlValue::DateTime(at) => Value::String(at.to_rfc3339()),
+        SqlValue::Binary(b) => Value::String(hex_encode(b)),
+        SqlValue::F32(n) => crate::core::__json_value(n),
+        v => v.clone().into_json().unwrap_or_default(),
+    }
+}
+
 /// Rewrites a decoded JSON column value; SQL NULL never reaches it.
 pub(crate) type JsonCell = fn(Value) -> Value;
 

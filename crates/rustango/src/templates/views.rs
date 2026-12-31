@@ -3423,7 +3423,11 @@ fn parse_form(
             errors.insert(f.name.to_owned(), "this field is required".to_owned());
             continue;
         }
-        match forms::parse_form_value(f, Some(&raw)).map_err(|e| e.to_string()) {
+        let parsed = forms::parse_form_value(f, Some(&raw)).and_then(|v| match kind {
+            WriteKind::Insert => forms::new_row_value(f, v),
+            _ => Ok(v),
+        });
+        match parsed.map_err(|e| e.to_string()) {
             Ok(v) => {
                 // Bounds validation — `max_length` / `min` / `max`
                 // declared on the schema. Surface as a per-field

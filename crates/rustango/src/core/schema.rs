@@ -2955,7 +2955,6 @@ impl ModelEntry {
 /// `true` for a [credential](FieldSchema::is_credential) or a field with a
 /// `password` widget override. Its value is never echoed: forms render it empty,
 /// lists and detail show only whether it is set, and the audit log records only that it changed.
-#[cfg(any(feature = "admin", feature = "template_views"))]
 #[must_use]
 pub(crate) fn is_secret_field(admin_cfg: &AdminConfig, field: &FieldSchema) -> bool {
     field.is_credential()

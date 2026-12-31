@@ -517,6 +517,8 @@ pub use row_to_json::row_to_json_my;
 pub use row_to_json::row_to_json_sqlite;
 #[cfg(all(feature = "serializer", any(feature = "admin", feature = "tenancy")))]
 pub(crate) use row_to_json::select_one_row_both_tx;
+#[cfg(feature = "admin")]
+pub(crate) use row_to_json::stored_json;
 pub(crate) use row_to_json::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
 pub use row_to_json::{select_one_row_as_json, select_rows_as_json};
 #[cfg(any(feature = "admin", feature = "template_views"))]

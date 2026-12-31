@@ -396,6 +396,26 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - PostgreSQL: a tenant schema or a `db_schema` with capital letters is found.
 - MySQL: `ensure-tenant-roles` under a new secret keeps the previous password while `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` is set.
 - PostgreSQL: a start that waits over 30 seconds for another process to build an index says so in the log.
+- Admin, audit clean-up: an empty or wrong number is refused. Before, the form cleared by a default rule instead.
+- Admin: a read-only audit log table cannot be cleaned either.
+- Admin: `/__audit` shows an error when the log cannot be read. Before, it looked empty.
+- Audit log: the admin logs the stored value: JSON and arrays as JSON, decimals at their scale. A save that changes nothing there no longer logs a change.
+- Audit log: a field the admin shows as a password is also hidden in the entries the ORM writes.
+- Admin: audit entries and `post_save` / `post_delete` receivers run after a save even when the browser has gone away.
+- Admin: only a live superuser may edit translations or add invites in bulk. Before, a user who had lost the flag still could until the next sign-in.
+- Translations: a row saved or deleted on its own admin page shows in the running app at once, as from the editor.
+- Translations: the editor shows a read-only table without the form, and refuses a save.
+- Admin: a generic foreign key whose columns have other names than their fields shows its target.
+- Admin: a generic foreign key to a type that is gone keeps its value on save. Before, the form blanked it.
+- Admin home: "Recent actions" links rows with a space in the key, and jobs, correctly.
+- Admin: read-only inline cells look as they do in the list.
+- Admin: an inline row refused for a missing permission says so. Before, it said the table is read-only.
+- ViewSets, HTML views, `ModelForm` and runtime tables refuse `.` and `..` as the key of a new row, as the admin does: no page could show it.
+- A blank `[admin] title`, `subtitle`, `logo_url` or `theme_mode` counts as unset, so the `[brand]` value is used.
+- Admin: deleting a tenant user also deletes its agent keys and passkeys.
+- Admin: the bulk-invite page looks like the rest of the admin, and keeps what you typed after an error.
+- Admin and operator console: password pages state the full rule, inputs have labels, and screen readers announce errors.
+- Operator console: two uploads of a tenant's logo at the same time no longer delete the file in use.
 
 ## [0.99.4] — 2026-12-28
 

@@ -114,6 +114,15 @@ with_setters!(Settings {
     with_migrate => migrate: MigrateSettings,
 });
 
+/// The first of the two that holds text: a blank value counts as unset.
+#[cfg(feature = "admin")]
+fn first_set<'s>(own: &'s Option<String>, fallback: &'s Option<String>) -> Option<&'s str> {
+    [own, fallback]
+        .into_iter()
+        .filter_map(Option::as_deref)
+        .find(|t| !t.trim().is_empty())
+}
+
 impl Settings {
     /// `admin.url_prefix`, else `routes.admin_url`, without a trailing slash.
     #[cfg(any(feature = "admin", feature = "manage"))]
@@ -123,6 +132,30 @@ impl Settings {
             .as_deref()
             .or(self.routes.admin_url.as_deref())
             .map(|p| p.trim_end_matches('/'))
+    }
+
+    /// `[admin] title`, else `[brand] name`.
+    #[cfg(feature = "admin")]
+    pub(crate) fn admin_title(&self) -> Option<&str> {
+        first_set(&self.admin.title, &self.brand.name)
+    }
+
+    /// `[admin] subtitle`, else `[brand] tagline`.
+    #[cfg(feature = "admin")]
+    pub(crate) fn admin_subtitle(&self) -> Option<&str> {
+        first_set(&self.admin.subtitle, &self.brand.tagline)
+    }
+
+    /// `[admin] logo_url`, else `[brand] logo_url`.
+    #[cfg(feature = "admin")]
+    pub(crate) fn admin_logo_url(&self) -> Option<&str> {
+        first_set(&self.admin.logo_url, &self.brand.logo_url)
+    }
+
+    /// `[admin] theme_mode`, else `[brand] theme_mode`.
+    #[cfg(feature = "admin")]
+    pub(crate) fn admin_theme_mode(&self) -> Option<&str> {
+        first_set(&self.admin.theme_mode, &self.brand.theme_mode)
     }
 
     /// The cargo features compiled into this build. Handy on version

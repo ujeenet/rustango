@@ -9,6 +9,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use rustango::orm::audit::{self, AuditOp, AuditSource, PendingEntry};
 use rustango::sql::Pool;
 use rustango::Model;
 use tower::ServiceExt;
@@ -35,9 +36,7 @@ async fn build_pool() -> Pool {
     )
     .await
     .expect("create");
-    rustango::orm::audit::ensure_table(&pool)
-        .await
-        .expect("audit table");
+    audit::ensure_table(&pool).await.expect("audit table");
     pool
 }
 
@@ -101,4 +100,20 @@ async fn index_widget_shows_recent_create() {
         body.to_lowercase().contains("create"),
         "expected create op in widget: {body}"
     );
+}
+
+/// A key with a space links to its row, as the audit log links it.
+#[tokio::test]
+async fn a_recent_action_links_its_row_by_an_escaped_key() {
+    let pool = build_pool().await;
+    let entry = PendingEntry::new(
+        "ra_post",
+        "a b/c".into(),
+        AuditOp::Update,
+        AuditSource::System,
+        serde_json::json!({}),
+    );
+    audit::emit_one(&pool, &entry).await.expect("emit");
+    let body = body_of(build_app(pool), "/").await;
+    assert!(body.contains(r#"href="/ra_post/a%20b%2Fc""#), "{body}");
 }

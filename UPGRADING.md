@@ -297,6 +297,19 @@ Most apps change nothing, but read the list. There is no migration.
 - **`testkit`:** `.json(…)` of the test client panics on a value that does not
   serialize, and `send_following_redirects` on a body over 16 MiB. Before, both
   sent an empty body.
+- **Audit log values:** entries written by the admin hold JSON and array fields as
+  JSON (`{"a": 1}`), not as text (`"{\"a\": 1}"`), and decimals at their
+  scale. Entries logged before stay as they are; a reader of `changes` must take both.
+- **`POST /__audit/cleanup`** answers 400 without a valid `days` or `keep`, or
+  with an unknown `mode`. Before, it used a default. Check scripts that post it.
+- **Admin receivers:** `admin_post_save` and `admin_post_delete` run in a
+  background task after the commit. One that panics is logged; it no longer
+  turns the answer into a 500.
+- **Translations editor and bulk invites** need a user who is a superuser now, not
+  one whose session still says so. An admin without a login stays open.
+- **Keys `.` and `..`** are refused for new rows in ViewSets, HTML views,
+  `ModelForm` and runtime tables. Existing rows still save.
+- **Deleting a tenant user in the admin** also deletes its agent keys and passkeys.
 
 ## 0.99.4
 

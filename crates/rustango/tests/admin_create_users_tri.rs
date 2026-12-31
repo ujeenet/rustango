@@ -991,6 +991,62 @@ async fn deleting_a_user_deletes_its_links(pool: &Pool) {
     );
 }
 
+/// Deleting a user in the admin deletes its agent keys and passkeys, and no
+/// one else's: nothing of an account outlives it.
+#[cfg(all(feature = "mcp", feature = "passkey"))]
+async fn deleting_a_user_deletes_its_keys_and_passkeys(pool: &Pool) {
+    use rustango::auth::passkey;
+    use rustango::auth::passkey::WebauthnCredential;
+    use rustango::tenancy::agents::{create_skill, create_user_key, list_user_keys, AgentGrant};
+    passkey::ensure_table(pool).await.expect("passkey table");
+    let skill = create_skill(pool, &unique("skill"), "s", "d", "i", &[])
+        .await
+        .expect("skill");
+    let skill = *skill.id.get().expect("skill id");
+    let mut users = Vec::new();
+    for prefix in ["keygone", "keystays"] {
+        let name = unique(prefix);
+        let (status, body) = create_user(pool, &name, &secrets::password("pw-keys-gone")).await;
+        assert!(status.is_redirection(), "{status}: {body}");
+        let user_id = user_pk(pool, &name).await;
+        let key = create_user_key(pool, user_id, "laptop", &[])
+            .await
+            .expect("key");
+        let agent_id = *key.agent.id.get().expect("agent id");
+        AgentGrant::new(agent_id, skill)
+            .insert(pool)
+            .await
+            .expect("grant");
+        let mut credential = WebauthnCredential {
+            id: Auto::default(),
+            user_id,
+            credential_id: unique("cred"),
+            public_key: vec![1],
+            sign_count: 0,
+            label: String::new(),
+            created_at: Utc::now(),
+        };
+        credential.insert(pool).await.expect("passkey");
+        users.push((user_id, agent_id));
+    }
+    let uri = format!("/rustango_users/{}/delete", users[0].0);
+    let (status, body) = send(pool, Method::POST, &uri, String::new()).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    for ((user_id, agent_id), left) in users.into_iter().zip([0, 1]) {
+        let keys = list_user_keys(pool, user_id).await.expect("keys");
+        let passkeys = passkey::for_user(pool, user_id).await.expect("passkeys");
+        let grants = AgentGrant::objects()
+            .filter("agent_id", agent_id)
+            .fetch(pool)
+            .await
+            .expect("grants");
+        assert_eq!([keys.len(), passkeys.len(), grants.len()], [left; 3]);
+    }
+}
+
+#[cfg(not(all(feature = "mcp", feature = "passkey")))]
+async fn deleting_a_user_deletes_its_keys_and_passkeys(_: &Pool) {}
+
 /// POST a new link through a tenant (`tenant_db`) or single-database admin;
 /// whether the row was written.
 async fn admin_adds_link(pool: &Pool, tenant_db: bool, source: &str) -> bool {
@@ -1196,6 +1252,7 @@ tri_dialect_test! {
         superuser_rows_are_superuser_only,
         admin_password_fields_apply_the_policy,
         deleting_a_user_deletes_its_links,
+        deleting_a_user_deletes_its_keys_and_passkeys,
         inline_delete_of_a_user_deletes_its_links,
         inline_rows_keep_the_last_active_operator,
         admin_link_sources_follow_the_database,

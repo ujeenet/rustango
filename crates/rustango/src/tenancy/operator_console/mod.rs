@@ -105,7 +105,7 @@ use std::path::PathBuf;
 use std::{env, fmt, io};
 // `ConsoleState.registry` is `crate::sql::Pool`, the backend-erasing enum,
 // so every query here works on any backend.
-use crate::sql::{ExecError, FetcherPool, Pool, UnsavedRow};
+use crate::sql::{ExecError, FetcherPool, Pool, PoolTx, UnsavedRow};
 use crate::storage::BoxedStorage;
 use axum::body::Body;
 use axum::extract::{Multipart, Query, State};
@@ -2199,10 +2199,7 @@ fn redirect_with_notice(slug: &str, msg: &str) -> Response<Body> {
 async fn tenant_or_back(state: &ConsoleState, slug: &str) -> Result<Org, Response<Body>> {
     match Org::by_slug(&state.registry, slug).await {
         Ok(Some(org)) => Ok(org),
-        Ok(None) => Err(flash::redirect(
-            "/orgs",
-            flash::Flash::Error(&format!("no tenant `{slug}`")),
-        )),
+        Ok(None) => Err(no_tenant(slug)),
         Err(e) => {
             tracing::warn!(target: "rustango::tenancy::operator_console", error = %e, "org lookup failed");
             Err(redirect_with_error(
@@ -2211,6 +2208,10 @@ async fn tenant_or_back(state: &ConsoleState, slug: &str) -> Result<Org, Respons
             ))
         }
     }
+}
+
+fn no_tenant(slug: &str) -> Response<Body> {
+    flash::redirect("/orgs", flash::Flash::Error(&format!("no tenant `{slug}`")))
 }
 
 fn redirect_with_error(slug: &str, msg: &str) -> Response<Body> {
@@ -2320,6 +2321,49 @@ fn branding_route() -> axum::routing::MethodRouter<ConsoleState> {
         .layer(axum::extract::DefaultBodyLimit::max(limit))
 }
 
+/// The tenant `slug`, its row locked until the transaction ends.
+async fn lock_org(
+    registry: &Pool,
+    slug: &str,
+) -> Result<Option<(PoolTx<'static>, Org)>, TenancyError> {
+    use crate::sql::FetcherTx as _;
+    let mut tx = sql::own_claim_transaction(registry).await?;
+    let org = Org::objects()
+        .where_(Org::slug.eq(slug.to_owned()))
+        .select_for_update()
+        .silent_on_sqlite()
+        .fetch_tx(&mut tx)
+        .await?
+        .into_iter()
+        .next();
+    Ok(org.map(|org| (tx, org)))
+}
+
+/// Delete the files of the `uploaded` kinds that the row does not name. Read
+/// again: a later upload may name another file by now.
+async fn prune_branding(
+    state: &ConsoleState,
+    slug: &str,
+    uploaded: &[(BrandAssetKind, &'static str, String)],
+) -> Result<(), TenancyError> {
+    let Some((tx, org)) = lock_org(&state.registry, slug).await? else {
+        return Ok(());
+    };
+    for (kind, _, _) in uploaded {
+        let named = match kind {
+            BrandAssetKind::Logo => &org.logo_path,
+            BrandAssetKind::Favicon => &org.favicon_path,
+        };
+        if let Some(kept) = named {
+            branding::prune_brand_asset(slug, *kind, kept, &state.brand_storage)
+                .await
+                .map_err(|e| TenancyError::Validation(e.to_string()))?;
+        }
+    }
+    tx.rollback().await?;
+    Ok(())
+}
+
 // ----------------------------- /orgs/{slug}/edit/branding (multipart)
 //
 // The main edit form is url-encoded and posts the org's scalar config.
@@ -2336,7 +2380,7 @@ async fn org_edit_branding(
     if let Err(back) = tenant_or_back(&state, &slug).await {
         return back;
     }
-    let mut updates: Vec<(BrandAssetKind, &'static str, String)> = Vec::new();
+    let mut uploads: Vec<(BrandAssetKind, Vec<u8>, Option<String>)> = Vec::new();
     // Body limit or a cut-off upload: the client's doing, not a 500.
     let rejected = |e: axum::extract::multipart::MultipartError| {
         tracing::warn!(
@@ -2369,21 +2413,41 @@ async fn org_edit_branding(
             Ok(b) => b.to_vec(),
             Err(e) => return rejected(e),
         };
-        match branding::save_brand_asset(
+        uploads.push((kind, bytes, content_type));
+    }
+    if uploads.is_empty() {
+        return redirect_with_error(&slug, "no file chosen");
+    }
+    let unsaved = |e: &TenancyError| {
+        let context = "operator_console::branding";
+        redirect_with_error(
             &slug,
-            kind,
-            &bytes,
+            &withheld(context, &slug, "Could not save the branding", e),
+        )
+    };
+    // The files have fixed names, so uploads for one tenant take turns: each
+    // holds the row while it writes files, and again while it deletes them.
+    let mut tx = match lock_org(&state.registry, &slug).await {
+        Ok(Some((tx, _))) => tx,
+        Ok(None) => return no_tenant(&slug),
+        Err(e) => return unsaved(&e),
+    };
+    let mut updates: Vec<(BrandAssetKind, &'static str, String)> = Vec::new();
+    for (kind, bytes, content_type) in &uploads {
+        let saved = branding::save_brand_asset(
+            &slug,
+            *kind,
+            bytes,
             content_type.as_deref(),
             &state.brand_storage,
-        )
-        .await
-        {
+        );
+        match saved.await {
             Ok(filename) => {
                 let column = match kind {
                     BrandAssetKind::Logo => "logo_path",
                     BrandAssetKind::Favicon => "favicon_path",
                 };
-                updates.push((kind, column, filename));
+                updates.push((*kind, column, filename));
             }
             Err(branding::BrandError::TooLarge { actual, max }) => {
                 return redirect_with_error(
@@ -2404,9 +2468,6 @@ async fn org_edit_branding(
                 );
             }
         }
-    }
-    if updates.is_empty() {
-        return redirect_with_error(&slug, "no file chosen");
     }
     // Apply all updates via the ORM's `UpdateQuery` so the SQL is
     // compiled with the right dialect (PG `$N` vs MySQL/SQLite `?`)
@@ -2429,23 +2490,15 @@ async fn org_edit_branding(
         }]),
         table_lock_wait: None,
     };
-    if let Err(e) = sql::update_pool(&update_q, &state.registry).await {
-        return redirect_with_error(
-            &slug,
-            &withheld(
-                "operator_console::branding",
-                &slug,
-                "Could not save the branding",
-                &e,
-            ),
-        );
+    if let Err(e) = sql::update_tx(&update_q, &mut tx).await {
+        return unsaved(&e.into());
+    }
+    if let Err(e) = tx.commit().await {
+        return unsaved(&e.into());
     }
     // Only now does no column name the old file.
-    for (kind, _, kept) in &updates {
-        if let Err(e) = branding::prune_brand_asset(&slug, *kind, kept, &state.brand_storage).await
-        {
-            tracing::warn!(target: "rustango::tenancy::operator_console", slug = %slug, error = %e, "stale brand file not deleted");
-        }
+    if let Err(e) = prune_branding(&state, &slug, &updates).await {
+        tracing::warn!(target: "rustango::tenancy::operator_console", slug = %slug, error = %e, "stale brand file not deleted");
     }
     // Branding lives on the `Org` row that resolution caches, so an
     // upload without this leaves the previous logo rendering until the

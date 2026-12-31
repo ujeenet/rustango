@@ -269,6 +269,27 @@ impl From<FormError> for FormErrors {
 
 // ------------------------------------------------------------------ low-level parsers (admin + ModelForm)
 
+/// Whether a browser drops `key` from a path, escaped or not, so the pages
+/// of a row with that key could never be opened.
+pub(crate) fn is_unreachable_key(key: &str) -> bool {
+    matches!(key, "." | "..")
+}
+
+/// `value` for `field` of a new row; refused as a key no page could show.
+pub(crate) fn new_row_value(field: &FieldSchema, value: SqlValue) -> Result<SqlValue, FormError> {
+    match &value {
+        SqlValue::String(key) if field.primary_key && is_unreachable_key(key) => {
+            Err(FormError::Parse {
+                field: field.name.to_owned(),
+                ty: "key",
+                value: key.clone(),
+                detail: "a key cannot be `.` or `..`: no page could show the row".to_owned(),
+            })
+        }
+        _ => Ok(value),
+    }
+}
+
 /// Parse a single PK fragment from a URL path segment into an `SqlValue`.
 ///
 /// # Errors
@@ -704,9 +725,9 @@ pub fn collect_insert_values(
 pub(crate) fn collect_insert_values_with(
     model: &'static ModelSchema,
     skip: &[&str],
-    read: impl FnMut(&FieldSchema) -> Result<SqlValue, FormError>,
+    mut read: impl FnMut(&FieldSchema) -> Result<SqlValue, FormError>,
 ) -> Result<Vec<(&'static str, SqlValue)>, FormError> {
-    let mut out = collect_values_with(model, skip, read)?;
+    let mut out = collect_values_with(model, skip, |f| read(f).and_then(|v| new_row_value(f, v)))?;
     let now = Utc::now();
     for field in model.scalar_fields() {
         // `skip` drops form input; a server-filled value is stamped even when skipped.
@@ -952,6 +973,10 @@ impl ModelForm {
             let raw = self.data.get(field.name).map(String::as_str);
             // The write re-checks these; a form reports them per field.
             let checked = parse_form_value(field, raw)
+                .and_then(|v| match self.pk_value {
+                    Some(_) => Ok(v),
+                    None => new_row_value(field, v),
+                })
                 .map_err(|e| e.to_string())
                 .and_then(|v| {
                     crate::core::validate_value(self.schema.name, field, &v)
@@ -2257,6 +2282,35 @@ mod model_form_tests {
         let q = mf.into_update_query(SqlValue::from("b")).expect("query");
         let set: Vec<_> = q.set.iter().map(|a| a.column).collect();
         assert_eq!(set, ["title"]);
+    }
+
+    #[derive(crate::Model, Debug)]
+    #[rustango(table = "mf_coded")]
+    #[allow(dead_code)]
+    pub struct Coded {
+        #[rustango(primary_key, max_length = 16)]
+        pub code: String,
+        #[rustango(max_length = 16)]
+        pub note: String,
+    }
+
+    /// A new row is not given a key no page could show; an old one still saves.
+    #[test]
+    fn a_new_row_gets_no_unreachable_key() {
+        use crate::core::Model as _;
+        let form = |code: &str| -> HashMap<String, String> {
+            [("code", code), ("note", "..")]
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .into()
+        };
+        for code in [".", ".."] {
+            assert!(!ModelForm::new(Coded::SCHEMA, form(code)).is_valid());
+            assert!(collect_insert_values(Coded::SCHEMA, &form(code), &[]).is_err());
+            let old = ModelForm::for_update(Coded::SCHEMA, form(code), code.to_owned().into());
+            assert!(old.is_valid(), "{:?}", old.errors());
+        }
+        assert!(ModelForm::new(Coded::SCHEMA, form("a.")).is_valid());
+        assert!(collect_insert_values(Coded::SCHEMA, &form("a."), &[]).is_ok());
     }
 
     #[derive(crate::Model, Debug)]

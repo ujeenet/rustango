@@ -357,36 +357,25 @@ impl Builder {
     pub fn from_settings(pool: impl Into<Pool>, settings: &Settings) -> Self {
         let mut builder = Self::new(pool);
 
-        // 1. Admin section: the most specific source.
-        let admin = &settings.admin;
-        if let Some(t) = admin.title.as_deref() {
+        // 1. Admin section: the most specific source. Brand is the fallback,
+        // so the operator console and the admin chrome need one value.
+        if let Some(t) = settings.admin_title() {
             builder = builder.title(t);
-        } else if let Some(brand_name) = settings.brand.name.as_deref() {
-            // Brand fallback keeps the operator console and the admin
-            // chrome in sync without repeating the value.
-            builder = builder.title(brand_name);
         }
-        if let Some(s) = admin.subtitle.as_deref() {
+        if let Some(s) = settings.admin_subtitle() {
             builder = builder.subtitle(s);
-        } else if let Some(t) = settings.brand.tagline.as_deref() {
-            builder = builder.subtitle(t);
         }
-        if let Some(url) = admin.logo_url.as_deref() {
-            builder = builder.brand_logo_url(url);
-        } else if let Some(url) = settings.brand.logo_url.as_deref() {
+        if let Some(url) = settings.admin_logo_url() {
             builder = builder.brand_logo_url(url);
         }
-        if let Some(mode) = admin
-            .theme_mode
-            .as_deref()
-            .or(settings.brand.theme_mode.as_deref())
-        {
+        if let Some(mode) = settings.admin_theme_mode() {
             builder = builder.theme_mode(mode);
         }
         if let Some(color) = settings.brand.primary_color.as_deref() {
             builder = builder.primary_color(color);
         }
 
+        let admin = &settings.admin;
         if let Some(timeout) = admin.session_timeout() {
             builder = builder.idle_timeout(timeout);
         }
@@ -2028,6 +2017,14 @@ mod scope_filter_tests {
             primary_color: Some("#2C6FB0".into()),
             ..Default::default()
         };
+        let b = Builder::from_settings(lazy_pg_pool(), &settings);
+        assert_eq!(b.config.title.as_deref(), Some("Acme"));
+        assert_eq!(b.config.subtitle.as_deref(), Some("Things"));
+        // A blank value is an unset one, as for the tenant admin.
+        settings.admin.title = Some(String::new());
+        settings.admin.subtitle = Some(" ".into());
+        settings.admin.logo_url = Some(String::new());
+        settings.admin.theme_mode = Some(String::new());
         let b = Builder::from_settings(lazy_pg_pool(), &settings);
         assert_eq!(b.config.title.as_deref(), Some("Acme"));
         assert_eq!(b.config.subtitle.as_deref(), Some("Things"));

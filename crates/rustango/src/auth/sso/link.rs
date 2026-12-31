@@ -519,25 +519,10 @@ impl UserLinks {
     }
 
     /// Delete the links to users `ids`, in the delete's transaction.
-    pub(crate) async fn drop_tx(
-        &self,
-        tx: &mut PoolTx<'_>,
-        ids: &[SqlValue],
-    ) -> Result<u64, ExecError> {
+    pub(crate) async fn drop_tx(&self, tx: &mut PoolTx<'_>, ids: &[i64]) -> Result<u64, ExecError> {
         use crate::core::Column as _;
-        let ids: Vec<i64> = ids
-            .iter()
-            .filter_map(|v| match v {
-                SqlValue::I64(n) => Some(*n),
-                SqlValue::I32(n) => Some(i64::from(*n)),
-                _ => None,
-            })
-            .collect();
-        if ids.is_empty() {
-            return Ok(0);
-        }
         let query = SsoLink::objects()
-            .where_(SsoLink::user_id.is_in(ids))
+            .where_(SsoLink::user_id.is_in(ids.to_vec()))
             .where_(SsoLink::provider_source.is_in(self.0.iter().map(|s| s.as_str().to_owned())))
             .compile_delete()?;
         sql::delete_tx(&query, tx).await

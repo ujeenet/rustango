@@ -299,6 +299,18 @@ async fn create_fills_a_v7_pk_and_skips_generated_columns(pool: &Pool) {
     assert_eq!(row["twice"], 6, "create body: {body}");
 }
 
+/// A browser drops `.` and `..` from a path: such a row could not be opened.
+async fn a_key_no_url_reaches_is_refused(pool: &Pool) {
+    for slug in [".", ".."] {
+        let body = format!(r#"{{"slug":"{slug}","name":"n"}}"#);
+        let (status, body) = send(pool, Method::POST, "/tags", &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{slug}: {body}");
+        assert!(body.contains("slug"), "names the field: {body}");
+    }
+    let (status, body) = send(pool, Method::POST, "/tags", r#"{"slug":"...","name":"."}"#).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -309,5 +321,6 @@ tri_dialect_test! {
         a_duplicate_key_is_409,
         create_with_a_uuid_pk_round_trips,
         create_fills_a_v7_pk_and_skips_generated_columns,
+        a_key_no_url_reaches_is_refused,
     ],
 }
