@@ -1069,7 +1069,7 @@ fn form_panel_rows(
     };
     // `slot` is the posted index; `None` keeps the stored value.
     let typed = |slot: Option<usize>, f: &FieldSchema, kind: WriteKind| -> Option<String> {
-        let form = submitted.filter(|_| f.accepts_input(kind) && !locked.contains(&f.name))?;
+        let form = submitted.filter(|_| child.takes_input(f, kind) && !locked.contains(&f.name))?;
         let row = format!("{prefix}-{}-", slot?);
         if says_no_value(child_cfg, f, form, &row) {
             return Some(String::new());
@@ -1114,10 +1114,10 @@ fn form_panel_rows(
                     f,
                     &raw_str,
                     (prefix, idx, WriteKind::Update),
-                    locked.contains(&f.name),
+                    locked.contains(&f.name) || !child.takes_input(f, WriteKind::Update),
                     fk(f),
                 );
-                if f.accepts_input(WriteKind::Update) && !locked.contains(&f.name) {
+                if child.takes_input(f, WriteKind::Update) && !locked.contains(&f.name) {
                     // After a refused save, the mark of what was shown first.
                     let posted = slot.map(|slot| format!("{prefix}-{slot}-"));
                     input_html.push_str(&shown::hidden_input(
@@ -1197,7 +1197,7 @@ fn form_panel_rows(
                     f,
                     &raw_str,
                     (prefix, idx, WriteKind::Insert),
-                    locked.contains(&f.name),
+                    locked.contains(&f.name) || !child.takes_input(f, WriteKind::Insert),
                     fk(f),
                 );
                 json!({
@@ -1464,7 +1464,7 @@ pub(crate) fn editable_fields(
         out.extend(
             shown
                 .into_iter()
-                .filter(|f| f.accepts_input(WriteKind::Insert) && !locked.contains(&f.name))
+                .filter(|f| child.takes_input(f, WriteKind::Insert) && !locked.contains(&f.name))
                 .map(|f| (child, f)),
         );
     };
@@ -1532,7 +1532,7 @@ impl InlineTarget {
             .iter()
             .copied()
             .filter(|f| {
-                f.accepts_input(WriteKind::Update)
+                child.takes_input(f, WriteKind::Update)
                     && f.column != pk.column
                     && !locked.contains(&f.name)
             })

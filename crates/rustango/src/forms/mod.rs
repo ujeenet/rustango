@@ -73,11 +73,14 @@
 //! # fn main() {}
 //! ```
 
+use crate::error::body::server_error_body;
 use crate::orm::audit;
 use crate::query::list_params;
-use crate::sql::{ExecError, Pool};
+use crate::sql;
+use crate::sql::{ExecError, Pool, ReusableExecutor};
 use crate::text::dateparse;
 use chrono::{NaiveDate, NaiveTime, Utc};
+use futures_util::FutureExt as _;
 use serde_json::value::RawValue;
 use serde_json::{json, Number, Value};
 use std::collections::HashMap;
@@ -85,8 +88,8 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use crate::core::{
-    ArrayElem, Assignment, FieldSchema, FieldType, Filter, InsertQuery, Model, ModelSchema, Op,
-    SqlValue, UpdateQuery, WhereExpr, WriteKind,
+    ArrayElem, Assignment, CountQuery, FieldSchema, FieldType, Filter, IndexSchema, InsertQuery,
+    Model, ModelSchema, Op, SelectQuery, SqlValue, UpdateQuery, WhereExpr, WriteKind,
 };
 use crate::text::json::{parse_max, JsonInputError, MAX_JSON_BYTES};
 
@@ -884,7 +887,7 @@ impl ModelForm {
         } else {
             WriteKind::Insert
         };
-        if !field.accepts_input(kind) {
+        if !self.schema.takes_input(field, kind) {
             return false;
         }
         if self.exclude_fields.iter().any(|n| n == field.name) || self.locked.contains(&field.name)
@@ -921,21 +924,26 @@ impl ModelForm {
     pub fn validate(&self) -> FormErrors {
         let mut errors = FormErrors::default();
         // Naming a field the form never writes is a mistake, not a no-op.
-        for field in self.schema.scalar_fields().filter(|f| !f.editable) {
-            if self
-                .include_fields
+        let named = |f: &&FieldSchema| {
+            self.include_fields
                 .as_ref()
-                .is_some_and(|l| l.iter().any(|n| n == field.name))
-            {
-                errors.add(
-                    field.name,
-                    format!(
-                        "`{}` is `editable = false`, so a form never writes it: remove it from \
-                         `.fields([...])`",
-                        field.name
-                    ),
-                );
-            }
+                .is_some_and(|l| l.iter().any(|n| n == f.name))
+        };
+        for field in self.schema.scalar_fields().filter(named) {
+            let why = if !field.editable {
+                "`editable = false`"
+            } else if self.schema.soft_delete_column == Some(field.column) {
+                "the soft-delete column"
+            } else {
+                continue;
+            };
+            errors.add(
+                field.name,
+                format!(
+                    "`{}` is {why}, so a form never writes it: remove it from `.fields([...])`",
+                    field.name
+                ),
+            );
         }
         for field in self.schema.scalar_fields() {
             if !self.should_include(field) {
@@ -1781,6 +1789,52 @@ pub struct ModelFormFor<T: Model> {
     _marker: PhantomData<T>,
 }
 
+/// The `unique_together` rules of `schema` another row already holds for the
+/// values `value(column)` gives; `except` is the key of the row being edited.
+/// Skipped: a partial index, whose predicate may allow the row, and one with
+/// a column that has no value or NULL, which never collides.
+///
+/// # Errors
+/// A failed query, logged; the client is not told its cause.
+pub(crate) async fn unique_together_clashes<E: ReusableExecutor>(
+    schema: &'static ModelSchema,
+    value: impl Fn(&str) -> Option<SqlValue>,
+    except: Option<&SqlValue>,
+    mut executor: E,
+) -> Result<Vec<&'static IndexSchema>, FormErrors> {
+    let mut clashes = Vec::new();
+    for idx in schema.indexes {
+        // The INSERT catches a single-column UNIQUE.
+        if !idx.unique || idx.columns.len() < 2 || idx.where_clause.is_some() {
+            continue;
+        }
+        let same = |col: &&'static str| {
+            let value = value(col).filter(|v| !matches!(v, SqlValue::Null))?;
+            Some(WhereExpr::Predicate(Filter::new(col, Op::Eq, value)))
+        };
+        let Some(mut row) = idx.columns.iter().map(same).collect::<Option<Vec<_>>>() else {
+            continue;
+        };
+        if let (Some(pk), Some(key)) = (schema.primary_key(), except) {
+            let other = Filter::new(pk.column, Op::Ne, key.clone());
+            row.push(WhereExpr::Predicate(other));
+        }
+        let query = CountQuery::exists(SelectQuery::new(schema).where_clause(WhereExpr::And(row)));
+        // Boxed: an `E::Exec` held across the `.await` would make the future not `Send`.
+        let hits = sql::count_rows_on(executor.again(), &query).boxed().await;
+        match hits {
+            Ok(0) => {}
+            Ok(_) => clashes.push(idx),
+            Err(e) => {
+                let mut errors = FormErrors::default();
+                errors.add_non_field(server_error_body("forms::unique_together", &e));
+                return Err(errors);
+            }
+        }
+    }
+    Ok(clashes)
+}
+
 impl<T: Model> ModelFormFor<T> {
     /// Parse + validate a JSON object against `T::SCHEMA`. Convenience
     /// over [`Self::parse`] for apps with JSON request bodies (most
@@ -1840,7 +1894,7 @@ impl<T: Model> ModelFormFor<T> {
             if v.is_null()
                 && !field.nullable
                 && !absent_is_missing(field)
-                && field.accepts_input(WriteKind::Insert)
+                && T::SCHEMA.takes_input(field, WriteKind::Insert)
             {
                 rejected.add(k.clone(), "This field may not be null.");
                 continue;
@@ -1852,7 +1906,7 @@ impl<T: Model> ModelFormFor<T> {
             }
         }
         let read = |f: &FieldSchema| body::read_member(f, members.get(f.name), Encoding::Json);
-        match Self::parse_with(read) {
+        match Self::parse_with(Encoding::Json, |name| obj.contains_key(name), read) {
             Ok(form) if rejected.is_empty() => Ok(form),
             Ok(_) => Err(rejected),
             Err(mut errors) => {
@@ -1870,16 +1924,24 @@ impl<T: Model> ModelFormFor<T> {
     /// `Auto<T>` PK fields are skipped — the database assigns those
     /// on insert. Other PK fields (manual `i64`, `String`, etc.) are
     /// included; ModelForm treats them as ordinary required fields.
+    /// A field you leave out that has a column default is skipped too: an
+    /// insert takes the default, an update keeps the stored value.
     ///
     /// # Errors
     /// [`FormErrors`] aggregating every per-field failure (missing,
     /// parse, bound-violation). Multi-error: every issue is reported
     /// together so callers can render a complete error summary.
     pub fn parse(payload: &HashMap<String, String>) -> Result<Self, FormErrors> {
-        Self::parse_with(|f| parse_form_value(f, payload.get(f.name).map(String::as_str)))
+        Self::parse_with(
+            Encoding::Form,
+            |name| payload.contains_key(name),
+            |f| parse_form_value(f, payload.get(f.name).map(String::as_str)),
+        )
     }
 
     fn parse_with(
+        encoding: Encoding,
+        sent: impl Fn(&str) -> bool,
         read: impl Fn(&FieldSchema) -> Result<SqlValue, FormError>,
     ) -> Result<Self, FormErrors> {
         let mut errors = FormErrors::default();
@@ -1887,13 +1949,17 @@ impl<T: Model> ModelFormFor<T> {
         let mut values = Vec::new();
         for field in T::SCHEMA.scalar_fields() {
             // Server-assigned and generated columns; `into_insert_query` stamps the former.
-            if !field.accepts_input(WriteKind::Insert) {
+            if !T::SCHEMA.takes_input(field, WriteKind::Insert) {
+                continue;
+            }
+            // An omitted defaulted field takes the column default.
+            if absent_takes_default(field, encoding) && !sent(field.name) {
                 continue;
             }
             match read(field) {
                 Ok(value) => {
                     if let Err(bound_err) =
-                        crate::core::validate_value(T::SCHEMA.table, field, &value)
+                        crate::core::validate_value(T::SCHEMA.name, field, &value)
                     {
                         errors.add(field.name.to_owned(), bound_err.to_string());
                     } else {
@@ -1931,8 +1997,6 @@ impl<T: Model> ModelFormFor<T> {
         &self.values
     }
 
-    // (helper for validate_unique_together below)
-
     /// Pre-check every composite
     /// UNIQUE index declared on `T::SCHEMA.indexes` (via
     /// `#[rustango(unique_together = "...")]`) by SELECT-ing the
@@ -1948,70 +2012,23 @@ impl<T: Model> ModelFormFor<T> {
     ///
     /// # Errors
     /// Returns the accumulated [`FormErrors`] when any composite
-    /// UNIQUE check finds a conflicting row in the DB. Driver / SQL
-    /// failures land as a non-field error.
+    /// UNIQUE check finds a conflicting row in the DB. A failed query is
+    /// logged and lands as a non-field error without its cause.
     pub async fn validate_unique_together(
         &self,
         pool: &Pool,
         pk_value: Option<&SqlValue>,
     ) -> Result<(), FormErrors> {
+        let value = |column: &str| {
+            let i = self.columns.iter().position(|c| *c == column)?;
+            Some(self.values[i].clone())
+        };
         let mut errors = FormErrors::default();
-        let pk_field = T::SCHEMA.primary_key();
-        for idx in T::SCHEMA.indexes {
-            // A partial index allows duplicates outside its predicate.
-            if !idx.unique || idx.columns.len() < 2 || idx.where_clause.is_some() {
-                continue;
-            }
-            // Resolve `(column, value)` pairs from this form for every
-            // column in the composite index. If any column is absent
-            // (skipped, missing) we can't pre-check — let the DB
-            // surface the conflict.
-            let mut bound: Vec<(&'static str, SqlValue)> = Vec::new();
-            let mut all_present = true;
+        for idx in unique_together_clashes(T::SCHEMA, value, pk_value, pool).await? {
+            let label = idx.columns.join(", ");
+            let msg = format!("a row with the same ({label}) already exists");
             for col in idx.columns {
-                match self.columns.iter().position(|c| c == col) {
-                    Some(i) => bound.push((
-                        idx.columns.iter().find(|c| c == &col).copied().unwrap(),
-                        self.values[i].clone(),
-                    )),
-                    None => {
-                        all_present = false;
-                        break;
-                    }
-                }
-            }
-            // A NULL never collides in a unique index, and `= None` now
-            // matches NULLs.
-            let has_null = bound.iter().any(|(_, v)| matches!(v, SqlValue::Null));
-            if !all_present || has_null {
-                continue;
-            }
-            let mut predicates: Vec<WhereExpr> = bound
-                .into_iter()
-                .map(|(col, val)| WhereExpr::Predicate(Filter::new(col, Op::Eq, val)))
-                .collect();
-            if let (Some(pk_field), Some(pk_v)) = (pk_field, pk_value) {
-                predicates.push(WhereExpr::Predicate(Filter::new(
-                    pk_field.column,
-                    Op::Ne,
-                    pk_v.clone(),
-                )));
-            }
-            // Through the ORM, like the serializer's check.
-            let select =
-                crate::core::SelectQuery::new(T::SCHEMA).where_clause(WhereExpr::And(predicates));
-            let hits =
-                crate::sql::count_rows_pool(&crate::core::CountQuery::exists(select), pool).await;
-            match hits.map(|n| n > 0) {
-                Ok(true) => {
-                    let label = idx.columns.join(", ");
-                    let msg = format!("a row with the same ({label}) already exists");
-                    for col in idx.columns {
-                        errors.add(col.to_owned(), msg.clone());
-                    }
-                }
-                Ok(false) => {}
-                Err(e) => errors.add_non_field(format!("unique-together pre-check failed: {e}")),
+                errors.add((*col).to_owned(), msg.clone());
             }
         }
         if errors.is_empty() {
@@ -2020,8 +2037,6 @@ impl<T: Model> ModelFormFor<T> {
             Err(errors)
         }
     }
-
-    // (continued)
 
     /// Convert into an [`crate::core::InsertQuery`] ready to feed
     /// `sql::insert(&pool, &query)` or `sql::insert_pool(&query, &pool)`.
@@ -2045,16 +2060,21 @@ impl<T: Model> ModelFormFor<T> {
     }
 
     /// Convert into an [`crate::core::UpdateQuery`] keyed on `pk_value`.
-    /// Each parsed field becomes one `Assignment`; the WHERE clause
-    /// filters the model's PK column equal to `pk_value`.
+    /// Each parsed field but the key becomes one `Assignment`; the WHERE
+    /// clause filters the model's PK column equal to `pk_value`.
     ///
     /// Returns `None` when the model has no primary key (rare; the
     /// macro layer normally requires one).
     #[must_use]
     pub fn into_update_query(self, pk_value: SqlValue) -> Option<UpdateQuery> {
         let pk = T::SCHEMA.primary_key()?;
-        let mut set: Vec<(&'static str, SqlValue)> =
-            self.columns.into_iter().zip(self.values).collect();
+        // The key names the row; an update does not change it.
+        let mut set: Vec<(&'static str, SqlValue)> = self
+            .columns
+            .into_iter()
+            .zip(self.values)
+            .filter(|(column, _)| *column != pk.column)
+            .collect();
         stamp_auto_now(T::SCHEMA, &mut set);
         let assignments: Vec<Assignment> = set
             .into_iter()
@@ -2173,6 +2193,70 @@ mod model_form_tests {
         let mf =
             ModelFormFor::<Post>::from_json(&json!({ "title": "t", "body": null })).expect("valid");
         assert_eq!(mf.values()[1], SqlValue::Null);
+    }
+
+    #[derive(crate::Model, Debug)]
+    #[rustango(table = "mf_doc")]
+    #[allow(dead_code)]
+    pub struct Doc {
+        #[rustango(primary_key, max_length = 20)]
+        pub code: String,
+        #[rustango(max_length = 50)]
+        pub title: String,
+        #[rustango(max_length = 10, default = "'draft'")]
+        pub status: String,
+        #[rustango(soft_delete)]
+        pub deleted_at: Option<DateTime<Utc>>,
+    }
+
+    fn doc_input() -> HashMap<String, String> {
+        [
+            ("code", "a"),
+            ("title", "t"),
+            ("deleted_at", "2026-01-01T00:00:00Z"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .into()
+    }
+
+    /// Only a delete or a restore stamps it, and `null` is ignored as well.
+    #[test]
+    fn no_form_writes_the_soft_delete_column() {
+        let mf = ModelFormFor::<Doc>::parse(&doc_input()).expect("valid");
+        assert!(!mf.columns().contains(&"deleted_at"));
+        let v = json!({ "code": "a", "title": "t", "deleted_at": null });
+        let mf = ModelFormFor::<Doc>::from_json(&v).expect("valid");
+        assert!(!mf.columns().contains(&"deleted_at"));
+
+        let form = ModelForm::new(Doc::SCHEMA, doc_input());
+        assert!(form.is_valid());
+        let gone = Doc::SCHEMA.field("deleted_at").expect("field");
+        assert!(!form.should_include(gone));
+        let form = form.fields(&["title", "deleted_at"]);
+        let err = form.validate();
+        assert!(err.get("deleted_at")[0].contains("soft-delete"), "{err:?}");
+    }
+
+    /// Left out, a defaulted field takes the column default; sent, it counts.
+    #[test]
+    fn an_omitted_defaulted_field_is_not_required() {
+        let mf = ModelFormFor::<Doc>::parse(&doc_input()).expect("the default fills `status`");
+        assert_eq!(mf.columns(), &["code", "title"]);
+        let v = json!({ "code": "a", "title": "t" });
+        let mf = ModelFormFor::<Doc>::from_json(&v).expect("the default fills `status`");
+        assert_eq!(mf.columns(), &["code", "title"]);
+        let mut sent = doc_input();
+        sent.insert("status".into(), "x".repeat(11));
+        let err = ModelFormFor::<Doc>::parse(&sent).expect_err("too long");
+        assert!(!err.get("status").is_empty(), "{err:?}");
+    }
+
+    #[test]
+    fn an_update_never_sets_the_key() {
+        let mf = ModelFormFor::<Doc>::parse(&doc_input()).expect("valid");
+        let q = mf.into_update_query(SqlValue::from("b")).expect("query");
+        let set: Vec<_> = q.set.iter().map(|a| a.column).collect();
+        assert_eq!(set, ["title"]);
     }
 
     #[derive(crate::Model, Debug)]
