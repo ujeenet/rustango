@@ -239,6 +239,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Live events: a clean-up of old events that fails no longer makes every client load everything again.
 - Live reload: the documented setup no longer reloads the page for ever. Compressed, partial and very large pages are sent unchanged.
 - `DebugPanelState::default()` keeps 100 requests, as `new()` does.
+- PostgreSQL: a `distinct_on` query inside a subquery keeps its order, so the right row of each group is taken. Before, it could be any row.
+- PostgreSQL: `distinct_on` works on a column that a joined table has too, when the result leaves that column out. Before, the query failed.
 
 ## [0.99.4] — 2026-12-28
 

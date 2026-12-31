@@ -1883,7 +1883,7 @@ fn write_select_body_qualified(
                     if i > 0 {
                         b.sql.push_str(", ");
                     }
-                    b.write_ident(col);
+                    write_model_col(b, scope.name, col, qualify, false);
                 }
                 b.sql.push_str(") ");
             }
@@ -1970,12 +1970,13 @@ fn write_select_body_qualified(
 
     // A nested DISTINCT can't carry the helpers; with no LIMIT/OFFSET its
     // ORDER BY changes nothing, so drop it rather than fail on PG/MySQL.
-    let order_by: &[OrderItem] =
-        if needs_helpers && !order_helpers && query.limit.is_none() && query.offset.is_none() {
-            &[]
-        } else {
-            &query.order_by
-        };
+    // A DISTINCT ON keeps its own: it picks the row of each group.
+    let drop_order = needs_helpers
+        && !order_helpers
+        && matches!(query.distinct, Some(DistinctMode::All))
+        && query.limit.is_none()
+        && query.offset.is_none();
+    let order_by: &[OrderItem] = if drop_order { &[] } else { &query.order_by };
     if order_helpers && needs_helpers {
         // PG matches an expression to its helper by text, which differs
         // once it binds a value, so sort by the helper's name.
