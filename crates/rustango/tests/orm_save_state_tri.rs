@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use rustango::core::QueryError;
 use rustango::orm::audit;
 use rustango::prelude::*;
-use rustango::sql::{Auto, ExecError, Pool};
+use rustango::sql::{raw_execute_pool, Auto, DialectKind, ExecError, Pool};
 use rustango::testkit::matrix;
 use rustango::{tri_dialect_test, Model};
 
@@ -80,8 +80,25 @@ async fn setup(pool: &Pool) {
     matrix::fresh_table::<Slug>(pool).await;
     matrix::fresh_table::<Reading>(pool).await;
     matrix::fresh_table::<Logged>(pool).await;
+    for table in ["oss_reading", "oss_logged"] {
+        refuse_a_zero_score(pool, table).await;
+    }
     matrix::fresh_table::<Kind>(pool).await;
     audit::ensure_table(pool).await.expect("audit table");
+}
+
+/// `fresh_table` leaves out a model's CHECK, and SQLite adds none later: a trigger there.
+async fn refuse_a_zero_score(pool: &Pool, table: &str) {
+    let sql = match pool.dialect().kind() {
+        DialectKind::Sqlite => format!(
+            "CREATE TRIGGER {table}_positive BEFORE INSERT ON {table} WHEN NEW.score <= 0 \
+             BEGIN SELECT RAISE(ABORT, 'score > 0'); END"
+        ),
+        _ => format!("ALTER TABLE {table} ADD CONSTRAINT {table}_positive CHECK (score > 0)"),
+    };
+    raw_execute_pool(&sql, Vec::new(), pool)
+        .await
+        .expect("the score rule");
 }
 
 async fn new_entry(pool: &Pool, title: &str) -> Entry {

@@ -217,8 +217,8 @@ async fn an_empty_range_is_a_read_error() {
     );
     let list = the_empty().values_list(&["seats"]).fetch(&pool).await;
     says("values_list", list.unwrap_err().to_string());
-    let dict = the_empty().values(&["seats"]).fetch(&pool).await;
-    says("values", dict.unwrap_err().to_string());
+    let dict = the_empty().values_dict(&["seats"]).fetch(&pool).await;
+    says("values_dict", dict.unwrap_err().to_string());
     let sql = "SELECT seats FROM rng_event ORDER BY id";
     let raw = sql::raw_query_rows(sql, Vec::new(), &pool).await;
     says("raw", raw.unwrap_err().to_string());

@@ -19,6 +19,7 @@ use crate::sql::{
 };
 use crate::tenancy::auth::Operator;
 use serde_json::Value;
+use std::error::Error;
 use std::fmt;
 
 /// Why an activation change was refused.
@@ -59,9 +60,9 @@ impl fmt::Display for OperatorError {
     }
 }
 
-impl std::error::Error for OperatorError {
+impl Error for OperatorError {
     /// `Driver` shows its error's own text, so the chain goes on below it.
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Driver(e) => e.source(),
             _ => None,

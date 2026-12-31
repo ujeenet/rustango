@@ -1768,7 +1768,7 @@ impl ModelSchema {
     pub(crate) fn liveness(&self, trashed: bool) -> Option<Filter> {
         Some(Filter {
             column: self.soft_delete_column?,
-            op: crate::core::Op::IsNull,
+            op: Op::IsNull,
             value: SqlValue::Bool(!trashed),
         })
     }

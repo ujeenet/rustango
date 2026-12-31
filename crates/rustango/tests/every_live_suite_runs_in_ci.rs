@@ -508,6 +508,7 @@ fn lib_module_path(src: &Path, file: &Path) -> String {
                 let decl = lines.next().unwrap_or_default().trim();
                 let m = decl
                     .trim_start_matches("pub(crate) ")
+                    .trim_start_matches("pub(super) ")
                     .trim_start_matches("mod ")
                     .trim_end_matches(';');
                 let host = p.file_stem().and_then(|s| s.to_str()).unwrap_or_default();

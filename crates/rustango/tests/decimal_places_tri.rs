@@ -491,6 +491,7 @@ mod written_back {
         pub id: Auto<i64>,
         #[rustango(max_digits = 10, decimal_places = 2)]
         pub amount: Decimal,
+        #[rustango(max_digits = 10, decimal_places = 1)]
         pub rate: Option<Decimal>,
         #[rustango(max_digits = 10, decimal_places = 2, generated_as = "amount + 1")]
         pub next: Decimal,

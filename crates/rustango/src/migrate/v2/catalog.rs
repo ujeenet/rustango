@@ -120,6 +120,7 @@ pub struct CatalogError(pub CatalogCause);
 
 /// Why a catalog read failed.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum CatalogCause {
     /// The database failed or did not answer: a later try may work.
     #[error(transparent)]

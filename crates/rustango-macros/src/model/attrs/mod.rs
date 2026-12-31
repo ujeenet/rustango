@@ -183,7 +183,7 @@ mod tests {
     fn two_admin_attributes_add_up() {
         let said = refusal(quote!(admin(ordering = "typo"), admin(list_per_page = 5)));
         assert!(said.contains("typo"), "{said}");
-        let said = refusal(quote!(audit(track = "typo"), audit()));
+        let said = refusal(quote!(audit(track = "typo"), audit(track = "object_pk")));
         assert!(said.contains("typo"), "{said}");
     }
 

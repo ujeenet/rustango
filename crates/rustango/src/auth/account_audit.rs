@@ -1,6 +1,7 @@
 //! The audit row of an act on an account: its password, second factor or
 //! active flag. Every door writes it here, the CLI and the web alike.
 
+use crate::migrate::MigrateError;
 use crate::orm::audit;
 use crate::orm::audit::{AuditOp, AuditSource, PendingEntry};
 use crate::sql::{ExecError, Pool};
@@ -51,7 +52,7 @@ pub(crate) async fn record_cli(
     table: &'static str,
     id: i64,
     action: &str,
-) -> Result<(), crate::migrate::MigrateError> {
+) -> Result<(), MigrateError> {
     ensure_log(pool).await?;
     record(pool, table, id, AuditSource::Custom("cli".into()), action).await?;
     Ok(())
@@ -62,7 +63,7 @@ pub(crate) async fn record_cli(
 ///
 /// # Errors
 /// Driver failures.
-pub(crate) async fn ensure_log(pool: &Pool) -> Result<(), crate::migrate::MigrateError> {
+pub(crate) async fn ensure_log(pool: &Pool) -> Result<(), MigrateError> {
     use crate::core::Model as _;
     // A tenant's own login may not create tables, so only a missing one is made.
     let log = crate::orm::audit::AuditLog::SCHEMA.table;

@@ -224,6 +224,7 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::template_views` | Template-backed views |
 | `rustango::tenancy` | Tenancy, general |
 | `rustango::tenancy::admin` | Tenant admin |
+| `rustango::tenancy::audit` | Tenant changes that could not be written to the audit log |
 | `rustango::tenancy::decommission` | Tenant decommission and purge |
 | `rustango::tenancy::first_admin` | A new tenant's first admin and its link |
 | `rustango::tenancy::login` | Tenant user sign-in field and email checks |

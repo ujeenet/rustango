@@ -281,7 +281,7 @@ Most apps change nothing, but read the list. There is no migration.
   registry admin (`user:<id>`) and the provisioning webhook (`webhook`). A
   `manage` command fails when it cannot write its row.
 - **An empty PostgreSQL range** is an error when read, by `Range<T>`,
-  `values()`, raw queries, the admin and the REST API; a list that holds one
+  `values_dict()`, raw queries, the admin and the REST API; a list that holds one
   fails too. Leave such rows out with `NOT isempty(column)`, or make the column
   nullable and store `NULL`.
 - **Turning on two-factor sign-in** in the operator console or the bare admin

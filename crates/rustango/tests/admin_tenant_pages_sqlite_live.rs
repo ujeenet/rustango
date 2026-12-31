@@ -208,11 +208,12 @@ async fn the_tenant_pages_leave_an_audit_row_each() {
     };
     let login = format!("username=pages-admin&password={password}");
     let resp = send("/login".into(), String::new(), login).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER, "signed in");
     let cookie = resp.headers().get_all(header::SET_COOKIE).iter();
     let cookie = cookie
         .filter_map(|v| v.to_str().ok()?.split(';').next())
         .find(|v| v.starts_with("rustango_admin_session="))
-        .expect("signed in")
+        .expect("a session")
         .to_owned();
     let new = "/rustango_orgs/provision".to_owned();
     let made = send(new.clone(), cookie.clone(), "name=Audit+Me".into()).await;
