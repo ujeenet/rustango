@@ -2003,6 +2003,21 @@ async fn calls_after_a_set_operation(pool: &Pool) {
     let e = both().filter("nope", 1_i64).compile().unwrap_err();
     assert!(!e.to_string().is_empty());
 
+    // The merged rows have no owner to sort by.
+    let e = pets().union(pets()).order_by(&[("owner__id", false)]);
+    let e = e.fetch(pool).await.err();
+    assert!(
+        matches!(
+            e,
+            Some(ExecError::Query(
+                QueryError::RelatedOrderAfterSetOperation { .. }
+            ))
+        ),
+        "{e:?}"
+    );
+    let first = pets().order_by(&[("owner__id", false)]).limit(1);
+    first.union(pets()).fetch(pool).await.expect("before it");
+
     let newest = both().latest("id", pool).await.expect("latest");
     assert_eq!(newest.map(|i| i.id), Some(3));
     let oldest = of("b").union(of("a")).earliest("id", pool).await;

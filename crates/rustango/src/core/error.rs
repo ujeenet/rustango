@@ -163,6 +163,15 @@ pub enum QueryError {
         call: &'static str,
     },
 
+    /// An `order_by` across a relation after a `union`, `intersection` or
+    /// `difference`: the merged rows have no join to sort by.
+    #[error(
+        "`{model}`: order_by across a relation after a set operation; \
+         the merged rows sort only by the model's own columns"
+    )]
+    #[non_exhaustive]
+    RelatedOrderAfterSetOperation { model: &'static str },
+
     /// `update()`/`delete()` after `join`/`join_sub`/`join_lateral`: the
     /// statement cannot carry the join, so it is refused, not widened.
     #[error(

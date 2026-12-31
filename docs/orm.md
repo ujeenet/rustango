@@ -482,7 +482,7 @@ let mixed = qs_a
 
 **Tri-dialect**: PostgreSQL + SQLite support all four operators on every version **Rustango** supports. MySQL 8.0+ supports `UNION`/`UNION ALL`; `INTERSECT`/`EXCEPT` landed in MySQL 8.0.31. Older MySQL versions surface the driver's syntax error at fetch time. There is no client-side gate.
 
-**Filter each queryset before you combine them.** After a set operation you can still sort, limit, skip, lock, or call `.none()`: these work on the merged rows. A filter, a join, `.distinct()`, `.select_related(..)`, `.with_trashed()` or a scope change is an error, `QueryError::AfterSetOperation`, because it would reach only the first queryset. `.find(..)`, `.contains_pk(..)` and `.in_bulk(..)` add a filter themselves, so they fail too. So does a prefetch whose child queryset is a set operation. `.earliest(..)` and `.latest(..)` work on a column that cannot be NULL.
+**Filter each queryset before you combine them.** After a set operation you can still sort, limit, skip, lock, or call `.none()`: these work on the merged rows. A filter, a join, `.distinct()`, `.select_related(..)`, `.with_trashed()` or a scope change is an error, `QueryError::AfterSetOperation`, because it would reach only the first queryset. `.find(..)`, `.contains_pk(..)` and `.in_bulk(..)` add a filter themselves, so they fail too. So does a prefetch whose child queryset is a set operation. `.earliest(..)` and `.latest(..)` work on a column that cannot be NULL. Sort the merged rows by the model's own columns: `.order_by("author__name")` there is `QueryError::RelatedOrderAfterSetOperation`, because the merged rows have no author to look at.
 
 ```rust
 let mine = Post::objects().where_(Post::author_id.eq(42));

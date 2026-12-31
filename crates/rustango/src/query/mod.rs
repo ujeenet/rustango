@@ -2152,7 +2152,9 @@ impl<T: Model> QuerySet<T> {
     /// value's type does not match the field's declared type, and
     /// [`QueryError::NegativeSlice`] for a negative limit or offset.
     /// [`QueryError::AfterSetOperation`] for a filter, join, `distinct` or
-    /// `select_related` added after a set operation.
+    /// `select_related` added after a set operation, and
+    /// [`QueryError::RelatedOrderAfterSetOperation`] for an `order_by`
+    /// across a relation there.
     pub fn compile(mut self) -> Result<SelectQuery, QueryError> {
         let compound = mem::replace(&mut self.compound, Ok(Vec::new()))?;
         self.refuse_late_calls()?;
@@ -2219,9 +2221,12 @@ impl<T: Model> QuerySet<T> {
         // combined-result ordering lowers on the next line.
         let (order_by, order_joins) = lower_order_items(model, head_pending)?;
         let (compound_order_by, comb_order_joins) = lower_order_items(model, comb_pending)?;
+        if !comb_order_joins.is_empty() {
+            return Err(QueryError::RelatedOrderAfterSetOperation { model: model.name });
+        }
         // Merge relation-span `order_by` JOINs into the join set,
         // skipping aliases already added above.
-        for j in order_joins.into_iter().chain(comb_order_joins) {
+        for j in order_joins {
             merge_relation_join(&mut joins, &ad_hoc, j)?;
         }
         // `.distinct_on(&[...])` needs its columns at the head of the

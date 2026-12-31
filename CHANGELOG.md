@@ -258,6 +258,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - PostgreSQL: `eq_expr` and its kin with a plain value treat a column as a plain filter does: case-insensitive text and ranges.
 - PostgreSQL: `values()` and `raw_query_rows` read arrays of bool, uuid, float, decimal and date values, such as `array_agg` gives. Before, `values()` gave NULL and the raw read failed.
 - `where_has`, `where_doesnt_have`, `where_has_count` and `annotate_count` over a many-to-many leave out targets that a soft delete or a global scope hides.
+- `order_by` across a relation after a `union` is refused with a clear error. Before, the database refused the query.
 
 ## [0.99.4] — 2026-12-28
 
