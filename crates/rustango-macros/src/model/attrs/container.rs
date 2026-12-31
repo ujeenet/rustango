@@ -1,12 +1,12 @@
 //! Struct-level `#[rustango(...)]` attributes.
 
-use super::{index_method, non_empty_str, type_ident};
+use super::{index_method, non_empty_str, relation_name, type_ident};
 use crate::model::attrs::ordering::{
-    parse_fieldset_list, parse_formfield_overrides, parse_ordering_list, parse_prepopulated_list,
-    parse_together_attr, split_field_list,
+    field_list, listed, parse_fieldset_list, parse_formfield_overrides, parse_ordering_list,
+    parse_prepopulated_list, parse_together_attr, split_direction, split_field_list,
 };
 use crate::util::parse::{
-    parse_flag, unknown_key_error, validate_sql_identifier, validate_table_name,
+    parse_flag, parse_ident, unknown_key_error, validate_sql_identifier, validate_table_name,
 };
 use syn::{spanned::Spanned, DeriveInput, LitStr};
 
@@ -504,8 +504,8 @@ pub(crate) struct AuditAttrs {
 
 /// Parsed shape of `#[rustango(admin(list_display = "…", search_fields =
 /// "…", list_per_page = N, ordering = "…"))]`. Field-name lists are
-/// comma-separated strings; we validate each ident against the model's
-/// declared fields at compile time.
+/// comma-separated strings, checked against the model's declared fields
+/// at compile time; `list_display` may also name a computed field.
 #[derive(Default)]
 #[allow(clippy::type_complexity)] // `(title, fields)` lists with their span
 pub(crate) struct AdminAttrs {
@@ -538,7 +538,7 @@ pub(crate) struct AdminAttrs {
     /// a date / datetime field whose values render as a clickable
     /// year / month / day drill-down strip above the list table.
     /// Empty / unset disables the strip.
-    pub(crate) date_hierarchy: Option<String>,
+    pub(crate) date_hierarchy: Option<(String, proc_macro2::Span)>,
     /// `admin(prepopulated_fields = "slug:title")`.
     /// Each entry is `target:source[+source2]`; multiple entries are
     /// comma-separated, e.g. `"slug:title,short_code:section+title"`.
@@ -558,13 +558,20 @@ pub(crate) struct AdminAttrs {
     /// — tunes the admin list view's FK auto-JOIN
     /// policy. Default `"all"` matches rustango's join-everything
     /// behavior; `"none"` opts out; CSV restricts.
-    pub(crate) list_select_related: Option<String>,
+    pub(crate) list_select_related: Option<(ListSelect, proc_macro2::Span)>,
     /// `admin(formfield_overrides = "field:widget, field2:widget2")`.
     /// Each entry is `field_name:widget_name`; multiple
     /// entries comma-separated. Empty / unset → no overrides. The
     /// list of widget names supported is documented on
     /// `AdminConfig::formfield_overrides`.
-    pub(crate) formfield_overrides: Option<(Vec<(String, String)>, proc_macro2::Span)>,
+    pub(crate) formfield_overrides: Option<(Vec<(String, syn::Ident)>, proc_macro2::Span)>,
+}
+
+/// The parsed `admin(list_select_related = "...")`.
+pub(crate) enum ListSelect {
+    All,
+    None,
+    Only(Vec<String>),
 }
 
 /// The names `#[derive(Model)]` reads its attributes under: `rgo` is a
@@ -725,24 +732,19 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                 return Ok(());
             }
             if meta.path.is_ident("admin") {
-                let mut admin = AdminAttrs::default();
+                // A second `admin(...)` adds to the first.
+                let mut admin = out.admin.take().unwrap_or_default();
                 meta.parse_nested_meta(|inner| {
                     if inner.path.is_ident("list_display") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        admin.list_display =
-                            Some((split_field_list(&s.value()), s.span()));
+                        admin.list_display = listed(&inner, field_list)?;
                         return Ok(());
                     }
                     if inner.path.is_ident("search_fields") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        admin.search_fields =
-                            Some((split_field_list(&s.value()), s.span()));
+                        admin.search_fields = listed(&inner, field_list)?;
                         return Ok(());
                     }
                     if inner.path.is_ident("readonly_fields") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        admin.readonly_fields =
-                            Some((split_field_list(&s.value()), s.span()));
+                        admin.readonly_fields = listed(&inner, field_list)?;
                         return Ok(());
                     }
                     if inner.path.is_ident("list_per_page") {
@@ -751,35 +753,24 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                         return Ok(());
                     }
                     if inner.path.is_ident("ordering") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        admin.ordering = Some((
-                            parse_ordering_list(&s.value()),
-                            s.span(),
-                        ));
+                        admin.ordering = listed(&inner, parse_ordering_list)?;
                         return Ok(());
                     }
                     if inner.path.is_ident("list_filter") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        admin.list_filter =
-                            Some((split_field_list(&s.value()), s.span()));
+                        admin.list_filter = listed(&inner, field_list)?;
                         return Ok(());
                     }
                     if inner.path.is_ident("actions") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        admin.actions =
-                            Some((split_field_list(&s.value()), s.span()));
+                        admin.actions = listed(&inner, field_list)?;
                         return Ok(());
                     }
                     if inner.path.is_ident("fieldsets") {
-                        let s: LitStr = inner.value()?.parse()?;
                         admin.fieldsets =
-                            Some((parse_fieldset_list(&s.value()), s.span()));
+                            listed(&inner, |s| Ok(parse_fieldset_list(&s.value())))?;
                         return Ok(());
                     }
                     if inner.path.is_ident("list_display_links") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        admin.list_display_links =
-                            Some((split_field_list(&s.value()), s.span()));
+                        admin.list_display_links = listed(&inner, field_list)?;
                         return Ok(());
                     }
                     if inner.path.is_ident("search_help_text") {
@@ -798,37 +789,34 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                         return Ok(());
                     }
                     if inner.path.is_ident("date_hierarchy") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        admin.date_hierarchy = Some(s.value());
+                        admin.date_hierarchy =
+                            listed(&inner, |s| Ok(s.value().trim().to_owned()))?;
                         return Ok(());
                     }
                     if inner.path.is_ident("prepopulated_fields") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        admin.prepopulated_fields =
-                            Some((parse_prepopulated_list(&s.value()), s.span()));
+                        admin.prepopulated_fields = listed(&inner, parse_prepopulated_list)?;
                         return Ok(());
                     }
                     if inner.path.is_ident("raw_id_fields") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        admin.raw_id_fields =
-                            Some((split_field_list(&s.value()), s.span()));
+                        admin.raw_id_fields = listed(&inner, field_list)?;
                         return Ok(());
                     }
                     if inner.path.is_ident("autocomplete_fields") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        admin.autocomplete_fields =
-                            Some((split_field_list(&s.value()), s.span()));
+                        admin.autocomplete_fields = listed(&inner, field_list)?;
                         return Ok(());
                     }
                     if inner.path.is_ident("list_select_related") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        admin.list_select_related = Some(s.value());
+                        admin.list_select_related = listed(&inner, |s| {
+                            Ok(match s.value().trim() {
+                                "all" => ListSelect::All,
+                                "none" => ListSelect::None,
+                                names => ListSelect::Only(split_field_list(names)),
+                            })
+                        })?;
                         return Ok(());
                     }
                     if inner.path.is_ident("formfield_overrides") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        admin.formfield_overrides =
-                            Some((parse_formfield_overrides(&s.value()), s.span()));
+                        admin.formfield_overrides = listed(&inner, parse_formfield_overrides)?;
                         return Ok(());
                     }
                     Err(inner.error(
@@ -873,7 +861,7 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                          accessor — pick a different name",
                     ));
                 }
-                let ident = syn::Ident::new(&name, s.span());
+                let ident = parse_ident(&name, s.span())?;
                 if out.manager_fns.contains(&ident) {
                     return Err(meta.error(format!(
                         "duplicate `manager_fn = \"{name}\"`"
@@ -901,26 +889,20 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                              check for a stray comma",
                         ));
                     }
-                    let (desc, name) = if let Some(rest) = trimmed.strip_prefix('-') {
-                        (true, rest.trim().to_owned())
-                    } else if let Some(rest) = trimmed.strip_prefix('+') {
-                        (false, rest.trim().to_owned())
-                    } else {
-                        (false, trimmed.to_owned())
-                    };
+                    let (name, desc) = split_direction(trimmed);
                     if name.is_empty() {
                         return Err(syn::Error::new(
                             span,
                             "`default_order` entry has no column name after the prefix",
                         ));
                     }
-                    if parsed.iter().any(|(n, _, _)| *n == name) {
+                    if parsed.iter().any(|(n, _, _)| n == name) {
                         return Err(syn::Error::new(
                             span,
                             format!("duplicate column `{name}` in `default_order`"),
                         ));
                     }
-                    parsed.push((name, desc, span));
+                    parsed.push((name.to_owned(), desc, span));
                 }
                 if parsed.is_empty() {
                     return Err(syn::Error::new(
@@ -1003,7 +985,7 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                 let mut intermediate_pk_column: Option<String> = None;
                 meta.parse_nested_meta(|inner| {
                     if inner.path.is_ident("name") {
-                        accessor_name = Some(non_empty_str(&inner, "through", "name")?.0);
+                        accessor_name = Some(relation_name(&inner)?);
                         return Ok(());
                     }
                     if inner.path.is_ident("far") {
@@ -1104,7 +1086,7 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                 let mut self_pk_span: Option<proc_macro2::Span> = None;
                 meta.parse_nested_meta(|inner| {
                     if inner.path.is_ident("name") {
-                        accessor_name = Some(non_empty_str(&inner, "reverse_has", "name")?.0);
+                        accessor_name = Some(relation_name(&inner)?);
                         return Ok(());
                     }
                     if inner.path.is_ident("child") {
@@ -1178,7 +1160,7 @@ self_pk_span = Some(at);
                 let mut self_pk_span: Option<proc_macro2::Span> = None;
                 meta.parse_nested_meta(|inner| {
                     if inner.path.is_ident("name") {
-                        accessor_name = Some(non_empty_str(&inner, "generic_has", "name")?.0);
+                        accessor_name = Some(relation_name(&inner)?);
                         return Ok(());
                     }
                     if inner.path.is_ident("child") {
@@ -1239,12 +1221,10 @@ self_pk_span = Some(at);
                 return Ok(());
             }
             if meta.path.is_ident("audit") {
-                let mut audit = AuditAttrs::default();
+                let mut audit = out.audit.take().unwrap_or_default();
                 meta.parse_nested_meta(|inner| {
                     if inner.path.is_ident("track") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        audit.track =
-                            Some((split_field_list(&s.value()), s.span()));
+                        audit.track = listed(&inner, field_list)?;
                         return Ok(());
                     }
                     Err(inner.error(
@@ -1596,21 +1576,11 @@ self_pk_span = Some(at);
                 // The `-` prefix selects descending order.
                 let s: LitStr = meta.value()?.parse()?;
                 let raw = s.value();
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    return Err(meta.error("`get_latest_by` must name a column"));
-                }
-                let (col, desc) = if let Some(stripped) = trimmed.strip_prefix('-') {
-                    (stripped.to_owned(), true)
-                } else if let Some(stripped) = trimmed.strip_prefix('+') {
-                    (stripped.to_owned(), false)
-                } else {
-                    (trimmed.to_owned(), false)
-                };
+                let (col, desc) = split_direction(&raw);
                 if col.is_empty() {
                     return Err(meta.error("`get_latest_by` must name a column"));
                 }
-                out.get_latest_by = Some((col, desc, s.span()));
+                out.get_latest_by = Some((col.to_owned(), desc, s.span()));
                 return Ok(());
             }
             if meta.path.is_ident("unique_together") {
@@ -1981,8 +1951,7 @@ self_pk_span = Some(at);
                 };
                 meta.parse_nested_meta(|inner| {
                     if inner.path.is_ident("name") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        gfk.name = s.value();
+                        gfk.name = relation_name(&inner)?;
                         return Ok(());
                     }
                     if inner.path.is_ident("ct_column") {
@@ -2086,8 +2055,7 @@ self_pk_span = Some(at);
                 let mut auto_create_set = false;
                 meta.parse_nested_meta(|inner| {
                     if inner.path.is_ident("name") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        m2m.name = s.value();
+                        m2m.name = relation_name(&inner)?;
                         return Ok(());
                     }
                     if inner.path.is_ident("to") {
@@ -2167,7 +2135,7 @@ self_pk_span = Some(at);
                         Ok(s.value())
                     };
                     if inner.path.is_ident("name") {
-                        gm.name = field(&inner)?;
+                        gm.name = relation_name(&inner)?;
                         return Ok(());
                     }
                     if inner.path.is_ident("through") {

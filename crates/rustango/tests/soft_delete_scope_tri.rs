@@ -20,6 +20,7 @@ use rustango::{sql, tri_dialect_test, Model};
     table = "sdscope_post",
     app = "sdscope",
     reverse_has(name = "comments", child = "Comment", child_fk_column = "post_id"),
+    reverse_has(name = "notes", child = "Comment", child_fk_column = "post"),
     m2m(
         name = "related",
         to = "sdscope_post",
@@ -380,6 +381,25 @@ async fn relations_hide_trashed_children(pool: &Pool) {
     assert_eq!(titles(with.unwrap()), ["a"], "a trashed child counts");
     let without = Post::objects().where_doesnt_have("comments").fetch(pool);
     assert_eq!(titles(without.await.unwrap()), ["b"]);
+
+    // The child's key may be named by its column or by its field.
+    for (relation, exists) in [
+        ("comments", Post::comments_exists_expr()),
+        ("notes", Post::notes_exists_expr()),
+    ] {
+        for with in [
+            Post::objects().where_has(relation),
+            Post::objects().where_has_count(relation, Op::Eq, 1),
+            Post::objects().where_raw(exists.clone()),
+        ] {
+            let with = with.fetch(pool).await.expect(relation);
+            assert_eq!(titles(with), ["a"], "{relation}");
+        }
+    }
+    for (post, n) in [(&rows[0], 1), (&rows[1], 0)] {
+        assert_eq!(post.comments_count(pool).await.expect("comments"), n);
+        assert_eq!(post.notes_count(pool).await.expect("notes"), n);
+    }
 }
 
 /// A many-to-many counted its links, so a trashed target counted too.

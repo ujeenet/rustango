@@ -48,7 +48,7 @@ pub(crate) use expr::is_safe_json_key;
 pub use expr::{BinOp, CaseBranch, Expr, JsonAs, JsonPathStep, ScalarFn, VectorMetric, F};
 pub use field_type::{ArrayElem, FieldType, RangeElem};
 pub use identity::{AgentId, UserId};
-pub(crate) use query::{aggregate_field, check_value_type};
+pub(crate) use query::aggregate_field;
 pub use query::{
     escape_like, AggFunc, AggregateExpr, AggregateQuery, Assignment, BulkInsertQuery,
     BulkUpdateQuery, ColumnFilter, CompoundBranch, ConflictClause, CountQuery, CtFilter,
@@ -63,6 +63,10 @@ pub(crate) use queue::{ClaimQuery, RowChange};
 pub(crate) use schema::is_framework_table;
 #[cfg(feature = "admin")]
 pub(crate) use schema::is_secret_field;
+#[doc(hidden)]
+pub use schema::widget_names as __widget_names;
+#[cfg(all(test, feature = "admin"))]
+pub(crate) use schema::WIDGETS;
 pub(crate) use schema::{framework_table, is_temp_table_name};
 pub use schema::{
     infer_app_label_from_module_path, AdminConfig, CheckConstraint, CompositeFkRelation,

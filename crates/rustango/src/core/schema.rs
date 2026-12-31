@@ -7,7 +7,7 @@
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
 use super::OrderItem;
 use super::{FieldType, QueryError, SqlValue};
-use crate::core::{Filter, WhereExpr};
+use crate::core::{Expr, Filter, Op, WhereExpr};
 use crate::orm::audit::{
     AuditedCascade, AuditedCreate, AuditedDelete, AuditedRow, AuditedUpdate, AuditedUpdateRecord,
 };
@@ -753,6 +753,32 @@ impl ReverseRelation {
             child_schema,
             child_fk_column,
             self_pk_column,
+        }
+    }
+
+    /// The child's FK field; [`Self::child_fk_column`] may name its field or column.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn child_fk(&self) -> Option<&'static FieldSchema> {
+        self.child_schema
+            .field_by_name_or_column(self.child_fk_column)
+    }
+
+    /// The name of [`Self::child_fk`]; an unknown one stays as written, so
+    /// the query built on it reports it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn child_fk_name(&self) -> &'static str {
+        self.child_fk().map_or(self.child_fk_column, |f| f.name)
+    }
+
+    /// `child.fk = <outer>.self_pk_column`, the correlation of every subquery
+    /// over this relation.
+    pub(crate) fn of_the_outer_row(&self) -> WhereExpr {
+        WhereExpr::ExprCompare {
+            lhs: Expr::Column(self.child_fk().map_or(self.child_fk_column, |f| f.column)),
+            op: Op::Eq,
+            rhs: Expr::OuterRef(self.self_pk_column),
         }
     }
 }
@@ -2238,6 +2264,7 @@ pub struct AdminConfig {
     /// - `"password"` — `<input type="password">` for String fields
     /// - `"hidden"` — `<input type="hidden">` for any field
     /// - `"textarea"` — force a `<textarea>` for short String fields
+    /// - `"text"` — force a one-line `<input type="text">` for String fields
     /// - `"color"` — `<input type="color">` for String fields
     /// - `"range"` — `<input type="range">` for integer fields
     /// - `"email"` — `<input type="email">` for String fields
@@ -2245,9 +2272,41 @@ pub struct AdminConfig {
     /// - `"tel"` — `<input type="tel">` for String fields
     /// - `"search"` — `<input type="search">` for String fields
     ///
-    /// Unknown widget names log a warning and fall back to the
-    /// FieldType default so a typo doesn't render an empty cell.
+    /// The derive refuses any other name, and a field the model lacks. A
+    /// widget that does not fit the field's type logs a warning and the
+    /// field keeps its default.
+    ///
+    /// ```compile_fail
+    /// #[derive(rustango::Model)]
+    /// #[rustango(table = "doc_key", admin(formfield_overrides = "token:pasword"))]
+    /// pub struct Key {
+    ///     #[rustango(primary_key)]
+    ///     pub id: rustango::Auto<i64>,
+    ///     #[rustango(max_length = 50)]
+    ///     pub token: String,
+    /// }
+    /// # fn main() {}
+    /// ```
     pub formfield_overrides: &'static [(&'static str, &'static str)],
+}
+
+/// The one list of `formfield_overrides` widgets. The derive points at the
+/// `widget_names` items, so a typo does not compile.
+macro_rules! widget_names {
+    ($($name:ident),* $(,)?) => {
+        #[doc(hidden)]
+        #[allow(non_upper_case_globals)]
+        pub mod widget_names {
+            $(pub const $name: &str = stringify!($name);)*
+        }
+
+        #[cfg(all(test, feature = "admin"))]
+        pub(crate) const WIDGETS: &[&str] = &[$(stringify!($name)),*];
+    };
+}
+
+widget_names! {
+    password, hidden, textarea, text, color, range, email, url, tel, search,
 }
 
 /// The auto-JOIN policy for FK columns on the admin list view.

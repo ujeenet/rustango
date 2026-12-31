@@ -118,11 +118,10 @@ pub(crate) fn emit_assign_auto_pk_pool_impl(cx: &ModelCtx) -> TokenStream2 {
             .generated_field_idents
             .iter()
             .map(|(ident, column)| {
-                quote! {
-                    self.#ident = #root::__rt::sql::try_get_returning_sqlite(
-                        _returning_row, #column
-                    )?;
-                }
+                let read = fields
+                    .entry(column)
+                    .sqlite_read(root, &quote!(_returning_row));
+                quote!(self.#ident = #read?;)
             })
             .collect();
         // An upsert's `auto_now_add` read-back: only when the row carries it.

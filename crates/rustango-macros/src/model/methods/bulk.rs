@@ -1,6 +1,6 @@
 //! Bulk insert, upsert and update.
 
-use crate::model::methods::ModelCtx;
+use crate::model::methods::{restore_rows_on_error, ModelCtx};
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 
@@ -14,8 +14,9 @@ pub(crate) fn emit_bulk_insert(cx: &ModelCtx) -> (TokenStream2, TokenStream2) {
     let root = &cx.root;
     // `bulk_insert(&Pool)`: audited models write their rows and one
     // `Create` entry each in one transaction.
+    let auto_idents = fields.auto_idents();
     let bulk_pool_body = if audited_fields.is_some() {
-        quote! {
+        let write = quote! {
             let mut _tx = #root::__rt::sql::__macro_internals::write_tx(pool).await?;
             Self::__rustango_bulk_insert_exec(rows, &mut *_tx).await?;
             // MySQL has no RETURNING: a database-filled PK stays unset.
@@ -32,7 +33,9 @@ pub(crate) fn emit_bulk_insert(cx: &ModelCtx) -> (TokenStream2, TokenStream2) {
             #root::__rt::audit::__emit_many_tx(&mut _tx, &_entries).await?;
             _tx.commit().await?;
             ::core::result::Result::Ok(())
-        }
+        };
+        // A failed audit entry or COMMIT rolls the rows back.
+        restore_rows_on_error(root, &auto_idents, &write)
     } else {
         quote!(Self::__rustango_bulk_insert_exec(rows, pool).await)
     };
@@ -68,15 +71,10 @@ pub(crate) fn emit_bulk_insert(cx: &ModelCtx) -> (TokenStream2, TokenStream2) {
             .map(|(ident, _)| ident)
             .or(fields.first_auto_ident.as_ref())
             .expect("has_auto implies first_auto_ident is Some");
-        quote! {
-            #[doc(hidden)]
-            pub async fn __rustango_bulk_insert_exec<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
-                rows: &mut [Self],
-                _executor: _E,
-            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
-                if rows.is_empty() {
-                    return ::core::result::Result::Ok(());
-                }
+        let exec_body = restore_rows_on_error(
+            root,
+            &auto_idents,
+            &quote! {
                 for _row in rows.iter_mut() {
                     #( #fill_in_place )*
                 }
@@ -104,6 +102,18 @@ pub(crate) fn emit_bulk_insert(cx: &ModelCtx) -> (TokenStream2, TokenStream2) {
                     #root::__rt::sql::apply_auto_pk(_row, _row_mut)?;
                 }
                 ::core::result::Result::Ok(())
+            },
+        );
+        quote! {
+            #[doc(hidden)]
+            pub async fn __rustango_bulk_insert_exec<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
+                rows: &mut [Self],
+                _executor: _E,
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
+                if rows.is_empty() {
+                    return ::core::result::Result::Ok(());
+                }
+                #exec_body
             }
 
             /// Columns and per-row values for every bulk write. A database-filled
@@ -349,27 +359,7 @@ pub(crate) fn emit_bulk_update(cx: &ModelCtx) -> TokenStream2 {
     };
     match &fields.primary_key {
         None => quote! {},
-        Some((pk_ident, pk_col)) => {
-            // One pair of match arms per non-PK column: a validation arm
-            // resolving the runtime name to its `&'static str` column,
-            // and a value arm pushing that field off the row.
-            let mut col_arms: Vec<TokenStream2> = Vec::new();
-            let mut val_arms: Vec<TokenStream2> = Vec::new();
-            for entry in &fields.column_entries {
-                if &entry.column == pk_col {
-                    continue;
-                }
-                let col = &entry.column;
-                let ident = &entry.ident;
-                col_arms.push(quote! { #col => #col, });
-                val_arms.push(quote! {
-                    #col => _row_vals.push(
-                        ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
-                            ::core::clone::Clone::clone(&_o.#ident)
-                        )
-                    ),
-                });
-            }
+        Some(_) => {
             quote! {
                 async fn bulk_update(
                     objs: &[Self],
@@ -379,68 +369,39 @@ pub(crate) fn emit_bulk_update(cx: &ModelCtx) -> TokenStream2 {
                     if objs.is_empty() || fields.is_empty() {
                         return ::core::result::Result::Ok(0);
                     }
-                    let _model_name = <Self as #root::__rt::core::Model>::SCHEMA.name;
+                    let _schema = <Self as #root::__rt::core::Model>::SCHEMA;
                     let mut _update_columns: ::std::vec::Vec<&'static str> =
                         ::std::vec::Vec::with_capacity(fields.len());
                     for &_f in fields {
-                        let _col: &'static str = match _f {
-                            #pk_col => {
-                                return ::core::result::Result::Err(
-                                    ::core::convert::Into::into(
-                                        #root::__rt::core::QueryError::__bulk_update_primary_key(
-                                            _model_name,
-                                            ::std::string::ToString::to_string(_f),
-                                        )
-                                    )
-                                );
-                            }
-                            #( #col_arms )*
-                            _ => {
-                                return ::core::result::Result::Err(
-                                    ::core::convert::Into::into(
-                                        #root::__rt::core::QueryError::__unknown_field(
-                                            _model_name,
-                                            ::std::string::ToString::to_string(_f),
-                                        )
-                                    )
-                                );
-                            }
-                        };
-                        // A model whose only field is the primary key emits no
-                        // non-PK arms, so every arm above diverges and this push
-                        // is genuinely unreachable — correct, since such a model
-                        // has nothing to bulk-update. Scoped to the statement
-                        // rather than the fn so a real unreachability elsewhere
-                        // in this body still warns. Without it every PK-only
-                        // model warns in the *user's* crate, which they cannot
-                        // act on.
-                        #[allow(unreachable_code)]
-                        _update_columns.push(_col);
-                    }
-                    let mut _rows: ::std::vec::Vec<
-                        ::std::vec::Vec<#root::__rt::core::SqlValue>,
-                    > = ::std::vec::Vec::with_capacity(objs.len());
-                    for _o in objs.iter() {
-                        let mut _row_vals: ::std::vec::Vec<#root::__rt::core::SqlValue> =
-                            ::std::vec::Vec::with_capacity(fields.len() + 1);
-                        // PK first — the writers expect `[pk, …update cols]`.
-                        _row_vals.push(
-                            ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
-                                ::core::clone::Clone::clone(&_o.#pk_ident)
-                            )
-                        );
-                        for &_f in fields {
-                            match _f {
-                                #( #val_arms )*
-                                // Unreachable: every name was validated
-                                // against the same arm set above.
-                                _ => {}
-                            }
+                        let _name = ::std::string::ToString::to_string(_f);
+                        let _field = _schema.field_by_name_or_column(_f).ok_or_else(|| {
+                            #root::__rt::core::QueryError::__unknown_field(_schema.name, _name.clone())
+                        })?;
+                        if _field.primary_key {
+                            return ::core::result::Result::Err(::core::convert::Into::into(
+                                #root::__rt::core::QueryError::__bulk_update_primary_key(
+                                    _schema.name,
+                                    _name,
+                                ),
+                            ));
                         }
-                        _rows.push(_row_vals);
+                        if !_update_columns.contains(&_field.column) {
+                            _update_columns.push(_field.column);
+                        }
                     }
+                    // PK first: the writers expect `[pk, …update cols]`.
+                    let _rows: ::std::vec::Vec<::std::vec::Vec<#root::__rt::core::SqlValue>> = objs
+                        .iter()
+                        .map(|_o| {
+                            ::core::iter::once(#root::__rt::sql::HasPkValue::__rustango_pk_value_impl(_o))
+                                .chain(_update_columns.iter().filter_map(|_c| {
+                                    #root::__rt::sql::HasPkValue::__rustango_column_value(_o, _c)
+                                }))
+                                .collect()
+                        })
+                        .collect();
                     let _query = #root::__rt::core::BulkUpdateQuery::new(
-                        <Self as #root::__rt::core::Model>::SCHEMA,
+                        _schema,
                         _update_columns,
                         _rows,
                     );

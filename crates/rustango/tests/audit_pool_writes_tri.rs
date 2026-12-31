@@ -153,6 +153,7 @@ async fn setup(pool: &Pool) {
         "audit_secret_acct",
         "audit_secret_sealed",
         "audit_secret_visit",
+        Stamp::SCHEMA.table,
     ] {
         AuditLog::delete_where("entity_table", t, pool)
             .await
@@ -1078,9 +1079,30 @@ async fn a_foreign_key_to_a_secret_is_masked_in_the_log(pool: &Pool) {
     }
 }
 
+/// A save leaves `auto_now_add` alone, so a changed one is no change of the row.
+async fn a_stamp_the_save_does_not_write_is_not_audited(pool: &Pool) {
+    let mut stamp = Stamp {
+        id: Auto::default(),
+        title: "a".into(),
+        created_at: Auto::default(),
+    };
+    stamp.insert(pool).await.expect("insert");
+    stamp.title = "b".into();
+    stamp.created_at = Auto::Set(DateTime::from_timestamp(0, 0).unwrap());
+    stamp.save(pool).await.expect("save");
+    let updates = AuditLog::objects()
+        .filter("entity_table", Stamp::SCHEMA.table)
+        .filter("operation", "update");
+    let updates = updates.fetch(pool).await.expect("audit rows");
+    let changes = updates[0].changes.to_string();
+    assert!(changes.contains("title"), "{changes}");
+    assert!(!changes.contains("created_at"), "{changes}");
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        a_stamp_the_save_does_not_write_is_not_audited,
         secret_fields_are_masked_in_the_log,
         a_foreign_key_to_a_secret_is_masked_in_the_log,
         emit_and_truncate_roll_back_with_the_callers_block,

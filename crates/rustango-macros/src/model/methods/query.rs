@@ -45,7 +45,7 @@ pub(crate) fn emit_bulk_where(cx: &ModelCtx, runs: &BulkRuns) -> TokenStream2 {
             pool: &#root::__rt::sql::Pool,
         ) -> #ret {
             let _query = #root::__rt::query::QuerySet::<Self>::default()
-                .filter_op(where_col, #root::__rt::core::Op::Eq, where_val)
+                .filter(where_col, where_val)
                 .compile_delete();
             async move {
                 let _query = _query?;

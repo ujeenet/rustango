@@ -530,7 +530,15 @@ impl fmt::Display for CodeError {
 }
 
 #[cfg(feature = "totp")]
-impl std::error::Error for CodeError {}
+impl std::error::Error for CodeError {
+    /// `Tenancy` shows its error's own text, so the chain goes on below it.
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Refused(_) => None,
+            Self::Tenancy(e) => e.source(),
+        }
+    }
+}
 
 /// Whether the tenant's SSO rules let `user` use a password (always without
 /// `sso`). An error is no answer: say "try again" and count no failure.

@@ -353,6 +353,35 @@ async fn ad_hoc_alias_clashing_a_relation_filter(pool: &Pool) {
     );
 }
 
+/// A filter through a relation takes a value of any integer width, refuses
+/// another type, and matches text against a number, as a plain one does.
+async fn a_related_filter_checks_its_value(pool: &Pool) {
+    let country = Country { id: 1, num: 100 };
+    country.insert(pool).await.expect("country");
+    let city = City {
+        id: 1,
+        country: ForeignKey::new(100),
+    };
+    city.insert(pool).await.expect("city");
+    for cities in [
+        City::objects().filter("country__num", 100_i32),
+        City::objects().filter("country__num__icontains", "10"),
+    ] {
+        assert_eq!(cities.count(pool).await.expect("cities"), 1);
+    }
+    let text = Country::objects().filter("num__icontains", "10");
+    assert_eq!(text.count(pool).await.expect("countries"), 1);
+    let wrong = City::objects().filter("country__num", "100").fetch(pool);
+    let wrong = wrong.await;
+    assert!(
+        matches!(
+            wrong,
+            Err(ExecError::Query(QueryError::TypeMismatch { .. }))
+        ),
+        "{wrong:?}"
+    );
+}
+
 /// An ad-hoc join equal to the relation join, either side order, is reused.
 async fn ad_hoc_join_equal_to_the_relation_join(pool: &Pool) {
     for (id, num) in [(1, 100), (2, 200)] {
@@ -2143,5 +2172,6 @@ tri_dialect_test! {
         calls_after_a_set_operation,
         paginate_keeps_the_querysets_window,
         values_keep_the_columns_of_a_written_join,
+        a_related_filter_checks_its_value,
     ],
 }

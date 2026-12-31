@@ -2,7 +2,7 @@
 
 use crate::model::attrs::container::{
     AdminAttrs, CheckAttr, CompositeFkAttr, ExcludeAttr, GenericFkAttr, GenericHasAttr,
-    GlobalScopeAttr, IndexAttr, M2MAttr, ReverseHasAttr,
+    GlobalScopeAttr, IndexAttr, ListSelect, M2MAttr, ReverseHasAttr,
 };
 use crate::model::fields::optional_str;
 use crate::rustango_root;
@@ -494,7 +494,10 @@ pub(crate) fn admin_config_tokens(admin: Option<&AdminAttrs>) -> TokenStream2 {
     let search_help_text = admin.search_help_text.as_deref().unwrap_or("");
     let actions_on_top = admin.actions_on_top.unwrap_or(true);
     let actions_on_bottom = admin.actions_on_bottom.unwrap_or(false);
-    let date_hierarchy = admin.date_hierarchy.as_deref().unwrap_or("");
+    let date_hierarchy = admin
+        .date_hierarchy
+        .as_ref()
+        .map_or("", |(name, _)| name.as_str());
 
     let prepopulated = admin
         .prepopulated_fields
@@ -524,32 +527,20 @@ pub(crate) fn admin_config_tokens(admin: Option<&AdminAttrs>) -> TokenStream2 {
         .unwrap_or(&[]);
     let autocomplete_fields_lits = autocomplete_fields.iter().map(String::as_str);
 
-    // list_select_related accepts "all" | "none" | "field, field, …".
-    let list_select_related_tokens = match admin.list_select_related.as_deref() {
-        None | Some("all") => quote!(#root::__rt::core::ListSelectRelated::All),
-        Some("none") => quote!(#root::__rt::core::ListSelectRelated::None),
-        Some(raw) => {
-            let names: Vec<&str> = raw
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect();
+    let list_select_related = admin.list_select_related.as_ref();
+    let list_select_related_tokens = match list_select_related.map(|(select, _)| select) {
+        None | Some(ListSelect::All) => quote!(#root::__rt::core::ListSelectRelated::All),
+        Some(ListSelect::None) => quote!(#root::__rt::core::ListSelectRelated::None),
+        Some(ListSelect::Only(names)) => {
             quote!(#root::__rt::core::ListSelectRelated::Only(&[ #( #names ),* ]))
         }
     };
 
-    // formfield_overrides: parse "field:widget,field2:widget2" into
-    // a Vec<(String, String)>. Empty / unset → no overrides.
-    let formfield_pairs: Vec<(&str, &str)> = admin
+    let formfield_tokens = admin
         .formfield_overrides
-        .as_ref()
-        .map(|(v, _)| v.iter().map(|(f, w)| (f.as_str(), w.as_str())).collect())
-        .unwrap_or_default();
-    let formfield_tokens = formfield_pairs.iter().map(|(field, widget)| {
-        let field = *field;
-        let widget = *widget;
-        quote!((#field, #widget))
-    });
+        .iter()
+        .flat_map(|(pairs, _)| pairs)
+        .map(|(field, widget)| quote!((#field, #root::__rt::core::__widget_names::#widget)));
 
     let list_per_page = admin.list_per_page.unwrap_or(0);
 

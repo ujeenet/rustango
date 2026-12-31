@@ -70,7 +70,39 @@ impl SpanSerializer {
     }
 }
 
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "vs_patch_ration")]
+#[rustango(app = "vs_patch_tri")]
+pub struct Ration {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 50)]
+    pub name: String,
+    #[rustango(default = "5")]
+    pub amount: i64,
+}
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Ration)]
+struct RationSerializer {
+    #[serializer(read_only)]
+    pub id: Auto<i64>,
+    pub name: String,
+    #[serializer(source = "amount", min = 1, validate = "odd")]
+    pub size: i64,
+}
+
+impl RationSerializer {
+    fn odd(n: &i64) -> Result<(), String> {
+        if n % 2 == 0 {
+            return Err("must be odd".to_owned());
+        }
+        Ok(())
+    }
+}
+
 async fn setup(pool: &Pool) {
+    rustango::testkit::matrix::fresh_table::<Ration>(pool).await;
     rustango::testkit::matrix::fresh_table::<Span>(pool).await;
 }
 
@@ -231,6 +263,21 @@ async fn patch_checks_the_row_it_overwrites(pool: &Pool) {
     assert_eq!(stored(pool, id).await, (1, 8, 10));
 }
 
+/// The rules read 0 for a field left to its column default, and refused it.
+async fn create_leaves_an_omitted_field_to_its_default(pool: &Pool) {
+    let app = ViewSet::for_model(Ration::SCHEMA, &["id", "name", "amount"])
+        .allow_anonymous()
+        .serializer::<RationSerializer>()
+        .router("/rations", pool.clone());
+    let post = |body: &'static str| send(&app, Method::POST, "/rations", body, None);
+    let (status, v) = post(r#"{"name":"a"}"#).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    assert_eq!(v["size"], 5, "{v}");
+    let (status, v) = post(r#"{"name":"b","size":0}"#).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert!(v["details"]["size"].is_array(), "{v}");
+}
+
 // A file database: in-memory SQLite blocks the stale read this test needs.
 tri_dialect_test! {
     setup: setup,
@@ -243,5 +290,6 @@ tri_dialect_test! {
         patch_missing_pk_is_404,
         patch_wrong_type_is_a_field_error,
         put_validates_every_field,
+        create_leaves_an_omitted_field_to_its_default,
     ],
 }

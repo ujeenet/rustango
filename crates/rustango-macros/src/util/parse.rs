@@ -19,6 +19,22 @@ pub(crate) fn ident_from_name(name: &str, span: proc_macro2::Span) -> syn::Ident
     }
 }
 
+/// `name` as written in an attribute, as an ident (a keyword becomes raw).
+/// `syn::Ident::new` panics on what is no name; this is an error at the string.
+pub(crate) fn parse_ident(name: &str, span: proc_macro2::Span) -> syn::Result<syn::Ident> {
+    let mut ident = syn::parse_str::<syn::Ident>(name)
+        .or_else(|_| syn::parse_str::<syn::Ident>(&format!("r#{name}")))
+        .map_err(|_| syn::Error::new(span, format!("`{name}` is not a valid Rust name")))?;
+    ident.set_span(span);
+    Ok(ident)
+}
+
+/// The ident written as `key = "..."`. See [`parse_ident`].
+pub(crate) fn ident_value(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<syn::Ident> {
+    let s: syn::LitStr = meta.value()?.parse()?;
+    parse_ident(s.value().trim(), s.span())
+}
+
 /// A flag attribute: `#[rustango(key)]` or `#[rustango(key = true)]`.
 /// `= false` is refused: off is the default, so the attribute is a no-op.
 pub(crate) fn parse_flag(meta: &syn::meta::ParseNestedMeta<'_>, key: &str) -> syn::Result<()> {

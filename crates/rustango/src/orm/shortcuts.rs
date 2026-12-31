@@ -503,7 +503,7 @@ pub trait PkShortcuts: ModelShortcuts + HasPkValue {
     /// with key `pk` is refused, never duplicated or overwritten.
     ///
     /// # Errors
-    /// As [`Self::find`] and `save`; [`ExecError::SoftDeleted`] when the
+    /// As [`Self::find`] and `insert`; [`ExecError::SoftDeleted`] when the
     /// row with key `pk` is soft-deleted.
     fn find_or_insert<F>(
         pk: impl Into<SqlValue>,
@@ -826,8 +826,8 @@ pub trait PkShortcuts: ModelShortcuts + HasPkValue {
         <Self as PkShortcuts>::increment_each(col, -by, pool)
     }
 
-    /// `UPDATE` only the named fields of this row (by PK); other columns
-    /// stay. An empty list is a no-op. An `Unset` `Auto` key or a key with
+    /// `UPDATE` only the named fields (or columns) of this row, by PK; the
+    /// others stay. An empty list is a no-op. An `Unset` `Auto` key or a key with
     /// no row is `RowNotFound`. On an audited model the diff covers only
     /// these fields.
     ///
@@ -855,7 +855,7 @@ pub trait PkShortcuts: ModelShortcuts + HasPkValue {
         }
     }
 
-    /// Write per-row values of the named `fields` (columns) for every
+    /// Write per-row values of the named fields (or columns) for every
     /// object, matched by primary key, all or none. The key itself cannot
     /// be updated. Empty `objs` or `fields` is a no-op. Returns the rows
     /// written.
@@ -892,6 +892,7 @@ pub trait PkShortcuts: ModelShortcuts + HasPkValue {
     ) -> impl Future<Output = Result<u64, ExecError>> + Send;
 
     /// `DELETE … WHERE where_col = where_val`; returns the rows deleted.
+    /// `where_col` takes a lookup, such as `views__gte`, as a filter does.
     ///
     /// # Errors
     /// As [`delete_pool`](crate::sql::delete_pool).

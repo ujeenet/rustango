@@ -61,7 +61,7 @@
 
 use super::expr::{CaseBranch, Expr};
 use super::query::{
-    AggregateExpr, AggregateQuery, CtFilter, Op, RelAggKind, RelCorrelation, SelectQuery, WhereExpr,
+    AggregateExpr, AggregateQuery, CtFilter, RelAggKind, RelCorrelation, SelectQuery, WhereExpr,
 };
 use super::schema::{
     GenericReverseRelation, M2MRelation, ModelEntry, ModelSchema, ReverseRelation,
@@ -155,11 +155,7 @@ pub fn scalar_subquery(inner: SelectQuery) -> AggregateExpr {
 #[must_use]
 pub fn reverse_has_exists(rel: &ReverseRelation) -> WhereExpr {
     let inner = SelectQuery {
-        where_clause: WhereExpr::ExprCompare {
-            lhs: Expr::Column(rel.child_fk_column),
-            op: Op::Eq,
-            rhs: Expr::OuterRef(rel.self_pk_column),
-        },
+        where_clause: rel.of_the_outer_row(),
         ..SelectQuery::new(rel.child_schema)
     }
     .with_global_scopes();
@@ -171,11 +167,7 @@ pub fn reverse_has_exists(rel: &ReverseRelation) -> WhereExpr {
 #[must_use]
 pub fn reverse_has_not_exists(rel: &ReverseRelation) -> WhereExpr {
     let inner = SelectQuery {
-        where_clause: WhereExpr::ExprCompare {
-            lhs: Expr::Column(rel.child_fk_column),
-            op: Op::Eq,
-            rhs: Expr::OuterRef(rel.self_pk_column),
-        },
+        where_clause: rel.of_the_outer_row(),
         ..SelectQuery::new(rel.child_schema)
     }
     .with_global_scopes();
@@ -196,11 +188,7 @@ pub fn reverse_has_aggregate(rel: &ReverseRelation, agg: AggregateExpr) -> Expr 
     let inner = AggregateQuery {
         model: rel.child_schema,
         joins: Vec::new(),
-        where_clause: rel.child_schema.with_global_scopes(WhereExpr::ExprCompare {
-            lhs: Expr::Column(rel.child_fk_column),
-            op: Op::Eq,
-            rhs: Expr::OuterRef(rel.self_pk_column),
-        }),
+        where_clause: rel.child_schema.with_global_scopes(rel.of_the_outer_row()),
         group_by: Vec::new(),
         group_by_exprs: Vec::new(),
         // The alias is unused in a scalar subquery, but the aggregate

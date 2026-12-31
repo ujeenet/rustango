@@ -1,7 +1,6 @@
 //! `insert` / `insert_on`, the `&Pool` insert and `insert_or_ignore`.
 
-use crate::model::methods::{restore_auto_now_unless, ModelCtx};
-use crate::util::parse::ident_name;
+use crate::model::methods::{restore_unless, ModelCtx};
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 
@@ -19,13 +18,7 @@ pub(crate) fn emit_insert_or_ignore(cx: &ModelCtx) -> TokenStream2 {
     let body = if fields.has_auto {
         let pushes = &fields.insert_pushes;
         // A row not inserted was never saved, so a Rust-filled value must not stay.
-        let filled = &fields.rust_filled_idents;
-        let was_unset: Vec<syn::Ident> = filled
-            .iter()
-            .map(|i| quote::format_ident!("__{}_was_unset", ident_name(i)))
-            .collect();
-        quote! {
-            #( let #was_unset = matches!(&self.#filled, #root::__rt::sql::Auto::Unset); )*
+        let body = quote! {
             let mut _columns: ::std::vec::Vec<&'static str> =
                 ::std::vec::Vec::new();
             let mut _values: ::std::vec::Vec<#root::__rt::core::SqlValue> =
@@ -36,12 +29,14 @@ pub(crate) fn emit_insert_or_ignore(cx: &ModelCtx) -> TokenStream2 {
                 _columns,
                 _values,
             );
-            let _result = #root::__rt::sql::insert_or_ignore(&_query, pool).await;
-            if !matches!(_result, ::core::result::Result::Ok(true)) {
-                #( if #was_unset { self.#filled = #root::__rt::sql::Auto::Unset; } )*
-            }
-            _result
-        }
+            #root::__rt::sql::insert_or_ignore(&_query, pool).await
+        };
+        restore_unless(
+            &fields.rust_filled_idents,
+            &quote!(::core::result::Result<bool, #root::__rt::sql::ExecError>),
+            &quote!(matches!(_saved, ::core::result::Result::Ok(true))),
+            &body,
+        )
     } else {
         let insert_columns = &fields.insert_columns;
         let insert_values = &fields.insert_values;
@@ -98,14 +93,9 @@ pub(crate) fn emit_pool_insert(cx: &ModelCtx) -> TokenStream2 {
             } else {
                 fields.returning_cols.clone()
             };
-            // A failed COMMIT rolls the row back: put the read-back values back too.
-            let assigned: Vec<syn::Ident> = fields
-                .auto_field_idents
-                .iter()
-                .map(|(ident, _, _)| ident.clone())
-                .collect();
-            let body = restore_auto_now_unless(
-                &assigned,
+            // A failed COMMIT rolls the row back too.
+            let body = restore_unless(
+                &fields.auto_idents(),
                 &quote!(::core::result::Result<(), #root::__rt::sql::ExecError>),
                 &quote!(_saved.is_ok()),
                 &quote! {
@@ -198,6 +188,21 @@ pub(crate) fn emit_insert(cx: &ModelCtx) -> TokenStream2 {
     if fields.has_auto {
         let pushes = &fields.insert_pushes;
         let returning_cols = &fields.returning_cols;
+        let exec_body = restore_unless(
+            &fields.auto_idents(),
+            &quote!(::core::result::Result<(), #root::__rt::sql::ExecError>),
+            &quote!(_saved.is_ok()),
+            &quote! {
+                let _query = self.__rustango_insert_query();
+                // Every `Auto` filled Rust-side: nothing to read back.
+                if _query.returning.is_empty() {
+                    return #root::__rt::sql::__macro_internals::insert_owned_on(_query, _executor).await;
+                }
+                let _row = #root::__rt::sql::__macro_internals::insert_returning_on(_query, _executor)
+                    .await?;
+                #root::__rt::sql::apply_auto_pk(_row, self)
+            },
+        );
         quote! {
             #plain_insert_auto
             /// [`Self::insert`] on any [`#root::sql::SqlExecutor`]. An audited
@@ -218,14 +223,7 @@ pub(crate) fn emit_insert(cx: &ModelCtx) -> TokenStream2 {
                 &mut self,
                 _executor: _E,
             ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
-                let _query = self.__rustango_insert_query();
-                // Every `Auto` filled Rust-side: nothing to read back.
-                if _query.returning.is_empty() {
-                    return #root::__rt::sql::__macro_internals::insert_owned_on(_query, _executor).await;
-                }
-                let _row = #root::__rt::sql::__macro_internals::insert_returning_on(_query, _executor)
-                .await?;
-                #root::__rt::sql::apply_auto_pk(_row, self)
+                #exec_body
             }
 
             /// The INSERT for this row; fills Rust-side `Auto` values first.

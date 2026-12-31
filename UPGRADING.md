@@ -258,6 +258,17 @@ Most apps change nothing, but read the list. There is no migration.
 - **`Params`** refuses a NUL byte with a 400.
 - **Email templates:** a template that exists but fails to render is
   `EmailRenderError::Tera`, never `Missing`.
+- **`admin(...)` lists** are checked by the compiler. A name that is no field of
+  the model, an unknown widget, or an entry such as `"slug"` where
+  `"slug:title"` is meant does not compile. Correct the name, or remove it: it
+  had no effect. `list_display` is not checked, as it may name computed fields.
+- **`where_raw` with `WhereExpr::ExprCompare`:** `Expr::Column` names a column of
+  the queried model. For a column of a table you joined yourself, write
+  `aliased("alias", "column")`; the bare name is now `QueryError::UnknownField`.
+- **Filters through a relation or on a date part** refuse a value of the wrong
+  type with `QueryError::TypeMismatch`: `"author__age"` with a text,
+  `"created__year"` with `"2026"`, `"created__date"` with a full time. Give a
+  number, or a `NaiveDate`.
 
 ## 0.99.4
 

@@ -13,10 +13,10 @@ use std::mem;
 
 use crate::core::{
     funcs, query, subquery, AggFunc, AggregateExpr, AggregateQuery, Assignment, CompoundBranch,
-    DeleteQuery, DerivedSource, DistinctMode, Expr, FieldType, Filter, GlobalScope, GroupExpr,
-    InsertSelectQuery, IntoModelExpr, IntoOrderBy, Join, JoinKind, LockMode, Model, ModelEntry,
-    ModelSchema, NullsOrder, Op, OrderItem, OrderKey, QueryError, RelAggKind, Relation, ScalarFn,
-    SelectQuery, SetOp, SqlValue, SubqueryJoin, TypedAssignment, TypedExpr, UpdateQuery,
+    DeleteQuery, DerivedSource, DistinctMode, Expr, FieldSchema, FieldType, Filter, GlobalScope,
+    GroupExpr, InsertSelectQuery, IntoModelExpr, IntoOrderBy, Join, JoinKind, LockMode, Model,
+    ModelEntry, ModelSchema, NullsOrder, Op, OrderItem, OrderKey, QueryError, RelAggKind, Relation,
+    ScalarFn, SelectQuery, SetOp, SqlValue, SubqueryJoin, TypedAssignment, TypedExpr, UpdateQuery,
     VectorMetric, WhereExpr,
 };
 
@@ -1795,12 +1795,7 @@ impl<T: Model> QuerySet<T> {
                 ),
             });
         }
-        let correlated = WhereExpr::ExprCompare {
-            lhs: Expr::Column(rel.child_fk_column),
-            op: Op::Eq,
-            rhs: Expr::OuterRef(rel.self_pk_column),
-        };
-        and_every_branch(&mut inner, &correlated);
+        and_every_branch(&mut inner, &rel.of_the_outer_row());
         let wrapped = if negated {
             WhereExpr::NotExists(Box::new(inner))
         } else {
@@ -3561,7 +3556,7 @@ fn resolve_filter(model: &'static ModelSchema, raw: RawFilter) -> Result<Filter,
             model: model.name,
             field: raw.field.clone(),
         })?;
-    crate::core::check_value_type(model, field, raw.op, &raw.value)?;
+    query::check_value_type(model, field, raw.op, &raw.value)?;
 
     Ok(Filter {
         column: field.column,
@@ -3735,6 +3730,17 @@ fn resolve_span(
                 })
             }
             Err(e) => return Err(e),
+        }
+    };
+    let value = match transform {
+        None => {
+            let value = value.fit_integer(term_field.ty);
+            query::check_value_type(current, term_field, op, &value)?;
+            value
+        }
+        Some(part) => {
+            check_date_part(current, term_field, part, &value)?;
+            value
         }
     };
     let column = Expr::AliasedColumn {
@@ -3974,8 +3980,7 @@ fn convert_relation_span(
 /// [`ScalarFn`], such as `EXTRACT(YEAR FROM …)`, on the left. The
 /// bound value becomes a literal on the right.
 ///
-/// This skips the type check [`resolve_filter`] does: the extracted
-/// value is an integer or date, not the column's own type.
+/// The value is checked against the extracted part, not the column's own type.
 fn resolve_date_transform(
     model: &'static ModelSchema,
     dt: DateTransformFilter,
@@ -3986,12 +3991,48 @@ fn resolve_date_transform(
             model: model.name,
             field: dt.field.clone(),
         })?;
+    check_date_part(model, field, dt.transform, &dt.value)?;
     Ok(date_transform_where(
         field.column,
         dt.transform,
         dt.op,
         dt.value,
     ))
+}
+
+/// `value` can be compared with `part` of a date: a `Date` with `__date`, a
+/// number with the others. Lists and `NULL` carry no type to check.
+fn check_date_part(
+    model: &'static ModelSchema,
+    field: &FieldSchema,
+    part: ScalarFn,
+    value: &SqlValue,
+) -> Result<(), QueryError> {
+    let expected = match part {
+        ScalarFn::TruncDate => FieldType::Date,
+        _ => FieldType::I64,
+    };
+    let fits = |ty: FieldType| match expected {
+        FieldType::Date => ty == FieldType::Date,
+        _ => matches!(
+            ty,
+            FieldType::I16
+                | FieldType::I32
+                | FieldType::I64
+                | FieldType::F32
+                | FieldType::F64
+                | FieldType::Decimal
+        ),
+    };
+    match value.field_type() {
+        Some(actual) if !fits(actual) => Err(QueryError::TypeMismatch {
+            model: model.name,
+            field: field.name.to_owned(),
+            expected,
+            actual,
+        }),
+        _ => Ok(()),
+    }
 }
 
 /// `<transform>(column) <op> value`, shared with the ViewSet filters.

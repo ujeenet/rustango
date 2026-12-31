@@ -3,7 +3,7 @@
 //! pin the SQL string + the placeholder dialect shape + the
 //! transformed-value (e.g. `%rust%` wrapping for `__icontains`).
 
-use rustango::core::{Op, QueryError, SqlValue};
+use rustango::core::{joins::aliased, Expr, Op, QueryError, SqlValue, WhereExpr};
 use rustango::sql::{Dialect, MySql, Postgres, Sqlite};
 use rustango::Model;
 
@@ -587,4 +587,28 @@ fn sqlite_keeps_double_quotes_for_filter_columns() {
         "SQLite shape: {}",
         stmt.sql
     );
+}
+
+/// A misspelled column in a comparison reached the database.
+#[test]
+fn an_expression_naming_no_column_errors_at_compile() {
+    let compare = |lhs, rhs| WhereExpr::ExprCompare {
+        lhs,
+        op: Op::Eq,
+        rhs,
+    };
+    let (views, typo) = (Expr::Column("views"), Expr::Column("veiws"));
+    for wrong in [
+        compare(typo.clone(), views.clone()),
+        compare(views.clone(), typo),
+    ] {
+        let said = Post::objects().where_raw(wrong).compile();
+        assert!(
+            matches!(said, Err(QueryError::UnknownField { ref field, .. }) if field == "veiws"),
+            "{said:?}"
+        );
+    }
+    // A joined table's column says whose it is.
+    let fine = compare(views, aliased("author", "books"));
+    Post::objects().where_raw(fine).compile().expect("aliased");
 }

@@ -1,5 +1,6 @@
 //! Comma-list attribute values: ordering, together-sets, fieldsets and friends.
 
+use crate::util::parse::parse_ident;
 use syn::LitStr;
 
 /// Split a comma-separated field-name list (e.g. `"name, office"`) into
@@ -101,65 +102,84 @@ pub(crate) fn parse_fieldset_list(raw: &str) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-/// Parse `prepopulated_fields = "target:source[+src2,...]"` — each
-/// comma-separated entry maps a target field to one or more source
-/// fields joined with `+`. Whitespace around tokens is trimmed.
-/// Entries missing `:` or with empty target/source lists are dropped.
-pub(crate) fn parse_prepopulated_list(raw: &str) -> Vec<(String, Vec<String>)> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .filter_map(|entry| {
-            let (target, sources_raw) = entry.split_once(':')?;
-            let target = target.trim().to_owned();
-            if target.is_empty() {
-                return None;
+/// The value of `key = "..."`, read by `parse`, with the string's span.
+pub(crate) fn listed<T>(
+    meta: &syn::meta::ParseNestedMeta<'_>,
+    parse: impl FnOnce(&LitStr) -> syn::Result<T>,
+) -> syn::Result<Option<(T, proc_macro2::Span)>> {
+    let lit: LitStr = meta.value()?.parse()?;
+    Ok(Some((parse(&lit)?, lit.span())))
+}
+
+/// [`split_field_list`] for [`listed`].
+pub(crate) fn field_list(lit: &LitStr) -> syn::Result<Vec<String>> {
+    Ok(split_field_list(&lit.value()))
+}
+
+/// `(left, right)` of each `left:right` entry; one with a half missing is refused.
+fn pair_list(lit: &LitStr, shape: &str) -> syn::Result<Vec<(String, String)>> {
+    split_field_list(&lit.value())
+        .into_iter()
+        .map(|entry| match entry.split_once(':') {
+            Some((left, right)) if !left.trim().is_empty() && !right.trim().is_empty() => {
+                Ok((left.trim().to_owned(), right.trim().to_owned()))
             }
-            let sources: Vec<String> = sources_raw
-                .split('+')
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .collect();
-            if sources.is_empty() {
-                return None;
-            }
-            Some((target, sources))
+            _ => Err(malformed(lit, &entry, shape)),
         })
         .collect()
 }
 
-/// Parse `formfield_overrides` — `"field:widget,field2:widget2"`
-/// into `(field_name, widget_name)` pairs. Empty entries, missing `:`,
-/// and empty halves drop silently — the macro layer only enforces shape,
-/// not field-name vs. widget-name validity (those checks happen at
-/// `AdminConfig` consumption time).
-pub(crate) fn parse_formfield_overrides(raw: &str) -> Vec<(String, String)> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .filter_map(|entry| {
-            let (field, widget) = entry.split_once(':')?;
-            let field = field.trim().to_owned();
-            let widget = widget.trim().to_owned();
-            if field.is_empty() || widget.is_empty() {
-                return None;
+fn malformed(lit: &LitStr, entry: &str, shape: &str) -> syn::Error {
+    syn::Error::new(
+        lit.span(),
+        format!("`{entry}` is not of the form `{shape}`"),
+    )
+}
+
+/// Parse `prepopulated_fields = "target:source[+src2,...]"`: each
+/// comma-separated entry maps a target field to its source fields.
+pub(crate) fn parse_prepopulated_list(lit: &LitStr) -> syn::Result<Vec<(String, Vec<String>)>> {
+    const SHAPE: &str = "target:source+source2";
+    pair_list(lit, SHAPE)?
+        .into_iter()
+        .map(|(target, sources)| {
+            let names: Vec<String> = sources.split('+').map(|s| s.trim().to_owned()).collect();
+            if names.iter().any(String::is_empty) {
+                return Err(malformed(lit, &format!("{target}:{sources}"), SHAPE));
             }
-            Some((field, widget))
+            Ok((target, names))
         })
         .collect()
 }
 
-/// Parse an ordering list — `"name"` is ASC, `"-name"` is DESC.
-/// Returns `(field_name, desc)` pairs in the same order as the input.
-pub(crate) fn parse_ordering_list(raw: &str) -> Vec<(String, bool)> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|spec| {
-            spec.strip_prefix('-')
-                .map_or((spec.to_owned(), false), |rest| {
-                    (rest.trim().to_owned(), true)
-                })
+/// Parse `formfield_overrides = "field:widget,field2:widget2"`. The widget is
+/// an ident: the derive emits it as a path, so an unknown one does not compile.
+pub(crate) fn parse_formfield_overrides(lit: &LitStr) -> syn::Result<Vec<(String, syn::Ident)>> {
+    pair_list(lit, "field:widget")?
+        .into_iter()
+        .map(|(field, widget)| Ok((field, parse_ident(&widget, lit.span())?)))
+        .collect()
+}
+
+/// The column of a sort entry, and whether it sorts descending:
+/// `-name` does, `name` and `+name` do not.
+pub(crate) fn split_direction(entry: &str) -> (&str, bool) {
+    let entry = entry.trim();
+    let (name, desc) = match entry.strip_prefix('-') {
+        Some(name) => (name, true),
+        None => (entry.strip_prefix('+').unwrap_or(entry), false),
+    };
+    (name.trim(), desc)
+}
+
+/// Parse an ordering list into `(field_name, desc)` pairs, in the same
+/// order as the input. See [`split_direction`].
+pub(crate) fn parse_ordering_list(lit: &LitStr) -> syn::Result<Vec<(String, bool)>> {
+    split_field_list(&lit.value())
+        .iter()
+        .map(|entry| match split_direction(entry) {
+            ("", _) => Err(malformed(lit, entry, "field, -field or +field")),
+            (name, desc) => Ok((name.to_owned(), desc)),
         })
         .collect()
 }
